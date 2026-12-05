@@ -1,0 +1,71 @@
+name: Publish to Cloudflare Pages
+# Publishes the game at https://<project>.pages.dev (a name you choose, not tied to your GitHub account) and makes the small itch.io page that frames it.
+# Setup and the itch.io steps: docs/HOSTING.md, "Cloudflare Pages + itch.io".
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-pages
+  cancel-in-progress: true
+
+env:
+  # Repository variable CF_PAGES_PROJECT names the project (and so the address); this is the fallback.
+  PROJECT: ${{ vars.CF_PAGES_PROJECT || 'flanders-game' }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cloudflare secrets set?
+        id: ready
+        env: { TOKEN: '${{ secrets.CLOUDFLARE_API_TOKEN }}', ACCOUNT: '${{ secrets.CLOUDFLARE_ACCOUNT_ID }}' }
+        run: |
+          if [ -n "$TOKEN" ] && [ -n "$ACCOUNT" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set: nothing is published (see docs/HOSTING.md)."; fi
+      - uses: actions/checkout@v7
+        if: steps.ready.outputs.ok
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.ready.outputs.ok
+        with: { targets: wasm32-unknown-unknown }
+      - uses: Swatinem/rust-cache@v2
+        if: steps.ready.outputs.ok
+      - uses: actions/setup-node@v7
+        if: steps.ready.outputs.ok
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: cargo install wasm-pack --locked
+        if: steps.ready.outputs.ok
+      - name: Build the game
+        if: steps.ready.outputs.ok
+        working-directory: web
+        run: |
+          npm ci
+          npm run wasm:release
+          npx vite build
+      - name: Publish
+        if: steps.ready.outputs.ok
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          # the first run creates the project; on later runs it is already there and this fails harmlessly (a real problem shows in the deploy below)
+          npx --yes wrangler@4 pages project create "$PROJECT" --production-branch="$GITHUB_REF_NAME" || true
+          npx --yes wrangler@4 pages deploy web/dist --project-name="$PROJECT" --branch="$GITHUB_REF_NAME" --commit-dirty=true
+      - name: The itch.io page (frames the game)
+        if: steps.ready.outputs.ok
+        env:
+          # Cloudflare adds a suffix when the name is taken: then set the repository variable GAME_URL to the address the Publish step printed.
+          GAME_URL: ${{ vars.GAME_URL || format('https://{0}.pages.dev/', vars.CF_PAGES_PROJECT || 'flanders-game') }}
+        run: |
+          echo "$GAME_URL" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/-]*$' || { echo "::error::GAME_URL must look like https://name.pages.dev/"; exit 1; }
+          mkdir -p itch-out
+          sed "s|__GAME_URL__|$GAME_URL|g" itch/index.html > itch-out/index.html
+          (cd itch-out && zip -q ../itch-page.zip index.html)
+          echo "itch.io page frames $GAME_URL" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: steps.ready.outputs.ok
+        with: { name: itch-page, path: itch-page.zip }

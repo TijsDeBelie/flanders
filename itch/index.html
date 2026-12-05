@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- The page uploaded to itch.io. It only frames the game, which lives on Cloudflare Pages: saves and the signing key then stay on the game's own address,
+     not on the address itch.io shares between all its HTML games. The workflow .github/workflows/cloudflare.yml fills in __GAME_URL__ and zips this file. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src https:; base-uri 'none'; form-action 'none'" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Flanders</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #2a2017; overflow: hidden; }
+    iframe { display: block; width: 100%; height: 100%; border: 0; }
+  </style>
+</head>
+<body>
+  <iframe src="__GAME_URL__" title="Flanders" referrerpolicy="no-referrer"
+          allow="fullscreen; autoplay; gamepad; clipboard-write" allowfullscreen></iframe>
+</body>
+</html>
