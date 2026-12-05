@@ -1147,7 +1147,8 @@ impl World {
     /// Whole meals in the stores.
     pub(crate) fn food(&self) -> i32 { (self.food_units() / self.meal_units() as i64).min(i32::MAX as i64) as i32 }
     fn appetite(&self) -> (u32, i32) {
-        let soldiers = self.army.iter().chain(&self.away).chain(self.dets.iter().flat_map(|d| &d.units)).copied().sum::<u32>() + self.garrisoned();   // (the garrisons of the mineshafts eat too)
+        let posted: u32 = self.buildings.iter().filter(|b| matches!(b.kind, TOWER | KEEP | WALL)).map(|b| b.garrison as u32).sum();
+        let soldiers = self.army.iter().chain(&self.away).chain(self.dets.iter().flat_map(|d| &d.units)).copied().sum::<u32>() + self.garrisoned() + posted;   // (the garrisons of the mineshafts eat too, and the archers in towers and the crossbowmen on the walls)
         let heads = (self.population + soldiers) as i32;
         let units = if self.estate.active { heads * 2 } else { (heads + 5) / 10 * 4 };
         let units = units * self.ration_pct() / 100;   // (the rations decree: see realm.rs)
@@ -2112,6 +2113,7 @@ impl World {
         } else {
             self.buildings[idx as usize].opts &= !(1 << bit);
             if b_kind_is_wall_rampart(self.buildings[idx as usize].kind, bit) { self.buildings[idx as usize].opts &= !((1 << WALL_CROSSBOW_BIT) | (1 << WALL_GUN_BIT)); }   // (pulling the rampart down takes its emplacement with it)
+            self.fit_garrison(idx as usize);   // (a wall without its rampart has room for fewer crossbowmen: the rest go back to the barracks)
         }
         0
     }
@@ -2147,9 +2149,9 @@ impl World {
             Some(b) if b.kind != TOWN_HALL => {
                 let cap = self.storage_cap();   // (a refund fills the stores up to what they hold, like any income: audit A1.10)
                 for (r, n) in demolition_refund_of(b) { self.stock[r as usize] = Self::add_capped(self.stock[r as usize], n, cap); }
-                let back = b.garrison as u32;
+                let (back, crossbows) = (b.garrison as u32, b.kind == WALL);
                 let was_edit = is_edit(b.kind);
-                self.army[1] += back;
+                self.stand_down(back, crossbows);
                 self.buildings.remove(idx as usize);
                 if was_edit { self.terrain_ver += 1; }
                 self.after_change();
@@ -2839,10 +2841,29 @@ impl World {
     pub fn train_cancel(&mut self, kind: u8, n: u32) -> i32 { self.try_train_cancel(kind, n) }
     pub fn away(&self) -> Vec<u32> { self.away.to_vec() }
     /// Tower and hall guards that defend for free.
-    pub fn guards(&self) -> u32 { self.buildings.iter().map(|b| match b.kind { TOWER => b.garrison as u32, TOWN_HALL => 2 * (b.tier as u32 + 1), KEEP => b.garrison as u32, _ => 0 }).sum() }
+    pub fn guards(&self) -> u32 { self.buildings.iter().map(|b| match b.kind { TOWER | KEEP | WALL => b.garrison as u32, TOWN_HALL => 2 * (b.tier as u32 + 1), _ => 0 }).sum() }
 
-    // ---------- tower garrisons ----------
-    fn garrison_cap_of(b: &Building) -> u32 { match b.kind { TOWER => 2 * (b.tier as u32 + 1) + 2, KEEP => 4 * (b.tier as u32 + 1) + 4, _ => 0 } }
+    // ---------- tower and wall garrisons ----------
+    /// How many a building can hold: archers in a tower or keep, crossbowmen on a stone wall piece (two, three on a battlement, two more on a rampart).
+    fn garrison_cap_of(b: &Building) -> u32 {
+        match b.kind {
+            TOWER => 2 * (b.tier as u32 + 1) + 2,
+            KEEP => 4 * (b.tier as u32 + 1) + 4,
+            WALL if b.tier >= 2 => b.tier as u32 + if b.opts & (1 << RAMPART_BIT) != 0 { 2 } else { 0 },
+            _ => 0,
+        }
+    }
+    /// Send home whoever no longer fits in building `i` (its rampart came down): back to the barracks as archers.
+    fn fit_garrison(&mut self, i: usize) {
+        let cap = Self::garrison_cap_of(&self.buildings[i]); let cur = self.buildings[i].garrison as u32;
+        if cur > cap { self.buildings[i].garrison = cap as u8; self.stand_down(cur - cap, self.buildings[i].kind == WALL); }
+    }
+    /// `d` archers leave their post for the barracks. Crossbowmen leaving a wall hand in their crossbows: the iron and tools of `CROSSBOW_ARMS` go back
+    /// to the stores (up to what they hold, like any income), so taking a man down or moving him costs nothing.
+    pub(crate) fn stand_down(&mut self, d: u32, crossbows: bool) {
+        self.army[ARCHER as usize] = self.army[ARCHER as usize].saturating_add(d).min(ARMY_MAX);
+        if crossbows { let cap = self.storage_cap(); for &(r, k) in CROSSBOW_ARMS { self.stock[r as usize] = Self::add_capped(self.stock[r as usize], k * d as i32, cap); } }
+    }
     /// Raise or lower a drawbridge by hand. A manual lowering holds until it is raised or a new raid starts.
     /// A manual raise blocks lending for `VETO_SECS` and replans armies already heading for the deck.
     pub fn drawbridge_set(&mut self, idx: u32, up: bool) -> i32 {
@@ -2896,14 +2917,24 @@ impl World {
     pub fn garrison_flat(&self) -> Vec<u32> { self.buildings.iter().map(|b| b.garrison as u32).collect() }
     /// How many archers the building can hold.
     pub fn garrison_cap(&self, idx: u32) -> u32 { self.buildings.get(idx as usize).map_or(0, Self::garrison_cap_of) }
-    /// Station `n` archers in a tower, taken from (or returned to) the barracks. 0 ok, -1 not a tower, -2 not enough archers, -3 over capacity, -4 battle going on.
+    /// Station `n` archers in a tower, or `n` crossbowmen on a stone wall piece, taken from (or returned to) the barracks as archers. Each archer newly posted on
+    /// a wall is re-armed with a crossbow (`CROSSBOW_ARMS`, handed back when he leaves it: `stand_down`). 0 ok, -1 not a tower or stone wall, -2 not enough archers, -3 over capacity,
+    /// -4 battle going on, -6 not enough iron and tools for the crossbows.
     pub fn garrison_set(&mut self, idx: u32, n: u32) -> i32 {
         if self.battle.is_some() { return -4; }
         let Some(b) = self.buildings.get(idx as usize) else { return -1 };
-        if !matches!(b.kind, TOWER | KEEP) { return -1; }
+        let wall = b.kind == WALL;
+        if !matches!(b.kind, TOWER | KEEP) && !(wall && b.tier >= 2) { return -1; }
         if n > Self::garrison_cap_of(b) { return -3; }
         let cur = b.garrison as u32;
-        if n > cur { let d = n - cur; if self.army[1] < d { return -2; } self.army[1] -= d; } else { self.army[1] += cur - n; }
+        if n > cur {
+            let d = n - cur; if self.army[1] < d { return -2; }
+            if wall {
+                if CROSSBOW_ARMS.iter().any(|&(r, k)| self.stock[r as usize] < k * d as i32) { return -6; }
+                for &(r, k) in CROSSBOW_ARMS { self.stock[r as usize] -= k * d as i32; }
+            }
+            self.army[1] -= d;
+        } else { self.stand_down(cur - n, wall); }
         self.buildings[idx as usize].garrison = n as u8;
         0
     }
@@ -3736,8 +3767,8 @@ pub fn state_hash_part_names() -> String { HASH_PART_NAMES.to_string() }
 /// Two builds that would play the same log differently give different fingerprints, so players on different versions are told apart from players whose copies merely drifted.
 /// Cheap once the navigation grid of `seed` has been built (see `warm_navigation`).
 /// Moved by hand when a rule changes that the scripted village of `rules_fingerprint` never meets (a repair in a battle, the mint, a burning building pulled down...),
-/// so that builds which would replay a history differently still tell each other apart. 1: the fixes of the audit of 29 November 2026, second round; 2: the tier balance; 3: crossbow and gun batteries, ramparts; 4: the library and its studies, the armoury's among them (docs/AUDIT-FIXES.md).
-const RULES_REVISION: u64 = 4;
+/// so that builds which would replay a history differently still tell each other apart. 1: the fixes of the audit of 29 November 2026, second round; 2: the tier balance; 3: crossbow and gun batteries, ramparts; 4: the library and its studies, the armoury's among them (docs/AUDIT-FIXES.md); 5: crossbowmen on stone walls (their bolts, pace and armour, the walk's height, crossbows handed back), and the archers posted in towers and on walls eat.
+const RULES_REVISION: u64 = 5;
 
 #[wasm_bindgen]
 pub fn rules_fingerprint(seed: u64) -> String {
@@ -3774,6 +3805,8 @@ pub const FARM_YARD: f32 = 5.0;
 mod tier_tests;
 #[cfg(test)]
 mod battery_tests;
+#[cfg(test)]
+mod crossbow_tests;
 #[cfg(test)]
 mod library_tests;
 #[cfg(test)]

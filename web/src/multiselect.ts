@@ -40,3 +40,43 @@ export function planUpgrade(ids: number[], flat: ArrayLike<number>, maxTier: (ki
   plan.total = [...sum.entries()].sort((a, b) => a[0] - b[0]);
   return plan;
 }
+
+export interface RaisePlan {
+  /** Upgrade steps in the order they are made: one building index per step (a piece two tiers short appears twice). */
+  steps: number[];
+  /** How many different buildings get at least one step. */
+  pieces: number;
+  /** Pieces already at `target` or above. */
+  done: number[];
+  /** Pieces that stop short of `target` because the stock runs out. */
+  short: number[];
+  /** Combined cost of `steps`: [resource, amount] pairs. */
+  total: [number, number][];
+}
+
+/** Raise every wall and gate piece of `ids` (fences are left alone) to tier `target` (or its top tier, if lower), paying round by round: every piece goes up one tier
+ *  (lowest index first) before any goes up a second, so a short stock leaves the whole ring evenly built instead of one stretch finished and the rest bare. */
+export function planRaise(ids: number[], flat: ArrayLike<number>, target: number, maxTier: (kind: number) => number, costFlat: (kind: number, newTier: number) => ArrayLike<number>, stocks: ArrayLike<number>): RaisePlan {
+  const left = Array.from(stocks), sum = new Map<number, number>(), tier = new Map<number, number>(), stuck = new Set<number>();
+  const plan: RaisePlan = { steps: [], pieces: 0, done: [], short: [], total: [] };
+  const goal = (i: number) => Math.min(target, maxTier(flat[i * STRIDE]));
+  for (const i of [...new Set(ids)].sort((a, b) => a - b)) {
+    const k = flat[i * STRIDE]; if (k !== WALL && k !== GATE) continue;
+    if (flat[i * STRIDE + 1] >= goal(i)) plan.done.push(i); else tier.set(i, flat[i * STRIDE + 1]);
+  }
+  for (let moved = true; moved;) {   // (round after round until no piece can go up another tier: as many rounds as the highest goal needs, whatever the tiers)
+    moved = false;
+    for (const [i, t] of tier) {
+      if (stuck.has(i) || t >= goal(i)) continue;
+      const c = costFlat(flat[i * STRIDE], t + 1); let ok = true;
+      for (let k = 0; k < c.length; k += 2) if ((left[c[k]] ?? 0) < c[k + 1]) ok = false;
+      if (!ok) { stuck.add(i); continue; }
+      for (let k = 0; k < c.length; k += 2) { left[c[k]] -= c[k + 1]; sum.set(c[k], (sum.get(c[k]) ?? 0) + c[k + 1]); }
+      tier.set(i, t + 1); plan.steps.push(i); moved = true;
+    }
+  }
+  plan.pieces = new Set(plan.steps).size;
+  for (const [i, t] of tier) if (t < goal(i)) plan.short.push(i);
+  plan.total = [...sum.entries()].sort((a, b) => a[0] - b[0]);
+  return plan;
+}

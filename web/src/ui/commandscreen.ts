@@ -1,8 +1,8 @@
 // The command screen: while a battle is on, the interface can be swapped for an army view: the strength of both sides, each troop type with its hit points and morale,
 // and the orders at hand. The numbers come from `World.battle_roster()` (stride ROSTER_STRIDE: alive, hit points, most hit points, running, steady, veterans, morale).
 export const ROSTER_STRIDE = 7;
-export const ROSTER_KINDS = 7;   // spearman, archer, swordsman, knight, catapult, ram, militia
-export const KIND_NAMES = ['Spearmen', 'Archers', 'Swordsmen', 'Knights', 'Catapults', 'Rams', 'Militia'] as const;
+export const ROSTER_KINDS = 8;   // spearman, archer, swordsman, knight, catapult, ram, militia, crossbowman (N_UNITS in military.rs)
+export const KIND_NAMES = ['Spearmen', 'Archers', 'Swordsmen', 'Knights', 'Catapults', 'Rams', 'Militia', 'Crossbowmen'] as const;
 
 export interface RosterRow { kind: number; name: string; alive: number; hp: number; maxHp: number; running: number; steady: number; veterans: number; morale: number }
 export interface SideSummary { rows: RosterRow[]; alive: number; hp: number; maxHp: number; running: number; morale: number }

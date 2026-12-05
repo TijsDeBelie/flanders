@@ -116,6 +116,9 @@ export const ICONS: Record<string, S> = {
   plaza: R(3, 3, 18, 18, ST) + R(4.5, 4.5, 15, 15, '#d4cdb8') + L('M4.5 9.5 H19.5 M4.5 14.5 H19.5 M9.5 4.5 V19.5 M14.5 4.5 V19.5', ST2, 0.8) + C(12, 12, 3.4, ST2) + C(12, 12, 2.4, BL) + C(12, 12, 0.7, PA) + C(1.8, 12, 1.4, GD) + C(22.2, 12, 1.4, GD) + C(12, 1.8, 1.4, GD) + C(12, 22.2, 1.4, GD),
   graveyard: P('M7 21 V9 Q7 4 12 4 Q17 4 17 9 V21Z', ST) + L('M12 7 V14 M9.5 10 H14.5', ST2, 1.4) + L('M2 21 H22 M3 21 q1 -2 2 0 M19 21 q1 -2 2 0', GN, 1.2),
 
+  stairs: P('M3 21 V17 H7 V13 H11 V9 H15 V5 H21 V21Z', ST) + L('M3 17 H7 V13 H11 V9 H15 V5 H21', ST2, 1.2),
+  rampart: R(2, 10, 20, 11, ST) + R(2, 6, 4, 4, ST) + R(10, 6, 4, 4, ST) + R(18, 6, 4, 4, ST) + R(4, 12, 16, 3, ST2) + L('M2 10 H22', ST2, 1) + C(12, 18, 1.4, BK),
+  hoarding: R(3, 11, 18, 10, ST) + P('M1 11 H23 V7 L12 3 L1 7Z', WD) + L('M5 11 V15 M12 11 V15 M19 11 V15', WD2, 1.4) + L('M8 15 V19 M16 15 V19', FL, 1.4),
   // ---- units (spearman, archer, swordsman, knight, catapult, militia) ----
   spearman: L('M4 21 L16.5 8.5', WD2, 1.8) + P('M16.5 8.5 L20.5 8.1 L21.5 3.5 L16.9 4.5Z', IR2),
   archer: L('M14 3 Q3.5 12 14 21', WD2, 2) + L('M14 3 L7 12 L14 21', K, 0.7) + L('M7 12 H20.5', WD, 1.4) + P('M22 12 L18.5 10 V14Z', IR) + L('M7 12 L5.5 10.5 M7 12 L5.5 13.5', RD, 1.2),
@@ -123,6 +126,7 @@ export const ICONS: Record<string, S> = {
   knight: P('M6 21 V10 Q6 3 12 3 Q18 3 18 10 V21Z', IR) + R(7, 10, 10, 2, K) + L('M12 12 V19 M9 14 H9.01 M15 14 H15.01', K, 1.2) + P('M12 3 Q16 -0.5 21 3 Q17 3.5 15 6Z', RD),
   catapult: R(3, 16, 18, 3, WD) + C(6, 20, 2.4, WD2) + C(18, 20, 2.4, WD2) + L('M10 16 L19 5', WD2, 2.2) + P('M16 4 H22 L21 8 H17Z', WD2) + C(20, 2.4, 1.6, ST) + L('M9 16 V12 H13', WD, 1.2),
   ram: P('M3 9 L12 4 L21 9 V12 H3Z', WD2) + L('M6 8 L7 12 M12 5.5 V12 M18 8 L17 12', WD3, 0.9) + R(2, 12, 20, 3, WD) + C(7, 19, 2.6, WD2) + C(17, 19, 2.6, WD2) + P('M2 15 L0.5 17 H3Z', IR) + P('M22 15 H17 L21 17.5 L23.5 15Z', IR2) + L('M20 15 L23.8 15', IR, 1),
+  crossbowman: L('M12 22 V6', WD2, 2.2) + P('M3 9 Q12 3 21 9', 'none', `stroke="${IR}" stroke-width="1.8"`) + L('M3.2 9 L12 13 L20.8 9', K, 0.7) + P('M12 1.5 L10 5.5 H14Z', IR2) + R(10.5, 15, 3, 2.4, IR),
   militia: L('M12 22 V9', WD2, 1.8) + L('M7 3 V8 Q7 10.5 12 10.5 Q17 10.5 17 8 V3 M12 3 V10.5', IR, 1.8),
 
   // ---- actions ----
@@ -221,7 +225,7 @@ export const ICON_NAMES = Object.keys(ICONS);
 /** Building kind id (catalog.rs order) to icon name. */
 export const KIND_ICON_NAMES = ['house', 'farm', 'wall', 'watchtower', 'woodcutter', 'sawmill', 'quarry', 'claypit', 'brickworks', 'ironmine', 'goldmine', 'charcoalburner', 'smelter', 'blacksmith', 'mint', 'townhall', 'well', 'chapel', 'hunterslodge', 'barracks', 'buildersyard', 'spikedlogs', 'gate', 'drawbridge', 'moat', 'storehouse', 'keep', 'courthouse', 'market', 'waterwheel', 'garden', 'park', 'river', 'raiseground', 'lowerground', 'port', 'tollpost', 'road', 'bridge', 'infirmary', 'graveyard', 'fishinghut', 'smokehouse', 'bakery', 'plaza', 'pasture', 'pigsty', 'stable', 'forester', 'embassy', 'firestation', 'library'];
 /** Unit id (military.rs order) to icon name. */
-export const UNIT_ICON_NAMES = ['spearman', 'archer', 'swordsman', 'knight', 'catapult', 'ram', 'militia'];
+export const UNIT_ICON_NAMES = ['spearman', 'archer', 'swordsman', 'knight', 'catapult', 'ram', 'militia', 'crossbowman'];
 /** Building category (CATS order) to icon name. */
 export const CAT_ICON_NAMES = ['house', 'grain', 'pick', 'work', 'shield', 'chapel', 'raiseground'];
 

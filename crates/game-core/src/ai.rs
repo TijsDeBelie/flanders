@@ -372,14 +372,18 @@ impl Ai {
     }
 
     // ------------------------------------------------------------------------------------------------ soldiers
-    fn military(&mut self, w: &mut World) {
+    pub(crate) fn military(&mut self, w: &mut World) {
         let day = w.tick / DAY; let pop = w.population;
         if count(w, BARRACKS) == 0 { return; }
         // the drill-masters are always found their hands first (an unstaffed barracks never finishes a recruit)
         for i in 0..w.buildings.len() { let b = &w.buildings[i]; if b.kind == BARRACKS && b.target < 0 { let n = (DEFS[BARRACKS as usize].jobs * (b.tier as u32 + 1)) as i32; w.set_workers(i as u32, n); } }
         if w.tick >= self.next_research { self.next_research = w.tick + DAY; for id in 0..8u8 { if w.military_research(id) == 0 { break; } } }
-        // man the towers with archers (one a look)
-        if let Some(i) = w.buildings.iter().position(|b| matches!(b.kind, TOWER | KEEP) && b.hp > 0.0 && (b.garrison as u32) < World::garrison_cap_of(b)) {
+        // man the towers with archers (one a look); once they are full, post crossbowmen on the stone walls, while the stores can spare the crossbows
+        // (iron and tools beyond what the smithy and the builders want: two of each are kept back)
+        let room = |b: &crate::Building| b.hp > 0.0 && (b.garrison as u32) < World::garrison_cap_of(b);
+        let arms = CROSSBOW_ARMS.iter().all(|&(r, k)| w.stock[r as usize] >= k + 2);
+        if let Some(i) = w.buildings.iter().position(|b| matches!(b.kind, TOWER | KEEP) && room(b))
+            .or_else(|| if arms { w.buildings.iter().position(|b| b.kind == WALL && room(b)) } else { None }) {
             let cap = World::garrison_cap_of(&w.buildings[i]);
             let garrisoned: u32 = w.buildings.iter().map(|b| b.garrison as u32).sum();
             if w.army[1] >= 1 && garrisoned * 5 < Self::force(w) * 2 { let n = (w.buildings[i].garrison as u32 + 1).min(cap); w.garrison_set(i as u32, n); }

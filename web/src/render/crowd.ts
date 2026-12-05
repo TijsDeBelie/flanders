@@ -101,9 +101,11 @@ const TOOLS: (() => THREE.BufferGeometry)[] = [
   () => merge([cyl(0.15, 0.11, 0.26, 0x6a4a2e, 0, -0.16, 0.12, 10), cyl(0.155, 0.155, 0.03, IRON, 0, -0.05, 0.12, 10), cyl(0.13, 0.13, 0.02, 0x4a8ac8, 0, -0.03, 0.12, 10), box(0.3, 0.025, 0.025, IRON, 0, 0.0, 0.12)]), // 10 water bucket
   () => merge([cyl(0.05, 0.05, 0.5, WOOD, 0, 0.1, 0, 7), cyl(0.2, 0.07, 0.62, 0x5a3b22, 0, 0.62, 0, 8), cone(0.04, 0.12, IRON, 0.18, 0.7, 0, 4), cone(0.04, 0.12, IRON, -0.18, 0.6, 0, 4), cone(0.04, 0.12, IRON, 0, 0.8, 0.17, 4)]),   // 11 ogre's club
   () => merge([cyl(0.03, 0.025, 1.45, WOOD, 0, 0.5), box(0.26, 0.065, 0.24, IRON, 0, 1.2, 0.105), box(0.07, 0.12, 0.08, DARK, 0, 1.17, 0)]), // 12 hoe
+  () => { const prod = new THREE.TorusGeometry(0.3, 0.022, 5, 12, Math.PI); prod.translate(0, 0.42, 0);   // 13 crossbow: a stock along the arm, a steel prod across its head bent forward, the string drawn back to the nut, a bolt laid in the groove, a stirrup at the nose
+    return merge([box(0.07, 0.82, 0.08, WOOD, 0, 0.24, 0), box(0.09, 0.2, 0.11, 0x5a3b22, 0, -0.1, 0), tint(prod, IRON), box(0.6, 0.012, 0.012, 0xd8d0b8, 0, 0.42, 0), box(0.025, 0.5, 0.025, 0x6a4a2e, 0, 0.5, 0.05), cone(0.02, 0.07, IRON, 0, 0.78, 0.05, 4), box(0.16, 0.035, 0.035, IRON, 0, 0.7, 0)]); },
 ];
-export const TOOL = { AXE: 1, PICK: 2, HAMMER: 3, FORK: 4, SPEAR: 5, BOW: 6, SWORD: 7, STAFF: 8, TORCH: 9, BUCKET: 10, CLUB: 11, HOE: 12 };
-const TOOL_ROT = [0, -0.2, -0.2, -0.3, -0.1, -0.15, 0.0, -0.9, -0.1, -0.2, 0, -0.3];
+export const TOOL = { AXE: 1, PICK: 2, HAMMER: 3, FORK: 4, SPEAR: 5, BOW: 6, SWORD: 7, STAFF: 8, TORCH: 9, BUCKET: 10, CLUB: 11, HOE: 12, CROSSBOW: 13 };
+const TOOL_ROT = [0, -0.2, -0.2, -0.3, -0.1, -0.15, 0.0, -0.9, -0.1, -0.2, 0, -0.3, 0];
 
 // ---- shields ----
 const SHIELDS: (() => THREE.BufferGeometry)[] = [
@@ -372,6 +374,7 @@ export class Crowd {
     if (dead) { uR = -0.2; uL = 0.3; eR = eL = -0.2; }
     if (t === TOOL.SPEAR || t === TOOL.FORK || t === TOOL.STAFF) { if (d.pose !== 3) { uR = 0.25; eR = -0.9; } }
     if (t === TOOL.BOW) { uR = 1.45; uL = 1.45; eR = -0.1; eL = -0.1; }
+    if (t === TOOL.CROSSBOW && !dead) { if (d.pose === 1) { uR = 0.5; eR = -1.0; uL = 0.35; eL = -0.9; } else { uR = 1.3; eR = -0.15; uL = 1.25; eL = -0.4; } }   // shouldered on the march, levelled at the crenel otherwise
     if (t === TOOL.BUCKET && d.pose !== 3) { uR = 0.75; eR = -0.85; uL = 0.35; eL = -0.5; }
     const armY = 0.56;
     this.frame(this.a1, this.Tm, 0.29, armY, 0, -uR); this.put(this.uArmR, this.n.arm, this.a1, d.body);
@@ -381,6 +384,7 @@ export class Crowd {
       const wrist = t === TOOL.SPEAR ? uR - eR + (d.pose === 3 ? 1.25 + 0.30 * Math.sin(swing * Math.PI) : 0.18)
         : t === TOOL.SWORD ? uR - eR + (swing > 0 ? 1.85 - 2.5 * swing : 0.32)
         : t === TOOL.HOE ? uR - eR + (d.pose === 2 ? 2.3 + 0.26 * Math.sin(ph * 6) : 0.28)
+        : t === TOOL.CROSSBOW ? uR - eR + (d.pose === 1 ? 0.25 : 1.57)
         : TOOL_ROT[t] + (t === TOOL.AXE || t === TOOL.CLUB ? -0.6 : t === TOOL.FORK ? -0.9 : t === TOOL.BOW ? -1.2 : 0);
       this.frame(this.m, this.a2, 0, -0.3, 0.04, wrist);
       this.tools[t - 1].setMatrixAt(this.n.tools[t - 1]++, this.m);

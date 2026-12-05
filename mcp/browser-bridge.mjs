@@ -71,7 +71,7 @@ tool('option', 'Switch an optional design upgrade (see catalog options) on or of
 tool('demolish', 'Demolish a building (half the cost back). Needs confirm: true.', { idx: z.number().int().min(1), confirm: z.boolean() });
 tool('repair', 'Repair a damaged building.', { idx: z.number().int().min(0) });
 tool('train', 'Train soldiers at the barracks. kind: 0 spearmen, 1 archers, 2 swordsmen, 3 knights, 4 catapults.', { kind: z.number().int().min(0).max(4), count: z.number().int().min(1).max(50) });
-tool('garrison', 'Station archers in a tower or keep.', { idx: z.number().int().min(0), archers: z.number().int().min(0).max(20) });
+tool('garrison', 'Station archers in a tower or keep, or crossbowmen on a stone wall piece (each newly posted on a wall costs 1 iron and 1 tools for his crossbow, handed back when he is taken down).', { idx: z.number().int().min(0), archers: z.number().int().min(0).max(20) });
 tool('drawbridge', 'Raise (up: true) or lower a drawbridge.', { idx: z.number().int().min(0), up: z.boolean() });
 tool('form_army', 'Take soldiers out of the barracks into a field army: units = [spearmen, archers, swordsmen, knights, catapults].', { units: z.array(z.number().int().min(0).max(300)).length(5) });
 tool('march_army', 'March a field army to a place (relative to the town hall).', { army_id: z.number().int().min(1), dx: z.number().int(), dy: z.number().int() });

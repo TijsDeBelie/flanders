@@ -740,3 +740,12 @@ button.cs-co small { opacity: .75; font-style: italic; }
    the game reacted, and players tapped again. Slightly darker while held, and a 1 px shift unless reduced motion is asked for. */
 :is(.btn, .pbtn, .chip, .card, .tab, .tool-action, .dd-btn):active:not(:disabled, [aria-disabled="true"]) { filter: brightness(.85); }
 @media (prefers-reduced-motion: no-preference) { :is(.btn, .pbtn, .chip, .card, .tab, .tool-action, .dd-btn):active:not(:disabled, [aria-disabled="true"]) { transform: translateY(1px); } }
+
+/* the wall designer's bar of brushes (wallbrush.ts): along the top of the map while it is open */
+.wall-brush { position: fixed; top: 108px; left: 50%; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center;
+  max-width: min(96vw, 880px); padding: 6px 10px; background: #1d160fe6; border: 1px solid #6b5536; border-radius: 4px; color: var(--paper); }
+.wall-brush[hidden] { display: none; }
+.wall-brush .wb-title { font-family: var(--f-old); font-size: 16px; margin-right: 4px; }
+.wall-brush .wb-help { font-size: 12px; opacity: 0.75; margin-left: 4px; }
+.wall-brush .pbtn.tile { min-width: 72px; min-height: 48px; font-size: 13px; }
+.wall-brush .pbtn.active { outline: 2px solid var(--gold-soft, #d9a93a); background: #4a3a22; }

@@ -1,12 +1,20 @@
 //! Unit types and battle state.
 use crate::catalog::*;
 
-pub const N_UNITS: usize = 7; // 0 spearman, 1 archer, 2 swordsman, 3 knight, 4 catapult, 5 ram, 6 militia (conscripts, not trainable)
+pub const N_UNITS: usize = 8; // 0 spearman, 1 archer, 2 swordsman, 3 knight, 4 catapult, 5 ram, 6 militia (conscripts, not trainable), 7 crossbowman (an archer posted on a stone wall, not trainable)
 /// Kinds a village can train and send out: everything but the militia.
 pub const NK: usize = 6;
+/// An archer: trained at the barracks, shoots arrows. Posted in a tower (its garrison) or, as a `CROSSBOW`, on a stone wall.
+pub const ARCHER: u8 = 1;
 pub const RAM: u8 = 5;
 pub(crate) const SIEGE_SPACING: f32 = 4.4;
 pub const MILITIA: u8 = 6;
+/// A crossbowman: an archer from the barracks posted on a stone wall piece (its `garrison`) and re-armed with a crossbow. Never in the army counts (`NK`).
+pub const CROSSBOW: u8 = 7;
+/// What re-arming one archer with a crossbow costs when he is posted on a wall (handed back to the stores when he leaves it).
+pub const CROSSBOW_ARMS: &[(u8, i32)] = &[(IR, 1), (TL, 1)];
+/// Does this kind shoot from a distance (archers and crossbowmen)?
+pub fn is_ranged(kind: u8) -> bool { kind == ARCHER || kind == CROSSBOW }
 
 pub struct UnitDef {
     pub name: &'static str,
@@ -30,6 +38,7 @@ pub static UNITS: [UnitDef; N_UNITS] = [
     UnitDef { name: "Catapult", hp: 130.0, dmg: 55.0, range: 38.0, speed: 1.6, cd: 5.0, armor: 0.0, cost: &[(PL, 20), (IR, 4), (TL, 3)], tier: 3, time: 45, desc: "Siege engine. Smashes walls, digs craters and starts fires." },
     UnitDef { name: "Ram", hp: 160.0, dmg: 30.0, range: 3.0, speed: 2.4, cd: 2.5, armor: 2.0, cost: &[(W, 30), (IR, 3), (TL, 2)], tier: 2, time: 30, desc: "A roofed battering ram. Splinters gates and doors; weak against walls and useless against soldiers, so keep it guarded." },
     UnitDef { name: "Militia", hp: 40.0, dmg: 6.0, range: 2.2, speed: 3.0, cd: 1.4, armor: 0.0, cost: &[], tier: 0, time: 0, desc: "Villagers who grab pitchforks when the village is attacked." },
+    UnitDef { name: "Crossbowman", hp: 60.0, dmg: 20.0, range: 34.0, speed: 2.6, cd: 3.2, armor: 2.0, cost: CROSSBOW_ARMS, tier: 0, time: 0, desc: "An archer posted on a stone wall with a crossbow. Slow to reload, but the bolt goes through mail and plate. Post them on wall pieces of stone." },
 ];
 
 pub fn units_json() -> String {

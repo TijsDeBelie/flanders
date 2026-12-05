@@ -69,6 +69,9 @@ pub const ROSTER_STRIDE: usize = 7;
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Order { pub mode: u8, pub x: f32, pub y: f32 }
 
+/// `Strike::kind` of a crossbowman's bolt: it goes through armour and a boss's plate (0 a blow, 1 an arrow, 2 a battery's shot).
+pub(crate) const BOLT: u8 = 3;
+
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Strike {
     pub attacker: usize, pub target: usize, pub at: f32, pub dmg: f32,
@@ -99,7 +102,7 @@ impl Tactics {
     }
 
     pub fn tech_for(&self, u: &Unit) -> u16 {
-        if u.boss != 0 || u.kind as usize >= NK { 0 } else { self.tech[u.side as usize] }
+        if u.boss != 0 || (u.kind as usize >= NK && u.kind != crate::military::CROSSBOW) { 0 } else { self.tech[u.side as usize] }   // (a wall's crossbowmen are the village's archers: its armour reaches them too)
     }
 
     pub fn order_for(&self, u: &Unit, tower_guard: bool) -> Order {
@@ -385,7 +388,7 @@ impl World {
             let (tx, ty, side) = (target.x, target.y, target.side);
             if target.alive && (s.kind == 0 || (tx - s.x).hypot(ty - s.y) <= s.reach) {
                 let brace = if s.kind == 0 && braced_against(b, target, attacker) { 0.7 } else { 1.0 };
-                Self::damage_from(b, s.target, s.dmg * brace, s.kind == 2);
+                if s.kind == BOLT { Self::damage_pierce(b, s.target, s.dmg); } else { Self::damage_from(b, s.target, s.dmg * brace, s.kind == 2); }
             }
             if s.splash > 0.0 {
                 for j in 0..b.units.len() {

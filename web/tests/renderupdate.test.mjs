@@ -237,7 +237,7 @@ test('touch building taps preview and relocate, confirmation builds, and a pan s
     document: { getElementById(id) { if (!controls.has(id)) controls.set(id, {}); return controls.get(id); } },
     addEventListener() {}, performance: { now: () => 0 },
     selectedKind: 0, selectedDet: null, LEVEL_TOOL: 255, PLANT_TOOL: 254, PAINT_TOOL: 253, paintTool: { cancel() {}, down() {}, move() {}, hover() {}, up() {}, dragging: false }, zoneIdx: null, rallyPick: null, plantClick() {}, zoneClick() {}, rallyClick() {}, toggleMulti() {}, TOUCH_DRAG_PIXELS: 10,
-    PEN_SPACING: {}, penShape: 'line', penStart: null, pendingBattleOrder: null,
+    PEN_SPACING: {}, penShape: 'line', penStart: null, pendingBattleOrder: null, wallBrush: () => null, wallTools: { painting: false, preview: () => null, end() {} },
     penPreview: { clear() {} },
     rig: { touchConsumed: false },
     touchPreviewHit: () => false, showTouchTools() {}, cancelMarchPreview() {},

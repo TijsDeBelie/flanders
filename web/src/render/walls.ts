@@ -5,15 +5,17 @@ import { growIvy } from './ivy';
 import { batteryParts } from './battery';
 import { addSnow } from './snow';
 import { linkWalls, towerPosts, insideSide, GATE_HALF } from './wallgraph';
+import { WALL_TOP } from './wallposts';
 
 const S = 10;
 const TILE = 2;
-const HEIGHT = [2.4, 3.0, 3.8, 4.4];     // wall height by tier
+const HEIGHT = WALL_TOP;                 // wall height by tier
 /** Height of a gate's pillars by tier. The opening under the lintel is about 1.1 less: at least 4.3, so a mounted knight with a plume or a spearman with his spear up passes without his head going through the beam. */
 const gateTopOf = (t: number) => Math.max(HEIGHT[t] + 1.5 + t * 0.25, 5.4);
-const THICK = [0.8, 1.1, 1.5, 1.7];
+/** How thick a wall of each tier is drawn. Stone is broad enough for a real walk (the core's wall is a 2.4-wide obstacle, `wallnet.rs`): defenders stand two abreast behind the parapet. */
+const THICK = [0.8, 1.2, 2.2, 2.6];
 /** A rampart (wall option bit 4) is this many times as thick: a broad walk with room for a gun behind the parapet. */
-const RAMPART_WIDE = 2.1;
+const RAMPART_WIDE = 1.6;
 const RAMPART = 16, CROSSBOW = 32, GUN = 64, IVY = 128;   // the wall option bits: rampart, crossbow emplacement, gun emplacement, ivy (catalog.rs)
 const DEPTH = 2.4;                        // foundation below ground, hides slopes
 /** Distance from a point to the line segment (ax, az)-(bx, bz). */
@@ -365,7 +367,7 @@ export class Walls {
 
   /** A gateway: two pillars and a lintel across the opening, in the line of the wall (axis u). */
   private gate(b: Builder, x: number, z: number, ux: number, uz: number, tier: number, idx: number, opts = 0, shut = false) {
-    const start = b.pos.length / 9, H = HEIGHT[tier], pw = 0.72 + tier * 0.06, top = gateTopOf(tier), nx = -uz, nz = ux;
+    const start = b.pos.length / 9, H = HEIGHT[tier], pw = Math.max(0.72 + tier * 0.06, THICK[tier] / 2 + 0.12), top = gateTopOf(tier), nx = -uz, nz = ux;
     const gTop = Math.max(this.gy(x, z), this.gy(x + ux * GATE_HALF, z + uz * GATE_HALF), this.gy(x - ux * GATE_HALF, z - uz * GATE_HALF)) + top;   // one height for both pillars and the lintel, even on a slope
     for (const s of [-1, 1]) this.pillar(b, x + ux * GATE_HALF * s, z + uz * GATE_HALF * s, pw, top, tier, true, gTop, [ux, uz]);
     // lintel: a beam between the pillars, clear of the ground by about 2.9
