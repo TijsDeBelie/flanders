@@ -83,7 +83,7 @@ mod tests {
         let ns = nav_static(1337);
         let obst = w.obst();
         let walk = |a, b| w.walk_segment(&ns, &obst, a, b, members::FOOT_MARGIN, 1.6, false);
-        let paths = path_slots(&net, anchor, 12, 12, 1.25, walk);
+        let paths = path_slots(&net, anchor, 12, 12, 1.25, walk, |_| true);
         assert_eq!(paths.len(), 12);
         for path in paths {
             let p = path[0].wp;
@@ -136,8 +136,8 @@ mod tests {
         let units = [3, 0, 0, 0, 2, 1];
         let anchor = (31.0, 23.0);
         let ns = nav_static(w.seed);
-        let muster = w.muster_approaches(&ns, anchor, &units, 0.0, &[]);
-        let arrival = w.arrival_formation(&ns, anchor, 0.0, &units);
+        let muster = w.muster_approaches(&ns, anchor, &units, 0.0, &[], &[]);
+        let arrival = w.arrival_formation(&ns, anchor, 0.0, &units, &[]);
         for paths in [&muster, &arrival.approaches] {
             assert_eq!(paths.len(), 6);
             let slot = |i: usize| (paths[i][0].wp.x, paths[i][0].wp.y);
@@ -173,7 +173,7 @@ struct Slot {
 
 /// Find a single nearby entry, then fan from it along connected edges. Sample each edge in
 /// both directions as needed so a close dead end doesn't hide usable branches behind it.
-fn path_slots(net: &pathnet::Net, anchor: Point, count: usize, engine_start: usize, spacing: f32, walk: impl Fn(Point, Point) -> bool) -> Vec<Vec<FilePoint>> {
+fn path_slots(net: &pathnet::Net, anchor: Point, count: usize, engine_start: usize, spacing: f32, walk: impl Fn(Point, Point) -> bool, free: impl Fn(Point) -> bool) -> Vec<Vec<FilePoint>> {
     let mut entry = None;
     let mut entry_dist = ENTRY_REACH;
     for (i, edges) in net.adj.iter().enumerate() {
@@ -233,6 +233,7 @@ fn path_slots(net: &pathnet::Net, anchor: Point, count: usize, engine_start: usi
     let mut used = Vec::new();
     let mut paths = Vec::new();
     for slot in slots {
+        if !free(slot.point) { continue; }   // (another army's soldier stands there)
         let engine = used.len() >= engine_start;
         if used.iter().enumerate().any(|(i, &p)| {
             let gap = if engine && i >= engine_start { SIEGE_SPACING } else { spacing };
@@ -251,7 +252,9 @@ fn path_slots(net: &pathnet::Net, anchor: Point, count: usize, engine_start: usi
 }
 
 impl World {
-    pub(super) fn arrival_formation(&self, ns: &NavStatic, anchor: Point, heading: f32, units: &[u32; NK]) -> MarchFile {
+    /// Where an army that has arrived at `anchor` makes camp: a place for each soldier along the roads near it, or else on the open ground round it. `taken`: places other armies'
+    /// soldiers hold there, which are left to them, so two armies sent to the same spot camp side by side instead of on top of each other.
+    pub(super) fn arrival_formation(&self, ns: &NavStatic, anchor: Point, heading: f32, units: &[u32; NK], taken: &[Point]) -> MarchFile {
         let count = units.iter().sum::<u32>() as usize;
         if count < 2 { return MarchFile::default(); }
         let spacing = MarchFile::formation_spacing(units);
@@ -261,10 +264,11 @@ impl World {
         let walk = |a, b| self.walk_segment_with(ns, &obst, a, b, room, if room > 0.6 { 0.85 } else { 1.6 }, false, |x, y| terrain.height(self, x, y));
         if !walk(anchor, anchor) { return MarchFile::default(); }
         let engine_start = count - (units[4] + units[5]) as usize;
-        let mut approaches = path_slots(&self.net(), anchor, count, engine_start, spacing, walk);
+        let free = |p: Point| taken.iter().all(|&q| distance(p, q) >= spacing.max(1.25) * 0.94);
+        let mut approaches = path_slots(&self.net(), anchor, count, engine_start, spacing, walk, free);
         if approaches.len() < count {
             let occupied: Vec<_> = approaches.iter().map(|p| (p[0].wp.x, p[0].wp.y)).collect();
-            approaches.extend(self.muster_approaches(ns, anchor, units, heading, &occupied));
+            approaches.extend(self.muster_approaches(ns, anchor, units, heading, &occupied, taken));
         }
         if approaches.len() < 2 { return MarchFile::default(); }
         let mut file = MarchFile::default();

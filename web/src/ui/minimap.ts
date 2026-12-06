@@ -1,4 +1,11 @@
-import { HALF, NV, type Terrain } from '../render/terrain';
+import { HALF, NV, NVX, X_MAX, type Terrain } from '../render/terrain';
+
+/** The map is wider than it is tall since the Royal March (east to X_MAX): width over height. */
+export const MAP_ASPECT = (X_MAX + HALF) / (2 * HALF);
+/** The world point under a point of the map, given as fractions (0..1) of its width and height. */
+export const mapToWorld = (fx: number, fy: number): [number, number] => [-HALF + fx * (X_MAX + HALF), (fy - 0.5) * 2 * HALF];
+/** Rows of the core's fog of war (60 cells from north to south; its columns run from the west edge to the March's east edge). */
+const FOG_ROWS = 60;
 import { DEPOSIT } from '../data';
 
 export interface MapVillage { x: number; z: number; r: number; color: string; name?: string; mine?: boolean; buildings: { x: number; z: number; r: number; kind: number }[] }
@@ -14,19 +21,22 @@ export class Minimap {
   private fogSeen: Uint8Array | null = null;
   private static marks: Path2D[] | undefined;
 
+  /** The canvas's width in pixels (`S` is its height). */
+  private W: number;
   constructor(private canvas: HTMLCanvasElement, terrain: Terrain, private S = 190) {
-    canvas.width = canvas.height = S;
+    this.W = Math.round(S * MAP_ASPECT);
+    canvas.width = this.W; canvas.height = S;
     this.ctx = canvas.getContext('2d')!;
-    this.bg = document.createElement('canvas'); this.bg.width = this.bg.height = S;
+    this.bg = document.createElement('canvas'); this.bg.width = this.W; this.bg.height = S;
     this.paintBase(terrain);
   }
 
   paintBase(terrain: Terrain) {
-    const S = this.S, g = this.bg.getContext('2d')!, img = g.createImageData(S, S), H = terrain.base;
-    const at = (i: number, j: number) => H[Math.min(NV - 1, Math.max(0, j)) * NV + Math.min(NV - 1, Math.max(0, i))];
+    const S = this.S, W = this.W, g = this.bg.getContext('2d')!, img = g.createImageData(W, S), H = terrain.base;
+    const at = (i: number, j: number) => H[Math.min(NV - 1, Math.max(0, j)) * NVX + Math.min(NVX - 1, Math.max(0, i))];
     const k2 = Math.max(1, Math.round(S / 190) * 2);
-    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-      const i = Math.round((x / (S - 1)) * (NV - 1)), j = Math.round((y / (S - 1)) * (NV - 1)), h = at(i, j);
+    for (let y = 0; y < S; y++) for (let x = 0; x < W; x++) {
+      const i = Math.round((x / (W - 1)) * (NVX - 1)), j = Math.round((y / (S - 1)) * (NV - 1)), h = at(i, j);
       const shade = Math.max(-1, Math.min(1, (at(i - k2, j - k2) - at(i + k2, j + k2)) * 0.12));
       let r: number, gr: number, b: number;
       if (h < 0) { const d = Math.min(1, -h / 4); r = 46 - d * 14; gr = 104 - d * 26; b = 140 - d * 26; }
@@ -34,7 +44,7 @@ export class Minimap {
       else if (h < 28) { const t = h / 28; r = 96 + t * 40; gr = 138 + t * -4; b = 62 + t * 14; }
       else if (h < 62) { const t = (h - 28) / 34; r = 128 + t * 20; gr = 128 + t * 12; b = 110 + t * 30; }
       else { r = gr = b = 236; }
-      const k = 1 + shade * 0.35, o = (y * S + x) * 4;
+      const k = 1 + shade * 0.35, o = (y * W + x) * 4;
       img.data[o] = Math.min(255, r * k); img.data[o + 1] = Math.min(255, gr * k); img.data[o + 2] = Math.min(255, b * k); img.data[o + 3] = 255;
     }
     g.putImageData(img, 0, 0);
@@ -44,17 +54,17 @@ export class Minimap {
     const prev = this.fogSeen;
     if (prev && prev.length === fog.length) { let same = true; for (let i = 0; i < fog.length; i++) if (prev[i] !== fog[i]) { same = false; break; } if (same) return; }
     this.fogSeen = fog.slice();
-    const N = Math.round(Math.sqrt(fog.length));
-    if (this.fog.width !== N) this.fog.width = this.fog.height = N;
-    const g = this.fog.getContext('2d')!, img = g.createImageData(N, N);
-    for (let i = 0; i < N * N; i++) if (!fog[i]) { const o = i * 4; img.data[o] = 8; img.data[o + 1] = 10; img.data[o + 2] = 14; img.data[o + 3] = 158; }   // rgba(8,10,14,0.62)
+    const NY = FOG_ROWS, NX = Math.round(fog.length / NY);
+    if (this.fog.width !== NX || this.fog.height !== NY) { this.fog.width = NX; this.fog.height = NY; }
+    const g = this.fog.getContext('2d')!, img = g.createImageData(NX, NY);
+    for (let i = 0; i < NX * NY; i++) if (!fog[i]) { const o = i * 4; img.data[o] = 8; img.data[o + 1] = 10; img.data[o + 2] = 14; img.data[o + 3] = 158; }   // rgba(8,10,14,0.62)
     g.putImageData(img, 0, 0);
   }
 
   /** Mountain tunnels [x0, z0, x1, z1], drawn as short dashed lines. */
   tunnels: [number, number, number, number][] = [];
 
-  private p(x: number, z: number): [number, number] { return [((x + HALF) / (HALF * 2)) * this.S, ((z + HALF) / (HALF * 2)) * this.S]; }
+  private p(x: number, z: number): [number, number] { return [((x + HALF) / (X_MAX + HALF)) * this.W, ((z + HALF) / (HALF * 2)) * this.S]; }
 
   private static tint(kind: number, base: string): string {
     if (kind === 15) return '#ffd34d';                       // town hall
@@ -102,7 +112,7 @@ export class Minimap {
       c.restore();
     }
     // the fog of war: ground nobody has seen is dimmed
-    if (o.fog) { this.paintFog(o.fog); c.imageSmoothingEnabled = false; c.drawImage(this.fog, 0, 0, S, S); c.imageSmoothingEnabled = true; }
+    if (o.fog) { this.paintFog(o.fog); c.imageSmoothingEnabled = false; c.drawImage(this.fog, 0, 0, this.W, S); c.imageSmoothingEnabled = true; }
     if (o.view && o.view.length === 4) {
       c.strokeStyle = '#ffffffcc'; c.lineWidth = big ? 2 : 1.2; c.beginPath();
       o.view.forEach((q, i) => { const [x, y] = this.p(q.x, q.z); i ? c.lineTo(x, y) : c.moveTo(x, y); }); c.closePath(); c.stroke();

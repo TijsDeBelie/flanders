@@ -10,9 +10,18 @@ import { renderedRiverAt, riverFootprint, riverGrid, riverStageAt, seaGrid, tria
 
 export const HALF = 1200;
 export const STEP = 2.5;
-export const NV = Math.round((HALF * 2) / STEP) + 1; // vertices per side
-/** Cells per side of a ground chunk (the grid's 960 cells make 15 x 15 chunks). */
+export const NV = Math.round((HALF * 2) / STEP) + 1; // vertices from north to south, and from west to east on the old map (x up to HALF)
+/** The east edge of the map: the Royal March (docs/FEUDAL-PLAN.md 3.4.6) lies east of the old map, from x = HALF to here. */
+export const X_MAX = 3000;
+/** Vertices from west to east over the whole map, old land and March: the grid is NVX x NV, rows of NVX. The first NV columns are the old map's. */
+export const NVX = Math.round((X_MAX + HALF) / STEP) + 1;
+/** The March's columns (NV .. NVX - 1), which the page loads after the old map (`Terrain.loadEast`): it starts at this x. */
+export const EAST_X0 = -HALF + NV * STEP;
+export const EAST_COLS = NVX - NV;
+/** Cells per side of a ground chunk (the old map's 960 cells make 15 x 15 chunks, the March's 720 another 12 columns of them). */
 export const CHUNK = 64;
+/** Is (x, z) on the map (old land or March)? */
+export const onMap = (x: number, z: number, margin = 0) => x >= -HALF + margin && x <= X_MAX - margin && Math.abs(z) <= HALF - margin;
 
 /** The index buffers of a chunk of `n` x `n` cells laid out (n + 1) vertices to a row: every cell, every second, every fourth. Local indices, so 16 bits are enough,
  *  and one set serves every chunk. */
@@ -104,28 +113,55 @@ export class Terrain {
   private tide = { value: 0 };
   readonly waterTex = waterNormalTexture();
 
-  /** `rawLand` interleaves ground heights and river surface levels from the core. */
+  /** Columns of the grid loaded so far: NV (the old map) until `loadEast` brings the March's, then NVX. Until then the March is open sea. */
+  private cols = NV;
+  get eastLoaded() { return this.cols === NVX; }
+  private groundMat: THREE.MeshStandardMaterial;
+
+  /** `rawLand` interleaves ground heights and river surface levels from the core: the old map's NV x NV vertices. The March comes later (`loadEast`). */
   constructor(seed: bigint, rawLand?: Float32Array) {
     const raw = rawLand ?? terrain_land_rows(seed, -HALF, -HALF, NV, STEP, 0, NV);
-    this.base = new Float32Array(NV * NV);
-    this.heights = new Float32Array(NV * NV); this.heightBits = new Uint32Array(this.heights.buffer);
-    this.riverStages = new Float32Array(NV * NV);
-    for (let k = 0; k < this.base.length; k++) {
-      this.base[k] = this.heights[k] = raw[k * 2];
-      this.riverStages[k] = raw[k * 2 + 1];
+    this.base = new Float32Array(NVX * NV).fill(-9);
+    this.heights = new Float32Array(NVX * NV).fill(-9); this.heightBits = new Uint32Array(this.heights.buffer);
+    this.riverStages = new Float32Array(NVX * NV);
+    for (let j = 0; j < NV; j++) for (let i = 0; i < NV; i++) {
+      const k = j * NVX + i, r = j * NV + i;
+      this.base[k] = this.heights[k] = raw[r * 2];
+      this.riverStages[k] = raw[r * 2 + 1];
     }
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, map: grainTexture(), roughness: 0.96, metalness: 0 });
+    const mat = this.groundMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: grainTexture(), roughness: 0.96, metalness: 0 });
     patchGround(mat, groundDetailTexture(), this.paint, this.wear);
     addSnow(mat);   // (after the ground's own patch: see snow.ts)
     this.mesh = new THREE.Group();
-    const S = CHUNK + 1;   // vertices per chunk side
     this.chunkLods = chunkIndices(CHUNK);
-    for (let j0 = 0, cj = 0; j0 < NV - 1; j0 += CHUNK, cj++) for (let i0 = 0, ci = 0; i0 < NV - 1; i0 += CHUNK, ci++) {
-      const i1 = Math.min(NV - 1, i0 + CHUNK), j1 = Math.min(NV - 1, j0 + CHUNK);
+    this.addChunks(0, NV - 1);
+    this.updateRegion(0, 0, NV - 1, NV - 1);
+    this.fitChunks(0, 0, NV - 1, NV - 1);
+
+    this.heightData = new Uint16Array(NVX * NV);
+    this.heightTex = new THREE.DataTexture(this.heightData, NVX, NV, THREE.RedFormat, THREE.HalfFloatType);
+    this.heightTex.minFilter = this.heightTex.magFilter = THREE.NearestFilter; this.heightTex.generateMipmaps = false;
+    setGround(this.heightTex, HALF, STEP, NV, NVX);   // (walls read the ground's height for the grime at their foot: snow.ts)
+    this.uploadHeights();
+    // The sea extends past the camera's far plane and leaves room for each river surface.
+    const footprint = this.riverCells = riverFootprint(this.riverStages, NV, NVX);
+    this.water = new THREE.Mesh(waterGeometry(seaGrid(footprint, NV, STEP, 6000, NVX)), this.makeWaterMaterial('sea'));
+    this.riverMaterial = this.makeWaterMaterial('river');
+    this.addRivers(this.chunks);
+    // none of the ground or river water moves (heights change in the vertex data, not the transforms): frozen, the 225 chunks no longer recompute their matrices every frame
+    freeze(this.mesh, this.riverWater); for (const { mesh } of this.chunks) freeze(mesh);
+  }
+
+  /** Chunks for the columns a0..a1 of the grid (a0 on a chunk boundary), every row. */
+  private addChunks(a0: number, a1: number) {
+    const S = CHUNK + 1;   // vertices per chunk side
+    const added: typeof this.chunks = [];
+    for (let j0 = 0, cj = 0; j0 < NV - 1; j0 += CHUNK, cj++) for (let i0 = a0, ci = a0 / CHUNK; i0 < a1; i0 += CHUNK, ci++) {
+      const i1 = Math.min(a1, i0 + CHUNK), j1 = Math.min(NV - 1, j0 + CHUNK);
       // world positions (x and z fixed; the height is filled in by `updateRegion`) and the texture coordinates the one big plane used to have
       const pos = new Float32Array(S * S * 3), uv = new Float32Array(S * S * 2), U = HALF * 0.4583;
       for (let lj = 0; lj < S; lj++) for (let li = 0; li < S; li++) {
-        const i = Math.min(NV - 1, i0 + li), j = Math.min(NV - 1, j0 + lj), k = lj * S + li;
+        const i = Math.min(a1, i0 + li), j = Math.min(NV - 1, j0 + lj), k = lj * S + li;
         pos[k * 3] = -HALF + i * STEP; pos[k * 3 + 2] = -HALF + j * STEP;
         uv[k * 2] = i / (NV - 1) * U; uv[k * 2 + 1] = (1 - j / (NV - 1)) * U;
       }
@@ -134,31 +170,44 @@ export class Terrain {
       for (const a of [pa, na, ca]) a.setUsage(THREE.DynamicDrawUsage);
       g.setAttribute('position', pa); g.setAttribute('normal', na); g.setAttribute('color', ca); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
       g.setIndex(this.chunkLods[0]);
-      const m = new THREE.Mesh(g, mat); m.receiveShadow = true; this.mesh.add(m);
+      const m = new THREE.Mesh(g, this.groundMat); m.receiveShadow = true; this.mesh.add(m);
       const c = { mesh: m, i0, j0, i1, j1, lod: 0, cx: -HALF + ((i0 + i1) / 2) * STEP, cz: -HALF + ((j0 + j1) / 2) * STEP, pos: pa, nor: na, col: ca };
-      this.chunks.push(c); (this.chunkAt[cj] ??= [])[ci] = c;
+      this.chunks.push(c); added.push(c); (this.chunkAt[cj] ??= [])[ci] = c;
     }
-    this.updateRegion(0, 0, NV - 1, NV - 1);
-    this.fitChunks(0, 0, NV - 1, NV - 1);
+    return added;
+  }
 
-    this.heightData = new Uint16Array(NV * NV);
-    this.heightTex = new THREE.DataTexture(this.heightData, NV, NV, THREE.RedFormat, THREE.HalfFloatType);
-    this.heightTex.minFilter = this.heightTex.magFilter = THREE.NearestFilter; this.heightTex.generateMipmaps = false;
-    setGround(this.heightTex, HALF, STEP, NV);   // (walls read the ground's height for the grime at their foot: snow.ts)
-    this.uploadHeights();
-    // The sea extends past the camera's far plane and leaves room for each river surface.
-    const footprint = this.riverCells = riverFootprint(this.riverStages, NV);
-    this.water = new THREE.Mesh(waterGeometry(seaGrid(footprint, NV, STEP, 6000)), this.makeWaterMaterial('sea'));
-    this.riverMaterial = this.makeWaterMaterial('river');
-    for (const { i0, j0, i1, j1 } of this.chunks) {
-      const surface = riverGrid(this.riverStages, footprint, NV, STEP, i0, j0, i1, j1);
+  private addRivers(chunks: typeof this.chunks) {
+    for (const { i0, j0, i1, j1 } of chunks) {
+      const surface = riverGrid(this.riverStages, this.riverCells, NV, STEP, i0, j0, i1, j1, NVX);
       if (surface.indices.length === 0) continue;
       const river = new THREE.Mesh(waterGeometry(surface), this.riverMaterial);
       river.renderOrder = this.water.renderOrder + 1;
       this.riverWater.add(freeze(river));
     }
-    // none of the ground or river water moves (heights change in the vertex data, not the transforms): frozen, the 225 chunks no longer recompute their matrices every frame
-    freeze(this.mesh, this.riverWater); for (const { mesh } of this.chunks) freeze(mesh);
+  }
+
+  /** The Royal March: `raw` is its EAST_COLS x NV vertices (heights and river stages interleaved, as the core's `terrain_land_rows` from EAST_X0 gives them). Until
+   *  this is called the March is open sea; its ground is cut into chunks like the old map's, drawn coarse when far (`setLod`) and culled when off screen. */
+  loadEast(raw: Float32Array) {
+    if (this.eastLoaded) return;
+    for (let j = 0; j < NV; j++) for (let e = 0; e < EAST_COLS; e++) {
+      const k = j * NVX + NV + e, r = j * EAST_COLS + e;
+      this.base[k] = this.heights[k] = raw[r * 2];
+      this.riverStages[k] = raw[r * 2 + 1];
+    }
+    this.cols = NVX;
+    const added = this.addChunks(NV - 1, NVX - 1);
+    for (const { mesh } of added) freeze(mesh);
+    this.updateRegion(NV - 2, 0, NVX - 1, NV - 1);
+    this.fitChunks(NV - 1, 0, NVX - 1, NV - 1);
+    for (let j = 0; j < NV; j++) this.dirtyHeightRows.set(j, [NV - 1, NVX - 1]);
+    this.uploadHeights(this.heightAt0);
+    // the sea leaves room for the March's river now, and the March's chunks get their river water
+    this.riverCells = riverFootprint(this.riverStages, NV, NVX);
+    const old = this.water.geometry; this.water.geometry = waterGeometry(seaGrid(this.riverCells, NV, STEP, 6000, NVX)); old.dispose();
+    this.addRivers(added);
+    this.onHeightChange?.(EAST_X0 - STEP, -HALF, X_MAX, HALF);
   }
 
   /** A water surface material: shaded by how deep the water is over the ground (see water.ts). The sea and the water of the moats share it. Reflections are kept gentle: a
@@ -170,7 +219,7 @@ export class Terrain {
       depthFunc: solid ? THREE.LessEqualDepth : THREE.LessDepth,
       normalMap: this.waterTex, normalScale: new THREE.Vector2(0.7, 0.7), clearcoat: 0.35, clearcoatRoughness: 0.22, envMapIntensity: 0.8,
     });
-    patchWater(wm, { heightTex: this.heightTex, half: HALF, step: STEP, nv: NV }, surface, this.waterTime, this.tide);
+    patchWater(wm, { heightTex: this.heightTex, half: HALF, step: STEP, nv: NV, nvx: NVX }, surface, this.waterTime, this.tide);
     return wm;
   }
 
@@ -234,9 +283,9 @@ export class Terrain {
     return null;
   }
 
-  riverSurfaceAt(x: number, z: number) { return riverStageAt(this.riverStages, NV, STEP, x, z); }
+  riverSurfaceAt(x: number, z: number) { return riverStageAt(this.riverStages, NV, STEP, x, z, NVX); }
   renderedWaterAt(x: number, z: number, tide = this.tide.value) {
-    return renderedRiverAt(this.riverStages, this.riverCells, NV, STEP, x, z, tide);
+    return renderedRiverAt(this.riverStages, this.riverCells, NV, STEP, x, z, tide, NVX);
   }
 
   /** Is this spot under water with no bridge or lowered drawbridge deck over it? */
@@ -257,7 +306,7 @@ export class Terrain {
       for (let k = 0; k < this.heights.length; k++) this.heightData[k] = THREE.DataUtils.toHalfFloat(this.heights[k]);
     } else {
       for (const [row, [lo, hi]] of this.dirtyHeightRows) {
-        for (let k = row * NV + lo; k <= row * NV + hi; k++) this.heightData[k] = THREE.DataUtils.toHalfFloat(this.heights[k]);
+        for (let k = row * NVX + lo; k <= row * NVX + hi; k++) this.heightData[k] = THREE.DataUtils.toHalfFloat(this.heights[k]);
       }
     }
     this.dirtyHeightRows.clear(); this.heightTex.needsUpdate = true; this.heightAt0 = t;
@@ -280,8 +329,8 @@ export class Terrain {
 
   /** The ground's vertex colour nearest (x, z) (linear, as the shader gets it before its own detail). */
   groundColour(x: number, z: number, out: THREE.Color) {
-    const i = Math.min(NV - 1, Math.max(0, Math.round((x + HALF) / STEP))), j = Math.min(NV - 1, Math.max(0, Math.round((z + HALF) / STEP)));
-    const last = this.chunkAt.length - 1, c = this.chunkAt[Math.min(last, Math.floor(j / CHUNK))][Math.min(last, Math.floor(i / CHUNK))];
+    const i = Math.min(this.cols - 1, Math.max(0, Math.round((x + HALF) / STEP))), j = Math.min(NV - 1, Math.max(0, Math.round((z + HALF) / STEP)));
+    const lastJ = this.chunkAt.length - 1, row = this.chunkAt[Math.min(lastJ, Math.floor(j / CHUNK))], c = row[Math.min(row.length - 1, Math.floor(i / CHUNK))];
     const o = ((j - c.j0) * (CHUNK + 1) + (i - c.i0)) * 3, a = c.col.array as Float32Array;
     return out.setRGB(a[o], a[o + 1], a[o + 2]);
   }
@@ -298,13 +347,14 @@ export class Terrain {
 
   /** Recompute vertices in grid index rectangle [i0,i1]x[j0,j1] from heights (and refresh colours/normals). */
   updateRegion(i0: number, j0: number, i1: number, j1: number) {
-    i0 = Math.max(0, i0); j0 = Math.max(0, j0); i1 = Math.min(NV - 1, i1); j1 = Math.min(NV - 1, j1);
+    const cols = this.cols;
+    i0 = Math.max(0, i0); j0 = Math.max(0, j0); i1 = Math.min(cols - 1, i1); j1 = Math.min(NV - 1, j1);
     const H = this.heights;
-    const at = (i: number, j: number) => H[Math.min(NV - 1, Math.max(0, j)) * NV + Math.min(NV - 1, Math.max(0, i))];
+    const at = (i: number, j: number) => H[Math.min(NV - 1, Math.max(0, j)) * NVX + Math.min(cols - 1, Math.max(0, i))];
     const col = new THREE.Color();
-    const S = CHUNK + 1, last = this.chunkAt.length - 1;
+    const S = CHUNK + 1, last = this.chunkAt.length - 1, lastI = this.chunkAt[0].length - 1;
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const k = j * NV + i, h = H[k];
+      const k = j * NVX + i, h = H[k];
       const nx = at(i - 1, j) - at(i + 1, j), nz = at(i, j - 1) - at(i, j + 1);
       const invLength = 1 / Math.sqrt(nx * nx + 4 * STEP * STEP + nz * nz), ny = 2 * STEP * invLength;
       const slope = 1 - ny; // 0 flat
@@ -342,10 +392,12 @@ export class Terrain {
       if (diff > 0.04) col.lerp(dirt, THREE.MathUtils.smoothstep(diff + noise * 0.25, 0.3, 1.4) * 0.8);
       // into every chunk that holds this vertex (one, or two or four on a seam between chunks)
       const cr = col.r * 1.18, cg = col.g * 1.18, cb = col.b * 1.18, nX = nx * invLength, nZ = nz * invLength;
-      const ciHi = Math.min(last, Math.floor(i / CHUNK)), cjHi = Math.min(last, Math.floor(j / CHUNK));
+      const ciHi = Math.min(lastI, Math.floor(i / CHUNK)), cjHi = Math.min(last, Math.floor(j / CHUNK));
       const ciLo = i % CHUNK === 0 && i > 0 ? ciHi - 1 : ciHi, cjLo = j % CHUNK === 0 && j > 0 ? cjHi - 1 : cjHi;
       for (let cj = cjLo; cj <= cjHi; cj++) for (let ci = ciLo; ci <= ciHi; ci++) {
-        const c = this.chunkAt[cj][ci], li = i - c.i0, lj = j - c.j0;
+        const c = this.chunkAt[cj][ci];
+        if (!c) continue;
+        const li = i - c.i0, lj = j - c.j0;
         if (li < 0 || lj < 0 || li >= S || lj >= S) continue;
         const o = (lj * S + li) * 3;
         (c.pos.array as Float32Array)[o + 1] = h;
@@ -381,7 +433,7 @@ export class Terrain {
   private fitChunks(i0: number, j0: number, i1: number, j1: number) {
     for (const c of this.chunks) {
       if (c.i1 < i0 || c.i0 > i1 || c.j1 < j0 || c.j0 > j1) continue;
-      let lo = 1e9, hi = -1e9; for (let j = c.j0; j <= c.j1; j++) for (let i = c.i0; i <= c.i1; i++) { const h = this.heights[j * NV + i]; if (h < lo) lo = h; if (h > hi) hi = h; }
+      let lo = 1e9, hi = -1e9; for (let j = c.j0; j <= c.j1; j++) for (let i = c.i0; i <= c.i1; i++) { const h = this.heights[j * NVX + i]; if (h < lo) lo = h; if (h > hi) hi = h; }
       const w = (c.i1 - c.i0) * STEP, d = (c.j1 - c.j0) * STEP, cx = -HALF + (c.i0 + c.i1) / 2 * STEP, cz = -HALF + (c.j0 + c.j1) / 2 * STEP;
       c.mesh.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, (lo + hi) / 2, cz), Math.hypot(w / 2, d / 2, (hi - lo) / 2) + 1);
     }
@@ -397,13 +449,13 @@ export class Terrain {
     this.clearPreview();
     const i0 = Math.floor((x0 + HALF) / STEP), i1 = Math.ceil((x1 + HALF) / STEP);
     const j0 = Math.floor((z0 + HALF) / STEP), j1 = Math.ceil((z1 + HALF) / STEP);
-    const a = Math.max(0, i0), b = Math.max(0, j0), c = Math.min(NV - 1, i1), d = Math.min(NV - 1, j1);
+    const a = Math.max(0, i0), b = Math.max(0, j0), c = Math.min(this.cols - 1, i1), d = Math.min(NV - 1, j1);
     if (c < a || d < b) return;
     const nx = c - a + 1, ny = d - b + 1;
     const out = world.terrain_region(-HALF + a * STEP, -HALF + b * STEP, nx, ny, STEP);
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-      const k = (b + j) * NV + (a + i);
+      const k = (b + j) * NVX + (a + i);
       const x = -HALF + (a + i) * STEP, z = -HALF + (b + j) * STEP;
       if (others.length) { const own = (x - cx) ** 2 + (z - cz) ** 2; if (others.some(o => (x - o.x) ** 2 + (z - o.z) ** 2 < own)) continue; }
       const height = out[j * nx + i];
@@ -426,13 +478,13 @@ export class Terrain {
   setPreview(x: number, z: number, inner: number, padH: number) {
     this.clearPreview();
     const outer = inner + 3.5;
-    const i0 = Math.max(0, Math.floor((x - outer + HALF) / STEP)), i1 = Math.min(NV - 1, Math.ceil((x + outer + HALF) / STEP));
+    const i0 = Math.max(0, Math.floor((x - outer + HALF) / STEP)), i1 = Math.min(this.cols - 1, Math.ceil((x + outer + HALF) / STEP));
     const j0 = Math.max(0, Math.floor((z - outer + HALF) / STEP)), j1 = Math.min(NV - 1, Math.ceil((z + outer + HALF) / STEP));
     const saved = new Map<number, number>();
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const vx = -HALF + i * STEP, vz = -HALF + j * STEP, d = Math.hypot(vx - x, vz - z);
       if (d >= outer) continue;
-      const k = j * NV + i, t = Math.min(1, Math.max(0, (d - inner) / (outer - inner))), w = 1 - t * t * (3 - 2 * t);
+      const k = j * NVX + i, t = Math.min(1, Math.max(0, (d - inner) / (outer - inner))), w = 1 - t * t * (3 - 2 * t);
       saved.set(k, this.heights[k]); this.heights[k] = this.heights[k] + (padH - this.heights[k]) * w;
     }
     this.preview = saved; this.previewBox = [i0, j0, i1, j1];
@@ -449,32 +501,32 @@ export class Terrain {
   /** Drop all building pads (used when a village moves to a new origin). */
   /** The natural (unedited) height at a point: sea and lakes are where this is below zero. */
   baseAt(x: number, z: number) {
-    const i = Math.min(NV - 1, Math.max(0, Math.round((x + HALF) / STEP))), j = Math.min(NV - 1, Math.max(0, Math.round((z + HALF) / STEP)));
-    return this.base[j * NV + i];
+    const i = Math.min(NVX - 1, Math.max(0, Math.round((x + HALF) / STEP))), j = Math.min(NV - 1, Math.max(0, Math.round((z + HALF) / STEP)));
+    return this.base[j * NVX + i];
   }
 
   resetPads() {
-    this.preview = this.previewBox = null; this.heights.set(this.base); this.updateRegion(0, 0, NV - 1, NV - 1);
-    for (let j = 0; j < NV; j++) this.dirtyHeightRows.set(j, [0, NV - 1]);
-    this.onHeightChange?.(-HALF, -HALF, HALF, HALF);
+    this.preview = this.previewBox = null; this.heights.set(this.base); this.updateRegion(0, 0, NVX - 1, NV - 1);
+    for (let j = 0; j < NV; j++) this.dirtyHeightRows.set(j, [0, NVX - 1]);
+    this.onHeightChange?.(-HALF, -HALF, X_MAX, HALF);
   }
 
   /** Height on the same two triangles the renderer uses, optionally ignoring a temporary placement preview. */
   heightAt(x: number, z: number, committed = false) {
     const fx = (x + HALF) / STEP, fz = (z + HALF) / STEP;
-    const i = Math.min(NV - 2, Math.max(0, Math.floor(fx))), j = Math.min(NV - 2, Math.max(0, Math.floor(fz)));
+    const i = Math.min(NVX - 2, Math.max(0, Math.floor(fx))), j = Math.min(NV - 2, Math.max(0, Math.floor(fz)));
     const tx = Math.min(1, Math.max(0, fx - i)), tz = Math.min(1, Math.max(0, fz - j)), H = this.heights;
-    const p = committed ? this.preview : null, k = j * NV + i;
-    const a = p?.get(k) ?? H[k], b = p?.get(k + 1) ?? H[k + 1], c = p?.get(k + NV) ?? H[k + NV], d = p?.get(k + NV + 1) ?? H[k + NV + 1];
+    const p = committed ? this.preview : null, k = j * NVX + i;
+    const a = p?.get(k) ?? H[k], b = p?.get(k + 1) ?? H[k + 1], c = p?.get(k + NVX) ?? H[k + NVX], d = p?.get(k + NVX + 1) ?? H[k + NVX + 1];
     return triangleHeight(a, b, c, d, tx, tz);
   }
 
   /** A fingerprint of the ground heights that `heightAt` reads for points in this rectangle: it is the same until some height there changes. */
   heightsHash(x0: number, z0: number, x1: number, z1: number): number {
-    const i0 = Math.max(0, Math.floor((x0 + HALF) / STEP) - 1), i1 = Math.min(NV - 1, Math.floor((x1 + HALF) / STEP) + 2);
+    const i0 = Math.max(0, Math.floor((x0 + HALF) / STEP) - 1), i1 = Math.min(NVX - 1, Math.floor((x1 + HALF) / STEP) + 2);
     const j0 = Math.max(0, Math.floor((z0 + HALF) / STEP) - 1), j1 = Math.min(NV - 1, Math.floor((z1 + HALF) / STEP) + 2);
     const bits = this.heightBits; let h = 0x811c9dc5;
-    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) h = Math.imul(h ^ bits[j * NV + i], 0x01000193);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) h = Math.imul(h ^ bits[j * NVX + i], 0x01000193);
     return h >>> 0;
   }
 
@@ -486,7 +538,7 @@ export class Terrain {
     let above = true;
     for (; t < max; t += 1.5) {
       ray.at(t, p);
-      if (Math.abs(p.x) > HALF || Math.abs(p.z) > HALF) { prev = t; continue; }
+      if (!onMap(p.x, p.z)) { prev = t; continue; }
       const h = this.heightAt(p.x, p.z, true);
       if (p.y < h) { above = false; break; }
       prev = t;

@@ -15,6 +15,7 @@ import { growIvy, type IvyFace } from './ivy';
 import { chamferBox, bevelFor } from './chamfer';
 import { addSnow, keepSnow, type PatchFn } from './snow';
 import { groundMaterial } from './groundtex';
+import { wallTowers } from './wallgraph';
 
 // ---------- procedural textures & materials ----------
 const TILE = 2; // one texture repeat covers 2 world units
@@ -171,6 +172,8 @@ class B {
   }
   /** The flags of the other cities (the embassy flies one for each). */
   foreign: Flag[] = [];
+  /** A tower standing in a wall: only its top is built (see `tower`). */
+  inWall = false;
   constructor(public t: number, public banner: number, public flagDesign?: Flag, public roof = 0) {}
   /** Bake cheap ambient occlusion into vertex colours: darker near the ground and on undersides (eaves, overhangs), lighter on top. */
   private shade(geo: THREE.BufferGeometry, baseY: number) {
@@ -466,29 +469,35 @@ const tower: Model = b => {
   const t = b.t, m = M();
   const door = (z: number, w = 1.0, h = 1.9) => { b.box(w, h, 0.35, m.door, 0, 0, z); b.box(w + 0.35, 0.25, 0.45, m.darkstone, 0, h, z); for (const s of [-1, 1]) b.box(0.15, h, 0.42, m.darkstone, s * (w / 2 + 0.08), 0, z); };
   const parapet = (r: number, y: number, mat: THREE.Material, n = 10) => { for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2; b.box(0.55, 0.6, 0.45, mat, Math.cos(a) * r, y, Math.sin(a) * r, -a); } };
+  // a tower standing in a wall (b.inWall) is its top alone: the platform or walkway, its parapet and roof, at the same heights; the wall's own masonry rises under it
+  // to TOWER_FLOOR (render/walls.ts), so there are no legs, ladder, door or lower body
+  const low = !b.inWall;
   if (t === 0) {
-    for (const [x, z] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) b.box(0.3, 5.2, 0.3, m.log, x, -0.2, z);
+    if (low) for (const [x, z] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) b.box(0.3, 5.2, 0.3, m.log, x, -0.2, z);
     b.box(2.9, 0.3, 2.9, m.wood, 0, 4.9, 0);
     for (const [x, z, w, d] of [[0, 1.4, 2.9, 0.15], [0, -1.4, 2.9, 0.15], [1.4, 0, 0.15, 2.9], [-1.4, 0, 0.15, 2.9]]) b.box(w, 0.9, d, m.wood, x, 5.2, z);
     b.slot('roof', { shape: 'pyramid', w: 3.6, y: 6.8, h: 1.6 }, () => b.pyramid(3.6, 3.6, 1.6, m.thatch, 0, 6.8, 0));
     for (const [x, z] of [[-1.3, -1.3], [1.3, -1.3], [-1.3, 1.3], [1.3, 1.3]]) b.box(0.15, 1.6, 0.15, m.log, x, 5.2, z);
-    b.box(1.8, 1.9, 0.12, m.door, 0, 0, 0.98);                                            // boarded door between the front legs
-    for (const s of [-0.35, 0.35]) b.box(0.08, 5.0, 0.08, m.darkwood, s, 0, 1.6);         // ladder up to the platform
-    for (let y = 0.4; y < 4.9; y += 0.5) b.box(0.7, 0.06, 0.06, m.darkwood, 0, y, 1.6);
+    if (low) {
+      b.box(1.8, 1.9, 0.12, m.door, 0, 0, 0.98);                                            // boarded door between the front legs
+      for (const s of [-0.35, 0.35]) b.box(0.08, 5.0, 0.08, m.darkwood, s, 0, 1.6);         // ladder up to the platform
+      for (let y = 0.4; y < 4.9; y += 0.5) b.box(0.7, 0.06, 0.06, m.darkwood, 0, y, 1.6);
+    }
   } else if (t === 1) {
-    b.cyl(1.7, 1.9, 4.6, m.stone, 0, -0.2, 0, 14); b.cyl(2.1, 2.1, 0.4, m.darkwood, 0, 4.2, 0, 14);
+    if (low) b.cyl(1.7, 1.9, 4.6, m.stone, 0, -0.2, 0, 14);
+    b.cyl(2.1, 2.1, 0.4, m.darkwood, 0, 4.2, 0, 14);
     parapet(1.95, 4.6, m.wood, 12);
     for (const [x, z] of [[-1.5, -1.5], [1.5, -1.5], [-1.5, 1.5], [1.5, 1.5]]) b.box(0.16, 1.8, 0.16, m.log, x, 4.6, z);
     b.slot('roof', { shape: 'pyramid', w: 4.4, y: 6.4, h: 1.7 }, () => b.pyramid(4.4, 4.4, 1.7, m.tile, 0, 6.4, 0));
-    door(2.0); b.window(0, 3.0, 1.74, 0, 0.3, 0.6);
+    if (low) { door(2.0); b.window(0, 3.0, 1.74, 0, 0.3, 0.6); }
   } else {
     const r = t === 2 ? 1.8 : 2.2, H = t === 2 ? 7.2 : 9;
-    b.cyl(r, r + 0.35, H, m.stone, 0, -0.3, 0, 16); b.cyl(r + 0.35, r + 0.45, 0.5, m.darkstone, 0, H - 0.4, 0, 16);
+    if (low) b.cyl(r, r + 0.35, H, m.stone, 0, -0.3, 0, 16);
+    b.cyl(r + 0.35, r + 0.45, 0.5, m.darkstone, 0, H - 0.4, 0, 16);
     parapet(r + 0.3, H + 0.1, m.stone);
     b.cyl(r * 0.6, r * 0.7, 1.2, m.stone, 0, H, 0, 12);   // a stair turret in the middle; the ring round it is the walkway
     b.slot('roof', { shape: 'cone', r: r * 0.75, y: H + 1.2, h: 2.2, flag: t === 3 ? 1 : 0 }, () => { b.cone(r * 0.75, 2.2, m.slate, 0, H + 1.2, 0, 12); if (t === 3) b.flag(0, H + 3, 0, 2.2); });
-    door(r + 0.3, 1.1, 2.1);
-    for (const y of [3.6, 5.2]) b.window(0, y, r + 0.12, 0, 0.35, 0.8);
+    if (low) { door(r + 0.3, 1.1, 2.1); for (const y of [3.6, 5.2]) b.window(0, y, r + 0.12, 0, 0.35, 0.8); }
   }
 };
 
@@ -1623,8 +1632,8 @@ export class BuildingModel {
   private opts = 0;
   private variant: number;
 
-  constructor(readonly kind: number, readonly tier: number, private banner = 0x2f5fa8, readonly seed = 0, private flag?: Flag, private baked = true, private foreign: Flag[] = [], private roof = 0) {
-    const b = new B(tier, banner, flag, roof); b.foreign = foreign;
+  constructor(readonly kind: number, readonly tier: number, private banner = 0x2f5fa8, readonly seed = 0, private flag?: Flag, private baked = true, private foreign: Flag[] = [], private roof = 0, readonly inWall = false) {
+    const b = new B(tier, banner, flag, roof); b.foreign = foreign; b.inWall = inWall;
     MODELS[kind](b);
     b.g.updateMatrixWorld(true);
     const solid: THREE.Box3[] = [], all = new THREE.Box3();
@@ -1735,8 +1744,8 @@ export class BuildingModel {
   dispose() { for (const slot of this.detached) this.slots.get(slot)?.traverse(o => { (o as THREE.Mesh).geometry?.dispose(); }); this.detached.clear(); }
 }
 
-export function buildModel(kind: number, tier: number, banner = 0x2f5fa8, seed = 0, opts = 0, flag?: Flag, baked = true, foreign: Flag[] = [], roof = 0) {
-  const m = new BuildingModel(kind, tier, banner, seed, flag, baked, foreign, roof);
+export function buildModel(kind: number, tier: number, banner = 0x2f5fa8, seed = 0, opts = 0, flag?: Flag, baked = true, foreign: Flag[] = [], roof = 0, inWall = false) {
+  const m = new BuildingModel(kind, tier, banner, seed, flag, baked, foreign, roof, inWall);
   m.setOptions(opts);
   return m.group;
 }
@@ -2260,6 +2269,8 @@ export class VillageView {
   /** New buildings pop into place with a little overshoot once the village has finished loading. */
   animateNew = false;
   private items = new Map<number, Item>();
+  /** The towers standing in a wall (by building index): drawn as their top alone, on the wall base render/walls.ts builds under them. */
+  private inWall = new Set<number>();
   get isBatched() { return this.dirtyCells.size === 0; }
   constructor(private banner: number, private shoreWater?: (x: number, z: number, rot: number) => number,
     private groundAt?: (x: number, z: number) => number) {}
@@ -2292,10 +2303,13 @@ export class VillageView {
 
   /** flat = World.buildings_flat() (stride 8). Returns discs [x, z, r] that should be cleared of trees. */
   sync(flat: Float32Array, radii: number[], health?: Float32Array, options?: ArrayLike<number>) {
+    // a tower in a wall is its top alone (no legs, ladder or lower body) on a block of that wall up to its platform (render/walls.ts); it is told apart in its signature, so it is
+    // built again when the walls beside it come or go
+    this.inWall = new Set(wallTowers(flat).keys());
     const n = flat.length / 10, clear: { x: number; z: number; r: number }[] = [];
     // A building is told from the others by what it is (kind, tier, place, turn), not by its index: the core's list shifts when one is pulled down, burnt or lost in a raid, and every later
     // building would otherwise look new and play its build animation again. Each existing item is claimed by a building with the same signature (the one at its old index first).
-    const sigAt = (i: number) => `${flat[i * 10]}:${flat[i * 10 + 1]}:${flat[i * 10 + 2]}:${flat[i * 10 + 3]}:${flat[i * 10 + 4]}`;
+    const sigAt = (i: number) => `${flat[i * 10]}:${flat[i * 10 + 1]}:${flat[i * 10 + 2]}:${flat[i * 10 + 3]}:${flat[i * 10 + 4]}${this.inWall.has(i) ? ':w' : ''}`;
     const pool = new Map<string, number[]>(), claimed = new Map<number, Item>();
     for (const [j, it] of this.items) { const l = pool.get(it.sig); if (l) l.push(j); else pool.set(it.sig, [j]); }
     const taken = new Set<number>();
@@ -2308,7 +2322,7 @@ export class VillageView {
     this.items = claimed;
     for (let i = 0; i < n; i++) {
       const [kind, tier, x, z, rot, pad, status] = [flat[i * 10], flat[i * 10 + 1], flat[i * 10 + 2], flat[i * 10 + 3], flat[i * 10 + 4], flat[i * 10 + 5], flat[i * 10 + 6]];
-      const opt = options?.[i] ?? 0, sig = `${kind}:${tier}:${x}:${z}:${rot}`;
+      const opt = options?.[i] ?? 0, sig = sigAt(i);
       const shoreClearance = this.shoreWater && (kind === 29 || kind === 41) ? pad - this.shoreWater(x, z, rot) : undefined;
       let it = this.items.get(i);
       if (it) it.group.userData.idx = i;
@@ -2322,7 +2336,7 @@ export class VillageView {
       } else if (!it || it.sig !== sig) {
         if (it) { this.touch(it.cell); this.endBuild(it); this.dispose(it.group); this.animating.delete(it); }
         // walls are drawn by the Walls renderer as one connected structure; keep an empty placeholder so indices line up
-        const model = PLAIN.has(kind) ? undefined : new BuildingModel(kind, tier, this.banner, Math.floor(Math.abs(x * 7.3 + z * 13.1)), this.flag, true, kind === 49 ? this.foreign : [], this.roof);
+        const model = PLAIN.has(kind) ? undefined : new BuildingModel(kind, tier, this.banner, Math.floor(Math.abs(x * 7.3 + z * 13.1)), this.flag, true, kind === 49 ? this.foreign : [], this.roof, this.inWall.has(i));
         model?.setOptions(opt);
         if (kind === 35 && this.groundAt) model?.fitPortPier(x, z, rot, pad, this.groundAt);
         if (shoreClearance !== undefined) model?.fitShore(shoreClearance);

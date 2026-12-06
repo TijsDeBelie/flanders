@@ -108,7 +108,18 @@ export const CHOICES: { title: string; story: string; options: string[] }[] = [
   { title: 'A noble visits', story: 'A knight with a small train asks for hospitality.', options: ['Hold a feast (100 grain, 30 coins; he leaves 90 coins)', 'Decline politely'] },
   { title: 'A hard winter', story: 'The first snow has fallen and the woodpiles are low.', options: ['Buy firewood (60 coins for 80 wood)', 'Share what there is (firewood lasts twice as long, people grumble)', 'Do nothing'] },
   { title: 'A focus for the village', story: 'Your reeve proposes where to put the village\'s effort for the next eight days. Each costs something to take up.', options: [] },   // (options come from World.focus_offer: see FOCI)
+  // the Crown's demands (crown.rs): the prices are added from World.choice_cost
+  { title: 'The Crown\'s tribute', story: 'A royal clerk reads out what the village owes the Crown this season. It counts as paid when your carts reach the king, a few days east; every day it is late costs more of his favour.', options: ['Send the carts', 'Not now (pay later from the Crown card at the town hall)'] },
+  { title: 'A summons to the host', story: 'The king calls his tenants to war and asks for soldiers for forty days. They will march off the map and come back with a little experience and plunder.', options: ['Send the soldiers for forty days (they are paid as soldiers in the field)', 'Pay scutage instead (2 coins a soldier-day)', 'Refuse (the Crown thinks far worse of you, honour -15)'] },
+  { title: 'An aid for the king', story: 'The king asks his tenants for an aid: his ransom, the knighting of the prince or the wedding of a princess.', options: ['Pay the aid', 'Refuse (the Crown thinks worse of you, honour -5)'] },
+  { title: 'The royal progress', story: 'The king and his court are travelling the realm and will lodge with you. A plaza or a keep and full stores make a feast he remembers; anything less, a poor one.', options: ['Lodge the court (what the stores can give)', 'Turn the king away (a grave slight, honour -10)'] },
 ];
+/** The Crown's opinion reasons, by the core's OP_* number (feudal.rs, crown.rs): names for the Crown card and the agent. */
+export const CROWN_REASONS: Record<number, string> = { 0: 'Old feelings and other dealings', 1: 'Gifts and envoys', 2: 'Honest trade', 9: 'At war', 10: 'Your honour', 11: 'Your fealty as a tenant-in-chief', 12: 'Tribute paid on time', 13: 'Tribute overdue', 14: 'Summons answered', 15: 'Summons refused', 16: 'Aid paid', 17: 'Aid refused', 18: 'The royal feast', 19: 'Turned the king away', 20: 'Licence bought', 21: 'Crown suspicion: stone works without a licence' };
+/** Why the Crown sent a cart back (crown.rs RF_*). */
+export const CROWN_REFUSALS = ['', 'the Crown deals with you no more (its opinion is -50 or worse)', 'you are at war with the Crown', 'your tribute is more than ten days overdue', 'the Crown does not want that good today', 'it is over the Crown\'s quota for today', 'the price asked was too high', 'nothing was owed', 'the goods were not worth the licence', 'you hold the licence already'];
+/** What a cart to the Crown wants in return (`crown` op y): the licence to crenellate. */
+export const WANT_LICENCE = 200;
 
 /** The focus areas the reeve may propose (ids from 1, see realm.rs): name and what it does for eight days. */
 export const FOCI: { name: string; effect: string }[] = [
@@ -159,11 +170,19 @@ export const EVENT_TEXT = (k: number, a: number, b: number): { text: string; ton
     case 19: return a === 4 ? { text: b ? `The village turns to ${FOCI[b]?.name.toLowerCase() ?? 'a new focus'} for eight days.` : 'You turned down every focus the reeve proposed.', tone: 'info' } : { text: `You decided: ${CHOICES[a]?.options[b] ?? ''}`, tone: 'info' };
     case 30: return a === 1 ? { text: 'An unhappy family packs up and leaves the village.', tone: 'bad' }
       : a === 2 ? { text: b === 1 ? 'The pay chest is empty: a soldier deserts.' : `The pay chest is empty: ${b} soldiers desert.`, tone: 'bad' }
-      : a === 3 ? { text: `Your renown has grown: you are now ${b === 1 ? 'a Baron' : b === 2 ? 'a Count' : 'a Duke'}. Grant a charter at the town hall.`, tone: 'good' }
+      : a === 3 ? { text: `The Crown grants you a title: you are now ${b === 1 ? 'a Baron' : b === 2 ? 'a Count' : 'a Duke'}. Grant a charter at the town hall.`, tone: 'good' }
       : { text: 'The village\'s focus has run its course.', tone: 'info' };
+    case 31: return crownEventText(a, b);
     case 22: return { text: `Bodies lie unburied and sickness spreads: ${a} dead have no grave.`, tone: 'bad' };
     case 23: return { text: `The church held a service. The tithe brought ${a} gold.`, tone: 'good' };
-    case 24: return { text: 'A foreign envoy was received with gifts.', tone: 'info' };
+    case 24: return a === 1 ? { text: 'War is declared: treaties and marriage with them are ended.', tone: 'bad' }   // diplomacy (the core's EV_DIPLO; 4..7 see feudal.rs)
+      : a === 2 ? { text: 'A royal marriage joins two houses.', tone: 'good' }
+      : a === 3 ? { text: 'A gift was received and will be remembered.', tone: 'good' }
+      : a === 4 ? { text: b ? `Your defiance was delivered. They had done you no wrong: your honour falls by ${b}.` : 'Your defiance was delivered. They had wronged you: it costs no honour.', tone: 'info' }
+      : a === 5 ? { text: `War without defiance: your honour falls by ${b}, and others will think less of you.`, tone: 'bad' }
+      : a === 6 ? { text: 'A neighbour has defied you: treaties and marriage with them are ended.', tone: 'bad' }
+      : a === 7 ? { text: b ? 'A neighbour has declared war on you without defiance!' : 'A neighbour who defied you has declared war.', tone: 'bad' }
+      : { text: 'A foreign envoy was received with gifts.', tone: 'info' };
     case 21: return b === -1 ? { text: `${HERO_NAME(a)} has fallen. You may take another lord into your service.`, tone: 'bad' } : b > 0 ? { text: `${HERO_NAME(a)} has grown into a level ${b} commander.`, tone: 'good' } : { text: `${HERO_NAME(a)} takes command of your defence.`, tone: 'good' };
     case 17: return { text: `Robbers waylaid a caravan: ${a} ${RES[b]?.name.toLowerCase() ?? 'goods'} lost.`, tone: 'bad' };
     case 15: return a >= 0 ? { text: `Merchants at your port bought ${RES[b]?.name.toLowerCase() ?? 'goods'} for ${a} gold.`, tone: 'good' } : { text: `Merchants sold you grain for ${-a} gold.`, tone: 'info' };
@@ -178,6 +197,27 @@ export const EVENT_TEXT = (k: number, a: number, b: number): { text: string; ton
     default: return { text: 'Something happened.', tone: 'info' };
   }
 };
+
+/** The Crown's events (EV_CROWN = 31, crown.rs CR_*): b packs an amount * 32 + a resource, or a reason * 32 + a resource. */
+function crownEventText(a: number, b: number): { text: string; tone: 'good' | 'bad' | 'info' } {
+  const res = (v: number) => RES[v & 31]?.name.toLowerCase() ?? 'goods', n = (v: number) => v >> 5;
+  switch (a) {
+    case 1: return { text: 'The Crown asks for its tribute this season. Send carts east before it falls due.', tone: 'info' };
+    case 2: return { text: `The Crown received ${n(b)} ${res(b)} of your tribute.`, tone: 'good' };
+    case 3: return b ? { text: 'Your tribute is paid in full and on time. The king is pleased.', tone: 'good' } : { text: 'Your tribute is paid at last. The king forgives slowly.', tone: 'info' };
+    case 4: return { text: `Your tribute is ${b} day${b === 1 ? '' : 's'} overdue: the Crown's favour falls more each day.`, tone: 'bad' };
+    case 5: return { text: `The Crown sent your cart of ${res(b)} back: ${CROWN_REFUSALS[n(b)] ?? 'refused'}.`, tone: 'bad' };
+    case 6: return { text: `The Crown took your goods: ${n(b)} ${res(b)} are on the way back to you.`, tone: 'good' };
+    case 7: return { text: `A cart came back from the Crown with ${n(b)} ${res(b)}.`, tone: 'good' };
+    case 8: return { text: `${b} soldier${b === 1 ? '' : 's'} came home from the king's campaign, with plunder and experience.`, tone: 'good' };
+    case 9: return { text: b === 1 ? 'With your new title the Crown grants you a licence to crenellate.' : b === 2 ? 'The Crown accepts your goods for a licence to crenellate.' : 'You bought the licence to crenellate: stone walls, towers and a keep are lawful.', tone: 'good' };
+    case 10: return { text: 'The Crown sends a warning: refuse it again while it thinks this ill of you and it will act.', tone: 'bad' };
+    case 11: return { text: 'Your gift reached the Crown.', tone: 'good' };
+    case 12: return { text: 'The Crown has heard of stone walls built without its licence: its suspicion grows every day they stand. Buy a licence at the town hall.', tone: 'bad' };
+    case 13: return { text: `Your renown is enough for ${b === 1 ? 'a barony' : b === 2 ? 'a county' : 'a duchy'}, but the Crown does not think well enough of you yet (it wants 20).`, tone: 'info' };
+    default: return { text: 'News from the Crown.', tone: 'info' };
+  }
+}
 
 export const defs: BuildingDef[] = JSON.parse(catalog());
 

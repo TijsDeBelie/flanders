@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { Guard, Limiter, MAX_GIFT } from '../guardrails.mjs';
+import { Guard, Limiter, MAX_GIFT, MAX_CROWN_CART } from '../guardrails.mjs';
 
 let t = 0; const now = () => t;
 
@@ -53,8 +53,19 @@ let t = 0; const now = () => t;
   assert.match(g.check('declare_war', { key: 'abc', confirm_attack: true }).error, /switched off/, 'war is off unless the human allows attacks');
   const war = new Guard({ allowAttack: true, gapMs: 0 }, now);
   assert.match(war.check('declare_war', { key: 'abc' }).error, /confirm_attack/); assert.equal(war.check('declare_war', { key: 'abc', confirm_attack: true }), null);
+  assert.match(g.check('defy', { key: 'abc', confirm_attack: true }).error, /switched off/, 'a defiance is fenced like war');
+  assert.match(war.check('defy', { key: 'abc' }).error, /confirm_attack/); assert.equal(war.check('defy', { key: 'abc', confirm_attack: true }), null);
   const tiny = new Guard({ gapMs: 0, perMinute: 1000, maxActions: 1 }, now);
   assert.equal(tiny.check('envoy', { key: 'abc' }), null); assert.match(tiny.check('gift', { key: 'abc', amount: 5 }).error, /budget/, 'diplomacy counts against the action budget');
+}
+// the Crown: reading is free, a cart is capped and must name a good, the licence needs confirm
+{
+  t = 0; const g = new Guard({ gapMs: 0, perMinute: 1000, lookGapMs: 0, lookPerMinute: 1000 }, now);
+  assert.equal(g.check('crown'), null);
+  assert.equal(g.check('crown_trade', { resource: 'grain', amount: MAX_CROWN_CART }), null);
+  for (const amount of [0, MAX_CROWN_CART + 1, 1.5, '20', undefined]) assert.match(g.check('crown_trade', { resource: 'grain', amount }).error, /cart to the Crown carries/);
+  assert.match(g.check('crown_trade', { amount: 5 }).error, /resource key/);
+  assert.match(g.check('buy_licence', {}).error, /confirm/); assert.equal(g.check('buy_licence', { confirm: true }), null);
 }
 // a pause stops everything, and the session budget caps the total
 {

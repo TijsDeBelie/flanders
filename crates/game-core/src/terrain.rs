@@ -1,10 +1,19 @@
 //! Procedural terrain, deposits and trees. Pure functions of (seed, x, y): every peer derives the same map.
 
-pub const HALF: f32 = 1200.0; // map spans [-HALF, HALF] on both axes
+pub const HALF: f32 = 1200.0; // the old map spans [-HALF, HALF] on both axes; y still does
+/// The east edge of the map (phase 2b, the Royal March): x runs from -HALF to X_MAX. Up to x = HALF the land is what it always was.
+pub const X_MAX: f32 = 3000.0;
 pub const SITE_SPACING: f32 = 300.0;
 pub const RIVER_LEVEL: f32 = 4.8;
 const RIVER_STEP: f32 = 2.5; // spacing of the rendered terrain's vertices
-const RIVER_VERTICES: usize = (2.0 * HALF / RIVER_STEP) as usize + 1;
+/// Vertices of the river surface grid: west to east (over the whole map, the March included) and north to south.
+const RIVER_NX: usize = ((X_MAX + HALF) / RIVER_STEP) as usize + 1;
+const RIVER_NY: usize = (2.0 * HALF / RIVER_STEP) as usize + 1;
+#[cfg(test)]
+const RIVER_VERTICES: usize = RIVER_NY;   // (the old square grid, west of x = HALF)
+
+/// Is (x, y) on the map, `margin` inside its edges?
+pub fn on_map(x: f32, y: f32, margin: f32) -> bool { x >= -HALF + margin && x <= X_MAX - margin && y.abs() <= HALF - margin }
 
 #[inline]
 pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
@@ -103,9 +112,32 @@ fn site_dist(sites: &[(f32, f32)], x: f32, y: f32) -> f32 {
 
 fn site_weight(sites: &[(f32, f32)], x: f32, y: f32) -> f32 { 1.0 - smoothstep(34.0, 78.0, site_dist(sites, x, y)) }
 
-/// Terrain height in world units. Sea level is 0.
+/// Terrain height in world units. Sea level is 0. West of x = HALF this is the land as it always was (bit for bit); east of it the Royal March (royal_march.rs).
 pub fn base_height_s(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> f32 {
-    land_sample::<false>(seed, sites, x, y, true).0
+    land_ext::<false>(seed, sites, x, y).0
+}
+
+/// The old land alone and the land with the March, ground and river stage (for the tests that hold the old land unchanged).
+#[cfg(test)]
+pub fn old_land(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> (f32, f32) { land_sample::<true>(seed, sites, x, y, true) }
+#[cfg(test)]
+pub fn land_with_march(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> (f32, f32) { land_ext::<true>(seed, sites, x, y) }
+
+#[path = "royal_march.rs"]
+pub(crate) mod royal_march;
+pub use royal_march::{march, ROYAL_CITY};
+
+/// The land with the Royal March: the old land (`land_sample`, the edge of the old map sinking into the sea) wherever the March does not rise above it. The March only
+/// ever raises ground that the old land left under the sea (below height 1), so nothing that was land changes, and nothing west of `royal_march::JOIN` is even looked at.
+fn land_ext<const SURFACE: bool>(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> (f32, f32) {
+    if x < royal_march::JOIN { return land_sample::<SURFACE>(seed, sites, x, y, true); }
+    let old = if x > HALF { (-9.0, 0.0) } else { land_sample::<SURFACE>(seed, sites, x, y, true) };   // (east of the old edge the old land is the sea floor, exactly)
+    let Some((hm, sm)) = royal_march::sample(seed, x, y) else { return old };
+    if hm <= old.0 || old.0 >= 1.0 { return old; }
+    let w = 1.0 - smoothstep(0.0, 1.0, old.0);
+    let h = old.0 + (hm - old.0) * w;
+    // (a river's edge, a negative stage, never stands above the blended ground: as on the old land)
+    (h, if SURFACE { if old.0 > 0.0 { old.1 } else if sm < 0.0 { -(-sm).min(h.max(0.0)) } else { sm } } else { 0.0 })
 }
 
 fn land_sample<const SURFACE: bool>(seed: u64, sites: &[(f32, f32)], x: f32, y: f32, fill_channels: bool) -> (f32, f32) {
@@ -182,7 +214,7 @@ fn with_river_surfaces<T>(seed: u64, f: impl FnOnce(&mut [f32]) -> T) -> T {
     RIVER_SURFACES.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.as_ref().is_none_or(|(s, _)| *s != seed) {
-            *cache = Some((seed, vec![f32::NAN; RIVER_VERTICES * RIVER_VERTICES]));
+            *cache = Some((seed, vec![f32::NAN; RIVER_NX * RIVER_NY]));
         }
         f(&mut cache.as_mut().unwrap().1)
     })
@@ -231,14 +263,14 @@ fn terrain_reaches_the_sea_floor_on_all_four_map_edges() {
 
 /// Natural river surface at a point, using the same triangles as the renderer. Zero is open water or dry land outside the river profile.
 pub fn river_surface_at(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> f32 {
-    if !(x.abs() < HALF && y.abs() < HALF) { return 0.0; }
+    if !(x > -HALF && x < X_MAX && y.abs() < HALF) { return 0.0; }
     let (fx, fy) = ((x + HALF) / RIVER_STEP, (y + HALF) / RIVER_STEP);
-    let (i, j) = ((fx as usize).min(RIVER_VERTICES - 2), (fy as usize).min(RIVER_VERTICES - 2));
+    let (i, j) = ((fx as usize).min(RIVER_NX - 2), (fy as usize).min(RIVER_NY - 2));
     let (tx, ty) = (fx - i as f32, fy - j as f32);
     with_river_surfaces(seed, |grid| {
         let mut at = |i, j| {
-            let stage: &mut f32 = &mut grid[j * RIVER_VERTICES + i];
-            if stage.is_nan() { *stage = land_sample::<true>(seed, sites, -HALF + i as f32 * RIVER_STEP, -HALF + j as f32 * RIVER_STEP, true).1; }
+            let stage: &mut f32 = &mut grid[j * RIVER_NX + i];
+            if stage.is_nan() { *stage = land_ext::<true>(seed, sites, -HALF + i as f32 * RIVER_STEP, -HALF + j as f32 * RIVER_STEP).1; }
             *stage
         };
         let interp = |a: f32, b: f32, c: f32, tx: f32, ty: f32| {
@@ -266,7 +298,7 @@ pub fn tunnels(seed: u64) -> Vec<[f32; 4]> {
 
 fn tunnels_uncached(seed: u64) -> Vec<[f32; 4]> {
     let s = sites(seed);
-    let hh = |x: f32, y: f32| base_height_s(seed, &s, x, y);
+    let hh = |x: f32, y: f32| land_sample::<false>(seed, &s, x, y, true).0;   // (the old land: tunnels never change)
     let mut out: Vec<[f32; 4]> = vec![];
     for &(sx, sy) in &s {
         for k in 0..24 {
@@ -383,14 +415,19 @@ pub fn land_rows(seed: u64, x0: f32, y0: f32, nx: u32, step: f32, j0: u32, j1: u
     let mut out = Vec::with_capacity((j1.saturating_sub(j0) * nx) as usize * 2);
     for j in j0..j1 {
         for i in 0..nx {
-            let (ground, surface) = land_sample::<true>(seed, &s, x0 + i as f32 * step, y0 + j as f32 * step, true);
+            let (ground, surface) = land_ext::<true>(seed, &s, x0 + i as f32 * step, y0 + j as f32 * step);
             out.extend([ground, surface]);
         }
     }
-    if nx as usize == RIVER_VERTICES && x0 == -HALF && y0 == -HALF && step == RIVER_STEP && j0 <= j1 && j1 as usize <= RIVER_VERTICES {
+    // rows of the river grid itself (the page loads the west and then the March in such rows): keep their stages, so the core need not sample them again
+    let i0 = (x0 + HALF) / RIVER_STEP;
+    if step == RIVER_STEP && y0 == -HALF && i0 >= 0.0 && i0.fract() == 0.0 && i0 as usize + nx as usize <= RIVER_NX && j0 <= j1 && j1 as usize <= RIVER_NY && -HALF + i0 * RIVER_STEP == x0 {
+        let (i0, nx) = (i0 as usize, nx as usize);
         with_river_surfaces(seed, |grid| {
-            let row_slice = &mut grid[j0 as usize * RIVER_VERTICES..j1 as usize * RIVER_VERTICES];
-            for (stage, pair) in row_slice.iter_mut().zip(out.chunks_exact(2)) { *stage = pair[1]; }
+            for (r, row) in out.chunks_exact(2 * nx).enumerate() {
+                let at = (j0 as usize + r) * RIVER_NX + i0;
+                for (stage, pair) in grid[at..at + nx].iter_mut().zip(row.chunks_exact(2)) { *stage = pair[1]; }
+            }
         });
     }
     out

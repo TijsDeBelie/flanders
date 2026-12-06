@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Terrain } from './terrain';
-import { HALF } from './terrain';
+import { HALF, X_MAX } from './terrain';
 import { keys } from '../keys';
 import { viewW, viewH, keepSizeForKeyboard } from '../viewport';
 import { trackpadScroll } from '../trackpad';
@@ -239,7 +239,7 @@ export class CameraRig {
       else this.stopFollowing();
     }
     if (this.goal.dist < this.minDist()) this.goal.dist = this.minDist();   // tilted up from street level: back off to the nearest allowed
-    this.goal.x = THREE.MathUtils.clamp(this.goal.x, -HALF + 30, HALF - 30);
+    this.goal.x = THREE.MathUtils.clamp(this.goal.x, -HALF + 30, X_MAX - 30);   // (east to the Royal March's edge)
     this.goal.z = THREE.MathUtils.clamp(this.goal.z, -HALF + 30, HALF - 30);
     const a = 1 - Math.exp(-dt * 10);
     this.target.x += (this.goal.x - this.target.x) * a;

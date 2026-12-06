@@ -51,6 +51,20 @@ pub const STATION_QUENCH_PER_TIER: f32 = 0.5;
 pub const STATION_WILD_QUENCH: f32 = 1.0;
 pub const STATION_WILD_SHRINK: f32 = 0.25;
 
+/// High ground in a melee: a soldier striking a foe whose ground lies more than `UPHILL_MELEE_RISE` above his own deals `UPHILL_MELEE` of the blow; striking down at a foe
+/// more than that below him deals `DOWNHILL_MELEE` of it. (Bows and crossbows reach farther downhill instead: `radii::height_reach`.)
+pub const UPHILL_MELEE_RISE: f32 = 1.5;
+pub const UPHILL_MELEE: f32 = 0.85;
+pub const DOWNHILL_MELEE: f32 = 1.10;
+/// Walking uphill in a battle is slower: a step that climbs `slope` (rise over run, counted up to `UPHILL_SLOPE_MAX`) covers 1 - slope x `UPHILL_SLOW` of its length
+/// (at most 30% less). Downhill and on the flat a step is as long as ever. The march outside a battle is not touched.
+pub const UPHILL_SLOW: f32 = 0.5;
+pub const UPHILL_SLOPE_MAX: f32 = 0.6;
+/// What a melee blow is worth when the foe's ground lies `rise` above the striker's (negative: below).
+pub(crate) fn melee_height(rise: f32) -> f32 { if rise > UPHILL_MELEE_RISE { UPHILL_MELEE } else if rise < -UPHILL_MELEE_RISE { DOWNHILL_MELEE } else { 1.0 } }
+/// How much of a step that climbs `slope` (rise over run) is walked.
+pub(crate) fn uphill_pace(slope: f32) -> f32 { 1.0 - slope.clamp(0.0, UPHILL_SLOPE_MAX) * UPHILL_SLOW }
+
 /// The late-game batteries on watchtowers and ramparts (catalog::battery_of): (reach, closest it can hit, seconds between shots, damage, splash damage, splash reach).
 /// A crossbow bolt goes through armour that stops an arrow and through a boss's plate; a gun ball smashes everyone where it lands and burns `GUN_POWDER` charcoal a shot.
 pub const CROSSBOW_BATTERY: (f32, f32, f32, f32, f32, f32) = (54.0, 0.0, 2.4, 38.0, 0.0, 0.0);
@@ -87,6 +101,73 @@ impl World {
         if dx != 0.0 || dy != 0.0 { let l = (dx * dx + dy * dy).sqrt(); return (dx / l, dy / l); }
         let a = b.rot as f32 * std::f32::consts::FRAC_PI_4; (a.cos(), -a.sin())
     }
+
+    /// The battle's lattice of ground heights, emptied when the ground has changed since it was filled (taken out of the world for the step: put it back with `put_lattice`).
+    pub(crate) fn take_lattice(&self) -> GroundLattice {
+        let stamp = self.ground_stamp();
+        let mut lat = self.battle_heights.take();
+        if !lat.ok || lat.stamp != stamp || lat.cells.len() > GroundLattice::MAX_CELLS {
+            lat = GroundLattice { stamp, ok: true, cells: Default::default(), edits: self.buildings.iter().filter(|b| is_edit(b.kind) || b.kind == DRAWBRIDGE).cloned().collect() };
+        }
+        lat
+    }
+    pub(crate) fn put_lattice(&self, lat: GroundLattice) { *self.battle_heights.borrow_mut() = lat; }
+
+    /// The ground at (x, y) for the high-ground rules: `height_ground` at the corners of the lattice cell round it, blended across the cell.
+    pub(crate) fn lattice_h(&self, lat: &mut GroundLattice, x: f32, y: f32) -> f32 {
+        let s = GroundLattice::STEP;
+        let (gx, gy) = (x / s, y / s);
+        let (i, j) = (gx.floor(), gy.floor());
+        let (tx, ty) = (gx - i, gy - j);
+        let (i, j) = (i as i32, j as i32);
+        let mut at = |a: i32, c: i32| -> f32 {
+            let edits = &lat.edits;
+            *lat.cells.entry((a, c)).or_insert_with(|| self.height_ground_in(a as f32 * s, c as f32 * s, edits))
+        };
+        let (h00, h10, h01, h11) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
+        let (a, c) = (h00 + (h10 - h00) * tx, h01 + (h11 - h01) * tx);
+        a + (c - a) * ty
+    }
+
+    /// The ground under unit `j` standing at (x, y) (`lattice_h`), looked up once a step: `gh` keeps it for the rest of the step (NaN: not looked up yet,
+    /// or the unit has moved since). A unit moves only in its own turn of the step, so a height kept for it is where it stands until then.
+    pub(crate) fn ground_h(&self, gh: &mut [f32], lat: &mut GroundLattice, j: usize, x: f32, y: f32) -> f32 {
+        if let Some(h) = gh.get(j).copied().filter(|h| !h.is_nan()) { return h; }
+        let h = self.lattice_h(lat, x, y);
+        if let Some(slot) = gh.get_mut(j) { *slot = h; }
+        h
+    }
+
+    /// Unit `p` has had its turn of the step, starting at `from`: a step that climbed is cut short by `uphill_pace` (pulled back along the line it walked, so it
+    /// stays on ground it could stand on). Wading, climbing and long moves (a ladder, a siege tower: not a walk) are left alone.
+    pub(crate) fn uphill_drag(&self, b: &mut Battle, p: usize, from: (f32, f32), gh: &mut [f32], lat: &mut GroundLattice) {
+        let u = &b.units[p];
+        if !u.alive || u.wading || u.climb > 0.0 { return; }
+        let (dx, dy) = (u.x - from.0, u.y - from.1);
+        let d = hyp(dx, dy);
+        if d < 1e-4 { return; }
+        if d > 4.0 { if let Some(s) = gh.get_mut(p) { *s = f32::NAN; } return; }
+        let (x1, y1) = (u.x, u.y);
+        let h0 = self.ground_h(gh, lat, p, from.0, from.1);
+        let h1 = self.lattice_h(lat, x1, y1);
+        let pace = uphill_pace((h1 - h0) / d);
+        let Some(slot) = gh.get_mut(p) else { return };
+        if pace >= 1.0 { *slot = h1; return; }
+        *slot = f32::NAN;
+        b.units[p].x = from.0 + dx * pace; b.units[p].y = from.1 + dy * pace;
+    }
+}
+
+/// The ground heights the high-ground rules of a battle read: `height_ground` at the corners of a lattice of `STEP`, looked up the first time a soldier stands
+/// in a cell and kept while the ground is unchanged (`stamp`: `ground_stamp` when it was filled). A height depends only on the ground and the corner, never on who
+/// asked first, so the lattice is not part of the game's state (a snapshot or a replay that starts with an empty one gets the same heights). It spares the
+/// terrain noise for every soldier every step: a battle walks over the same few thousand corners again and again.
+#[derive(Default)]
+pub(crate) struct GroundLattice { stamp: u64, ok: bool, cells: std::collections::HashMap<(i32, i32), f32, CellHash>, edits: Vec<Building> }
+impl GroundLattice {
+    const STEP: f32 = 1.0;
+    /// (a lattice that grew past this is started again: a very long chase over the map)
+    const MAX_CELLS: usize = 1 << 18;
 }
 
 /// How much a crossbowman would rather shoot at this foe: its armour, and far more for a boss in plate (whole steps, so the choice is exact and the same on every peer).
@@ -606,9 +687,18 @@ impl World {
         for u in b.units.iter().filter(|u| u.side == 0 && u.alive) { for c in cr.iter().filter(|c| c.db >= 0 && c.on(u.x, u.y)) { want.push(c.db as u32); } }   // (a drawbridge with one of ours on it stays down, however busy he is)
         for si in 0..b.spots.len() { let busy = b.units.iter().any(|q| q.alive && q.climb > 0.0 && q.spot == si as i32); b.spots[si][3] = if busy { 1.0 } else { 0.0 }; }
         let mut grids = [FoeGrid::new(&b.units[..n], 0), FoeGrid::new(&b.units[..n], 1)];
+        // the high ground (see `radii::height_reach`, `melee_height`, `uphill_pace`): the ground under each unit, looked up when first needed in the step
+        let mut lat = self.take_lattice();
+        let mut gh = vec![f32::NAN; n];
+        let mut start: Option<(f32, f32)> = None;   // where the unit whose turn it was stood before it (walking on its own feet)
         for i in 0..n {
-            if i > 0 { let p = i - 1; grids[b.units[p].side as usize & 1].moved(p, b.units[p].x, b.units[p].y); }   // (only the unit whose turn it was has moved)
+            if i > 0 {
+                let p = i - 1;
+                if let Some(s) = start.take() { self.uphill_drag(&mut b, p, s, &mut gh, &mut lat); }   // (a step that climbed is cut short)
+                grids[b.units[p].side as usize & 1].moved(p, b.units[p].x, b.units[p].y);   // (only the unit whose turn it was has moved)
+            }
             if !b.units[i].alive { continue; }
+            if b.units[i].climb <= 0.0 && !b.units[i].wading { start = Some((b.units[i].x, b.units[i].y)); }
             let u = b.units[i].clone();
             let tech = b.tactics.tech_for(&u);
             let mut stats = unit_stat(&u);
@@ -769,17 +859,24 @@ impl World {
             };
             // a wall's crossbowman about to loose picks the most armoured foe in his reach, not the nearest: his bolt goes through mail and plate, so he is
             // wasted on a spearman while a knight or a boss closes in (heaviest first, then the nearest of them; only when loaded and a foe is in reach, so it costs one look a shot)
+            // (his reach to each foe goes with the ground between them: `radii::height_reach`)
             let reach = ud.range * if u.elev > 0.0 { radii::WALL_HEIGHT_RANGE } else { 1.0 };
-            let (best, bd) = if u.kind == CROSSBOW && u.side == 0 && b.units[i].cd <= 0.0 && best != usize::MAX && bd <= reach * reach {   // (nobody in reach, not even the nearest: no look round)
-                let mut pick = (best, bd, heft(&b.units[best]));
-                for (j, f) in b.units.iter().enumerate() {
+            let most = reach * radii::height_reach(radii::HIGH_GROUND_MAX_DROP);
+            let (best, bd) = if u.kind == CROSSBOW && u.side == 0 && b.units[i].cd <= 0.0 && best != usize::MAX && bd <= most * most {   // (nobody in the farthest reach, not even the nearest: no look round)
+                let hs = self.ground_h(&mut gh, &mut lat, i, u.x, u.y);
+                let mut pick: Option<(usize, f32, u32)> = None;
+                for j in 0..n {
+                    let f = &b.units[j];
                     if !f.alive || f.side == u.side || f.escaped { continue; }
                     let d = (f.x - from_x).powi(2) + (f.y - from_y).powi(2);
-                    if d > reach * reach { continue; }
-                    let h = heft(f);
-                    if h > pick.2 || (h == pick.2 && d < pick.1) { pick = (j, d, h); }
+                    if d > most * most { continue; }
+                    let (fx, fy) = (f.x, f.y);
+                    let r = reach * radii::height_reach(hs - self.ground_h(&mut gh, &mut lat, j, fx, fy));
+                    if d > r * r { continue; }
+                    let h = heft(&b.units[j]);
+                    if pick.map_or(true, |p| h > p.2 || (h == p.2 && d < p.1)) { pick = Some((j, d, h)); }
                 }
-                (pick.0, pick.1)
+                pick.map_or((best, bd), |p| (p.0, p.1))
             } else { (best, bd) };
             let d_enemy = bd.sqrt();
             if let (Some(s), Some(o)) = (slot, co_obst.as_ref()) {
@@ -804,6 +901,11 @@ impl World {
             let u = b.units[i].clone();
             if u.held && u.pelev > 0.0 { let (dx, dy) = (u.hx - u.x, u.hy - u.y); b.units[i].elev = if (dx * dx + dy * dy).sqrt() < 1.8 { u.pelev } else { 0.0 }; }
             let rng = if tower_guard && u.kind == ARCHER { radii::TOWER_RANGE } else if b.units[i].elev > 0.0 { ud.range * radii::WALL_HEIGHT_RANGE } else { ud.range };
+            let rng = if is_ranged(u.kind) && best != usize::MAX {   // a bow reaches farther down a hill and less far up it
+                let hs = self.ground_h(&mut gh, &mut lat, i, u.x, u.y);
+                let (tx, ty) = (b.units[best].x, b.units[best].y);
+                rng * radii::height_reach(hs - self.ground_h(&mut gh, &mut lat, best, tx, ty))
+            } else { rng };
             let aggro = if tower_guard { rng } else { (if u.side == 1 { 26.0 } else if u.held { rng.max(ud.range + 5.0) } else { 34.0 }) * tactics::stance_reach(stance) };
             let pinned = (tower_guard || b.units[i].elev > 0.0) && d_enemy > rng;
             let move_to_order = match order.mode {
@@ -864,7 +966,11 @@ impl World {
                         let hit = !ranged || self.rf() < if b.units[best].wading { WADE_HIT } else { HIT_CHANCE };
                         if hit {
                             let pace = if !(tower_guard && u.kind == ARCHER) && u.boss == 0 && b.units[best].boss == 0 { 0.8 } else { 1.0 };   // (a tower's archers shoot at full weight; a wall's crossbowmen are paced like everyone else: their bolt already ignores armour)
-                            let dmg = ud.dmg * charge * weapon * rear * pace * tactics::counter(&u, &b.units[best]) * tactics::rank(&u) * tactics::stance_dealt(stance) * if u.side == 0 { hero_mult } else if u.soak > 0.0 { SOAK_DAMAGE } else { 1.0 };
+                            let height = if ranged { 1.0 } else {   // a blow up a slope is weaker, down it harder
+                                let hs = self.ground_h(&mut gh, &mut lat, i, u.x, u.y);
+                                melee_height(self.ground_h(&mut gh, &mut lat, best, tx, ty) - hs)
+                            };
+                            let dmg = ud.dmg * charge * weapon * rear * pace * height * tactics::counter(&u, &b.units[best]) * tactics::rank(&u) * tactics::stance_dealt(stance) * if u.side == 0 { hero_mult } else if u.soak > 0.0 { SOAK_DAMAGE } else { 1.0 };
                             let (at, reach) = if ranged { ((d_enemy / 30.0).max(0.35), 1.7) } else { (0.5, rng + 0.65) };
                             b.tactics.strikes.push(Strike { attacker: i, target: best, at: b.t + at, dmg, x: tx, y: ty, reach, kind: if u.kind == CROSSBOW { tactics::BOLT } else { ranged as u8 }, splash: 0.0 });
                         }
@@ -925,6 +1031,8 @@ impl World {
                 if d > 1.5 { let sp = ud.speed * dt * if u.held && d > 5.0 { 1.5 } else { 1.0 }; self.own_walk(&mut b, i, u.hx, u.hy, sp, &wet, &cr, &mut want); }
             }
         }
+        if let Some(s) = start.take() { self.uphill_drag(&mut b, n - 1, s, &mut gh, &mut lat); }   // (the last unit's turn)
+        self.put_lattice(lat);
         // soft separation so units do not stack
         let can_space_engine = |u: &Unit, p: (f32, f32), b: &Battle| {
             let Some(obstacles) = &siege_obstacles else { return false; };
@@ -1291,10 +1399,12 @@ impl World {
         let camped = camp.len() >= d.units.iter().sum::<u32>() as usize;
         let mut j = 0u32;
         for kind in 0..NK {
+            // riders and engines still coming over to the army (it is gathering after a halt or a merge) go in from where they are
+            let (ox, oy) = d.grp.iter().find(|g| g.units[kind] > 0).map_or((d.x, d.y), |g| (g.x, g.y));
             for _ in 0..d.units[kind] {
                 let a = j as f32 * 2.4; let r = 1.0 + (j / 8) as f32 * 1.4;
-                let (mut px, mut py) = if camped && hyp(camp[j as usize].0 - d.x, camp[j as usize].1 - d.y) <= CAMP_REACH { camp[j as usize] } else { (d.x + a.cos() * r, d.y + a.sin() * r) };
-                if self.own_wet(&b, &wet, &cr, px, py) { px = d.x; py = d.y; }   // (never into the water)
+                let (mut px, mut py) = if camped && hyp(camp[j as usize].0 - d.x, camp[j as usize].1 - d.y) <= CAMP_REACH { camp[j as usize] } else { (ox + a.cos() * r, oy + a.sin() * r) };
+                if self.own_wet(&b, &wet, &cr, px, py) { px = ox; py = oy; }   // (never into the water)
                 let mut u = Unit::new(0, kind as u8, px, py, face); u.det = d.id; u.cd = 0.3;
                 b.units.push(u); b.start_side[0] += 1; j += 1;
             }
@@ -1319,10 +1429,30 @@ impl World {
         let wagon = b.objective.filter(|o| o.kind == raid_objective::Kind::Caravan && !o.lost && !b.bought).map(|o| (o.x, o.y));
         let near_foe = |d: &march::Det| foes.iter().any(|f| (f.0 - d.x).powi(2) + (f.1 - d.y).powi(2) <= JOIN_REACH * JOIN_REACH);
         let at_wagon = |d: &march::Det| wagon.is_some_and(|w| hyp(w.0 - d.x, w.1 - d.y) <= raid_objective::GUARD_REACH);
-        // An army of ours standing idle where the fight is (or camped by the wagon) joins it by itself, as in the field: it is never left as a bystander the raiders walk past.
+        // An army of ours where the fight is (or by the wagon) joins it by itself, as in the field: it is never left as a bystander the raiders walk past. Of an army still on
+        // the march only the part that has got there goes in: riders or engines ahead of the soldiers, or the soldiers ahead of them. The rest goes on as an army of its own
+        // and joins in turn when it arrives (or stays out, if it never comes near).
+        let near = |x: f32, y: f32| foes.iter().any(|f| (f.0 - x).powi(2) + (f.1 - y).powi(2) <= JOIN_REACH * JOIN_REACH) || wagon.is_some_and(|w| hyp(w.0 - x, w.1 - y) <= raid_objective::GUARD_REACH);
+        let marching = |d: &march::Det| d.ally == 0 && d.atk.is_none() && !d.home && d.phase == 0 && matches!(d.state, march::S_MARCH | march::S_FELL | march::S_WAIT | march::S_BLOCKED);
+        let mut arriving: Vec<usize> = vec![];
+        for i in 0..self.dets.len() {
+            if !marching(&self.dets[i]) { continue; }
+            let head = Self::head_units(&self.dets[i]).iter().sum::<u32>() > 0;
+            let foot_near = head && near(self.dets[i].x, self.dets[i].y);
+            for gi in (0..self.dets[i].grp.len()).rev() {
+                let g = &self.dets[i].grp[gi];
+                let g_near = near(g.x, g.y);
+                if g_near || (foot_near && !g_near) {   // the riders go in, or they leave the soldiers who go in
+                    let n = self.grp_to_det(i, gi);
+                    if g_near { arriving.push(n); }
+                }
+            }
+            if foot_near { arriving.push(i); }
+        }
         let joins: Vec<(usize, bool)> = (0..self.dets.len()).filter_map(|i| {
             let d = &self.dets[i];
-            if d.state == march::S_FIGHT { return None; }
+            if d.state == march::S_FIGHT || d.units.iter().sum::<u32>() == 0 { return None; }
+            if arriving.contains(&i) { return Some((i, at_wagon(d))); }
             let idle_own = d.ally == 0 && d.state == march::S_IDLE;
             if (d.defend || idle_own) && near_foe(d) { return Some((i, idle_own && at_wagon(d))); }
             if idle_own && at_wagon(d) { return Some((i, true)); }

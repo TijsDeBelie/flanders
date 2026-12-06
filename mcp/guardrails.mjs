@@ -9,8 +9,13 @@ export const TOOLS = {
   // diplomacy (browser game only: the headless server has no neighbours). Reading is free; an envoy and a gift cost goods; a marriage costs 150 gold and binds for good, so it needs
   // `confirm`; a declaration of war is as aggressive as an attack: off unless the human allows it, and `confirm_attack` on top.
   relations: { mutating: false }, envoy: { mutating: true }, gift: { mutating: true }, alliance: { mutating: true }, marriage: { mutating: true, costly: true },
-  declare_war: { mutating: true, aggressive: true },
+  declare_war: { mutating: true, aggressive: true }, defy: { mutating: true, aggressive: true },   // (a defiance ends treaties and opens the way to a lawful war: fenced like one)
+  // the Crown (crown.rs): reading is free; a cart to it is capped like a gift; the licence costs gold and needs `confirm`
+  crown: { mutating: false }, crown_trade: { mutating: true }, buy_licence: { mutating: true, costly: true },
 };
+
+/** The most goods one cart to the Crown may carry from an agent (the game itself allows 500). */
+export const MAX_CROWN_CART = 200;
 
 /** The most goods one gift may carry (the game itself allows 500): an agent cannot empty the stores in one call. */
 export const MAX_GIFT = 100;
@@ -45,7 +50,9 @@ export class Guard {
     if (spec.aggressive && args.confirm_attack !== true) return { error: 'attack needs confirm_attack: true' };
     if (spec.costly && args.confirm !== true) return { error: `${tool} needs confirm: true (it costs gold and cannot be undone)` };
     if (tool === 'gift' && !(Number.isInteger(args.amount) && args.amount >= 1 && args.amount <= MAX_GIFT)) return { error: `a gift carries 1 to ${MAX_GIFT} goods` };
-    if (['envoy', 'gift', 'alliance', 'marriage', 'declare_war'].includes(tool) && (typeof args.key !== 'string' || !args.key || args.key.length > 200)) return { error: `${tool} needs the village's key (see rivals)` };
+    if (tool === 'crown_trade' && !(Number.isInteger(args.amount) && args.amount >= 1 && args.amount <= MAX_CROWN_CART)) return { error: `a cart to the Crown carries 1 to ${MAX_CROWN_CART} goods` };
+    if (tool === 'crown_trade' && (typeof args.resource !== 'string' || !args.resource || args.resource.length > 20)) return { error: 'crown_trade needs a resource key (grain, wood, iron, gold, ...)' };
+    if (['envoy', 'gift', 'alliance', 'marriage', 'defy', 'declare_war'].includes(tool) && (typeof args.key !== 'string' || !args.key || args.key.length > 200)) return { error: `${tool} needs the village's key (see rivals)` };
     if (spec.destructive && args.confirm !== true) return { error: `${tool} needs confirm: true` };
     if (spec.mutating && this.total >= this.o.maxActions) return { error: `this session's budget of ${this.o.maxActions} actions is used up` };
     const wait = (spec.mutating ? this.acts : this.looks).take();

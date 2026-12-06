@@ -10,10 +10,23 @@ test('a normal command passes and comes back with only known fields', () => {
   assert.deepEqual(c, { op: 'place', tick: 5, n: 1, kind: 3, x: -12, y: 40, rot: 2 });
 });
 test('every op the client sends is accepted', () => {
-  const required = { turnback: { kind: 1, x: 5, to: KEY }, carhome: { kind: 1, x: 5, idx: 3 }, level: { x: 0, y: 0, kind: 8 }, restart: { e: 1, tick: 0, n: 0 }, workers: { idx: 3, kind: 2 }, research: { kind: 2 }, armybridge: { kind: 1 }, battleorder: { kind: 2, idx: 1, x: 15, y: -21 }, coorder: { idx: 3, kind: 1, x: 15, y: -21, angle: 1.5, rot: 10 }, reserve: { x: 25, y: 50 }, plant: { x: 5, y: -5, kind: 4 }, zone: { idx: 3, x: 10, y: -10 }, rally: { kind: 0, x: 12.5, y: -30 }, sendaid: { idx: 4, to: KEY, units: [5, 0, 0, 0, 0, 0] }, host: { from: KEY, tag: 9, units: [5, 0, 0, 0, 0, 0] }, unhost: { to: KEY, tag: 9, units: [5, 0, 0, 0, 0, 0] }, recallaid: { to: KEY }, ask: { to: KEY, kind: 1 }, paint: { x: 5, y: -5, kind: 3, units: [4, 0] } };
+  const required = { turnback: { kind: 1, x: 5, to: KEY }, carhome: { kind: 1, x: 5, idx: 3 }, level: { x: 0, y: 0, kind: 8 }, restart: { e: 1, tick: 0, n: 0 }, workers: { idx: 3, kind: 2 }, research: { kind: 2 }, armybridge: { kind: 1 }, battleorder: { kind: 2, idx: 1, x: 15, y: -21 }, coorder: { idx: 3, kind: 1, x: 15, y: -21, angle: 1.5, rot: 10 }, reserve: { x: 25, y: 50 }, plant: { x: 5, y: -5, kind: 4 }, zone: { idx: 3, x: 10, y: -10 }, rally: { kind: 0, x: 12.5, y: -30 }, sendaid: { idx: 4, to: KEY, units: [5, 0, 0, 0, 0, 0] }, host: { from: KEY, tag: 9, units: [5, 0, 0, 0, 0, 0] }, unhost: { to: KEY, tag: 9, units: [5, 0, 0, 0, 0, 0] }, recallaid: { to: KEY }, ask: { to: KEY, kind: 1 }, paint: { x: 5, y: -5, kind: 3, units: [4, 0] }, heard: { kind: 7, idx: 3 }, crown: { kind: 2 } };
   for (const op of PEER_OPS) assert.ok(ok({ op, ...required[op] }), op);
 });
 
+test('hearing of a war or a defiance: only those two kinds, a village, and a lawful flag of 0 or 1', () => {
+  assert.ok(ok({ op: 'heard', kind: 5, idx: 9, x: 1 })); assert.ok(ok({ op: 'heard', kind: 7, idx: -4 }));
+  for (const bad of [{ kind: 3, idx: 9 }, { kind: 8, idx: 9 }, { kind: 5, idx: 0 }, { kind: 5 }, { idx: 9 }, { kind: 5, idx: 9, x: 2 }, { kind: 5, idx: 9, x: 0.5 }]) assert.equal(ok({ op: 'heard', ...bad }), null, JSON.stringify(bad));
+});
+test('the Crown: a cart of a known good (or a gift) with a sane amount, what is wanted, a price and an escort; or the licence', () => {
+  assert.ok(ok({ op: 'crown', kind: 1, idx: 0, x: 20, y: 8 }), 'wood sold for coin');
+  assert.ok(ok({ op: 'crown', kind: 1, idx: 8, x: 100, y: 10, rot: 150, ax: 2 }), 'grain bought with coin, at most 1.5 a unit, two spearmen escort');
+  assert.ok(ok({ op: 'crown', kind: 1, idx: 2, x: 500, y: 200 }), 'stone traded for the licence');
+  assert.ok(ok({ op: 'crown', kind: 1, idx: 64 + 6, x: 40, y: 8 }), 'a gift of iron');
+  assert.ok(ok({ op: 'crown', kind: 2 }), 'the licence bought');
+  for (const bad of [{ kind: 3 }, {}, { kind: 1, idx: 17, x: 5, y: 8 }, { kind: 1, idx: 128, x: 5, y: 8 }, { kind: 1, idx: 81, x: 5, y: 8 }, { kind: 1, idx: 0, x: 0, y: 8 }, { kind: 1, idx: 0, x: 501, y: 8 }, { kind: 1, idx: 0, x: 5 }, { kind: 1, idx: 0, x: 5, y: 17 }, { kind: 1, idx: 0, x: 5, y: 199 }, { kind: 1, idx: 0, x: 5, y: 8, rot: -1 }, { kind: 1, idx: 0, x: 5, y: 8, rot: 100_001 }, { kind: 1, idx: 0, x: 5, y: 8, ax: -1 }, { kind: 1, idx: 0, x: 5, y: 8, ax: 1.5 }, { kind: 1, idx: 0, x: 2.5, y: 8 }])
+    assert.equal(ok({ op: 'crown', ...bad }), null, JSON.stringify(bad));
+});
 test('ground paint: a known ground, a disc or a rectangle in range, a whole turn', () => {
   assert.ok(ok({ op: 'paint', x: 5, y: -5, kind: 0, units: [16, 0] }), 'a wipe');
   assert.ok(ok({ op: 'paint', x: 5, y: -5, kind: 8, units: [60, 1], rot: 355 }), 'a long thin rectangle, turned');
@@ -32,6 +45,9 @@ test('military commands validate regiment, order, destination and research bits'
   assert.equal(ok({ op: 'battleorder', idx: 2, kind: 3, x: 0, y: 1201 }), null);
   assert.ok(ok({ op: 'battleorder', idx: 4, kind: 0 }));
   assert.ok(ok({ op: 'battleorder', idx: 2, kind: 4, x: -16, y: 32 }));
+  assert.ok(ok({ op: 'battleorder', idx: 2, kind: 4, x: 2300, y: 0 }), 'the Royal March, east of the old map, is on the map');
+  assert.equal(ok({ op: 'battleorder', idx: 2, kind: 4, x: 3001, y: 0 }), null);
+  assert.equal(ok({ op: 'battleorder', idx: 2, kind: 4, x: -1201, y: 0 }), null);
   assert.ok(ok({ op: 'battleorder', idx: 2, kind: 5 }), 'a stance (Aggressive, Defensive) reaches the other players');
   assert.ok(ok({ op: 'battleorder', idx: 2, kind: 6 }));
   assert.equal(ok({ op: 'battleorder', idx: 2, kind: 7, x: -16, y: 32 }), null);

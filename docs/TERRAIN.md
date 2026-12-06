@@ -22,3 +22,13 @@ Raise Ground and Lower Ground also accept target heights from 1 to 24. An explic
 Terrain is identical for every log that has no Level ground patch beside a standing ditch and no flatten over standing buildings (both were bugs). A ditch beside a patch used to be half-filled by the patch's shoulder; it is now intact. Moats on ground above height 9 now have a bed that rises with the ground (shallower than the old fixed bed); natural land that high is rare near a village.
 
 Ground paint (`paint.rs`, op `paint`) is not a layer of the height: it changes only how the ground looks (docs/LOOK.md, phase 7).
+
+## The Royal March (phase 2b as built)
+
+Layer 1 now covers x from -1200 to `X_MAX` (3000), y from -1200 to 1200 (`terrain::on_map`). `terrain::land_ext` is the natural land: west of `royal_march::JOIN`
+(1000) it is the old land function exactly; east of it the March (`royal_march::sample`: the land bridge, the March's oval, its hills, river and the city's plateau and
+terrace) may only raise ground where the old land is below 1, blended in over old heights 0..1, so every old height of 1 or more is unchanged bit for bit and every old
+save keeps its land (royal_tests.rs). Village sites, deposits, neutral places, mineshafts, tunnels and placement slopes read the old land directly. The river surface
+grid is 1681 x 961 (`RIVER_NX` x `RIVER_NY`), filled lazily or by the page's grid-aligned `terrain_land_rows` calls (the old map's rows, then the March's columns from
+x = 1202.5). The royal city's world adds the castle's hill as a flatten disc (layer 2) and its ditches, moat and canal as layer-3 pieces, like any village. See
+docs/FEUDAL-PLAN.md "Phase 2b as built".

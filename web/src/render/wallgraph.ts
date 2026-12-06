@@ -2,16 +2,20 @@
 export const REACH = 8.6;                 // wall pieces closer than this join up
 export const FENCE_REACH = 5.6;           // spiked-log pieces join up at a shorter distance
 export const GATE_HALF = 3.6;             // a gate's two pillars stand this far from its centre: a doorway about 4.5 wide between the pillars, room for soldiers marching two abreast
-const FENCE = 21;
+/** A tower joins a wall or gate piece at most this far away (wallnet.rs TOWER_REACH): one dropped onto a run, in the place of a piece, closes it up. */
+export const TOWER_REACH = 7.2;
+const FENCE = 21, TOWER = 3;
 export interface LinkNode { x: number; z: number; kind: number }
 
 export function linkWalls(nodes: LinkNode[]) {
     // Candidate links, shortest first. Walls and gates link with each other, fences with fences. A link is skipped when it would
     // close a triangle (both ends already share a neighbour) or run past a piece that sits on the way (that piece links up instead).
-    const group = (n: LinkNode) => (n.kind === FENCE ? 1 : 0), reach = (n: LinkNode) => (n.kind === FENCE ? FENCE_REACH : REACH);
+    // (a tower joins walls and gates close by, never another tower: wallnet.rs `pair_reach`)
+    const group = (n: LinkNode) => (n.kind === FENCE ? 1 : 0);
+    const reach = (a: LinkNode, b: LinkNode) => group(a) !== group(b) || (a.kind === TOWER && b.kind === TOWER) ? -1 : a.kind === TOWER || b.kind === TOWER ? TOWER_REACH : a.kind === FENCE ? FENCE_REACH : REACH;
     const cand = new Map<string, { i: number; j: number; d: number }>(), degree = new Array(nodes.length).fill(0), adj: Set<number>[] = nodes.map(() => new Set<number>());
     nodes.forEach((a, i) => {
-      const near = nodes.map((b, j) => ({ j, d: Math.hypot(a.x - b.x, a.z - b.z) })).filter(o => o.j !== i && group(nodes[o.j]) === group(a) && o.d <= reach(a)).sort((p, q) => p.d - q.d).slice(0, 2);
+      const near = nodes.map((b, j) => ({ j, d: Math.hypot(a.x - b.x, a.z - b.z) })).filter(o => o.j !== i && o.d <= reach(a, nodes[o.j])).sort((p, q) => p.d - q.d).slice(0, 2);
       for (const o of near) { const lo = Math.min(i, o.j), hi = Math.max(i, o.j); cand.set(`${lo}-${hi}`, { i: lo, j: hi, d: o.d }); }
     });
     const edges: [number, number][] = [];
@@ -95,4 +99,28 @@ export function insideSide(px: number, pz: number, nx: number, nz: number, segs:
     }
   }
   return vote > 1 ? 1 : vote < -1 ? -1 : 0;
+}
+
+/** Half the width of the square wall base a tower in a wall stands on, by the tower's tier: as wide as the tower's own footing, so the wall reads as one piece through it. */
+export const towerBaseHalf = (tier: number) => [1.6, 1.95, 2.05, 2.45][Math.max(0, Math.min(3, tier))];
+/** How high that base rises, by the tower's tier: to just under the floor of the tower's own platform or walkway (render/buildings.ts `tower`: the timber platform at 4.9,
+ *  the timber ring at 4.2, the corbels at 6.8 and 8.6), so a tower in a wall keeps its height and its top sits on the base, rising above the wall like a wall tower. */
+export const TOWER_FLOOR = [4.95, 4.25, 6.85, 8.65];
+
+/** The towers that stand in a wall (joined to a wall or gate piece by `linkWalls`, the core's rule in wallnet.rs), by building index: the tier of the wall base they stand on
+ *  (the highest of the pieces they join) and the way the first run comes in. A tower in a wall is its top alone on a base of that wall's masonry (TOWER_FLOOR high);
+ *  a tower standing alone is not in the map. `flat` is buildings_flat (kind, tier, x, z, ...). */
+export function wallTowers(flat: ArrayLike<number>): Map<number, { tier: number; ux: number; uz: number }> {
+  const out = new Map<number, { tier: number; ux: number; uz: number }>();
+  let any = false; for (let i = 0; i < flat.length; i += 10) if (flat[i] === TOWER) { any = true; break; }
+  if (!any) return out;
+  const nodes: (LinkNode & { tier: number; idx: number })[] = [];
+  for (let i = 0; i < flat.length; i += 10) { const k = flat[i]; if (k === 2 || k === FENCE || k === 22 || k === TOWER) nodes.push({ x: flat[i + 2], z: flat[i + 3], kind: k, tier: flat[i + 1], idx: i / 10 }); }
+  const { adj } = linkWalls(nodes);
+  nodes.forEach((n, i) => {
+    if (n.kind !== TOWER || !adj[i].size) return;
+    const nb = [...adj[i]].map(j => nodes[j]), d = Math.hypot(nb[0].x - n.x, nb[0].z - n.z) || 1;
+    out.set(n.idx, { tier: Math.min(3, Math.max(...nb.map(m => m.tier))), ux: (nb[0].x - n.x) / d, uz: (nb[0].z - n.z) / d });
+  });
+  return out;
 }

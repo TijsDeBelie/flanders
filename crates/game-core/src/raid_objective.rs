@@ -215,4 +215,44 @@ mod tests {
         assert!(!joined, "an army camped far from the fight stays out of it");
     }
 
+
+    /// The same player: the knights of the army had got to the wagon while the soldiers were still on the road. Only the part of a marching army that has come to the fight
+    /// goes in: the knights at once, the soldiers when they arrive; nobody waits for a button, and nobody far off is pulled in.
+    #[test]
+    fn the_part_of_a_marching_army_that_has_arrived_joins_and_the_rest_when_it_comes() {
+        let mut w = village();
+        w.raid_warning_rf = 0.65;
+        let [_, x, y, ..] = w.raid_objective()[..] else { panic!("no wagon") };
+        w.raid_warning_ticks = 0;   // (held back: the raid starts once the knights are there)
+        w.army = [14, 0, 0, 5, 0, 0];
+        let id = w.det_form(&[14, 0, 0, 5, 0, 0]);
+        let i = w.dets.iter().position(|d| d.id == id).unwrap();
+        let (dx, dy) = (x - w.ox as f32, y - w.oy as f32); let l = dx.hypot(dy);
+        (w.dets[i].x, w.dets[i].y) = (w.ox as f32 - dx / l * 70.0, w.oy as f32 - dy / l * 70.0);   // camped on the far side of the village from the raiders
+        assert_eq!(w.det_march(id, x, y, false, 0.0, 0.0), 0, "the army sets out for the wagon");
+        for _ in 0..3 { w.step(); }
+        // (a march keeps its knights beside the column, see `pace_caps`; the knights of an army held up on the road, or of one whose soldiers are slower, can still be there first:
+        // here they are put near the end of their way while the soldiers are far off)
+        let i = w.dets.iter().position(|d| d.id == id).unwrap();
+        let g = w.dets[i].grp.iter_mut().find(|g| g.units[3] > 0).expect("the knights ride apart");
+        let n = g.path.len();
+        assert!(n >= 2);
+        (g.x, g.y) = (g.path[n - 2].x, g.path[n - 2].y); g.wi = n - 1;
+        let knights_there = |w: &World| w.dets.iter().find(|d| d.id == id).is_some_and(|d| d.grp.iter().any(|g| g.units[3] > 0 && (g.x - x).hypot(g.y - y) < 18.0) && (d.x - x).hypot(d.y - y) > 40.0);
+        let mut ahead = false;
+        for _ in 0..40 { w.step(); w.stock[GR as usize] = 2000; if knights_there(&w) { ahead = true; break; } }
+        assert!(ahead, "the knights are at the wagon, the soldiers still on the road");
+        w.raid_warning_rf = 0.65; w.raid_warning_ticks = 1;
+        w.step();
+        assert!(w.battle_active());
+        let in_fight = |w: &World, kind: u8| w.battle.as_ref().map_or(0, |b| b.units.iter().filter(|u| u.det != 0 && u.kind == kind).count());
+        w.step();
+        assert_eq!(in_fight(&w, 3), 5, "the knights that are there joined");
+        assert_eq!(in_fight(&w, 0), 0, "the soldiers still on the road did not");
+        assert!(w.dets.iter().any(|d| d.units[0] == 14 && d.state != march::S_FIGHT), "the soldiers march on as an army of their own");
+        let mut foot = 0;
+        for _ in 0..300 { w.step(); w.stock[GR as usize] = 2000; if !w.battle_active() { break; } foot = foot.max(in_fight(&w, 0)); }
+        assert_eq!(foot, 14, "the soldiers joined when they came");
+    }
+
 }

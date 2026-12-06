@@ -67,7 +67,7 @@ fn no_command_panics_on_hostile_arguments() {
                 21 => { w.envoy(r.i()); }
                 43 => { w.buy(r.b(), r.i()); w.market_goods(); }
                 22 => { w.marriage(r.i()); }
-                23 => { w.declare_war(r.i()); }
+                23 => { w.declare_war(r.i()); let (k, t) = (r.b(), r.i()); w.hear(k, t, r.next() % 2 == 0); w.journey_start(k % 9, t, r.i(), r.f()); let _ = (w.opinion_flat(t), w.relation_with_honour(t, r.i()), w.treaty_acceptable_with(t, k, r.i()), w.war_lawful_now(t), w.war_lawful(t), w.defied_flat(), w.war_record_flat(), w.honour()); }
                 24 => { w.clear_deposit(r.u()); }
                 25 => { w.caravan_send(r.b(), r.i(), r.i(), r.f(), r.u()); }
                 26 => { w.rebuild(r.u()); }
@@ -80,6 +80,13 @@ fn no_command_panics_on_hostile_arguments() {
                 33 => { w.det_send(r.u()); }
                 34 => { w.return_army(&r.units(), &r.flat()); }
                 35 => { w.gate_set(r.u(), r.next() % 2 == 0); }
+                36 => {   // the Crown (crown.rs): carts to it, the licence, its demands put and answered, and everything the interface reads
+                    w.crown_trade(r.b(), r.i(), r.b(), r.i(), r.u()); w.buy_licence();
+                    if r.next() % 5 == 0 { w.rel_add(game_core::CROWN, r.i().clamp(-200, 200)); }
+                    if r.next() % 3 == 0 { for _ in 0..r.pick(&[1usize, 30, 241]) { w.step(); } }
+                    w.choose(r.b());
+                    let _ = (w.crown_flat(), w.crown_market_flat(), w.crown_returns_flat(), w.crown_orders_flat(), w.crown_licence(), w.opinion_flat(game_core::CROWN), w.choice_flat(), w.choice_cost(r.b()));
+                }
                 38 => { let (a, b, c, d) = (r.b() % 4, r.i(), r.i(), r.i()); w.demo(a, b, c, d); }
                 39 => { w.forest_spot(r.f(), r.f(), r.f(), r.f()); }
                 40 => { w.set_field_mode(r.u(), r.b()); }

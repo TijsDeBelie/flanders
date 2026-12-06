@@ -51,7 +51,15 @@ Every player has one history: their own signed commands, numbered `n = 0, 1, 2, 
 * The hello carries `b`, the time the sender's build was made. If another player's build is newer (higher `SYNC_PROTOCOL`, or the same protocol with different rules and a later `b`: `isNewerBuild`), the page updates
   itself the same way. A player on an older build is told that they have been asked to update; they get the same message from us and reload.
 * A reload that did not bring anything new (a host cache) is not repeated for the same version for ten minutes (`mayReload`), so nobody gets stuck in a loop. Development builds have no id and never update.
-* `SYNC_PROTOCOL` is **5** since the fixes of the November 2026 audit (`docs/AUDIT-FIXES.md`): commands carry no absolute tick limit, a caravan's `accept` and `settle` say what was
+* `SYNC_PROTOCOL` is **7** since phase 2a of the feudal realm, the Crown without the map (`docs/FEUDAL-PLAN.md`, December 2026): a village deals with the Crown through its own
+  `crown` command (`kind` 1 a cart to the Crown: `idx` the goods, gift flag 64 allowed, `x` the amount, `y` what is wanted: a good or 200 for the licence, `rot` the price asked a unit
+  in hundredths of a coin, `ax` the escort; `kind` 2 buy the licence to crenellate), which older builds refuse; the Crown's demands are answered with the existing `choose`. The rules
+  revision is 11. Everything the Crown does lives in the village's own world (it is not a player and sends no commands). Builds 6 and 7 see "different game version" and the older one
+  is asked to reload.
+* `SYNC_PROTOCOL` was **6** from phase 1 of the feudal realm (`docs/FEUDAL-PLAN.md`, December 2026): a village answers another's declaration of war or defiance (journey kind 7,
+  `JK_DEFY`) that reached it with its own `heard` command (`kind` 5 or 7, `idx` their tag, `x` 1 when the war was lawful, read off its copy of their village), which older builds
+  refuse; the rules revision is 10 (opinions with reasons, honour). Builds 5 and 6 see "different game version" and the older one is asked to reload.
+* `SYNC_PROTOCOL` was **5** from the fixes of the November 2026 audit (`docs/AUDIT-FIXES.md`): commands carry no absolute tick limit, a caravan's `accept` and `settle` say what was
   paid (`y`), a `return` names the village it comes back from (`tag`), and the legacy `attack` is refused. Several rules changed with it, so the rules fingerprint changes too.
   Builds 4 and 5 see "different game version" and the older one is asked to reload, so they never silently desync. (4: the hello gained `b`, and the room speaks `hb`, `hbr`,
   `more` and an incremental `want`.)

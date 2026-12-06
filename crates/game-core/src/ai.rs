@@ -8,7 +8,7 @@ use crate::catalog::*;
 use crate::march::{S_ARRIVED, S_BLOCKED, S_IDLE};
 use crate::{terrain, wilds, realm};
 use crate::military::*;
-use crate::{Rng, World, DAY, JK_ENVOY, TREATY_TRADE, TREATY_PEACE, TREATY_ALLIANCE};
+use crate::{Rng, World, DAY, JK_ENVOY, TREATY_TRADE, TREATY_PEACE, TREATY_ALLIANCE, CH_TRIBUTE, CH_SUMMONS, CH_AID, CH_PROGRESS};
 use wasm_bindgen::prelude::*;
 
 /// How often (ticks) the AI looks at its village.
@@ -582,11 +582,32 @@ impl Ai {
             let pick = pref.iter().find_map(|f| offer.iter().position(|o| o == f).filter(|_| affordable(*f)));
             w.choose(pick.unwrap_or(offer.len()) as u8);
         }
+        self.answer_crown(w);
         let left = w.realm.title as usize - w.realm.charters.len();
         if left > 0 {
             let order: [u8; 5] = match self.aggr { 2 => [realm::CH_MILITARY, realm::CH_MINING, realm::CH_FARMING, realm::CH_MARKET, realm::CH_PIETY], 1 => [realm::CH_MINING, realm::CH_FARMING, realm::CH_MARKET, realm::CH_MILITARY, realm::CH_PIETY], _ => [realm::CH_MARKET, realm::CH_PIETY, realm::CH_FARMING, realm::CH_MINING, realm::CH_MILITARY] };
             if let Some(&c) = order.iter().find(|&&c| !w.realm.has(c)) { w.realm_act(5, c as i32); }
         }
+    }
+
+    /// The Crown's demands (crown.rs), by simple rules so the village neither starves nor angers its king: tribute is sent when the stores hold it, a summons is
+    /// served while enough soldiers stay at home, paid off in scutage when the chest is full, refused only when neither can be done; an aid is paid when there is coin
+    /// to spare; the royal progress is always lodged (a poor feast costs less than a snub).
+    pub(crate) fn answer_crown(&mut self, w: &mut World) {
+        let Some(kind) = w.choice_flat().first().map(|&k| k as u8) else { return };
+        let gold = w.stock[GD as usize];
+        let pick = match kind {
+            CH_TRIBUTE => if w.choose(0) == 0 { return } else { 1 },
+            CH_SUMMONS => {
+                let want: i32 = w.choice_cost(1).get(1).copied().unwrap_or(0) / (crate::crown::SCUTAGE * crate::crown::SERVICE_DAYS as i32);
+                if w.army.iter().sum::<u32>() as i32 >= want * 2 && w.choose(0) == 0 { return; }
+                if gold >= w.choice_cost(1).get(1).copied().unwrap_or(0) + 80 { 1 } else { 2 }
+            }
+            CH_AID => if gold >= w.choice_cost(0).get(1).copied().unwrap_or(0) + 50 { 0 } else { 1 },
+            CH_PROGRESS => 0,
+            _ => return,
+        };
+        w.choose(pick);
     }
 
     /// A field army that cannot get anywhere is dissolved: its men go back to the barracks.

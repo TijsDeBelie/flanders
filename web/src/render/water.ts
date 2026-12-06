@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 
 /** What the water shader needs to know about the land under it: a texture of the ground height, one texel per terrain vertex. */
-export interface DepthSource { heightTex: THREE.Texture; half: number; step: number; nv: number }
+/** The ground's height texture: `nvx` texels from west (x = -half) to east, `nv` from north to south (z = -half .. half); `nvx` is `nv` on a square grid. */
+export interface DepthSource { heightTex: THREE.Texture; half: number; step: number; nv: number; nvx?: number }
 export type WaterSurface = 'sea' | 'river' | 'channel';
 
 /** Smooth tileable value noise: a square of `size` samples, summed from layers of [cells across, amplitude, ridged]. Wraps at the edges, so it tiles without a seam. */
@@ -54,7 +55,7 @@ export function patchWater(mat: THREE.MeshStandardMaterial, src: DepthSource, su
   mat.onBeforeCompile = sh => {
     if (sea) sh.uniforms.uTime = time;
     if (river) sh.uniforms.uSeaLevel = tide;
-    sh.uniforms.uGround = { value: src.heightTex }; sh.uniforms.uHalf = { value: src.half }; sh.uniforms.uStep = { value: src.step }; sh.uniforms.uNV = { value: src.nv };
+    sh.uniforms.uGround = { value: src.heightTex }; sh.uniforms.uHalf = { value: src.half }; sh.uniforms.uStep = { value: src.step }; sh.uniforms.uNV = { value: new THREE.Vector2(src.nvx ?? src.nv, src.nv) };
     sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\nvarying vec3 vWP; ${tideUniform}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vWP = (modelMatrix * vec4(transformed, 1.0)).xyz;
@@ -64,14 +65,14 @@ export function patchWater(mat: THREE.MeshStandardMaterial, src: DepthSource, su
       .replace('texture2D( normalMap, vNormalMapUv ).xyz', '(texture2D( normalMap, uvA ).xyz + texture2D( normalMap, uvB ).xyz) * 0.5');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vWP; uniform sampler2D uGround; uniform float uHalf; uniform float uStep; uniform float uNV;
+        varying vec3 vWP; uniform sampler2D uGround; uniform float uHalf; uniform float uStep; uniform vec2 uNV;
         ${sea ? 'uniform float uTime;' : ''}
         ${tideUniform}
         float waterGround(vec2 worldXZ) {
-          if (max(abs(worldXZ.x), abs(worldXZ.y)) >= uHalf) return -9.0;
-          vec2 grid = clamp((worldXZ + uHalf) / uStep, vec2(0.0), vec2(uNV - 1.0));
+          vec2 grid = (worldXZ + uHalf) / uStep;
+          if (grid.x <= 0.0 || grid.y <= 0.0 || grid.x >= uNV.x - 1.0 || grid.y >= uNV.y - 1.0) return -9.0;
           // Use the same NE–SW diagonal as the terrain mesh, including on the opposite bank.
-          ivec2 cell = ivec2(min(floor(grid), vec2(uNV - 2.0)));
+          ivec2 cell = ivec2(min(floor(grid), uNV - 2.0));
           vec2 f = grid - vec2(cell);
           int dir = 1;
           if (f.x + f.y > 1.0) { cell += ivec2(1); f = 1.0 - f; dir = -1; }

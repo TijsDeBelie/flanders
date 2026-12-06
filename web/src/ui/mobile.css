@@ -101,7 +101,7 @@ body.mobile .speed .btn { display: flex; align-items: center; justify-content: c
   body.mobile .tabmin { width: 44px; }
   body.mobile #ledger-open { top: calc(var(--top-h, 52px) + 8px); width: 44px; height: 72px; }
   body.mobile #minimap-card { left: max(8px, env(safe-area-inset-left)); bottom: max(8px, env(safe-area-inset-bottom)); }
-  body.tablet #minimap { width: 150px; height: 150px; }
+  body.tablet #minimap { width: 198px; height: 113px; }
   body.phone #minimap-card { padding: 0; background: none; border: 0; box-shadow: none; display: flex; flex-direction: column; gap: 6px; }
   body.phone #minimap-card canvas, body.phone #minimap-card .cap { display: none; }
   body.mobile #tool-dock, body.mobile #tool-dock:not(:has(.tool-panel:not([hidden]))) { left: 50%; transform: translateX(-50%); bottom: max(8px, env(safe-area-inset-bottom)); max-width: calc(100vw - 420px); }
@@ -130,7 +130,7 @@ body.mobile .speed .btn { display: flex; align-items: center; justify-content: c
   body.tablet .tabmin { width: 44px; }
   body.tablet #ledger-open { top: calc(var(--top-h, 52px) + 8px); width: 44px; height: 72px; }
   body.tablet #minimap-card { left: max(8px, env(safe-area-inset-left)); bottom: max(8px, env(safe-area-inset-bottom)); }
-  body.tablet #minimap { width: 150px; height: 150px; }
+  body.tablet #minimap { width: 198px; height: 113px; }
   body.tablet #minimap-card canvas { display: block; } body.tablet #minimap-card .cap { display: flex; }   /* style.css hides them below 900 px wide, which an iPad in portrait is */
   body.tablet #tool-dock, body.tablet #tool-dock:not(:has(.tool-panel:not([hidden]))) { left: 50%; transform: translateX(-50%); bottom: max(8px, env(safe-area-inset-bottom)); max-width: calc(100vw - 400px); }
   body.tablet:has(#ledger.min) #tool-dock { max-width: calc(100vw - 140px); }

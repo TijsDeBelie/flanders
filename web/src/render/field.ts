@@ -28,7 +28,7 @@ interface Det {
   horses: { x: number; z: number; yaw: number; hex: number }[]; inCamp: number; clashT: number;
 }
 
-export const STATE_TEXT = ['Waiting for orders', 'Marching', 'Felling trees', 'Building a bridge', 'Crossing by boat', 'Arrived — ready to attack', 'Waiting for materials', 'Returning home', 'Fighting in the battle', 'Route blocked', 'Taking position'];
+export const STATE_TEXT = ['Waiting for orders', 'Marching', 'Felling trees', 'Building a bridge', 'Crossing by boat', 'Arrived — ready to attack', 'Waiting for materials', 'Returning home', 'Fighting in the battle', 'Route blocked — it will try again, or give it another order', 'Taking position'];
 const FORMING = 10;
 const MOVING = new Set([1, 2, 3, 4, 6, 7]);
 

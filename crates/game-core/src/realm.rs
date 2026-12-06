@@ -14,7 +14,8 @@
 //! * **Wages.** Once a day every soldier is paid: one coin per `WAGE_HOME` soldiers at home (barracks, towers), one per `WAGE_FIELD` out in the field or holding
 //!   a mineshaft. What cannot be paid is owed by a deserter: one soldier walks off a day while the chest is empty.
 //! * **Renown and titles.** Renown is counted from what the village is and has done (people, the hall, camps cleared, lairs taken, shafts held, years);
-//!   titles at `TITLES` renown: Lord, Baron, Count, Duke (a title once reached is kept). Each title above Lord lets the lord grant one charter (`realm_act` 5).
+//!   titles at `TITLES` renown: Lord, Baron, Count, Duke (a title once granted is kept). Renown only makes the village eligible: the Crown grants the title when its
+//!   opinion is high enough (crown.rs). Each title above Lord lets the lord grant one charter (`realm_act` 5).
 //!   Bandits raid a titled village harder: +10% strength a title.
 //! * **Focus.** Every `FOCUS_EVERY_DAYS` days the reeve proposes three or four focus areas (a decision, `CH_FOCUS`); each costs goods or gold and gives its
 //!   bonus for `FOCUS_DAYS` days. Turning them all down costs nothing.
@@ -143,7 +144,7 @@ impl World {
     /// Soldiers at home (barracks, towers) and out (field armies, mineshaft garrisons), and what they cost a day.
     pub(crate) fn wages(&self) -> (u32, u32, i32) {
         let home: u32 = self.army.iter().sum::<u32>();
-        let field: u32 = self.dets.iter().filter(|d| d.ally == 0).map(|d| d.units.iter().sum::<u32>()).sum::<u32>() + self.garrisoned();
+        let field: u32 = self.dets.iter().filter(|d| d.ally == 0).map(|d| d.units.iter().sum::<u32>()).sum::<u32>() + self.garrisoned() + self.crown.serving().iter().sum::<u32>();   // (the Crown's service is at our cost)
         let mut pay = home * WAGE_HOME + field * WAGE_FIELD;
         if self.realm.has(CH_MILITARY) { pay = pay * 3 / 4; }
         (home, field, pay as i32)
@@ -164,7 +165,7 @@ impl World {
         let lairs = list.iter().enumerate().filter(|(i, n)| n.0 == 3 && self.neutral_done.get(*i).copied().unwrap_or(false)).count() as u32;
         let shafts = self.wilds.shafts.iter().filter(|s| s.garrison.iter().sum::<u32>() > 0).count() as u32;
         let hall = self.buildings.first().map_or(0, |b| b.tier as u32);
-        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + 20 * (self.year() - 1)
+        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts
     }
     pub(crate) fn title_of(renown: u32) -> u8 { TITLES.iter().filter(|&&t| renown >= t).count() as u8 }
 
@@ -201,11 +202,10 @@ impl World {
                 self.push_event(EV_REALM, R_DESERTED, gone as i32);
             }
         }
-        // titles
-        let t = Self::title_of(self.renown());
-        if t > self.realm.title { self.realm.title = t; self.push_event(EV_REALM, R_TITLE, t as i32); }
+        // titles: renown makes the village eligible, the Crown grants them (crown.rs)
+        self.crown_titles();
         // a focus at work
-        if self.focus_on(F_DIPLOMACY) { for r in self.relations.iter_mut() { r.1 = (r.1 + 1).min(100); } }
+        if self.focus_on(F_DIPLOMACY) { for tag in self.opinion_tags() { self.opinion_add(tag, crate::OP_OLD, 1); } }   // (courtesy warms every village we know: old feelings and other dealings)
         if self.focus_on(F_FAITH) && self.sick > 0 { self.sick -= 1; }
         if self.realm.focus != 0 && self.tick >= self.realm.focus_until { self.realm.focus = 0; self.push_event(EV_REALM, R_FOCUS_END, 0); }
         // a focus proposed

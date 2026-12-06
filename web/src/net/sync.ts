@@ -8,7 +8,7 @@
 // This file has no imports from the game, so it runs under plain node (tests/sync.test.mjs).
 
 /** Version of the sync protocol: the shape of the hash message and of the hello. Bump it when either changes. Builds with another version cannot judge each other. */
-export const SYNC_PROTOCOL = 5;
+export const SYNC_PROTOCOL = 7;
 
 /** What a copy needs from the world it keeps (the wasm `World` has all of this). */
 export interface SimWorld { tick(): bigint; state_hash(): bigint; state_hash_parts(): BigUint64Array | bigint[] }

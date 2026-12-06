@@ -15,18 +15,21 @@ import { initDevice, deviceClass, touchDefaults, touchLimits, isTouchDevice } fr
 import { seedMobilePrefs, initMobileUi } from './ui/mobile';
 { const c = initDevice(); if (c !== 'desktop') seedMobilePrefs(c === 'phone'); initViewport(); }   // marks <body> as mobile/phone/tablet before the interface is built (the stylesheet follows those classes)
 import * as THREE from 'three';
-import init, { World, Ai, natural_river_level, effect_radii, tier_pace_of, beds_of, amenities_flat, station_of, forester_zone_of, flammability_of, upgrade_cost_flat, road_resurface_cost_flat, village_sites, tunnels_flat, footprint_of, door_info, warm_navigation_step, world_restore, terrain_land_rows, trees_in_rows, trees_in_row_count, state_hash_part_names, rules_fingerprint, ledger_extra_names, military_upgrades } from './wasm/game_core.js';
+import init, { World, Ai, natural_river_level, effect_radii, tier_pace_of, beds_of, amenities_flat, station_of, forester_zone_of, flammability_of, upgrade_cost_flat, road_resurface_cost_flat, village_sites, tunnels_flat, footprint_of, door_info, warm_navigation_step, world_restore, terrain_land_rows, trees_in_rows, trees_in_row_count, state_hash_part_names, rules_fingerprint, ledger_extra_names, military_upgrades, honour_opinion } from './wasm/game_core.js';
 import { icon, unitIcon, type IconName } from './ui/icons';
 import { CommandScreen } from './ui/commandscreen';
 import { CompanyControl, type CoBattle, type CoOrder } from './companyui';
 import { parseLedger, steadyRate, EXTRA_INFO, fmtRate } from './flowrate';
 import { parseRows, parseTotals, stepWant, parseProductionProblems, productionProblemText } from './workview';
 import { HighlightState, addCatalogKinds, stockSources, mergeSources, summarize, kindLine, tierText, STRIDE, ST_WAIT, ST_EXHAUSTED, ST_FULL, ST_RESERVE } from './stockhighlight';
-import { CATS, DEPOSIT, EVENT_TEXT, PLACE_ERRORS, RES, resIcon, STATUS, defs, FOCI, CHARTERS, TITLES, tierName, KIND_ICON, units, NOPAD, PEN_SPACING, bosses, LEVEL_TOOL, PLANT_TOOL, PAINT_TOOL } from './data';
+import { CATS, DEPOSIT, EVENT_TEXT, PLACE_ERRORS, RES, resIcon, STATUS, defs, FOCI, CHARTERS, TITLES, tierName, KIND_ICON, units, NOPAD, PEN_SPACING, bosses, LEVEL_TOOL, PLANT_TOOL, PAINT_TOOL, CHOICES, CROWN_REASONS, WANT_LICENCE } from './data';
 import { PaintTool } from './painttool';
 import { GrassTufts } from './render/grasstufts';
 import { BATTLE_STRIDE, parseBoss, bossLine, bossTitle, hpFraction, raidAnnouncement, lairAnnouncement, reportBoss, reportLine } from './bosses';
-import { PenPreview } from './render/pen';
+import { PenPreview, BoxGhost, type PenLook, type OBox } from './render/pen';
+import { linkWalls, TOWER_REACH, GATE_HALF, towerBaseHalf, TOWER_FLOOR } from './render/wallgraph';
+import { WALL_THICK, towerTrim } from './render/walls';
+import { WALL_TOP } from './render/wallposts';
 import { AnchorGhost, anchorShape, doorInWorld } from './render/anchorghost';
 import { SelectionMark } from './render/selection';
 import { connectedWalls, planUpgrade } from './multiselect';
@@ -45,7 +48,7 @@ import { LEVEL_SIZES, DEFAULT_LEVEL_SIZE, nextLevelSize, LEVEL_AUTO, LEVEL_HEIGH
 import { LEVEL_HEIGHT } from './net/validate';
 import { SHAPES, isFigure, figureOutline, samplePath, snap45, rotOf, closesPath, type Shape, type P } from './penshapes';
 import { WorldShips } from './render/ships';
-import { Terrain, HALF, STEP, NV } from './render/terrain';
+import { Terrain, HALF, STEP, NV, EAST_X0, EAST_COLS } from './render/terrain';
 import { Atmosphere } from './render/sky';
 import { cloudShadows } from './render/groundtex';
 import { Birds } from './render/birds';
@@ -176,7 +179,7 @@ const ui: UI = new UI({
   guestsHome: key => { const r = rivals.get(key); if (r) sendGuestsHome(r, false); },
   trade: (key, action, res, amount, escort) => doTrade(key, action, res, amount, escort),
   watch: key => startReplay(key),
-  focusPeer: key => { const r = rivals.get(key); if (r) rig.focus(r.village.ox, r.village.oz, 80); },
+  focusPeer: key => { if (key === 'crown') { rig.focus(2300, 0, 260); return; } const r = rivals.get(key); if (r) rig.focus(r.village.ox, r.village.oz, 80); },
   cheat: (a, x, y) => doCheat(a, x, y),
   copyLink: () => navigator.clipboard?.writeText(inviteLink(location.href, worldName)),
 }, cleanWorld(params.get('world')), localStorage.getItem('flanders:name') ?? NAMES[Math.floor(Math.random() * NAMES.length)]);
@@ -209,6 +212,10 @@ let cloudLayer = true, wearLayer = true;
 let renderer!: THREE.WebGLRenderer, scene!: THREE.Scene, terrain!: Terrain, forest!: Forest, atmo!: Atmosphere, rig!: CameraRig;
 let bigMap!: Minimap;
 let penPreview!: PenPreview;
+/** The short spans of wall that close up to a tower or gate dropped onto a wall run (see `wallSnap`), and the wall designer's ghost of a stair flight. */
+let snapGhost!: PenPreview, stairGhost!: BoxGhost;
+/** The size of the building being placed (its model's bounding box, unturned): the pen draws houses, farms and gardens as footprints this big. */
+let ghostBox: { w: number; d: number; h: number; ox: number; oz: number } | null = null;
 /** The Paint Ground tool (painttool.ts). */
 const paintTool = new PaintTool({
   pick: e => terrain.pick(pointerRay(e).ray),
@@ -233,6 +240,12 @@ let penLastClick = 0;                                    // when the last corner
 let tunnels!: Tunnels;
 let camps!: Camps, deposits!: Deposits, minimap!: Minimap, effects!: Effects, crowd!: Crowd, fx!: Effects2, wildlife!: Wildlife, shared!: Shared;
 let lv!: Village;                           // your village
+/** The Crown's royal city in the Royal March (docs/FEUDAL-PLAN.md 3.4.7): a world of its own that the rules lay out the same on every page, built after the page has
+ *  loaded (`setupRoyal`). Nobody plays it and it never builds: it is not stepped. Null until it is built. */
+let royal: Village | null = null;
+const ROYAL_NAME = 'the Royal City', ROYAL_COLOR = 0xd4af37, CROWN_TAG = -1;
+/** The ground the royal city's world shapes (its moat, mound and terraces, and the bridge-head by the royal bridge): [x0, z0, x1, z1]. */
+const ROYAL_BOX = [1660, -470, 2740, 470] as const;
 interface Rival {
   key: string; peerId: string; name: string; site: number; village: Village; online: boolean; sync: string; tick: number; broken?: boolean; log: Cmd[];
   /** A village run by the computer (PVE): its world is stepped here every tick, together with the controller that plays it. */
@@ -528,7 +541,7 @@ function advanceReplica(r: Rival, tick: number): boolean {
 /** Bring the scenes of other villages up to date after their commands: at most every 400 ms per village, and their ground at most once a second. */
 /** Rival commands that change nothing syncFull rebuilds (trade, diplomacy, armies on the move, training, research): the per-tick afterTick() covers what they
  *  do show. Any op not listed here (including new ones) still gets the full rebuild. */
-const LIGHT_OPS: ReadonlySet<string> = new Set(['accept', 'arrive', 'ask', 'attack', 'battleorder', 'coorder', 'bribe', 'buy', 'caravan', 'carhome', 'choose', 'envoy', 'form', 'goods', 'halt', 'journey', 'march', 'marriage', 'merge', 'raid', 'rally', 'recall', 'recallaid', 'reinforce', 'research', 'reserve', 'retreat', 'return', 'sendaid', 'sendatk', 'split', 'train', 'treaty', 'turnback', 'untrain', 'visit', 'war', 'wild', 'realm', 'workers']);
+const LIGHT_OPS: ReadonlySet<string> = new Set(['accept', 'arrive', 'ask', 'attack', 'battleorder', 'coorder', 'bribe', 'buy', 'caravan', 'carhome', 'choose', 'envoy', 'form', 'goods', 'halt', 'journey', 'march', 'marriage', 'merge', 'raid', 'rally', 'recall', 'recallaid', 'reinforce', 'research', 'reserve', 'retreat', 'return', 'sendaid', 'sendatk', 'split', 'train', 'treaty', 'turnback', 'untrain', 'visit', 'war', 'wild', 'realm', 'workers', 'heard', 'crown']);
 function flushRivals(now: number) {
   for (const r of rivals.values()) {
     if (!r.dirty || r.loading || r.broken || replay?.target === r.village || now - (r.flushedAt ?? -1e9) < 400) continue;
@@ -970,9 +983,14 @@ function onTrade(r: Rival, c: Cmd, res?: number[]): number | undefined {
     else { commit({ op: 'treaty', idx: their, kind: c.kind, y: 0, to: r.key }); ui.toast(`${r.name} offers ${what}, but we do not trust them enough. Refused.`, 'info'); }
   } else if (c.op === 'treaty' && c.y === 0) {   // they turned our offer down: it is void on our side too
     w.treaty_end(their, c.kind ?? 0); commit({ op: 'treaty', idx: their, kind: c.kind, y: 0 }); ui.toast(`${r.name} refused your offer.`, 'info'); afterLocalChange();
-  } else if (c.op === 'arrive') {   // their errand reached us: an offer is answered, the rest is only news
+  } else if (c.op === 'arrive') {   // their errand reached us: an offer is answered, a defiance or a war is taken into our village by our own command, the rest is only news
     const kind = c.kind ?? 0;
-    if (kind <= 2) answerOffer(r, kind, c.x ?? 10); else ui.toast(arrivedText(kind, r.name, 'you', false), kind === JK.WAR ? 'bad' : 'good');
+    if (kind <= 2) answerOffer(r, kind, c.x ?? 10);
+    else if (kind === JK.WAR || kind === JK_DEFY) {
+      const lawful = kind === JK.WAR && r.village.world.war_lawful(myTag()) !== 0;   // (read off our copy of their village: their word is not needed)
+      if (w.hear(kind, their, lawful) === 0) { commit({ op: 'heard', kind, idx: their, x: lawful ? 1 : 0 }); afterLocalChange(); }
+      ui.toast(heardText(kind, r.name, lawful), 'bad');
+    } else ui.toast(arrivedText(kind, r.name, 'you', false), 'good');
   } else if (c.op === 'war') {
     ui.toast(`${r.name} has declared war on you!`, 'bad');
   }
@@ -987,7 +1005,7 @@ function roadTo(r: Rival): number {
 /** A neighbour answers an offer that has reached it: it agrees when it trusts us enough (and tells us with its own signed copy), otherwise the offer is void. */
 function answerOffer(r: Rival, kind: number, days: number) {
   const w = lv.world, their = tagOf(r.key), what = kind === 2 ? 'an alliance' : kind === 1 ? 'peace' : 'a trade pact';
-  if (w.treaty_acceptable(their, kind) && w.treaty_set(their, kind, days)) { commit({ op: 'treaty', idx: their, kind, x: days }); ui.toast(`${r.name} offers ${what} for ${days} days. Agreed.`, 'good'); }
+  if (w.treaty_acceptable_with(their, kind, r.village.world.honour()) && w.treaty_set(their, kind, days)) { commit({ op: 'treaty', idx: their, kind, x: days }); ui.toast(`${r.name} offers ${what} for ${days} days. Agreed.`, 'good'); }
   else { commit({ op: 'treaty', idx: their, kind, y: 0, to: r.key }); ui.toast(`${r.name} offers ${what}, but we do not trust them enough. Refused.`, 'info'); }
 }
 
@@ -1002,13 +1020,14 @@ function doTrade(key: string, action: string, res: number, amount: number, escor
     if (code !== 0) { ui.toast(code === -2 ? 'You do not have that much to send.' : code === -3 ? 'Not enough spearmen for the escort.' : code === -4 ? 'The embassy has all its caravans out: upgrade it to send more at once.' : code === -5 ? 'They loathe you too much to take a gift.' : 'Cannot send that.', 'bad'); return false; }
     commit({ op: 'caravan', kind: res, x: amount, idx: their, y: dist, ax: escort }); sound.click(); ui.toast(`A ${gift ? 'gift caravan' : 'caravan'} of ${amount} ${RES[res & ~GIFT].name.toLowerCase()} sets out for ${r.name}.`, 'good'); updateHud(); return true;
   }
-  const kind = action === 'alliance' ? JK.ALLIANCE : action === 'peace' ? JK.PEACE : action === 'envoy' ? JK.ENVOY : action === 'marriage' ? JK.MARRIAGE : action === 'war' ? JK.WAR : JK.TRADE, days = kind <= 2 ? 30 : 0;
+  const kind = action === 'alliance' ? JK.ALLIANCE : action === 'peace' ? JK.PEACE : action === 'envoy' ? JK.ENVOY : action === 'marriage' ? JK.MARRIAGE : action === 'war' ? JK.WAR : action === 'defy' ? JK_DEFY : JK.TRADE, days = kind <= 2 ? 30 : 0;
+  const unlawful = kind === JK.WAR && !w.war_lawful_now(their);   // (judged again when the herald arrives: a defiance that comes in force before then still counts)
   const code = w.journey_start(kind, their, days, dist);
   if (code !== 0) {
-    ui.toast(code === -8 ? 'The embassy has all its parties out: wait for one to arrive, or upgrade the embassy.' : code === -7 ? 'One of those is already on its way.' : code === -20 ? 'An envoy went recently: wait a few days.' : code === -21 ? 'They do not like you enough yet. Send envoys first.' : code === -6 ? (kind === JK.ENVOY ? 'An envoy costs 20 gold.' : 'A wedding costs 150 gold.') : code === -1 && kind === JK.MARRIAGE ? 'You are already married into that house.' : code === -22 ? (kind === 2 ? 'They will not ally with you yet: you need a trade pact and warm relations.' : kind === 0 ? 'They do not like you enough for a trade pact yet. Send an envoy.' : 'They will not make peace with you.') : 'Cannot send that now.', 'bad'); return false;
+    ui.toast(code === -7 && kind === JK_DEFY ? 'A herald with your defiance is already on his way.' : code === -8 ? 'The embassy has all its parties out: wait for one to arrive, or upgrade the embassy.' : code === -7 ? 'One of those is already on its way.' : code === -20 ? 'An envoy went recently: wait a few days.' : code === -21 ? 'They do not like you enough yet. Send envoys first.' : code === -6 ? (kind === JK.ENVOY ? 'An envoy costs 20 gold.' : 'A wedding costs 150 gold.') : code === -1 && kind === JK.MARRIAGE ? 'You are already married into that house.' : code === -22 ? (kind === 2 ? 'They will not ally with you yet: you need a trade pact and warm relations.' : kind === 0 ? 'They do not like you enough for a trade pact yet. Send an envoy.' : 'They will not make peace with you.') : 'Cannot send that now.', 'bad'); return false;
   }
   commit({ op: 'journey', kind, idx: their, x: days, y: dist }); sound.click(); updateHud();
-  ui.toast(kind === JK.ENVOY ? `An envoy with gifts sets out for ${r.name}.` : kind === JK.MARRIAGE ? `A wedding party sets out for ${r.name}.` : kind === JK.WAR ? `A herald with your declaration of war rides for ${r.name}.` : `Envoys set out for ${r.name} to offer ${kind === 2 ? 'an alliance' : kind === 1 ? 'peace' : 'a trade pact'} for ${days} days.`, kind === JK.WAR ? 'bad' : 'info');
+  ui.toast(kind === JK.ENVOY ? `An envoy with gifts sets out for ${r.name}.` : kind === JK.MARRIAGE ? `A wedding party sets out for ${r.name}.` : kind === JK.WAR ? `A herald with your declaration of war rides for ${r.name}.${unlawful ? ` You have not defied them: unless a defiance is in force when he arrives, this is war without defiance (honour -${HONOUR_WAR_COST}).` : ''}` : kind === JK_DEFY ? `A herald rides to ${r.name} with your defiance. When he arrives your treaties and marriage with them end, and a war a day later is lawful.` : `Envoys set out for ${r.name} to offer ${kind === 2 ? 'an alliance' : kind === 1 ? 'peace' : 'a trade pact'} for ${days} days.`, kind === JK.WAR ? 'bad' : 'info');
   return true;
 }
 
@@ -1022,7 +1041,9 @@ function pollTrade() {
     const kind = a[i], tag = a[i + 1], days = a[i + 2];
     if (now - a[i + 3] > 40) continue;   // (an old arrival from a history that was just replayed)
     const r = [...rivals.values()].find(x => tagOf(x.key) === tag); if (!r) continue;
-    ui.toast(arrivedText(kind, 'you', r.name, true), kind === JK.WAR ? 'bad' : 'good'); updateHud();
+    const treachery = kind === JK.WAR && lv.world.war_lawful(tag) === 0;
+    ui.toast(kind === JK_DEFY ? `Your herald reached ${r.name} with your defiance: your treaties and marriage with them are ended.` : arrivedText(kind, 'you', r.name, true) + (treachery ? ` It was war without defiance: your honour falls to ${lv.world.honour()}.` : ''), kind === JK.WAR || kind === JK_DEFY ? 'bad' : 'good'); updateHud();
+    if (treachery) for (const o of rivals.values()) if (o.ai && o !== r) o.village.world.hear(HEAR_TREACHERY, myTag(), false);   // the computer's villages hear of it and hold it against us (players see it in our honour)
     if (r.ai) aiAnswers(r, kind, days);
     else if (r.online) commit({ op: 'arrive', kind, x: days, to: r.key });
     else if (kind <= 2 && !r.village.world.treaty_acceptable(myTag(), kind)) { lv.world.treaty_end(tag, kind); commit({ op: 'treaty', idx: tag, kind, y: 0 }); ui.toast(`${r.name} turned the offer down.`, 'info'); }
@@ -1380,6 +1401,9 @@ let previewBattleTick: bigint | null = null, previewShown: MarchPreview | null =
 let armyRouteInFlight: ArmyRouteJob | null = null;
 const armyRouteQueue: ArmyRouteJob[] = [];
 const pendingArmyOrders = new Map<number, symbol>();
+/** Armies marching to join another (a merge ordered from too far off): army → the army it joins once it is there. */
+const joinUps = new Map<number, number>();
+const joinTries = new Map<number, number>();
 
 function cancelMarchPreview() {
   previewWanted = null;
@@ -1494,11 +1518,16 @@ function drawMarchPreview(request: MarchPreviewRequest, plan: Float32Array) {
   ui.hint(bits.join(' · '), !!shortage);
 }
 
+/** When each army last slowed to keep with its riders or engines (its status says so for a moment after, so it does not flicker as the pace evens out). */
+const pacedAt = new Map<number, number>();
 function updateDets() {
-  const f = lv.world.det_flat(), list: { id: number; units: number[]; text: string; selected: boolean; leftWp: number }[] = [];
-  for (let o = 0; o < f.length; o += 17) {
+  const f = lv.world.det_flat(), pace = lv.world.det_pace_flat(), list: { id: number; units: number[]; text: string; selected: boolean; leftWp: number }[] = [];
+  for (let o = 0, i = 0; o < f.length; o += 17, i++) {
     const st = f[o + 8], regroup = st === 1 && f[o + 10] === 0;   // the soldiers are there, their riders and engines (who march apart) still on the way
-    const state = regroup ? 'Waiting for its riders and engines' : STATE_TEXT[st] + (st === 3 || st === 2 ? ` (${Math.round(f[o + 11] * 100)}%)` : '');
+    const engines = f[o + 7] + f[o + 16] > 0;
+    const state = regroup ? 'Waiting for its riders and engines'
+      : (pace[i] ? (pacedAt.set(f[o], performance.now()), true) : performance.now() - (pacedAt.get(f[o]) ?? -1e9) < 3000) && (st === 1 || st === 7) ? `${STATE_TEXT[st]} at the pace of its ${engines ? 'siege engines' : 'riders'}`
+      : STATE_TEXT[st] + (st === 3 || st === 2 ? ` (${Math.round(f[o + 11] * 100)}%)` : '');
     list.push({ id: f[o], units: [f[o + 3], f[o + 4], f[o + 5], f[o + 6], f[o + 7], f[o + 16]], text: state, selected: multiDets.includes(f[o]), leftWp: f[o + 10] });
   }
   ui.setDets(list);
@@ -1506,7 +1535,7 @@ function updateDets() {
   if (picked.length && !lv.world.battle_active()) {
     const units = [0, 0, 0, 0, 0, 0]; for (const d of picked) d.units.forEach((n, k) => { units[k] += n; });
     commandScreen().setSelection({ title: picked.length > 1 ? `${picked.length} armies` : `Army ${picked[0].id}`, units, state: picked.length > 1 ? '' : picked[0].text, armies: picked.length },
-      act => { const ids = multiDets.slice(); if (act === 'recall') void orderArmies(ids, orderRecall); else ids.forEach(id => detAction(act, id)); });
+      act => { const ids = multiDets.slice(); if (act === 'recall') void orderArmies(ids, orderRecall); else if (act === 'merge') mergeSelected(ids); else ids.forEach(id => detAction(act, id)); });
   } else cmdScreen?.setSelection(null, () => {});
   if (multiDets.some(id => !list.some(d => d.id === id))) { multiDets = multiDets.filter(id => list.some(d => d.id === id)); selectedDet = multiDets[0] ?? null; lv.field.select(multiDets); if (selectedDet === null) pathLine?.set(null); }
 }
@@ -1552,6 +1581,7 @@ async function orderArmies(ids: number[], order: (id: number, index: number) => 
 }
 
 async function orderMarch(id: number, tx: number, tz: number) {
+  joinUps.delete(id);
   const r = await plannedArmyOrder(id, tx, tz, 0);
   if (r === null) return false;
   if (r !== 0) { ui.toast(MARCH_ERRORS[r] ?? 'No route there.', 'bad'); sound.error(); return false; }
@@ -1562,7 +1592,7 @@ async function orderMarch(id: number, tx: number, tz: number) {
 function detAction(a: string, id: number) {
   const w = lv.world, u = detUnits(id); if (!u) return;
   if (a === 'select') { selectDet(selectedDet === id && multiDets.length === 1 ? null : id); return; }
-  pendingArmyOrders.delete(id);
+  pendingArmyOrders.delete(id); joinUps.delete(id);
   if (a === 'halt') { w.det_halt(id); attackTargets.delete(id); commit({ op: 'halt', idx: id }); }
   else if (a === 'recall') { void orderArmies([id], orderRecall); return; }
   else if (a === 'split') {
@@ -1574,14 +1604,17 @@ function detAction(a: string, id: number) {
       commit({ op: 'split', idx: id, units: take }); ui.toast('The army split in two. Select either half and give it its own orders.', 'good');
       lv.afterTick(); showRoute(); updateDets(); updateHud();
       return true;
-    });
+    }, paceParts(u).length > 1 ? () => { if (lv.world === w && detUnits(id)) splitByPace(id); } : null);
     return;
-  } else if (a === 'merge') {
-    const pos = lv.field.position(id); let best = 0, bd = 12;
-    if (pos) for (const o of lv.field.ids()) { if (o === id) continue; const p = lv.field.position(o)!; const d = Math.hypot(p.x - pos.x, p.z - pos.z); if (d < bd) { bd = d; best = o; } }
-    if (!best || !w.det_merge(id, best)) { ui.toast('No other army close enough to merge with.', 'info'); return; }
-    pendingArmyOrders.delete(best);
-    commit({ op: 'merge', idx: id, kind: best });
+  } else if (a === 'pace') { splitByPace(id); return; }
+  else if (a === 'merge') {
+    // with other armies selected too, it joins the nearest of those; otherwise the nearest of all. Close by it merges at once; further off it marches over and merges when it gets there
+    const at = detPos(id); if (!at) return;
+    const own = detIds(), others = (multiDets.includes(id) && multiDets.length > 1 ? multiDets : own).filter(o => o !== id && own.includes(o));
+    let best = 0, bd = Infinity;
+    for (const o of others) { const p = detPos(o); if (!p || p.fighting) continue; const d = Math.hypot(p.x - at.x, p.z - at.z); if (d < bd) { bd = d; best = o; } }
+    if (!best) { ui.toast('There is no other army to merge with.', 'info'); return; }
+    if (!joinArmy(id, best)) return;
   }
   lv.afterTick(); showRoute(); updateDets(); updateHud();
 }
@@ -1592,6 +1625,75 @@ async function orderRecall(id: number) {
   if (code !== 0) { ui.toast(MARCH_ERRORS[code] ?? 'No route home.', 'bad'); return false; }
   attackTargets.delete(id); commit({ op: 'recall', idx: id }); ui.toast('The army is marching home.', 'info');
   return true;
+}
+
+/** Within this distance two armies merge at once (the core's limit, `det_merge_inner`). */
+const MERGE_REACH = 10;
+/** Our own field armies (not allied guests, who take no orders from us). */
+function detIds(): number[] { const f = lv.world.det_flat(), ally = lv.world.det_ally_flat(), ids: number[] = []; for (let o = 0, i = 0; o < f.length; o += 17, i++) if (!ally[i]) ids.push(f[o]); return ids; }
+function detPos(id: number): { x: number; z: number; st: number; fighting: boolean } | null {
+  const f = lv.world.det_flat(); for (let o = 0; o < f.length; o += 17) if (f[o] === id) return { x: f[o + 1], z: f[o + 2], st: f[o + 8], fighting: f[o + 8] === 8 }; return null;
+}
+/** The parts of an army that march at different paces: the foot soldiers, the riders, the siege engines (each as the units it takes). */
+function paceParts(u: readonly number[]): number[][] {
+  return [[u[0], u[1], u[2], 0, 0, 0], [0, 0, 0, u[3], 0, 0], [0, 0, 0, 0, u[4], u[5]]].filter(p => p.some(n => n > 0));
+}
+/** Split an army into one army for each pace (foot, riders, engines). Each goes on with the orders it had, at its own speed. */
+function splitByPace(id: number) {
+  const u = detUnits(id); if (!u) return;
+  const parts = paceParts(u);
+  if (parts.length < 2) { ui.toast('Everybody in this army marches at the same pace.', 'info'); return; }
+  const made: number[] = [];
+  for (const take of parts.slice(1)) {
+    const nid = lv.world.det_split(id, Uint32Array.from(take));
+    if (!nid) break;
+    commit({ op: 'split', idx: id, units: take }); made.push(nid);
+  }
+  if (!made.length) { ui.toast('This army cannot be split now.', 'bad'); return; }
+  const names = parts.slice(1, made.length + 1).map(p => p[3] ? 'the riders' : 'the siege engines');
+  ui.toast(`Split by pace: ${names.join(' and ')} now march as ${made.length === 1 ? 'an army' : 'armies'} of their own, at their own speed.`, 'good');
+  lv.afterTick(); showRoute(); updateDets(); updateHud();
+}
+/** Army `id` joins army `to`: at once when they stand together, otherwise it marches over and merges when it gets there (see `checkJoinUps`). True when merged now. */
+function joinArmy(id: number, to: number): boolean {
+  const a = detPos(id), b = detPos(to); if (!a || !b) return false;
+  if (Math.hypot(a.x - b.x, a.z - b.z) <= MERGE_REACH && lv.world.det_merge(to, id)) {
+    pendingArmyOrders.delete(to); joinUps.delete(to);
+    commit({ op: 'merge', idx: to, kind: id });
+    if (multiDets.includes(id)) { multiDets = multiDets.filter(o => o !== id); if (!multiDets.includes(to)) multiDets.push(to); selectedDet = multiDets[0] ?? null; lv.field.select(multiDets); }
+    ui.toast(`Army ${id} joined army ${to}.`, 'good');
+    return true;
+  }
+  void orderArmies([id], async i => { const ok = await orderMarch(i, b.x, b.z); if (ok) { joinUps.set(i, to); joinTries.delete(i); ui.toast(`Army ${i} marches to join army ${to}.`, 'info'); } return ok; });
+  return false;
+}
+/** Merge the selected armies into one: the others join the first. */
+function mergeSelected(ids: number[]) {
+  const [to, ...rest] = ids; if (to === undefined || !rest.length) return;
+  for (const id of rest) { pendingArmyOrders.delete(id); joinArmy(id, to); }
+  lv.afterTick(); showRoute(); updateDets(); updateHud();
+}
+/** Armies sent to join another merge with it once they are there; if the other army is gone or went into a fight, the order lapses. */
+function checkJoinUps() {
+  for (const [id, to] of joinUps) {
+    const a = detPos(id), b = detPos(to);
+    if (!a || !b || a.fighting || b.fighting) { joinUps.delete(id); continue; }
+    const d = Math.hypot(a.x - b.x, a.z - b.z);
+    if (d <= MERGE_REACH) {
+      if (lv.world.det_merge(to, id)) {
+        joinUps.delete(id); pendingArmyOrders.delete(id);
+        commit({ op: 'merge', idx: to, kind: id });
+        if (multiDets.includes(id)) { multiDets = multiDets.filter(o => o !== id); if (!multiDets.includes(to)) multiDets.push(to); selectedDet = multiDets[0] ?? null; lv.field.select(multiDets); }
+        ui.toast(`Army ${id} joined army ${to}.`, 'good');
+      }
+    } else if (a.st === 0 || a.st === 5 || a.st === 10) {
+      // it got there but the other army had moved on: it follows to where that army now stands, twice at most
+      joinUps.delete(id);
+      const tries = (joinTries.get(id) ?? 0) + 1;
+      if (tries > 2 || !(b.st === 0 || b.st === 10)) { joinTries.delete(id); ui.toast(`Army ${id} could not catch up with army ${to}.`, 'info'); continue; }
+      void orderArmies([id], async i => { const ok = await orderMarch(i, b.x, b.z); if (ok) { joinUps.set(i, to); joinTries.set(i, tries); } return ok; });
+    }
+  }
 }
 
 /** Marching armies that have reached an enemy village go in. */
@@ -1704,10 +1806,11 @@ function updatePeers() {
   const compass = (dx: number, dz: number) => ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'][((Math.round(Math.atan2(dz, dx) / (Math.PI / 4)) % 8) + 8) % 8];
   const rows = [...rivals.values()].map(r => {
     const dx = r.village.ox - lv.ox, dz = r.village.oz - lv.oz, dist = Math.hypot(dx, dz);
-    return { dist, row: { key: r.key, name: r.name + (r.online ? '' : r.ai ? ' (computer)' : ' (away)'), where: `${compass(dx, dz)} ${Math.round(dist / 10) * 10}`, pop: r.village.world.population(), buildings: r.village.world.building_count(), sync: r.sync + (r.online && r.link && r.link !== 'good' ? ' · connection unstable' : r.online && r.ping != null ? ` · ${r.ping} ms` : ''), busy: r.village.world.battle_active(), online: r.online, ...relOf(r.key) } };
+    return { dist, row: { key: r.key, name: r.name + (r.online ? '' : r.ai ? ' (computer)' : ' (away)'), where: `${compass(dx, dz)} ${Math.round(dist / 10) * 10}`, pop: r.village.world.population(), buildings: r.village.world.building_count(), sync: r.sync + (r.online && r.link && r.link !== 'good' ? ' · connection unstable' : r.online && r.ping != null ? ` · ${r.ping} ms` : ''), busy: r.village.world.battle_active(), online: r.online, ...relOf(r.key), ...standing(r) } };
   });
   rows.sort((a, b) => Number(b.row.online) - Number(a.row.online) || a.dist - b.dist);   // villages with somebody at home first, then by distance
-  ui.setPeers(rows.map(x => x.row), worldName);
+  const cdx = 2300 - lv.ox, cdz = -lv.oz;
+  ui.setPeers(rows.map(x => x.row), worldName, royal ? { name: ROYAL_NAME, where: `${compass(cdx, cdz)} ${Math.round(Math.hypot(cdx, cdz) / 10) * 10}`, pop: royal.world.population(), buildings: royal.world.building_count() } : null);
   if (lv.view.setForeignFlags(foreignFlags().map(x => x.flag))) lv.syncFull();   // (the embassies were taken down to be drawn with the new flags: draw them now)
 }
 /** A computer city has no flag of its own design: it flies one made from its name, the same on every screen and in every session. */
@@ -1850,6 +1953,7 @@ async function startGame(name: string, username: string, pve = false) {
   coCtl = new CompanyControl(scene, terrain, () => rig.cam, coBattle, sendCoOrders, k => unitIcon(k, 14), t => ui.toast(t, 'info'));
   rig.rightDraws = () => coCtl.wantsRight();
   penPreview = new PenPreview(terrain); scene.add(...penPreview.objects);
+  snapGhost = new PenPreview(terrain, 1); scene.add(...snapGhost.objects); stairGhost = new BoxGhost(); scene.add(...stairGhost.objects);
   worldShips = new WorldShips(terrain); scene.add(worldShips.group);
   // containers that never move: computed once instead of every frame (see render/static.ts)
   freeze(tunnels.group, wildlife.group, crowd.group, travellers.group, fx.group, effects.group, worldShips.group);
@@ -1949,7 +2053,7 @@ async function startGame(name: string, username: string, pve = false) {
     attack: (key, u) => { const r = rivals.get(key); if (!r || !r.online) return false; doAttack(key, u); return true; },
     relations: () => {
       const f = Array.from(lv.world.relations_flat()), rel = new Map<number, number[]>(); for (let i = 0; i + 3 < f.length; i += 4) rel.set(f[i], [f[i + 1], f[i + 2], f[i + 3]]);
-      return [...rivals.entries()].map(([key, r]) => { const [v, m, bits] = rel.get(tagOf(key)) ?? [0, 0, 0]; return { key, name: r.name, relation: v, married: m === 1, trade: (bits & 1) !== 0, peace: (bits & 2) !== 0, alliance: (bits & 4) !== 0 }; });
+      return [...rivals.entries()].map(([key, r]) => { const [, m, bits] = rel.get(tagOf(key)) ?? [0, 0, 0], s = standing(r); return { key, name: r.name, relation: s.rel, married: m === 1, trade: (bits & 1) !== 0, peace: (bits & 2) !== 0, alliance: (bits & 4) !== 0, honour: s.honour, my_honour: lv.world.honour(), why: s.why, war_lawful: s.lawful }; });
     },
     diplomacy: (key, action, res, amount) => doTrade(key, action, res, amount, 0),
   }, agentPort, agentToken);
@@ -1963,8 +2067,9 @@ async function startGame(name: string, username: string, pve = false) {
   if (watch.review && !document.hidden) ui.openSteward();
   renderWatch();
   battleBanner();
-  if (DEBUG_HOOKS) (window as unknown as { __dbg: unknown }).__dbg = { get lv() { return lv; }, rig, get terrain() { return terrain; }, view: (x: number, z: number, dist: number, yaw: number, pitch: number) => { const g = (rig as unknown as { goal: Record<string, number> }).goal; Object.assign(g, { x, z, dist, yaw, pitch }); rig.snap(); }, cheat: (a: number, x: number, y: number) => (a === 100 ? runModelVillage(false) : doCheat(a, x, y)), select: (i: number | null) => selectBuilding(i), kind: (k: number | null) => selectKind(k), after: () => afterLocalChange(), get tunnels() { return tunnels; }, get renderer() { return renderer; }, get scene() { return scene; }, get perf() { return perf; }, audit: auditModel };
+  if (DEBUG_HOOKS) (window as unknown as { __dbg: unknown }).__dbg = { get lv() { return lv; }, rig, get terrain() { return terrain; }, view: (x: number, z: number, dist: number, yaw: number, pitch: number) => { const g = (rig as unknown as { goal: Record<string, number> }).goal; Object.assign(g, { x, z, dist, yaw, pitch }); rig.snap(); }, cheat: (a: number, x: number, y: number) => (a === 100 ? runModelVillage(false) : doCheat(a, x, y)), select: (i: number | null) => selectBuilding(i), kind: (k: number | null) => selectKind(k), after: () => afterLocalChange(), get tunnels() { return tunnels; }, get renderer() { return renderer; }, get scene() { return scene; }, get perf() { return perf; }, audit: auditModel, get royal() { return royal; }, get travellers() { return travellers; } };
   last = performance.now(); startBackgroundClock(); requestAnimationFrame(frame);
+  setTimeout(() => { void setupRoyal().catch(e => console.warn('The royal city could not be built:', e)); }, 1200);   // (after the first frames: the March is far from every village)
 }
 
 /** Compile every shader and draw a few real frames (shadow map, textures, trees) behind the loading screen,
@@ -2031,6 +2136,14 @@ function refreshTerrain(w: World, box: [number, number, number, number] | null =
   atmo.invalidateShadows();
   terrain.scorch = allScorch();
   syncPaint();
+  if (royal && w === royal.world) {   // (the whole city and its bridge-head: far from every village)
+    terrain.refreshBox(w, ROYAL_BOX[0], ROYAL_BOX[1], ROYAL_BOX[2], ROYAL_BOX[3], 2300, 0);
+    // the walls across the land bridge stand west of that box: the ground round each of them, in tiles
+    const b = w.buildings_flat(), tiles = new Set<string>();
+    for (let i = 0; i + 9 < b.length; i += 10) if (b[i + 2] < ROYAL_BOX[0]) tiles.add(Math.floor(b[i + 2] / REMOTE_TILE) + ',' + Math.floor(b[i + 3] / REMOTE_TILE));
+    for (const key of tiles) { const [ix, iz] = key.split(',').map(Number); terrain.refreshBox(w, ix * REMOTE_TILE - 8, iz * REMOTE_TILE - 8, (ix + 1) * REMOTE_TILE + 8, (iz + 1) * REMOTE_TILE + 8, 2300, 0); }
+    return;
+  }
   const ox = w.origin_x(), oz = w.origin_y();
   const others = [...rivals.values()].map(r => ({ x: r.village.ox, z: r.village.oz })).concat(lv ? [{ x: lv.ox, z: lv.oz }] : []).filter(p => Math.hypot(p.x - ox, p.z - oz) > 1);
   if (box) terrain.refreshBox(w, box[0], box[1], box[2], box[3], ox, oz, others);
@@ -2098,6 +2211,20 @@ function isAlly(key: string) { return (relOf(key).treaties & 4) !== 0; }
 /** Field armies that are guests of an ally (not ours to order). */
 function guestIds(): Set<number> { const f = lv.world.det_flat(), al = lv.world.det_ally_flat(), out = new Set<number>(); for (let i = 0; i < al.length; i++) if (al[i] !== 0) out.add(f[i * 17]); return out; }
 const NOT_AT_WAR = (name: string) => `You are not at war with ${name}. Declare war on them in the Embassy first.`;
+/** Opinion, honour and defiance (the core's feudal.rs): the herald of defiance's journey kind, the news of a war without defiance made on somebody else, what such a war costs. */
+const JK_DEFY = JK.DEFY, HEAR_TREACHERY = 8, HONOUR_WAR_COST = 25;
+/** The reasons of World.opinion_flat, in the core's order (OP_*), as the player reads them. */
+const OPINION_NAMES = ['Old feelings and other dealings', 'Gifts and envoys', 'Honest trade', 'Married into your house', 'Attacked you', 'Defied you', 'You defied them', 'Made war on you without defiance', 'Made war on others without defiance', 'At war', 'Their honour'];
+/** How a village and ours stand, as our village sees it: the relation with what their honour adds (read off our copy of their village), why, and whether a war on them now would be lawful. */
+function standing(r: Rival) {
+  const tag = tagOf(r.key), w = lv.world, honour = r.village.world.honour(), f = w.opinion_flat(tag), why: { reason: string; value: number; days: number }[] = [];
+  for (let i = 0; i + 2 < f.length; i += 3) why.push({ reason: OPINION_NAMES[f[i]] ?? 'Other dealings', value: f[i + 1], days: f[i + 2] });
+  const h = honour_opinion(honour); if (h) why.push({ reason: OPINION_NAMES[10], value: h, days: 0 });
+  return { rel: w.relation_with_honour(tag, honour), honour, myHonour: w.honour(), why, lawful: w.war_lawful_now(tag) };
+}
+/** What we are told when another village's defiance or declaration of war reaches us. */
+const heardText = (kind: number, name: string, lawful: boolean) => kind === JK_DEFY ? `${name} has defied you: your treaties and marriage with them are ended. War may follow.`
+  : lawful ? `${name} has declared war on you, after defying you.` : `${name} has declared war on you without defiance! Everyone will hear of their treachery.`;
 function relOf(key: string) {
   const tag = tagOf(key), f = lv.world.relations_flat();
   for (let i = 0; i + 3 < f.length; i += 4) if (f[i] === tag) return { rel: f[i + 1], married: f[i + 2] === 1, treaties: f[i + 3] };
@@ -2453,8 +2580,9 @@ function updateBossBar() {
 }
 
 /** A parchment plate over each of our armies on the map (its banner's colour, its name and how many soldiers it has), the way a map labels a town; a click selects the army. The nearer
- *  plate wins where two would overlap; far off, the banner and the minimap say enough. In a fight the companies have their own plates (companyui.ts). */
+ *  plate keeps its place where two would overlap and the other is stacked above or below it; far off, the banner and the minimap say enough. In a fight the companies have their own plates (companyui.ts). */
 const armyPlateEls: HTMLDivElement[] = [];
+let plateHeight = 22;   // (measured off the first plate shown: with a flag it is two lines tall)
 function updateArmyPlates() {
   const f = detsNow(lv.world), cam = rig.cam.position, placed: { x: number; y: number }[] = [];
   const list: { id: number; x: number; z: number; n: number; d: number }[] = [];
@@ -2469,8 +2597,10 @@ function updateArmyPlates() {
   for (const a of list) {
     vtmp.set(a.x, terrain.walkAt(a.x, a.z) + 4.4, a.z).project(rig.cam);
     if (vtmp.z >= 1 || Math.abs(vtmp.x) > 1.05 || Math.abs(vtmp.y) > 1.05) continue;
-    const sx = (vtmp.x * 0.5 + 0.5) * viewW(), sy = (-vtmp.y * 0.5 + 0.5) * viewH();
-    if (placed.some(p => Math.abs(p.x - sx) < 80 && Math.abs(p.y - sy) < 22)) continue;
+    const sx = (vtmp.x * 0.5 + 0.5) * viewW(), sy0 = (-vtmp.y * 0.5 + 0.5) * viewH();
+    // two armies side by side (one just split off, or both camped at the barracks) get their plates stacked, each clickable, instead of one hiding the other
+    const h = plateHeight + 4, sy = [0, -h, h, -2 * h, 2 * h].map(dy => sy0 + dy).find(y => !placed.some(p => Math.abs(p.x - sx) < 80 && Math.abs(p.y - y) < h));
+    if (sy === undefined) continue;
     placed.push({ x: sx, y: sy });
     let el = armyPlateEls[n];
     if (!el) { el = document.createElement('div'); el.className = 'co-plate army'; el.onclick = e => { const id = Number((e.currentTarget as HTMLElement).dataset.id); if (e.shiftKey || e.ctrlKey) selectDets(multiDets.includes(id) ? multiDets.filter(i => i !== id) : [...multiDets, id]); else selectDet(id); }; document.body.appendChild(el); armyPlateEls[n] = el; }
@@ -2481,6 +2611,7 @@ function updateArmyPlates() {
       el.innerHTML = `${flag ? `<img class="co-flag" src="${flag}" alt="">` : icon('army', 14, { mono: true })}<span>Army ${a.id}</span><b>${a.n}</b>`;
     }
     if (el.hidden) el.hidden = false;
+    if (n === 0 && el.offsetHeight) plateHeight = el.offsetHeight;
     el.style.transform = `translate(${Math.round(sx)}px, ${Math.round(sy)}px) translate(-50%, -100%)`;
     n++;
   }
@@ -2717,11 +2848,10 @@ function aiTakesGoods(r: Rival, res: number, amount: number) {
 function aiAnswers(r: Rival, kind: number, days: number) {
   const w = r.village.world, mine = myTag(), tag = tagOf(r.key);
   if (kind <= 2) {
-    if (w.treaty_acceptable(mine, kind) && w.treaty_set(mine, kind, days)) ui.toast(`${r.name} accepts.`, 'good');
+    if (w.treaty_acceptable_with(mine, kind, lv.world.honour()) && w.treaty_set(mine, kind, days)) ui.toast(`${r.name} accepts.`, 'good');
     else { lv.world.treaty_end(tag, kind); void commit({ op: 'treaty', idx: tag, kind, y: 0 }); ui.toast(`${r.name} turned the offer down.`, 'info'); }
-  } else if (kind === JK.ENVOY) w.rel_add(mine, 8);
-  else if (kind === JK.MARRIAGE) { w.rel_add(mine, 30); }
-  else if (kind === JK.WAR) w.declare_war(mine);
+  } else if (kind === JK.ENVOY || kind === JK.MARRIAGE || kind === JK_DEFY) w.hear(kind, mine, false);
+  else if (kind === JK.WAR) w.hear(kind, mine, lv.world.war_lawful(tag) !== 0);
 }
 
 function stepAwayFights() {
@@ -2748,7 +2878,7 @@ function stepLocal() {
   const t = Number(w.tick());
   if (t % 4 === 0) updateGoals();
   { const l = newlyLent(w.buildings_flat(), lentBridges); lentBridges = l.now; if (l.fresh.length) ui.toast('Lowering the drawbridge for the army', 'info', 'drawbridge'); }
-  pollTrade(); checkVisits(); checkArrivals(); stepAwayFights(); stepAis(); updateDets();
+  pollTrade(); checkVisits(); checkArrivals(); checkJoinUps(); stepAwayFights(); stepAis(); updateDets();
   if (previewShown?.request.reinforce !== undefined && !previewWanted) {
     if (selectedDet !== previewShown.id || !w.battle_active()) cancelMarchPreview();
     else queueMarchPreview(previewShown.id, ...previewShown.request.to);
@@ -2848,17 +2978,26 @@ function selectKind(k: number | null) {
   showTouchTools();
   if (ghost) { scene.remove(ghost); ghost.traverse(o => { const m = o as THREE.Mesh; m.geometry?.dispose(); const mat = m.material as THREE.Material | undefined; if (mat && m.userData.ghostMat) mat.dispose(); }); ghost = null; }
   terrain.clearPreview(); previewKey = ''; if (ghostRing) ghostRing.visible = false; if (levelDisc) levelDisc.visible = false; anchorGhost?.hide(); anchorKey = ''; covGhost(null); if (builderRangeRing) builderRangeRing.visible = false;
+  snapGhost?.clear(); stairGhost?.clear(); ghostBox = null;
   paintTool.cancel(); paintTool.drawBar(k === PAINT_TOOL);
   if (k === PLANT_TOOL || k === PAINT_TOOL) { selectedIdx = null; updateSelection(); ui.hint(placeHint(k)); }
   else if (k === LEVEL_TOOL) { selectedIdx = null; updateSelection(); ui.setLevelCost(Array.from(World.level_cost_flat(levelR))); ui.hint(placeHint(k)); }
   else if (k !== null) {
     selectedIdx = null; updateSelection();
     // the ghost is the real building (same textures and shape), tinted green or red, so what you see is what you get
-    ghost = buildModel(k, 0, 0x2f5fa8, 0); ghost.visible = false;
-    ghost.traverse(o => { const m = o as THREE.Mesh; if (!m.isMesh) return; const c = (m.material as THREE.MeshStandardMaterial).clone(); m.userData.ghostMat = true; c.transparent = true; c.opacity = 0.86; c.emissive = new THREE.Color(0x22cc55); c.emissiveIntensity = 0.32; m.material = c; m.castShadow = false; m.receiveShadow = false; });
-    scene.add(ghost); ghostCode = 99; previewKey = '';
+    makeGhost(k, false);
+    { const g0 = ghost!; g0.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(g0), sz = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3()); ghostBox = bb.isEmpty() ? null : { w: Math.max(1, sz.x), d: Math.max(1, sz.z), h: Math.max(1, Math.min(sz.y, 9)), ox: c.x, oz: c.z }; }
     ui.hint(placeHint(k));
   } else ui.hint(null);
+}
+
+/** The ghost of building `k`: the real model, tinted (green or red later). `inWall`: a tower standing in a wall, its top alone (render/buildings.ts `tower`). */
+let ghostInWall = false;
+function makeGhost(k: number, inWall: boolean) {
+  if (ghost) { scene.remove(ghost); ghost.traverse(o => { const m = o as THREE.Mesh; m.geometry?.dispose(); const mat = m.material as THREE.Material | undefined; if (mat && m.userData.ghostMat) mat.dispose(); }); }
+  ghost = buildModel(k, 0, 0x2f5fa8, 0, 0, undefined, true, [], 0, inWall); ghost.visible = false; ghostInWall = inWall;
+  ghost.traverse(o => { const m = o as THREE.Mesh; if (!m.isMesh) return; const c = (m.material as THREE.MeshStandardMaterial).clone(); m.userData.ghostMat = true; c.transparent = true; c.opacity = 0.86; c.emissive = new THREE.Color(0x22cc55); c.emissiveIntensity = 0.32; m.material = c; m.castShadow = false; m.receiveShadow = false; });
+  scene.add(ghost); ghostCode = 99; previewKey = '';
 }
 
 /** An amenity (park, well, garden, chapel, market, courthouse): how many villagers each tier step serves and the most happiness it gives (`amenities_flat`, from the core). */
@@ -2910,14 +3049,38 @@ function autoBridge(gx: number, gy: number) {
   if (w.place(23, bx, by, rot) >= 0) { commit({ op: 'place', kind: 23, x: bx, y: by, rot }); ui.toast('A drawbridge now spans the moat in front of the gate.', 'good'); }
 }
 
-/** The wall piece (building index and position) a gate would replace, if the pointer is on one. */
-function gateTarget(x: number, z: number): { idx: number; x: number; z: number; rot: number } | null {
-  const f = lv.world.buildings_flat(); let best: { idx: number; d: number } | null = null;
-  for (let i = 0; i < f.length; i += 10) if (f[i] === 2) { const d = Math.hypot(f[i + 2] - x, f[i + 3] - z); if (d < 3 && (!best || d < best.d)) best = { idx: i / 10, d }; }
-  if (!best) return null;
-  const o = best.idx * 10, px = f[o + 2], pz = f[o + 3]; let ang = 0, nd = 9;
-  for (let i = 0; i < f.length; i += 10) if ((f[i] === 2 || f[i] === 22) && i !== o) { const d = Math.hypot(f[i + 2] - px, f[i + 3] - pz); if (d < nd) { nd = d; ang = Math.atan2(-(f[i + 3] - pz), f[i + 2] - px); } }
-  return { idx: best.idx, x: px, z: pz, rot: ((Math.round(ang / (Math.PI / 4)) % 8) + 8) % 8 };
+/** A tower or gate dropped onto a wall run takes the place of the wall piece nearest the pointer (`demolish`, then `place` where it stood), turned along the run,
+ *  and the run closes up to it: the core joins the pieces either side to it (wallnet.rs: a gate's doorway lies square to them, a tower is joined from within
+ *  TOWER_REACH). The pieces it would be joined to come from the same linking the drawn wall uses (wallgraph.ts), with the spans of wall that would meet it
+ *  (from each neighbour's post to the tower's face or the gate's pillar) for the preview. Null when no wall piece is near enough. */
+interface WallSnap { idx: number; x: number; z: number; rot: number; spans: { ax: number; az: number; bx: number; bz: number; ok: boolean }[]; look: Extract<PenLook, { kind: 'wall' }>; base: OBox[] }
+let wallSnapCache: { key: string; snap: WallSnap | null } | null = null;
+function wallSnap(kind: number, x: number, z: number): WallSnap | null {
+  const w = lv.world, f = w.buildings_flat();
+  let best = -1, bd = kind === 3 ? 4 : 3;
+  for (let i = 0; i < f.length; i += 10) if (f[i] === 2) { const d = Math.hypot(f[i + 2] - x, f[i + 3] - z); if (d < bd) { bd = d; best = i / 10; } }
+  if (best < 0) return null;
+  const key = `${kind}:${best}:${w.building_count()}:${w.terrain_version()}`;
+  if (wallSnapCache?.key === key) return wallSnapCache.snap;
+  const o = best * 10, px = f[o + 2], pz = f[o + 3];
+  const nodes: { x: number; z: number; kind: number; tier: number }[] = []; let me = -1;
+  for (let i = 0; i < f.length; i += 10) if (f[i] === 2 || f[i] === 21 || f[i] === 22 || f[i] === 3) { if (i === o) me = nodes.length; nodes.push({ x: f[i + 2], z: f[i + 3], kind: f[i], tier: f[i + 1] }); }
+  const nb = [...linkWalls(nodes).adj[me]].map(j => nodes[j]).filter(n => (n.kind === 2 || (n.kind === 22 && kind === 3) || (n.kind === 3 && kind === 22)) && (kind !== 3 || Math.hypot(n.x - px, n.z - pz) <= TOWER_REACH));
+  let ang = f[o + 4] * Math.PI / 4;
+  if (nb.length >= 2) ang = Math.atan2(-(nb[1].z - nb[0].z), nb[1].x - nb[0].x); else if (nb.length === 1) ang = Math.atan2(-(nb[0].z - pz), nb[0].x - px);
+  const trim = kind === 3 ? towerTrim(0) : GATE_HALF + 0.7, spans: WallSnap['spans'] = [];
+  for (const n of nb) {
+    if (n.kind !== 2) continue;
+    const d = Math.hypot(px - n.x, pz - n.z) || 1, ux = (px - n.x) / d, uz = (pz - n.z) / d;
+    if (d - trim > 0.3) spans.push({ ax: n.x, az: n.z, bx: px - ux * trim, bz: pz - uz * trim, ok: true });
+  }
+  const tier = Math.min(3, nb.length ? Math.max(...nb.map(n => n.tier)) : f[o + 1]);
+  // a tower in a wall is its top alone on a block of that wall's masonry up to its platform (render/walls.ts): the preview shows the block, and the ghost is the top alone
+  const base: OBox[] = [];
+  if (kind === 3 && nb.length) { const g = terrain.heightAt(px, pz), d = Math.hypot(nb[0].x - px, nb[0].z - pz) || 1, half = towerBaseHalf(0); base.push({ cx: px, cz: pz, ux: (nb[0].x - px) / d, uz: (nb[0].z - pz) / d, hl: half, hw: half, y0: g - 0.3, y1: g + TOWER_FLOOR[0] }); }
+  const snap = { idx: best, x: px, z: pz, rot: ((Math.round(ang / (Math.PI / 4)) % 8) + 8) % 8, spans, look: { kind: 'wall' as const, h: WALL_TOP[tier], thick: WALL_THICK[tier] }, base };
+  wallSnapCache = { key, snap };
+  return snap;
 }
 
 /** The pieces a pen stroke lays along an outline (corners in order, closed or not): spaced for the kind, one on every corner, each turned along the way it runs. */
@@ -2943,11 +3106,31 @@ function penOutline(a: P | null, to: P, free: boolean): { pts: P[]; closed: bool
   return { pts: [a, free ? to : snap45(a, to)], closed: false };
 }
 
+/** How the pen's preview draws a stroke of this kind: walls and fences as the joined run that will stand (a new wall piece is a palisade), moats and rivers as the
+ *  band of the cut (the floor and its bank, as the core digs it), anything else as a post for each piece. */
+function penLook(kind: number): PenLook {
+  if (kind === 2) return { kind: 'wall', h: WALL_TOP[0], thick: 0.8 };
+  if (kind === 21) return { kind: 'wall', h: 1.3, thick: 0.35 };
+  if (kind === 24) return { kind: 'ditch', width: 2 * (3.0 * (1 + 0.13 * moatWidth) + 1.6) };
+  if (kind === 32) return { kind: 'ditch', width: 2 * (2.0 + 1.6) };
+  if ((kind === 0 || kind === 1 || kind === 30) && ghostBox) return { kind: 'boxes', ...ghostBox };   // houses, farms, gardens: the footprint of the building, turned as it will stand
+  return { kind: 'posts' };
+}
+
+let penPreviewKey = '';
 function penPreviewUpdate(kind: number, o: { pts: P[]; closed: boolean }) {
-  const pieces = penBuild(kind, o.pts, o.closed).slice(0, 400), w = lv.world, stocks = Array.from(w.stocks());
-  const afford = Math.min(...defs[kind].cost.map(([r, n]) => Math.floor(stocks[r] / Math.max(1, n))), 9999);
-  let good = 0; const view = pieces.map((p, i) => { const ok = i < afford && placementCheck(w, kind, p.dx, p.dy) === 0; if (ok) good++; return { x: p.x, z: p.z, ok }; });
-  penPreview.set(view, o.closed ? [...o.pts, o.pts[0]] : o.pts);
+  const pieces = penBuild(kind, o.pts, o.closed).slice(0, 400), w = lv.world;
+  // rebuilt only when the stroke's pieces (or the village) change, not on every move of the pointer within a cell
+  const key = `${kind}:${o.closed}:${earthworkH}:${moatWidth}:${w.building_count()}:${w.tick()}:${pieces.map(p => `${p.dx},${p.dy},${p.rot}`).join(';')}`;
+  if (key === penPreviewKey) return; penPreviewKey = key;
+  // green means the stroke lays it: the check is the batch's own (each piece with the pieces before it standing and paid for, World.place_batch_check)
+  let codes: number[];
+  if (isEarthwork(kind) && earthworkH >= 0) {
+    const stocks = Array.from(w.stocks()), afford = Math.min(...defs[kind].cost.map(([r, n]) => Math.floor(stocks[r] / Math.max(1, n))), 9999);
+    codes = pieces.map((p, i) => i < afford ? placementCheck(w, kind, p.dx, p.dy) : -6);
+  } else codes = Array.from(w.place_batch_check(Int32Array.from(pieces.flatMap(p => [kind, p.dx, p.dy, p.rot]))));
+  let good = 0; const view = pieces.map((p, i) => { const ok = codes[i] === 0; if (ok) good++; return { x: p.x, z: p.z, ok, rot: p.rot }; });
+  penPreview.set(view, o.closed ? [...o.pts, o.pts[0]] : o.pts, penLook(kind), o.closed);
   const cost = defs[kind].cost.map(([r, n]) => `${n * good} ${RES[r].name.toLowerCase()}`).join(', ');
   ui.hint(`${defs[kind].name}: ${good} of ${pieces.length} pieces can be laid${good ? ' · ' + cost : ''} · ${penShape === 'path' ? 'double-click or Enter to build' : 'release to build'} · Alt = any angle`, good === 0);
 }
@@ -2965,7 +3148,7 @@ function penCommit(kind: number, o: { pts: P[]; closed: boolean }) {
 }
 
 /** Stop drawing: forget the corners and the preview. */
-function penReset() { penStart = null; penPath = []; penPreview?.clear(); }
+function penReset() { penStart = null; penPath = []; penPreview?.clear(); penPreviewKey = ''; }
 
 /** The row of drawing modes shown while a wall, fence, moat or earthwork is selected: line, path of corners, and ready-made figures. */
 function setPenShape(sh: Shape) { penShape = sh; penReset(); drawPenBar(); showTouchTools(); if (selectedKind !== null) ui.hint(placeHint(selectedKind)); }
@@ -3212,6 +3395,16 @@ const wallTools = new WallDesigner({
   nextFrame: f => requestAnimationFrame(() => f()),
 }, (n, size) => icon(n as IconName, size), () => keyNames('cancel'));
 const wallBrush = () => wallTools.brush;
+/** The wall designer's stairs brush shows the flight it would build on the piece under the pointer (render/walls.ts `stairGhost`, the same steps the wall draws),
+ *  green when a click builds it, red when it cannot (or, with Shift, when the click takes it away). Nothing over a piece that already has its stair. */
+function stairHover(idx: number | null, undo: boolean) {
+  const b = wallBrush();
+  if (idx === null || b?.id !== 'stairs') { stairGhost?.clear(); return; }
+  const st = wallTools.preview(idx, undo), boxes = lv.walls.stairGhost(idx);
+  if (!st || !boxes || (st.act === 'skip' && st.why.startsWith('already'))) { stairGhost.clear(); return; }
+  const ok = st.act === 'option' && st.on;
+  stairGhost.set(`${idx}:${st.act}:${ok}:${lv.world.building_count()}:${lv.world.terrain_version()}`, boxes, ok);
+}
 /** What one dab of the brush costs, for the tip under the pointer ('' when it costs nothing or does nothing). */
 function brushCostHtml(st: { act: string; bit?: number; on?: boolean; n?: number }, idx: number): string {
   const w = lv.world, stocks = Array.from(w.stocks()); let cost: [number, number][] = [];
@@ -3307,7 +3500,42 @@ function realmHtml(): string {
   if (left > 0) h += `<p>You may grant ${left} charter${left > 1 ? 's' : ''}:</p><div class="btnrow wrap">${CHARTERS.map((c, i) => granted.includes(i) ? '' : `<button class="pbtn" data-act="realm:5:${i}" title="${c.effect}">${c.name}</button>`).join('')}</div>`;
   h += `</div><div class="act-sec"><h3>Focus</h3><p>${focus ? `<b>${FOCI[focus].name}</b> for ${focusDays} more day${focusDays === 1 ? '' : 's'}: ${FOCI[focus].effect}.` : 'None now. Every twelve days your reeve proposes a few.'}</p></div>`;
   h += `<div class="act-sec"><h3>Soldiers' pay</h3><p>${resIcon(GOLD)} <b>${pay}</b> a day for ${home} at home and ${field} out (a coin a day for each soldier at home, two for each one out). When the chest cannot pay, a soldier deserts for every two coins owed (at most a tenth of the army a day).</p></div>`;
+  return h + crownHtml();
+}
+/** The Crown's card (crown.rs): how the king sees the village and why, the tribute and the demand waiting, the licence to crenellate, soldiers on his campaign, and his market. */
+const CROWN = -1;
+const CROWN_TRIBUTE_GOODS = [10, 6, GOLD];   // grain, iron, coin
+function crownHtml(): string {
+  const w = lv.world, c = Array.from(w.crown_flat());
+  const [op, , , , state, days, demand, , licence, price, unlicensed, eligible, title, serving, back, warnings, travel, next] = c;
+  const owed = c.slice(1, 4), nextT = c.slice(18, 21), out = c[21], home = c[22];
+  const goods = (v: number[]) => v.map((n, i) => n > 0 ? `${resIcon(CROWN_TRIBUTE_GOODS[i])}${n}` : '').filter(Boolean).join(' ') || 'nothing';
+  const f = Array.from(w.opinion_flat(CROWN)), why: string[] = [];
+  for (let i = 0; i + 2 < f.length; i += 3) why.push(`${CROWN_REASONS[f[i]] ?? 'Other'} <b class="${f[i + 1] < 0 ? 'bad' : ''}">${f[i + 1] > 0 ? '+' : ''}${f[i + 1]}</b>${f[i + 2] ? ` <span class="muted">(${f[i + 2]} d)</span>` : ''}`);
+  let h = `<div class="act-sec" id="crown-card"><h3>The Crown</h3><p>The king's opinion of you: <b class="${op < 0 ? 'bad' : ''}">${op}</b>${op <= -50 ? ' <b class="bad">(he deals with you in nothing but tribute)</b>' : ''}. ${why.join(' · ')}</p>`;
+  h += `<p>${eligible > title ? `Your renown is enough for ${TITLES[title + 1]}: the Crown grants it when its opinion is 20 or more.` : 'Titles are granted by the Crown when your renown is enough and it thinks well of you (20).'}${warnings ? ` <b class="bad">Warned ${warnings}×.</b>` : ''}</p>`;
+  h += `<p>Tribute: ${state === 0 ? `nothing owed. Next season (in ${next} day${next === 1 ? '' : 's'}): ${goods(nextT)}.` : `${goods(owed)} owed, ${state === 2 ? `<b class="bad">${days} day${days === 1 ? '' : 's'} overdue</b>` : `due in ${days} day${days === 1 ? '' : 's'}`}.`} Carts take about ${travel} day${travel === 1 ? '' : 's'} to the king.${out ? ` ${out} on the road.` : ''}${home ? ` ${home} coming back.` : ''}</p>`;
+  if (state !== 0) h += `<div class="btnrow"><button class="pbtn primary" data-act="crown:tribute">Send the tribute</button></div>`;
+  if (demand >= 0) h += `<p>Waiting: <b>${CHOICES[demand]?.title ?? 'a demand'}</b> (answer it in the decision box).</p>`;
+  if (serving) h += `<p>${serving} soldier${serving === 1 ? '' : 's'} on the king's campaign, back in ${back} day${back === 1 ? '' : 's'}.</p>`;
+  h += `<p>Licence to crenellate: ${licence ? '<b>held</b>.' : `none.${unlicensed ? ' <b class="bad">Your stone works stand without it: the Crown\'s suspicion grows 2 a day.</b>' : ' Stone walls above tier 1, stone towers and a keep want one (building without it angers the Crown).'}`}</p>`;
+  if (!licence) h += `<div class="btnrow"><button class="pbtn" data-act="crown:licence" title="Cheaper the better the Crown thinks of you">Buy it (${resIcon(GOLD)}${price})</button></div>`;
+  // the market: what the Crown buys and sells today
+  const m = Array.from(w.crown_market_flat()), rows: string[] = [];
+  for (let i = 0; i + 7 < m.length; i += 8) {
+    const [res, , , deals, pays, , asks, quota] = m.slice(i, i + 8), name = RES[res]?.name ?? '';
+    if (deals === 1) rows.push(`<p>${resIcon(res)} ${name}: buys at ${(pays / 100).toFixed(2)} (${quota} more today) <button class="pbtn" data-act="crown:sell:${res}:${Math.min(quota, 50)}" ${quota > 0 ? '' : 'disabled'}>Sell ${Math.min(quota, 50)}</button>${!licence && quota > 0 ? ` <button class="pbtn" data-act="crown:lic:${res}:${Math.min(500, Math.ceil(price * 100 / Math.max(1, pays)))}" title="A cart of goods the Crown wants, worth the licence">Trade ${Math.min(500, Math.ceil(price * 100 / Math.max(1, pays)))} for the licence</button>` : ''}</p>`);
+    else if (deals === 2) rows.push(`<p>${resIcon(res)} ${name}: sells at ${(asks / 100).toFixed(2)} (${quota} more today) <button class="pbtn" data-act="crown:buy:${res}:100" ${quota > 0 ? '' : 'disabled'}>Buy with ${resIcon(GOLD)}100</button></p>`);
+  }
+  h += `<h3>Trade with the Crown</h3><p class="muted">Carts are decided when they reach the king: he buys what he lacks and sells what he has to spare, a quota a day, and pays by return cart.</p>${rows.join('') || '<p class="muted">The king neither buys nor sells today.</p>'}</div>`;
   return h;
+}
+/** A cart to the Crown (`crown` op, kind 1): what crown_trade returned, told to the player. */
+function crownCart(res: number, amount: number, want: number): boolean {
+  const code = lv.world.crown_trade(res, amount, want, 0, 0);
+  if (code === 0) { commit({ op: 'crown', kind: 1, idx: res, x: amount, y: want, rot: 0, ax: 0 }); afterLocalChange(); return true; }
+  ui.toast(code === -2 ? `Not enough ${RES[res & 63]?.name.toLowerCase() ?? 'goods'} in store.` : code === -4 ? 'Every cart is on the road: wait for one to come back, or upgrade the embassy.' : code === -7 ? 'Such a cart has just set out.' : 'That cart cannot go to the Crown.', 'bad');
+  return false;
 }
 /** What a house needs to be content and to grow (see realm.rs). */
 function houseNeedsHtml(tier: number): string {
@@ -3679,6 +3907,22 @@ function onAct(a: string) {
   if (a === 'wk:overview') { ui.openWork(); return; }
   if (a === 'people:work' && selectedIdx !== null) { ui.openVillagers(selectedIdx); return; }
   if (a.startsWith('place:')) { placeAct(a); return; }
+  if (a.startsWith('crown:')) {   // the Crown's card (crown.rs)
+    const [, what, r, n] = a.split(':'), res = Number(r), amount = Number(n);
+    if (what === 'licence') {
+      const code = lv.world.buy_licence();
+      if (code === 0) { commit({ op: 'crown', kind: 2 }); afterLocalChange(); ui.toast('You hold the licence to crenellate.', 'good'); }
+      else ui.toast(code === -6 ? 'Not enough gold for the licence.' : code === -22 ? 'The Crown will not deal with you while it thinks this ill of you.' : 'You hold it already.', 'bad');
+    } else if (what === 'tribute') {
+      const c = Array.from(lv.world.crown_flat()), road = Array.from(lv.world.crown_orders_flat()); let sent = 0;
+      CROWN_TRIBUTE_GOODS.forEach((g, i) => { let on = 0; for (let k = 0; k + 4 < road.length; k += 5) if (road[k] === g) on += road[k + 1]; const n = Math.min(500, c[1 + i] - on); if (n > 0 && crownCart(g, n, GOLD)) sent++; });
+      if (sent) ui.toast('Carts with the tribute set out for the Crown.', 'good');
+      else ui.toast('The tribute owed is already on the road, or the stores cannot pay it yet.', 'info');
+    } else if (what === 'sell' && crownCart(res, amount, GOLD)) ui.toast(`A cart of ${amount} ${RES[res]?.name.toLowerCase()} sets out for the Crown.`, 'info');
+    else if (what === 'buy' && crownCart(GOLD, amount, res)) ui.toast(`A cart of ${amount} gold sets out to buy ${RES[res]?.name.toLowerCase()} from the Crown.`, 'info');
+    else if (what === 'lic' && crownCart(res, amount, WANT_LICENCE)) ui.toast(`A cart of ${amount} ${RES[res]?.name.toLowerCase()} sets out to trade for the licence.`, 'info');
+    updateHud(); updateSelection(); return;
+  }
   if (a.startsWith('realm:')) {   // a decree or a charter (see realm.rs)
     const [, act, val] = a.split(':').map(Number), code = lv.world.realm_act(act, val);
     if (code === 0) { commit({ op: 'realm', kind: act, idx: val }); afterLocalChange(); updateHud(); if (act === 5) ui.toast(`${CHARTERS[val].name} granted: ${CHARTERS[val].effect}.`, 'good'); }
@@ -3814,7 +4058,7 @@ function openContext(e: PointerEvent) {
   let title = 'The land';
   if (det !== null) {
     selectDet(det); title = `Army ${det}`;
-    items.push({ label: 'Halt', sub: 'G', run: () => detAction('halt', det) }, { label: 'Send home', sub: 'B', run: () => detAction('recall', det) }, '-', { label: 'Split in two', run: () => detAction('split', det) }, { label: 'Merge with nearest', run: () => detAction('merge', det) }, '-', { label: 'Enter the place here', run: () => visitPlace(det) });
+    items.push({ label: 'Halt', sub: 'G', run: () => detAction('halt', det) }, { label: 'Send home', sub: 'B', run: () => detAction('recall', det) }, '-', { label: 'Split in two', run: () => detAction('split', det) }, ...(paceParts(detUnits(det) ?? []).length > 1 ? [{ label: 'Split by pace', sub: 'T', run: () => detAction('pace', det) }] : []), { label: 'Merge with nearest', sub: 'J', run: () => detAction('merge', det) }, '-', { label: 'Enter the place here', run: () => visitPlace(det) });
   } else if (idx !== null) {
     selectBuilding(idx);
     const f = lv.world.buildings_flat(), o = idx * 10, kind = f[o], tier = f[o + 1], hp = lv.world.building_health(), hurt = hp[idx * 3 + 1] > 0 && hp[idx * 3] / hp[idx * 3 + 1] < 0.995 && hp[idx * 3 + 2] <= 0;
@@ -4105,7 +4349,7 @@ function hidePlacementGhost() {
   if (ghost) ghost.visible = false;
   ghostRing.visible = false; builderRangeRing.visible = false;
   if (levelDisc) levelDisc.visible = false;
-  anchorGhost?.hide(); anchorKey = ''; covGhost(null);
+  anchorGhost?.hide(); anchorKey = ''; covGhost(null); snapGhost?.clear();
 }
 
 function updateGhost(e: { clientX: number; clientY: number }) {
@@ -4137,13 +4381,16 @@ function updateGhost(e: { clientX: number; clientY: number }) {
   if (ghost.scale.x !== 1) ghost.scale.set(1, 1, 1);
   let { code, dx: gx, dy: gy, rot: grot } = buildingTarget(selectedKind, dx, dy);
   const shore = SHORE_KINDS.has(selectedKind);
-  if (selectedKind === 22) {   // a gate takes the place of a wall piece and lines up with the wall
-    const t = gateTarget(hit.x, hit.z);
-    if (t) { gx = Math.round(t.x - lv.ox); gy = Math.round(t.z - lv.oz); grot = t.rot; const st = Array.from(w.stocks()); code = defs[22].cost.every(([r, n]) => st[r] >= n) ? 0 : -6; } else code = -3;
-  }
+  // a gate takes the place of a wall piece and lines up with the wall; a tower dropped near a wall run does the same (anywhere else it stands where it is put)
+  const snap = selectedKind === 22 || selectedKind === 3 ? wallSnap(selectedKind, hit.x, hit.z) : null;
+  if (selectedKind === 3 && !!snap?.base.length !== ghostInWall) makeGhost(3, !!snap?.base.length);   // (a tower in a wall is its top alone: switch the ghost's look)
+  const gh = ghost!;
+  if (snap) { gx = Math.round(snap.x - lv.ox); gy = Math.round(snap.z - lv.oz); grot = snap.rot; code = w.can_place_replacing(selectedKind, gx, gy, snap.idx); }
+  else if (selectedKind === 22) code = -3;
   const x = lv.ox + gx, z = lv.oz + gy, d = defs[selectedKind];
+  if (snap) snapGhost.setSpans(snap.spans.map(sp => ({ ...sp, ok: code === 0 })), snap.look, snap.base, code === 0); else snapGhost.clear();
   blockRings.forEach(r => (r.visible = false));
-  if (code === -3 || code === -17) {
+  if ((code === -3 || code === -17) && !snap) {
     const blockers = w.placement_obstructions(selectedKind, gx, gy);
     for (let i = 0; i < blockers.length && i / 3 < blockRings.length; i += 3) {
       const ring = blockRings[i / 3]; ring.set(blockers[i], blockers[i + 1], blockers[i + 2]); ring.visible = true;
@@ -4167,7 +4414,7 @@ function updateGhost(e: { clientX: number; clientY: number }) {
       (levelDisc.material as THREE.MeshBasicMaterial).color.setHex(selectedKind === 33 ? 0x5fb3ff : 0xffa940);
     }
   }
-  ghost.visible = true; ghost.position.set(x, h, z); ghost.rotation.y = grot * Math.PI / 4; covGhost({ x, z });
+  gh.visible = true; gh.position.set(x, h, z); gh.rotation.y = grot * Math.PI / 4; covGhost({ x, z });
   { const di = selectedKind !== 23 ? door_info(selectedKind, 0) : null; showAnchors(`${selectedKind}:${x}:${z}:${grot}:${code}`, Array.from(w.node_preview(selectedKind, 0, x, z, grot & 7)), di ? doorInWorld(di, x, z, grot) : null, code === 0); }
   ghostRing.visible = true; ghostRing.position.set(x, h + 0.14, z); if (selectedKind === 23) { ghostRing.scale.set(2.4, 1, 7.4); ghostRing.rotation.y = grot * Math.PI / 4; } else { ghostRing.scale.setScalar(d.r * 1.05); ghostRing.rotation.y = 0; }   // (a drawbridge's outline is long: it covers the whole deck)
   builderRangeRing.visible = selectedKind === 20; builderRangeRing.position.set(x, h + 0.12, z); builderRangeRing.scale.setScalar(70);
@@ -4255,15 +4502,17 @@ function buildAtPointer(e: { clientX: number; clientY: number }) {
   if (selectedKind === null) return;
   const hit = terrain.pick(pointerRay(e).ray); if (!hit) return;
   const dx = Math.round(hit.x - lv.ox), dy = Math.round(hit.z - lv.oz), kind = selectedKind;
-  if (kind === 22) {   // gate: replaces the wall piece under the pointer
-    const t = gateTarget(hit.x, hit.z); if (!t) { ui.hint('Click a wall piece to put the gate in', true); sound.error(); return; }
-    const gx = Math.round(t.x - lv.ox), gy = Math.round(t.z - lv.oz), st = Array.from(lv.world.stocks());
-    if (!defs[22].cost.every(([r, n]) => st[r] >= n)) { ui.hint(PLACE_ERRORS[-6], true); sound.error(); return; }
+  const t = kind === 22 || kind === 3 ? wallSnap(kind, hit.x, hit.z) : null;
+  if (kind === 22 && !t) { ui.hint('Click a wall piece to put the gate in', true); sound.error(); return; }
+  if (t) {   // a gate, or a tower dropped onto a wall run: it replaces the wall piece there (checked first, as it would stand with the piece gone)
+    const gx = Math.round(t.x - lv.ox), gy = Math.round(t.z - lv.oz), wallRot = lv.world.buildings_flat()[t.idx * 10 + 4];
+    const check = lv.world.can_place_replacing(kind, gx, gy, t.idx);
+    if (check !== 0) { placedPointer = null; ghostCode = 99; updateGhost(e); ui.hint(placementError(kind, check), true); sound.error(); return; }
     if (!lv.world.demolish(t.idx)) { ui.hint(PLACE_ERRORS[-104], true); sound.error(); return; }   // (no demolishing during a battle)
     commit({ op: 'demolish', idx: t.idx });
-    const gres = lv.world.place(22, gx, gy, t.rot);
-    if (gres >= 0) { commit({ op: 'place', kind: 22, x: gx, y: gy, rot: t.rot }); autoBridge(gx, gy); } else if (lv.world.place(2, gx, gy, t.rot) >= 0) commit({ op: 'place', kind: 2, x: gx, y: gy, rot: t.rot });
-    ghostCode = 99; previewKey = ''; afterLocalChange(); if (gres >= 0) { touchPlacement = null; hidePlacementGhost(); placedFx(22, lv.ox + gx, lv.oz + gy); } else ui.hint(PLACE_ERRORS[gres] ?? 'Cannot build a gate here', true);
+    const gres = lv.world.place(kind, gx, gy, t.rot);
+    if (gres >= 0) { commit({ op: 'place', kind, x: gx, y: gy, rot: t.rot }); if (kind === 22) autoBridge(gx, gy); } else if (lv.world.place(2, gx, gy, wallRot) >= 0) commit({ op: 'place', kind: 2, x: gx, y: gy, rot: wallRot });
+    ghostCode = 99; previewKey = ''; wallSnapCache = null; afterLocalChange(); if (gres >= 0) { touchPlacement = null; placedPointer = { dx, dy }; hidePlacementGhost(); placedFx(kind, lv.ox + gx, lv.oz + gy); ui.hint(placeHint(kind)); } else ui.hint(placementError(kind, gres), true);
     return;
   }
   const { code, dx: px, dy: py, rot: prot } = buildingTarget(kind, dx, dy);
@@ -4376,6 +4625,7 @@ function bindInput() {
     if (wallTools.painting && (e.buttons & 1)) {   // dragging the wall brush (a mouse, or one finger: the camera leaves a one-finger drag to the brush): every piece passed over since the last move
       const h = terrain.pick(pointerRay(e).ray);
       if (h) wallTools.drag(h.x, h.z, (x0, z0, x1, z1) => piecesAlong(lv.world.buildings_flat(), x0, z0, x1, z1));
+      if (wallBrush()?.id === 'stairs') stairHover(pickBuilding(pointerRay(e)), e.shiftKey);   // (along a drag: the flight on the piece under the pointer, until the stroke builds it)
       return;
     }
     if (!fingerLike(e) && down && e.buttons === 1 && selectedKind === null && !e.shiftKey && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) ui.selBox({ x0: down.x, y0: down.y, x1: e.clientX, y1: e.clientY });
@@ -4398,6 +4648,7 @@ function bindInput() {
       hoverT = performance.now();
       const r = pointerRay(e), armyId = pickArmy(e, r);
       const idx = armyId === null ? pickBuilding(r) : null; covHover(idx);
+      stairHover(wallBrush() ? idx : null, e.shiftKey);
       let hit: { r: Rival; i: number } | null = null;
       if (idx === null && armyId === null) for (const rival of rivals.values()) { const i = rival.village.pick(r); if (i !== null) { hit = { r: rival, i }; break; } }
       const campInfo = armyId !== null ? campText(armyId) : null;
@@ -4530,6 +4781,8 @@ function bindInput() {
       case 'coHoldFire': coCtl.act('holdfire'); break;
       case 'coDoubleRank': coCtl.act('double'); break;
       case 'recallArmy': void orderArmies(multiDets.slice(), orderRecall); break;
+      case 'mergeArmies': if (multiDets.length > 1) mergeSelected(multiDets.slice()); else if (selectedDet !== null) detAction('merge', selectedDet); break;
+      case 'splitPace': multiDets.slice().forEach(id => detAction('pace', id)); break;
       case 'commandScreen': if (!e.repeat) toggleBattleView(); break;
       case 'fullMap': ui.toggleMap(); break;
       case 'fullscreen': e.preventDefault(); toggleFullscreen(); break;
@@ -4604,7 +4857,7 @@ function updateLabels() {
 // ---------- performance monitor ----------
 /** Every village in the world, yours first. The array is reused between calls (it was rebuilt several times a frame): `villagesChanged()` drops it when a rival joins or leaves. */
 let villageList: Village[] | null = null, villageViews: VillageView[] | null = null;
-function allVillages() { return villageList ??= [lv, ...[...rivals.values()].map(r => r.village)]; }
+function allVillages() { return villageList ??= [lv, ...[...rivals.values()].map(r => r.village), ...(royal ? [royal] : [])]; }
 const villagesChanged = () => { villageList = null; villageViews = null; };
 const allViews = () => villageViews ??= allVillages().map(v => v.view);
 function setupPerf() {
@@ -4650,10 +4903,53 @@ function updateHallLabels(all: Village[]) {
   }
 }
 
-/** Every village in view as the procession renderer wants it. */
+/** Every village in view as the procession renderer wants it, and the Crown: carts and envoys to the king (tag -1) take the king's road to the royal city, and so do
+ *  your soldiers on his campaign (`summonsJourneys`), out and home again. */
 function travellerVillages(): TVillage[] {
   const mk = (v: Village, key: string, tag: number, name: string, mine: boolean): TVillage => ({ key, tag, name, mine, x: v.ox, z: v.oz, radius: v.radius, color: v.army.friend, world: v.world });
-  return [mk(lv, 'me', myTag(), myName, true), ...[...rivals.values()].map(r => mk(r.village, r.key, tagOf(r.key), r.name, false))];
+  const me = mk(lv, 'me', myTag(), myName, true), w = lv.world;
+  me.world = { tick: () => w.tick(), journeys_flat: () => [...w.journeys_flat(), ...summonsJourneys(false)], link_points: (x, y) => w.link_points(x, y), walk_route: (a, b, c, d) => w.walk_route(a, b, c, d) };
+  const crown: TVillage = { key: 'crown', tag: CROWN_TAG, name: 'the Crown', mine: false, x: 2300, z: 0, radius: 270, color: ROYAL_COLOR, roadFrom: crownRoadFrom,
+    world: { tick: () => w.tick(), journeys_flat: () => summonsJourneys(true), link_points: () => [], walk_route: () => [] } };
+  return [me, ...[...rivals.values()].map(r => mk(r.village, r.key, tagOf(r.key), r.name, false)), crown];
+}
+/** Your soldiers on the Crown's campaign as journeys (kind JK.SUMMONS): marching out to the royal city (`home` false) or coming home from it (`home` true). */
+function summonsJourneys(home: boolean): number[] {
+  const f = lv.world.crown_service_flat(), out: number[] = [], me = myTag();
+  for (let i = 0; i + 3 < f.length; i += 4) {
+    const set = f[i], back = f[i + 1], road = Math.max(1, f[i + 2]), n = f[i + 3];
+    if (home) out.push(JK.SUMMONS, me, n, 0, 0, back - road, back); else out.push(JK.SUMMONS, CROWN_TAG, n, 0, 0, set, set + road);
+  }
+  return out;
+}
+/** The way from a village to the royal city: the army's way over the old land to where the king's road leaves it (planned once on the shared map), then the king's road
+ *  over the land bridge and the royal bridge to the west gate, and on to the keep. (The core times a cart by the same road: crown.rs `crown_distance`.) */
+let royalRoad: number[] | null = null;
+function crownRoadFrom(from: TVillage): number[] {
+  // overland, straight to the head of the king's road (the core counts that leg as the straight distance x 1.15: crown.rs `crown_distance`), then the road itself. (An
+  // army's route to the head is a second or more of work: not worth a stall in a frame for a procession.)
+  royalRoad ??= Array.from(World.royal_road_flat(seedBig));
+  return [from.x, from.z, ...royalRoad.slice(0, -4), 2300, 0];   // (the last four numbers are the royal bridge's deck)
+}
+
+/** The Royal March and the royal city, after the page has loaded (in every game, single player and multiplayer alike: the city is the same on every page). First the
+ *  March's ground (the land east of the old map: until then it is sea), then the city's world, laid out by the rules (World.new_royal_city), drawn like any village. */
+async function setupRoyal() {
+  if (royal) return;
+  const t0 = performance.now();
+  const east = await collectInSlices(NV, (a, b) => terrain_land_rows(seedBig, EAST_X0, -HALF, EAST_COLS, STEP, a, b), 8, {});
+  terrain.loadEast(east); minimap.paintBase(terrain); bigMap.paintBase(terrain);
+  const t1 = performance.now(); await nextFrame();
+  const w = World.new_royal_city(seedBig);
+  const t2 = performance.now();
+  const v = new Village(w, 'crown', ROYAL_NAME, false, shared, ROYAL_COLOR);
+  // its buildings' models are made a slice at a time (they are many: made all at once they held the page for seconds); the full sync at the end then finds them all made
+  const f = w.buildings_flat(), opts = w.options_flat(), hp = w.building_health(), n = f.length / 10;
+  for (let k = 0; k < n; k += 80) { v.view.sync(f.subarray(0, Math.min(n, k + 80) * 10), shared.radii, hp, opts); await nextFrame(); }
+  royal = v; villagesChanged(); refreshTerrain(w);
+  v.syncFull(); v.markCaughtUp();
+  forestDirtyFlag = true; atmo.invalidateShadows(); updatePeers();
+  console.info(`The Royal March: ground ${Math.round(t1 - t0)} ms, the royal city's world ${Math.round(t2 - t1)} ms, drawn ${Math.round(performance.now() - t2)} ms (${w.building_count()} buildings).`);
 }
 
 /** A small caption floating over each procession on the road: what it is and between whom. */
@@ -4953,7 +5249,7 @@ function frame(now: number) {
       const b: MapVillage['buildings'] = []; for (let i = 0; i < f.length; i += 10) b.push({ x: f[i + 2], z: f[i + 3], r: shared.radii[f[i]], kind: f[i] });
       const entry: MapVillage = { x: v.ox, z: v.oz, r: v.radius, color, name, buildings: b }; mapCache.set(v, { f, color, name, entry }); return entry;
     };
-    const villages = [mapV(lv, '#5f8fe0', myName), ...[...rivals.values()].map(r => mapV(r.village, '#e05f5f', r.name))];
+    const villages = [mapV(lv, '#5f8fe0', myName), ...[...rivals.values()].map(r => mapV(r.village, '#e05f5f', r.name)), ...(royal ? [mapV(royal, '#e8c34a', ROYAL_NAME)] : [])];
     const armies = [lv, ...[...rivals.values()].map(r => r.village)].flatMap((v, k) => v.field.ids().map(id => ({ ...v.field.position(id)!, color: k ? '#ff8a7a' : '#8fb8ff' })));
     for (const v of allVillages()) { if (!v.world.battle_active() || v.world.battle_lair().length) continue; const c = foeCentroid(battleUnits(v.world)); if (c) armies.push({ x: c.x, z: c.z, color: '#ff2d1a' }); }   // the raiders, wherever they are
     const mo = { fog: exploredNow(lv.world), neutrals: lv.world.neutrals_flat(), villages, armies, deposits: depositsNow(lv.world).flat, showDeposits, view, target: { x: rig.target.x, z: rig.target.z } };

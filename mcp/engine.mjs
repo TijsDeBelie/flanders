@@ -35,6 +35,11 @@ const CHOICES = [
   ['preacher', ['welcome (20 gold)', 'turn away']],
   ['noble', ['feast (100 grain, 30 gold)', 'decline']],
   ['hard winter', ['buy wood (60 gold)', 'share firewood', 'nothing']],
+  ['focus', ['one of the areas offered', '...', 'none of them']],
+  ['crown tribute', ['send the carts', 'not now (overdue costs crown opinion daily)']],
+  ['crown summons', ['send the soldiers 40 days', 'scutage (2 gold a soldier-day)', 'refuse (opinion -30, honour -15)']],
+  ['crown aid', ['pay', 'refuse (opinion -20)']],
+  ['royal progress', ['lodge the court (good feast with a plaza or keep)', 'turn the king away (opinion -40)']],
 ];
 
 /** Events, in as few words as possible. `stop` marks the ones an advance should pause at so the agent can react. */
@@ -42,6 +47,7 @@ const EVENTS = {
   0: (a) => ['harvest +' + a, false], 1: (a) => ['plague ' + a, true], 2: (a, b) => [`raided: -${a} gold, ${b} defenders died`, true], 3: () => ['raid repelled', false], 4: (a) => ['caravan +' + a + ' gold', false],
   5: () => ['famine', true], 6: () => ['plague over', false], 7: (a) => ['ATTACK ' + (a || ''), true], 8: () => ['fire', true], 9: () => ['building lost', true], 10: () => ['soldier trained', false], 11: () => ['fire out', false],
   13: () => ['repaired', false], 14: () => ['rebuilt', false], 15: (a) => [a >= 0 ? 'trade +' + a : 'bought grain ' + (-a), false], 16: () => ['froze', true], 17: () => ['caravan robbed', false], 18: () => ['CHOICE', true],
+  31: (a, b) => [['', 'crown asks tribute', 'tribute received', 'tribute paid', 'tribute overdue ' + b + 'd', 'crown refused a cart', 'crown took goods', 'crown cart home', 'soldiers back from service', 'licence held', 'CROWN WARNING', 'gift reached the crown', 'crown suspicion: unlicensed stone works', 'title waits for crown opinion 20'][a] ?? 'crown', a === 4 || a === 10 || a === 12],
   27: (a) => ['raiders bought off for ' + a + ' gold', false], 19: () => ['decided', false], 21: () => ['lord event', false], 22: (a) => ['unburied ' + a, true], 23: (a) => ['tithe +' + a, false], 24: () => ['envoy', false],
 };
 
@@ -122,6 +128,7 @@ export class Game {
     if (w.battle_active()) { s.attack = 1; { const p = w.bribe_price(); if (p >= 0) s.attack_price = p; } const b = w.battle_boss(); if (b.length) s.boss = { kind: b[0] === 1 ? 'warlord' : 'ogre', hp: Math.round(b[2]), max: Math.round(b[3]), enraged: b[4] > 0, alive: b[5] > 0, lair: w.battle_lair().length > 0 }; }   // (a boss leads the attack, or guards the lair your army is in)
     const fires = Array.from(w.fires_flat()).filter((_, i) => i % 4 === 0).length; if (fires) s.fires = fires;
     if (ch.length) s.choice = { q: CHOICES[ch[0]]?.[0], opts: CHOICES[ch[0]]?.[1], days: ch[2] };
+    { const k = Array.from(w.crown_flat()); if (k[4] || k[10] || k[13]) s.crown = { op: k[0], owed: k.slice(1, 4), due: k[4] === 2 ? -k[5] : k[5], licence: k[8], price: k[9], serving: k[13] }; }   // (the Crown, when something is owed or wrong: crown.rs)
     const goals = GOALS.filter(([, ok]) => !ok(c)).slice(0, 3).map(([text]) => text); if (goals.length) s.next = goals;
     return s;
   }
@@ -219,6 +226,7 @@ export class Game {
    *   place kind dx dy [rot] [search]   build; mines and quarries snap to the nearest matching deposit, waterwheels and fishing huts to the bank; `search` tries nearby spots (0-12 units) when the first is refused
    *   up idx | opt idx bit [on] | demo idx true | fix idx | gar idx archers | draw idx up | gate idx closed | field idx mode(0 sow,1 fallow,2 rotate)
    *   train kind n | hero | form s a w k c r? | march id dx dy | recall id | defend id (a field army marches out to join a fight at home) | visit id | decide option | bribe (pay the raiders to leave: only a bandit raid that has not struck yet; see status.attack_price)
+   *   crown res amount [want] [ask] (a cart to the Crown: goods for gold, gold for a good, goods for the licence with want 200) | licence (buy the licence to crenellate)
    * Returns { ok: true, ... } or { ok: false, e: why }.
    */
   act(a) {
@@ -277,6 +285,13 @@ export class Game {
       }
       case 'bribe': { const c = w.bribe(); return c === 0 ? logged({ ok: true }, ['bribe']) : fail(c === -6 ? 'not enough gold: ' + w.bribe_price() + ' wanted' : 'they cannot be bought off now (no bandit raid, it has begun, or the boss refuses)'); }
       case 'decide': { const ch = Array.from(w.choice_flat()); if (!ch.length) return fail('no decision waiting'); if (!isInt(idx) || idx < 0 || idx >= ch[1]) return fail(`options are 0 to ${ch[1] - 1}`); const c = w.choose(idx); return c === 0 ? logged({ ok: true }, ['decide', idx]) : fail(c === -6 ? 'cannot afford that option' : c === -8 ? 'the woodpile is already full' : 'cannot choose that'); }   // (a focus has up to five options: audit A2)
+      case 'crown': {   // a cart to the Crown (crown.rs): goods sold for gold (want 8), gold for a good (res 8), goods for the licence (want 200); ask hundredths of a gold a unit, 0 its price
+        const [, res, amount, want = 8, ask = 0] = a;
+        if (![res, amount, want, ask].every(isInt)) return fail('bad arguments');
+        const c = w.crown_trade(res, amount, want, ask, 0);
+        return c === 0 ? logged({ ok: true }, ['crown', res, amount, want, ask]) : fail(c === -2 ? 'not enough in store' : c === -4 ? 'every cart is on the road' : 'the Crown does not trade that way');
+      }
+      case 'licence': { const c = w.buy_licence(); return c === 0 ? logged({ ok: true }, ['licence']) : fail(c === -6 ? 'not enough gold' : c === -22 ? 'the Crown will not deal with you' : 'held already'); }
       default: return fail('unknown action ' + String(op));
     }
   }

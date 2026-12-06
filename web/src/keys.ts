@@ -3,7 +3,7 @@
 export type Action =
   | 'panUp' | 'panDown' | 'panLeft' | 'panRight' | 'panFast'
   | 'rotLeft' | 'rotRight' | 'tiltUp' | 'tiltDown' | 'zoomIn' | 'zoomOut'
-  | 'rotateBuilding' | 'focusBuild' | 'deposits' | 'coverage' | 'pause' | 'cancel' | 'perf' | 'help' | 'toggleLedger' | 'toggleMinimap' | 'fullMap' | 'fullscreen' | 'photo' | 'commandScreen' | 'nextArmy' | 'haltArmy' | 'recallArmy' | 'musterAll' | 'coHold' | 'coHoldFire' | 'coDoubleRank' | 'penFinish' | 'penUndo';
+  | 'rotateBuilding' | 'focusBuild' | 'deposits' | 'coverage' | 'pause' | 'cancel' | 'perf' | 'help' | 'toggleLedger' | 'toggleMinimap' | 'fullMap' | 'fullscreen' | 'photo' | 'commandScreen' | 'nextArmy' | 'haltArmy' | 'recallArmy' | 'mergeArmies' | 'splitPace' | 'musterAll' | 'coHold' | 'coHoldFire' | 'coDoubleRank' | 'penFinish' | 'penUndo';
 
 export const ACTIONS: { id: Action; label: string; group: string; defaults: string[] }[] = [
   { id: 'panUp', label: 'Move forward', group: 'Camera', defaults: ['w', 'z', 'arrowup'] },
@@ -31,6 +31,8 @@ export const ACTIONS: { id: Action; label: string; group: string; defaults: stri
   { id: 'nextArmy', label: 'Select next field army', group: 'Armies', defaults: ['tab'] },
   { id: 'haltArmy', label: 'Halt the selected army', group: 'Armies', defaults: ['g'] },
   { id: 'recallArmy', label: 'Send the selected army home', group: 'Armies', defaults: ['b'] },
+  { id: 'mergeArmies', label: 'Merge the selected armies (one army alone: with the nearest)', group: 'Armies', defaults: ['j'] },
+  { id: 'splitPace', label: 'Split the selected army by pace (foot, knights, engines)', group: 'Armies', defaults: ['t'] },
   { id: 'musterAll', label: 'Muster every soldier into a field army', group: 'Armies', defaults: ['f'] },
   { id: 'coHold', label: 'Battle: the selected companies hold the line where they stand', group: 'Armies', defaults: ['l'] },
   { id: 'coHoldFire', label: 'Battle: the selected archers hold their fire (again: fire at will)', group: 'Armies', defaults: ['o'] },

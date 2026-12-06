@@ -52,16 +52,17 @@ export const wetUniform = { value: 0 };
 /** The ground's heights (terrain.ts's height texture and its grid: half size, step, vertices a side, 1 once set), so that a wall can tell how high
  *  above the ground each of its points stands: grime and moss gather at the foot of walls (see GRIME). */
 export const groundUniforms = { uGroundH: { value: null as unknown }, uGroundGrid: { value: [0, 1, 2, 0] as number[] } };
-export function setGround(tex: unknown, half: number, step: number, nv: number) { groundUniforms.uGroundH.value = tex; groundUniforms.uGroundGrid.value = [half, step, nv, 1]; }
+/** The ground's height texture: `nvx` texels from west (x = -half) to east and `nv` from north to south (z = -half .. half). [half, step, nv, nvx]: no texture while nvx is 0. */
+export function setGround(tex: unknown, half: number, step: number, nv: number, nvx = nv) { groundUniforms.uGroundH.value = tex; groundUniforms.uGroundGrid.value = [half, step, nv, nvx]; }
 
 /** Weathering at the foot of walls, for materials that say so (`userData.grime`: 'dirt' for wood and plaster, 'moss' for stone and brick): a band of dark
  *  splash-back grime up to about a metre above the ground, ragged at its top edge; on stone also moss in patches near the ground and in the shade, and faint
  *  vertical streaks where rain runs down. Seen from afar it settles a wall onto the land instead of standing on it like a model on a table. */
 const GROUND_DECL = `uniform sampler2D uGroundH; uniform vec4 uGroundGrid;
 float groundHeightAt(vec2 p) {
-  if (uGroundGrid.w < 0.5 || max(abs(p.x), abs(p.y)) >= uGroundGrid.x) return -1e4;
-  vec2 g = clamp((p + uGroundGrid.x) / uGroundGrid.y, vec2(0.0), vec2(uGroundGrid.z - 1.0));
-  ivec2 c = ivec2(min(floor(g), vec2(uGroundGrid.z - 2.0))); vec2 f = g - vec2(c);
+  vec2 g = (p + uGroundGrid.x) / uGroundGrid.y, n = uGroundGrid.wz;
+  if (uGroundGrid.w < 0.5 || g.x <= 0.0 || g.y <= 0.0 || g.x >= n.x - 1.0 || g.y >= n.y - 1.0) return -1e4;
+  ivec2 c = ivec2(min(floor(g), n - 2.0)); vec2 f = g - vec2(c);
   float a = texelFetch(uGroundH, c, 0).r, b = texelFetch(uGroundH, c + ivec2(1, 0), 0).r, d = texelFetch(uGroundH, c + ivec2(0, 1), 0).r, e = texelFetch(uGroundH, c + ivec2(1, 1), 0).r;
   return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
 }`;

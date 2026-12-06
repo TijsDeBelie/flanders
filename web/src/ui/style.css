@@ -151,7 +151,7 @@ table.res td.r { text-align: right; }
 
 /* ---------- minimap, toasts, hint ---------- */
 #minimap-card { position: fixed; z-index: 4; left: 14px; bottom: 14px; padding: 6px; background: var(--wood-2); border: 1px solid #6b5536; border-radius: 3px; box-shadow: 0 8px 28px #0008; }
-#minimap { display: block; width: 190px; height: 190px; border: 1px solid #000a; cursor: crosshair; }
+#minimap { display: block; width: 252px; height: 144px; border: 1px solid #000a; cursor: crosshair; }
 #minimap-card .cap { display: flex; justify-content: space-between; font-family: var(--f-display); font-size: 12px; color: var(--gold-soft); letter-spacing: .08em; padding: 0 2px 4px; }
 #toasts { position: fixed; z-index: 6; left: 14px; bottom: 262px; display: flex; flex-direction: column-reverse; gap: 6px; width: 310px; pointer-events: none; }
 .toast { background: #2a2017f2; border: 1px solid #6b5536; border-left: 4px solid var(--gold-soft); color: var(--paper); padding: 8px 12px; border-radius: 3px; font-family: var(--f-old); font-size: 15px; box-shadow: 0 6px 20px #0008; animation: tin .35s ease-out; }
@@ -312,7 +312,7 @@ table.res td.r { text-align: right; }
 #minimap-card .cap i { font-style: normal; cursor: pointer; padding: 0 6px; opacity: .8; } @media (hover: hover) { #minimap-card .cap i:hover { opacity: 1; color: #fff; } }
 .mapwrap { background: var(--wood-2, #2a2017); border: 1px solid #6b5536; border-radius: 4px; padding: 10px 12px 12px; box-shadow: 0 20px 80px #000c; display: flex; flex-direction: column; gap: 8px; max-width: 96vw; max-height: 96vh; }
 .maphead { display: flex; align-items: center; gap: 14px; font-family: var(--f-display); color: var(--gold-soft); letter-spacing: .08em; } .maphead b { font-size: 18px; } .maphead .muted { flex: 1; font-size: 13px; color: #cdbf9d; }
-#bigmap { width: min(86vh, 90vw); height: min(86vh, 90vw); cursor: crosshair; border: 1px solid #0008; image-rendering: auto; }
+#bigmap { width: min(150vh, 90vw); height: min(86vh, 51.4vw); aspect-ratio: 7 / 4; cursor: crosshair; border: 1px solid #0008; image-rendering: auto; }
 #ctxmenu { position: fixed; z-index: 40; min-width: 190px; background: #1d160ff2; border: 1px solid #8a6b3f; border-radius: 4px; box-shadow: 0 12px 40px #000c; padding: 4px; font-family: var(--f-ui); color: #eadfc2; }
 #ctxmenu .ctx-title { font-family: var(--f-display); font-size: 12px; letter-spacing: .08em; color: var(--gold-soft); padding: 5px 9px 4px; border-bottom: 1px solid #6b553666; margin-bottom: 3px; }
 #ctxmenu button { display: flex; justify-content: space-between; gap: 18px; width: 100%; text-align: left; background: none; border: 0; color: inherit; font: inherit; font-size: 14px; padding: 6px 9px; border-radius: 3px; cursor: pointer; }

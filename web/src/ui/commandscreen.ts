@@ -66,7 +66,7 @@ export function armyCardHtml(a: ArmyCardInfo, icon: (kind: number) => string): s
   const rows = a.units.map((n, kind) => n > 0 ? `<div class="cs-row" data-kind="${kind}"><span class="cs-name">${icon(kind)} ${KIND_NAMES[kind]}</span><b class="cs-n">${n}</b></div>` : '').join('');
   const cos = companiesOf(a.units);
   return `<h3>${a.title}</h3><p class="cs-state">${total} soldiers${a.state ? ` · ${a.state}` : ''}${cos ? ` · fights as ${cos} ${cos === 1 ? 'company' : 'companies'}` : ''}</p>${rows}
-    <div class="cs-acts"><button type="button" class="pbtn" data-army="halt" title="Stop where they stand (G)">Halt</button><button type="button" class="pbtn" data-army="recall" title="Send them home (B)">Home</button>${a.armies === 1 ? '<button type="button" class="pbtn" data-army="split" title="Split the army in two">Split</button>' : ''}</div>`;
+    <div class="cs-acts"><button type="button" class="pbtn" data-army="halt" title="Stop where they stand (G)">Halt</button><button type="button" class="pbtn" data-army="recall" title="Send them home (B)">Home</button>${a.armies === 1 ? '<button type="button" class="pbtn" data-army="split" title="Split the army in two">Split</button>' : '<button type="button" class="pbtn" data-army="merge" title="Make one army of them: the others march to the first and join it">Merge</button>'}</div>`;
 }
 
 /** The command screen: a layer over the battlefield. Everything but its panels lets clicks through to the field, so orders are still given there. */

@@ -8,6 +8,8 @@ import { RES } from '../data';
 export interface TVillage {
   key: string; tag: number; name: string; mine: boolean; x: number; z: number; radius: number; color: number;
   world: { tick(): bigint; journeys_flat(): ArrayLike<number>; link_points(x: number, y: number): ArrayLike<number>; walk_route(sx: number, sy: number, gx: number, gy: number): ArrayLike<number> };
+  /** The road to this village from another, [x, z, ...] from the other's hall to here, when it is not a chained link (the Crown: the king's road to the royal city). */
+  roadFrom?(from: TVillage): number[];
 }
 export interface Label { id: string; x: number; y: number; z: number; text: string; kind: number }
 
@@ -16,6 +18,7 @@ const GOODS = [0x7a5230, 0xc9a56a, 0x9a9a9a, 0xb5693a, 0xa4553b, 0x6a5a50, 0x8a8
 const HORSES = [0x6b4a32, 0x4a3626, 0x8a6a4a, 0x5a4030, 0xb09878, 0x3c2c22];
 const SKINS = [0xe8c4a0, 0xd9a877, 0xc68e63, 0xf0d2b4, 0xb98055];
 const WOOD = 0x7a5a3a, DARK = 0x3a2a1c, GOLD = 0xe0b030, WHITE = 0xf4f4ee, RED = 0xb01c1c, ROSE = 0xe28aa8;
+const reverse = (pts: number[]) => { const out: number[] = []; for (let k = pts.length - 2; k >= 0; k -= 2) out.push(pts[k], pts[k + 1]); return out; };
 const lighter = (hex: number, f: number) => { const c = new THREE.Color(hex); c.lerp(new THREE.Color(0xffffff), f); return c.getHex(); };
 
 interface Live {
@@ -94,7 +97,7 @@ export class Travellers {
     const key = `${a.key}>${b.key}`;
     let r = this.roads.get(key);
     if (r && r.len > 0) return r;
-    let pts: number[] = Array.from(a.world.link_points(b.x, b.z));
+    let pts: number[] = b.roadFrom ? b.roadFrom(a) : a.roadFrom ? reverse(a.roadFrom(b)) : Array.from(a.world.link_points(b.x, b.z));
     if (pts.length < 4) { const back = Array.from(b.world.link_points(a.x, a.z)); if (back.length >= 4) { pts = []; for (let k = back.length - 2; k >= 0; k -= 2) pts.push(back[k], back[k + 1]); } }
     if (pts.length < 4) { const w = Array.from(a.world.walk_route(a.x, a.z, b.x, b.z)); if (w.length >= 5 && w[0] === 1) pts = w.slice(1); }
     if (pts.length < 4) pts = [a.x, a.z, b.x, b.z];
@@ -255,6 +258,7 @@ export class Travellers {
           p({ body: own, hat: HAT.CAP, legs: 0x3a3a40 });
           this.flag(f, k, 0.38, 0.1, 4.4, 1.7, 1.15, own, sd + (u.flag ?? 0) * 2, GOLD); break;
         }
+        case 'soldier': { const own = j.to === -1 ? color : color2; p({ body: own, hat: HAT.HELM, tool: TOOL.SPEAR, shield: 0, shieldCol: own, legs: 0x5a5a62, armor: true }); break; }   // (the Crown's campaign: their village's colour, going out and coming home)
         case 'guard': {
           const own = (u.side ?? 0) < 0 ? color : color2;
           p({ body: 0xb8bec6, hat: HAT.HELM, tool: TOOL.SPEAR, shield: 0, shieldCol: own, legs: 0x5a5a62, armor: true }); break;

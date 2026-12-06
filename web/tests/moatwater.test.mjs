@@ -138,3 +138,33 @@ test('invalid pieces add no triangles', () => {
   assert.deepEqual(surface.positions, []);
   assert.deepEqual(surface.indices, []);
 });
+
+test('a grid wider than it is tall (the Royal March east of the old map): rivers, stages and the sea are read in rows of its own width', () => {
+  // 5 rows, 9 columns: the west edge at -half of the rows, the east edge further out
+  const rows = 5, cols = 9, half = (rows - 1) * step / 2, east = (cols - 1) * step - half;
+  const stages = new Float64Array(rows * cols); stages[2 * cols + 6] = 3;   // a river vertex in the east part
+  const cells = riverFootprint(stages, rows, cols);
+  assert.equal(cells.length, (rows - 1) * (cols - 1));
+  const river = riverGrid(stages, cells, rows, step, 0, 0, cols - 1, rows - 1, cols);
+  assert.ok(river.indices.length > 0);
+  assert.ok(river.positions.every((v, k) => k % 3 !== 0 || (v >= -half && v <= east)), 'river vertices lie on the wide grid');
+  assert.equal(riverStageAt(stages, rows, step, -half + 6 * step, -half + 2 * step, cols), 3, 'the stage is read at its own column');
+  assert.equal(riverStageAt(stages, rows, step, east + 1, 0, cols), 0, 'nothing beyond the east edge');
+  assert.ok(renderedRiverAt(stages, cells, rows, step, -half + 6 * step, -half + 2 * step, 0, cols) > 0);
+  // the sea closes the strip beyond the east edge, not beyond a square's
+  const sea = seaGrid(cells, rows, step, 100, cols), xs = [];
+  for (let k = 0; k < sea.positions.length; k += 3) xs.push(sea.positions[k]);
+  assert.ok(xs.includes(east) && Math.max(...xs) === 100 + east - half);
+  // the square case is unchanged
+  assert.deepEqual(seaGrid(riverFootprint(new Float64Array(25), 5), 5, step, 100), seaGrid(riverFootprint(new Float64Array(25), 5, 5), 5, step, 100, 5));
+});
+
+test('the water shader reads a wide ground texture by both of its sizes', () => {
+  const src = { heightTex: new THREE.Texture(), half: 10, step, nv: 9, nvx: 15 };
+  const mat = new THREE.MeshPhysicalMaterial();
+  patchWater(mat, src, 'sea', { value: 0 }, { value: 0 });
+  const shader = { ...THREE.ShaderLib.physical, uniforms: {} };
+  mat.onBeforeCompile(shader);
+  assert.deepEqual([shader.uniforms.uNV.value.x, shader.uniforms.uNV.value.y], [15, 9]);
+  assert.ok(shader.fragmentShader.includes('uniform vec2 uNV'));
+});

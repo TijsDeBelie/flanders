@@ -4,8 +4,9 @@ import { wallMats, metalMat, ivyMat, stairMat } from './buildings';
 import { growIvy } from './ivy';
 import { batteryParts } from './battery';
 import { addSnow } from './snow';
-import { linkWalls, towerPosts, insideSide, GATE_HALF } from './wallgraph';
+import { linkWalls, towerPosts, insideSide, GATE_HALF, towerBaseHalf, TOWER_FLOOR } from './wallgraph';
 import { WALL_TOP } from './wallposts';
+import type { OBox } from './pen';
 
 const S = 10;
 const TILE = 2;
@@ -13,7 +14,8 @@ const HEIGHT = WALL_TOP;                 // wall height by tier
 /** Height of a gate's pillars by tier. The opening under the lintel is about 1.1 less: at least 4.3, so a mounted knight with a plume or a spearman with his spear up passes without his head going through the beam. */
 const gateTopOf = (t: number) => Math.max(HEIGHT[t] + 1.5 + t * 0.25, 5.4);
 /** How thick a wall of each tier is drawn. Stone is broad enough for a real walk (the core's wall is a 2.4-wide obstacle, `wallnet.rs`): defenders stand two abreast behind the parapet. */
-const THICK = [0.8, 1.2, 2.2, 2.6];
+export const WALL_THICK = [0.8, 1.2, 2.2, 2.6];
+const THICK = WALL_THICK;
 /** A rampart (wall option bit 4) is this many times as thick: a broad walk with room for a gun behind the parapet. */
 const RAMPART_WIDE = 1.6;
 const RAMPART = 16, CROSSBOW = 32, GUN = 64, IVY = 128;   // the wall option bits: rampart, crossbow emplacement, gun emplacement, ivy (catalog.rs)
@@ -22,7 +24,9 @@ const DEPTH = 2.4;                        // foundation below ground, hides slop
 const distToSegment = (px: number, pz: number, ax: number, az: number, bx: number, bz: number) => { const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)); return Math.hypot(px - (ax + dx * t), pz - (az + dz * t)); };
 const GATE_TRIM = GATE_HALF + 0.7;        // wall runs stop at the outer face of a pillar
 
-const WALL = 2, FENCE = 21, GATE = 22;
+const WALL = 2, FENCE = 21, GATE = 22, TOWER = 3;
+/** A run that joins a tower (wallgraph.ts TOWER_REACH) stops this far inside the face of the wall base the tower stands on, so the joint never shows. */
+export const towerTrim = (tier: number) => towerBaseHalf(tier) - 0.25;
 const PARAPET = [0, 0.5, 0.7, 0.9];       // height of the parapet on each side of the wall walk
 const PARA_W = 0.24;                     // thickness of a parapet
 const FLOOR = [0.74, 0.68, 0.6];          // colour of the flagstones of the wall walk, darker than the stone round them
@@ -63,9 +67,10 @@ export class Walls {
     const shut = new Set<number>(Array.from(shutGates));
     const nodes: Node[] = [];
     this.hall = [flat[2] ?? 0, flat[3] ?? 0];
-    for (let i = 0; i < flat.length; i += S) { const k = flat[i]; if (k === WALL || k === FENCE || k === GATE) nodes.push({ x: flat[i + 2], z: flat[i + 3], tier: flat[i + 1], rot: flat[i + 4], idx: i / S, kind: k, opts: options[i / S] ?? 0, shut: shut.has(i / S) }); }
+    for (let i = 0; i < flat.length; i += S) { const k = flat[i]; if (k === WALL || k === FENCE || k === GATE || k === TOWER) nodes.push({ x: flat[i + 2], z: flat[i + 3], tier: flat[i + 1], rot: flat[i + 4], idx: i / S, kind: k, opts: options[i / S] ?? 0, shut: shut.has(i / S) }); }
     const sig = nodes.map(n => `${n.idx}:${n.kind}:${n.x}:${n.z}:${n.tier}:${n.rot}:${n.opts}:${n.shut ? 1 : 0}`).join('|') + '#' + version;
     if (sig === this.sig) return; this.sig = sig;
+    this.frames.clear();
 
     const { edges, adj, degree } = linkWalls(nodes);
     this.segs = edges.filter(([i]) => nodes[i].kind !== FENCE).map(([i, j]) => [nodes[i].x, nodes[i].z, nodes[j].x, nodes[j].z]);
@@ -108,6 +113,8 @@ export class Walls {
     const b: Builder[] = this.mats.map(() => ({ pos: [], uv: [], col: [], nrm: [], ranges: [], cur: [1, 1, 1] }));
     for (const [i, j] of edges) {
       const A = nodes[i], B = nodes[j], idx = Math.min(A.idx, B.idx);
+      // a tower in the line of the wall: the run comes up to it from the piece beside it (and takes that piece's style)
+      const end = (n: Node) => n.kind === GATE || n.kind === TOWER;
       if (A.kind === FENCE) { this.fenceRun(b[0], A.x, A.z, B.x, B.z, idx); continue; }
       // a run that would cross a gate's doorway (on a tight curve two pieces either side of a gate can link directly) is not drawn: the doorway must stay open
       if (A.kind !== GATE && B.kind !== GATE && nodes.some(n => n.kind === GATE && distToSegment(n.x, n.z, A.x, A.z, B.x, B.z) < GATE_HALF + 0.4)) continue;
@@ -115,13 +122,15 @@ export class Walls {
       const L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / (L || 1), uz = (bz - az) / (L || 1);
       if (A.kind === GATE) [ax, az] = trim(i, B);
       if (B.kind === GATE) [bx, bz] = trim(j, A);
-      const half = this.thk(Math.min(3, A.kind === GATE ? B.tier : B.kind === GATE ? A.tier : Math.min(A.tier, B.tier))) / 2 * (A.kind === WALL && B.kind === WALL && (A.opts & RAMPART) !== 0 && (B.opts & RAMPART) !== 0 ? RAMPART_WIDE : 1);
+      if (A.kind === TOWER) { ax += ux * towerTrim(A.tier); az += uz * towerTrim(A.tier); }
+      if (B.kind === TOWER) { bx -= ux * towerTrim(B.tier); bz -= uz * towerTrim(B.tier); }
+      const half = this.thk(Math.min(3, end(A) ? B.tier : end(B) ? A.tier : Math.min(A.tier, B.tier))) / 2 * (A.kind === WALL && B.kind === WALL && (A.opts & RAMPART) !== 0 && (B.opts & RAMPART) !== 0 ? RAMPART_WIDE : 1);
       // the mitre: at a bent plain joint the end is cut on the slant, the outer face carried on and the inner one cut short by half the thickness times
       // tan(bend / 2), so the faces of the two runs meet; the sign says which side the other run (the inside of the bend) lies on
       const side = (k: number, from: Node) => { const o = [...adj[k]].map(m => nodes[m]).find(m => m !== (k === i ? B : A)) ?? from; return (-uz * (o.x - from.x) + ux * (o.z - from.z)) >= 0 ? 1 : -1; };
       const mA = bendTan[i] ? side(i, A) * bendTan[i] * half : 0, mB = bendTan[j] ? -side(j, B) * bendTan[j] * half : 0;
       // the wall beside a gate sets the style of the run
-      const t = Math.min(3, A.kind === GATE ? B.tier : B.kind === GATE ? A.tier : Math.min(A.tier, B.tier));
+      const t = Math.min(3, end(A) ? B.tier : end(B) ? A.tier : Math.min(A.tier, B.tier));
       // the side that faces the village (the town hall), and any open stretch where a stair comes up at either end
       const mx = (ax + bx) / 2, mz = (az + bz) / 2, inner = this.inSide(mx, mz, -uz, ux);
       const gaps: [number, number][] = [], Lr = Math.hypot(bx - ax, bz - az);
@@ -134,7 +143,7 @@ export class Walls {
       if (B.kind === WALL && B.opts & 1) gaps.push([Lr - STAIR_GAP, Lr]);
       // a run between two rampart pieces is a rampart; one between a rampart and a plain wall is plain (the rampart's own post makes the step)
       this.wide = A.kind === WALL && B.kind === WALL && (A.opts & RAMPART) !== 0 && (B.opts & RAMPART) !== 0 ? RAMPART_WIDE : 1;
-      if (Math.hypot(bx - ax, bz - az) > 0.4 && (A.kind !== GATE || B.kind !== GATE)) this.segment(b[t], ax, az, bx, bz, t, idx, inner, gaps, mA, mB, ports);
+      if (Math.hypot(bx - ax, bz - az) > 0.4 && !(end(A) && end(B))) this.segment(b[t], ax, az, bx, bz, t, idx, inner, gaps, mA, mB, ports);
       // ivy: each piece that has it grows it over its own half of the run, on both faces (clear of a tower's footing)
       // (where a plain post's buttress stands proud of the face, the leaves climb over it)
       if (t >= 1 && ((A.opts | B.opts) & IVY)) {
@@ -152,6 +161,14 @@ export class Walls {
     }
     nodes.forEach((n, i) => {
       const th = n.tier;
+      if (n.kind === TOWER) {   // a tower in a wall stands on a solid block of that wall's masonry (the highest tier it joins) up to its platform; the tower model is its top alone (buildings.ts, wallTowers)
+        if (!adj[i].size) return;   // (one standing alone is the building as it always was)
+        const nb = [...adj[i]].map(j => nodes[j]), t = Math.min(3, Math.max(...nb.map(m => m.tier))), d = Math.hypot(nb[0].x - n.x, nb[0].z - n.z) || 1;
+        const start = b[t].pos.length / 9;
+        this.pillar(b[t], n.x, n.z, towerBaseHalf(n.tier), TOWER_FLOOR[Math.min(3, n.tier)], t, false, undefined, [(nb[0].x - n.x) / d, (nb[0].z - n.z) / d]);
+        b[t].ranges.push({ start, end: b[t].pos.length / 9, idx: n.idx });
+        return;
+      }
       if (n.kind === FENCE) { if (degree[i] === 0) { const a = n.rot * Math.PI / 4, dx = Math.cos(a) * 1.8, dz = -Math.sin(a) * 1.8; this.fenceRun(b[0], n.x - dx, n.z - dz, n.x + dx, n.z + dz, n.idx); } return; }
       if (n.kind === GATE) {
         const [ux, uz] = axis[i]!;
@@ -160,6 +177,7 @@ export class Walls {
       if (degree[i] === 0) { const a = n.rot * Math.PI / 4, dx = Math.cos(a) * 2.4, dz = -Math.sin(a) * 2.4; this.segment(b[th], n.x - dx, n.z - dz, n.x + dx, n.z + dz, th, n.idx); }
       const dirs: [number, number][] = [...adj[i]].map(j => { const d = Math.hypot(nodes[j].x - n.x, nodes[j].z - n.z) || 1; return [(nodes[j].x - n.x) / d, (nodes[j].z - n.z) / d] as [number, number]; });
       this.wide = n.kind === WALL && (n.opts & RAMPART) !== 0 ? RAMPART_WIDE : 1;
+      if (n.kind === WALL) this.frames.set(n.idx, { x: n.x, z: n.z, ux: dirs[0]?.[0] ?? 1, uz: dirs[0]?.[1] ?? 0, tier: th, wide: this.wide });
       this.post(b[th], n.x, n.z, th, n.idx, dirs, tower[i], bendTan[i] > 0.05);
       if (degree[i] === 0 && th >= 1 && n.opts & IVY) { const a = n.rot * Math.PI / 4, ux = Math.cos(a), uz = -Math.sin(a), d = this.thk(th) / 2; this.ivyRun(b[5], n.x - ux * 2.4, n.z - uz * 2.4, ux, uz, 0, 4.8, () => d, th, n.idx); }
       this.decorate(b, n, th, dirs, tower[i], batSpot[i] ? [nodes[batSpot[i]!.j], batSpot[i]!.at] : null);
@@ -402,6 +420,30 @@ export class Walls {
   }
   /** The runs of wall (not fences), for telling inside from outside. */
   private segs: number[][] = [];
+  /** Each wall piece's frame as `decorate` sees it (the way along its first run, its tier and width), for the stair ghost. */
+  private frames = new Map<number, { x: number; z: number; ux: number; uz: number; tier: number; wide: number }>();
+
+  /** The stair flight a wall piece (building `idx`) would get with the stairs option, as boxes: the landing and each step, on the side `stairs` builds it on (the village
+   *  side), at the same places and heights. Null for anything that is not a wall piece. The wall designer shows these as a ghost before the stair is built. */
+  stairGhost(idx: number): OBox[] | null {
+    const f = this.frames.get(idx); if (!f) return null;
+    const { x, z, ux, uz, tier } = f, nx0 = -uz, nz0 = ux;
+    const inner = this.inSide(x + ux * 1.2, z + uz * 1.2, nx0, nz0);
+    this.wide = f.wide; const th = this.thk(tier) / 2; this.wide = 1;
+    const H = HEIGHT[tier], nx = -uz * inner, nz = ux * inner, n = Math.ceil(H / 0.34), off = th + 0.62, gTop = this.gy(x, z) + H;
+    const at = (k: number) => STAIR_GAP + (k - 1) * STEP_RUN + STEP_RUN / 2, topOf = (k: number, g: number) => Math.max(g + 0.1, gTop - k * (H / n));
+    const out: OBox[] = [];
+    { // the landing, level with the wall walk
+      const a = 0.4, e = STAIR_GAP, inA = th - 0.02, outA = off + 0.56, mid = (a + e) / 2, across = (inA + outA) / 2;
+      const cx = x + ux * mid + nx * across, cz = z + uz * mid + nz * across, g = Math.min(this.gy(cx, cz), this.gy(x + ux * e + nx * outA, z + uz * e + nz * outA));
+      out.push({ cx, cz, ux, uz, hl: (e - a) / 2, hw: (outA - inA) / 2, y0: g - 0.3, y1: gTop + 0.02 });
+    }
+    for (let k = 1; k < n; k++) {
+      const s = at(k), cx = x + ux * s + nx * off, cz = z + uz * s + nz * off, g = this.gy(cx, cz);
+      out.push({ cx, cz, ux, uz, hl: STEP_RUN / 2, hw: 0.6, y0: g - 0.3, y1: topOf(k, g) + 0.03 });
+    }
+    return out;
+  }
   /** Which side of the wall at (x, z) (with normal n) faces in: +1 along n, -1 against it. The side inside what the walls enclose (a bastion's walls face
    *  out of the bastion, not away from the town hall); a wall that encloses nothing faces the town hall. */
   private inSide(x: number, z: number, nx: number, nz: number) {

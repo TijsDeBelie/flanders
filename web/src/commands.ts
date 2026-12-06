@@ -59,6 +59,8 @@ export function applyCmd(w: World, c: Cmd): number[] | undefined {
     case 'marriage': w.marriage(c.idx!); break;
     case 'war': w.declare_war(c.idx!); break;
     case 'journey': w.journey_start(c.kind ?? 0, c.idx ?? 0, c.x ?? 0, c.y ?? 0); break;   // an errand sets out for another village: the treaty, gifts, wedding or war is done when it arrives
+    case 'crown': if (c.kind === 2) w.buy_licence(); else w.crown_trade(c.idx ?? 0, c.x ?? 0, c.y ?? 8, c.rot ?? 0, c.ax ?? 0); break;   // the Crown (crown.rs): kind 1 a cart to it, kind 2 the licence to crenellate bought
+    case 'heard': w.hear(c.kind ?? 0, c.idx ?? 0, (c.x ?? 0) === 1); break;   // another village's war (5) or defiance (7) reached us: our treaties with them end and we remember it (feudal.rs)
     case 'arrive': break;   // a notice that an errand reached its village: the receiver answers it (see onTrade), nothing to replay
     case 'clear': w.clear_deposit(c.idx!); break;
     case 'demo': w.demo(c.kind ?? 0, c.x ?? 0, c.y ?? 0, c.idx ?? 0); break;   // model-village testing tool

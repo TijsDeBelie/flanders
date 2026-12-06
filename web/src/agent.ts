@@ -1,5 +1,5 @@
 import type { World } from './wasm/game_core.js';
-import { RES, defs, PLACE_ERRORS, STATUS, tierName, units } from './data';
+import { RES, defs, PLACE_ERRORS, STATUS, tierName, units, CHOICES, CROWN_REASONS, CROWN_REFUSALS, WANT_LICENCE } from './data';
 import { icon } from './ui/icons';
 
 /**
@@ -27,17 +27,20 @@ export interface AgentHost {
   /** Start an attack on a rival with these soldiers [spear, archer, sword, knight, catapult] (the same as the Army tab's attack button). */
   attack(key: string, units: number[]): boolean;
   /** How the other villages feel about us and what we have agreed with them. */
-  relations(): { key: string; name: string; relation: number; married: boolean; trade: boolean; peace: boolean; alliance: boolean }[];
-  /** The same as the trade form in the peers pane: action 'gift' | 'envoy' | 'alliance' | 'marriage' | 'war'. True when the party or caravan set out (the game shows the reason on screen when not). */
+  /** `relation` includes what their honour adds; `why` is the breakdown ([reason, value, days left (0: no end date)]); `war_lawful`: a war arriving now would not be war without defiance. */
+  relations(): { key: string; name: string; relation: number; married: boolean; trade: boolean; peace: boolean; alliance: boolean; honour: number; my_honour: number; why: { reason: string; value: number; days: number }[]; war_lawful: boolean }[];
+  /** The same as the trade form in the peers pane: action 'gift' | 'envoy' | 'alliance' | 'marriage' | 'defy' | 'war'. True when the party or caravan set out (the game shows the reason on screen when not). */
   diplomacy(key: string, action: string, res: number, amount: number): boolean;
 }
 
 /** Tools the agent may call. Anything else is refused. */
-export const AGENT_TOOLS = ['observe', 'catalog', 'buildings', 'probe', 'can_place', 'place', 'upgrade', 'option', 'demolish', 'repair', 'train', 'garrison', 'drawbridge', 'form_army', 'march_army', 'recall_army', 'defend_army', 'rivals', 'attack', 'prices', 'choice', 'decide', 'bribe', 'relations', 'envoy', 'gift', 'alliance', 'marriage', 'declare_war'] as const;
+export const AGENT_TOOLS = ['observe', 'catalog', 'buildings', 'probe', 'can_place', 'place', 'upgrade', 'option', 'demolish', 'repair', 'train', 'garrison', 'drawbridge', 'form_army', 'march_army', 'recall_army', 'defend_army', 'rivals', 'attack', 'prices', 'choice', 'decide', 'bribe', 'relations', 'envoy', 'gift', 'alliance', 'marriage', 'defy', 'declare_war', 'crown', 'crown_trade', 'buy_licence'] as const;
 /** The most goods one gift may carry (the game itself allows 500). */
 export const MAX_GIFT = 100;
 
-const MUTATING = new Set(['place', 'upgrade', 'option', 'demolish', 'repair', 'train', 'garrison', 'drawbridge', 'form_army', 'march_army', 'recall_army', 'defend_army', 'attack', 'decide', 'bribe', 'envoy', 'gift', 'alliance', 'marriage', 'declare_war']);
+const MUTATING = new Set(['place', 'upgrade', 'option', 'demolish', 'repair', 'train', 'garrison', 'drawbridge', 'form_army', 'march_army', 'recall_army', 'defend_army', 'attack', 'decide', 'bribe', 'envoy', 'gift', 'alliance', 'marriage', 'defy', 'declare_war', 'crown_trade', 'buy_licence']);
+/** The most goods one cart to the Crown may carry from an agent (the game itself allows 500). */
+export const MAX_CROWN_CART = 200;
 const NEVER_BUILD = new Set([15]);   // the town hall cannot be built (the game refuses it too)
 
 /** A token-bucket-ish limiter: a minimum gap between calls plus a budget per minute. */
@@ -188,11 +191,37 @@ export function startAgentBridge(host: AgentHost, port: number, token: string) {
       if (a.confirm !== true) throw new Error('marriage needs confirm: true. It costs 150 gold and binds for good.');
       return { ok: host.diplomacy(rivalKey(a), 'marriage', 0, 0) };
     },
+    defy(a) {
+      if (!allowAttack) throw new Error('defying other players is switched off. The human must open the game with allow_attack=1 to allow it.');
+      if (a.confirm_attack !== true) throw new Error('defy needs confirm_attack: true. Treaties and marriage with them end, and it costs 10 honour unless they wronged you first.');
+      return { ok: host.diplomacy(rivalKey(a), 'defy', 0, 0) };
+    },
     declare_war(a) {
       if (!allowAttack) throw new Error('declaring war on other players is switched off. The human must open the game with allow_attack=1 to allow it.');
-      if (a.confirm_attack !== true) throw new Error('declare_war needs confirm_attack: true. Treaties end and relations collapse.');
+      if (a.confirm_attack !== true) throw new Error('declare_war needs confirm_attack: true. Treaties end and relations collapse; without a defiance in force (see relations: war_lawful) it costs 25 honour.');
       return { ok: host.diplomacy(rivalKey(a), 'war', 0, 0) };
     },
+    crown() {   // the Crown (crown.rs): its opinion and why, the tribute, the demand waiting, the licence, soldiers on service, and its market today
+      const world = w(), c = Array.from(world.crown_flat()), f = Array.from(world.opinion_flat(-1)), m = Array.from(world.crown_market_flat()), back = Array.from(world.crown_returns_flat());
+      const why: { reason: string; value: number; days: number }[] = []; for (let i = 0; i + 2 < f.length; i += 3) why.push({ reason: CROWN_REASONS[f[i]] ?? `reason ${f[i]}`, value: f[i + 1], days: f[i + 2] });
+      const market: Record<string, unknown>[] = []; for (let i = 0; i + 7 < m.length; i += 8) market.push({ resource: RES[m[i]]?.key, stock: m[i + 2], target: m[i + 1], deals: m[i + 3] === 1 ? 'buys' : m[i + 3] === 2 ? 'sells' : 'neither', pays: m[i + 4] / 100, most_ask: m[i + 5] / 100, asks: m[i + 6] / 100, quota_left: m[i + 7] });
+      const returning: Record<string, unknown>[] = []; for (let i = 0; i + 3 < back.length; i += 4) returning.push({ resource: RES[back[i]]?.key, amount: back[i + 1], ticks_left: back[i + 2], refused: back[i + 3] ? CROWN_REFUSALS[back[i + 3]] : undefined });
+      return {
+        opinion: c[0], why, title: c[12], eligible_title: c[11], grant_at: 20,
+        tribute: { owed: { grain: c[1], iron: c[2], gold: c[3] }, state: ['none owed', 'owed', 'overdue'][c[4]], days: c[5], next_in_days: c[17], next: { grain: c[18], iron: c[19], gold: c[20] } },
+        demand: c[6] >= 0 ? { kind: c[6], title: CHOICES[c[6]]?.title, options: CHOICES[c[6]]?.options, soldiers_or_coins: c[7] } : null,
+        licence: c[8] === 1, licence_price: c[9], unlicensed_works: c[10] === 1, serving: c[13], serving_back_in_days: c[14], warnings: c[15], cart_days: c[16], carts_out: c[21], carts_back: c[22], market, returning,
+      };
+    },
+    crown_trade(a) {   // a cart to the Crown: sell goods for coin (want gold), buy a good with coin (resource gold, want the good), or trade goods for the licence (want 'licence')
+      const res = RES.findIndex(r => r.key === a.resource); if (res < 0) throw new Error(`resource must be one of ${RES.map(r => r.key).join(', ')}`);
+      const want = a.want === undefined ? 8 : a.want === 'licence' ? WANT_LICENCE : RES.findIndex(r => r.key === a.want); if (want < 0) throw new Error('want must be a resource key or "licence"');
+      const amount = int(a.amount, 1, MAX_CROWN_CART, 'amount'), ask = a.ask === undefined ? 0 : int(a.ask, 0, 100000, 'ask (hundredths of a coin a unit)');
+      const code = w().crown_trade(res, amount, want, ask, 0);
+      if (code === 0) { host.commit({ op: 'crown', kind: 1, idx: res, x: amount, y: want, rot: ask, ax: 0 }); host.afterChange(); }
+      return { ok: code === 0, code, reason: code === 0 ? 'the cart sets out for the Crown: it is decided when it arrives (see crown.returning)' : code === -2 ? 'not enough in store' : code === -4 ? 'every cart is on the road' : code === -1 ? 'the Crown does not trade that way (goods for gold, gold for a good, goods for the licence)' : `code ${code}` };
+    },
+    buy_licence(a) { if (a.confirm !== true) throw new Error('buy_licence needs confirm: true. It costs gold (see crown: licence_price).'); const code = w().buy_licence(); if (code === 0) { host.commit({ op: 'crown', kind: 2 }); host.afterChange(); } return { ok: code === 0, code, reason: code === 0 ? 'licence held' : code === -6 ? 'not enough gold' : code === -22 ? 'the Crown will not deal with you' : 'held already' }; },
     attack(a) {
       if (!allowAttack) throw new Error('attacking other players is switched off. The human must open the game with allow_attack=1 to allow it.');
       if (a.confirm_attack !== true) throw new Error('attack needs confirm_attack: true. This starts a real battle against another person\'s village.');

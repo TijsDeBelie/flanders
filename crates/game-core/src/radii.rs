@@ -22,6 +22,18 @@ pub const ARCHER_RANGE: f32 = 22.0;
 pub const TOWER_RANGE: f32 = 44.0;
 /// Archers on a wall walkway shoot this many times as far.
 pub const WALL_HEIGHT_RANGE: f32 = 1.25;
+/// High ground in battle: a bow or crossbow shooting at a foe whose natural ground lies lower reaches this much farther per unit of height between them
+/// (and this much less per unit when shooting uphill). Only the ground counts: the height of a wall walk is already in `WALL_HEIGHT_RANGE`, and a tower's in `TOWER_RANGE`,
+/// so a shooter on a wall or in a tower on a hill gets both.
+pub const HIGH_GROUND_REACH: f32 = 0.03;
+/// Shooting downhill helps up to this many units of height (so at most +24% reach)...
+pub const HIGH_GROUND_MAX_DROP: f32 = 8.0;
+/// ... and shooting uphill costs up to this many (at most -15% reach).
+pub const HIGH_GROUND_MAX_RISE: f32 = 5.0;
+/// The reach of a bow shooting from ground `dh` units above its target's ground (negative: uphill) is its reach times this.
+pub fn height_reach(dh: f32) -> f32 {
+    if dh >= 0.0 { 1.0 + dh.min(HIGH_GROUND_MAX_DROP) * HIGH_GROUND_REACH } else { 1.0 - (-dh).min(HIGH_GROUND_MAX_RISE) * HIGH_GROUND_REACH }
+}
 
 /// Effect codes of `effect_radii`.
 pub const FX_FIRE_FULL: u8 = 0;
@@ -95,6 +107,7 @@ mod tests {
     fn garrison_fires_to_the_coverage_boundary_in_battle() {
         let fires = |kind, distance: f32| {
             let mut w = World::new(1337, 0, 0);
+            assert_eq!(w.flatten(110, 5.0), 0);   // on level ground (a tower on a hill reaches farther downhill: height_tests.rs)
             let (x, y) = (14.0, 12.0);
             put_t(&mut w, kind, x, y);
             w.buildings.last_mut().unwrap().garrison = 1;

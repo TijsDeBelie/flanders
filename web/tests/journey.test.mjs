@@ -78,3 +78,14 @@ test('the core list is read in sevens and a journey is described by its parties'
   assert.equal(describe(j[0], 'you', 'Gerald', 'wood'), 'Caravan from you to Gerald: 50 wood');
   assert.ok(describe(j[1], 'Anna', 'you').includes('Wedding'));
 });
+
+test('soldiers on the Crown\'s campaign march out under their standard and come home under it', () => {
+  const out = { kind: JK.SUMMONS, to: -1, a: 20, b: 0, escort: 0, start: 0, arrive: 900 }, home = { ...out, to: 7 };
+  const u = party(out);
+  assert.equal(u.filter(x => x.role === 'soldier').length, 8, 'a pair for every five');
+  assert.equal(u[0].role, 'standard'); assert.equal(u[0].flag, 0); assert.equal(party(home)[0].flag, 1, 'coming home: their own colour is the second');
+  assert.equal(party({ ...out, a: 400 }).filter(x => x.role === 'soldier').length, 24, 'at most twelve pairs');
+  assert.ok(spanOf(u) > 10);
+  assert.equal(describe(out, 'you', 'the Crown'), "20 soldiers of you answer the Crown's summons");
+  assert.ok(describe(home, 'the Crown', 'you').includes('come home'));
+});
