@@ -1608,6 +1608,11 @@ impl World {
     pub fn origin_x(&self) -> i32 { self.ox }
     pub fn origin_y(&self) -> i32 { self.oy }
 
+    /// Natural land on the same grid as terrain_region, before pads and earthworks.
+    pub fn natural_terrain_region(&self, x0: f32, y0: f32, nx: u32, ny: u32, step: f32) -> Vec<f32> {
+        (0..ny).flat_map(|j| (0..nx).map(move |i| self.base(x0 + i as f32 * step, y0 + j as f32 * step))).collect()
+    }
+
     pub fn build_radius(&self) -> u32 {
         let w: u32 = self.buildings.iter().map(|b| DEFS[b.kind as usize].weight * (b.tier as u32 + 1)).sum();
         // the town hall's own tier widens the border a great deal: a manor, a keep and above all the vast Castle (whose footprint alone reaches 30) claim far more land

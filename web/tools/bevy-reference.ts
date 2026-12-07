@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import init, { World, catalog, world_restore } from '../src/wasm/game_core.js';
+import { ArmyView } from '../src/render/army';
 import { buildModel, setCharred } from '../src/render/buildings';
+import { Crowd } from '../src/render/crowd';
 import { moatSurface } from '../src/render/moatwater';
 import { Paths } from '../src/render/paths';
+import { triangleHeight } from '../src/render/rivergrid';
 import { ROAD_MATERIALS, roadPixels } from '../src/render/roadlook';
 import { Spans } from '../src/render/spans';
 import { Walls } from '../src/render/walls';
@@ -12,7 +15,7 @@ import type { Terrain } from '../src/render/terrain';
 import { wallTowers } from '../src/render/wallgraph';
 
 const TERRAIN_HALF = 520;
-const STEP = 2;
+const STEP = 2.5;
 const GRID = 2 * TERRAIN_HALF / STEP + 1;
 const WALL_OR_GROUND = new Set([2, 21, 22, 24, 32, 33, 34, 37, 38]);
 
@@ -23,19 +26,18 @@ function snapshotId(bytes: Uint8Array): string {
 }
 
 function terrainFor(world: World): Terrain {
-  const x0 = world.origin_x() - TERRAIN_HALF, z0 = world.origin_y() - TERRAIN_HALF;
+  const x0 = Math.floor((world.origin_x() - TERRAIN_HALF) / STEP) * STEP;
+  const z0 = Math.floor((world.origin_y() - TERRAIN_HALF) / STEP) * STEP;
   const h = world.terrain_region(x0, z0, GRID, GRID, STEP);
   const heightAt = (x: number, z: number) => {
     const sx = (x - x0) / STEP, sz = (z - z0) / STEP;
     const i = Math.floor(sx), j = Math.floor(sz);
     if (i < 0 || j < 0 || i + 1 >= GRID || j + 1 >= GRID) return world.height_at(x, z);
     const fx = sx - i, fz = sz - j, base = j * GRID + i;
-    const near = THREE.MathUtils.lerp(h[base], h[base + 1], fx);
-    const far = THREE.MathUtils.lerp(h[base + GRID], h[base + GRID + 1], fx);
-    return THREE.MathUtils.lerp(near, far, fz);
+    return triangleHeight(h[base], h[base + 1], h[base + GRID], h[base + GRID + 1], fx, fz);
   };
   // The models only read height samples and a key for their one-pass road cache.
-  return { heightAt, heightsHash: () => 0 } as unknown as Terrain;
+  return { heightAt, walkAt: heightAt, renderedWaterAt: () => 0, heightsHash: () => 0 } as unknown as Terrain;
 }
 
 /** glTF's normal-map conversion reads from a canvas. Preserve the game's original RGBA bytes. */
@@ -56,7 +58,7 @@ function prepareMaterials(root: THREE.Object3D) {
       if (!(data instanceof Uint8Array)) throw new Error('Expected an RGBA8 normal map');
       canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0);
       texture = new THREE.Texture().copy(normal);
-      texture.source = new THREE.Source(canvas);
+      texture.source = new THREE.TextureSource(canvas);
       textures.set(normal, texture);
     }
     const copy = material.clone();
@@ -106,6 +108,42 @@ function prepareRoads(paths: Paths) {
     geometry.setIndex(groups.flat());
     node.material = [...surfaces, node.material[1]];
   });
+}
+
+/** Freeze the browser army's poses into meshes without requiring a glTF instancing extension. */
+function addBattle(root: THREE.Group, world: World, terrain: Terrain, waterLevel: (x: number, z: number) => number) {
+  const units = world.battle_units_flat();
+  if (!units.length) return;
+  const army = new ArmyView(terrain);
+  army.friend = 0xd4af37;
+  army.channelLevelAt = waterLevel;
+  army.syncBattle(units, world.battle_detachment_ids(), world.battle_weights());
+  army.syncSiegeWorks(world.battle_ladders_flat(), world.battle_bridges_flat(), world.battle_siege_flat());
+  army.update(0.25);
+  const crowd = new Crowd();
+  crowd.begin();
+  army.draw(crowd, { x: world.origin_x(), z: world.origin_y() });
+  crowd.end();
+  root.add(army.group);
+  const matrix = new THREE.Matrix4(), tint = new THREE.Color();
+  for (const mesh of crowd.group.children) {
+    if (!(mesh instanceof THREE.InstancedMesh) || !mesh.visible || !mesh.count) continue;
+    const pieces: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, matrix);
+      const piece = mesh.geometry.clone().applyMatrix4(matrix);
+      const colors = piece.getAttribute('color');
+      if (colors && mesh.instanceColor) {
+        mesh.getColorAt(i, tint);
+        for (let k = 0; k < colors.count; k++) colors.setXYZ(k, colors.getX(k) * tint.r, colors.getY(k) * tint.g, colors.getZ(k) * tint.b);
+      }
+      pieces.push(piece);
+    }
+    const merged = mergeGeometries(pieces);
+    if (!merged) throw new Error('Could not merge the battle reference geometry');
+    pieces.forEach(piece => piece.dispose());
+    root.add(new THREE.Mesh(merged, mesh.material));
+  }
 }
 
 export async function exportReference(world: World): Promise<ArrayBuffer> {
@@ -158,6 +196,7 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
     geometry.computeVertexNormals();
     root.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0x426466, roughness: 0.52, side: THREE.DoubleSide })));
   }
+  addBattle(root, world, terrain, water.levelAt);
   root.traverse(node => { node.userData = {}; });
   prepareMaterials(root);
   const welded = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();

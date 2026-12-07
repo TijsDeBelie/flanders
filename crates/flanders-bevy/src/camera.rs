@@ -1,7 +1,10 @@
 use bevy::{
     app::AppExit,
+    asset::LoadState,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    pbr::{DistanceFog, FogFalloff},
     prelude::*,
+    world_serialization::WorldInstance,
 };
 
 use crate::scene::WorldScene;
@@ -59,7 +62,16 @@ fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>) {
         pitch: 0.65,
         distance: if scene.is_royal() { 590.0 } else { 145.0 },
     };
-    commands.spawn((Camera3d::default(), orbit.transform(), orbit));
+    commands.spawn((
+        Camera3d::default(),
+        DistanceFog {
+            color: Color::srgb_u8(185, 205, 224),
+            falloff: FogFalloff::ExponentialSquared { density: 0.0016 },
+            ..default()
+        },
+        orbit.transform(),
+        orbit,
+    ));
 }
 
 fn orbit(
@@ -106,18 +118,23 @@ fn sample_benchmark(
     benchmark: Option<ResMut<Benchmark>>,
     time: Res<Time<Real>>,
     server: Res<AssetServer>,
-    scenes: Query<&WorldAssetRoot>,
+    scenes: Query<(&WorldAssetRoot, Option<&WorldInstance>)>,
+    spawner: Res<WorldInstanceSpawner>,
     mut cameras: Query<(&mut Orbit, &mut Transform)>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(mut benchmark) = benchmark else {
         return;
     };
-    if scenes
-        .iter()
-        .any(|scene| !server.is_loaded_with_dependencies(scene.0.id()))
-    {
-        return;
+    for (scene, instance) in &scenes {
+        if let LoadState::Failed(error) = server.load_state(scene.0.id()) {
+            eprintln!("could not load benchmark reference: {error}");
+            exit.write(AppExit::error());
+            return;
+        }
+        if !instance.is_some_and(|id| spawner.instance_is_ready(**id)) {
+            return;
+        }
     }
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;

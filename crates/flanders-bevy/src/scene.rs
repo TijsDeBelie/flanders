@@ -1,12 +1,7 @@
-use bevy::{
-    asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
-};
+use bevy::prelude::*;
 use game_core::{GATE_HALF, World, footprint_of};
 
-const GRID: usize = 241;
-const STEP: f32 = 4.0;
-const RADIUS: f32 = (GRID - 1) as f32 * STEP * 0.5;
-const TILE: usize = 32;
+use crate::terrain::{Ground, RADIUS};
 
 pub struct ScenePlugin;
 
@@ -18,7 +13,7 @@ impl Plugin for ScenePlugin {
 
 #[derive(Resource)]
 pub struct WorldScene {
-    heights: Vec<f32>,
+    ground: Ground,
     centre_height: f32,
     royal: bool,
     structures: Vec<Structure>,
@@ -45,13 +40,7 @@ enum Surface {
 impl WorldScene {
     pub fn from_world(world: &World, reference: Option<String>) -> Self {
         let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
-        let heights = world.terrain_region(
-            origin.x - RADIUS,
-            origin.y - RADIUS,
-            GRID as u32,
-            GRID as u32,
-            STEP,
-        );
+        let ground = Ground::new(world, origin);
         let mut structures = Vec::new();
         let mut add_box = |at: Vec2, ground: f32, size: Vec3, yaw: f32, material| {
             let at = at - origin;
@@ -177,26 +166,28 @@ impl WorldScene {
                 );
             }
         }
-        for u in world.battle_units_flat().chunks_exact(14) {
-            if u[6] == 0.0 {
-                continue;
+        if reference.is_none() {
+            for u in world.battle_units_flat().chunks_exact(14) {
+                if u[6] == 0.0 {
+                    continue;
+                }
+                let at = Vec2::new(u[2], u[3]);
+                let surface = if u[0] == 0.0 {
+                    Surface::Defenders
+                } else {
+                    Surface::Attackers
+                };
+                add_box(
+                    at,
+                    world.height_at(at.x, at.y) + u[9],
+                    Vec3::new(0.65, 1.75, 0.5),
+                    0.0,
+                    surface,
+                );
             }
-            let at = Vec2::new(u[2], u[3]);
-            let surface = if u[0] == 0.0 {
-                Surface::Defenders
-            } else {
-                Surface::Attackers
-            };
-            add_box(
-                at,
-                world.height_at(at.x, at.y) + u[9],
-                Vec3::new(0.65, 1.75, 0.5),
-                0.0,
-                surface,
-            );
         }
         Self {
-            heights,
+            ground,
             centre_height: world.height_at(origin.x, origin.y),
             royal: !world.royal_status().is_empty(),
             structures,
@@ -212,48 +203,6 @@ impl WorldScene {
     }
 }
 
-fn terrain_tile(heights: &[f32], x0: usize, z0: usize, x1: usize, z1: usize) -> Mesh {
-    let width = (x1 - x0 + 1) as u32;
-    let mut positions = Vec::new();
-    let mut colors = Vec::new();
-    let mut normals = Vec::new();
-    let mut indices = Vec::new();
-    for z in z0..=z1 {
-        for x in x0..=x1 {
-            let h = heights[z * GRID + x];
-            let dx =
-                heights[z * GRID + (x + 1).min(GRID - 1)] - heights[z * GRID + x.saturating_sub(1)];
-            let dz =
-                heights[(z + 1).min(GRID - 1) * GRID + x] - heights[z.saturating_sub(1) * GRID + x];
-            normals.push(Vec3::new(-dx, STEP * 2.0, -dz).normalize().to_array());
-            positions.push([x as f32 * STEP - RADIUS, h, z as f32 * STEP - RADIUS]);
-            let steep = (dx.hypot(dz) / (STEP * 2.0)).clamp(0.0, 1.0);
-            let grass = if h < 1.2 {
-                LinearRgba::new(0.27, 0.20, 0.12, 1.0)
-            } else {
-                LinearRgba::new(0.139, 0.200, 0.078, 1.0)
-            };
-            colors.push(
-                grass
-                    .mix(&LinearRgba::new(0.29, 0.25, 0.19, 1.0), steep * 0.6)
-                    .to_f32_array(),
-            );
-            if x < x1 && z < z1 {
-                let i = (z - z0) as u32 * width + (x - x0) as u32;
-                indices.extend([i, i + width, i + 1, i + 1, i + width, i + width + 1]);
-            }
-        }
-    }
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-    .with_inserted_indices(Indices::U32(indices))
-}
-
 fn render_world(
     mut commands: Commands,
     scene: Res<WorldScene>,
@@ -265,20 +214,12 @@ fn render_world(
         perceptual_roughness: 1.0,
         ..default()
     });
-    for z in (0..GRID - 1).step_by(TILE) {
-        for x in (0..GRID - 1).step_by(TILE) {
-            commands.spawn((
-                Mesh3d(meshes.add(terrain_tile(
-                    &scene.heights,
-                    x,
-                    z,
-                    (x + TILE).min(GRID - 1),
-                    (z + TILE).min(GRID - 1),
-                ))),
-                MeshMaterial3d(terrain.clone()),
-                Transform::IDENTITY,
-            ));
-        }
+    for tile in scene.ground.meshes() {
+        commands.spawn((
+            Mesh3d(meshes.add(tile)),
+            MeshMaterial3d(terrain.clone()),
+            Transform::IDENTITY,
+        ));
     }
     let palette = [
         Color::srgb(0.53, 0.50, 0.44),
@@ -338,7 +279,7 @@ mod tests {
         let restored = world_restore(&world.snapshot()).unwrap();
         let scene = WorldScene::from_world(&restored, None);
         assert!(scene.is_royal());
-        assert_eq!(scene.heights.len(), GRID * GRID);
+        assert!(scene.ground.meshes().count() > 1);
         assert!(
             scene
                 .structures

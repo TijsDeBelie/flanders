@@ -1,5 +1,6 @@
 mod camera;
 mod scene;
+mod terrain;
 
 use std::{env, fs, io::Write, path::PathBuf, process::ExitCode, time::Instant};
 
@@ -14,6 +15,7 @@ struct Options {
     snapshot: Option<PathBuf>,
     reference: Option<String>,
     write_snapshot: Option<PathBuf>,
+    advance: u32,
     benchmark_frames: Option<usize>,
     siege: bool,
     inspect: bool,
@@ -41,6 +43,14 @@ impl Options {
                         Some(args.next().ok_or("--write-snapshot needs a path")?.into());
                 }
                 "--siege" => options.siege = true,
+                "--advance" => {
+                    let ticks = args.next().ok_or("--advance needs a tick count")?;
+                    options.advance = ticks
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|&n| n <= 10_000)
+                        .ok_or("invalid tick count")?;
+                }
                 "--benchmark" => {
                     let frames = args.next().ok_or("--benchmark needs a frame count")?;
                     options.benchmark_frames = Some(
@@ -93,13 +103,24 @@ fn run() -> Result<(), String> {
     let Some(options) = Options::parse()? else {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege] | [--snapshot PATH]\n\
-             Options: --reference ASSET.glb, --write-snapshot PATH, --benchmark FRAMES, --inspect"
+             Options: --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --benchmark FRAMES, --inspect"
         );
         return Ok(());
     };
 
     let start = Instant::now();
-    let (world, bytes) = options.load_world()?;
+    let (mut world, mut bytes) = options.load_world()?;
+    if options.advance > 0 {
+        let royal = !world.royal_status().is_empty();
+        for _ in 0..options.advance {
+            if royal {
+                world.royal_step();
+            } else {
+                world.step();
+            }
+        }
+        bytes = world.snapshot();
+    }
     if let Some(path) = options.write_snapshot {
         fs::File::create_new(&path)
             .and_then(|mut file| file.write_all(&bytes))
@@ -136,8 +157,9 @@ fn run() -> Result<(), String> {
     if let Some(frames) = options.benchmark_frames {
         app.insert_resource(camera::Benchmark::new(frames));
     }
-    app.insert_resource(scene)
-        .insert_resource(ClearColor(Color::srgb(0.52, 0.65, 0.75)))
+    let result = app
+        .insert_resource(scene)
+        .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
@@ -160,6 +182,9 @@ fn run() -> Result<(), String> {
         )
         .add_plugins((scene::ScenePlugin, camera::OrbitPlugin))
         .run();
+    if result.is_error() {
+        return Err("the native viewer exited with an error".into());
+    }
     Ok(())
 }
 

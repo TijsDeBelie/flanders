@@ -13,6 +13,8 @@ cargo run -p flanders-bevy --release -- --inspect --siege
 
 Hold the right mouse button to orbit. Use the wheel to zoom and WASD or a middle-button drag to pan. `--inspect` works without a window or GPU and prints the state hash, building count and CPU time for world loading and scene extraction.
 
+Use `--snapshot path/to/world.snapshot --advance 1 --inspect` to check a single simulation tick against another client using the same snapshot. The viewer's native and browser Wasm builds agreed at ticks 8 and 9 of the shared siege fixture. This checks one saved battle and its next tick.
+
 Pass `--benchmark 300` with a fixed seed or snapshot to measure a repeatable camera arc. The viewer waits for the reference asset, warms up for 60 frames, reports the 50th, 95th and 99th percentile frame times, and exits. Run comparison benchmarks on the same physical GPU at matching quality and resolution.
 
 ## Compare the existing artwork
@@ -23,6 +25,6 @@ The art exporter is a development tool. It uses the browser game's own building 
 2. Run the existing web dev server and open `/tools/bevy-reference.html`. Select that snapshot and export the glTF file. The file name identifies the exact source snapshot bytes.
 3. Put the downloaded file in `assets/` at the repository root, or set `FLANDERS_ASSETS` to an asset directory. Run the viewer with `--snapshot royal-siege.snapshot`. It loads the matching glTF automatically. Pass `--reference filename.glb` to pick a specific asset under that directory.
 
-Reference scenes carry the original geometry and material maps for static objects. Animated units, lighting, terrain shading, water shaders and weather still need native parity work. Road transitions in the export use the nearest existing paving texture. The art export is a comparison fixture and can be large. Packaging reusable assets and measuring native performance against a matched browser camera path are still required.
+Reference scenes carry the original building geometry, material maps, and a frozen frame of the browser's soldiers and siege equipment. The native terrain uses the browser's grid spacing, terrain palette and fog distance. Terrain detail shaders, moving units, lighting, animated water and weather still need native parity work. Road transitions in the export use the nearest existing paving texture. The art export is a comparison fixture and can be large. Packaging reusable assets and measuring native performance against a matched browser camera path are still required.
 
 Use the same snapshot for reference comparisons across targets. On the prototype's initial check, independently generating a Royal City from the same seed in x86-64 Rust and the browser Wasm build produced different hashes despite having the same building count. Matching replay and generation hashes across supported native targets remains a release requirement. The viewer's native siege snapshot round-trips with the same hash.

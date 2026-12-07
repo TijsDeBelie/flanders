@@ -1,0 +1,200 @@
+use bevy::{
+    asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
+};
+use game_core::World;
+
+const STEP: f32 = 2.5;
+const GRID: usize = 385;
+const TILE: usize = 32;
+pub const RADIUS: f32 = (GRID - 1) as f32 * STEP * 0.5;
+
+pub struct Ground {
+    origin: Vec2,
+    corner: Vec2,
+    heights: Vec<f32>,
+    colors: Vec<[f32; 4]>,
+}
+
+impl Ground {
+    pub fn new(world: &World, origin: Vec2) -> Self {
+        // Align the samples with the browser world's 2.5-unit grid.
+        let corner = ((origin - Vec2::splat(RADIUS)) / STEP).floor() * STEP;
+        let heights = world.terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, STEP);
+        let natural =
+            world.natural_terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, STEP);
+        let paint = world.paints_flat();
+        let scorch = world.scorch_flat();
+        let palette = Palette::new();
+        let colors = heights
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let (x, z) = (i % GRID, i / GRID);
+                let normal = ground_normal(&heights, x, z);
+                let at = corner + Vec2::new(x as f32, z as f32) * STEP;
+                palette.color(
+                    at,
+                    *h,
+                    1.0 - normal.y,
+                    (*h - natural[i]).abs(),
+                    &paint,
+                    &scorch,
+                )
+            })
+            .collect();
+        Self {
+            origin,
+            corner,
+            heights,
+            colors,
+        }
+    }
+
+    pub fn meshes(&self) -> impl Iterator<Item = Mesh> + '_ {
+        (0..GRID - 1)
+            .step_by(TILE)
+            .flat_map(move |z| (0..GRID - 1).step_by(TILE).map(move |x| self.tile(x, z)))
+    }
+
+    fn tile(&self, x0: usize, z0: usize) -> Mesh {
+        let x1 = (x0 + TILE).min(GRID - 1);
+        let z1 = (z0 + TILE).min(GRID - 1);
+        let width = (x1 - x0 + 1) as u16;
+        let mut positions = Vec::new();
+        let mut colors = Vec::new();
+        let mut normals = Vec::new();
+        let mut indices = Vec::new();
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let i = z * GRID + x;
+                let at = self.corner - self.origin + Vec2::new(x as f32, z as f32) * STEP;
+                positions.push([at.x, self.heights[i], at.y]);
+                colors.push(self.colors[i]);
+                normals.push(ground_normal(&self.heights, x, z).to_array());
+                if x < x1 && z < z1 {
+                    let i = (z - z0) as u16 * width + (x - x0) as u16;
+                    indices.extend([i, i + width, i + 1, i + width, i + width + 1, i + 1]);
+                }
+            }
+        }
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U16(indices))
+    }
+}
+
+fn ground_normal(heights: &[f32], x: usize, z: usize) -> Vec3 {
+    let dx = heights[z * GRID + x.saturating_sub(1)] - heights[z * GRID + (x + 1).min(GRID - 1)];
+    let dz = heights[z.saturating_sub(1) * GRID + x] - heights[(z + 1).min(GRID - 1) * GRID + x];
+    Vec3::new(dx, STEP * 2.0, dz).normalize()
+}
+
+struct Palette {
+    grass: [LinearRgba; 4],
+    forest: LinearRgba,
+    sand: LinearRgba,
+    wet: LinearRgba,
+    rock: [LinearRgba; 2],
+    snow: LinearRgba,
+    dirt: LinearRgba,
+    scorch: [LinearRgba; 2],
+    painted: [LinearRgba; 8],
+}
+
+impl Palette {
+    fn new() -> Self {
+        let rgb =
+            |hex: u32| Color::srgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8).to_linear();
+        Self {
+            grass: [0x5f8a3a, 0x7a9a45, 0x9a9a52, 0x6f8446].map(rgb),
+            forest: rgb(0x3f6a33),
+            sand: rgb(0xd9c58c),
+            wet: rgb(0x8f8363),
+            rock: [0x5d5a56, 0x7d7872].map(rgb),
+            snow: rgb(0xf2f5f8),
+            dirt: rgb(0x8a6b45),
+            scorch: [0x15110e, 0x3a3430].map(rgb),
+            painted: [
+                0x4c8a30, 0xa9a24a, 0xc99a64, 0x9c968b, 0xdcc58e, 0x6a9a3a, 0x5b5330, 0x6a4f34,
+            ]
+            .map(rgb),
+        }
+    }
+
+    // The browser's terrain vertex palette (terrain.ts), evaluated on the same world grid.
+    fn color(
+        &self,
+        at: Vec2,
+        h: f32,
+        slope: f32,
+        edit: f32,
+        paint: &[f32],
+        scorch: &[f32],
+    ) -> [f32; 4] {
+        let smooth = |v: f32, lo: f32, hi: f32| {
+            let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let (x, z) = (at.x, at.y);
+        let noise = (x * 0.11).sin() * (z * 0.13).cos() * 0.5
+            + (x * 0.31 + z * 0.23).sin() * 0.25
+            + (x * 0.047 - z * 0.061).sin() * 0.5;
+        let mut color = self.grass[0].mix(&self.grass[1], (0.5 + noise * 0.5).clamp(0.0, 1.0));
+        color = color.mix(&self.grass[2], smooth(noise, 0.2, 1.0) * 0.45);
+        color = color.mix(&self.grass[3], smooth(h, 10.0, 30.0) * 0.7);
+        if h > 1.5 {
+            let canopy = (x * 0.018 + 1.0).sin() * (z * 0.021).cos() + noise * 0.15;
+            color = color.mix(&self.forest, smooth(canopy, 0.25, 0.7) * 0.35);
+        }
+        color = color.mix(&self.sand, 1.0 - smooth(h, 0.5, 1.7));
+        color = color.mix(&self.wet, (1.0 - smooth(h, -0.4, 0.5)) * 0.9);
+        let rock = (smooth(slope, 0.1, 0.24) + smooth(h, 40.0, 62.0) * 0.5).clamp(0.0, 1.0);
+        color = color.mix(&self.rock[(noise > 0.2) as usize], rock * 0.92);
+        color = color.mix(
+            &self.snow,
+            smooth(h + noise * 6.0 - slope * 30.0, 66.0, 82.0),
+        );
+        for (i, mark) in scorch.chunks_exact(3).enumerate() {
+            let d = at - Vec2::new(mark[0], mark[1]);
+            if d.abs().max_element() > mark[2] {
+                continue;
+            }
+            let edge = mark[2] * (0.8 + 0.2 * (d.y.atan2(d.x) * 5.0 + (i * 3) as f32).sin());
+            let distance = d.length();
+            if distance < edge {
+                color = color.mix(
+                    &self.scorch[(distance >= edge * 0.5) as usize],
+                    ((1.0 - smooth(distance, edge * 0.45, edge)) * 1.3).min(1.0) * 0.92,
+                );
+            }
+        }
+        if edit > 0.04 {
+            color = color.mix(&self.dirt, smooth(edit + noise * 0.25, 0.3, 1.4) * 0.8);
+        }
+        for stroke in paint.chunks_exact(6).rev() {
+            let d = at - Vec2::new(stroke[0], stroke[1]);
+            let (sin, cos) = stroke[4].to_radians().sin_cos();
+            let inside = if stroke[3] <= 0.0 {
+                d.length_squared() <= stroke[2] * stroke[2]
+            } else {
+                (d.x * cos + d.y * sin).abs() <= stroke[2]
+                    && (-d.x * sin + d.y * cos).abs() <= stroke[3]
+            };
+            if inside {
+                if let Some(painted) = (stroke[5] as usize)
+                    .checked_sub(1)
+                    .and_then(|i| self.painted.get(i))
+                {
+                    return painted.to_f32_array();
+                }
+                break;
+            }
+        }
+        [color.red * 1.18, color.green * 1.18, color.blue * 1.18, 1.0]
+    }
+}
