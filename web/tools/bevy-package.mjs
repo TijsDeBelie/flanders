@@ -1,0 +1,68 @@
+import { execFileSync } from 'node:child_process';
+import { constants } from 'node:fs';
+import {
+  access, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile,
+} from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { checkModelLibrary } from './bevy-model-library.mjs';
+
+const [binary, models, archive, ...extra] = process.argv.slice(2);
+if (!binary || !models || !archive?.endsWith('.tar.gz') || extra.length) {
+  console.error('Usage: node web/tools/bevy-package.mjs EXECUTABLE MODEL_LIBRARY OUTPUT.tar.gz');
+  process.exit(1);
+}
+
+const licenseDirectory = new URL('../../crates/flanders-bevy/fonts/', import.meta.url);
+const output = resolve(archive);
+const name = binary.toLowerCase().endsWith('.exe') ? 'flanders-bevy.exe' : 'flanders-bevy';
+
+async function stageFile(source, target) {
+  try {
+    await link(source, target);
+  } catch (error) {
+    if (!['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOSYS'].includes(error.code)) throw error;
+    await copyFile(source, target, constants.COPYFILE_EXCL);
+  }
+}
+
+try {
+  const existing = await lstat(output).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (existing) throw new Error(`The archive already exists at ${output}`);
+  if (!(await stat(binary)).isFile()) throw new Error('Expected a native executable');
+  if (process.platform !== 'win32' && name !== 'flanders-bevy.exe') await access(binary, constants.X_OK);
+  checkModelLibrary(await readFile(models));
+  const directory = await mkdtemp(join(dirname(output), '.flanders-package-'));
+  try {
+    const payload = join(directory, 'Flanders');
+    await mkdir(join(payload, 'assets'), { recursive: true });
+    await mkdir(join(payload, 'licenses'));
+    await Promise.all([
+      stageFile(binary, join(payload, name)),
+      stageFile(models, join(payload, 'assets', 'flanders-models.glb')),
+      writeFile(join(payload, 'Start Flanders.txt'), [
+        'Extract the whole Flanders folder before starting the game.',
+        `Run ${name} to open your local village.`,
+        'The assets folder must stay beside the executable.',
+        'Press F1 in the game to open the glossary.',
+        '',
+      ].join('\n')),
+    ]);
+    for (const license of await readdir(licenseDirectory)) {
+      if (license.endsWith('-OFL.txt')) {
+        await copyFile(new URL(license, licenseDirectory), join(payload, 'licenses', license));
+      }
+    }
+    const archiveFile = join(directory, basename(output));
+    execFileSync('tar', ['-czf', archiveFile, '-C', directory, 'Flanders'], { stdio: 'inherit' });
+    await stageFile(archiveFile, output);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+  console.log(output);
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}

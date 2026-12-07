@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { checkModelLibrary } from './bevy-model-library.mjs';
 
 const [output, server = 'http://127.0.0.1:5173/', snapshot] = process.argv.slice(2);
 if (!output) {
@@ -40,24 +41,10 @@ try {
   temporary = await mkdtemp(join(output, '.flanders-models-'));
   const file = join(temporary, 'flanders-models.glb');
   await download.saveAs(file);
-  const bytes = await readFile(file);
-  if (bytes.toString('ascii', 0, 4) !== 'glTF' || bytes.readUInt32LE(8) !== bytes.length) {
-    throw new Error('The model export is not a complete glTF binary');
-  }
-  const manifest = JSON.parse(bytes.toString('utf8', 20, 20 + bytes.readUInt32LE(12)));
-  const scenes = new Set(manifest.scenes.map(scene => scene.name));
-  if (!scenes.has('building-0-0-0-0-0') || ![0, 1].every(side =>
-    Array.from({ length: 8 }, (_, kind) => scenes.has(`unit-${side}-${kind}`)).every(Boolean))) {
-    throw new Error('The export is missing building or army templates');
-  }
-  for (const kind of [0, 1, 2]) for (const level of [0, 1, 2]) {
-    if (!manifest.nodes.some(node => node.name === `tree-${kind}-${level}` && Number.isInteger(node.mesh))) {
-      throw new Error('The export is missing tree mesh templates');
-    }
-  }
+  const count = checkModelLibrary(await readFile(file));
   const destination = join(output, 'flanders-models.glb');
   await rename(file, destination);
-  console.log(`Wrote ${destination} with ${scenes.size} model templates`);
+  console.log(`Wrote ${destination} with ${count} model templates`);
 } finally {
   await browser.close();
   if (temporary) await rm(temporary, { recursive: true, force: true });
