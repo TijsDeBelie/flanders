@@ -37,7 +37,7 @@ struct Structure {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Surface {
+pub(crate) enum Surface {
     Stone,
     Timber,
     Tile,
@@ -47,7 +47,7 @@ enum Surface {
 }
 
 impl WorldScene {
-    pub fn from_world(world: &World, reference: Option<String>) -> Self {
+    pub fn from_world(world: &World, reference: Option<String>, freeze_battle: bool) -> Self {
         let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
         let ground = Ground::new(world, origin);
         let mut structures = Vec::new();
@@ -175,23 +175,14 @@ impl WorldScene {
                 );
             }
         }
-        if reference.is_none() {
-            for u in world.battle_units_flat().chunks_exact(14) {
-                if u[6] == 0.0 {
-                    continue;
-                }
-                let at = Vec2::new(u[2], u[3]);
-                let surface = if u[0] == 0.0 {
-                    Surface::Defenders
-                } else {
-                    Surface::Attackers
-                };
+        if freeze_battle && reference.is_none() {
+            for u in battle_poses(world).into_iter().flatten() {
                 add_box(
-                    at,
-                    world.height_at(at.x, at.y) + u[9],
-                    Vec3::new(0.65, 1.75, 0.5),
-                    0.0,
-                    surface,
+                    u.position.xz(),
+                    u.position.y - TROOP_SIZE.y * 0.5,
+                    TROOP_SIZE,
+                    u.yaw,
+                    u.surface,
                 );
             }
         }
@@ -213,6 +204,42 @@ impl WorldScene {
     pub fn is_royal(&self) -> bool {
         self.royal
     }
+}
+
+pub(crate) const TROOP_SIZE: Vec3 = Vec3::new(0.65, 1.75, 0.5);
+
+pub(crate) struct TroopPose {
+    pub position: Vec3,
+    pub yaw: f32,
+    pub surface: Surface,
+}
+
+pub(crate) fn battle_poses(world: &World) -> Vec<Option<TroopPose>> {
+    world
+        .battle_units_flat()
+        .chunks_exact(14)
+        .map(|u| {
+            (u[6] != 0.0).then(|| TroopPose {
+                position: Vec3::new(
+                    u[2],
+                    world.height_at(u[2], u[3]) + u[9] + TROOP_SIZE.y * 0.5,
+                    u[3],
+                ),
+                yaw: -u[8],
+                surface: if u[0] == 0.0 {
+                    Surface::Defenders
+                } else {
+                    Surface::Attackers
+                },
+            })
+        })
+        .collect()
+}
+
+#[derive(Resource)]
+pub(crate) struct ScenePalette {
+    pub unit_box: Handle<Mesh>,
+    pub surfaces: [Handle<StandardMaterial>; 6],
 }
 
 fn render_world(
@@ -263,6 +290,10 @@ fn render_world(
     if let Some(path) = &scene.reference {
         commands.spawn(WorldAssetRoot(server.load(format!("{path}#Scene0"))));
     }
+    commands.insert_resource(ScenePalette {
+        unit_box,
+        surfaces: palette,
+    });
     commands.spawn((
         DirectionalLight {
             illuminance: 14_000.0,
@@ -286,7 +317,7 @@ mod tests {
             world.royal_step();
         }
         let restored = world_restore(&world.snapshot()).unwrap();
-        let scene = WorldScene::from_world(&restored, None);
+        let scene = WorldScene::from_world(&restored, None, true);
         assert!(scene.is_royal());
         assert!(scene.ground.tile_count() > 1);
         assert!(

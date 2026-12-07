@@ -24,7 +24,19 @@ await mkdir(out, { recursive: true });
 
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+  page.on('pageerror', error => console.error(`Browser error: ${error.message}`));
+  page.on('console', message => {
+    if (message.type() === 'error' || message.text().startsWith('The Royal March:')) {
+      console.error(message.text());
+    }
+  });
+  page.setDefaultTimeout(60_000);
   await page.addInitScript(software => {
+    // Let the compositor finish the last measured frame before taking a screenshot.
+    const requestFrame = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = callback => requestFrame(time => {
+      if (!window.__flandersBaselineFreeze) callback(time);
+    });
     localStorage.setItem('flanders:tutorial', 'done');
     localStorage.setItem('flanders:display', JSON.stringify({
       quality: software ? 'software' : 'custom',
@@ -34,9 +46,10 @@ try {
   const url = new URL(rawUrl);
   url.searchParams.set('world', worldName);
   url.searchParams.set('debug', '1');
-  await page.goto(url.href);
+  await page.goto(url.href, { waitUntil: 'domcontentloaded' });
   await page.locator('#found-pve').evaluate(el => el.click());
-  await page.waitForFunction(() => window.__dbg?.royal, null, { timeout: 240_000 });
+  console.error(`Waiting for the Royal City in ${worldName}`);
+  await page.waitForFunction(() => window.__dbg?.royal, null, { timeout: 240_000, polling: 250 });
   await page.addStyleTag({ content: '#app > *:not(#stage), #stage .vignette, #stage #labels, .toast, .toasts, dialog { display: none !important; }' });
 
   const state = await page.evaluate(async bytes => {
@@ -75,6 +88,8 @@ try {
         last = now;
         aim((i + 1) / frames);
       }
+      await frame();
+      window.__flandersBaselineFreeze = true;
       samples.sort((a, b) => a - b);
       const percentile = p => samples[Math.round((samples.length - 1) * p)];
       return {
@@ -88,9 +103,9 @@ try {
       };
     }, { state, frames, warmup }),
   ]);
-  await page.screenshot({ path: join(out, 'browser-royal-siege.png') });
   await writeFile(join(out, 'browser-royal-siege.json'), JSON.stringify(result, null, 2) + '\n');
   console.log(JSON.stringify({ stateHash: result.stateHash, frames, p50Ms: result.p50Ms, p95Ms: result.p95Ms, p99Ms: result.p99Ms }));
+  await page.screenshot({ path: join(out, 'browser-royal-siege.png'), timeout: 180_000 });
 } finally {
   await browser.close();
 }

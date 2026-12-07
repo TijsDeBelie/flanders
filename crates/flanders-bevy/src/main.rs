@@ -1,6 +1,8 @@
 mod camera;
 mod ground_material;
 mod scene;
+mod session;
+mod storage;
 mod terrain;
 
 use std::{env, fs, io::Write, path::PathBuf, process::ExitCode, time::Instant};
@@ -16,11 +18,14 @@ struct Options {
     snapshot: Option<PathBuf>,
     reference: Option<String>,
     write_snapshot: Option<PathBuf>,
+    save: Option<PathBuf>,
     advance: u32,
     benchmark_frames: Option<usize>,
     siege: bool,
     software: bool,
     inspect: bool,
+    live: bool,
+    trace_replay: bool,
 }
 
 impl Options {
@@ -44,8 +49,13 @@ impl Options {
                     options.write_snapshot =
                         Some(args.next().ok_or("--write-snapshot needs a path")?.into());
                 }
+                "--save" => {
+                    options.save = Some(args.next().ok_or("--save needs a path")?.into());
+                }
                 "--siege" => options.siege = true,
                 "--software" => options.software = true,
+                "--live" => options.live = true,
+                "--trace-replay" => options.trace_replay = true,
                 "--advance" => {
                     let ticks = args.next().ok_or("--advance needs a tick count")?;
                     options.advance = ticks
@@ -70,6 +80,16 @@ impl Options {
         }
         if options.snapshot.is_some() && (options.seed.is_some() || options.siege) {
             return Err("choose a generated city or an existing snapshot".into());
+        }
+        if options.live
+            && (options.reference.is_some()
+                || options.benchmark_frames.is_some()
+                || options.inspect)
+        {
+            return Err("live mode requires an interactive scene built from the world".into());
+        }
+        if options.save.is_some() && !options.live {
+            return Err("--save needs --live".into());
         }
         Ok(Some(options))
     }
@@ -106,22 +126,17 @@ fn run() -> Result<(), String> {
     let Some(options) = Options::parse()? else {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege] | [--snapshot PATH]\n\
-             Options: --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --benchmark FRAMES, --software, --inspect"
+             Options: --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --benchmark FRAMES, --software, --inspect, --trace-replay, --live, --save PATH"
         );
         return Ok(());
     };
 
     let start = Instant::now();
     let (mut world, mut bytes) = options.load_world()?;
+    if options.advance > 0 || options.trace_replay {
+        session::advance(&mut world, options.advance, options.trace_replay);
+    }
     if options.advance > 0 {
-        let royal = !world.royal_status().is_empty();
-        for _ in 0..options.advance {
-            if royal {
-                world.royal_step();
-            } else {
-                world.step();
-            }
-        }
         bytes = world.snapshot();
     }
     if let Some(path) = options.write_snapshot {
@@ -139,14 +154,14 @@ fn run() -> Result<(), String> {
     let name = format!("flanders-{:016x}.glb", snapshot_id(&bytes));
     let reference = options
         .reference
-        .or_else(|| assets.join(&name).is_file().then_some(name.clone()));
+        .or_else(|| (!options.live && assets.join(&name).is_file()).then_some(name.clone()));
     if let Some(path) = &reference {
         if !assets.join(path).is_file() {
             return Err(format!("missing glTF reference {path}"));
         }
         println!("reference={path}");
     }
-    let scene = scene::WorldScene::from_world(&world, reference);
+    let scene = scene::WorldScene::from_world(&world, reference, !options.live);
     println!(
         "tick={tick} state_hash={state_hash} buildings={buildings} reference_name={name} world_ms={:.1} scene_data_ms={:.1}",
         loaded.as_secs_f64() * 1000.0,
@@ -159,6 +174,9 @@ fn run() -> Result<(), String> {
     let mut app = App::new();
     if let Some(frames) = options.benchmark_frames {
         app.insert_resource(camera::Benchmark::new(frames));
+    }
+    if options.live {
+        app.insert_non_send(session::Session::new(world, options.save));
     }
     let result = app
         .insert_resource(scene)
@@ -190,6 +208,7 @@ fn run() -> Result<(), String> {
             ground_material::GroundMaterialPlugin,
             scene::ScenePlugin,
             camera::OrbitPlugin,
+            session::SessionPlugin,
         ))
         .run();
     if result.is_error() {
