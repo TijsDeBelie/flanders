@@ -14,6 +14,7 @@ use super::*;
 use crate::members::Obst;
 use crate::military::{Battle, Unit};
 use crate::tactics::{AGGRESSIVE, DEFENSIVE, FALL_BACK, FOCUS, HOLD};
+use crate::world_math::{atan2, cos, hypot, sin};
 use std::f32::consts::{PI, TAU};
 
 /// At most this many soldiers in one company.
@@ -82,12 +83,12 @@ fn present(b: &Battle, i: usize, id: u16) -> bool {
 }
 
 fn turn_towards(fx: f32, fy: f32, tx: f32, ty: f32, most: f32) -> (f32, f32) {
-    let (a, t) = (fy.atan2(fx), ty.atan2(tx));
+    let (a, t) = (atan2(fy, fx), atan2(ty, tx));
     let mut d = t - a;
     while d > PI { d -= TAU; }
     while d < -PI { d += TAU; }
     let a = a + d.clamp(-most, most);
-    (a.cos(), a.sin())
+    (cos(a), sin(a))
 }
 
 fn round8(v: f32) -> f32 { (v * 8.0).round() / 8.0 }
@@ -122,8 +123,8 @@ impl Battle {
                 for &j in &rest[..take] { self.units[j].co = id; mx += self.units[j].x; my += self.units[j].y; }
                 let (mx, my) = (mx / take as f32, my / take as f32);
                 // it faces the enemy: the attackers towards the village, the defenders towards where the attackers formed up
-                let (fx, fy) = if side == 1 { ((self.angle + PI).cos(), (self.angle + PI).sin()) } else {
-                    let (dx, dy) = (self.spawn[0] - mx, self.spawn[1] - my); let l = dx.hypot(dy);
+                let (fx, fy) = if side == 1 { (cos(self.angle + PI), sin(self.angle + PI)) } else {
+                    let (dx, dy) = (self.spawn[0] - mx, self.spawn[1] - my); let l = hypot(dx, dy);
                     if l > 1e-3 { (dx / l, dy / l) } else { (1.0, 0.0) }
                 };
                 let files = default_files(kind, take);
@@ -187,7 +188,7 @@ impl World {
             'ring: for r in 1..=10 {
                 for k in 0..16 {
                     let a = k as f32 * TAU / 16.0;
-                    let (x, y) = (cx + a.cos() * r as f32 * sp * 0.75, cy + a.sin() * r as f32 * sp * 0.75);
+                    let (x, y) = (cx + cos(a) * r as f32 * sp * 0.75, cy + sin(a) * r as f32 * sp * 0.75);
                     if self.co_free(o, x, y, lvl) { (cx, cy) = (x, y); break 'ring; }
                 }
             }
@@ -235,13 +236,13 @@ impl World {
     /// A unit direction from (x, y) towards (tx, ty) that a soldier can take for `step` without walking into anything, sliding round what is in the way (as `member_step` does). Anything goes
     /// for one who is already inside something (he walks out). None when there is no way.
     pub(crate) fn co_dir(&self, o: &Obst, x: f32, y: f32, tx: f32, ty: f32, step: f32, lvl: u8) -> Option<(f32, f32)> {
-        let (dx, dy) = (tx - x, ty - y); let d = dx.hypot(dy);
+        let (dx, dy) = (tx - x, ty - y); let d = hypot(dx, dy);
         if !(d > 1e-4) || !(step > 0.0) { return None; }
         let m = crate::members::margin(lvl);
         if !self.co_free(o, x, y, lvl) { return Some((dx / d, dy / d)); }
-        let s = step.min(d); let base = dy.atan2(dx);
+        let s = step.min(d); let base = atan2(dy, dx);
         for a in [0.0f32, 0.45, -0.45, 0.9, -0.9, 1.4, -1.4, 2.0, -2.0] {
-            let (c, sn) = ((base + a).cos(), (base + a).sin());
+            let (c, sn) = (cos(base + a), sin(base + a));
             if o.movement_clear((x, y), (x + c * s, y + sn * s), m) { return Some((c, sn)); }
         }
         None
@@ -260,7 +261,7 @@ impl World {
             if members.is_empty() { continue; }
             let pace = members.iter().map(|&i| crate::military::unit_stat(&b.units[i]).speed).fold(f32::MAX, f32::min) * if c.mode == FALL_BACK { 1.0 } else { 0.85 };
             let want = if c.flags & DOUBLE_RANK != 0 { (c.files as usize).div_ceil(2) } else { c.files as usize };
-            let settle = c.route.is_empty() || (c.gx - c.cx).hypot(c.gy - c.cy) < 1.0;   // (only where it comes to a stand does the front move off a row of houses)
+            let settle = c.route.is_empty() || hypot(c.gx - c.cx, c.gy - c.cy) < 1.0;   // (only where it comes to a stand does the front move off a row of houses)
             let (cx, cy, files) = self.co_fit(&o, c.cx, c.cy, c.fx, c.fy, want, members.len(), c.kind, settle);
             let slots = self.co_slots(&o, cx, cy, c.fx, c.fy, files, members.len(), c.kind);
             // places go to whoever is nearest, front rank first: the ranks close up from behind as men fall
@@ -280,20 +281,20 @@ impl World {
             c.calm += dt;
             let going = c.mode == FALL_BACK || (c.calm >= 1.0 && (lag < STRAGGLE || c.waited >= MAX_WAIT));
             c.waited = if going || c.calm < 1.0 { 0.0 } else { c.waited + dt };
-            let mut ahead = (c.gx - c.cx).hypot(c.gy - c.cy);
+            let mut ahead = hypot(c.gx - c.cx, c.gy - c.cy);
             if going {
                 let mut step = pace * dt;
                 while step > 0.0 {
                     let Some(&[wx, wy]) = c.route.first() else { break };
-                    let (dx, dy) = (wx - c.cx, wy - c.cy); let d = dx.hypot(dy);
+                    let (dx, dy) = (wx - c.cx, wy - c.cy); let d = hypot(dx, dy);
                     if d <= step { (c.cx, c.cy) = (wx, wy); step -= d; c.route.remove(0); }
                     else { c.cx += dx / d * step; c.cy += dy / d * step; step = 0.0; }
                 }
-                ahead = (c.gx - c.cx).hypot(c.gy - c.cy);
+                ahead = hypot(c.gx - c.cx, c.gy - c.cy);
             }
             // it faces the way it goes, and turns to face the way it was told once nearly there
             let (tx, ty) = match c.route.first() {
-                Some(&[wx, wy]) if ahead > 3.0 => { let (dx, dy) = (wx - c.cx, wy - c.cy); let l = dx.hypot(dy); if l > 0.3 { (dx / l, dy / l) } else { (c.gfx, c.gfy) } }
+                Some(&[wx, wy]) if ahead > 3.0 => { let (dx, dy) = (wx - c.cx, wy - c.cy); let l = hypot(dx, dy); if l > 0.3 { (dx / l, dy / l) } else { (c.gfx, c.gfy) } }
                 _ => (c.gfx, c.gfy),
             };
             let (tx, ty) = if c.mode == FALL_BACK && ahead > 3.0 { (c.fx, c.fy) } else { (tx, ty) };   // (falling back, it keeps its face to the enemy)
@@ -307,7 +308,7 @@ impl World {
         let lvl = spacing(c.kind).2;
         let mut route: Vec<[f32; 2]> = self.member_route_inner(c.cx, c.cy, c.gx, c.gy, lvl).chunks(2).map(|p| [p[0], p[1]]).collect();
         route.retain(|p| p[0].is_finite() && p[1].is_finite());
-        if route.last().is_some_and(|p| (p[0] - c.gx).hypot(p[1] - c.gy) < 0.5) { route.pop(); }
+        if route.last().is_some_and(|p| hypot(p[0] - c.gx, p[1] - c.gy) < 0.5) { route.pop(); }
         route.truncate(MAX_ROUTE - 1);
         route.push([c.gx, c.gy]);
         c.route = route;
@@ -355,7 +356,7 @@ impl World {
             _ => {
                 let a = (angle * 64.0).round() / 64.0;
                 let was = matches!(c.mode, HOLD | FOCUS | FALL_BACK);
-                (c.mode, c.gx, c.gy, c.gfx, c.gfy, c.files, c.flags) = (mode, round8(x), round8(y), a.cos(), a.sin(), files, flags);
+                (c.mode, c.gx, c.gy, c.gfx, c.gfy, c.files, c.flags) = (mode, round8(x), round8(y), cos(a), sin(a), files, flags);
                 // a block that is not on the move forms up where its soldiers are: the front's middle half its depth ahead of their middle
                 if !was {
                     if let Some((mx, my, n)) = middle {
@@ -378,7 +379,7 @@ impl World {
         if ![x, y, angle].iter().all(|v| v.is_finite()) || x.abs() > INFRASTRUCTURE_LIMIT || y.abs() > INFRASTRUCTURE_LIMIT { return vec![]; }
         let Some((_, _, n)) = b.company_middle(co) else { return vec![] };
         let o = self.obst();
-        let (fx, fy) = (angle.cos(), angle.sin());
+        let (fx, fy) = (cos(angle), sin(angle));
         let files = (files.max(1) as usize).min(CO_MAX);
         let want = if flags & DOUBLE_RANK != 0 { files.div_ceil(2) } else { files };
         let (cx, cy, fit) = self.co_fit(&o, x, y, fx, fy, want, n, c.kind, true);
@@ -416,7 +417,7 @@ impl World {
     pub fn company_route(&self, co: u16) -> Vec<f32> {
         let Some(b) = &self.battle else { return vec![] };
         let Some(c) = (co as usize).checked_sub(1).and_then(|k| b.tactics.companies.get(k)) else { return vec![] };
-        if !matches!(c.mode, HOLD | FOCUS | FALL_BACK) || (c.gx - c.cx).hypot(c.gy - c.cy) < 1.0 { return vec![]; }
+        if !matches!(c.mode, HOLD | FOCUS | FALL_BACK) || hypot(c.gx - c.cx, c.gy - c.cy) < 1.0 { return vec![]; }
         std::iter::once([c.cx, c.cy]).chain(c.route.iter().copied()).flat_map(|p| p).collect()
     }
 }

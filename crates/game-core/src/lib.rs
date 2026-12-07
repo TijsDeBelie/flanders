@@ -1052,13 +1052,13 @@ impl World {
         let (ox, oy) = (self.ox as f32, self.oy as f32);
         let mut live: Vec<(f32, f32, f32)> = terrain::neutrals(self.seed).iter().enumerate()
             .filter(|(i, n)| n.0 >= 2 && !self.neutral_done.get(*i).copied().unwrap_or(false))
-            .map(|(_, n)| ((n.1 - ox).hypot(n.2 - oy), n.1, n.2)).collect();
+            .map(|(_, n)| (world_math::hypot(n.1 - ox, n.2 - oy), n.1, n.2)).collect();
         if live.is_empty() { return None; }
         live.sort_by(|a, b| a.0.total_cmp(&b.0));
         let k = self.rng.range(live.len().min(3) as u32) as usize;
         let (_, x, y) = live[k];
         self.wilds.raid_from = terrain::neutrals(self.seed).iter().position(|n| n.1 == x && n.2 == y).map_or(-1, |i| i as i32);
-        Some((y - oy).atan2(x - ox))
+        Some(world_math::atan2(y - oy, x - ox))
     }
     /// Raiders can only be seen coming if a watchtower (tower or keep) stands: otherwise there is no warning, they are simply noticed when they reach the fields.
     pub fn raid_spotted(&self) -> bool { self.buildings.iter().any(|b| matches!(b.kind, TOWER | KEEP)) }
