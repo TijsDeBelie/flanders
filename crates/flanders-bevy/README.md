@@ -84,6 +84,8 @@ node web/tools/bevy-assets.mjs target/release/assets http://127.0.0.1:5173/
 
 Distribute the executable together with that `assets` directory. The installed game reads those assets offline. Pass a snapshot as the third script argument to include its building variants.
 
+The executable includes the browser game's Alegreya Sans, IM Fell English and IM Fell English SC fonts. Include the SIL Open Font License notices with the distributed build. [Font licenses](fonts/)
+
 Use the same snapshot for reference comparisons across targets. Matching replay and generation hashes across supported native targets remains a release requirement. The viewer's native siege snapshot round-trips with the same hash.
 
 ## Direct native peer replay

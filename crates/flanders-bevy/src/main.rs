@@ -19,6 +19,7 @@ mod scene;
 mod session;
 mod storage;
 mod terrain;
+mod ui_fonts;
 mod water;
 
 use std::{
@@ -450,6 +451,7 @@ fn run() -> Result<(), String> {
                     ..default()
                 }),
         )
+        .add_plugins(ui_fonts::UiFontsPlugin)
         .add_plugins((
             ground_material::GroundMaterialPlugin,
             atmosphere::AtmospherePlugin,

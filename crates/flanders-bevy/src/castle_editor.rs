@@ -56,6 +56,7 @@ pub fn run(path: PathBuf) -> Result<(), String> {
             }),
             ..default()
         }))
+        .add_plugins(crate::ui_fonts::UiFontsPlugin)
         .insert_resource(ClearColor(Color::srgb_u8(32, 27, 21)))
         .insert_resource(Draft {
             layout,
@@ -104,6 +105,7 @@ fn layout_ui(
     draft: Res<Draft>,
     mut initial: ResMut<InitialPreview>,
     mut images: ResMut<Assets<Image>>,
+    fonts: Res<crate::ui_fonts::UiFonts>,
 ) {
     commands.spawn(Camera2d);
     let image = images.add(Image::new(
@@ -140,7 +142,7 @@ fn layout_ui(
                 ..default()
             },
         )).with_children(|form| {
-            form.spawn((Text::new("Crown castle editor"), TextFont::from_font_size(24.0), TextColor(INK)));
+            form.spawn((Text::new("Crown castle editor"), TextFont::from_font_size(24.0).with_font(fonts.display.clone()), TextColor(INK)));
             form.spawn((Text::new("Gate angle starts east and increases towards south. Hold Shift to change it by 15 degrees."), TextFont::from_font_size(14.0), TextColor(INK)));
             for (index, (label, _, _)) in FIELDS.iter().enumerate() {
                 form.spawn(Node {

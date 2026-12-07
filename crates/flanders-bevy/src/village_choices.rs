@@ -1,10 +1,24 @@
-use bevy::{prelude::*, ui::FocusPolicy};
+use bevy::{
+    prelude::*,
+    ui::{FocusPolicy, Val2},
+};
 use serde::Deserialize;
 
-use super::{Action, BUTTON, ConstructionMenu, INK, PANEL, RESOURCES};
-use crate::{help::HelpState, session::Session};
+use super::{Action, ConstructionMenu, RESOURCES};
+use crate::{help::HelpState, session::Session, ui_fonts::UiFonts};
 
 const MAX_OPTIONS: u8 = 5;
+const PAPER: Color = Color::srgb_u8(243, 232, 204);
+const INK: Color = Color::srgb_u8(42, 29, 16);
+const BUTTON: Color = Color::srgb_u8(228, 213, 176);
+
+pub(super) fn button_color(interaction: Interaction) -> Color {
+    if interaction == Interaction::None {
+        BUTTON
+    } else {
+        Color::srgb_u8(246, 237, 214)
+    }
+}
 
 #[derive(Resource, Deserialize)]
 pub(super) struct Definitions {
@@ -39,7 +53,10 @@ pub(super) struct DecisionPanel {
 }
 
 #[derive(Component)]
-pub(super) struct DecisionText;
+pub(super) enum DecisionText {
+    Title,
+    Body,
+}
 
 #[derive(Component)]
 pub(super) struct DecisionOption(u8);
@@ -47,32 +64,42 @@ pub(super) struct DecisionOption(u8);
 #[derive(Component)]
 pub(super) struct OptionLabel;
 
-pub(super) fn layout(commands: &mut Commands) {
+pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts) {
     commands
         .spawn((
             DecisionPanel::default(),
             Interaction::None,
             FocusPolicy::Block,
-            BackgroundColor(PANEL),
+            BackgroundColor(PAPER),
+            BorderColor::all(Color::srgb_u8(122, 90, 34)),
             ZIndex(2),
+            UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(18.0),
-                top: Val::Px(60.0),
-                width: Val::Px(490.0),
-                max_width: Val::Percent(88.0),
+                left: Val::Percent(50.0),
+                top: Val::Px(90.0),
+                width: Val::Px(460.0),
+                max_width: Val::Percent(92.0),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::all(Val::Px(10.0)),
+                padding: UiRect::axes(Val::Px(16.0), Val::Px(14.0)),
                 row_gap: Val::Px(5.0),
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(6.0)),
                 display: Display::None,
                 ..default()
             },
         ))
         .with_children(|panel| {
             panel.spawn((
-                DecisionText,
+                DecisionText::Title,
                 Text::new(""),
-                TextFont::from_font_size(15.0),
+                TextFont::from_font_size(21.0).with_font(fonts.display.clone()),
+                TextColor(INK),
+            ));
+            panel.spawn((
+                DecisionText::Body,
+                Text::new(""),
+                TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
                 TextColor(INK),
             ));
             for option in 0..MAX_OPTIONS {
@@ -89,7 +116,7 @@ pub(super) fn layout(commands: &mut Commands) {
                     children![(
                         OptionLabel,
                         Text::new(""),
-                        TextFont::from_font_size(14.0),
+                        TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
                         TextColor(INK)
                     )],
                 ));
@@ -105,12 +132,12 @@ pub(super) fn update(
     help: Res<HelpState>,
     definitions: Res<Definitions>,
     panel: Option<Single<(&mut DecisionPanel, &mut Node)>>,
-    title: Option<Single<&mut Text, (With<DecisionText>, Without<OptionLabel>)>>,
+    mut text: Query<(&DecisionText, &mut Text), Without<OptionLabel>>,
     mut options: Query<(&DecisionOption, &Children, &mut Node), Without<DecisionPanel>>,
     mut labels: Query<&mut Text, With<OptionLabel>>,
     mut previous: Local<Option<ViewState>>,
 ) {
-    let (Some(session), Some(panel), Some(mut title)) = (session, panel, title) else {
+    let (Some(session), Some(panel)) = (session, panel) else {
         return;
     };
     let (mut decision, mut node) = panel.into_inner();
@@ -148,10 +175,15 @@ pub(super) fn update(
         1 => "1 day to decide".into(),
         days => format!("{days} days to decide"),
     };
-    title.0 = format!("{}\n{}\n{due}", definition.title, definition.story);
-    if !decision.notice.is_empty() {
-        title.0.push('\n');
-        title.0.push_str(decision.notice);
+    for (part, mut text) in &mut text {
+        text.0 = match part {
+            DecisionText::Title => definition.title.clone(),
+            DecisionText::Body => format!("{}\n{due}", definition.story),
+        };
+        if matches!(part, DecisionText::Body) && !decision.notice.is_empty() {
+            text.0.push('\n');
+            text.0.push_str(decision.notice);
+        }
     }
     let offered = if kind == game_core::CH_FOCUS {
         world.focus_offer()

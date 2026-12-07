@@ -23,6 +23,7 @@ use village_choices::DecisionPanel;
 use crate::{
     help::{HelpInput, HelpState},
     session::Session,
+    ui_fonts::UiFonts,
 };
 
 const INK: Color = Color::srgb_u8(238, 224, 193);
@@ -243,14 +244,19 @@ fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
     ));
 }
 
-fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<NonSend<Session>>) {
+fn layout(
+    mut commands: Commands,
+    menu: Res<ConstructionMenu>,
+    session: Option<NonSend<Session>>,
+    fonts: Res<UiFonts>,
+) {
     if !session.is_some_and(|session| session.is_village()) {
         return;
     }
     commands.spawn((
         StockStrip,
         Text::new(""),
-        TextFont::from_font_size(16.0),
+        TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
         TextColor(INK),
         BackgroundColor(PANEL),
         Node {
@@ -279,7 +285,7 @@ fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<N
         });
     realm_guide::layout(&mut commands, &menu.guide);
     army_menu::layout(&mut commands, &menu.army);
-    village_choices::layout(&mut commands);
+    village_choices::layout(&mut commands, &fonts);
     commands
         .spawn((
             Inspector,
@@ -608,7 +614,9 @@ fn update_palette(
             Action::ArmyToggle => menu.army.open,
             _ => realm_guide::selected(&menu.guide, *action).is_some(),
         };
-        let next = if selected || *interaction != Interaction::None {
+        let next = if matches!(action, Action::Choose(_)) {
+            village_choices::button_color(*interaction)
+        } else if selected || *interaction != Interaction::None {
             ACTIVE
         } else {
             BUTTON
