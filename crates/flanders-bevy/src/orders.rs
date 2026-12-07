@@ -906,6 +906,19 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
         Order::Upgrade { idx, kind } => index(*idx) && kind.is_none(),
         Order::Repair { idx } | Order::Recall { idx } | Order::Halt { idx } => index(*idx),
         Order::Gate { idx, kind } => index(*idx) && matches!(kind, Some(0 | 1)),
+        Order::Paint {
+            kind,
+            x,
+            y,
+            units: [radius, 0],
+            rot,
+        } => {
+            (0..=8).contains(kind)
+                && x.unsigned_abs() <= 2000
+                && y.unsigned_abs() <= 2000
+                && (1..=16).contains(radius)
+                && *rot == Some(0)
+        }
         Order::Train { kind, x } | Order::Untrain { kind, x } => *kind < 6 && (1..=100).contains(x),
         Order::Form { units } => units.len() == 6 && units.iter().all(|count| *count <= 100_000),
         Order::March {

@@ -59,6 +59,7 @@ pub struct Session {
     world: World,
     revision: u64,
     build: Option<BuildSelection>,
+    brush: Option<Brush>,
     placement_result: Option<i32>,
     selected: Option<BuildingKey>,
     building_notice: &'static str,
@@ -87,6 +88,7 @@ impl Session {
             world,
             revision: 0,
             build: None,
+            brush: None,
             placement_result: None,
             selected: None,
             building_notice: "",
@@ -364,8 +366,17 @@ impl Session {
 
     pub(crate) fn choose_building(&mut self, kind: u8) {
         self.build = Some(BuildSelection { kind, rotation: 0 });
+        self.brush = None;
         self.placement_result = None;
         self.selected = None;
+        self.building_notice = "";
+    }
+
+    pub(crate) fn choose_paint(&mut self, kind: u8) {
+        self.brush = Some(Brush { kind, radius: 8 });
+        self.build = None;
+        self.selected = None;
+        self.placement_result = None;
         self.building_notice = "";
     }
 
@@ -497,13 +508,35 @@ impl Session {
 
     fn changed_foundation(&mut self, kind: u8, tier: u8, position: Vec2) {
         let margin = Vec2::splat(footprint_of(kind, tier) * 1.8 + 10.0);
-        let (low, high) = (position - margin, position + margin);
+        self.mark_ground_dirty(position, margin);
+    }
+
+    fn mark_ground_dirty(&mut self, position: Vec2, margin: Vec2) {
+        let low = position - margin;
+        let high = position + margin;
         self.foundation = Some(
             self.foundation
                 .map_or((low, high), |(previous_low, previous_high)| {
                     (previous_low.min(low), previous_high.max(high))
                 }),
         );
+    }
+
+    fn paint_at(&mut self, at: Vec2, brush: Brush) {
+        let x = (f64::from(at.x) + 0.5).floor() as i32;
+        let z = (f64::from(at.y) + 0.5).floor() as i32;
+        let result = self
+            .world
+            .paint_ground(i32::from(brush.kind), x, z, brush.radius, 0, 0);
+        self.placement_result = Some(result);
+        if result == 0 {
+            self.record(json!({"op":"paint","kind":brush.kind,"x":x,"y":z,"units":[brush.radius,0],"rot":0}));
+            self.revision += 1;
+            self.mark_ground_dirty(
+                Vec2::new(x as f32, z as f32),
+                Vec2::splat(brush.radius as f32),
+            );
+        }
     }
 
     fn save(&mut self) {
@@ -604,6 +637,12 @@ struct BuildSelection {
     rotation: u8,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Brush {
+    kind: u8,
+    radius: i32,
+}
+
 pub struct SessionPlugin;
 
 impl Plugin for SessionPlugin {
@@ -687,6 +726,7 @@ fn build_controls(
     }
     if keys.just_pressed(KeyCode::Escape) {
         session.build = None;
+        session.brush = None;
         session.placement_result = None;
         session.selected = None;
         session.building_notice = "";
@@ -695,6 +735,11 @@ fn build_controls(
         && keys.just_pressed(KeyCode::KeyR)
     {
         build.rotation = (build.rotation + 1) % 8;
+    }
+    if let Some(brush) = session.brush.as_mut() {
+        let delta = i32::from(keys.just_pressed(KeyCode::BracketRight))
+            - i32::from(keys.just_pressed(KeyCode::BracketLeft));
+        brush.radius = (brush.radius + delta).clamp(1, 16);
     }
     if mouse.just_pressed(MouseButton::Left)
         && !battle.consumed_click
@@ -707,6 +752,8 @@ fn build_controls(
         } else if let Some(build) = session.build {
             // Placement orders are relative to the village, while building records are absolute.
             session.place(at, build);
+        } else if let Some(brush) = session.brush {
+            session.paint_at(at, brush);
         } else {
             session.select_building(at + scene.ground().origin());
         }
@@ -842,6 +889,7 @@ struct TitleState {
     tick: u64,
     save: Option<SaveStatus>,
     build: Option<BuildSelection>,
+    brush: Option<Brush>,
     placement_result: Option<i32>,
 }
 
@@ -857,6 +905,7 @@ fn update_title(
         tick: session.world.tick(),
         save: session.save_status,
         build: session.build,
+        brush: session.brush,
         placement_result: session.placement_result,
     };
     if previous.as_ref() == Some(&state) {
@@ -870,8 +919,8 @@ fn update_title(
         None if session.save.is_some() => " · Ctrl+S save".into(),
         None => String::new(),
     };
-    let build = match session.build {
-        Some(build) => {
+    let build = match (session.build, session.brush) {
+        (Some(build), _) => {
             let result = match session.placement_result {
                 Some(-2) => " · Outside your village border",
                 Some(-3) => " · Something is in the way",
@@ -892,10 +941,24 @@ fn update_title(
                 u16::from(build.rotation) * 45
             )
         }
-        None if matches!(session.kind, WorldKind::Village) => {
+        (None, Some(brush)) => {
+            let result = match session.placement_result {
+                Some(0) => " · Ground updated",
+                Some(-2) => " · Outside your village border",
+                Some(-30) => " · Paint limit reached",
+                Some(_) => " · Cannot paint here",
+                None => "",
+            };
+            let name = crate::construction::PAINT_NAMES[usize::from(brush.kind)];
+            format!(
+                " · {name} · Radius {} · Click to paint · [ ] resize · Esc cancel{result}",
+                brush.radius
+            )
+        }
+        (None, None) if matches!(session.kind, WorldKind::Village) => {
             " · B build · 1 House · 2 Farm · 3 Storehouse · 4 Well".into()
         }
-        None => String::new(),
+        (None, None) => String::new(),
     };
     window.title = format!(
         "Flanders · {playback} · Tick {} · Space play/pause · N step{save}{build}",

@@ -55,6 +55,18 @@ const CATEGORIES: [&str; 8] = [
     "Land",
     "Roads",
 ];
+const LAND_CATEGORY: u8 = 6;
+pub(crate) const PAINT_NAMES: [&str; 9] = [
+    "Erase paint",
+    "Lush grass",
+    "Dry meadow",
+    "Packed earth",
+    "Gravel",
+    "Sand",
+    "Flower meadow",
+    "Forest floor",
+    "Mud",
+];
 
 #[derive(Deserialize)]
 struct Definition {
@@ -176,6 +188,7 @@ enum Action {
     Toggle,
     Category(u8),
     Select(u8),
+    Paint(u8),
     Upgrade,
     Repair,
     ToggleGate,
@@ -325,10 +338,11 @@ fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<N
                 })
                 .with_children(|buttons| {
                     for (category, label) in CATEGORIES.iter().enumerate() {
-                        if menu
-                            .definitions
-                            .iter()
-                            .any(|entry| entry.cat as usize == category && available(entry.id))
+                        if category as u8 == LAND_CATEGORY
+                            || menu
+                                .definitions
+                                .iter()
+                                .any(|entry| entry.cat as usize == category && available(entry.id))
                         {
                             button(buttons, (*label).into(), Action::Category(category as u8));
                         }
@@ -373,6 +387,20 @@ fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<N
                                 },
                             ))
                             .with_children(|row| button(row, label, Action::Select(definition.id)));
+                    }
+                    for (kind, name) in PAINT_NAMES.iter().enumerate() {
+                        entries
+                            .spawn((
+                                Entry(LAND_CATEGORY),
+                                Node {
+                                    display: Display::None,
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|row| {
+                                button(row, (*name).into(), Action::Paint(kind as u8))
+                            });
                     }
                 });
         });
@@ -463,6 +491,10 @@ fn input(
             }
             Some(Action::Select(kind)) => {
                 session.choose_building(*kind);
+                menu.open = false;
+            }
+            Some(Action::Paint(kind)) => {
+                session.choose_paint(*kind);
                 menu.open = false;
             }
             Some(Action::Upgrade) => session.upgrade_building(),

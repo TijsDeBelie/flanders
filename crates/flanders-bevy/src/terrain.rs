@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use bevy::{
     asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
 };
@@ -38,7 +40,7 @@ impl Ground {
     fn sample(world: &World, origin: Vec2, corner: Vec2, step: f32) -> Self {
         let heights = world.terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
         let natural = world.natural_land_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
-        let paint = world.paints_flat();
+        let paint = PaintIndex::new(&world.paints_flat());
         let scorch = world.scorch_flat();
         let palette = Palette::new();
         let colors = heights
@@ -214,7 +216,7 @@ impl Ground {
         // Normals and slope colors also depend on adjacent height samples.
         let first = start.saturating_sub(UVec2::ONE);
         let last = (end + UVec2::ONE).min(UVec2::splat((GRID - 1) as u32));
-        let paint = world.paints_flat();
+        let paint = PaintIndex::new(&world.paints_flat());
         let scorch = world.scorch_flat();
         let palette = Palette::new();
         for z in first.y as usize..=last.y as usize {
@@ -421,6 +423,19 @@ mod tests {
     use bevy::mesh::VertexAttributeValues;
 
     #[test]
+    fn movement_across_paint_cells_preserves_layer_order_and_erasures() {
+        let paint = PaintIndex::new(&[
+            -32.0, 0.0, 12.0, 0.0, 0.0, 4.0, -32.0, 0.0, 8.0, 1.0, 45.0, 2.0, -30.0, 2.0, 1.0, 0.0,
+            0.0, 0.0,
+        ]);
+        assert_eq!(paint.kind_at(Vec2::new(-35.0, -3.0)), Some(2));
+        assert_eq!(paint.kind_at(Vec2::new(-28.0, 4.0)), Some(2));
+        assert_eq!(paint.kind_at(Vec2::new(-30.0, 2.0)), Some(0));
+        assert_eq!(paint.kind_at(Vec2::new(-22.0, 0.0)), Some(4));
+        assert_eq!(paint.kind_at(Vec2::new(-19.0, 0.0)), None);
+    }
+
+    #[test]
     fn adjacent_levels_keep_identical_edge_samples() {
         let ground = Ground {
             origin: Vec2::ZERO,
@@ -618,7 +633,7 @@ impl Palette {
         h: f32,
         slope: f32,
         edit: f32,
-        paint: &[f32],
+        paint: &PaintIndex,
         scorch: &[f32],
     ) -> [f32; 4] {
         let smooth = |v: f32, lo: f32, hi: f32| {
@@ -661,25 +676,90 @@ impl Palette {
         if edit > 0.04 {
             color = color.mix(&self.dirt, smooth(edit + noise * 0.25, 0.3, 1.4) * 0.8);
         }
-        for stroke in paint.chunks_exact(6).rev() {
-            let d = at - Vec2::new(stroke[0], stroke[1]);
-            let (sin, cos) = stroke[4].to_radians().sin_cos();
-            let inside = if stroke[3] <= 0.0 {
-                d.length_squared() <= stroke[2] * stroke[2]
-            } else {
-                (d.x * cos + d.y * sin).abs() <= stroke[2]
-                    && (-d.x * sin + d.y * cos).abs() <= stroke[3]
-            };
-            if inside {
-                if let Some(painted) = (stroke[5] as usize)
-                    .checked_sub(1)
-                    .and_then(|i| self.painted.get(i))
-                {
-                    return painted.to_f32_array();
-                }
-                break;
-            }
+        if let Some(painted) = paint
+            .kind_at(at)
+            .and_then(|kind| kind.checked_sub(1))
+            .and_then(|i| self.painted.get(i))
+        {
+            return painted.to_f32_array();
         }
         [color.red * 1.18, color.green * 1.18, color.blue * 1.18, 1.0]
+    }
+}
+
+const PAINT_CELL: f32 = 32.0;
+
+struct PaintStroke {
+    centre: Vec2,
+    half_size: Vec2,
+    rotation: Vec2,
+    kind: usize,
+}
+
+struct PaintIndex {
+    strokes: Vec<PaintStroke>,
+    cells: HashMap<IVec2, Vec<usize>>,
+}
+
+impl PaintIndex {
+    fn new(raw: &[f32]) -> Self {
+        let mut index = Self {
+            strokes: Vec::with_capacity(raw.len() / 6),
+            cells: HashMap::new(),
+        };
+        for stroke in raw.chunks_exact(6) {
+            let centre = Vec2::new(stroke[0], stroke[1]);
+            let half_size = Vec2::new(stroke[2], stroke[3]);
+            let (sin, cos) = stroke[4].to_radians().sin_cos();
+            let rotation = Vec2::new(cos, sin);
+            let size = if half_size.y <= 0.0 {
+                Vec2::splat(half_size.x)
+            } else {
+                let absolute = rotation.abs();
+                Vec2::new(half_size.dot(absolute), half_size.dot(absolute.yx()))
+            };
+            let min = ((centre - size - Vec2::splat(0.001)) / PAINT_CELL)
+                .floor()
+                .as_ivec2();
+            let max = ((centre + size + Vec2::splat(0.001)) / PAINT_CELL)
+                .floor()
+                .as_ivec2();
+            for z in min.y..=max.y {
+                for x in min.x..=max.x {
+                    index
+                        .cells
+                        .entry(IVec2::new(x, z))
+                        .or_default()
+                        .push(index.strokes.len());
+                }
+            }
+            index.strokes.push(PaintStroke {
+                centre,
+                half_size,
+                rotation,
+                kind: stroke[5] as usize,
+            });
+        }
+        index
+    }
+
+    fn kind_at(&self, point: Vec2) -> Option<usize> {
+        if self.strokes.is_empty() {
+            return None;
+        }
+        let cell = (point / PAINT_CELL).floor().as_ivec2();
+        self.cells.get(&cell)?.iter().rev().find_map(|&id| {
+            let stroke = &self.strokes[id];
+            let delta = point - stroke.centre;
+            let contains = if stroke.half_size.y <= 0.0 {
+                delta.length_squared() <= stroke.half_size.x * stroke.half_size.x
+            } else {
+                let Vec2 { x: cos, y: sin } = stroke.rotation;
+                let u = delta.x * cos + delta.y * sin;
+                let v = -delta.x * sin + delta.y * cos;
+                u.abs() <= stroke.half_size.x && v.abs() <= stroke.half_size.y
+            };
+            contains.then_some(stroke.kind)
+        })
     }
 }
