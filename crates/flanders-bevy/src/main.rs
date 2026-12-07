@@ -1,5 +1,6 @@
 mod camera;
 mod ground_material;
+mod orders;
 mod scene;
 mod session;
 mod storage;
@@ -18,6 +19,8 @@ struct Options {
     seed: Option<u64>,
     village: Option<usize>,
     snapshot: Option<PathBuf>,
+    layout: Option<PathBuf>,
+    orders: Option<PathBuf>,
     reference: Option<String>,
     write_snapshot: Option<PathBuf>,
     save: Option<PathBuf>,
@@ -49,6 +52,12 @@ impl Options {
                 }
                 "--snapshot" => {
                     options.snapshot = Some(args.next().ok_or("--snapshot needs a path")?.into());
+                }
+                "--layout" => {
+                    options.layout = Some(args.next().ok_or("--layout needs a JSON path")?.into());
+                }
+                "--orders" => {
+                    options.orders = Some(args.next().ok_or("--orders needs a path")?.into());
                 }
                 "--reference" => {
                     options.reference = Some(args.next().ok_or("--reference needs an asset path")?);
@@ -104,12 +113,18 @@ impl Options {
             }
         }
         if options.snapshot.is_some()
-            && (options.seed.is_some() || options.siege || options.village.is_some())
+            && (options.seed.is_some()
+                || options.siege
+                || options.village.is_some()
+                || options.layout.is_some())
         {
             return Err("choose a generated city or an existing snapshot".into());
         }
         if options.siege && options.village.is_some() {
             return Err("--siege needs the Royal City".into());
+        }
+        if options.layout.is_some() && options.village.is_some() {
+            return Err("--layout needs the Royal City".into());
         }
         if options.live
             && (options.reference.is_some()
@@ -137,7 +152,14 @@ impl Options {
             return Ok((world, bytes));
         }
         let seed = self.seed.unwrap_or(DEFAULT_SEED);
-        let mut world = if let Some(index) = self.village {
+        let mut world = if let Some(path) = self.layout.as_deref() {
+            let file =
+                fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let layout: [i32; 9] = serde_json::from_reader(file)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            World::preview_royal_castle(seed, &layout)
+                .ok_or_else(|| format!("invalid Crown castle layout {}", path.display()))?
+        } else if let Some(index) = self.village {
             let sites = village_sites(seed);
             let site = sites.chunks_exact(2).nth(index).ok_or_else(|| {
                 format!(
@@ -191,17 +213,28 @@ fn run() -> Result<(), String> {
     let Some(options) = Options::parse()? else {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH]\n\
-             Options: --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH"
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH"
         );
         return Ok(());
     };
 
     let start = Instant::now();
     let (mut world, mut bytes) = options.load_world()?;
-    if options.advance > 0 || options.trace_replay {
-        session::advance(&mut world, options.advance, options.trace_replay);
+    if options.advance > 0 || options.trace_replay || options.orders.is_some() {
+        let history = options
+            .orders
+            .as_deref()
+            .map(orders::read)
+            .transpose()?
+            .unwrap_or_default();
+        let kind = session::WorldKind::of(&world);
+        let end = world
+            .tick()
+            .checked_add(u64::from(options.advance))
+            .ok_or("replay tick overflow")?;
+        orders::replay(&mut world, kind, end, history, options.trace_replay)?;
     }
-    if options.advance > 0 {
+    if options.advance > 0 || options.orders.is_some() {
         bytes = world.snapshot();
     }
     if let Some(path) = options.write_snapshot {

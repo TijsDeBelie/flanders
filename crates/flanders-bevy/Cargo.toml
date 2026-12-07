@@ -9,3 +9,5 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "default_app", "3d_bevy_render", "bevy_world_serialization", "bevy_winit", "multi_threaded", "std", "x11",
 ] }
 game-core = { path = "../game-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -1,0 +1,668 @@
+use std::{fs, path::Path};
+
+use game_core::World;
+use serde::Deserialize;
+
+use crate::session::WorldKind;
+
+/// Decoded local orders retain the browser's field names so both clients can run fixture histories.
+/// Signed backup import and peer message validation are handled separately from this local path.
+#[derive(Deserialize)]
+pub struct Entry {
+    tick: u64,
+    n: u32,
+    #[serde(flatten)]
+    order: Order,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum Order {
+    Place {
+        kind: u8,
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        rot: u8,
+        h: Option<f32>,
+    },
+    Batch {
+        units: Vec<i32>,
+        h: Option<f32>,
+    },
+    Upgrade {
+        idx: u32,
+        kind: Option<u8>,
+    },
+    Demolish {
+        idx: u32,
+    },
+    Repair {
+        idx: u32,
+    },
+    Rebuild {
+        idx: u32,
+    },
+    Road {
+        units: Vec<i32>,
+    },
+    Gate {
+        idx: u32,
+        kind: Option<u8>,
+    },
+    Bridge {
+        idx: u32,
+        kind: Option<u8>,
+    },
+    Garrison {
+        idx: u32,
+        kind: Option<u32>,
+    },
+    Option {
+        idx: Option<u32>,
+        kind: Option<u8>,
+        x: Option<u8>,
+        y: Option<u8>,
+    },
+    Workers {
+        idx: u32,
+        kind: Option<i32>,
+    },
+    Field {
+        idx: u32,
+        kind: Option<u8>,
+    },
+    Reserve {
+        x: i32,
+        y: i32,
+    },
+    Level {
+        x: i32,
+        y: i32,
+        kind: i32,
+        h: Option<f32>,
+    },
+    Paint {
+        kind: i32,
+        x: i32,
+        y: i32,
+        units: [i32; 2],
+        rot: Option<i32>,
+    },
+    Plant {
+        x: i32,
+        y: i32,
+        kind: Option<i32>,
+    },
+    Zone {
+        idx: u32,
+        x: i32,
+        y: i32,
+    },
+    Train {
+        kind: u8,
+        x: u32,
+    },
+    Untrain {
+        kind: u8,
+        x: u32,
+    },
+    Research {
+        kind: u8,
+    },
+    Armybridge {
+        kind: u8,
+    },
+    Form {
+        units: Vec<u32>,
+    },
+    March {
+        idx: u32,
+        x: f32,
+        y: f32,
+        to: Option<String>,
+        ax: Option<f32>,
+        ay: Option<f32>,
+    },
+    Recall {
+        idx: u32,
+    },
+    Halt {
+        idx: u32,
+    },
+    Split {
+        idx: u32,
+        units: Vec<u32>,
+    },
+    Merge {
+        idx: u32,
+        kind: u32,
+    },
+    Rally {
+        kind: u32,
+        x: Option<f32>,
+        y: Option<f32>,
+    },
+    Defend {
+        idx: u32,
+    },
+    Battleorder {
+        tag: Option<i32>,
+        idx: u8,
+        kind: u8,
+        x: Option<f32>,
+        y: Option<f32>,
+        to: Option<String>,
+    },
+    Style {
+        kind: Option<u32>,
+    },
+    Choose {
+        kind: Option<u8>,
+    },
+    Bishop {
+        kind: u8,
+    },
+    Fief {
+        kind: u8,
+        idx: u32,
+    },
+    Realm {
+        kind: Option<u8>,
+        idx: Option<i32>,
+    },
+    Homage {
+        idx: i32,
+        kind: u8,
+        x: i32,
+        y: Option<f32>,
+        rot: Option<i32>,
+    },
+    #[serde(rename = "homage_epoch")]
+    HomageEpoch {
+        idx: i32,
+        x: i32,
+    },
+    #[serde(rename = "feudal_relatives")]
+    FeudalRelatives {
+        kind: u8,
+        units: Vec<i32>,
+    },
+    Manor {
+        kind: Option<u8>,
+        idx: Option<i32>,
+        x: Option<u32>,
+    },
+    Heard {
+        kind: Option<u8>,
+        idx: Option<i32>,
+        x: Option<i32>,
+    },
+    Crown {
+        kind: Option<u8>,
+        idx: Option<u32>,
+        x: Option<i32>,
+        y: Option<u8>,
+        rot: Option<i32>,
+        ax: Option<u32>,
+    },
+    Treaty {
+        idx: i32,
+        kind: Option<u8>,
+        x: Option<u32>,
+        y: Option<i32>,
+    },
+    Journey {
+        kind: Option<u8>,
+        idx: Option<i32>,
+        x: Option<i32>,
+        y: Option<f32>,
+    },
+    Envoy {
+        idx: i32,
+    },
+    Marriage {
+        idx: i32,
+    },
+    War {
+        idx: i32,
+    },
+    Caravan {
+        kind: Option<u8>,
+        x: Option<i32>,
+        idx: Option<i32>,
+        y: Option<f32>,
+        ax: Option<u32>,
+    },
+    Buy {
+        kind: Option<u8>,
+        idx: Option<i32>,
+    },
+    Wild {
+        kind: Option<u8>,
+        idx: u32,
+    },
+    Visit {
+        idx: u32,
+    },
+    Clear {
+        idx: u32,
+    },
+    Hero,
+    Bribe,
+}
+
+impl Order {
+    /// Like the browser's replay, the rules decide whether each action takes effect.
+    fn apply(self, world: &mut World) {
+        match self {
+            Self::Place {
+                kind,
+                x,
+                y,
+                rot,
+                h: Some(h),
+            } => {
+                world.place_earthwork(kind, x, y, rot, h);
+            }
+            Self::Place {
+                kind,
+                x,
+                y,
+                rot,
+                h: None,
+            } => {
+                world.place(kind, x, y, rot);
+            }
+            Self::Batch { units, h: Some(h) } => {
+                world.place_batch_height(&units, h);
+            }
+            Self::Batch { units, h: None } => {
+                world.place_batch(&units);
+            }
+            Self::Upgrade { idx, kind: Some(2) } => {
+                world.upgrade_all_roads(idx as u8);
+            }
+            Self::Upgrade { idx, kind: Some(1) } => {
+                world.upgrade_road(idx);
+            }
+            Self::Upgrade { idx, .. } => {
+                world.upgrade(idx);
+            }
+            Self::Demolish { idx } => {
+                world.demolish(idx);
+            }
+            Self::Repair { idx } => {
+                world.repair(idx);
+            }
+            Self::Rebuild { idx } => {
+                world.rebuild(idx);
+            }
+            Self::Road { units } => {
+                world.lay_road(&units);
+            }
+            Self::Gate { idx, kind } => {
+                world.gate_set(idx, kind == Some(1));
+            }
+            Self::Bridge { idx, kind } => {
+                world.drawbridge_set(idx, kind == Some(1));
+            }
+            Self::Garrison { idx, kind } => {
+                world.garrison_set(idx, kind.unwrap_or_default());
+            }
+            Self::Option {
+                kind,
+                x,
+                y: Some(2),
+                ..
+            } => {
+                world.set_all_road_options(kind.unwrap_or_default(), x.unwrap_or(1) == 1);
+            }
+            Self::Option {
+                idx,
+                kind,
+                x,
+                y: Some(1),
+            } => {
+                world.set_road_option(
+                    idx.unwrap_or_default(),
+                    kind.unwrap_or_default(),
+                    x.unwrap_or(1) == 1,
+                );
+            }
+            Self::Option { idx, kind, x, .. } => {
+                world.set_option(
+                    idx.unwrap_or_default(),
+                    kind.unwrap_or_default(),
+                    x.unwrap_or(1) == 1,
+                );
+            }
+            Self::Workers { idx, kind } => {
+                world.set_workers(idx, kind.unwrap_or(-1));
+            }
+            Self::Field { idx, kind } => {
+                world.set_field_mode(idx, kind.unwrap_or_default());
+            }
+            Self::Reserve { x, y } => {
+                world.set_reserves(x, y);
+            }
+            Self::Level { x, y, kind, h } => {
+                world.level_ground(x, y, kind, h.unwrap_or(-1.0));
+            }
+            Self::Paint {
+                kind,
+                x,
+                y,
+                units: [width, height],
+                rot,
+            } => {
+                world.paint_ground(kind, x, y, width, height, rot.unwrap_or_default());
+            }
+            Self::Plant { x, y, kind } => {
+                world.plant_trees(x, y, kind.unwrap_or(4));
+            }
+            Self::Zone { idx, x, y } => {
+                world.set_plant_zone(idx, x, y);
+            }
+            Self::Train { kind, x } => {
+                world.train(kind, x);
+            }
+            Self::Untrain { kind, x } => {
+                world.train_cancel(kind, x);
+            }
+            Self::Research { kind } => {
+                world.military_research(kind);
+            }
+            Self::Armybridge { kind } => world.army_set_bridge_shortcuts(kind == 1),
+            Self::Form { units } => {
+                world.det_form(&units);
+            }
+            Self::March {
+                idx,
+                x,
+                y,
+                to,
+                ax,
+                ay,
+            } => {
+                world.det_march(
+                    idx,
+                    x,
+                    y,
+                    to.is_some_and(|target| !target.is_empty()),
+                    ax.unwrap_or_default(),
+                    ay.unwrap_or_default(),
+                );
+            }
+            Self::Recall { idx } => {
+                world.det_recall(idx);
+            }
+            Self::Halt { idx } => world.det_halt(idx),
+            Self::Split { idx, units } => {
+                world.det_split(idx, &units);
+            }
+            Self::Merge { idx, kind } => {
+                world.det_merge(idx, kind);
+            }
+            Self::Rally { kind, x, y } => {
+                world.set_rally(
+                    kind & 1,
+                    x.unwrap_or_default(),
+                    y.unwrap_or_default(),
+                    kind >= 2,
+                );
+            }
+            Self::Defend { idx } => {
+                world.det_defend(idx);
+            }
+            Self::Battleorder {
+                tag,
+                idx,
+                kind,
+                x,
+                y,
+                to,
+            } => {
+                if to.is_none_or(|target| target.is_empty()) {
+                    world.battle_order(
+                        tag.unwrap_or_default(),
+                        idx,
+                        kind,
+                        x.unwrap_or_default(),
+                        y.unwrap_or_default(),
+                    );
+                }
+            }
+            Self::Style { kind } => {
+                world.set_style(kind.unwrap_or_default());
+            }
+            Self::Choose { kind } => {
+                world.choose(kind.unwrap_or_default());
+            }
+            Self::Bishop { kind } => {
+                world.bishop_act(kind);
+            }
+            Self::Fief { kind, idx } => {
+                world.fief_act(kind, idx);
+            }
+            Self::Realm { kind, idx } => {
+                world.realm_act(kind.unwrap_or_default(), idx.unwrap_or_default());
+            }
+            Self::Homage {
+                idx,
+                kind,
+                x,
+                rot: Some(id),
+                ..
+            } => {
+                world.homage_receive(idx, id, kind, x);
+            }
+            Self::Homage {
+                idx, kind, x, y, ..
+            } => {
+                world.homage_send(idx, kind, x, y.unwrap_or_default());
+            }
+            Self::HomageEpoch { idx, x } => {
+                world.homage_epoch(idx, x);
+            }
+            Self::FeudalRelatives { kind, units } => {
+                world.feudal_relatives(kind, &units);
+            }
+            Self::Manor { kind, idx, x } => {
+                let town = idx.unwrap_or_default();
+                let count = x.unwrap_or_default();
+                match kind {
+                    Some(1) => {
+                        world.manor_flee(town, count);
+                    }
+                    Some(2) => {
+                        world.manor_harbour(town, count);
+                    }
+                    Some(3) => {
+                        world.manor_give_back(town, count);
+                    }
+                    Some(4) => {
+                        world.manor_got_back(town, count);
+                    }
+                    Some(5) => {
+                        world.manor_keep(town, count);
+                    }
+                    _ => {}
+                }
+            }
+            Self::Heard { kind, idx, x } => {
+                world.hear(
+                    kind.unwrap_or_default(),
+                    idx.unwrap_or_default(),
+                    x == Some(1),
+                );
+            }
+            Self::Crown {
+                kind,
+                idx,
+                x,
+                y,
+                rot,
+                ax,
+            } => match kind {
+                Some(2) => {
+                    world.buy_licence();
+                }
+                Some(3) => {
+                    world.crown_assault(idx.unwrap_or_default());
+                }
+                Some(4) => {
+                    world.crown_siege_end(x.unwrap_or_default() as u8);
+                }
+                Some(5) => {
+                    world.crown_turn_back();
+                }
+                Some(6) => {
+                    world.feudal_claim_crown();
+                }
+                _ => {
+                    world.crown_trade(
+                        idx.unwrap_or_default() as u8,
+                        x.unwrap_or_default(),
+                        y.unwrap_or(8),
+                        rot.unwrap_or_default(),
+                        ax.unwrap_or_default(),
+                    );
+                }
+            },
+            Self::Treaty {
+                idx,
+                kind,
+                y: Some(0),
+                ..
+            } => world.treaty_end(idx, kind.unwrap_or_default()),
+            Self::Treaty { idx, kind, x, .. } => {
+                world.treaty_set(idx, kind.unwrap_or_default(), x.unwrap_or(10));
+            }
+            Self::Journey { kind, idx, x, y } => {
+                world.journey_start(
+                    kind.unwrap_or_default(),
+                    idx.unwrap_or_default(),
+                    x.unwrap_or_default(),
+                    y.unwrap_or_default(),
+                );
+            }
+            Self::Envoy { idx } => {
+                world.envoy(idx);
+            }
+            Self::Marriage { idx } => {
+                world.marriage(idx);
+            }
+            Self::War { idx } => world.declare_war(idx),
+            Self::Caravan {
+                kind,
+                x,
+                idx,
+                y,
+                ax,
+            } => {
+                world.caravan_send(
+                    kind.unwrap_or_default(),
+                    x.unwrap_or_default(),
+                    idx.unwrap_or_default(),
+                    y.unwrap_or_default(),
+                    ax.unwrap_or_default(),
+                );
+            }
+            Self::Buy { kind, idx } => {
+                world.buy(kind.unwrap_or_default(), idx.unwrap_or_default());
+            }
+            Self::Wild { kind, idx } => {
+                world.wild_act(kind.unwrap_or_default(), idx);
+            }
+            Self::Visit { idx } => {
+                world.visit_neutral(idx);
+            }
+            Self::Clear { idx } => {
+                world.clear_deposit(idx);
+            }
+            Self::Hero => {
+                world.hero_hire();
+            }
+            Self::Bribe => {
+                world.bribe();
+            }
+        }
+    }
+}
+
+pub fn read(path: &Path) -> Result<Vec<Entry>, String> {
+    let file = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    serde_json::from_reader(file).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+pub fn replay(
+    world: &mut World,
+    kind: WorldKind,
+    end: u64,
+    entries: Vec<Entry>,
+    trace: bool,
+) -> Result<(), String> {
+    let first = world.tick();
+    if entries
+        .iter()
+        .any(|entry| !(first..=end).contains(&entry.tick))
+    {
+        return Err(format!("orders must fall between ticks {first} and {end}"));
+    }
+    if entries
+        .windows(2)
+        .any(|p| p[1].tick < p[0].tick || p[1].n <= p[0].n)
+    {
+        return Err(
+            "orders need nondecreasing ticks and strictly increasing sequence numbers".into(),
+        );
+    }
+    let mut entries = entries.into_iter().peekable();
+    loop {
+        while let Some(entry) = entries.next_if(|entry| entry.tick == world.tick()) {
+            entry.order.apply(world);
+        }
+        if trace {
+            crate::session::print_hashes(world);
+        }
+        if world.tick() == end {
+            return Ok(());
+        }
+        kind.step(world);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_applies_orders_at_each_boundary_and_rejects_repeated_sequences() {
+        let mut world = World::new(1337, 0, 0);
+        let invalid = serde_json::from_str(
+            r#"[
+                {"tick":0,"n":0,"op":"reserve","x":20,"y":0},
+                {"tick":1,"n":0,"op":"armybridge","kind":1}
+            ]"#,
+        )
+        .unwrap();
+        let start = world.state_hash();
+        assert!(replay(&mut world, WorldKind::Village, 1, invalid, false).is_err());
+        assert_eq!(world.state_hash(), start);
+
+        let orders = serde_json::from_str(
+            r#"[
+                {"tick":0,"n":0,"op":"reserve","x":20,"y":0},
+                {"tick":1,"n":1,"op":"reserve","x":30,"y":12}
+            ]"#,
+        )
+        .unwrap();
+        let mut expected = World::new(1337, 0, 0);
+        assert!(expected.set_reserves(20, 0));
+        expected.step();
+        assert!(expected.set_reserves(30, 12));
+        replay(&mut world, WorldKind::Village, 1, orders, false).unwrap();
+        assert_eq!(world.state_hash(), expected.state_hash());
+    }
+}

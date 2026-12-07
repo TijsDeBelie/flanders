@@ -11,13 +11,13 @@ use crate::{
 const TICKS_PER_SECOND: f64 = 0.5;
 
 #[derive(Clone, Copy)]
-enum WorldKind {
+pub(crate) enum WorldKind {
     Village,
     RoyalCity,
 }
 
 impl WorldKind {
-    fn of(world: &World) -> Self {
+    pub(crate) fn of(world: &World) -> Self {
         if world.royal_status().is_empty() {
             Self::Village
         } else {
@@ -25,7 +25,7 @@ impl WorldKind {
         }
     }
 
-    fn step(self, world: &mut World) {
+    pub(crate) fn step(self, world: &mut World) {
         match self {
             Self::Village => world.step(),
             Self::RoyalCity => world.royal_step(),
@@ -33,20 +33,7 @@ impl WorldKind {
     }
 }
 
-pub fn advance(world: &mut World, ticks: u32, trace: bool) {
-    let kind = WorldKind::of(world);
-    if trace {
-        print_hashes(world);
-    }
-    for _ in 0..ticks {
-        kind.step(world);
-        if trace {
-            print_hashes(world);
-        }
-    }
-}
-
-fn print_hashes(world: &World) {
+pub(crate) fn print_hashes(world: &World) {
     let hashes = world
         .state_hash_and_parts()
         .into_iter()
