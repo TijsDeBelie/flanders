@@ -55,4 +55,13 @@ Reference scenes carry the original building geometry, material maps, and a froz
 
 To use the original building art on any snapshot or new world, choose **Reusable building and army models** on the exporter page. Put `flanders-models.glb` in the same asset directory. A portable build can place its `assets` directory beside the executable and launch from any working directory. When there is no snapshot-matched reference scene, Bevy positions the library's building templates from the loaded Rust world. The library contains every base building model and additional variants for the snapshot used during export. It also contains fixed poses for the eight unit types and both sides, which live mode moves and turns with the simulation. Native wall runs, gate and bridge models, terrain-fitted accessories, missing upgrades, and animation inside building and unit models still need work. The native app reads the GLB directly from disk. Automated packaging and performance comparisons on real GPUs remain open.
 
+On a build machine with Playwright and the web dev server running, export the model library directly into the portable build:
+
+```sh
+cargo build --locked --release -p flanders-bevy
+node web/tools/bevy-assets.mjs target/release/assets http://127.0.0.1:5173/
+```
+
+Distribute the executable together with that `assets` directory. The installed game reads those assets offline. Pass a snapshot as the third script argument to include its building variants.
+
 Use the same snapshot for reference comparisons across targets. Matching replay and generation hashes across supported native targets remains a release requirement. The viewer's native siege snapshot round-trips with the same hash.
