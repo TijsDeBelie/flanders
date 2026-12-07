@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
 use bevy::{input::InputSystems, prelude::*};
-use game_core::World;
+use game_core::{World, footprint_of};
 
 use crate::{
-    scene::{ScenePalette, TROOP_SIZE, TroopPose, battle_poses},
+    scene::{ScenePalette, TROOP_SIZE, TroopPose, WorldScene, battle_poses},
     storage::replace_snapshot,
 };
 
@@ -45,6 +45,10 @@ pub(crate) fn print_hashes(world: &World) {
 
 pub struct Session {
     world: World,
+    revision: u64,
+    build: Option<BuildSelection>,
+    placement_result: Option<i32>,
+    foundation: Option<(Vec2, Vec2)>,
     kind: WorldKind,
     running: bool,
     save: Option<PathBuf>,
@@ -59,6 +63,10 @@ impl Session {
             kind: WorldKind::of(&world),
             frame: Some(battle_poses(&world)),
             world,
+            revision: 0,
+            build: None,
+            placement_result: None,
+            foundation: None,
             running: false,
             save,
             save_status: None,
@@ -68,11 +76,43 @@ impl Session {
 
     fn step(&mut self) {
         self.kind.step(&mut self.world);
+        self.revision += 1;
         self.frame = Some(battle_poses(&self.world));
         // The native presentation will handle these queues when effects and event logs are ported.
         self.world.take_events();
         self.world.take_shots();
         self.world.take_last_battle_frame();
+    }
+
+    pub(crate) fn world(&self) -> &World {
+        &self.world
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn take_foundation(&mut self) -> Option<(Vec2, Vec2)> {
+        self.foundation.take()
+    }
+
+    fn place(&mut self, at: Vec2, build: BuildSelection) {
+        let x = (f64::from(at.x) + 0.5).floor() as i32;
+        let z = (f64::from(at.y) + 0.5).floor() as i32;
+        let placed = self.world.place(build.kind, x, z, build.rotation);
+        self.placement_result = Some(placed);
+        if placed >= 0 {
+            self.revision += 1;
+            let position = Vec2::new(x as f32, z as f32);
+            let margin = Vec2::splat(footprint_of(build.kind, 0) * 1.8 + 10.0);
+            let (low, high) = (position - margin, position + margin);
+            self.foundation = Some(
+                self.foundation
+                    .map_or((low, high), |(previous_low, previous_high)| {
+                        (previous_low.min(low), previous_high.max(high))
+                    }),
+            );
+        }
     }
 
     fn save(&mut self) {
@@ -95,12 +135,22 @@ enum SaveStatus {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BuildSelection {
+    kind: u8,
+    name: &'static str,
+    rotation: u8,
+}
+
 pub struct SessionPlugin;
 
 impl Plugin for SessionPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz(TICKS_PER_SECOND))
-            .add_systems(PreUpdate, controls.after(InputSystems))
+            .add_systems(
+                PreUpdate,
+                (controls, build_controls).chain().after(InputSystems),
+            )
             .add_systems(FixedUpdate, step)
             .add_systems(
                 Update,
@@ -121,6 +171,52 @@ fn controls(keys: Res<ButtonInput<KeyCode>>, session: Option<NonSendMut<Session>
         && keys.just_pressed(KeyCode::KeyS)
     {
         session.save();
+    }
+}
+
+fn build_controls(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Single<&Window>,
+    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+    scene: Res<WorldScene>,
+    session: Option<NonSendMut<Session>>,
+) {
+    let Some(mut session) = session else { return };
+    if matches!(session.kind, WorldKind::RoyalCity) {
+        return;
+    }
+    for (key, kind, name) in [
+        (KeyCode::Digit1, 0, "House"),
+        (KeyCode::Digit2, 1, "Farm"),
+        (KeyCode::Digit3, 25, "Storehouse"),
+        (KeyCode::Digit4, 16, "Well"),
+    ] {
+        if keys.just_pressed(key) {
+            session.build = Some(BuildSelection {
+                kind,
+                name,
+                rotation: 0,
+            });
+            session.placement_result = None;
+        }
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        session.build = None;
+        session.placement_result = None;
+    }
+    if let Some(build) = session.build.as_mut()
+        && keys.just_pressed(KeyCode::KeyR)
+    {
+        build.rotation = (build.rotation + 1) % 8;
+    }
+    if mouse.just_pressed(MouseButton::Left)
+        && let Some(build) = session.build
+        && let Some(cursor) = window.cursor_position()
+        && let Ok(ray) = camera.0.viewport_to_world(camera.1, cursor)
+        && let Some(at) = scene.ground().pick(ray)
+    {
+        session.place(at, build);
     }
 }
 
@@ -218,26 +314,67 @@ fn interpolate_units(
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct TitleState {
+    running: bool,
+    tick: u64,
+    save: Option<SaveStatus>,
+    build: Option<BuildSelection>,
+    placement_result: Option<i32>,
+}
+
 fn update_title(
     session: Option<NonSend<Session>>,
     mut window: Single<&mut Window>,
-    mut previous: Local<Option<(bool, u64, Option<SaveStatus>)>>,
+    mut previous: Local<Option<TitleState>>,
 ) {
     let Some(session) = session else { return };
-    let state = (session.running, session.world.tick(), session.save_status);
-    if *previous == Some(state) {
+    let state = TitleState {
+        running: session.running,
+        tick: session.world.tick(),
+        save: session.save_status,
+        build: session.build,
+        placement_result: session.placement_result,
+    };
+    if previous.as_ref() == Some(&state) {
         return;
     }
-    *previous = Some(state);
-    let playback = if state.0 { "Running" } else { "Paused" };
+    let playback = if state.running { "Running" } else { "Paused" };
     let save = match session.save_status {
         Some(SaveStatus::Saved(tick)) => format!(" · Saved tick {tick}"),
         Some(SaveStatus::Failed) => " · Save failed".into(),
         None if session.save.is_some() => " · Ctrl+S save".into(),
         None => String::new(),
     };
+    let build = match session.build {
+        Some(build) => {
+            let result = match session.placement_result {
+                Some(-2) => " · Outside your village border",
+                Some(-3) => " · Something is in the way",
+                Some(-4) => " · Too close to water",
+                Some(-5) => " · Ground is too steep",
+                Some(-6) => " · Not enough resources",
+                Some(-17) => " · An ore or stone deposit is in the way",
+                Some(-27) => " · Too far out. Lay a road here first.",
+                Some(-104) => " · Building is paused during battle",
+                Some(code) if code < 0 => " · Cannot build here",
+                Some(_) => " · Built",
+                None => "",
+            };
+            format!(
+                " · {} {}° · Click to build · R rotate · Esc cancel{result}",
+                build.name,
+                u16::from(build.rotation) * 45
+            )
+        }
+        None if matches!(session.kind, WorldKind::Village) => {
+            " · 1 House · 2 Farm · 3 Storehouse · 4 Well".into()
+        }
+        None => String::new(),
+    };
     window.title = format!(
-        "Flanders · {playback} · Tick {} · Space play/pause · N step{save}",
-        state.1
+        "Flanders · {playback} · Tick {} · Space play/pause · N step{save}{build}",
+        state.tick
     );
+    *previous = Some(state);
 }

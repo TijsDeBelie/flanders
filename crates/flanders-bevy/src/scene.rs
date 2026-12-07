@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, VecDeque};
+
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState},
     gltf::Gltf,
@@ -7,7 +9,8 @@ use game_core::{GATE_HALF, World, footprint_of};
 
 use crate::{
     ground_material::{self, GroundMaterial},
-    terrain::{Ground, RADIUS, update_lod},
+    session::Session,
+    terrain::{Ground, RADIUS, refresh_foundations, update_lod},
     water::{self, WaterMaterial},
 };
 
@@ -15,8 +18,16 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, render_world)
-            .add_systems(Update, (update_lod, spawn_authored_buildings));
+        app.add_systems(Startup, render_world).add_systems(
+            Update,
+            (
+                refresh_foundations,
+                update_lod,
+                spawn_authored_buildings,
+                sync_live_buildings,
+            )
+                .chain(),
+        );
     }
 }
 
@@ -41,6 +52,7 @@ pub const MODEL_LIBRARY: &str = "flanders-models.glb";
 #[derive(Resource)]
 pub(crate) struct PendingModels(Handle<Gltf>);
 
+#[derive(Clone, PartialEq)]
 struct BuildingArt {
     kind: u8,
     tier: u8,
@@ -52,6 +64,36 @@ struct BuildingArt {
 }
 
 impl BuildingArt {
+    fn from_world(world: &World, flat: &[f32], origin: Vec2) -> Vec<Self> {
+        let mut buildings = Vec::new();
+        let options = world.options_flat();
+        let health = world.building_health();
+        for (index, b) in flat.chunks_exact(10).enumerate() {
+            let (kind, tier) = (b[0] as u8, b[1] as u8);
+            if matches!(kind, 2 | 21 | 22 | 24 | 32 | 33 | 34 | 37) {
+                continue;
+            }
+            let [hp, max, burning] = health[3 * index..3 * index + 3] else {
+                unreachable!("the health array has three values per building");
+            };
+            let variant = ((f64::from(b[2]) * 7.3 + f64::from(b[3]) * 13.1)
+                .abs()
+                .floor() as u64
+                % 4) as u8;
+            let at = Vec2::new(b[2], b[3]) - origin;
+            buildings.push(Self {
+                kind,
+                tier,
+                options: options[index],
+                variant,
+                damaged: burning > 0.0 || (max > 0.0 && hp < max * 0.4),
+                position: Vec3::new(at.x, b[5], at.y),
+                yaw: b[4] * std::f32::consts::FRAC_PI_4,
+            });
+        }
+        buildings
+    }
+
     fn select<'a>(&self, models: &'a Gltf) -> Option<&'a Handle<WorldAsset>> {
         let exact = format!(
             "building-{}-{}-{}-{}-{}",
@@ -67,12 +109,18 @@ impl BuildingArt {
         })
     }
 
-    fn spawn(&self, commands: &mut Commands, palette: &ScenePalette, models: Option<&Gltf>) {
+    fn spawn(
+        &self,
+        commands: &mut Commands,
+        palette: &ScenePalette,
+        models: Option<&Gltf>,
+    ) -> Entity {
         let transform = Transform::from_translation(self.position)
             .with_rotation(Quat::from_rotation_y(self.yaw));
         if let Some(model) = models.and_then(|models| self.select(models)) {
-            commands.spawn((WorldAssetRoot(model.clone()), transform));
-            return;
+            return commands
+                .spawn((WorldAssetRoot(model.clone()), transform))
+                .id();
         }
         let height = match self.kind {
             3 => 5.0 + f32::from(self.tier) * 2.0,
@@ -86,21 +134,73 @@ impl BuildingArt {
         } else {
             Surface::Timber
         };
-        let mut body = transform.with_scale(Vec3::new(width, height + 0.22, width));
-        body.translation.y += (height - 0.22) * 0.5;
-        commands.spawn((
-            Mesh3d(palette.unit_box.clone()),
-            MeshMaterial3d(palette.surfaces[surface as usize].clone()),
-            body,
-        ));
-        if matches!(self.kind, 0 | 3) {
-            let mut roof = transform.with_scale(Vec3::new(width * 1.13, 0.65, width * 1.13));
-            roof.translation.y += height + 0.325;
-            commands.spawn((
-                Mesh3d(palette.unit_box.clone()),
-                MeshMaterial3d(palette.surfaces[Surface::Tile as usize].clone()),
-                roof,
-            ));
+        commands
+            .spawn((transform, Visibility::default()))
+            .with_children(|parts| {
+                parts.spawn((
+                    Mesh3d(palette.unit_box.clone()),
+                    MeshMaterial3d(palette.surfaces[surface as usize].clone()),
+                    Transform::from_xyz(0.0, (height - 0.22) * 0.5, 0.0).with_scale(Vec3::new(
+                        width,
+                        height + 0.22,
+                        width,
+                    )),
+                ));
+                if matches!(self.kind, 0 | 3) {
+                    parts.spawn((
+                        Mesh3d(palette.unit_box.clone()),
+                        MeshMaterial3d(palette.surfaces[Surface::Tile as usize].clone()),
+                        Transform::from_xyz(0.0, height + 0.325, 0.0).with_scale(Vec3::new(
+                            width * 1.13,
+                            0.65,
+                            width * 1.13,
+                        )),
+                    ));
+                }
+            })
+            .id()
+    }
+}
+
+#[derive(Resource, Default)]
+struct BuildingViews {
+    // Building indices shift after demolition. Keep views attached to their site and type.
+    by_location: BTreeMap<(u8, u32, u32), VecDeque<(BuildingArt, Entity)>>,
+    models: Option<Handle<Gltf>>,
+    revision: Option<u64>,
+}
+
+impl BuildingViews {
+    fn update(
+        &mut self,
+        buildings: impl IntoIterator<Item = BuildingArt>,
+        commands: &mut Commands,
+        palette: &ScenePalette,
+        models: Option<&Gltf>,
+    ) {
+        let mut previous = std::mem::take(&mut self.by_location);
+        for building in buildings {
+            let key = (
+                building.kind,
+                building.position.x.to_bits(),
+                building.position.z.to_bits(),
+            );
+            let old = previous.get_mut(&key).and_then(VecDeque::pop_front);
+            let entity = match old {
+                Some((before, entity)) if before == building => entity,
+                Some((_, entity)) => {
+                    commands.entity(entity).despawn();
+                    building.spawn(commands, palette, models)
+                }
+                None => building.spawn(commands, palette, models),
+            };
+            self.by_location
+                .entry(key)
+                .or_default()
+                .push_back((building, entity));
+        }
+        for (_, entity) in previous.into_values().flatten() {
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -146,31 +246,7 @@ impl WorldScene {
             let flat = world.buildings_flat();
             let walls = world.wall_geometry();
             let shut = world.gates_shut_flat();
-            let options = world.options_flat();
-            let health = world.building_health();
-            for (index, b) in flat.chunks_exact(10).enumerate() {
-                let (kind, tier) = (b[0] as u8, b[1] as u8);
-                if matches!(kind, 2 | 21 | 22 | 24 | 32 | 33 | 34 | 37) {
-                    continue;
-                }
-                let [hp, max, burning] = health[3 * index..3 * index + 3] else {
-                    unreachable!("the health array has three values per building");
-                };
-                let variant = ((f64::from(b[2]) * 7.3 + f64::from(b[3]) * 13.1)
-                    .abs()
-                    .floor() as u64
-                    % 4) as u8;
-                let at = Vec2::new(b[2], b[3]) - origin;
-                buildings.push(BuildingArt {
-                    kind,
-                    tier,
-                    options: options[index],
-                    variant,
-                    damaged: burning > 0.0 || (max > 0.0 && hp < max * 0.4),
-                    position: Vec3::new(at.x, b[5], at.y),
-                    yaw: b[4] * std::f32::consts::FRAC_PI_4,
-                });
-            }
+            buildings = BuildingArt::from_world(world, &flat, origin);
             for run in walls.0 {
                 let (a, b) = (Vec2::new(run.ax, run.ay), Vec2::new(run.bx, run.by));
                 let direction = b - a;
@@ -273,6 +349,9 @@ impl WorldScene {
     pub fn ground(&self) -> &Ground {
         &self.ground
     }
+    pub(crate) fn ground_mut(&mut self) -> &mut Ground {
+        &mut self.ground
+    }
     pub fn is_royal(&self) -> bool {
         self.royal
     }
@@ -364,13 +443,18 @@ fn render_world(
         unit_box,
         surfaces: palette,
     };
+    let mut views = BuildingViews::default();
     if scene.use_models {
         commands.insert_resource(PendingModels(server.load(MODEL_LIBRARY)));
     } else {
-        for building in &scene.buildings {
-            building.spawn(&mut commands, &palette, None);
-        }
+        views.update(
+            scene.buildings.iter().cloned(),
+            &mut commands,
+            &palette,
+            None,
+        );
     }
+    commands.insert_resource(views);
     commands.insert_resource(palette);
     commands.spawn((
         DirectionalLight {
@@ -395,6 +479,7 @@ fn spawn_authored_buildings(
     assets: Res<Assets<Gltf>>,
     scene: Res<WorldScene>,
     palette: Res<ScenePalette>,
+    mut views: ResMut<BuildingViews>,
 ) {
     let Some(pending) = pending else { return };
     let id = pending.0.id();
@@ -409,10 +494,36 @@ fn spawn_authored_buildings(
         }
         _ => return,
     };
-    for building in &scene.buildings {
-        building.spawn(&mut commands, &palette, model);
+    if model.is_some() {
+        views.models = Some(pending.0.clone());
     }
+    views.update(
+        scene.buildings.iter().cloned(),
+        &mut commands,
+        &palette,
+        model,
+    );
     commands.remove_resource::<PendingModels>();
+}
+
+fn sync_live_buildings(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    pending: Option<Res<PendingModels>>,
+    mut views: ResMut<BuildingViews>,
+    assets: Res<Assets<Gltf>>,
+    scene: Res<WorldScene>,
+    palette: Res<ScenePalette>,
+) {
+    let Some(session) = session else { return };
+    if pending.is_some() || views.revision == Some(session.revision()) {
+        return;
+    }
+    let world = session.world();
+    let buildings = BuildingArt::from_world(world, &world.buildings_flat(), scene.ground.origin());
+    let models = views.models.as_ref().and_then(|handle| assets.get(handle));
+    views.update(buildings, &mut commands, &palette, models);
+    views.revision = Some(session.revision());
 }
 
 #[cfg(test)]

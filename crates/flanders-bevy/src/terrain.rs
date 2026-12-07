@@ -6,6 +6,7 @@ use game_core::World;
 use crate::{
     ground_material::GroundMaterial,
     scene::{Graphics, WorldScene},
+    session::Session,
 };
 
 const STEP: f32 = 2.5;
@@ -17,6 +18,7 @@ pub struct Ground {
     origin: Vec2,
     corner: Vec2,
     heights: Vec<f32>,
+    base_heights: Vec<f32>,
     colors: Vec<[f32; 4]>,
     rivers: Vec<f32>,
 }
@@ -51,6 +53,7 @@ impl Ground {
             origin,
             corner,
             heights,
+            base_heights: natural.iter().map(|sample| sample[0]).collect(),
             colors,
             rivers: natural.iter().map(|sample| sample[1]).collect(),
         }
@@ -69,6 +72,100 @@ impl Ground {
 
     pub fn origin(&self) -> Vec2 {
         self.origin
+    }
+
+    fn height(&self, point: Vec2) -> Option<f32> {
+        let grid = (point + self.origin - self.corner) / STEP;
+        if grid.min_element() < 0.0 || grid.max_element() >= (GRID - 1) as f32 {
+            return None;
+        }
+        let cell = grid.floor();
+        let delta = grid - cell;
+        let i = cell.y as usize * GRID + cell.x as usize;
+        let (a, b, c, d) = (
+            self.heights[i],
+            self.heights[i + 1],
+            self.heights[i + GRID],
+            self.heights[i + GRID + 1],
+        );
+        Some(if delta.x + delta.y <= 1.0 {
+            a + (b - a) * delta.x + (c - a) * delta.y
+        } else {
+            d + (c - d) * (1.0 - delta.x) + (b - d) * (1.0 - delta.y)
+        })
+    }
+
+    pub fn pick(&self, ray: Ray3d) -> Option<Vec2> {
+        let on_ray = |distance: f32| ray.origin + *ray.direction * distance;
+        let above_ground = |distance| {
+            let point = on_ray(distance);
+            self.height(point.xz()).map(|ground| point.y > ground)
+        };
+        let mut previous = None;
+        for i in 0..=1280 {
+            let distance = i as f32 * (STEP * 0.5);
+            let above = above_ground(distance);
+            if let Some(mut near) = previous
+                && above == Some(false)
+            {
+                let mut far = distance;
+                for _ in 0..12 {
+                    let middle = (near + far) * 0.5;
+                    if above_ground(middle) == Some(true) {
+                        near = middle;
+                    } else {
+                        far = middle;
+                    }
+                }
+                return Some(on_ray(far).xz());
+            }
+            previous = (above == Some(true)).then_some(distance);
+        }
+        None
+    }
+
+    fn refresh_foundation(
+        &mut self,
+        world: &World,
+        low: Vec2,
+        high: Vec2,
+    ) -> Option<(UVec2, UVec2)> {
+        let limit = Vec2::splat((GRID - 1) as f32);
+        let lower = ((low + self.origin - self.corner) / STEP).floor();
+        let upper = ((high + self.origin - self.corner) / STEP).ceil();
+        if lower.max_element() > limit.x || upper.min_element() < 0.0 {
+            return None;
+        }
+        let start = lower.clamp(Vec2::ZERO, limit).as_uvec2();
+        let end = upper.clamp(Vec2::ZERO, limit).as_uvec2();
+        let point = self.corner + start.as_vec2() * STEP;
+        let size = end - start + UVec2::ONE;
+        let patch = world.terrain_region(point.x, point.y, size.x, size.y, STEP);
+        for (row, heights) in patch.chunks_exact(size.x as usize).enumerate() {
+            let offset = (start.y as usize + row) * GRID + start.x as usize;
+            self.heights[offset..offset + size.x as usize].copy_from_slice(heights);
+        }
+        // Normals and slope colors also depend on adjacent height samples.
+        let first = start.saturating_sub(UVec2::ONE);
+        let last = (end + UVec2::ONE).min(UVec2::splat((GRID - 1) as u32));
+        let paint = world.paints_flat();
+        let scorch = world.scorch_flat();
+        let palette = Palette::new();
+        for z in first.y as usize..=last.y as usize {
+            for x in first.x as usize..=last.x as usize {
+                let i = z * GRID + x;
+                let point = self.corner + Vec2::new(x as f32, z as f32) * STEP;
+                self.colors[i] = palette.color(
+                    point,
+                    self.heights[i],
+                    1.0 - ground_normal(&self.heights, x, z).y,
+                    (self.heights[i] - self.base_heights[i]).abs(),
+                    &paint,
+                    &scorch,
+                );
+            }
+        }
+        Some((first, last))
     }
 
     pub fn spawn_water(
@@ -149,6 +246,34 @@ impl Ground {
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(Indices::U16(indices))
+    }
+}
+
+pub(crate) fn refresh_foundations(
+    session: Option<NonSendMut<Session>>,
+    mut scene: ResMut<WorldScene>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut tiles: Query<(&mut Mesh3d, &mut TileLod)>,
+) {
+    let Some(mut session) = session else { return };
+    let Some((lower, upper)) = session.take_foundation() else {
+        return;
+    };
+    let ground = scene.ground_mut();
+    let Some((first, last)) = ground.refresh_foundation(session.world(), lower, upper) else {
+        return;
+    };
+    for (mut mesh, mut tile) in &mut tiles {
+        let (x, z) = (tile.at.0 as u32, tile.at.1 as u32);
+        let edge = TILE as u32;
+        if x > last.x || z > last.y || x + edge < first.x || z + edge < first.y {
+            continue;
+        }
+        let current = tile.current;
+        let updated = meshes.add(ground.tile(tile.at, 1 << current));
+        tile.levels = [None, None, None];
+        tile.levels[current] = Some(updated.clone());
+        mesh.0 = updated;
     }
 }
 
