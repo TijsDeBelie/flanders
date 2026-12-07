@@ -98,6 +98,15 @@ impl Session {
         self.running
     }
 
+    pub(crate) fn is_village(&self) -> bool {
+        matches!(self.kind, WorldKind::Village)
+    }
+
+    pub(crate) fn choose_building(&mut self, kind: u8) {
+        self.build = Some(BuildSelection { kind, rotation: 0 });
+        self.placement_result = None;
+    }
+
     pub(crate) fn take_foundation(&mut self) -> Option<(Vec2, Vec2)> {
         self.foundation.take()
     }
@@ -144,7 +153,6 @@ enum SaveStatus {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct BuildSelection {
     kind: u8,
-    name: &'static str,
     rotation: u8,
 }
 
@@ -158,7 +166,7 @@ impl Plugin for SessionPlugin {
                 (controls, build_controls)
                     .chain()
                     .after(InputSystems)
-                    .after(crate::help::HelpInput),
+                    .after(crate::construction::ConstructionInput),
             )
             .add_systems(FixedUpdate, step)
             .add_systems(
@@ -172,8 +180,9 @@ fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     session: Option<NonSendMut<Session>>,
     help: Res<crate::help::HelpState>,
+    menu: Res<crate::construction::ConstructionMenu>,
 ) {
-    if help.captures_input() {
+    if help.captures_input() || menu.captures_input() {
         return;
     }
     let Some(mut session) = session else { return };
@@ -197,25 +206,21 @@ fn build_controls(
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     scene: Res<WorldScene>,
     help: Res<crate::help::HelpState>,
+    menu: Res<crate::construction::ConstructionMenu>,
     session: Option<NonSendMut<Session>>,
 ) {
     let Some(mut session) = session else { return };
-    if help.captures_input() || matches!(session.kind, WorldKind::RoyalCity) {
+    if help.captures_input() || menu.captures_input() || !session.is_village() {
         return;
     }
-    for (key, kind, name) in [
-        (KeyCode::Digit1, 0, "House"),
-        (KeyCode::Digit2, 1, "Farm"),
-        (KeyCode::Digit3, 25, "Storehouse"),
-        (KeyCode::Digit4, 16, "Well"),
+    for (key, kind) in [
+        (KeyCode::Digit1, 0),
+        (KeyCode::Digit2, 1),
+        (KeyCode::Digit3, 25),
+        (KeyCode::Digit4, 16),
     ] {
         if keys.just_pressed(key) {
-            session.build = Some(BuildSelection {
-                kind,
-                name,
-                rotation: 0,
-            });
-            session.placement_result = None;
+            session.choose_building(kind);
         }
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -371,6 +376,7 @@ struct TitleState {
 
 fn update_title(
     session: Option<NonSend<Session>>,
+    menu: Res<crate::construction::ConstructionMenu>,
     mut window: Single<&mut Window>,
     mut previous: Local<Option<TitleState>>,
 ) {
@@ -409,12 +415,12 @@ fn update_title(
             };
             format!(
                 " · {} {}° · Click to build · R rotate · Esc cancel{result}",
-                build.name,
+                menu.name(build.kind),
                 u16::from(build.rotation) * 45
             )
         }
         None if matches!(session.kind, WorldKind::Village) => {
-            " · 1 House · 2 Farm · 3 Storehouse · 4 Well".into()
+            " · B build · 1 House · 2 Farm · 3 Storehouse · 4 Well".into()
         }
         None => String::new(),
     };

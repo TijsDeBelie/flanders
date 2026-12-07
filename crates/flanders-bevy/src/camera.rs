@@ -100,6 +100,7 @@ fn orbit(
     time: Res<Time>,
     benchmark: Option<Res<Benchmark>>,
     help: Res<crate::help::HelpState>,
+    menu: Res<crate::construction::ConstructionMenu>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
@@ -109,7 +110,7 @@ fn orbit(
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;
     };
-    if benchmark.is_some() || help.captures_input() {
+    if benchmark.is_some() || help.captures_input() || menu.captures_input() {
         return;
     }
     let delta = motion.delta;

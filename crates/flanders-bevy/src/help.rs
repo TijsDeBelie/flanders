@@ -36,6 +36,10 @@ pub(crate) struct HelpState {
 }
 
 impl HelpState {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub(crate) fn captures_input(&self) -> bool {
         self.open || self.over_button
     }

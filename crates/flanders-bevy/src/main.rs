@@ -1,6 +1,7 @@
 mod atmosphere;
 mod backup;
 mod camera;
+mod construction;
 mod forest;
 mod grass;
 mod ground_material;
@@ -354,6 +355,7 @@ fn run() -> Result<(), String> {
             camera::OrbitPlugin,
             session::SessionPlugin,
             help::HelpPlugin,
+            construction::ConstructionPlugin,
         ))
         .run();
     if result.is_error() {
