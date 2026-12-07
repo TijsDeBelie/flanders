@@ -4,6 +4,8 @@ Ship Flanders as a native desktop game. The Bevy executable owns the window, ren
 
 The first milestone is a native build that loads the Royal City and a saved siege, renders them with the new stone and timber materials, and shows a measured frame-time improvement at comparable settings. Start on Windows and Linux for the prototype. Confirm the full platform list before packaging a release.
 
+Visual parity is a release requirement. Use the same models, wall silhouettes, layout, material palette, lighting and weather as the browser reference. Compare the same snapshot at fixed camera poses, times of day and weather conditions. Review building and wall close-ups, the town from map height, and an active siege. Establish parity at matched settings before judging higher-resolution materials.
+
 ## What to keep and what to split
 
 | Today | Native plan |

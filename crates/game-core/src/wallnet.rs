@@ -61,6 +61,9 @@ pub fn link(nodes: &[Piece]) -> (Vec<(usize, usize)>, Vec<Vec<usize>>) {
 }
 
 impl World {
+    /// The fixed wall runs and gate openings for a native renderer. Gate leaves are drawn separately.
+    pub fn wall_geometry(&self) -> (Vec<Seg>, Vec<Door>) { self.wall_lines_for(true) }
+
     /// Every solid line of walls and fences, and the doorways of the gates. A shut gate's doors are a solid line across its doorway.
     pub(crate) fn wall_lines(&self) -> (Vec<Seg>, Vec<Door>) { self.wall_lines_for(false) }
 

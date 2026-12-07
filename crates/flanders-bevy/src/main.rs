@@ -1,0 +1,174 @@
+mod camera;
+mod scene;
+
+use std::{env, fs, io::Write, path::PathBuf, process::ExitCode, time::Instant};
+
+use bevy::{asset::AssetPlugin, prelude::*, window::PresentMode};
+use game_core::{World, world_restore};
+
+const DEFAULT_SEED: u64 = 1337;
+
+#[derive(Default)]
+struct Options {
+    seed: Option<u64>,
+    snapshot: Option<PathBuf>,
+    reference: Option<String>,
+    write_snapshot: Option<PathBuf>,
+    benchmark_frames: Option<usize>,
+    siege: bool,
+    inspect: bool,
+}
+
+impl Options {
+    fn parse() -> Result<Option<Self>, String> {
+        let mut options = Self::default();
+        let mut args = env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(None),
+                "--seed" => {
+                    let seed = args.next().ok_or("--seed needs a number")?;
+                    options.seed = Some(seed.parse().map_err(|_| "invalid seed")?);
+                }
+                "--snapshot" => {
+                    options.snapshot = Some(args.next().ok_or("--snapshot needs a path")?.into());
+                }
+                "--reference" => {
+                    options.reference = Some(args.next().ok_or("--reference needs an asset path")?);
+                }
+                "--write-snapshot" => {
+                    options.write_snapshot =
+                        Some(args.next().ok_or("--write-snapshot needs a path")?.into());
+                }
+                "--siege" => options.siege = true,
+                "--benchmark" => {
+                    let frames = args.next().ok_or("--benchmark needs a frame count")?;
+                    options.benchmark_frames = Some(
+                        frames
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|n| (1..=100_000).contains(n))
+                            .ok_or("invalid benchmark frame count")?,
+                    );
+                }
+                "--inspect" => options.inspect = true,
+                _ => return Err(format!("unknown option {arg}")),
+            }
+        }
+        if options.snapshot.is_some() && (options.seed.is_some() || options.siege) {
+            return Err("choose a generated city or an existing snapshot".into());
+        }
+        Ok(Some(options))
+    }
+
+    fn load_world(&self) -> Result<(World, Vec<u8>), String> {
+        if let Some(path) = &self.snapshot {
+            let bytes = fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+            let world = world_restore(&bytes)
+                .ok_or_else(|| format!("invalid Flanders snapshot {}", path.display()))?;
+            return Ok((world, bytes));
+        }
+        let mut world = World::royal_city(self.seed.unwrap_or(DEFAULT_SEED));
+        if self.siege {
+            if world.royal_assault(&[100, 60, 55, 50, 12, 16], 1, 0) != 0 {
+                return Err("could not start the reference siege".into());
+            }
+            for _ in 0..8 {
+                world.royal_step();
+            }
+        }
+        let bytes = world.snapshot();
+        Ok((world, bytes))
+    }
+}
+
+/// Identity of the reference's source bytes, independent of the runtime that reads them.
+fn snapshot_id(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+fn run() -> Result<(), String> {
+    let Some(options) = Options::parse()? else {
+        println!(
+            "flanders-bevy [--seed NUMBER] [--siege] | [--snapshot PATH]\n\
+             Options: --reference ASSET.glb, --write-snapshot PATH, --benchmark FRAMES, --inspect"
+        );
+        return Ok(());
+    };
+
+    let start = Instant::now();
+    let (world, bytes) = options.load_world()?;
+    if let Some(path) = options.write_snapshot {
+        fs::File::create_new(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+    }
+    let loaded = start.elapsed();
+    let state_hash = world.state_hash();
+    let tick = world.tick();
+    let buildings = world.building_count();
+    let assets = env::current_dir()
+        .map_err(|error| error.to_string())?
+        .join(env::var_os("FLANDERS_ASSETS").unwrap_or_else(|| "assets".into()));
+    let name = format!("flanders-{:016x}.glb", snapshot_id(&bytes));
+    let reference = options
+        .reference
+        .or_else(|| assets.join(&name).is_file().then_some(name.clone()));
+    if let Some(path) = &reference {
+        if !assets.join(path).is_file() {
+            return Err(format!("missing glTF reference {path}"));
+        }
+        println!("reference={path}");
+    }
+    let scene = scene::WorldScene::from_world(&world, reference);
+    println!(
+        "tick={tick} state_hash={state_hash} buildings={buildings} reference_name={name} world_ms={:.1} scene_data_ms={:.1}",
+        loaded.as_secs_f64() * 1000.0,
+        (start.elapsed() - loaded).as_secs_f64() * 1000.0,
+    );
+    if options.inspect {
+        return Ok(());
+    }
+
+    let mut app = App::new();
+    if let Some(frames) = options.benchmark_frames {
+        app.insert_resource(camera::Benchmark::new(frames));
+    }
+    app.insert_resource(scene)
+        .insert_resource(ClearColor(Color::srgb(0.52, 0.65, 0.75)))
+        .add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: assets.to_string_lossy().into_owned(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Flanders · Native viewer".into(),
+                        resolution: (1280, 800).into(),
+                        present_mode: if options.benchmark_frames.is_some() {
+                            PresentMode::AutoNoVsync
+                        } else {
+                            PresentMode::AutoVsync
+                        },
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        )
+        .add_plugins((scene::ScenePlugin, camera::OrbitPlugin))
+        .run();
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,147 @@
+use bevy::{
+    app::AppExit,
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    prelude::*,
+};
+
+use crate::scene::WorldScene;
+
+pub struct OrbitPlugin;
+
+impl Plugin for OrbitPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, spawn_camera)
+            .add_systems(Update, (orbit, sample_benchmark).chain());
+    }
+}
+
+#[derive(Component)]
+struct Orbit {
+    centre: Vec3,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+}
+
+#[derive(Resource)]
+pub struct Benchmark {
+    frames: usize,
+    warmup: usize,
+    samples: Vec<f64>,
+}
+
+impl Benchmark {
+    pub fn new(frames: usize) -> Self {
+        Self {
+            frames,
+            warmup: 60,
+            samples: Vec::with_capacity(frames),
+        }
+    }
+}
+
+impl Orbit {
+    fn transform(&self) -> Transform {
+        let horizontal = self.distance * self.pitch.cos();
+        let offset = Vec3::new(
+            self.yaw.sin() * horizontal,
+            self.distance * self.pitch.sin(),
+            self.yaw.cos() * horizontal,
+        );
+        Transform::from_translation(self.centre + offset).looking_at(self.centre, Vec3::Y)
+    }
+}
+
+fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>) {
+    let orbit = Orbit {
+        centre: Vec3::Y * scene.centre_height(),
+        yaw: -0.85,
+        pitch: 0.65,
+        distance: if scene.is_royal() { 590.0 } else { 145.0 },
+    };
+    commands.spawn((Camera3d::default(), orbit.transform(), orbit));
+}
+
+fn orbit(
+    time: Res<Time>,
+    benchmark: Option<Res<Benchmark>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    mut cameras: Query<(&mut Orbit, &mut Transform)>,
+) {
+    let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
+        return;
+    };
+    if benchmark.is_some() {
+        return;
+    }
+    let delta = motion.delta;
+    if buttons.pressed(MouseButton::Right) {
+        orbit.yaw -= delta.x * 0.004;
+        orbit.pitch = (orbit.pitch + delta.y * 0.004).clamp(0.18, 1.48);
+    }
+    let zoom = match scroll.unit {
+        bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y * 0.12,
+        bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y * 0.002,
+    };
+    orbit.distance = (orbit.distance * (-zoom).exp()).clamp(18.0, 1150.0);
+    let forward = Vec3::new(-orbit.yaw.sin(), 0.0, -orbit.yaw.cos());
+    let right = forward.cross(Vec3::Y);
+    let speed = orbit.distance * 0.62 * time.delta_secs();
+    let along = keys.pressed(KeyCode::KeyW) as i32 - keys.pressed(KeyCode::KeyS) as i32;
+    let across = keys.pressed(KeyCode::KeyD) as i32 - keys.pressed(KeyCode::KeyA) as i32;
+    orbit.centre += (forward * along as f32 + right * across as f32) * speed;
+    if buttons.pressed(MouseButton::Middle) {
+        let scale = orbit.distance * 0.0016;
+        orbit.centre += (-right * delta.x + forward * delta.y) * scale;
+    }
+    orbit.centre.x = orbit.centre.x.clamp(-480.0, 480.0);
+    orbit.centre.z = orbit.centre.z.clamp(-480.0, 480.0);
+    *transform = orbit.transform();
+}
+
+fn sample_benchmark(
+    benchmark: Option<ResMut<Benchmark>>,
+    time: Res<Time<Real>>,
+    server: Res<AssetServer>,
+    scenes: Query<&WorldAssetRoot>,
+    mut cameras: Query<(&mut Orbit, &mut Transform)>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(mut benchmark) = benchmark else {
+        return;
+    };
+    if scenes
+        .iter()
+        .any(|scene| !server.is_loaded_with_dependencies(scene.0.id()))
+    {
+        return;
+    }
+    let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
+        return;
+    };
+    if benchmark.warmup > 0 {
+        benchmark.warmup -= 1;
+        return;
+    }
+    benchmark.samples.push(time.delta_secs_f64() * 1000.0);
+    if benchmark.samples.len() == benchmark.frames {
+        benchmark.samples.sort_by(f64::total_cmp);
+        let percentile =
+            |p: f64| benchmark.samples[((benchmark.samples.len() - 1) as f64 * p).round() as usize];
+        println!(
+            "frames={} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2}",
+            benchmark.frames,
+            percentile(0.50),
+            percentile(0.95),
+            percentile(0.99)
+        );
+        exit.write(AppExit::Success);
+        return;
+    }
+    let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
+    orbit.yaw = -0.85 + progress * 0.6;
+    *transform = orbit.transform();
+}

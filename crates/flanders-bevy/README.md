@@ -1,0 +1,28 @@
+# Flanders native viewer
+
+This is the first native Bevy milestone. It reads `game-core` directly and opens a desktop window. The viewer can generate the Royal City, show a fixed siege fixture, or open a Rust world snapshot. It uses the actual terrain heights, wall runs, gate openings and battle positions. The automatic fallback uses simple meshes to make the level and state visible while the browser art is being ported.
+
+Build with Rust 1.97.1 or later. A graphical run needs a desktop window server and a graphics driver supported by Bevy. The initial Linux feature uses X11, including XWayland.
+
+```sh
+cargo run -p flanders-bevy --release
+cargo run -p flanders-bevy --release -- --siege
+cargo run -p flanders-bevy --release -- --snapshot path/to/world.snapshot
+cargo run -p flanders-bevy --release -- --inspect --siege
+```
+
+Hold the right mouse button to orbit. Use the wheel to zoom and WASD or a middle-button drag to pan. `--inspect` works without a window or GPU and prints the state hash, building count and CPU time for world loading and scene extraction.
+
+Pass `--benchmark 300` with a fixed seed or snapshot to measure a repeatable camera arc. The viewer waits for the reference asset, warms up for 60 frames, reports the 50th, 95th and 99th percentile frame times, and exits. Run comparison benchmarks on the same physical GPU at matching quality and resolution.
+
+## Compare the existing artwork
+
+The art exporter is a development tool. It uses the browser game's own building models, wall graph, road geometry, bridges and painted material maps. Bevy loads the resulting glTF file natively.
+
+1. Save a fixed input with `cargo run -p flanders-bevy --release -- --siege --inspect --write-snapshot royal-siege.snapshot`.
+2. Run the existing web dev server and open `/tools/bevy-reference.html`. Select that snapshot and export the glTF file. The file name identifies the exact source snapshot bytes.
+3. Put the downloaded file in `assets/` at the repository root, or set `FLANDERS_ASSETS` to an asset directory. Run the viewer with `--snapshot royal-siege.snapshot`. It loads the matching glTF automatically. Pass `--reference filename.glb` to pick a specific asset under that directory.
+
+Reference scenes carry the original geometry and material maps for static objects. Animated units, lighting, terrain shading, water shaders and weather still need native parity work. Road transitions in the export use the nearest existing paving texture. The art export is a comparison fixture and can be large. Packaging reusable assets and measuring native performance against a matched browser camera path are still required.
+
+Use the same snapshot for reference comparisons across targets. On the prototype's initial check, independently generating a Royal City from the same seed in x86-64 Rust and the browser Wasm build produced different hashes despite having the same building count. Matching replay and generation hashes across supported native targets remains a release requirement. The viewer's native siege snapshot round-trips with the same hash.
