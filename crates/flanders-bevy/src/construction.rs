@@ -55,6 +55,8 @@ struct Definition {
     cat: u8,
     name: String,
     cost: Vec<(usize, i32)>,
+    #[serde(rename = "maxTier")]
+    max_tier: u8,
 }
 
 #[derive(Resource)]
@@ -66,6 +68,10 @@ pub(crate) struct ConstructionMenu {
 }
 
 impl ConstructionMenu {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub(crate) fn captures_input(&self) -> bool {
         self.open || self.pointer_over
     }
@@ -97,7 +103,7 @@ impl Plugin for ConstructionPlugin {
                 .after(InputSystems)
                 .after(UiSystems::Focus),
         )
-        .add_systems(Update, (update_palette, update_stocks));
+        .add_systems(Update, (update_palette, update_stocks, update_inspector));
     }
 }
 
@@ -107,12 +113,18 @@ struct PalettePanel;
 struct PaletteEntries;
 #[derive(Component)]
 struct StockStrip;
+#[derive(Component)]
+struct Inspector;
+#[derive(Component)]
+struct InspectionText;
 
 #[derive(Clone, Copy, Component)]
 enum Action {
     Toggle,
     Category(u8),
     Select(u8),
+    Upgrade,
+    Repair,
 }
 
 #[derive(Component)]
@@ -165,6 +177,43 @@ fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<N
             ZIndex(2),
         ))
         .with_children(|panel| button(panel, "Build (B)".into(), Action::Toggle));
+    commands
+        .spawn((
+            Inspector,
+            Interaction::None,
+            FocusPolicy::Block,
+            BackgroundColor(PANEL),
+            ZIndex(1),
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(18.0),
+                bottom: Val::Px(16.0),
+                padding: UiRect::all(Val::Px(12.0)),
+                row_gap: Val::Px(8.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::FlexStart,
+                max_width: Val::Percent(75.0),
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                InspectionText,
+                Text::new(""),
+                TextFont::from_font_size(16.0),
+                TextColor(INK),
+            ));
+            panel
+                .spawn(Node {
+                    column_gap: Val::Px(5.0),
+                    ..default()
+                })
+                .with_children(|actions| {
+                    button(actions, "Upgrade".into(), Action::Upgrade);
+                    button(actions, "Repair".into(), Action::Repair);
+                });
+        });
     commands
         .spawn((
             PalettePanel,
@@ -258,7 +307,10 @@ fn input(
     keys: Res<ButtonInput<KeyCode>>,
     help: Res<HelpState>,
     mut menu: ResMut<ConstructionMenu>,
-    areas: Query<(Ref<Interaction>, Option<&Action>), Or<(With<Action>, With<PalettePanel>)>>,
+    areas: Query<
+        (Ref<Interaction>, Option<&Action>),
+        Or<(With<Action>, With<PalettePanel>, With<Inspector>)>,
+    >,
     mut session: Option<NonSendMut<Session>>,
     wheel: Res<AccumulatedMouseScroll>,
     mut scroll: Option<Single<(&mut ScrollPosition, &ComputedNode), With<PaletteEntries>>>,
@@ -266,9 +318,9 @@ fn input(
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
         return;
     };
-    let pointer_over = areas.iter().any(|(interaction, action)| {
-        (action.is_some() || menu.open) && *interaction != Interaction::None
-    });
+    let pointer_over = areas
+        .iter()
+        .any(|(interaction, _)| *interaction != Interaction::None);
     if menu.pointer_over != pointer_over {
         menu.pointer_over = pointer_over;
     }
@@ -318,6 +370,8 @@ fn input(
                 session.choose_building(*kind);
                 menu.open = false;
             }
+            Some(Action::Upgrade) => session.upgrade_building(),
+            Some(Action::Repair) => session.repair_building(),
             None => (),
         }
     }
@@ -347,7 +401,7 @@ fn update_palette(
         let selected = match action {
             Action::Toggle => menu.open,
             Action::Category(category) => menu.category == *category,
-            Action::Select(_) => false,
+            Action::Select(_) | Action::Upgrade | Action::Repair => false,
         };
         let next = if selected || *interaction != Interaction::None {
             ACTIVE
@@ -385,4 +439,73 @@ fn update_stocks(
         stocks[10],
         stocks[8],
     );
+}
+
+type InspectionState = (u64, Option<crate::session::BuildingKey>, &'static str, bool);
+
+fn update_inspector(
+    session: Option<NonSend<Session>>,
+    menu: Res<ConstructionMenu>,
+    help: Res<HelpState>,
+    panel: Option<Single<&mut Node, With<Inspector>>>,
+    text: Option<Single<&mut Text, With<InspectionText>>>,
+    mut previous: Local<Option<InspectionState>>,
+) {
+    let (Some(session), Some(mut panel), Some(mut text)) = (session, panel, text) else {
+        return;
+    };
+    let state = (
+        session.revision(),
+        session.selected(),
+        session.building_notice(),
+        menu.open || help.is_open(),
+    );
+    if *previous == Some(state) {
+        return;
+    }
+    *previous = Some(state);
+    panel.display = Display::None;
+    if state.3 {
+        return;
+    }
+    let (Some(key), Some((index, tier))) = (state.1, session.inspect_building()) else {
+        return;
+    };
+    panel.display = Display::Flex;
+    let definition = &menu.definitions[usize::from(key.kind)];
+    let health = session.world().building_health();
+    let at = index as usize * 3;
+    let mut label = format!(
+        "{} | Tier {}\nCondition {:.0}/{:.0}",
+        definition.name,
+        tier + 1,
+        health[at],
+        health[at + 1],
+    );
+    if tier < definition.max_tier {
+        let cost = game_core::upgrade_cost_flat(key.kind, tier + 1);
+        add_cost(&mut label, "Upgrade", &cost);
+    }
+    if health[at] < health[at + 1] - 0.5 {
+        let repair = session.world().repair_cost(index);
+        add_cost(&mut label, "Repair", &repair);
+    }
+    if !state.2.is_empty() {
+        label.push('\n');
+        label.push_str(state.2);
+    }
+    text.0 = label;
+}
+
+fn add_cost(label: &mut String, operation: &str, cost: &[i32]) {
+    if cost.is_empty() {
+        return;
+    }
+    label.push_str(&format!(
+        "\n{operation} {}",
+        cost.chunks_exact(2)
+            .map(|pair| format!("{} {}", pair[1], RESOURCES[pair[0] as usize]))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
 }

@@ -50,6 +50,8 @@ pub struct Session {
     revision: u64,
     build: Option<BuildSelection>,
     placement_result: Option<i32>,
+    selected: Option<BuildingKey>,
+    building_notice: &'static str,
     foundation: Option<(Vec2, Vec2)>,
     kind: WorldKind,
     running: bool,
@@ -68,6 +70,8 @@ impl Session {
             revision: 0,
             build: None,
             placement_result: None,
+            selected: None,
+            building_notice: "",
             foundation: None,
             running: false,
             save,
@@ -105,6 +109,82 @@ impl Session {
     pub(crate) fn choose_building(&mut self, kind: u8) {
         self.build = Some(BuildSelection { kind, rotation: 0 });
         self.placement_result = None;
+        self.selected = None;
+        self.building_notice = "";
+    }
+
+    pub(crate) fn selected(&self) -> Option<BuildingKey> {
+        self.selected
+    }
+
+    pub(crate) fn building_notice(&self) -> &'static str {
+        self.building_notice
+    }
+
+    pub(crate) fn inspect_building(&self) -> Option<(u32, u8)> {
+        let selected = self.selected?;
+        self.world
+            .buildings_flat()
+            .chunks_exact(10)
+            .enumerate()
+            .find(|(_, building)| BuildingKey::of(building) == selected)
+            .map(|(index, building)| (index as u32, building[1] as u8))
+    }
+
+    fn select_building(&mut self, at: Vec2) {
+        self.selected = self
+            .world
+            .buildings_flat()
+            .chunks_exact(10)
+            .filter_map(|building| {
+                let key = BuildingKey::of(building);
+                let radius = footprint_of(key.kind, building[1] as u8);
+                let distance = at.distance_squared(key.at);
+                (distance <= radius * radius).then_some((key, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(key, _)| key);
+        self.building_notice = "";
+    }
+
+    pub(crate) fn upgrade_building(&mut self) {
+        let (Some(key), Some((index, tier))) = (self.selected, self.inspect_building()) else {
+            return;
+        };
+        let result = self.world.upgrade(index);
+        self.building_notice = match result {
+            0 => "Upgraded",
+            -3 => "A neighbour blocks the upgrade",
+            -6 => "Insufficient resources",
+            -10 => "Highest tier reached",
+            -14 => "The building is on fire",
+            -31 => "This house needs more village services",
+            -104 => "Available after the battle",
+            _ => "Upgrade unavailable",
+        };
+        if result == 0 {
+            self.revision += 1;
+            let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+            self.changed_foundation(key.kind, tier + 1, key.at - origin);
+        }
+    }
+
+    pub(crate) fn repair_building(&mut self) {
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        let result = self.world.repair(index);
+        self.building_notice = match result {
+            0 => "Repaired",
+            -6 => "Insufficient resources",
+            -14 => "The building is on fire",
+            -15 => "Already in good condition",
+            -104 => "Available after the battle",
+            _ => "Repair unavailable",
+        };
+        if result == 0 {
+            self.revision += 1;
+        }
     }
 
     pub(crate) fn take_foundation(&mut self) -> Option<(Vec2, Vec2)> {
@@ -118,16 +198,19 @@ impl Session {
         self.placement_result = Some(placed);
         if placed >= 0 {
             self.revision += 1;
-            let position = Vec2::new(x as f32, z as f32);
-            let margin = Vec2::splat(footprint_of(build.kind, 0) * 1.8 + 10.0);
-            let (low, high) = (position - margin, position + margin);
-            self.foundation = Some(
-                self.foundation
-                    .map_or((low, high), |(previous_low, previous_high)| {
-                        (previous_low.min(low), previous_high.max(high))
-                    }),
-            );
+            self.changed_foundation(build.kind, 0, Vec2::new(x as f32, z as f32));
         }
+    }
+
+    fn changed_foundation(&mut self, kind: u8, tier: u8, position: Vec2) {
+        let margin = Vec2::splat(footprint_of(kind, tier) * 1.8 + 10.0);
+        let (low, high) = (position - margin, position + margin);
+        self.foundation = Some(
+            self.foundation
+                .map_or((low, high), |(previous_low, previous_high)| {
+                    (previous_low.min(low), previous_high.max(high))
+                }),
+        );
     }
 
     fn save(&mut self) {
@@ -148,6 +231,21 @@ impl Session {
 enum SaveStatus {
     Saved(u64),
     Failed,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct BuildingKey {
+    pub(crate) kind: u8,
+    at: Vec2,
+}
+
+impl BuildingKey {
+    fn of(building: &[f32]) -> Self {
+        Self {
+            kind: building[0] as u8,
+            at: Vec2::new(building[2], building[3]),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -182,7 +280,7 @@ fn controls(
     help: Res<crate::help::HelpState>,
     menu: Res<crate::construction::ConstructionMenu>,
 ) {
-    if help.captures_input() || menu.captures_input() {
+    if help.is_open() || menu.is_open() {
         return;
     }
     let Some(mut session) = session else { return };
@@ -226,6 +324,8 @@ fn build_controls(
     if keys.just_pressed(KeyCode::Escape) {
         session.build = None;
         session.placement_result = None;
+        session.selected = None;
+        session.building_notice = "";
     }
     if let Some(build) = session.build.as_mut()
         && keys.just_pressed(KeyCode::KeyR)
@@ -233,12 +333,16 @@ fn build_controls(
         build.rotation = (build.rotation + 1) % 8;
     }
     if mouse.just_pressed(MouseButton::Left)
-        && let Some(build) = session.build
         && let Some(cursor) = window.cursor_position()
         && let Ok(ray) = camera.0.viewport_to_world(camera.1, cursor)
         && let Some(at) = scene.ground().pick(ray)
     {
-        session.place(at, build);
+        if let Some(build) = session.build {
+            // Placement orders are relative to the village, while building records are absolute.
+            session.place(at, build);
+        } else {
+            session.select_building(at + scene.ground().origin());
+        }
     }
 }
 
