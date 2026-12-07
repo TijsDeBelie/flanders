@@ -1,4 +1,8 @@
-use bevy::prelude::*;
+use bevy::{
+    asset::{LoadState, RecursiveDependencyLoadState},
+    gltf::Gltf,
+    prelude::*,
+};
 use game_core::{GATE_HALF, World, footprint_of};
 
 use crate::{
@@ -12,7 +16,7 @@ pub struct ScenePlugin;
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, render_world)
-            .add_systems(Update, update_lod);
+            .add_systems(Update, (update_lod, spawn_authored_buildings));
     }
 }
 
@@ -27,7 +31,78 @@ pub struct WorldScene {
     centre_height: f32,
     royal: bool,
     structures: Vec<Structure>,
+    buildings: Vec<BuildingArt>,
     reference: Option<String>,
+    use_models: bool,
+}
+
+pub const MODEL_LIBRARY: &str = "flanders-models.glb";
+
+#[derive(Resource)]
+pub(crate) struct PendingModels(Handle<Gltf>);
+
+struct BuildingArt {
+    kind: u8,
+    tier: u8,
+    options: u32,
+    variant: u8,
+    damaged: bool,
+    position: Vec3,
+    yaw: f32,
+}
+
+impl BuildingArt {
+    fn select<'a>(&self, models: &'a Gltf) -> Option<&'a Handle<WorldAsset>> {
+        let exact = format!(
+            "building-{}-{}-{}-{}-{}",
+            self.kind,
+            self.tier,
+            self.options,
+            self.variant,
+            u8::from(self.damaged),
+        );
+        models.named_scenes.get(exact.as_str()).or_else(|| {
+            let default = format!("building-{}-{}-0-0-0", self.kind, self.tier);
+            models.named_scenes.get(default.as_str())
+        })
+    }
+
+    fn spawn(&self, commands: &mut Commands, palette: &ScenePalette, models: Option<&Gltf>) {
+        let transform = Transform::from_translation(self.position)
+            .with_rotation(Quat::from_rotation_y(self.yaw));
+        if let Some(model) = models.and_then(|models| self.select(models)) {
+            commands.spawn((WorldAssetRoot(model.clone()), transform));
+            return;
+        }
+        let height = match self.kind {
+            3 => 5.0 + f32::from(self.tier) * 2.0,
+            15 | 17 | 26 => 5.0 + f32::from(self.tier) * 3.0,
+            1 | 23 | 30 | 31 | 38 | 44 => 0.45,
+            _ => 2.4 + f32::from(self.tier) * 0.9,
+        };
+        let width = footprint_of(self.kind, self.tier) * 1.45;
+        let surface = if self.tier >= 2 {
+            Surface::Stone
+        } else {
+            Surface::Timber
+        };
+        let mut body = transform.with_scale(Vec3::new(width, height + 0.22, width));
+        body.translation.y += (height - 0.22) * 0.5;
+        commands.spawn((
+            Mesh3d(palette.unit_box.clone()),
+            MeshMaterial3d(palette.surfaces[surface as usize].clone()),
+            body,
+        ));
+        if matches!(self.kind, 0 | 3) {
+            let mut roof = transform.with_scale(Vec3::new(width * 1.13, 0.65, width * 1.13));
+            roof.translation.y += height + 0.325;
+            commands.spawn((
+                Mesh3d(palette.unit_box.clone()),
+                MeshMaterial3d(palette.surfaces[Surface::Tile as usize].clone()),
+                roof,
+            ));
+        }
+    }
 }
 
 struct Structure {
@@ -48,10 +123,16 @@ pub(crate) enum Surface {
 }
 
 impl WorldScene {
-    pub fn from_world(world: &World, reference: Option<String>, freeze_battle: bool) -> Self {
+    pub fn from_world(
+        world: &World,
+        reference: Option<String>,
+        freeze_battle: bool,
+        use_models: bool,
+    ) -> Self {
         let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
         let ground = Ground::new(world, origin);
         let mut structures = Vec::new();
+        let mut buildings = Vec::new();
         let mut add_box = |at: Vec2, ground: f32, size: Vec3, yaw: f32, material| {
             let at = at - origin;
             structures.push(Structure {
@@ -61,46 +142,34 @@ impl WorldScene {
                 material,
             });
         };
-        let flat = world.buildings_flat();
-        let walls = world.wall_geometry();
-        let shut = world.gates_shut_flat();
         if reference.is_none() {
-            for b in flat.chunks_exact(10) {
+            let flat = world.buildings_flat();
+            let walls = world.wall_geometry();
+            let shut = world.gates_shut_flat();
+            let options = world.options_flat();
+            let health = world.building_health();
+            for (index, b) in flat.chunks_exact(10).enumerate() {
                 let (kind, tier) = (b[0] as u8, b[1] as u8);
                 if matches!(kind, 2 | 21 | 22 | 24 | 32 | 33 | 34 | 37) {
                     continue;
                 }
-                let radius = footprint_of(kind, tier);
-                let at = Vec2::new(b[2], b[3]);
-                let yaw = b[4] * std::f32::consts::FRAC_PI_4;
-                let height = match kind {
-                    3 => 5.0 + tier as f32 * 2.0,
-                    15 | 17 | 26 => 5.0 + tier as f32 * 3.0,
-                    1 | 23 | 30 | 31 | 38 | 44 => 0.45,
-                    _ => 2.4 + tier as f32 * 0.9,
+                let [hp, max, burning] = health[3 * index..3 * index + 3] else {
+                    unreachable!("the health array has three values per building");
                 };
-                let width = radius * 1.45;
-                let surface = if tier >= 2 {
-                    Surface::Stone
-                } else {
-                    Surface::Timber
-                };
-                add_box(
-                    at,
-                    b[5] - 0.22,
-                    Vec3::new(width, height + 0.22, width),
-                    yaw,
-                    surface,
-                );
-                if kind == 0 || kind == 3 {
-                    add_box(
-                        at,
-                        b[5] + height,
-                        Vec3::new(width * 1.13, 0.65, width * 1.13),
-                        yaw,
-                        Surface::Tile,
-                    );
-                }
+                let variant = ((f64::from(b[2]) * 7.3 + f64::from(b[3]) * 13.1)
+                    .abs()
+                    .floor() as u64
+                    % 4) as u8;
+                let at = Vec2::new(b[2], b[3]) - origin;
+                buildings.push(BuildingArt {
+                    kind,
+                    tier,
+                    options: options[index],
+                    variant,
+                    damaged: burning > 0.0 || (max > 0.0 && hp < max * 0.4),
+                    position: Vec3::new(at.x, b[5], at.y),
+                    yaw: b[4] * std::f32::consts::FRAC_PI_4,
+                });
             }
             for run in walls.0 {
                 let (a, b) = (Vec2::new(run.ax, run.ay), Vec2::new(run.bx, run.by));
@@ -192,7 +261,9 @@ impl WorldScene {
             centre_height: world.height_at(origin.x, origin.y),
             royal: !world.royal_status().is_empty(),
             structures,
+            buildings,
             reference,
+            use_models,
         }
     }
 
@@ -289,10 +360,18 @@ fn render_world(
     if let Some(path) = &scene.reference {
         commands.spawn(WorldAssetRoot(server.load(format!("{path}#Scene0"))));
     }
-    commands.insert_resource(ScenePalette {
+    let palette = ScenePalette {
         unit_box,
         surfaces: palette,
-    });
+    };
+    if scene.use_models {
+        commands.insert_resource(PendingModels(server.load(MODEL_LIBRARY)));
+    } else {
+        for building in &scene.buildings {
+            building.spawn(&mut commands, &palette, None);
+        }
+    }
+    commands.insert_resource(palette);
     commands.spawn((
         DirectionalLight {
             color: Color::linear_rgb(1.0, 0.965, 0.9),
@@ -309,6 +388,33 @@ fn render_world(
     ));
 }
 
+fn spawn_authored_buildings(
+    mut commands: Commands,
+    pending: Option<Res<PendingModels>>,
+    server: Res<AssetServer>,
+    assets: Res<Assets<Gltf>>,
+    scene: Res<WorldScene>,
+    palette: Res<ScenePalette>,
+) {
+    let Some(pending) = pending else { return };
+    let id = pending.0.id();
+    let model = match (
+        server.load_state(id),
+        server.recursive_dependency_load_state(id),
+    ) {
+        (LoadState::Loaded, RecursiveDependencyLoadState::Loaded) => assets.get(&pending.0),
+        (LoadState::Failed(error), _) | (_, RecursiveDependencyLoadState::Failed(error)) => {
+            warn!("Could not load {MODEL_LIBRARY}: {error}");
+            None
+        }
+        _ => return,
+    };
+    for building in &scene.buildings {
+        building.spawn(&mut commands, &palette, model);
+    }
+    commands.remove_resource::<PendingModels>();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,7 +428,7 @@ mod tests {
             world.royal_step();
         }
         let restored = world_restore(&world.snapshot()).unwrap();
-        let scene = WorldScene::from_world(&restored, None, true);
+        let scene = WorldScene::from_world(&restored, None, true, false);
         assert!(scene.is_royal());
         assert!(scene.ground.tile_count() > 1);
         assert!(

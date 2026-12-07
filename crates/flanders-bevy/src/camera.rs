@@ -11,7 +11,7 @@ use bevy::{
     world_serialization::WorldInstance,
 };
 
-use crate::scene::{Graphics, WorldScene};
+use crate::scene::{Graphics, PendingModels, WorldScene};
 
 pub struct OrbitPlugin;
 
@@ -135,6 +135,7 @@ fn orbit(
 fn sample_benchmark(
     mut commands: Commands,
     benchmark: Option<ResMut<Benchmark>>,
+    models: Option<Res<PendingModels>>,
     time: Res<Time<Real>>,
     server: Res<AssetServer>,
     scenes: Query<(&WorldAssetRoot, Option<&WorldInstance>)>,
@@ -145,7 +146,7 @@ fn sample_benchmark(
     let Some(mut benchmark) = benchmark else {
         return;
     };
-    if benchmark.samples.len() == benchmark.frames {
+    if models.is_some() || benchmark.samples.len() == benchmark.frames {
         return;
     }
     for (scene, instance) in &scenes {

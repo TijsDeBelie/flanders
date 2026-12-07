@@ -173,6 +173,20 @@ fn snapshot_id(bytes: &[u8]) -> u64 {
     })
 }
 
+fn asset_directory() -> Result<PathBuf, String> {
+    let cwd = env::current_dir().map_err(|error| error.to_string())?;
+    if let Some(path) = env::var_os("FLANDERS_ASSETS") {
+        return Ok(cwd.join(path));
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(parent) = exe.parent()
+        && parent.join("assets").is_dir()
+    {
+        return Ok(parent.join("assets"));
+    }
+    Ok(cwd.join("assets"))
+}
+
 fn run() -> Result<(), String> {
     let Some(options) = Options::parse()? else {
         println!(
@@ -199,9 +213,7 @@ fn run() -> Result<(), String> {
     let state_hash = world.state_hash();
     let tick = world.tick();
     let buildings = world.building_count();
-    let assets = env::current_dir()
-        .map_err(|error| error.to_string())?
-        .join(env::var_os("FLANDERS_ASSETS").unwrap_or_else(|| "assets".into()));
+    let assets = asset_directory()?;
     let name = format!("flanders-{:016x}.glb", snapshot_id(&bytes));
     let reference = options
         .reference
@@ -212,7 +224,8 @@ fn run() -> Result<(), String> {
         }
         println!("reference={path}");
     }
-    let scene = scene::WorldScene::from_world(&world, reference, !options.live);
+    let use_models = reference.is_none() && assets.join(scene::MODEL_LIBRARY).is_file();
+    let scene = scene::WorldScene::from_world(&world, reference, !options.live, use_models);
     println!(
         "tick={tick} state_hash={state_hash} buildings={buildings} reference_name={name} world_ms={:.1} scene_data_ms={:.1}",
         loaded.as_secs_f64() * 1000.0,

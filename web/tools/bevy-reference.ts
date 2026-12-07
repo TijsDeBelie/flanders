@@ -19,6 +19,15 @@ const STEP = 2.5;
 const GRID = 2 * TERRAIN_HALF / STEP + 1;
 const WALL_OR_GROUND = new Set([2, 21, 22, 24, 32, 33, 34, 37, 38]);
 
+function buildingKey(kind: number, tier: number, opts: number, variant: number, damaged: boolean) {
+  return `building-${kind}-${tier}-${opts}-${variant}-${Number(damaged)}`;
+}
+
+function isDamaged(health: Float32Array, index: number) {
+  const [hp, max, burning] = health.subarray(index * 3, index * 3 + 3);
+  return burning > 0 || (max > 0 && hp < max * 0.4);
+}
+
 function snapshotId(bytes: Uint8Array): string {
   let hash = 0xcbf29ce484222325n;
   for (const byte of bytes) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
@@ -160,7 +169,7 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
     const [kind, tier, x, z, rot, pad] = flat.subarray(i * 10, i * 10 + 6);
     if (WALL_OR_GROUND.has(kind) || Math.max(Math.abs(x - originX), Math.abs(z - originZ)) > TERRAIN_HALF) continue;
     const inWall = linkedTowers.has(i), variant = Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4;
-    const damaged = health[i * 3 + 2] > 0 || (health[i * 3 + 1] > 0 && health[i * 3] < health[i * 3 + 1] * 0.4);
+    const damaged = isDamaged(health, i);
     const key = [kind, tier, options[i], variant, inWall, damaged].join('/');
     let template = templates.get(key);
     if (!template) {
@@ -197,10 +206,41 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
     root.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0x426466, roughness: 0.52, side: THREE.DoubleSide })));
   }
   addBattle(root, world, terrain, water.levelAt);
-  root.traverse(node => { node.userData = {}; });
-  prepareMaterials(root);
+  return serializeScenes([scene]);
+}
+
+/** Unpositioned templates can be reused by native saves and new worlds. */
+export async function exportModels(world: World): Promise<ArrayBuffer> {
+  const contents = new Map<string, THREE.Scene>();
+  const add = (kind: number, tier: number, opts: number, variant: number, damaged: boolean) => {
+    if (WALL_OR_GROUND.has(kind)) return;
+    const key = buildingKey(kind, tier, opts, variant, damaged);
+    if (contents.has(key)) return;
+    const scene = new THREE.Scene();
+    scene.name = key;
+    const model = buildModel(kind, tier, 0xd4af37, variant, opts);
+    if (damaged) setCharred(model, true, variant);
+    scene.add(model);
+    contents.set(key, scene);
+  };
+  for (const def of JSON.parse(catalog()) as { id: number; maxTier: number }[]) {
+    for (let tier = 0; tier <= def.maxTier; tier++) add(def.id, tier, 0, 0, false);
+  }
+  const flat = world.buildings_flat(), options = world.options_flat(), health = world.building_health();
+  for (let i = 0; i < flat.length / 10; i++) {
+    const [kind, tier, x, z] = flat.subarray(i * 10, i * 10 + 4);
+    add(kind, tier, options[i], Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4, isDamaged(health, i));
+  }
+  return serializeScenes([...contents.values()]);
+}
+
+async function serializeScenes(scenes: THREE.Scene[]): Promise<ArrayBuffer> {
+  const exporterRoot = new THREE.Group();
+  for (const scene of scenes) exporterRoot.add(scene);
+  exporterRoot.traverse(node => { node.userData = {}; });
+  prepareMaterials(exporterRoot);
   const welded = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
-  root.traverse(node => {
+  exporterRoot.traverse(node => {
     if (!(node instanceof THREE.Mesh) || node.geometry.index) return;
     const source = node.geometry;
     let mesh = welded.get(source);
@@ -210,7 +250,7 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
     }
     node.geometry = mesh;
   });
-  const result = await new GLTFExporter().parseAsync(scene, { binary: true });
+  const result = await new GLTFExporter().parseAsync(scenes, { binary: true });
   if (!(result instanceof ArrayBuffer)) throw new Error('Expected binary glTF output');
   return result;
 }
@@ -223,17 +263,18 @@ form.onsubmit = async event => {
   const values = new FormData(form);
   const file = values.get('snapshot');
   submit.disabled = true;
-  status.textContent = 'Building the reference scene…';
+  const models = values.get('mode') === 'models';
+  status.textContent = models ? 'Building the model library…' : 'Building the reference scene…';
   let world: World | undefined;
   try {
     await init();
     const bytes = file instanceof File && file.size ? new Uint8Array(await file.arrayBuffer()) : undefined;
     world = bytes ? world_restore(bytes) : World.new_royal_city(BigInt(String(values.get('seed'))));
     if (!world) throw new Error('Invalid Rust snapshot');
-    const data = await exportReference(world);
+    const data = models ? await exportModels(world) : await exportReference(world);
     const url = URL.createObjectURL(new Blob([data], { type: 'model/gltf-binary' }));
     const anchor = document.createElement('a');
-    anchor.download = `flanders-${snapshotId(bytes ?? world.snapshot())}.glb`;
+    anchor.download = models ? 'flanders-models.glb' : `flanders-${snapshotId(bytes ?? world.snapshot())}.glb`;
     anchor.href = url;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 120_000);
