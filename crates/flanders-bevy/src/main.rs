@@ -7,6 +7,7 @@ mod grass;
 mod ground_material;
 mod help;
 mod orders;
+mod peer;
 mod rain;
 mod scene;
 mod session;
@@ -243,10 +244,16 @@ fn asset_directory() -> Result<PathBuf, String> {
 }
 
 fn run() -> Result<(), String> {
+    if let Some(result) = peer::dispatch(&env::args().skip(1).collect::<Vec<_>>()) {
+        return result;
+    }
     let Some(options) = Options::parse()? else {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH"
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH\n\
+             Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
+                          --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
+                          --peer-receive ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT OUTPUT"
         );
         return Ok(());
     };

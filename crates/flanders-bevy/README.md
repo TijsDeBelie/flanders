@@ -71,3 +71,18 @@ node web/tools/bevy-assets.mjs target/release/assets http://127.0.0.1:5173/
 Distribute the executable together with that `assets` directory. The installed game reads those assets offline. Pass a snapshot as the third script argument to include its building variants.
 
 Use the same snapshot for reference comparisons across targets. Matching replay and generation hashes across supported native targets remains a release requirement. The viewer's native siege snapshot round-trips with the same hash.
+
+## Direct native peer replay
+
+Two native processes can authenticate each other, exchange a signed command history, replay it from an identical village checkpoint, and check the exact resulting state hash. The peer receiver writes the result as a new snapshot. This exercises the transport and deterministic replay. Live village synchronization, diplomacy and discovery remain open.
+
+Create a separate identity for each peer. Exchange the printed public keys and keep the identity files on their own machines. Enter the remote peer's printed public key in each command.
+
+```sh
+flanders-bevy --create-peer-key receiver.pkcs8
+flanders-bevy --create-peer-key sender.pkcs8
+flanders-bevy --peer-receive 127.0.0.1:29142 receiver.pkcs8 "$SENDER_PUBLIC" village.snapshot received.snapshot
+flanders-bevy --peer-send 127.0.0.1:29142 sender.pkcs8 "$RECEIVER_PUBLIC" village.snapshot orders.json 64
+```
+
+Run the receiver and sender in separate terminals. The example uses loopback. The sender takes decoded native gameplay orders with sequence numbers starting at zero and absolute ticks. The final argument is the number of ticks to replay from the shared checkpoint. The receiver checks the protocol and game rules, uses a fresh challenge for each connection, and verifies the signed history before applying it.

@@ -72,6 +72,16 @@ pub fn replace_snapshot(path: &Path, snapshot: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Publish without replacing a file another peer or process already wrote.
+pub fn publish_checkpoint(path: &Path, snapshot: &[u8]) -> io::Result<()> {
+    let (temporary, mut file) = temporary_file(path)?;
+    let written = file.write_all(snapshot).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::hard_link(&temporary, path));
+    let _ = fs::remove_file(temporary);
+    result
+}
+
 fn temporary_file(path: &Path) -> io::Result<(PathBuf, File)> {
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "expected a snapshot file name")

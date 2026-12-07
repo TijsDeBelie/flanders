@@ -868,6 +868,65 @@ pub fn parse_signed(text: &str, position: usize, epoch: u32) -> Result<Entry, St
     Ok(order)
 }
 
+/// Accept the order subset that the native controls can emit.
+pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
+    let order = parse_signed(text, position, 0)?;
+    let index = |idx| idx < 100_000;
+    let coordinate = |n: f32| n.is_finite() && n.abs() <= 3000.0;
+    let valid = match &order.order {
+        Order::Place { kind, x, y, rot, h } => {
+            *kind < 52
+                && x.unsigned_abs() <= 3000
+                && y.unsigned_abs() <= 3000
+                && *rot < 8
+                && h.is_none()
+        }
+        Order::Upgrade { idx, kind } => index(*idx) && kind.is_none(),
+        Order::Repair { idx } | Order::Recall { idx } | Order::Halt { idx } => index(*idx),
+        Order::Gate { idx, kind } => index(*idx) && matches!(kind, Some(0 | 1)),
+        Order::Train { kind, x } | Order::Untrain { kind, x } => *kind < 6 && (1..=100).contains(x),
+        Order::Form { units } => units.len() == 6 && units.iter().all(|count| *count <= 100_000),
+        Order::March {
+            idx,
+            x,
+            y,
+            to,
+            ax,
+            ay,
+        } => {
+            index(*idx)
+                && coordinate(*x)
+                && coordinate(*y)
+                && to.is_none()
+                && ax.is_none()
+                && ay.is_none()
+        }
+        Order::Realm {
+            kind: Some(kind),
+            idx,
+        } => match kind {
+            6 => idx.is_some_and(|value| (0..=3).contains(&value)),
+            8 => *idx == Some(1),
+            9 => *idx == Some(0),
+            _ => false,
+        },
+        Order::Bishop { kind } => *kind <= 1,
+        Order::Crown {
+            kind: Some(2),
+            idx: None,
+            x: None,
+            y: None,
+            rot: None,
+            ax: None,
+        } => true,
+        _ => false,
+    };
+    if order.n as usize != position || !valid {
+        return Err(format!("invalid native peer order {}", position + 1));
+    }
+    Ok(order)
+}
+
 fn tag_of(public_key: &str) -> i32 {
     let tag = public_key.encode_utf16().fold(7i64, |tag, char| {
         (tag * 31 + i64::from(char)) % 2_147_483_000
