@@ -50,6 +50,11 @@ try {
     Array.from({ length: 8 }, (_, kind) => scenes.has(`unit-${side}-${kind}`)).every(Boolean))) {
     throw new Error('The export is missing building or army templates');
   }
+  for (const kind of [0, 1, 2]) for (const level of [0, 1, 2]) {
+    if (!manifest.nodes.some(node => node.name === `tree-${kind}-${level}` && Number.isInteger(node.mesh))) {
+      throw new Error('The export is missing tree mesh templates');
+    }
+  }
   const destination = join(output, 'flanders-models.glb');
   await rename(file, destination);
   console.log(`Wrote ${destination} with ${scenes.size} model templates`);

@@ -109,6 +109,18 @@ function treeSilhouette(type: number) {
   return compactTree([trunk, ...finishFoliage(parts, new THREE.Vector3(0, pine ? 3.3 : 4.15, 0), oak ? 2.7 : 2.3, pine ? 0.6 : 2.2, 6.0, 1)]);
 }
 
+/** The original three species and detail levels, used by the native asset export. */
+export function treeModelTemplates() {
+  const textured = new THREE.MeshStandardMaterial({ vertexColors: true, map: foliageTexture(), roughness: 1 });
+  const plain = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  return [conifer, oak, birch].flatMap((detail, type) =>
+    [detail(), distantTree(type), treeSilhouette(type)].map((geometry, level) => {
+      const mesh = new THREE.Mesh(geometry, level === 0 ? textured : plain);
+      mesh.name = `tree-${type}-${level}`;
+      return mesh;
+    }));
+}
+
 export class Forest {
   group = new THREE.Group();
   private tiles = new Map<number, Tile>();

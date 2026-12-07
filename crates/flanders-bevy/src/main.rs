@@ -1,6 +1,7 @@
 mod atmosphere;
 mod backup;
 mod camera;
+mod forest;
 mod grass;
 mod ground_material;
 mod help;
@@ -291,7 +292,7 @@ fn run() -> Result<(), String> {
         }
         println!("reference={path}");
     }
-    let use_models = reference.is_none() && assets.join(scene::MODEL_LIBRARY).is_file();
+    let use_models = assets.join(scene::MODEL_LIBRARY).is_file();
     let mut scene = scene::WorldScene::from_world(&world, reference, !options.live, use_models);
     if !options.inspect {
         scene.extend_horizon(&world);
@@ -346,6 +347,7 @@ fn run() -> Result<(), String> {
             ground_material::GroundMaterialPlugin,
             atmosphere::AtmospherePlugin,
             grass::GrassPlugin,
+            forest::ForestPlugin,
             rain::RainPlugin,
             water::WaterPlugin,
             scene::ScenePlugin,

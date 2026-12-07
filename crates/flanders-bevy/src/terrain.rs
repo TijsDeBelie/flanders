@@ -17,6 +17,7 @@ const DISTANT_INNER: usize = 4 * TILE;
 const DISTANT_END: usize = DISTANT_INNER + (GRID - 1) / 4;
 pub const RADIUS: f32 = (GRID - 1) as f32 * STEP * 0.5;
 
+#[derive(Clone)]
 pub struct Ground {
     origin: Vec2,
     corner: Vec2,
@@ -139,8 +140,8 @@ impl Ground {
         }
     }
 
-    fn height(&self, point: Vec2) -> Option<f32> {
-        let grid = (point + self.origin - self.corner) / STEP;
+    pub(crate) fn height(&self, point: Vec2) -> Option<f32> {
+        let grid = (point + self.origin - self.corner) / self.step;
         if grid.min_element() < 0.0 || grid.max_element() >= (GRID - 1) as f32 {
             return None;
         }

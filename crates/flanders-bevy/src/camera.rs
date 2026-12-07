@@ -137,10 +137,11 @@ fn orbit(
     *transform = orbit.transform();
 }
 
-fn sample_benchmark(
+pub(crate) fn sample_benchmark(
     mut commands: Commands,
     benchmark: Option<ResMut<Benchmark>>,
     models: Option<Res<PendingModels>>,
+    forest: Option<Res<crate::forest::PendingForest>>,
     time: Res<Time<Real>>,
     server: Res<AssetServer>,
     scenes: Query<(&WorldAssetRoot, Option<&WorldInstance>)>,
@@ -151,7 +152,7 @@ fn sample_benchmark(
     let Some(mut benchmark) = benchmark else {
         return;
     };
-    if models.is_some() || benchmark.samples.len() == benchmark.frames {
+    if models.is_some() || forest.is_some() || benchmark.samples.len() == benchmark.frames {
         return;
     }
     for (scene, instance) in &scenes {

@@ -41,6 +41,7 @@ pub struct Graphics {
 pub struct WorldScene {
     ground: Ground,
     distant_ground: Option<Ground>,
+    forest: Option<crate::forest::PendingForest>,
     clearance: Clearance,
     centre_height: f32,
     royal: bool,
@@ -340,6 +341,7 @@ impl WorldScene {
         Self {
             ground,
             distant_ground: None,
+            forest: None,
             clearance: Clearance::new(world),
             centre_height: world.height_at(origin.x, origin.y),
             royal: !world.royal_status().is_empty(),
@@ -357,7 +359,15 @@ impl WorldScene {
         &self.ground
     }
     pub fn extend_horizon(&mut self, world: &World) {
-        self.distant_ground = Some(self.ground.distant(world));
+        let distant = self.ground.distant(world);
+        if self.use_models {
+            self.forest = Some(crate::forest::PendingForest::new(
+                world,
+                &self.ground,
+                &distant,
+            ));
+        }
+        self.distant_ground = Some(distant);
     }
     pub(crate) fn clearance(&self) -> &Clearance {
         &self.clearance
@@ -476,6 +486,9 @@ fn render_world(
     };
     let mut views = BuildingViews::default();
     if scene.use_models {
+        if let Some(forest) = scene.forest.take() {
+            commands.insert_resource(forest);
+        }
         commands.insert_resource(PendingModels(server.load(MODEL_LIBRARY)));
     } else {
         views.update(

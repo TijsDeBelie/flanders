@@ -12,6 +12,7 @@ import { ROAD_MATERIALS, roadPixels } from '../src/render/roadlook';
 import { Spans } from '../src/render/spans';
 import { Walls } from '../src/render/walls';
 import type { Terrain } from '../src/render/terrain';
+import { treeModelTemplates } from '../src/render/trees';
 import { wallTowers } from '../src/render/wallgraph';
 
 const TERRAIN_HALF = 520;
@@ -267,6 +268,12 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
     crowd.end();
     scene.add(army.group);
     bakeCrowd(scene, crowd, true);
+    contents.set(scene.name, scene);
+  }
+  for (const tree of treeModelTemplates()) {
+    const scene = new THREE.Scene();
+    scene.name = tree.name;
+    scene.add(tree);
     contents.set(scene.name, scene);
   }
   return serializeScenes([...contents.values()]);

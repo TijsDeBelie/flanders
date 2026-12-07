@@ -78,7 +78,34 @@ impl Clearance {
         }
     }
 
-    fn blocked(&self, point: Vec2) -> bool {
+    pub(crate) fn for_trees(world: &World) -> Self {
+        let mut masks = Self::new(world);
+        for clearings in [world.felled_flat(), world.scorch_flat()] {
+            for disc in clearings.chunks_exact(3) {
+                let centre = Vec2::new(disc[0], disc[1]);
+                masks.add(Mask {
+                    a: centre,
+                    b: centre,
+                    radius: disc[2],
+                });
+            }
+        }
+        for rock in world
+            .deposits_flat()
+            .chunks_exact(5)
+            .filter(|rock| rock[4] > 0.0)
+        {
+            let centre = Vec2::new(rock[1], rock[2]);
+            masks.add(Mask {
+                a: centre,
+                b: centre,
+                radius: 5.0,
+            });
+        }
+        masks
+    }
+
+    pub(crate) fn blocked(&self, point: Vec2) -> bool {
         self.cells
             .get(&cell(point))
             .is_some_and(|masks| masks.iter().any(|mask| mask.covers(point)))
