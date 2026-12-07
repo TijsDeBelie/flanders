@@ -14,6 +14,8 @@ cargo run -p flanders-bevy --release -- --village 0 --live
 
 Hold the right mouse button to orbit. Use the wheel to zoom and WASD or a middle-button drag to pan. `--inspect` works without a window or GPU and prints the state hash, building count and CPU time for world loading and scene extraction.
 
+Click **?** or press F1 to open the glossary. Type a medieval term, use Up and Down to browse results, and press Esc to return to the game. The browser and desktop use the same definitions and search aliases.
+
 Use `--snapshot path/to/world.snapshot --advance 1 --inspect` to check a single simulation tick. After building both Rust targets, run `node web/tools/bevy-replay.mjs target/release/flanders-bevy siege.snapshot 192` to compare each tick and report the first divergent state section. The `flanders` and seed 1337 sieges restored at tick 8 match at every checkpoint through tick 200. Native Crown city generation also matches the Wasm build for seeds 1, 1337 and 24718116680949. These checks cover Linux x86-64 and Wasm on shared fixtures.
 
 Use `--orders path/to/orders.json --advance 64` with a village snapshot to replay local commands before opening the window or writing a new snapshot. The file is a JSON array of decoded commands with the browser's `op`, `tick`, and `n` fields. Ticks are absolute and sequence numbers must increase. Commands scheduled for the last requested tick are applied before writing the snapshot. Add the same trusted fixture file as the fourth argument to `bevy-replay.mjs` to compare the command history against the browser reducer.

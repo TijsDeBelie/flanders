@@ -1,0 +1,222 @@
+[
+  {
+    "term": "Aid",
+    "aliases": "demand ransom dowry knighting",
+    "meaning": "A payment a lord can ask of vassals after a defeat, a rise in title, or a marriage."
+  },
+  {
+    "term": "Arbitration",
+    "aliases": "ruling justice",
+    "meaning": "A lord’s ruling in a dispute between vassals. In Flanders, the ruling gives them a period of peace."
+  },
+  {
+    "term": "Bailiff",
+    "aliases": "runaways reclaim",
+    "meaning": "A lord’s officer. Send one from the Manor panel to ask a chartered town to return runaway villeins."
+  },
+  {
+    "term": "Bishop",
+    "aliases": "Church piety ecclesiastical",
+    "meaning": "The Church’s authority. Chapels, abbey tithes and the piety charter improve his opinion. A village with a piety charter and good standing can offer him homage."
+  },
+  {
+    "term": "Boon-work",
+    "aliases": "labor labour harvest",
+    "meaning": "Extra work a lord calls in summer or autumn. It improves harvest output and can raise grievances."
+  },
+  {
+    "term": "Castle-guard",
+    "aliases": "garrison guest",
+    "meaning": "Military service guarding a lord’s castle. A guest army under castle-guard terms musters near a standing tower when one is available."
+  },
+  {
+    "term": "Charter",
+    "aliases": "piety market title town",
+    "meaning": "A privilege granted by a ruler. A higher title lets you grant more charters. A market charter lets your village shelter runaways as free tenants."
+  },
+  {
+    "term": "Commutation",
+    "aliases": "labor labour statute plague",
+    "meaning": "Changing labour service into rent. After a plague, tenants may ask to commute their duties or raise wages."
+  },
+  {
+    "term": "Crown",
+    "aliases": "king royal titles renown",
+    "meaning": "The king and his authority. The Crown grants titles and licences, asks for tribute, and trades by cart from the royal city."
+  },
+  {
+    "term": "Custom of the manor",
+    "aliases": "manor grievance revolt",
+    "meaning": "The customary level of labour and dues. Raising either above custom increases grievances and can lead to flight or revolt."
+  },
+  {
+    "term": "Defiance",
+    "aliases": "diffidatio herald honour lawful war",
+    "meaning": "A formal renunciation of a bond. A herald carries it to the other village. War can follow lawfully once a day has passed, and defiance without cause can cost honour."
+  },
+  {
+    "term": "Demesne",
+    "aliases": "domain farm land",
+    "meaning": "The share of farmland worked for the lord. Increasing it makes farms work faster, lowers tenant rent and can increase grievances."
+  },
+  {
+    "term": "Dowry",
+    "aliases": "marriage wedding gold",
+    "meaning": "Wealth transferred between houses on marriage. Married villages can send a gold dowry from the Feudal realm panel."
+  },
+  {
+    "term": "Dues",
+    "aliases": "merchet heriot mill fee oven fee banalités",
+    "meaning": "Payments tenants owe. Merchet is a marriage fee, heriot is paid at death, and mill and oven fees are paid for using the lord’s facilities."
+  },
+  {
+    "term": "Enfeoff",
+    "aliases": "enfeoffment knight fee",
+    "meaning": "Grant land in return for service. Enfeoffing a knight trades a Manor House’s grain income for a knight and four retainers."
+  },
+  {
+    "term": "Escheat",
+    "aliases": "inheritance restart revert",
+    "meaning": "Land reverting to its lord. When a vassal restarts their village, its grants return to the former lord."
+  },
+  {
+    "term": "Excommunication",
+    "aliases": "penance Church honour",
+    "meaning": "A penalty from the bishop for treacherous war against kin or an ecclesiastical vassal when his opinion is low. Chapels stop giving happiness, and other villages think less of you. Penance lifts it."
+  },
+  {
+    "term": "Fealty",
+    "aliases": "oath loyalty allegiance",
+    "meaning": "The oath of loyalty a vassal gives to a lord. Keeping feudal obligations can improve honour and opinion."
+  },
+  {
+    "term": "Felony and forfeiture",
+    "aliases": "forfeit treachery oath revoke",
+    "meaning": "A grave breach of fealty can give the lord grounds to revoke a title. Repeated refusals of service or breaches of a ruling can qualify."
+  },
+  {
+    "term": "Fief",
+    "aliases": "manor house tower house holding land",
+    "meaning": "Land held from a lord. After clearing a camp, a Manor House provides grain or a Tower House watches the area. A lord may grant a holding to a vassal."
+  },
+  {
+    "term": "Free tenant",
+    "aliases": "freeman villein rent",
+    "meaning": "A villager who pays rent and is free to leave. A villein can become a free tenant through manumission."
+  },
+  {
+    "term": "Grievances",
+    "aliases": "custom anger revolt dues",
+    "meaning": "Resentment that builds when a lord demands more than local custom allows. High grievances can lead to flight or revolt."
+  },
+  {
+    "term": "Guest army",
+    "aliases": "summons protection host ally",
+    "meaning": "Another village’s soldiers stationed with you. They eat from your stores and can help defend you. Their owner still controls their service."
+  },
+  {
+    "term": "Homage",
+    "aliases": "liege simple invitation fealty",
+    "meaning": "A formal promise of service for protection. Liege homage establishes your principal lord. Simple homage can coexist with a principal allegiance."
+  },
+  {
+    "term": "Honour",
+    "aliases": "honor reputation opinion oath",
+    "meaning": "Your public reputation. Serving a lord and keeping obligations can raise it. Broken oaths and treacherous wars lower it."
+  },
+  {
+    "term": "Hostage",
+    "aliases": "ward pledge prisoner peace",
+    "meaning": "A soldier pledged to secure a peace treaty. The host can return the soldier when peace expires. Breaking the peace can cost the hostage and honour."
+  },
+  {
+    "term": "Kinship",
+    "aliases": "marriage relatives house",
+    "meaning": "A bond between married houses and their close marriage connections. It improves opinion and gives the houses a peace that can be broken by defiance."
+  },
+  {
+    "term": "Licence to crenellate",
+    "aliases": "license crenellation castle fortification walls",
+    "meaning": "The Crown’s permission to fortify. You can buy or trade for it. Major stone defences and keeps built without it increase the Crown’s suspicion."
+  },
+  {
+    "term": "Liege and vassal",
+    "aliases": "lord fealty homage rear-vassal",
+    "meaning": "Your liege is your principal lord. A vassal owes service to a lord and can ask for protection. A rear-vassal is the vassal of your own vassal."
+  },
+  {
+    "term": "Loyalists",
+    "aliases": "royalists succession claimant crown",
+    "meaning": "Soldiers who remain loyal to the old king. A multiplayer claimant must repel two loyalist counterattacks after taking the royal keep."
+  },
+  {
+    "term": "Manor court",
+    "aliases": "courthouse hallmote fines manumission",
+    "meaning": "A local court for the manor. Build a Courthouse to hold court and free villeins through manumission."
+  },
+  {
+    "term": "Manumission",
+    "aliases": "emancipation freedom villein",
+    "meaning": "Freeing villeins so they become free tenants. The Manor panel shows the court’s price and when manumission is available."
+  },
+  {
+    "term": "Opinion",
+    "aliases": "relations diplomacy goodwill",
+    "meaning": "How one village regards another. Open its diplomacy card to see what raises or lowers it. Honour is your broader reputation."
+  },
+  {
+    "term": "Penance",
+    "aliases": "excommunication bishop Church",
+    "meaning": "A payment to the bishop that ends excommunication. The bishop’s panel shows when it is available."
+  },
+  {
+    "term": "Relief",
+    "aliases": "title payment",
+    "meaning": "A payment a vassal can send to their lord after rising in title."
+  },
+  {
+    "term": "Renown",
+    "aliases": "fame title rank",
+    "meaning": "The standing earned through growth and deeds such as clearing camps. It makes you eligible for higher titles, which a ruler must grant."
+  },
+  {
+    "term": "Royal March",
+    "aliases": "city keep siege claim",
+    "meaning": "The fortified road and royal city east of the villages. A siege proceeds ring by ring to the royal keep."
+  },
+  {
+    "term": "Royal progress",
+    "aliases": "visit feast hospitality",
+    "meaning": "The king’s tour of the realm. Villages can host the royal party and improve the Crown’s opinion with a feast."
+  },
+  {
+    "term": "Scutage",
+    "aliases": "shield money summons military service",
+    "meaning": "Gold paid instead of sending soldiers to serve a summons. It travels by cart and can be robbed on the road."
+  },
+  {
+    "term": "Summons",
+    "aliases": "muster service army",
+    "meaning": "A lord’s call for troops to serve for an agreed time. A vassal can send a guest army, pay scutage or refuse."
+  },
+  {
+    "term": "Tithe",
+    "aliases": "abbey monks Church",
+    "meaning": "A contribution paid to an abbey. It improves the monks’ goodwill and the bishop’s opinion, and can pay for healing when available."
+  },
+  {
+    "term": "Tribute",
+    "aliases": "Crown taxation tax cart",
+    "meaning": "Goods or gold a tenant of the Crown owes on a schedule. Send the carts early enough to arrive by the due date."
+  },
+  {
+    "term": "Truce of God",
+    "aliases": "Sunday holy day bishop",
+    "meaning": "A Church rule against starting hostilities on Sundays. If you observe it, breaking the truce costs honour and the bishop’s opinion."
+  },
+  {
+    "term": "Villein",
+    "aliases": "serf labour labor runaway manor",
+    "meaning": "A tenant bound to the manor who owes work and dues. High grievances can lead villeins to flee toward chartered towns."
+  }
+]

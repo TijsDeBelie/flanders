@@ -3,6 +3,7 @@ mod backup;
 mod camera;
 mod grass;
 mod ground_material;
+mod help;
 mod orders;
 mod rain;
 mod scene;
@@ -347,6 +348,7 @@ fn run() -> Result<(), String> {
             scene::ScenePlugin,
             camera::OrbitPlugin,
             session::SessionPlugin,
+            help::HelpPlugin,
         ))
         .run();
     if result.is_error() {

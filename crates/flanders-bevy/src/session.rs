@@ -155,7 +155,10 @@ impl Plugin for SessionPlugin {
         app.insert_resource(Time::<Fixed>::from_hz(TICKS_PER_SECOND))
             .add_systems(
                 PreUpdate,
-                (controls, build_controls).chain().after(InputSystems),
+                (controls, build_controls)
+                    .chain()
+                    .after(InputSystems)
+                    .after(crate::help::HelpInput),
             )
             .add_systems(FixedUpdate, step)
             .add_systems(
@@ -165,7 +168,14 @@ impl Plugin for SessionPlugin {
     }
 }
 
-fn controls(keys: Res<ButtonInput<KeyCode>>, session: Option<NonSendMut<Session>>) {
+fn controls(
+    keys: Res<ButtonInput<KeyCode>>,
+    session: Option<NonSendMut<Session>>,
+    help: Res<crate::help::HelpState>,
+) {
+    if help.captures_input() {
+        return;
+    }
     let Some(mut session) = session else { return };
     if keys.just_pressed(KeyCode::Space) {
         session.running = !session.running;
@@ -186,10 +196,11 @@ fn build_controls(
     window: Single<&Window>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     scene: Res<WorldScene>,
+    help: Res<crate::help::HelpState>,
     session: Option<NonSendMut<Session>>,
 ) {
     let Some(mut session) = session else { return };
-    if matches!(session.kind, WorldKind::RoyalCity) {
+    if help.captures_input() || matches!(session.kind, WorldKind::RoyalCity) {
         return;
     }
     for (key, kind, name) in [

@@ -6,10 +6,12 @@ publish = false
 
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = [
-    "default_app", "3d_bevy_render", "bevy_world_serialization", "bevy_winit", "multi_threaded", "std", "x11",
+    "default_app", "3d_bevy_render", "ui_bevy_render", "default_font",
+    "bevy_world_serialization", "bevy_winit", "multi_threaded", "std", "x11",
 ] }
 game-core = { path = "../game-core" }
 base64 = "0.22"
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+unicode-normalization = "0.1"

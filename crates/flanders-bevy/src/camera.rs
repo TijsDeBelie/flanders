@@ -99,6 +99,7 @@ fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>, graphics: Res<Gr
 fn orbit(
     time: Res<Time>,
     benchmark: Option<Res<Benchmark>>,
+    help: Res<crate::help::HelpState>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
@@ -108,7 +109,7 @@ fn orbit(
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;
     };
-    if benchmark.is_some() {
+    if benchmark.is_some() || help.captures_input() {
         return;
     }
     let delta = motion.delta;
