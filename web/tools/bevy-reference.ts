@@ -134,7 +134,12 @@ function addBattle(root: THREE.Group, world: World, terrain: Terrain, waterLevel
   army.draw(crowd, { x: world.origin_x(), z: world.origin_y() });
   crowd.end();
   root.add(army.group);
+  bakeCrowd(root, crowd);
+}
+
+function bakeCrowd(root: THREE.Object3D, crowd: Crowd, byMaterial = false) {
   const matrix = new THREE.Matrix4(), tint = new THREE.Color();
+  const surfaces = new Map<THREE.Material, THREE.BufferGeometry[]>();
   for (const mesh of crowd.group.children) {
     if (!(mesh instanceof THREE.InstancedMesh) || !mesh.visible || !mesh.count) continue;
     const pieces: THREE.BufferGeometry[] = [];
@@ -151,7 +156,24 @@ function addBattle(root: THREE.Group, world: World, terrain: Terrain, waterLevel
     const merged = mergeGeometries(pieces);
     if (!merged) throw new Error('Could not merge the battle reference geometry');
     pieces.forEach(piece => piece.dispose());
-    root.add(new THREE.Mesh(merged, mesh.material));
+    if (byMaterial && !Array.isArray(mesh.material)) {
+      const material = mesh.material as THREE.Material;
+      const list = surfaces.get(material) ?? [];
+      list.push(merged.index ? merged.toNonIndexed() : merged);
+      surfaces.set(material, list);
+      if (merged.index) merged.dispose();
+    } else {
+      root.add(new THREE.Mesh(merged, mesh.material));
+    }
+  }
+  for (const [material, pieces] of surfaces) {
+    const merged = pieces.length > 1 ? mergeGeometries(pieces) : pieces[0];
+    if (merged) {
+      root.add(new THREE.Mesh(merged, material));
+      if (pieces.length > 1) pieces.forEach(piece => piece.dispose());
+    } else {
+      for (const piece of pieces) root.add(new THREE.Mesh(piece, material));
+    }
   }
 }
 
@@ -230,6 +252,22 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
   for (let i = 0; i < flat.length / 10; i++) {
     const [kind, tier, x, z] = flat.subarray(i * 10, i * 10 + 4);
     add(kind, tier, options[i], Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4, isDamaged(health, i));
+  }
+  const flatGround = { walkAt: () => 0, heightAt: () => 0, renderedWaterAt: () => -0.5 } as unknown as Terrain;
+  const crowd = new Crowd();
+  for (const side of [0, 1]) for (let kind = 0; kind < 8; kind++) {
+    const scene = new THREE.Scene();
+    scene.name = `unit-${side}-${kind}`;
+    const army = new ArmyView(flatGround);
+    army.friend = 0xd4af37;
+    army.syncBattle(Float32Array.of(side, kind, 0, 0, 100, 100, 1, 0, Math.PI / 2, 0, 0, 0, 0, 0));
+    army.update(0.25);
+    crowd.begin();
+    army.draw(crowd, { x: 0, z: 0 });
+    crowd.end();
+    scene.add(army.group);
+    bakeCrowd(scene, crowd, true);
+    contents.set(scene.name, scene);
   }
   return serializeScenes([...contents.values()]);
 }

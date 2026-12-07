@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 
-use bevy::{input::InputSystems, prelude::*};
+use bevy::{gltf::Gltf, input::InputSystems, prelude::*};
 use game_core::{World, footprint_of};
 
 use crate::{
-    scene::{ScenePalette, TROOP_SIZE, TroopPose, WorldScene, battle_poses},
+    scene::{
+        ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene, battle_poses,
+    },
     storage::replace_snapshot,
 };
 
@@ -236,19 +238,26 @@ fn step(session: Option<NonSendMut<Session>>) {
 struct MovingTroop {
     from: Transform,
     to: Transform,
+    model: Option<AssetId<WorldAsset>>,
 }
 
 fn update_units(
     mut commands: Commands,
     session: Option<NonSendMut<Session>>,
     palette: Res<ScenePalette>,
+    pending: Option<Res<PendingModels>>,
+    library: Option<Res<ModelLibrary>>,
+    assets: Res<Assets<Gltf>>,
     mut units: Query<(
         &Transform,
         &mut MovingTroop,
-        &mut MeshMaterial3d<StandardMaterial>,
+        Option<&mut MeshMaterial3d<StandardMaterial>>,
     )>,
 ) {
     let Some(mut session) = session else { return };
+    if pending.is_some() {
+        return;
+    }
     let Some(frame) = session.frame.take() else {
         return;
     };
@@ -262,6 +271,7 @@ fn update_units(
         commands.entity(entity).despawn();
     }
     session.units.resize(frame.len(), None);
+    let models = library.as_ref().and_then(|library| assets.get(&library.0));
     for (entity, pose) in session.units.iter_mut().zip(frame) {
         let Some(pose) = pose else {
             if let Some(id) = entity.take() {
@@ -269,30 +279,51 @@ fn update_units(
             }
             continue;
         };
-        let to = Transform::from_translation(pose.position - origin)
-            .with_rotation(Quat::from_rotation_y(pose.yaw))
-            .with_scale(TROOP_SIZE);
+        let art = models.and_then(|models| {
+            let key = format!("unit-{}-{}", pose.side, pose.kind);
+            models.named_scenes.get(key.as_str())
+        });
+        let model = art.map(Handle::id);
+        let mut to = Transform::from_translation(pose.position - origin)
+            .with_rotation(Quat::from_rotation_y(pose.yaw));
+        if art.is_some() {
+            to.translation.y -= TROOP_SIZE.y * 0.5;
+        } else {
+            to.scale = TROOP_SIZE;
+        }
         let material = &palette.surfaces[pose.surface as usize];
-        if let Some(id) = *entity {
-            if let Ok((transform, mut troop, mut current_material)) = units.get_mut(id) {
+        if let Some(id) = *entity
+            && let Ok((transform, mut troop, current_material)) = units.get_mut(id)
+        {
+            if troop.model == model {
                 troop.from = *transform;
                 troop.to = to;
-                if current_material.0 != *material {
+                if let Some(mut current_material) = current_material
+                    && current_material.0 != *material
+                {
                     current_material.0 = material.clone();
                 }
+                continue;
             }
-        } else {
-            *entity = Some(
-                commands
-                    .spawn((
-                        Mesh3d(palette.unit_box.clone()),
-                        MeshMaterial3d(material.clone()),
-                        to,
-                        MovingTroop { from: to, to },
-                    ))
-                    .id(),
-            );
+            commands.entity(id).despawn();
         }
+        let mut unit = commands.spawn((
+            to,
+            MovingTroop {
+                from: to,
+                to,
+                model,
+            },
+        ));
+        if let Some(art) = art {
+            unit.insert(WorldAssetRoot(art.clone()));
+        } else {
+            unit.insert((
+                Mesh3d(palette.unit_box.clone()),
+                MeshMaterial3d(material.clone()),
+            ));
+        }
+        *entity = Some(unit.id());
     }
 }
 

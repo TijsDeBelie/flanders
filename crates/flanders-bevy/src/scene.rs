@@ -52,6 +52,9 @@ pub const MODEL_LIBRARY: &str = "flanders-models.glb";
 #[derive(Resource)]
 pub(crate) struct PendingModels(Handle<Gltf>);
 
+#[derive(Resource)]
+pub(crate) struct ModelLibrary(pub Handle<Gltf>);
+
 #[derive(Clone, PartialEq)]
 struct BuildingArt {
     kind: u8,
@@ -166,7 +169,6 @@ impl BuildingArt {
 struct BuildingViews {
     // Building indices shift after demolition. Keep views attached to their site and type.
     by_location: BTreeMap<(u8, u32, u32), VecDeque<(BuildingArt, Entity)>>,
-    models: Option<Handle<Gltf>>,
     revision: Option<u64>,
 }
 
@@ -363,6 +365,8 @@ pub(crate) struct TroopPose {
     pub position: Vec3,
     pub yaw: f32,
     pub surface: Surface,
+    pub side: u8,
+    pub kind: u8,
 }
 
 pub(crate) fn battle_poses(world: &World) -> Vec<Option<TroopPose>> {
@@ -376,7 +380,9 @@ pub(crate) fn battle_poses(world: &World) -> Vec<Option<TroopPose>> {
                     world.height_at(u[2], u[3]) + u[9] + TROOP_SIZE.y * 0.5,
                     u[3],
                 ),
-                yaw: -u[8],
+                yaw: std::f32::consts::FRAC_PI_2 - u[8],
+                side: u[0] as u8,
+                kind: u[1] as u8,
                 surface: if u[0] == 0.0 {
                     Surface::Defenders
                 } else {
@@ -498,7 +504,7 @@ fn spawn_authored_buildings(
         _ => return,
     };
     if model.is_some() {
-        views.models = Some(pending.0.clone());
+        commands.insert_resource(ModelLibrary(pending.0.clone()));
     }
     views.update(
         scene.buildings.iter().cloned(),
@@ -515,6 +521,7 @@ fn sync_live_buildings(
     pending: Option<Res<PendingModels>>,
     mut views: ResMut<BuildingViews>,
     assets: Res<Assets<Gltf>>,
+    library: Option<Res<ModelLibrary>>,
     scene: Res<WorldScene>,
     palette: Res<ScenePalette>,
 ) {
@@ -524,7 +531,7 @@ fn sync_live_buildings(
     }
     let world = session.world();
     let buildings = BuildingArt::from_world(world, &world.buildings_flat(), scene.ground.origin());
-    let models = views.models.as_ref().and_then(|handle| assets.get(handle));
+    let models = library.as_ref().and_then(|library| assets.get(&library.0));
     views.update(buildings, &mut commands, &palette, models);
     views.revision = Some(session.revision());
 }
