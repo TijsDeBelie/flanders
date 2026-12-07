@@ -60,6 +60,7 @@ mod snapshot_tests;
 mod siege;
 mod terrain;
 mod wilds;
+mod world_math;
 mod realm;
 mod feudal;
 mod crown;
