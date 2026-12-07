@@ -59,7 +59,6 @@ try {
   });
   console.error(`Waiting for the Royal City in ${worldName}`);
   await page.waitForFunction(() => window.__dbg?.royal, null, { timeout: 360_000, polling: 250 });
-  await page.addStyleTag({ content: '#app > *:not(#stage), #stage .vignette, #stage #labels, .toast, .toasts, dialog { display: none !important; }' });
 
   const state = await page.evaluate(async bytes => {
     const wasm = await import('/src/wasm/game_core.js');
@@ -114,7 +113,10 @@ try {
   ]);
   await writeFile(join(out, 'browser-royal-siege.json'), JSON.stringify(result, null, 2) + '\n');
   console.log(JSON.stringify({ stateHash: result.stateHash, frames, p50Ms: result.p50Ms, p95Ms: result.p95Ms, p99Ms: result.p99Ms }));
-  await page.screenshot({ path: join(out, 'browser-royal-siege.png'), timeout: 180_000 });
+  const screenshot = await page.evaluate(() => window.__game.captureFrame());
+  const prefix = 'data:image/png;base64,';
+  if (!screenshot.startsWith(prefix)) throw new Error('Expected a PNG from the browser game canvas');
+  await writeFile(join(out, 'browser-royal-siege.png'), Buffer.from(screenshot.slice(prefix.length), 'base64'));
 } finally {
   await browser.close();
 }

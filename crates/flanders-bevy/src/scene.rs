@@ -8,6 +8,7 @@ use bevy::{
 use game_core::{GATE_HALF, World, footprint_of};
 
 use crate::{
+    grass::Clearance,
     ground_material::{self, GroundMaterial, GroundSurface},
     session::Session,
     terrain::{Ground, RADIUS, refresh_foundations, update_lod},
@@ -39,6 +40,7 @@ pub struct Graphics {
 #[derive(Resource)]
 pub struct WorldScene {
     ground: Ground,
+    clearance: Clearance,
     centre_height: f32,
     royal: bool,
     structures: Vec<Structure>,
@@ -336,6 +338,7 @@ impl WorldScene {
         }
         Self {
             ground,
+            clearance: Clearance::new(world),
             centre_height: world.height_at(origin.x, origin.y),
             royal: !world.royal_status().is_empty(),
             structures,
@@ -350,6 +353,9 @@ impl WorldScene {
     }
     pub fn ground(&self) -> &Ground {
         &self.ground
+    }
+    pub(crate) fn clearance(&self) -> &Clearance {
+        &self.clearance
     }
     pub(crate) fn ground_mut(&mut self) -> &mut Ground {
         &mut self.ground

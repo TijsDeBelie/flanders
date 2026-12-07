@@ -74,6 +74,23 @@ impl Ground {
         self.origin
     }
 
+    pub(crate) fn grass_sample(&self, point: Vec2) -> Option<(f32, Vec3)> {
+        let height = self.height(point)?;
+        let cell = ((point + self.origin - self.corner) / STEP)
+            .round()
+            .as_uvec2();
+        let (x, z) = (cell.x as usize, cell.y as usize);
+        let color = Vec4::from_array(self.colors[z * GRID + x]).truncate();
+        if height >= 0.9
+            && ground_normal(&self.heights, x, z).y > 0.55
+            && color.y - color.x.max(color.z) >= 0.015
+        {
+            Some((height, color))
+        } else {
+            None
+        }
+    }
+
     fn height(&self, point: Vec2) -> Option<f32> {
         let grid = (point + self.origin - self.corner) / STEP;
         if grid.min_element() < 0.0 || grid.max_element() >= (GRID - 1) as f32 {
