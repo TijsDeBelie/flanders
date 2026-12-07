@@ -17,7 +17,7 @@ mod water;
 use std::{env, fs, io::Write, path::PathBuf, process::ExitCode, time::Instant};
 
 use bevy::{asset::AssetPlugin, prelude::*, window::PresentMode};
-use game_core::{World, village_sites, world_restore};
+use game_core::{World, village_sites};
 
 const DEFAULT_SEED: u64 = 1337;
 
@@ -180,10 +180,7 @@ impl Options {
             return Ok((world, bytes));
         }
         if let Some(path) = &self.snapshot {
-            let bytes = fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-            let world = world_restore(&bytes)
-                .ok_or_else(|| format!("invalid Flanders snapshot {}", path.display()))?;
-            return Ok((world, bytes));
+            return storage::load_checkpoint(path);
         }
         let seed = self.seed.unwrap_or(DEFAULT_SEED);
         let mut world = if let Some(path) = self.layout.as_deref() {

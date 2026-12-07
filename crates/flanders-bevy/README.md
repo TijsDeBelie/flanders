@@ -26,6 +26,8 @@ Open a current browser export with `--import-backup path/to/flanders-backup.json
 
 For interactive testing, run `cargo run -p flanders-bevy --release -- --live --siege --save siege.snapshot`. Live mode starts paused. Use Space to play at the browser game's 0.5 ticks per second or pause, and N to advance one tick while paused. Ctrl+S writes the current Rust snapshot to the path supplied with `--save`. Open it again with `--live --snapshot siege.snapshot`.
 
+With `--save` set, the session also checkpoints every 30 game ticks. Disk writes run in the background. The previous valid save is kept beside the current one with a `.previous` suffix, and the loader uses it when the current save is missing or invalid.
+
 In a live village, click **Build** or press B for building categories and prices from the original catalog. The stock strip shows the day, population and common resources. The 1–4 shortcuts select a house, farm, storehouse or well. Click the ground to build, use R to turn the selection, and press Esc to clear it. The game checks the original placement rules and refreshes the terrain tiles under the foundation. The window title shows the selected building and the outcome. With the placement tool cleared, click a building to inspect its condition and upgrade or repair it. Walls, roads, terrain tools, and the complete offline campaign still need native interaction and presentation work.
 
 Open **Army** with M to queue or cancel recruitment, muster the standing troops, select a field army, and recall or halt it. Close the panel and Shift-click the ground to set a destination for the selected army. Field armies use the original unit meshes in a simplified formation. The full formation and battle controls and siege effects remain in development.

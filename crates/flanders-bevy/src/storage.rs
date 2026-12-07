@@ -7,6 +7,59 @@ use std::{
 
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+fn previous_checkpoint(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".previous");
+    name.into()
+}
+
+fn read_checkpoint(path: &Path) -> io::Result<(game_core::World, Vec<u8>)> {
+    let bytes = fs::read(path)?;
+    let world = game_core::world_restore(&bytes)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid Flanders snapshot"))?;
+    Ok((world, bytes))
+}
+
+pub fn load_checkpoint(path: &Path) -> Result<(game_core::World, Vec<u8>), String> {
+    match read_checkpoint(path) {
+        Ok(current) => Ok(current),
+        Err(error) => {
+            let previous = previous_checkpoint(path);
+            match read_checkpoint(&previous) {
+                Ok(checkpoint) => {
+                    eprintln!(
+                        "Restored the previous checkpoint from {}",
+                        previous.display()
+                    );
+                    Ok(checkpoint)
+                }
+                Err(_) => Err(format!("{}: {error}", path.display())),
+            }
+        }
+    }
+}
+
+pub fn write_checkpoint(path: &Path, snapshot: &[u8]) -> io::Result<()> {
+    match read_checkpoint(path) {
+        Ok((_, current)) => {
+            if current == snapshot {
+                return Ok(());
+            }
+            replace_snapshot(&previous_checkpoint(path), &current)?;
+        }
+        Err(error)
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            return Err(error);
+        }
+        _ => (),
+    }
+    replace_snapshot(path, snapshot)
+}
+
 /// Publish a complete snapshot while keeping the previous version readable until the rename.
 pub fn replace_snapshot(path: &Path, snapshot: &[u8]) -> io::Result<()> {
     let (temporary, mut file) = temporary_file(path)?;
@@ -33,5 +86,43 @@ fn temporary_file(path: &Path) -> io::Result<(PathBuf, File)> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_checkpoint_recovers_the_last_valid_snapshot() {
+        let dir = std::env::temp_dir().join(format!(
+            "flanders-checkpoint-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("test.snapshot");
+        let mut world = game_core::World::new(1337, 0, 0);
+        write_checkpoint(&path, &world.snapshot()).unwrap();
+        world.step();
+        let last_valid = world.state_hash();
+        write_checkpoint(&path, &world.snapshot()).unwrap();
+        world.step();
+        write_checkpoint(&path, &world.snapshot()).unwrap();
+        assert_eq!(
+            load_checkpoint(&path).unwrap().0.state_hash(),
+            world.state_hash()
+        );
+        fs::write(&path, b"incomplete snapshot").unwrap();
+        assert_eq!(load_checkpoint(&path).unwrap().0.state_hash(), last_valid);
+        write_checkpoint(&path, &world.snapshot()).unwrap();
+        assert_eq!(
+            read_checkpoint(&previous_checkpoint(&path))
+                .unwrap()
+                .0
+                .state_hash(),
+            last_valid
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }

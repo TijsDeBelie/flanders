@@ -1,4 +1,5 @@
 use std::{
+    io,
     path::PathBuf,
     thread::{self, JoinHandle},
 };
@@ -12,10 +13,12 @@ use crate::{
         ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene,
         live_troop_poses,
     },
-    storage::replace_snapshot,
+    storage::write_checkpoint,
 };
 
 const TICKS_PER_SECOND: f64 = 0.5;
+const AUTOSAVE_TICKS: u64 = 30;
+type SaveResult = (u64, io::Result<()>);
 
 #[derive(Clone, Copy)]
 pub(crate) enum WorldKind {
@@ -62,6 +65,8 @@ pub struct Session {
     running: bool,
     save: Option<PathBuf>,
     save_status: Option<SaveStatus>,
+    save_job: Option<JoinHandle<SaveResult>>,
+    queued_save: Option<(u64, Vec<u8>)>,
     frame: Option<Vec<Option<TroopPose>>>,
     units: Vec<Option<Entity>>,
     navigation: Option<JoinHandle<game_core::PreparedNavigation>>,
@@ -83,6 +88,8 @@ impl Session {
             running: false,
             save,
             save_status: None,
+            save_job: None,
+            queued_save: None,
             units: Vec::new(),
             navigation: None,
             navigation_started: false,
@@ -91,6 +98,7 @@ impl Session {
 
     fn step(&mut self) {
         self.install_navigation();
+        let previous_tick = self.world.tick();
         self.kind.step(&mut self.world);
         self.revision += 1;
         self.frame = Some(live_troop_poses(&self.world));
@@ -98,6 +106,9 @@ impl Session {
         self.world.take_events();
         self.world.take_shots();
         self.world.take_last_battle_frame();
+        if self.world.tick() > previous_tick && self.world.tick().is_multiple_of(AUTOSAVE_TICKS) {
+            self.save();
+        }
     }
 
     pub(crate) fn prepare_navigation(&mut self) {
@@ -332,21 +343,61 @@ impl Session {
     }
 
     fn save(&mut self) {
-        let Some(path) = self.save.as_deref() else {
-            return;
-        };
-        self.save_status = Some(match replace_snapshot(path, &self.world.snapshot()) {
-            Ok(()) => SaveStatus::Saved(self.world.tick()),
-            Err(error) => {
-                error!("could not save {}: {error}", path.display());
+        if self.save.is_some() {
+            self.queued_save = Some((self.world.tick(), self.world.snapshot()));
+            self.poll_save();
+        }
+    }
+
+    fn poll_save(&mut self) {
+        if self.save_job.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(job) = self.save_job.take()
+        {
+            self.finish_save(job);
+        }
+        if self.save_job.is_none()
+            && let Some(path) = self.save.clone()
+            && let Some((tick, bytes)) = self.queued_save.take()
+        {
+            self.save_status = Some(SaveStatus::Saving);
+            self.save_job = Some(thread::spawn(move || {
+                (tick, write_checkpoint(&path, &bytes))
+            }));
+        }
+    }
+
+    fn finish_save(&mut self, job: JoinHandle<SaveResult>) {
+        self.save_status = Some(match job.join() {
+            Ok((tick, Ok(()))) => SaveStatus::Saved(tick),
+            Ok((_, Err(error))) => {
+                error!("Could not save checkpoint: {error}");
+                SaveStatus::Failed
+            }
+            Err(_) => {
+                error!("Checkpoint writer exited unexpectedly");
                 SaveStatus::Failed
             }
         });
     }
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(job) = self.save_job.take() {
+            self.finish_save(job);
+        }
+        if let Some(path) = self.save.as_deref()
+            && let Some((_, bytes)) = self.queued_save.take()
+            && let Err(error) = write_checkpoint(path, &bytes)
+        {
+            error!("Could not save final checkpoint: {error}");
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SaveStatus {
+    Saving,
     Saved(u64),
     Failed,
 }
@@ -388,7 +439,7 @@ impl Plugin for SessionPlugin {
             .add_systems(
                 Update,
                 (
-                    poll_navigation,
+                    poll_background_jobs,
                     update_units,
                     interpolate_units,
                     update_title,
@@ -398,9 +449,10 @@ impl Plugin for SessionPlugin {
     }
 }
 
-fn poll_navigation(session: Option<NonSendMut<Session>>) {
+fn poll_background_jobs(session: Option<NonSendMut<Session>>) {
     if let Some(mut session) = session {
         session.install_navigation();
+        session.poll_save();
     }
 }
 
@@ -629,6 +681,7 @@ fn update_title(
     }
     let playback = if state.running { "Running" } else { "Paused" };
     let save = match session.save_status {
+        Some(SaveStatus::Saving) => " · Saving".into(),
         Some(SaveStatus::Saved(tick)) => format!(" · Saved tick {tick}"),
         Some(SaveStatus::Failed) => " · Save failed".into(),
         None if session.save.is_some() => " · Ctrl+S save".into(),
