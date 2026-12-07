@@ -2373,6 +2373,7 @@ name = "game-core"
 version = "0.2.0"
 dependencies = [
  "bincode",
+ "libm",
  "serde",
  "wasm-bindgen",
 ]

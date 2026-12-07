@@ -10,3 +10,6 @@ crate-type = ["cdylib", "rlib"]
 bincode = "1"
 serde = { version = "1.0.229", features = ["derive"] }
 wasm-bindgen = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libm = { version = "0.2.16", default-features = false }

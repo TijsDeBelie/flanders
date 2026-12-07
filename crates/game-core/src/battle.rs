@@ -1331,7 +1331,14 @@ impl World {
         match blk {
             Block::Bar(bi) => {
                 let (k, bx, by, r, bk) = bars[bi];
-                let ang = (b.units[i].y - by).atan2(b.units[i].x - bx);
+                let dy = b.units[i].y - by;
+                let dx = b.units[i].x - bx;
+                #[cfg(target_arch = "wasm32")]
+                let ang = dy.atan2(dx);
+                // This angle determines collision detours and ladder coordinates. Match the
+                // browser's atan2f implementation across native system math libraries.
+                #[cfg(not(target_arch = "wasm32"))]
+                let ang = libm::atan2f(dy, dx);
                 if kind == RAM {   // a ram batters whatever bars its way, doors best of all
                     if b.units[i].cd <= 0.0 { dmg_b.push((k, ud.dmg * ram_mult(bk))); b.units[i].cd = ud.cd; b.units[i].anim = 0.5; }
                     return;
