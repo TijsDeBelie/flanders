@@ -15,11 +15,15 @@ initSync({ module: readFileSync(new URL('../src/wasm/game_core_bg.wasm', import.
 const world = world_restore(readFileSync(snapshot));
 if (!world) throw new Error('Wasm could not restore the world snapshot');
 const royal = world.royal_status().length > 0;
-const orders = orderPath ? JSON.parse(readFileSync(orderPath, 'utf8')).map((raw, index) => {
+const history = orderPath ? readFileSync(orderPath, 'utf8').trim() : '';
+const decoded = history.startsWith('[')
+  ? JSON.parse(history)
+  : history.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line));
+const orders = decoded.map((raw, index) => {
   const command = sanitizeCmd(raw, false);
   if (!command) throw new Error(`Invalid browser command at index ${index}`);
   return command;
-}) : [];
+});
 const parts = ['state', ...state_hash_part_names().split(',')];
 const output = execFileSync(binary, [
   '--snapshot', snapshot, '--advance', count, '--inspect', '--trace-replay',

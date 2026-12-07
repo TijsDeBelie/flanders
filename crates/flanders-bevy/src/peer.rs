@@ -301,9 +301,7 @@ fn send(
         .tick()
         .checked_add(ticks.parse::<u64>().map_err(io_message)?)
         .ok_or("Tick overflow")?;
-    let values: Vec<serde_json::Value> =
-        serde_json::from_slice(&read_bounded(Path::new(source), MAX_PACKET)?)
-            .map_err(io_message)?;
+    let values = orders::read_raw(&read_bounded(Path::new(source), MAX_PACKET)?)?;
     let orders = values
         .iter()
         .map(serde_json::Value::to_string)

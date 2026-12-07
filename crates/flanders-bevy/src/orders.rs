@@ -847,8 +847,30 @@ impl Order {
 }
 
 pub fn read(path: &Path) -> Result<Vec<Entry>, String> {
-    let file = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    serde_json::from_reader(file).map_err(|error| format!("{}: {error}", path.display()))
+    let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    read_raw(&bytes)?
+        .into_iter()
+        .map(|value| {
+            serde_json::from_value(value).map_err(|error| format!("{}: {error}", path.display()))
+        })
+        .collect()
+}
+
+pub(crate) fn read_raw(bytes: &[u8]) -> Result<Vec<serde_json::Value>, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|error| error.to_string())?
+        .trim();
+    if text.starts_with('[') {
+        return serde_json::from_str(text).map_err(|error| error.to_string());
+    }
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| {
+            serde_json::from_str(line)
+                .map_err(|error| format!("order journal line {}: {error}", index + 1))
+        })
+        .collect()
 }
 
 pub fn parse_signed(text: &str, position: usize, epoch: u32) -> Result<Entry, String> {

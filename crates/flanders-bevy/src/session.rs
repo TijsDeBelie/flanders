@@ -6,9 +6,11 @@ use std::{
 
 use bevy::{gltf::Gltf, input::InputSystems, prelude::*};
 use game_core::{World, footprint_of};
+use serde_json::{Value, json};
 
 use crate::{
     construction::army_menu::ArmyAction,
+    journal::Journal,
     scene::{
         ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene,
         live_troop_poses,
@@ -67,6 +69,7 @@ pub struct Session {
     save_status: Option<SaveStatus>,
     save_job: Option<JoinHandle<SaveResult>>,
     queued_save: Option<(u64, Vec<u8>)>,
+    journal: Option<Journal>,
     frame: Option<Vec<Option<TroopPose>>>,
     units: Vec<Option<Entity>>,
     navigation: Option<JoinHandle<game_core::PreparedNavigation>>,
@@ -90,6 +93,7 @@ impl Session {
             save_status: None,
             save_job: None,
             queued_save: None,
+            journal: None,
             units: Vec::new(),
             navigation: None,
             navigation_started: false,
@@ -146,6 +150,21 @@ impl Session {
         &mut self,
         decree: crate::construction::realm_guide::Decree,
     ) -> &'static str {
+        use crate::construction::realm_guide::Decree;
+        if self.journal.is_some() {
+            let order = match decree {
+                Decree::Demesne => {
+                    json!({"op":"realm","kind":6,"idx":(self.world.manor_flat()[3] + 1) % 4})
+                }
+                Decree::Harvest => json!({"op":"realm","kind":8,"idx":1}),
+                Decree::Manumission => json!({"op":"realm","kind":9,"idx":0}),
+                Decree::Licence => json!({"op":"crown","kind":2}),
+                Decree::Truce => {
+                    json!({"op":"bishop","kind":u8::from(self.world.bishop_flat()[1] == 0)})
+                }
+            };
+            self.record(order);
+        }
         let result = decree.apply(&mut self.world);
         self.revision += 1;
         result
@@ -157,7 +176,10 @@ impl Session {
         selected: Option<u32>,
     ) -> (&'static str, Option<u32>) {
         self.install_navigation();
-        let current_army = || {
+        let current_army = if matches!(
+            order,
+            ArmyAction::March(_) | ArmyAction::Recall | ArmyAction::Halt
+        ) {
             selected.filter(|id| {
                 self.world
                     .det_flat()
@@ -165,7 +187,25 @@ impl Session {
                     .zip(self.world.det_ally_flat())
                     .any(|(army, ally)| ally == 0 && army[0] as u32 == *id)
             })
+        } else {
+            None
         };
+        if self.journal.is_some() {
+            let recorded = match (order, current_army) {
+                (ArmyAction::Train(kind), _) => Some(json!({"op":"train","kind":kind,"x":1})),
+                (ArmyAction::Cancel(kind), _) => Some(json!({"op":"untrain","kind":kind,"x":1})),
+                (ArmyAction::Form, _) => Some(json!({"op":"form","units":self.world.army()})),
+                (ArmyAction::March(at), Some(id)) => {
+                    Some(json!({"op":"march","idx":id,"x":at.x,"y":at.y}))
+                }
+                (ArmyAction::Recall, Some(id)) => Some(json!({"op":"recall","idx":id})),
+                (ArmyAction::Halt, Some(id)) => Some(json!({"op":"halt","idx":id})),
+                _ => None,
+            };
+            if let Some(recorded) = recorded {
+                self.record(recorded);
+            }
+        }
         let mut formed = None;
         let result = match order {
             ArmyAction::Train(kind) => match self.world.train(kind, 1) {
@@ -193,7 +233,7 @@ impl Session {
                 }
             }
             ArmyAction::March(at) => {
-                let Some(id) = current_army() else {
+                let Some(id) = current_army else {
                     return ("Select an army first", None);
                 };
                 match self.world.det_march(id, at.x, at.y, false, 0.0, 0.0) {
@@ -204,7 +244,7 @@ impl Session {
                 }
             }
             ArmyAction::Recall => {
-                let Some(id) = current_army() else {
+                let Some(id) = current_army else {
                     return ("Select an army first", None);
                 };
                 if self.world.det_recall(id) == 0 {
@@ -214,7 +254,7 @@ impl Session {
                 }
             }
             ArmyAction::Halt => {
-                let Some(id) = current_army() else {
+                let Some(id) = current_army else {
                     return ("Select an army first", None);
                 };
                 self.world.det_halt(id);
@@ -233,6 +273,19 @@ impl Session {
 
     pub(crate) fn is_village(&self) -> bool {
         matches!(self.kind, WorldKind::Village)
+    }
+
+    pub(crate) fn record_to(&mut self, journal: Journal) {
+        self.journal = Some(journal);
+    }
+
+    fn record(&mut self, order: Value) {
+        if let Some(journal) = &mut self.journal
+            && let Err(error) = journal.record(self.world.tick(), order)
+        {
+            self.journal = None;
+            error!("Stopped recording native orders: {error}");
+        }
     }
 
     pub(crate) fn choose_building(&mut self, kind: u8) {
@@ -292,6 +345,9 @@ impl Session {
             _ => "Upgrade unavailable",
         };
         if result == 0 {
+            if self.journal.is_some() {
+                self.record(json!({"op":"upgrade","idx":index}));
+            }
             self.revision += 1;
             let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
             self.changed_foundation(key.kind, tier + 1, key.at - origin);
@@ -312,6 +368,9 @@ impl Session {
             _ => "Repair unavailable",
         };
         if result == 0 {
+            if self.journal.is_some() {
+                self.record(json!({"op":"repair","idx":index}));
+            }
             self.revision += 1;
         }
     }
@@ -323,6 +382,9 @@ impl Session {
         let close = !self.world.gates_shut_flat().contains(&index);
         self.building_notice = match self.world.gate_set(index, close) {
             0 => {
+                if self.journal.is_some() {
+                    self.record(json!({"op":"gate","idx":index,"kind":u8::from(close)}));
+                }
                 self.revision += 1;
                 if self.world.gates_shut_flat().contains(&index) {
                     if close {
@@ -349,6 +411,11 @@ impl Session {
         let placed = self.world.place(build.kind, x, z, build.rotation);
         self.placement_result = Some(placed);
         if placed >= 0 {
+            if self.journal.is_some() {
+                self.record(
+                    json!({"op":"place","kind":build.kind,"x":x,"y":z,"rot":build.rotation}),
+                );
+            }
             self.revision += 1;
             self.changed_foundation(build.kind, 0, Vec2::new(x as f32, z as f32));
         }
@@ -366,6 +433,11 @@ impl Session {
     }
 
     fn save(&mut self) {
+        if let Some(journal) = &self.journal
+            && let Err(error) = journal.sync()
+        {
+            error!("Could not flush native orders: {error}");
+        }
         if self.save.is_some() {
             self.queued_save = Some((self.world.tick(), self.world.snapshot()));
             self.poll_save();
@@ -406,6 +478,11 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if let Some(journal) = &self.journal
+            && let Err(error) = journal.sync()
+        {
+            error!("Could not flush final native orders: {error}");
+        }
         if let Some(job) = self.save_job.take() {
             self.finish_save(job);
         }

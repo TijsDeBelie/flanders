@@ -22,6 +22,8 @@ Use `--snapshot path/to/world.snapshot --advance 1 --inspect` to check a single 
 
 Use `--orders path/to/orders.json --advance 64` with a village snapshot to replay local commands before opening the window or writing a new snapshot. The file is a JSON array of decoded commands with the browser's `op`, `tick`, and `n` fields. Ticks are absolute and sequence numbers must increase. Commands scheduled for the last requested tick are applied before writing the snapshot. Add the same trusted fixture file as the fourth argument to `bevy-replay.mjs` to compare the command history against the browser reducer.
 
+Start a live village with `--record-orders session.jsonl` to record the commands you issue in the native window. Keep the starting snapshot and that journal together. Both replay tools and the native peer sender accept the journal directly, with one JSON order per line.
+
 Open a current browser export with `--import-backup path/to/flanders-backup.json`. If it contains more than one village, supply the matching storage key with `--backup-key`. The importer checks the Ed25519 identity and the exact signed command bytes, plays the history to the saved tick, and can write the reconstructed world with `--write-snapshot`. This restores the village. Signing key migration, separate Crown siege checkpoints, and networked play are still in development.
 
 For interactive testing, run `cargo run -p flanders-bevy --release -- --live --siege --save siege.snapshot`. Live mode starts paused. Use Space to play at the browser game's 0.5 ticks per second or pause, and N to advance one tick while paused. Ctrl+S writes the current Rust snapshot to the path supplied with `--save`. Open it again with `--live --snapshot siege.snapshot`.

@@ -6,6 +6,7 @@ mod forest;
 mod grass;
 mod ground_material;
 mod help;
+mod journal;
 mod orders;
 mod peer;
 mod rain;
@@ -15,7 +16,13 @@ mod storage;
 mod terrain;
 mod water;
 
-use std::{env, fs, io::Write, path::PathBuf, process::ExitCode, time::Instant};
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Instant,
+};
 
 use bevy::{asset::AssetPlugin, prelude::*, window::PresentMode};
 use game_core::{World, village_sites};
@@ -31,6 +38,7 @@ struct Options {
     backup_key: Option<String>,
     layout: Option<PathBuf>,
     orders: Option<PathBuf>,
+    record_orders: Option<PathBuf>,
     reference: Option<String>,
     write_snapshot: Option<PathBuf>,
     save: Option<PathBuf>,
@@ -76,6 +84,10 @@ impl Options {
                 }
                 "--orders" => {
                     options.orders = Some(args.next().ok_or("--orders needs a path")?.into());
+                }
+                "--record-orders" => {
+                    options.record_orders =
+                        Some(args.next().ok_or("--record-orders needs a path")?.into());
                 }
                 "--reference" => {
                     options.reference = Some(args.next().ok_or("--reference needs an asset path")?);
@@ -166,6 +178,19 @@ impl Options {
         if options.save.is_some() && !options.live {
             return Err("--save needs --live".into());
         }
+        if options.record_orders.is_some() && !options.live {
+            return Err("--record-orders needs --live".into());
+        }
+        if let (Some(journal), Some(snapshot)) = (&options.record_orders, &options.save)
+            && [snapshot.clone(), storage::previous_checkpoint(snapshot)]
+                .iter()
+                .any(|slot| {
+                    journal == slot
+                        || output_slot(journal).is_some_and(|path| output_slot(slot) == Some(path))
+                })
+        {
+            return Err("The order journal and snapshot need different paths".into());
+        }
         if options.benchmark_frames.is_none()
             && (options.capture.is_some() || options.benchmark_warmup.is_some())
         {
@@ -250,7 +275,7 @@ fn run() -> Result<(), String> {
     let Some(options) = Options::parse()? else {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
                           --peer-receive ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT OUTPUT"
@@ -320,7 +345,14 @@ fn run() -> Result<(), String> {
         ));
     }
     if options.live {
-        app.insert_non_send(session::Session::new(world, options.save));
+        let mut session = session::Session::new(world, options.save);
+        if let Some(path) = options.record_orders {
+            if !session.is_village() {
+                return Err("Native order recording requires a village".into());
+            }
+            session.record_to(journal::Journal::create(&path)?);
+        }
+        app.insert_non_send(session);
     }
     let result = app
         .insert_resource(scene)
@@ -366,6 +398,14 @@ fn run() -> Result<(), String> {
         return Err("the native viewer exited with an error".into());
     }
     Ok(())
+}
+
+fn output_slot(path: &Path) -> Option<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Some(fs::canonicalize(parent).ok()?.join(path.file_name()?))
 }
 
 fn main() -> ExitCode {

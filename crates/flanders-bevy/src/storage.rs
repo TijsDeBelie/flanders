@@ -7,7 +7,7 @@ use std::{
 
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
-fn previous_checkpoint(path: &Path) -> PathBuf {
+pub(crate) fn previous_checkpoint(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".previous");
     name.into()
