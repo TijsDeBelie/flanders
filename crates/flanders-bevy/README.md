@@ -9,6 +9,7 @@ cargo run -p flanders-bevy --release
 cargo run -p flanders-bevy --release -- --siege
 cargo run -p flanders-bevy --release -- --snapshot path/to/world.snapshot
 cargo run -p flanders-bevy --release -- --inspect --siege
+cargo run -p flanders-bevy --release -- --village 0 --live
 ```
 
 Hold the right mouse button to orbit. Use the wheel to zoom and WASD or a middle-button drag to pan. `--inspect` works without a window or GPU and prints the state hash, building count and CPU time for world loading and scene extraction.
@@ -17,16 +18,17 @@ Use `--snapshot path/to/world.snapshot --advance 1 --inspect` to check a single 
 
 For interactive testing, run `cargo run -p flanders-bevy --release -- --live --siege --save siege.snapshot`. Live mode starts paused. Use Space to play at the browser game's 0.5 ticks per second or pause, and N to advance one tick while paused. Ctrl+S writes the current Rust snapshot to the path supplied with `--save`. Open it again with `--live --snapshot siege.snapshot`. This mode animates troop markers over the fallback scene. Building damage, terrain changes, army commands and the offline campaign still need presentation and interaction work.
 
-Pass `--benchmark 300` with a fixed seed or snapshot to measure a repeatable camera arc. The viewer waits for the reference asset, warms up for 60 frames, reports the 50th, 95th and 99th percentile frame times, and exits. Run comparison benchmarks on the same physical GPU at matching quality and resolution.
+Pass `--benchmark 300` with a fixed seed or snapshot to measure a repeatable camera arc. The viewer waits for the reference asset, warms up for 60 frames, reports the 50th, 95th and 99th percentile frame times, and exits. Add `--capture native-royal-siege.png` to capture the last camera pose. `--warmup` sets the number of frames discarded before sampling. Run comparison benchmarks on the same physical GPU at matching quality and resolution.
 
 ## Browser baseline
 
-Use the browser world's numeric seed for the shared fixture so the surroundings are generated from the same world. The baseline tool uses the same window size and camera arc and saves a screenshot and a JSON frame report. It needs Node.js, Playwright and the running web development server. `--software` on the native side and `FLANDERS_SOFTWARE=1` on the browser side disable shadow maps and use coarser terrain for software GPU smoke tests.
+Use the browser world's numeric seed for the shared fixture so the surroundings are generated from the same world. The baseline tool uses the same window size and camera arc in dry midday conditions and saves a screenshot and a JSON frame report. It needs Node.js, Playwright and the running web development server. `--software` on the native side and `FLANDERS_SOFTWARE=1` on the browser side disable shadow maps and use coarser terrain for software GPU smoke tests.
 
 ```sh
 seed=$(node --input-type=module -e 'import { hashSeed } from "./web/src/worldname.ts"; console.log(hashSeed("flanders").toString())')
 cargo run -p flanders-bevy --release -- --seed "$seed" --siege --inspect --write-snapshot flanders-siege.snapshot
 node web/tools/bevy-baseline.mjs flanders flanders-siege.snapshot baseline http://localhost:5173/ 120
+cargo run -p flanders-bevy --release -- --snapshot flanders-siege.snapshot --benchmark 120 --capture native-royal-siege.png
 ```
 
 Export the visual reference from the same snapshot before running the native benchmark. A fallback-mesh run and a full browser rendering are different workloads. Software GPU timings establish that the harness works and leave the hardware performance target open.
@@ -39,6 +41,6 @@ The art exporter is a development tool. It uses the browser game's own building 
 2. Run the existing web dev server and open `/tools/bevy-reference.html`. Select that snapshot and export the glTF file. The file name identifies the exact source snapshot bytes.
 3. Put the downloaded file in `assets/` at the repository root, or set `FLANDERS_ASSETS` to an asset directory. Run the viewer with `--snapshot royal-siege.snapshot`. It loads the matching glTF automatically. Pass `--reference filename.glb` to pick a specific asset under that directory.
 
-Reference scenes carry the original building geometry, material maps, and a frozen frame of the browser's soldiers and siege equipment. The native terrain uses the browser's grid spacing, terrain palette, fog distance and seeded detail texture. Lighting, animated water, weather, and the models and animations for live units still need native parity work. Road transitions in the export use the nearest existing paving texture. The art export is a comparison fixture and can be large. Packaging reusable assets and measuring native performance against a matched browser camera path are still required.
+Reference scenes carry the original building geometry, material maps, and a frozen frame of the browser's soldiers and siege equipment. The native terrain uses the browser's grid spacing, terrain palette, fog distance and seeded detail texture. The sea and natural rivers use depth shading with ripples. Tidal movement, the moat material, day and night lighting, weather, and the models and animations for live units still need native parity work. Road transitions in the export use the nearest existing paving texture. The art export is a comparison fixture and can be large. Packaging reusable assets and measuring native performance against a matched browser camera path are still required.
 
 Use the same snapshot for reference comparisons across targets. On the prototype's initial check, independently generating a Royal City from the same seed in x86-64 Rust and the browser Wasm build produced different hashes despite having the same building count. Matching replay and generation hashes across supported native targets remains a release requirement. The viewer's native siege snapshot round-trips with the same hash.

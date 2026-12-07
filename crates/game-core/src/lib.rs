@@ -745,6 +745,14 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
 }
 
 impl World {
+    /// Natural height and signed river stage at each vertex, before pads and earthworks.
+    pub fn natural_land_region(&self, x0: f32, y0: f32, nx: u32, ny: u32, step: f32) -> Vec<[f32; 2]> {
+        (0..ny).flat_map(|j| (0..nx).map(move |i| {
+            let (height, stage) = terrain::land_ext::<true>(self.seed, &self.sites, x0 + i as f32 * step, y0 + j as f32 * step);
+            [height, stage]
+        })).collect()
+    }
+
     /// After a snapshot is read: every field the rules use as an index (or as a place) holds something they can use, so a corrupt snapshot
     /// is refused instead of restoring a world that panics on its first tick. A shorter list of wild places visited (saved before newer
     /// places were added) is filled up with "not yet", as a replay from the start would have it.
@@ -1607,11 +1615,6 @@ impl World {
 
     pub fn origin_x(&self) -> i32 { self.ox }
     pub fn origin_y(&self) -> i32 { self.oy }
-
-    /// Natural land on the same grid as terrain_region, before pads and earthworks.
-    pub fn natural_terrain_region(&self, x0: f32, y0: f32, nx: u32, ny: u32, step: f32) -> Vec<f32> {
-        (0..ny).flat_map(|j| (0..nx).map(move |i| self.base(x0 + i as f32 * step, y0 + j as f32 * step))).collect()
-    }
 
     pub fn build_radius(&self) -> u32 {
         let w: u32 = self.buildings.iter().map(|b| DEFS[b.kind as usize].weight * (b.tier as u32 + 1)).sum();

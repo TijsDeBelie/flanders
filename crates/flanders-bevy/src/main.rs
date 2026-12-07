@@ -4,23 +4,27 @@ mod scene;
 mod session;
 mod storage;
 mod terrain;
+mod water;
 
 use std::{env, fs, io::Write, path::PathBuf, process::ExitCode, time::Instant};
 
 use bevy::{asset::AssetPlugin, prelude::*, window::PresentMode};
-use game_core::{World, world_restore};
+use game_core::{World, village_sites, world_restore};
 
 const DEFAULT_SEED: u64 = 1337;
 
 #[derive(Default)]
 struct Options {
     seed: Option<u64>,
+    village: Option<usize>,
     snapshot: Option<PathBuf>,
     reference: Option<String>,
     write_snapshot: Option<PathBuf>,
     save: Option<PathBuf>,
     advance: u32,
     benchmark_frames: Option<usize>,
+    benchmark_warmup: Option<usize>,
+    capture: Option<PathBuf>,
     siege: bool,
     software: bool,
     inspect: bool,
@@ -38,6 +42,10 @@ impl Options {
                 "--seed" => {
                     let seed = args.next().ok_or("--seed needs a number")?;
                     options.seed = Some(seed.parse().map_err(|_| "invalid seed")?);
+                }
+                "--village" => {
+                    let site = args.next().ok_or("--village needs a site index")?;
+                    options.village = Some(site.parse().map_err(|_| "invalid site index")?);
                 }
                 "--snapshot" => {
                     options.snapshot = Some(args.next().ok_or("--snapshot needs a path")?.into());
@@ -74,12 +82,34 @@ impl Options {
                             .ok_or("invalid benchmark frame count")?,
                     );
                 }
+                "--warmup" => {
+                    let frames = args.next().ok_or("--warmup needs a frame count")?;
+                    options.benchmark_warmup = Some(
+                        frames
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&n| n <= 10_000)
+                            .ok_or("invalid warmup frame count")?,
+                    );
+                }
+                "--capture" => {
+                    let path = PathBuf::from(args.next().ok_or("--capture needs a PNG path")?);
+                    if path.extension().and_then(|ext| ext.to_str()) != Some("png") {
+                        return Err("--capture needs a .png output path".into());
+                    }
+                    options.capture = Some(path);
+                }
                 "--inspect" => options.inspect = true,
                 _ => return Err(format!("unknown option {arg}")),
             }
         }
-        if options.snapshot.is_some() && (options.seed.is_some() || options.siege) {
+        if options.snapshot.is_some()
+            && (options.seed.is_some() || options.siege || options.village.is_some())
+        {
             return Err("choose a generated city or an existing snapshot".into());
+        }
+        if options.siege && options.village.is_some() {
+            return Err("--siege needs the Royal City".into());
         }
         if options.live
             && (options.reference.is_some()
@@ -91,6 +121,11 @@ impl Options {
         if options.save.is_some() && !options.live {
             return Err("--save needs --live".into());
         }
+        if options.benchmark_frames.is_none()
+            && (options.capture.is_some() || options.benchmark_warmup.is_some())
+        {
+            return Err("--capture and --warmup need --benchmark".into());
+        }
         Ok(Some(options))
     }
 
@@ -101,7 +136,23 @@ impl Options {
                 .ok_or_else(|| format!("invalid Flanders snapshot {}", path.display()))?;
             return Ok((world, bytes));
         }
-        let mut world = World::royal_city(self.seed.unwrap_or(DEFAULT_SEED));
+        let seed = self.seed.unwrap_or(DEFAULT_SEED);
+        let mut world = if let Some(index) = self.village {
+            let sites = village_sites(seed);
+            let site = sites.chunks_exact(2).nth(index).ok_or_else(|| {
+                format!(
+                    "site {index} is outside the {} village sites for seed {seed}",
+                    sites.len() / 2
+                )
+            })?;
+            World::new(
+                seed,
+                (site[0] + 0.5).floor() as i32,
+                (site[1] + 0.5).floor() as i32,
+            )
+        } else {
+            World::royal_city(seed)
+        };
         if self.siege {
             if world.royal_assault(&[100, 60, 55, 50, 12, 16], 1, 0) != 0 {
                 return Err("could not start the reference siege".into());
@@ -125,8 +176,8 @@ fn snapshot_id(bytes: &[u8]) -> u64 {
 fn run() -> Result<(), String> {
     let Some(options) = Options::parse()? else {
         println!(
-            "flanders-bevy [--seed NUMBER] [--siege] | [--snapshot PATH]\n\
-             Options: --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --benchmark FRAMES, --software, --inspect, --trace-replay, --live, --save PATH"
+            "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH]\n\
+             Options: --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH"
         );
         return Ok(());
     };
@@ -173,7 +224,11 @@ fn run() -> Result<(), String> {
 
     let mut app = App::new();
     if let Some(frames) = options.benchmark_frames {
-        app.insert_resource(camera::Benchmark::new(frames));
+        app.insert_resource(camera::Benchmark::new(
+            frames,
+            options.benchmark_warmup.unwrap_or(60),
+            options.capture,
+        ));
     }
     if options.live {
         app.insert_non_send(session::Session::new(world, options.save));
@@ -206,6 +261,7 @@ fn run() -> Result<(), String> {
         )
         .add_plugins((
             ground_material::GroundMaterialPlugin,
+            water::WaterPlugin,
             scene::ScenePlugin,
             camera::OrbitPlugin,
             session::SessionPlugin,

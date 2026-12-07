@@ -4,6 +4,7 @@ use game_core::{GATE_HALF, World, footprint_of};
 use crate::{
     ground_material::{self, GroundMaterial},
     terrain::{Ground, RADIUS, update_lod},
+    water::{self, WaterMaterial},
 };
 
 pub struct ScenePlugin;
@@ -250,6 +251,7 @@ fn render_world(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut ground_materials: ResMut<Assets<GroundMaterial>>,
+    mut water_materials: ResMut<Assets<WaterMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let terrain = ground_materials.add(ground_material::material(
@@ -257,6 +259,8 @@ fn render_world(
         scene.ground.origin(),
     ));
     scene.ground.spawn(&mut commands, &mut meshes, terrain);
+    let water = water_materials.add(water::material(scene.ground.origin()));
+    scene.ground.spawn_water(&mut commands, &mut meshes, water);
     let palette = [
         Color::srgb(0.53, 0.50, 0.44),
         Color::srgb(0.36, 0.26, 0.18),
@@ -273,11 +277,6 @@ fn render_world(
         })
     });
     let unit_box = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    commands.spawn((
-        Mesh3d(unit_box.clone()),
-        MeshMaterial3d(materials.add(Color::srgb(0.12, 0.31, 0.39))),
-        Transform::from_xyz(0.0, -0.07, 0.0).with_scale(Vec3::new(RADIUS * 2.0, 0.1, RADIUS * 2.0)),
-    ));
     for b in &scene.structures {
         commands.spawn((
             Mesh3d(unit_box.clone()),
@@ -296,11 +295,17 @@ fn render_world(
     });
     commands.spawn((
         DirectionalLight {
+            color: Color::linear_rgb(1.0, 0.965, 0.9),
             illuminance: 14_000.0,
             shadow_maps_enabled: !graphics.software,
             ..default()
         },
-        Transform::from_xyz(-0.65, 0.7, 0.32).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(
+            0.0,
+            52.0_f32.to_radians().sin(),
+            -52.0_f32.to_radians().cos(),
+        )
+        .looking_at(Vec3::ZERO, Vec3::Y),
     ));
 }
 

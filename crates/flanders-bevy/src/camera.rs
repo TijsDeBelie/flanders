@@ -1,9 +1,13 @@
+use std::path::PathBuf;
+
 use bevy::{
     app::AppExit,
     asset::LoadState,
+    core_pipeline::tonemapping::Tonemapping,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     pbr::{DistanceFog, FogFalloff},
     prelude::*,
+    render::view::screenshot::{Screenshot, ScreenshotCaptured},
     world_serialization::WorldInstance,
 };
 
@@ -31,14 +35,16 @@ pub struct Benchmark {
     frames: usize,
     warmup: usize,
     samples: Vec<f64>,
+    capture: Option<PathBuf>,
 }
 
 impl Benchmark {
-    pub fn new(frames: usize) -> Self {
+    pub fn new(frames: usize, warmup: usize, capture: Option<PathBuf>) -> Self {
         Self {
             frames,
-            warmup: 60,
+            warmup,
             samples: Vec::with_capacity(frames),
+            capture,
         }
     }
 }
@@ -64,6 +70,13 @@ fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>, graphics: Res<Gr
     };
     commands.spawn((
         Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            fov: 45.0_f32.to_radians(),
+            near: 0.5,
+            far: 1600.0,
+            ..default()
+        }),
+        Tonemapping::KhronosPbrNeutral,
         if graphics.software {
             Msaa::Off
         } else {
@@ -120,6 +133,7 @@ fn orbit(
 }
 
 fn sample_benchmark(
+    mut commands: Commands,
     benchmark: Option<ResMut<Benchmark>>,
     time: Res<Time<Real>>,
     server: Res<AssetServer>,
@@ -131,6 +145,9 @@ fn sample_benchmark(
     let Some(mut benchmark) = benchmark else {
         return;
     };
+    if benchmark.samples.len() == benchmark.frames {
+        return;
+    }
     for (scene, instance) in &scenes {
         if let LoadState::Failed(error) = server.load_state(scene.0.id()) {
             eprintln!("could not load benchmark reference: {error}");
@@ -149,6 +166,9 @@ fn sample_benchmark(
         return;
     }
     benchmark.samples.push(time.delta_secs_f64() * 1000.0);
+    let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
+    orbit.yaw = -0.85 + progress * 0.6;
+    *transform = orbit.transform();
     if benchmark.samples.len() == benchmark.frames {
         benchmark.samples.sort_by(f64::total_cmp);
         let percentile =
@@ -160,10 +180,26 @@ fn sample_benchmark(
             percentile(0.95),
             percentile(0.99)
         );
-        exit.write(AppExit::Success);
-        return;
+        if let Some(path) = benchmark.capture.take() {
+            commands.spawn(Screenshot::primary_window()).observe(
+                move |capture: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+                    let saved = capture
+                        .image
+                        .clone()
+                        .try_into_dynamic()
+                        .map_err(|error| error.to_string())
+                        .and_then(|image| image.save(&path).map_err(|error| error.to_string()));
+                    if let Err(error) = saved {
+                        eprintln!("{}: {error}", path.display());
+                        exit.write(AppExit::error());
+                    } else {
+                        println!("capture={}", path.display());
+                        exit.write(AppExit::Success);
+                    }
+                },
+            );
+        } else {
+            exit.write(AppExit::Success);
+        }
     }
-    let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
-    orbit.yaw = -0.85 + progress * 0.6;
-    *transform = orbit.transform();
 }

@@ -59,6 +59,10 @@ try {
     if (!world?.royal_status().length) throw new Error('Expected a Royal City snapshot');
     const game = window.__game, debug = window.__dbg;
     game.setSpeed(0);
+    game.setPhotoPhase(0.5);
+    game.setSnow(0);
+    game.setAutumn(0);
+    game.setRain(0);
     const royal = debug.royal;
     royal.setWorld(world);
     game.refreshTerrain(world);
@@ -98,6 +102,7 @@ try {
         viewport: [innerWidth, innerHeight],
         frameCount: frames,
         warmupFrames: warmup,
+        lighting: { dayPhase: 0.5, snow: 0, autumn: 0, rain: 0 },
         p50Ms: percentile(0.5), p95Ms: percentile(0.95), p99Ms: percentile(0.99),
         browserReport: game.perf.report(),
       };

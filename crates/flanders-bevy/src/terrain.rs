@@ -18,6 +18,7 @@ pub struct Ground {
     corner: Vec2,
     heights: Vec<f32>,
     colors: Vec<[f32; 4]>,
+    rivers: Vec<f32>,
 }
 
 impl Ground {
@@ -25,8 +26,7 @@ impl Ground {
         // Align the samples with the browser world's 2.5-unit grid.
         let corner = ((origin - Vec2::splat(RADIUS)) / STEP).floor() * STEP;
         let heights = world.terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, STEP);
-        let natural =
-            world.natural_terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, STEP);
+        let natural = world.natural_land_region(corner.x, corner.y, GRID as u32, GRID as u32, STEP);
         let paint = world.paints_flat();
         let scorch = world.scorch_flat();
         let palette = Palette::new();
@@ -41,7 +41,7 @@ impl Ground {
                     at,
                     *h,
                     1.0 - normal.y,
-                    (*h - natural[i]).abs(),
+                    (*h - natural[i][0]).abs(),
                     &paint,
                     &scorch,
                 )
@@ -52,6 +52,7 @@ impl Ground {
             corner,
             heights,
             colors,
+            rivers: natural.iter().map(|sample| sample[1]).collect(),
         }
     }
 
@@ -68,6 +69,31 @@ impl Ground {
 
     pub fn origin(&self) -> Vec2 {
         self.origin
+    }
+
+    pub fn spawn_water(
+        &self,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        material: Handle<crate::water::WaterMaterial>,
+    ) {
+        let surface = crate::water::Surface::new(GRID, &self.rivers);
+        for (x0, z0) in Self::positions() {
+            if let Some(mesh) = surface.tile(
+                self.corner - self.origin,
+                STEP,
+                &self.heights,
+                x0..x0 + TILE,
+                z0..z0 + TILE,
+            ) {
+                commands.spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(material.clone()),
+                    bevy::light::NotShadowCaster,
+                    Transform::IDENTITY,
+                ));
+            }
+        }
     }
 
     pub fn spawn(
