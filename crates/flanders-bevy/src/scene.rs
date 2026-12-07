@@ -40,6 +40,7 @@ pub struct Graphics {
 #[derive(Resource)]
 pub struct WorldScene {
     ground: Ground,
+    distant_ground: Option<Ground>,
     clearance: Clearance,
     centre_height: f32,
     royal: bool,
@@ -338,6 +339,7 @@ impl WorldScene {
         }
         Self {
             ground,
+            distant_ground: None,
             clearance: Clearance::new(world),
             centre_height: world.height_at(origin.x, origin.y),
             royal: !world.royal_status().is_empty(),
@@ -353,6 +355,9 @@ impl WorldScene {
     }
     pub fn ground(&self) -> &Ground {
         &self.ground
+    }
+    pub fn extend_horizon(&mut self, world: &World) {
+        self.distant_ground = Some(self.ground.distant(world));
     }
     pub(crate) fn clearance(&self) -> &Clearance {
         &self.clearance
@@ -407,7 +412,7 @@ pub(crate) struct ScenePalette {
 
 fn render_world(
     mut commands: Commands,
-    scene: Res<WorldScene>,
+    mut scene: ResMut<WorldScene>,
     graphics: Res<Graphics>,
     server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -423,9 +428,20 @@ fn render_world(
     scene
         .ground
         .spawn(&mut commands, &mut meshes, terrain.clone());
-    commands.insert_resource(GroundSurface(terrain));
     let water = water_materials.add(water::material(scene.ground.origin()));
-    scene.ground.spawn_water(&mut commands, &mut meshes, water);
+    scene
+        .ground
+        .spawn_water(&mut commands, &mut meshes, water.clone());
+    if let Some(distant) = scene.distant_ground.take() {
+        distant.spawn_distant(
+            &scene.ground,
+            &mut commands,
+            &mut meshes,
+            terrain.clone(),
+            water,
+        );
+    }
+    commands.insert_resource(GroundSurface(terrain));
     let palette = [
         Color::srgb(0.53, 0.50, 0.44),
         Color::srgb(0.36, 0.26, 0.18),

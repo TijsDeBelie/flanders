@@ -292,7 +292,10 @@ fn run() -> Result<(), String> {
         println!("reference={path}");
     }
     let use_models = reference.is_none() && assets.join(scene::MODEL_LIBRARY).is_file();
-    let scene = scene::WorldScene::from_world(&world, reference, !options.live, use_models);
+    let mut scene = scene::WorldScene::from_world(&world, reference, !options.live, use_models);
+    if !options.inspect {
+        scene.extend_horizon(&world);
+    }
     println!(
         "tick={tick} state_hash={state_hash} buildings={buildings} reference_name={name} world_ms={:.1} scene_data_ms={:.1}",
         loaded.as_secs_f64() * 1000.0,

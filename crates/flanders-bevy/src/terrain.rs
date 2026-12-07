@@ -12,11 +12,15 @@ use crate::{
 const STEP: f32 = 2.5;
 const GRID: usize = 385;
 const TILE: usize = 32;
+const DISTANT_STEP: f32 = 4.0 * STEP;
+const DISTANT_INNER: usize = 4 * TILE;
+const DISTANT_END: usize = DISTANT_INNER + (GRID - 1) / 4;
 pub const RADIUS: f32 = (GRID - 1) as f32 * STEP * 0.5;
 
 pub struct Ground {
     origin: Vec2,
     corner: Vec2,
+    step: f32,
     heights: Vec<f32>,
     base_heights: Vec<f32>,
     colors: Vec<[f32; 4]>,
@@ -27,8 +31,12 @@ impl Ground {
     pub fn new(world: &World, origin: Vec2) -> Self {
         // Align the samples with the browser world's 2.5-unit grid.
         let corner = ((origin - Vec2::splat(RADIUS)) / STEP).floor() * STEP;
-        let heights = world.terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, STEP);
-        let natural = world.natural_land_region(corner.x, corner.y, GRID as u32, GRID as u32, STEP);
+        Self::sample(world, origin, corner, STEP)
+    }
+
+    fn sample(world: &World, origin: Vec2, corner: Vec2, step: f32) -> Self {
+        let heights = world.terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
+        let natural = world.natural_land_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
         let paint = world.paints_flat();
         let scorch = world.scorch_flat();
         let palette = Palette::new();
@@ -37,8 +45,8 @@ impl Ground {
             .enumerate()
             .map(|(i, h)| {
                 let (x, z) = (i % GRID, i / GRID);
-                let normal = ground_normal(&heights, x, z);
-                let at = corner + Vec2::new(x as f32, z as f32) * STEP;
+                let normal = ground_normal(&heights, step, x, z);
+                let at = corner + Vec2::new(x as f32, z as f32) * step;
                 palette.color(
                     at,
                     *h,
@@ -52,6 +60,7 @@ impl Ground {
         Self {
             origin,
             corner,
+            step,
             heights,
             base_heights: natural.iter().map(|sample| sample[0]).collect(),
             colors,
@@ -74,6 +83,45 @@ impl Ground {
         self.origin
     }
 
+    pub fn distant(&self, world: &World) -> Self {
+        let corner = self.corner - Vec2::splat(DISTANT_INNER as f32 * DISTANT_STEP);
+        Self::sample(world, self.origin, corner, DISTANT_STEP)
+    }
+
+    pub fn spawn_distant(
+        &self,
+        inner: &Ground,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        ground: Handle<GroundMaterial>,
+        water: Handle<crate::water::WaterMaterial>,
+    ) {
+        let surface = crate::water::Surface::new(GRID, &self.rivers);
+        let hole = DISTANT_INNER..DISTANT_END;
+        for (x, z) in Self::positions().filter(|(x, z)| !hole.contains(x) || !hole.contains(z)) {
+            commands.spawn((
+                Mesh3d(meshes.add(self.tile_mesh((x, z), 1, Some(inner)))),
+                MeshMaterial3d(ground.clone()),
+                bevy::light::NotShadowCaster,
+                Transform::IDENTITY,
+            ));
+            if let Some(mesh) = surface.tile(
+                self.corner - self.origin,
+                self.step,
+                &self.heights,
+                x..x + TILE,
+                z..z + TILE,
+            ) {
+                commands.spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(water.clone()),
+                    bevy::light::NotShadowCaster,
+                    Transform::IDENTITY,
+                ));
+            }
+        }
+    }
+
     pub(crate) fn grass_sample(&self, point: Vec2) -> Option<(f32, Vec3)> {
         let height = self.height(point)?;
         let cell = ((point + self.origin - self.corner) / STEP)
@@ -82,7 +130,7 @@ impl Ground {
         let (x, z) = (cell.x as usize, cell.y as usize);
         let color = Vec4::from_array(self.colors[z * GRID + x]).truncate();
         if height >= 0.9
-            && ground_normal(&self.heights, x, z).y > 0.55
+            && ground_normal(&self.heights, STEP, x, z).y > 0.55
             && color.y - color.x.max(color.z) >= 0.015
         {
             Some((height, color))
@@ -175,7 +223,7 @@ impl Ground {
                 self.colors[i] = palette.color(
                     point,
                     self.heights[i],
-                    1.0 - ground_normal(&self.heights, x, z).y,
+                    1.0 - ground_normal(&self.heights, STEP, x, z).y,
                     (self.heights[i] - self.base_heights[i]).abs(),
                     &paint,
                     &scorch,
@@ -235,6 +283,10 @@ impl Ground {
     }
 
     fn tile(&self, (x0, z0): (usize, usize), stride: usize) -> Mesh {
+        self.tile_mesh((x0, z0), stride, None)
+    }
+
+    fn tile_mesh(&self, (x0, z0): (usize, usize), stride: usize, inner: Option<&Ground>) -> Mesh {
         let x1 = (x0 + TILE).min(GRID - 1);
         let z1 = (z0 + TILE).min(GRID - 1);
         let mut positions = Vec::new();
@@ -242,22 +294,80 @@ impl Ground {
         let mut normals = Vec::new();
         let mut indices = Vec::new();
         let mut vertices = [u16::MAX; (TILE + 1) * (TILE + 1)];
-        let mut vertex = |x: usize, z: usize| {
-            let slot = &mut vertices[(z - z0) * (TILE + 1) + x - x0];
-            if *slot == u16::MAX {
-                *slot = positions.len() as u16;
-                let i = z * GRID + x;
-                let at = self.corner - self.origin + Vec2::new(x as f32, z as f32) * STEP;
-                positions.push([at.x, self.heights[i], at.y]);
-                colors.push(self.colors[i]);
-                normals.push(ground_normal(&self.heights, x, z).to_array());
+        let mut sample_vertex = |x4: usize, z4: usize| {
+            let (x, z) = (x4 / 4, z4 / 4);
+            let on_grid = x4 % 4 == 0 && z4 % 4 == 0;
+            let slot = (z - z0) * (TILE + 1) + x - x0;
+            if on_grid && vertices[slot] != u16::MAX {
+                return vertices[slot];
             }
-            *slot
+            let at = self.corner + Vec2::new(x4 as f32, z4 as f32) * (self.step / 4.0);
+            let inside = (DISTANT_INNER * 4)..=(DISTANT_END * 4);
+            let on_seam = (inside.contains(&x4) && (z4 == *inside.start() || z4 == *inside.end()))
+                || (inside.contains(&z4) && (x4 == *inside.start() || x4 == *inside.end()));
+            let (height, color, normal) = if let Some(inner) = inner.filter(|_| on_seam) {
+                let fx = x4 - *inside.start();
+                let fz = z4 - *inside.start();
+                let i = fz * GRID + fx;
+                (
+                    inner.heights[i],
+                    inner.colors[i],
+                    ground_normal(&inner.heights, STEP, fx, fz),
+                )
+            } else {
+                let i = z * GRID + x;
+                (
+                    self.heights[i],
+                    self.colors[i],
+                    ground_normal(&self.heights, self.step, x, z),
+                )
+            };
+            let index = positions.len() as u16;
+            let local = at - self.origin;
+            positions.push([local.x, height, local.y]);
+            colors.push(color);
+            normals.push(normal.to_array());
+            if on_grid {
+                vertices[slot] = index;
+            }
+            index
         };
         for z in (z0..z1).step_by(stride) {
             for x in (x0..x1).step_by(stride) {
                 let east = x + stride;
                 let south = z + stride;
+                if inner.is_some() {
+                    // Fan the coarse triangle against the inner patch's four short edges.
+                    let (nw, sw, ne, se) = ((x, z), (x, south), (east, z), (east, south));
+                    let seam = if (DISTANT_INNER..DISTANT_END).contains(&x) {
+                        match z {
+                            z if z + 1 == DISTANT_INNER => Some(([ne, sw, se], [nw, sw, ne])),
+                            DISTANT_END => Some(([sw, ne, nw], [sw, se, ne])),
+                            _ => None,
+                        }
+                    } else if (DISTANT_INNER..DISTANT_END).contains(&z) {
+                        match x {
+                            x if x + 1 == DISTANT_INNER => Some(([sw, se, ne], [nw, sw, ne])),
+                            DISTANT_END => Some(([ne, nw, sw], [sw, se, ne])),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(([apex, a, b], regular)) = seam {
+                        let mut edge = |i: usize| {
+                            sample_vertex(a.0 * (4 - i) + b.0 * i, a.1 * (4 - i) + b.1 * i)
+                        };
+                        let vertices = [edge(0), edge(1), edge(2), edge(3), edge(4)];
+                        let apex = sample_vertex(apex.0 * 4, apex.1 * 4);
+                        for pair in vertices.windows(2) {
+                            indices.extend([apex, pair[0], pair[1]]);
+                        }
+                        indices.extend(regular.map(|(x, z)| sample_vertex(x * 4, z * 4)));
+                        continue;
+                    }
+                }
+                let mut vertex = |x, z| sample_vertex(x * 4, z * 4);
                 if stride == 1 || (x != x0 && z != z0 && east != x1 && south != z1) {
                     let (nw, sw, ne, se) = (
                         vertex(x, z),
@@ -314,6 +424,7 @@ mod tests {
         let ground = Ground {
             origin: Vec2::ZERO,
             corner: Vec2::ZERO,
+            step: STEP,
             heights: (0..GRID * GRID).map(|i| (i % 7) as f32).collect(),
             base_heights: Vec::new(),
             colors: vec![[1.0; 4]; GRID * GRID],
@@ -337,6 +448,60 @@ mod tests {
         let coarse = samples(ground.tile((TILE, 0), 4));
         assert_eq!(detailed.len(), TILE + 1);
         assert_eq!(detailed, coarse);
+    }
+
+    #[test]
+    fn distant_tiles_match_every_inner_edge_without_backfacing_triangles() {
+        let patch = |step, corner, height| Ground {
+            origin: Vec2::ZERO,
+            corner,
+            step,
+            heights: vec![height; GRID * GRID],
+            base_heights: Vec::new(),
+            colors: vec![[1.0; 4]; GRID * GRID],
+            rivers: Vec::new(),
+        };
+        let inner = patch(STEP, Vec2::ZERO, 4.0);
+        let outer = patch(
+            DISTANT_STEP,
+            -Vec2::splat(DISTANT_INNER as f32 * DISTANT_STEP),
+            7.0,
+        );
+        let extent = 2.0 * RADIUS;
+        let inner_tiles = DISTANT_INNER;
+        for (tile, axis, coordinate) in [
+            ((inner_tiles - TILE, inner_tiles), 0, 0.0),
+            ((DISTANT_END, inner_tiles), 0, extent),
+            ((inner_tiles, inner_tiles - TILE), 2, 0.0),
+            ((inner_tiles, DISTANT_END), 2, extent),
+        ] {
+            let mesh = outer.tile_mesh(tile, 1, Some(&inner));
+            let Some(VertexAttributeValues::Float32x3(positions)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("distant mesh has no positions");
+            };
+            let mut seam: Vec<_> = positions
+                .iter()
+                .filter(|position| position[axis] == coordinate)
+                .map(|position| {
+                    assert_eq!(position[1], 4.0);
+                    position[2 - axis]
+                })
+                .collect();
+            seam.sort_by(f32::total_cmp);
+            assert_eq!(
+                seam,
+                (0..=4 * TILE).map(|i| i as f32 * STEP).collect::<Vec<_>>(),
+            );
+            let Some(Indices::U16(indices)) = mesh.indices() else {
+                panic!("distant mesh has no indices");
+            };
+            for triangle in indices.chunks_exact(3) {
+                let at = |i: usize| Vec3::from_array(positions[triangle[i] as usize]);
+                assert!((at(1) - at(0)).cross(at(2) - at(0)).y > 0.0);
+            }
+        }
     }
 }
 
@@ -407,10 +572,10 @@ pub(crate) fn update_lod(
     }
 }
 
-fn ground_normal(heights: &[f32], x: usize, z: usize) -> Vec3 {
+fn ground_normal(heights: &[f32], step: f32, x: usize, z: usize) -> Vec3 {
     let dx = heights[z * GRID + x.saturating_sub(1)] - heights[z * GRID + (x + 1).min(GRID - 1)];
     let dz = heights[z.saturating_sub(1) * GRID + x] - heights[(z + 1).min(GRID - 1) * GRID + x];
-    Vec3::new(dx, STEP * 2.0, dz).normalize()
+    Vec3::new(dx, step * 2.0, dz).normalize()
 }
 
 struct Palette {
