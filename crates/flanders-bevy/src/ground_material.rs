@@ -17,6 +17,8 @@ pub struct GroundDetail {
     detail: Handle<Image>,
     #[uniform(102)]
     offset: Vec4,
+    #[uniform(103)]
+    autumn: f32,
 }
 
 impl MaterialExtension for GroundDetail {
@@ -31,9 +33,10 @@ pub type GroundMaterial = ExtendedMaterial<StandardMaterial, GroundDetail>;
 pub struct GroundSurface(pub Handle<GroundMaterial>);
 
 impl GroundDetail {
-    pub fn weather(&mut self, snow: f32, wetness: f32) {
+    pub fn weather(&mut self, snow: f32, wetness: f32, autumn: f32) {
         self.offset.z = snow;
         self.offset.w = wetness;
+        self.autumn = autumn;
     }
 }
 
@@ -50,18 +53,19 @@ pub fn material(images: &mut Assets<Image>, origin: Vec2) -> GroundMaterial {
     GroundMaterial {
         base: StandardMaterial {
             opaque_render_method: OpaqueRendererMethod::Forward,
-            perceptual_roughness: 1.0,
+            perceptual_roughness: 0.96,
             metallic: 0.0,
             ..default()
         },
         extension: GroundDetail {
             detail: images.add(detail_texture()),
             offset: Vec4::new(origin.x, origin.y, 0.0, 0.0),
+            autumn: 0.0,
         },
     }
 }
 
-// The same tileable three-channel detail used by groundtex.ts.
+// The three channels from groundtex.ts and the original terrain material's grain in alpha.
 fn detail_texture() -> Image {
     let fine = tileable_noise(
         &[(64, 1.0, false), (128, 0.6, false), (256, 0.35, false)],
@@ -69,13 +73,20 @@ fn detail_texture() -> Image {
     );
     let mid = tileable_noise(&[(6, 1.0, false), (12, 0.6, false), (24, 0.3, false)], 4421);
     let crack = tileable_noise(&[(10, 1.0, true), (20, 0.5, true)], 777);
+    let mut random = 0x7d36_a48b_u32;
     let data: Vec<u8> = (0..TEXTURE_SIZE * TEXTURE_SIZE)
         .flat_map(|i| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let grain =
+                (190.0 + f32::from((random >> 24) as u8) * (65.0 / 255.0) + (mid[i] - 0.5) * 10.0)
+                    .clamp(0.0, 255.0)
+                    / 255.0;
+            let grain_linear = ((grain + 0.055) / 1.055).powf(2.4);
             [
                 (fine[i] * 255.0) as u8,
                 (mid[i] * 255.0) as u8,
                 (crack[i] * 255.0) as u8,
-                255,
+                (grain_linear * 255.0).round() as u8,
             ]
         })
         .collect();

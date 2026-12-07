@@ -28,6 +28,11 @@ pub(crate) fn snow(tick: u64) -> f32 {
     smooth(3.0, 3.15, winter) * (1.0 - smooth(3.8, 4.1, winter))
 }
 
+fn autumn(tick: u64) -> f32 {
+    let season = (tick % YEAR) as f32 / SEASON as f32;
+    smooth(2.05, 2.5, season) * (1.0 - smooth(3.05, 3.3, season))
+}
+
 pub(crate) fn rain(tick: u64) -> f32 {
     let time = tick % YEAR;
     let day = time / DAY;
@@ -51,6 +56,7 @@ pub(crate) fn rain(tick: u64) -> f32 {
 struct WeatherState {
     phase: Option<f32>,
     snow: Option<f32>,
+    autumn: Option<f32>,
     rain: f32,
     wetness: f32,
     applied_wetness: f32,
@@ -79,14 +85,18 @@ fn weather(
     let phase = ((tick % DAY) as f32 / DAY as f32 + fraction / DAY as f32 + 0.3).fract();
     let rain = rain(tick);
     let snow = snow(tick);
+    let autumn = autumn(tick);
     let wet_rate = if rain > state.wetness { 0.35 } else { 0.02 };
     let wetness =
         state.wetness + (rain - state.wetness) * (time.delta_secs() * wet_rate).clamp(0.0, 1.0);
-    if (state.snow != Some(snow) || (state.applied_wetness - wetness).abs() >= 0.002)
+    if (state.snow != Some(snow)
+        || state.autumn != Some(autumn)
+        || (state.applied_wetness - wetness).abs() >= 0.002)
         && let Some(mut material) = materials.get_mut(&ground.0)
     {
-        material.extension.weather(snow, wetness);
+        material.extension.weather(snow, wetness, autumn);
         state.snow = Some(snow);
+        state.autumn = Some(autumn);
         state.applied_wetness = wetness;
     }
     state.wetness = wetness;
@@ -152,5 +162,8 @@ mod tests {
         assert_eq!(snow(342), 0.0);
         assert_eq!(snow(7950), 1.0);
         assert_eq!(rain(7950), 0.0);
+        assert_eq!(autumn(4800), 0.0);
+        assert_eq!(autumn(6000), 1.0);
+        assert_eq!(autumn(8000), 0.0);
     }
 }
