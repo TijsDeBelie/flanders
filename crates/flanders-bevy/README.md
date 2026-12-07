@@ -1,6 +1,6 @@
 # Flanders native viewer
 
-This is the first native Bevy milestone. It reads `game-core` directly and opens a desktop window. The viewer can generate the Royal City or a village, show a fixed siege fixture, or open a Rust world snapshot. It uses the actual terrain heights, wall runs, gate openings and battle positions. It can load a reusable building library or show simple fallback meshes.
+Flanders reads `game-core` directly and opens a native desktop window. Launching with no arguments or with `--play` opens the local village and resumes its checkpoint from the platform's user data directory. It checkpoints on a clean window close. Use `--play --save PATH` for another local village file. The reference modes can generate the Royal City, show a fixed siege fixture, or open a Rust world snapshot.
 
 Build with Rust 1.97.1 or later. A graphical run needs a desktop window server and a graphics driver supported by Bevy. The initial Linux feature uses X11, including XWayland.
 

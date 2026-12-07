@@ -67,6 +67,8 @@ pub struct Session {
     running: bool,
     save: Option<PathBuf>,
     save_status: Option<SaveStatus>,
+    save_at_exit: bool,
+    saved_revision: Option<u64>,
     save_job: Option<JoinHandle<SaveResult>>,
     queued_save: Option<(u64, Vec<u8>)>,
     journal: Option<Journal>,
@@ -92,6 +94,8 @@ impl Session {
             running: false,
             save,
             save_status: None,
+            save_at_exit: false,
+            saved_revision: None,
             save_job: None,
             queued_save: None,
             journal: None,
@@ -307,6 +311,10 @@ impl Session {
         self.journal = Some(journal);
     }
 
+    pub(crate) fn save_on_close(&mut self) {
+        self.save_at_exit = true;
+    }
+
     fn record(&mut self, order: Value) {
         if let Some(journal) = &mut self.journal
             && let Err(error) = journal.record(self.world.tick(), order)
@@ -467,6 +475,7 @@ impl Session {
             error!("Could not flush native orders: {error}");
         }
         if self.save.is_some() {
+            self.saved_revision = Some(self.revision);
             self.queued_save = Some((self.world.tick(), self.world.snapshot()));
             self.poll_save();
         }
@@ -513,6 +522,12 @@ impl Drop for Session {
         }
         if let Some(job) = self.save_job.take() {
             self.finish_save(job);
+        }
+        if self.save_at_exit
+            && (self.saved_revision != Some(self.revision)
+                || self.save_status == Some(SaveStatus::Failed))
+        {
+            self.queued_save = Some((self.world.tick(), self.world.snapshot()));
         }
         if let Some(path) = self.save.as_deref()
             && let Some((_, bytes)) = self.queued_save.take()

@@ -7,6 +7,20 @@ use std::{
 
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+pub fn default_campaign_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let root = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let root = std::env::var_os("XDG_DATA_HOME")
+        .filter(|directory| !directory.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    Some(root?.join("flanders").join("village.snapshot"))
+}
+
 pub(crate) fn previous_checkpoint(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".previous");

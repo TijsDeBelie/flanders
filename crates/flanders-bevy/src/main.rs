@@ -33,6 +33,7 @@ const DEFAULT_SEED: u64 = 1337;
 
 #[derive(Default)]
 struct Options {
+    play: bool,
     seed: Option<u64>,
     village: Option<usize>,
     snapshot: Option<PathBuf>,
@@ -56,12 +57,16 @@ struct Options {
 }
 
 impl Options {
-    fn parse() -> Result<Option<Self>, String> {
-        let mut options = Self::default();
-        let mut args = env::args().skip(1);
+    fn parse(arguments: Vec<String>) -> Result<Option<Self>, String> {
+        let mut options = Self {
+            play: arguments.is_empty(),
+            ..Self::default()
+        };
+        let mut args = arguments.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "-h" | "--help" => return Ok(None),
+                "--play" => options.play = true,
                 "--seed" => {
                     let seed = args.next().ok_or("--seed needs a number")?;
                     options.seed = Some(seed.parse().map_err(|_| "invalid seed")?);
@@ -144,6 +149,9 @@ impl Options {
                 _ => return Err(format!("unknown option {arg}")),
             }
         }
+        if options.play {
+            options.select_local_campaign()?;
+        }
         if options.snapshot.is_some()
             && (options.seed.is_some()
                 || options.siege
@@ -199,6 +207,51 @@ impl Options {
             return Err("--capture and --warmup need --benchmark".into());
         }
         Ok(Some(options))
+    }
+
+    fn select_local_campaign(&mut self) -> Result<(), String> {
+        if self.seed.is_some()
+            || self.village.is_some()
+            || self.snapshot.is_some()
+            || self.layout.is_some()
+            || self.backup.is_some()
+            || self.siege
+            || self.benchmark_frames.is_some()
+            || self.reference.is_some()
+        {
+            return Err("--play uses the saved local village or starts a new one".into());
+        }
+        let path = self
+            .save
+            .take()
+            .or_else(storage::default_campaign_path)
+            .ok_or("Could not locate the native data directory. Supply --save PATH.")?;
+        if path.try_exists().map_err(|error| error.to_string())?
+            || storage::previous_checkpoint(&path)
+                .try_exists()
+                .map_err(|error| error.to_string())?
+        {
+            self.snapshot = Some(path.clone());
+        } else {
+            let sites = village_sites(DEFAULT_SEED);
+            self.village = sites
+                .chunks_exact(2)
+                .enumerate()
+                .min_by(|(_, a), (_, b)| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))
+                .map(|(index, _)| index);
+        }
+        if !self.inspect {
+            self.live = true;
+            if let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("{}: {error}", parent.display()))?;
+            }
+            self.save = Some(path);
+        }
+        Ok(())
     }
 
     fn load_world(&self) -> Result<(World, Vec<u8>), String> {
@@ -271,12 +324,14 @@ fn asset_directory() -> Result<PathBuf, String> {
 }
 
 fn run() -> Result<(), String> {
-    if let Some(result) = peer::dispatch(&env::args().skip(1).collect::<Vec<_>>()) {
+    let arguments = env::args().skip(1).collect::<Vec<_>>();
+    if let Some(result) = peer::dispatch(&arguments) {
         return result;
     }
-    let Some(options) = Options::parse()? else {
+    let Some(options) = Options::parse(arguments)? else {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
+             With no arguments or --play, play the local saved village.\n\
              Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -348,6 +403,9 @@ fn run() -> Result<(), String> {
     }
     if options.live {
         let mut session = session::Session::new(world, options.save);
+        if options.play {
+            session.save_on_close();
+        }
         if let Some(path) = options.record_orders {
             if !session.is_village() {
                 return Err("Native order recording requires a village".into());
