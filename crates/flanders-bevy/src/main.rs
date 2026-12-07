@@ -1,7 +1,9 @@
+mod atmosphere;
 mod backup;
 mod camera;
 mod ground_material;
 mod orders;
+mod rain;
 mod scene;
 mod session;
 mod storage;
@@ -337,6 +339,8 @@ fn run() -> Result<(), String> {
         )
         .add_plugins((
             ground_material::GroundMaterialPlugin,
+            atmosphere::AtmospherePlugin,
+            rain::RainPlugin,
             water::WaterPlugin,
             scene::ScenePlugin,
             camera::OrbitPlugin,

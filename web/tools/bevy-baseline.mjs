@@ -48,8 +48,17 @@ try {
   url.searchParams.set('debug', '1');
   await page.goto(url.href, { waitUntil: 'domcontentloaded' });
   await page.locator('#found-pve').evaluate(el => el.click());
+  await page.waitForFunction(() => window.__dbg, null, { timeout: 120_000, polling: 250 });
+  await page.evaluate(() => {
+    const game = window.__game;
+    game.setSpeed(0);
+    game.setPhotoPhase(0.5);
+    game.setSnow(0);
+    game.setAutumn(0);
+    game.setRain(0);
+  });
   console.error(`Waiting for the Royal City in ${worldName}`);
-  await page.waitForFunction(() => window.__dbg?.royal, null, { timeout: 240_000, polling: 250 });
+  await page.waitForFunction(() => window.__dbg?.royal, null, { timeout: 360_000, polling: 250 });
   await page.addStyleTag({ content: '#app > *:not(#stage), #stage .vignette, #stage #labels, .toast, .toasts, dialog { display: none !important; }' });
 
   const state = await page.evaluate(async bytes => {
@@ -58,11 +67,6 @@ try {
     const world = wasm.world_restore(Uint8Array.from(bytes));
     if (!world?.royal_status().length) throw new Error('Expected a Royal City snapshot');
     const game = window.__game, debug = window.__dbg;
-    game.setSpeed(0);
-    game.setPhotoPhase(0.5);
-    game.setSnow(0);
-    game.setAutumn(0);
-    game.setRain(0);
     const royal = debug.royal;
     royal.setWorld(world);
     game.refreshTerrain(world);

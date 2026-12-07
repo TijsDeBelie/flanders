@@ -220,21 +220,59 @@ impl Ground {
     fn tile(&self, (x0, z0): (usize, usize), stride: usize) -> Mesh {
         let x1 = (x0 + TILE).min(GRID - 1);
         let z1 = (z0 + TILE).min(GRID - 1);
-        let width = ((x1 - x0) / stride + 1) as u16;
         let mut positions = Vec::new();
         let mut colors = Vec::new();
         let mut normals = Vec::new();
         let mut indices = Vec::new();
-        for (row, z) in (z0..=z1).step_by(stride).enumerate() {
-            for (col, x) in (x0..=x1).step_by(stride).enumerate() {
+        let mut vertices = [u16::MAX; (TILE + 1) * (TILE + 1)];
+        let mut vertex = |x: usize, z: usize| {
+            let slot = &mut vertices[(z - z0) * (TILE + 1) + x - x0];
+            if *slot == u16::MAX {
+                *slot = positions.len() as u16;
                 let i = z * GRID + x;
                 let at = self.corner - self.origin + Vec2::new(x as f32, z as f32) * STEP;
                 positions.push([at.x, self.heights[i], at.y]);
                 colors.push(self.colors[i]);
                 normals.push(ground_normal(&self.heights, x, z).to_array());
-                if x < x1 && z < z1 {
-                    let i = row as u16 * width + col as u16;
-                    indices.extend([i, i + width, i + 1, i + width, i + width + 1, i + 1]);
+            }
+            *slot
+        };
+        for z in (z0..z1).step_by(stride) {
+            for x in (x0..x1).step_by(stride) {
+                let east = x + stride;
+                let south = z + stride;
+                if stride == 1 || (x != x0 && z != z0 && east != x1 && south != z1) {
+                    let (nw, sw, ne, se) = (
+                        vertex(x, z),
+                        vertex(x, south),
+                        vertex(east, z),
+                        vertex(east, south),
+                    );
+                    indices.extend([nw, sw, ne, sw, se, ne]);
+                    continue;
+                }
+                // Every tile meets its neighbours at full grid resolution even when its
+                // interior draws coarse triangles. A small fan fills each perimeter cell.
+                let mut perimeter = Vec::with_capacity(2 * stride + 2);
+                perimeter.push(vertex(x, z));
+                if x == x0 {
+                    perimeter.extend((z + 1..south).map(|row| vertex(x, row)));
+                }
+                perimeter.push(vertex(x, south));
+                if south == z1 {
+                    perimeter.extend((x + 1..east).map(|col| vertex(col, south)));
+                }
+                perimeter.push(vertex(east, south));
+                if east == x1 {
+                    perimeter.extend((z + 1..south).rev().map(|row| vertex(east, row)));
+                }
+                perimeter.push(vertex(east, z));
+                if z == z0 {
+                    perimeter.extend((x + 1..east).rev().map(|col| vertex(col, z)));
+                }
+                let centre = vertex(x + stride / 2, z + stride / 2);
+                for i in 0..perimeter.len() {
+                    indices.extend([centre, perimeter[i], perimeter[(i + 1) % perimeter.len()]]);
                 }
             }
         }
@@ -246,6 +284,42 @@ impl Ground {
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(Indices::U16(indices))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn adjacent_levels_keep_identical_edge_samples() {
+        let ground = Ground {
+            origin: Vec2::ZERO,
+            corner: Vec2::ZERO,
+            heights: (0..GRID * GRID).map(|i| (i % 7) as f32).collect(),
+            base_heights: Vec::new(),
+            colors: vec![[1.0; 4]; GRID * GRID],
+            rivers: Vec::new(),
+        };
+        let samples = |mesh: Mesh| {
+            let Some(VertexAttributeValues::Float32x3(positions)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("ground mesh has no positions");
+            };
+            let mut seam: Vec<_> = positions
+                .iter()
+                .copied()
+                .filter(|position| position[0] == TILE as f32 * STEP)
+                .collect();
+            seam.sort_by(|a, b| a[2].total_cmp(&b[2]));
+            seam
+        };
+        let detailed = samples(ground.tile((0, 0), 1));
+        let coarse = samples(ground.tile((TILE, 0), 4));
+        assert_eq!(detailed.len(), TILE + 1);
+        assert_eq!(detailed, coarse);
     }
 }
 

@@ -41,6 +41,22 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let sway = smoothstep(0.25, 0.75, broad.r * 0.6 + middle.g * 0.4);
     color = mix(color, mix(color * vec3(1.07, 1.05, 0.84), color * vec3(0.95, 1.02, 0.98), sway), grass * 0.7);
     color *= mix(1.0, 0.86 + 0.26 * smoothstep(0.35, 0.8, clump), grass * near);
+    let snow = map_offset.z;
+    let wet = map_offset.w;
+    let upward = pbr.N.y;
+    if snow > 0.001 {
+        let flecks = broad.r * 0.6 + middle.g * 0.4;
+        let incline = smoothstep(0.38, 0.62, upward + (flecks - 0.5) * 0.3);
+        let cover = incline * smoothstep(0.0, 0.35, snow - (1.0 - flecks) * 0.45 + 0.2)
+            * (0.86 + 0.14 * smoothstep(0.25, 0.5, flecks));
+        let snow_color = vec3(0.95, 0.96, 0.98) * (0.93 + 0.09 * flecks);
+        color = mix(color, snow_color, cover);
+        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.7, cover);
+    }
+    let up = smoothstep(0.2, 0.9, upward);
+    let wet_ground = wet * (1.0 - snow);
+    color *= 1.0 - wet_ground * (0.22 + 0.18 * up);
+    pbr.material.perceptual_roughness *= 1.0 - wet_ground * up * 0.65;
     pbr.material.base_color = vec4(color, pbr.material.base_color.a);
     var output: FragmentOutput;
     output.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));

@@ -92,6 +92,10 @@ impl Session {
         self.revision
     }
 
+    pub(crate) fn is_running(&self) -> bool {
+        self.running
+    }
+
     pub(crate) fn take_foundation(&mut self) -> Option<(Vec2, Vec2)> {
         self.foundation.take()
     }

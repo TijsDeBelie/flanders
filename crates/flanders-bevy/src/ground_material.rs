@@ -27,6 +27,16 @@ impl MaterialExtension for GroundDetail {
 
 pub type GroundMaterial = ExtendedMaterial<StandardMaterial, GroundDetail>;
 
+#[derive(Resource)]
+pub struct GroundSurface(pub Handle<GroundMaterial>);
+
+impl GroundDetail {
+    pub fn weather(&mut self, snow: f32, wetness: f32) {
+        self.offset.z = snow;
+        self.offset.w = wetness;
+    }
+}
+
 pub struct GroundMaterialPlugin;
 
 impl Plugin for GroundMaterialPlugin {

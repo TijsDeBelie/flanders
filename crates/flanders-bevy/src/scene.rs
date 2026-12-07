@@ -8,7 +8,7 @@ use bevy::{
 use game_core::{GATE_HALF, World, footprint_of};
 
 use crate::{
-    ground_material::{self, GroundMaterial},
+    ground_material::{self, GroundMaterial, GroundSurface},
     session::Session,
     terrain::{Ground, RADIUS, refresh_foundations, update_lod},
     water::{self, WaterMaterial},
@@ -408,7 +408,10 @@ fn render_world(
         &mut images,
         scene.ground.origin(),
     ));
-    scene.ground.spawn(&mut commands, &mut meshes, terrain);
+    scene
+        .ground
+        .spawn(&mut commands, &mut meshes, terrain.clone());
+    commands.insert_resource(GroundSurface(terrain));
     let water = water_materials.add(water::material(scene.ground.origin()));
     scene.ground.spawn_water(&mut commands, &mut meshes, water);
     let palette = [

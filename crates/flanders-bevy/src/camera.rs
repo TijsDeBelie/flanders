@@ -23,7 +23,7 @@ impl Plugin for OrbitPlugin {
 }
 
 #[derive(Component)]
-struct Orbit {
+pub(crate) struct Orbit {
     centre: Vec3,
     yaw: f32,
     pitch: f32,
@@ -50,6 +50,10 @@ impl Benchmark {
 }
 
 impl Orbit {
+    pub(crate) fn centre(&self) -> Vec3 {
+        self.centre
+    }
+
     fn transform(&self) -> Transform {
         let horizontal = self.distance * self.pitch.cos();
         let offset = Vec3::new(
