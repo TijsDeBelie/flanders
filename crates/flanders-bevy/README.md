@@ -34,6 +34,8 @@ In a live village, click **Build** or press B for building categories and prices
 
 Open **Army** with M to queue or cancel recruitment, muster the standing troops, select a field army, and recall or halt it. Close the panel and Shift-click the ground to set a destination for the selected army. Field armies use the original unit meshes in a simplified formation. The full formation and battle controls and siege effects remain in development.
 
+During a live battle, F2 selects all troops and F3–F6 select infantry, archers, cavalry or engines. Press H, J, V or L to choose hold, focus attack, fall back or flank, then click the battlefield. F7 and F8 set the aggressive or defensive stance, and F9 clears orders. A village controls its defenders and a Royal City siege controls its attackers. Arrows, crossbow bolts and stones follow the browser's flight timings. Company-level controls, projectile trails and impact effects remain open.
+
 Open a Crown editor draft with `--layout path/to/royal_castle_layout.json`. This uses the same validated preview generator as the browser editor and takes `--siege` to test the draft's siege anchors. To publish a layout for future games, follow the [Crown editor instructions](../../docs/CROWN-EDITOR.md).
 
 Pass `--benchmark 300` with a fixed seed or snapshot to measure a repeatable camera arc. The viewer waits for the reference asset, warms up for 60 frames, reports the 50th, 95th and 99th percentile frame times, and exits. Add `--capture native-royal-siege.png` to capture the last camera pose. `--warmup` sets the number of frames discarded before sampling. Run comparison benchmarks on the same physical GPU at matching quality and resolution.

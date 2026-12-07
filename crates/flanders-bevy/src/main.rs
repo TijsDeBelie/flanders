@@ -1,5 +1,6 @@
 mod atmosphere;
 mod backup;
+mod battle_controls;
 mod camera;
 mod construction;
 mod forest;
@@ -9,6 +10,7 @@ mod help;
 mod journal;
 mod orders;
 mod peer;
+mod projectiles;
 mod rain;
 mod scene;
 mod session;
@@ -390,6 +392,8 @@ fn run() -> Result<(), String> {
             scene::ScenePlugin,
             camera::OrbitPlugin,
             session::SessionPlugin,
+            battle_controls::BattleControlsPlugin,
+            projectiles::ProjectilePlugin,
             help::HelpPlugin,
             construction::ConstructionPlugin,
         ))

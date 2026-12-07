@@ -72,6 +72,7 @@ pub struct Session {
     journal: Option<Journal>,
     frame: Option<Vec<Option<TroopPose>>>,
     units: Vec<Option<Entity>>,
+    projectiles: Vec<f32>,
     navigation: Option<JoinHandle<game_core::PreparedNavigation>>,
     navigation_started: bool,
 }
@@ -95,6 +96,7 @@ impl Session {
             queued_save: None,
             journal: None,
             units: Vec::new(),
+            projectiles: Vec::new(),
             navigation: None,
             navigation_started: false,
         }
@@ -108,7 +110,11 @@ impl Session {
         self.frame = Some(live_troop_poses(&self.world));
         // The native presentation will handle these queues when effects and event logs are ported.
         self.world.take_events();
-        self.world.take_shots();
+        let shots = self.world.take_shots();
+        let available = (crate::projectiles::CAPACITY * 7)
+            .saturating_sub(self.projectiles.len())
+            .min(shots.len());
+        self.projectiles.extend_from_slice(&shots[..available]);
         self.world.take_last_battle_frame();
         if self.world.tick() > previous_tick && self.world.tick().is_multiple_of(AUTOSAVE_TICKS) {
             self.save();
@@ -124,6 +130,10 @@ impl Session {
             game_core::PreparedNavigation::build(seed)
         }));
         self.navigation_started = true;
+    }
+
+    pub(crate) fn take_projectiles(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.projectiles)
     }
 
     fn install_navigation(&mut self) {
@@ -273,6 +283,24 @@ impl Session {
 
     pub(crate) fn is_village(&self) -> bool {
         matches!(self.kind, WorldKind::Village)
+    }
+
+    pub(crate) fn command_battle(&mut self, group: u8, mode: u8, at: Vec2) -> bool {
+        let tag = if self.is_village() {
+            0
+        } else {
+            self.world.battle_tag()
+        };
+        if !self.world.battle_order(tag, group, mode, at.x, at.y) {
+            return false;
+        }
+        if self.journal.is_some() {
+            self.record(
+                json!({"op":"battleorder","idx":group,"kind":mode,"x":at.x,"y":at.y,"tag":tag}),
+            );
+        }
+        self.revision += 1;
+        true
     }
 
     pub(crate) fn record_to(&mut self, journal: Journal) {
@@ -533,7 +561,7 @@ impl Plugin for SessionPlugin {
                 (controls, build_controls)
                     .chain()
                     .after(InputSystems)
-                    .after(crate::construction::ConstructionInput),
+                    .after(crate::battle_controls::BattleInput),
             )
             .add_systems(FixedUpdate, step)
             .add_systems(
@@ -587,6 +615,7 @@ fn build_controls(
     scene: Res<WorldScene>,
     help: Res<crate::help::HelpState>,
     mut menu: ResMut<crate::construction::ConstructionMenu>,
+    battle: Res<crate::battle_controls::BattleControls>,
     session: Option<NonSendMut<Session>>,
 ) {
     let Some(mut session) = session else { return };
@@ -615,6 +644,7 @@ fn build_controls(
         build.rotation = (build.rotation + 1) % 8;
     }
     if mouse.just_pressed(MouseButton::Left)
+        && !battle.consumed_click
         && let Some(cursor) = window.cursor_position()
         && let Ok(ray) = camera.0.viewport_to_world(camera.1, cursor)
         && let Some(at) = scene.ground().pick(ray)

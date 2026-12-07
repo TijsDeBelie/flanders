@@ -933,6 +933,21 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
             _ => false,
         },
         Order::Bishop { kind } => *kind <= 1,
+        Order::Battleorder {
+            tag,
+            idx,
+            kind,
+            x,
+            y,
+            to,
+        } => {
+            tag.is_none_or(|tag| tag == 0)
+                && *idx <= 4
+                && *kind <= 6
+                && to.is_none()
+                && (!(1..=4).contains(kind)
+                    || x.is_some_and(coordinate) && y.is_some_and(coordinate))
+        }
         Order::Crown {
             kind: Some(2),
             idx: None,
