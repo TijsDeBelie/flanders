@@ -3,6 +3,11 @@ use bevy::{
 };
 use game_core::World;
 
+use crate::{
+    ground_material::GroundMaterial,
+    scene::{Graphics, WorldScene},
+};
+
 const STEP: f32 = 2.5;
 const GRID: usize = 385;
 const TILE: usize = 32;
@@ -50,29 +55,62 @@ impl Ground {
         }
     }
 
-    pub fn meshes(&self) -> impl Iterator<Item = Mesh> + '_ {
-        (0..GRID - 1)
-            .step_by(TILE)
-            .flat_map(move |z| (0..GRID - 1).step_by(TILE).map(move |x| self.tile(x, z)))
+    #[cfg(test)]
+    pub fn tile_count(&self) -> usize {
+        Self::positions().count()
     }
 
-    fn tile(&self, x0: usize, z0: usize) -> Mesh {
+    fn positions() -> impl Iterator<Item = (usize, usize)> {
+        (0..GRID - 1)
+            .step_by(TILE)
+            .flat_map(|z| (0..GRID - 1).step_by(TILE).map(move |x| (x, z)))
+    }
+
+    pub fn origin(&self) -> Vec2 {
+        self.origin
+    }
+
+    pub fn spawn(
+        &self,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        material: Handle<GroundMaterial>,
+    ) {
+        for at in Self::positions() {
+            let mesh = meshes.add(self.tile(at, 1));
+            let centre = self.corner - self.origin
+                + Vec2::new((at.0 + TILE / 2) as f32, (at.1 + TILE / 2) as f32) * STEP;
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::IDENTITY,
+                TileLod {
+                    at,
+                    centre,
+                    current: 0,
+                    levels: [Some(mesh), None, None],
+                },
+            ));
+        }
+    }
+
+    fn tile(&self, (x0, z0): (usize, usize), stride: usize) -> Mesh {
         let x1 = (x0 + TILE).min(GRID - 1);
         let z1 = (z0 + TILE).min(GRID - 1);
-        let width = (x1 - x0 + 1) as u16;
+        let width = ((x1 - x0) / stride + 1) as u16;
         let mut positions = Vec::new();
         let mut colors = Vec::new();
         let mut normals = Vec::new();
         let mut indices = Vec::new();
-        for z in z0..=z1 {
-            for x in x0..=x1 {
+        for (row, z) in (z0..=z1).step_by(stride).enumerate() {
+            for (col, x) in (x0..=x1).step_by(stride).enumerate() {
                 let i = z * GRID + x;
                 let at = self.corner - self.origin + Vec2::new(x as f32, z as f32) * STEP;
                 positions.push([at.x, self.heights[i], at.y]);
                 colors.push(self.colors[i]);
                 normals.push(ground_normal(&self.heights, x, z).to_array());
                 if x < x1 && z < z1 {
-                    let i = (z - z0) as u16 * width + (x - x0) as u16;
+                    let i = row as u16 * width + col as u16;
                     indices.extend([i, i + width, i + 1, i + width, i + width + 1, i + 1]);
                 }
             }
@@ -85,6 +123,45 @@ impl Ground {
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(Indices::U16(indices))
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct TileLod {
+    at: (usize, usize),
+    centre: Vec2,
+    current: usize,
+    levels: [Option<Handle<Mesh>>; 3],
+}
+
+pub(crate) fn update_lod(
+    scene: Res<WorldScene>,
+    graphics: Res<Graphics>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<&Transform, With<Camera3d>>,
+    mut tiles: Query<(&mut Mesh3d, &mut TileLod)>,
+) {
+    let Ok(camera) = cameras.single() else { return };
+    let at = camera.translation.xz();
+    for (mut mesh, mut tile) in &mut tiles {
+        let distance = at.distance(tile.centre) * if graphics.software { 3.0 } else { 1.0 };
+        let level = if distance < 380.0 {
+            0
+        } else if distance < 800.0 {
+            1
+        } else {
+            2
+        };
+        if level == tile.current
+            || (level < tile.current && distance > [0.0, 350.0, 760.0][tile.current])
+        {
+            continue;
+        }
+        let key = tile.at;
+        let lod_mesh = tile.levels[level]
+            .get_or_insert_with(|| meshes.add(scene.ground().tile(key, 1 << level)));
+        mesh.0 = lod_mesh.clone();
+        tile.current = level;
     }
 }
 

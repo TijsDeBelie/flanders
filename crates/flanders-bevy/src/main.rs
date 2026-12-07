@@ -1,4 +1,5 @@
 mod camera;
+mod ground_material;
 mod scene;
 mod terrain;
 
@@ -18,6 +19,7 @@ struct Options {
     advance: u32,
     benchmark_frames: Option<usize>,
     siege: bool,
+    software: bool,
     inspect: bool,
 }
 
@@ -43,6 +45,7 @@ impl Options {
                         Some(args.next().ok_or("--write-snapshot needs a path")?.into());
                 }
                 "--siege" => options.siege = true,
+                "--software" => options.software = true,
                 "--advance" => {
                     let ticks = args.next().ok_or("--advance needs a tick count")?;
                     options.advance = ticks
@@ -103,7 +106,7 @@ fn run() -> Result<(), String> {
     let Some(options) = Options::parse()? else {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege] | [--snapshot PATH]\n\
-             Options: --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --benchmark FRAMES, --inspect"
+             Options: --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --benchmark FRAMES, --software, --inspect"
         );
         return Ok(());
     };
@@ -159,6 +162,9 @@ fn run() -> Result<(), String> {
     }
     let result = app
         .insert_resource(scene)
+        .insert_resource(scene::Graphics {
+            software: options.software,
+        })
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .add_plugins(
             DefaultPlugins
@@ -180,7 +186,11 @@ fn run() -> Result<(), String> {
                     ..default()
                 }),
         )
-        .add_plugins((scene::ScenePlugin, camera::OrbitPlugin))
+        .add_plugins((
+            ground_material::GroundMaterialPlugin,
+            scene::ScenePlugin,
+            camera::OrbitPlugin,
+        ))
         .run();
     if result.is_error() {
         return Err("the native viewer exited with an error".into());

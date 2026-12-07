@@ -1,14 +1,23 @@
 use bevy::prelude::*;
 use game_core::{GATE_HALF, World, footprint_of};
 
-use crate::terrain::{Ground, RADIUS};
+use crate::{
+    ground_material::{self, GroundMaterial},
+    terrain::{Ground, RADIUS, update_lod},
+};
 
 pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, render_world);
+        app.add_systems(Startup, render_world)
+            .add_systems(Update, update_lod);
     }
+}
+
+#[derive(Resource)]
+pub struct Graphics {
+    pub software: bool,
 }
 
 #[derive(Resource)]
@@ -198,6 +207,9 @@ impl WorldScene {
     pub fn centre_height(&self) -> f32 {
         self.centre_height
     }
+    pub fn ground(&self) -> &Ground {
+        &self.ground
+    }
     pub fn is_royal(&self) -> bool {
         self.royal
     }
@@ -206,21 +218,18 @@ impl WorldScene {
 fn render_world(
     mut commands: Commands,
     scene: Res<WorldScene>,
+    graphics: Res<Graphics>,
     server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut ground_materials: ResMut<Assets<GroundMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
-    let terrain = materials.add(StandardMaterial {
-        perceptual_roughness: 1.0,
-        ..default()
-    });
-    for tile in scene.ground.meshes() {
-        commands.spawn((
-            Mesh3d(meshes.add(tile)),
-            MeshMaterial3d(terrain.clone()),
-            Transform::IDENTITY,
-        ));
-    }
+    let terrain = ground_materials.add(ground_material::material(
+        &mut images,
+        scene.ground.origin(),
+    ));
+    scene.ground.spawn(&mut commands, &mut meshes, terrain);
     let palette = [
         Color::srgb(0.53, 0.50, 0.44),
         Color::srgb(0.36, 0.26, 0.18),
@@ -257,7 +266,7 @@ fn render_world(
     commands.spawn((
         DirectionalLight {
             illuminance: 14_000.0,
-            shadow_maps_enabled: true,
+            shadow_maps_enabled: !graphics.software,
             ..default()
         },
         Transform::from_xyz(-0.65, 0.7, 0.32).looking_at(Vec3::ZERO, Vec3::Y),
@@ -279,7 +288,7 @@ mod tests {
         let restored = world_restore(&world.snapshot()).unwrap();
         let scene = WorldScene::from_world(&restored, None);
         assert!(scene.is_royal());
-        assert!(scene.ground.meshes().count() > 1);
+        assert!(scene.ground.tile_count() > 1);
         assert!(
             scene
                 .structures

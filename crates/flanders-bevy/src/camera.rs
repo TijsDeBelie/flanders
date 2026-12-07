@@ -7,7 +7,7 @@ use bevy::{
     world_serialization::WorldInstance,
 };
 
-use crate::scene::WorldScene;
+use crate::scene::{Graphics, WorldScene};
 
 pub struct OrbitPlugin;
 
@@ -55,7 +55,7 @@ impl Orbit {
     }
 }
 
-fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>) {
+fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>, graphics: Res<Graphics>) {
     let orbit = Orbit {
         centre: Vec3::Y * scene.centre_height(),
         yaw: -0.85,
@@ -64,6 +64,11 @@ fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>) {
     };
     commands.spawn((
         Camera3d::default(),
+        if graphics.software {
+            Msaa::Off
+        } else {
+            Msaa::default()
+        },
         DistanceFog {
             color: Color::srgb_u8(185, 205, 224),
             falloff: FogFalloff::ExponentialSquared { density: 0.0016 },

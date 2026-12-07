@@ -17,6 +17,18 @@ Use `--snapshot path/to/world.snapshot --advance 1 --inspect` to check a single 
 
 Pass `--benchmark 300` with a fixed seed or snapshot to measure a repeatable camera arc. The viewer waits for the reference asset, warms up for 60 frames, reports the 50th, 95th and 99th percentile frame times, and exits. Run comparison benchmarks on the same physical GPU at matching quality and resolution.
 
+## Browser baseline
+
+Use the browser world's numeric seed for the shared fixture so the surroundings are generated from the same world. The baseline tool uses the same window size and camera arc and saves a screenshot and a JSON frame report. It needs Node.js, Playwright and the running web development server. `--software` on the native side and `FLANDERS_SOFTWARE=1` on the browser side disable shadow maps and use coarser terrain for software GPU smoke tests.
+
+```sh
+seed=$(node --input-type=module -e 'import { hashSeed } from "./web/src/worldname.ts"; console.log(hashSeed("flanders").toString())')
+cargo run -p flanders-bevy --release -- --seed "$seed" --siege --inspect --write-snapshot flanders-siege.snapshot
+node web/tools/bevy-baseline.mjs flanders flanders-siege.snapshot baseline http://localhost:5173/ 120
+```
+
+Export the visual reference from the same snapshot before running the native benchmark. A fallback-mesh run and a full browser rendering are different workloads. Software GPU timings establish that the harness works and leave the hardware performance target open.
+
 ## Compare the existing artwork
 
 The art exporter is a development tool. It uses the browser game's own building models, wall graph, road geometry, bridges and painted material maps. Bevy loads the resulting glTF file natively.
