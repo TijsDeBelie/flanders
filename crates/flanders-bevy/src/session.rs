@@ -316,6 +316,29 @@ impl Session {
         }
     }
 
+    pub(crate) fn toggle_gate(&mut self) {
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        let close = !self.world.gates_shut_flat().contains(&index);
+        self.building_notice = match self.world.gate_set(index, close) {
+            0 => {
+                self.revision += 1;
+                if self.world.gates_shut_flat().contains(&index) {
+                    if close {
+                        "Gate closed"
+                    } else {
+                        "Gate held shut during the battle"
+                    }
+                } else {
+                    "Gate open"
+                }
+            }
+            -2 => "A stone gatehouse is required",
+            _ => "Gate unavailable",
+        };
+    }
+
     pub(crate) fn take_foundation(&mut self) -> Option<(Vec2, Vec2)> {
         self.foundation.take()
     }
@@ -696,6 +719,7 @@ fn update_title(
                 Some(-5) => " · Ground is too steep",
                 Some(-6) => " · Not enough resources",
                 Some(-17) => " · An ore or stone deposit is in the way",
+                Some(-20) if build.kind == 22 => " · A gate needs a nearby wall",
                 Some(-27) => " · Too far out. Lay a road here first.",
                 Some(-104) => " · Building is paused during battle",
                 Some(code) if code < 0 => " · Cannot build here",

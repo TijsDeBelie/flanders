@@ -26,6 +26,7 @@ impl Plugin for ScenePlugin {
                 update_lod,
                 spawn_authored_buildings,
                 sync_live_buildings,
+                sync_connected_structures,
             )
                 .chain(),
         );
@@ -211,11 +212,45 @@ impl BuildingViews {
     }
 }
 
+#[derive(PartialEq)]
 struct Structure {
     position: Vec3,
     size: Vec3,
     yaw: f32,
     material: Surface,
+}
+
+impl Structure {
+    fn new(at: Vec2, height: f32, size: Vec3, yaw: f32, material: Surface) -> Self {
+        Self {
+            position: Vec3::new(at.x, height + size.y * 0.5, at.y),
+            size,
+            yaw,
+            material,
+        }
+    }
+
+    fn bundle(&self, palette: &ScenePalette) -> impl Bundle {
+        (
+            Mesh3d(palette.unit_box.clone()),
+            MeshMaterial3d(palette.surfaces[self.material as usize].clone()),
+            Transform::from_translation(self.position)
+                .with_rotation(Quat::from_rotation_y(self.yaw))
+                .with_scale(self.size),
+        )
+    }
+
+    fn spawn(&self, commands: &mut Commands, palette: &ScenePalette) -> Entity {
+        commands.spawn(self.bundle(palette)).id()
+    }
+}
+
+#[derive(Resource)]
+struct StructureViews {
+    structures: Vec<Structure>,
+    entities: Vec<Entity>,
+    revision: Option<u64>,
+    state: Option<(u32, u32, u32, Vec<u32>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -228,6 +263,87 @@ pub(crate) enum Surface {
     Attackers,
 }
 
+fn connected_structures(world: &World, origin: Vec2) -> Vec<Structure> {
+    let mut structures = Vec::new();
+    let mut add_box = |at, height, size, yaw, material| {
+        structures.push(Structure::new(at - origin, height, size, yaw, material));
+    };
+    let walls = world.wall_geometry();
+    let shut = world.gates_shut_flat();
+    for run in walls.0 {
+        let (a, b) = (Vec2::new(run.ax, run.ay), Vec2::new(run.bx, run.by));
+        let direction = b - a;
+        if direction.length_squared() < 0.02 {
+            continue;
+        }
+        let centre = (a + b) * 0.5;
+        let top = world.height_at(centre.x, centre.y) + 5.5;
+        let base = world.height_at(a.x, a.y).min(world.height_at(b.x, b.y)) - 0.5;
+        let kind = if run.r < 1.0 {
+            Surface::Timber
+        } else {
+            Surface::Stone
+        };
+        add_box(
+            centre,
+            base,
+            Vec3::new(direction.length(), top - base, 2.0 * run.r),
+            -direction.y.atan2(direction.x),
+            kind,
+        );
+    }
+    for gate in walls.1 {
+        let at = Vec2::new(gate.x, gate.y);
+        let axis = Vec2::new(gate.ux, gate.uy);
+        let yaw = -axis.y.atan2(axis.x);
+        let pad = world.height_at(at.x, at.y);
+        for side in [-1.0, 1.0] {
+            let pillar = at + axis * (side * GATE_HALF);
+            add_box(
+                pillar,
+                pad - 0.3,
+                Vec3::new(2.4, 8.3, 2.8),
+                yaw,
+                Surface::Stone,
+            );
+        }
+        add_box(
+            at,
+            pad + 5.0,
+            Vec3::new(2.0 * GATE_HALF, 2.4, 2.75),
+            yaw,
+            Surface::Stone,
+        );
+        if shut.contains(&(gate.b as u32)) {
+            add_box(
+                at,
+                pad,
+                Vec3::new(2.0 * GATE_HALF - 2.2, 5.0, 0.35),
+                yaw,
+                Surface::Timber,
+            );
+        }
+    }
+    for r in world.roads_flat().chunks_exact(6) {
+        let a = Vec2::new(r[0], r[1]);
+        let b = Vec2::new(r[2], r[3]);
+        let direction = b - a;
+        let centre = (a + b) * 0.5;
+        if direction.length_squared() < 0.01 || (centre - origin).abs().max_element() > RADIUS {
+            continue;
+        }
+        let height = world.height_at(centre.x, centre.y);
+        add_box(
+            centre,
+            height - 0.16,
+            Vec3::new(direction.length() + 0.2, 0.3, 2.4),
+            -direction.y.atan2(direction.x),
+            Surface::Road,
+        );
+    }
+    structures
+}
+
 impl WorldScene {
     pub fn from_world(
         world: &World,
@@ -237,105 +353,23 @@ impl WorldScene {
     ) -> Self {
         let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
         let ground = Ground::new(world, origin);
-        let mut structures = Vec::new();
-        let mut buildings = Vec::new();
-        let mut add_box = |at: Vec2, ground: f32, size: Vec3, yaw: f32, material| {
-            let at = at - origin;
-            structures.push(Structure {
-                position: Vec3::new(at.x, ground + size.y * 0.5, at.y),
-                size,
-                yaw,
-                material,
-            });
+        let (mut structures, buildings) = if reference.is_none() {
+            (
+                connected_structures(world, origin),
+                BuildingArt::from_world(world, &world.buildings_flat(), origin),
+            )
+        } else {
+            (Vec::new(), Vec::new())
         };
-        if reference.is_none() {
-            let flat = world.buildings_flat();
-            let walls = world.wall_geometry();
-            let shut = world.gates_shut_flat();
-            buildings = BuildingArt::from_world(world, &flat, origin);
-            for run in walls.0 {
-                let (a, b) = (Vec2::new(run.ax, run.ay), Vec2::new(run.bx, run.by));
-                let direction = b - a;
-                if direction.length_squared() < 0.02 {
-                    continue;
-                }
-                let centre = (a + b) * 0.5;
-                let top = world.height_at(centre.x, centre.y) + 5.5;
-                let base = world.height_at(a.x, a.y).min(world.height_at(b.x, b.y)) - 0.5;
-                let kind = if run.r < 1.0 {
-                    Surface::Timber
-                } else {
-                    Surface::Stone
-                };
-                add_box(
-                    centre,
-                    base,
-                    Vec3::new(direction.length(), top - base, 2.0 * run.r),
-                    -direction.y.atan2(direction.x),
-                    kind,
-                );
-            }
-            for gate in walls.1 {
-                let at = Vec2::new(gate.x, gate.y);
-                let axis = Vec2::new(gate.ux, gate.uy);
-                let yaw = -axis.y.atan2(axis.x);
-                let pad = world.height_at(at.x, at.y);
-                for side in [-1.0, 1.0] {
-                    let pillar = at + axis * (side * GATE_HALF);
-                    add_box(
-                        pillar,
-                        pad - 0.3,
-                        Vec3::new(2.4, 8.3, 2.8),
-                        yaw,
-                        Surface::Stone,
-                    );
-                }
-                add_box(
-                    at,
-                    pad + 5.0,
-                    Vec3::new(2.0 * GATE_HALF, 2.4, 2.75),
-                    yaw,
-                    Surface::Stone,
-                );
-                if shut.contains(&(gate.b as u32)) {
-                    add_box(
-                        at,
-                        pad,
-                        Vec3::new(2.0 * GATE_HALF - 2.2, 5.0, 0.35),
-                        yaw,
-                        Surface::Timber,
-                    );
-                }
-            }
-            for r in world.roads_flat().chunks_exact(6) {
-                let a = Vec2::new(r[0], r[1]);
-                let b = Vec2::new(r[2], r[3]);
-                let direction = b - a;
-                let centre = (a + b) * 0.5;
-                if direction.length_squared() < 0.01
-                    || (centre - origin).abs().max_element() > RADIUS
-                {
-                    continue;
-                }
-                let height = world.height_at(centre.x, centre.y);
-                add_box(
-                    centre,
-                    height - 0.16,
-                    Vec3::new(direction.length() + 0.2, 0.3, 2.4),
-                    -direction.y.atan2(direction.x),
-                    Surface::Road,
-                );
-            }
-        }
         if freeze_battle && reference.is_none() {
-            for u in battle_poses(world).into_iter().flatten() {
-                add_box(
-                    u.position.xz(),
-                    u.position.y - TROOP_SIZE.y * 0.5,
+            for pose in battle_poses(world).into_iter().flatten() {
+                structures.push(Structure::new(
+                    pose.position.xz() - origin,
+                    pose.position.y - TROOP_SIZE.y * 0.5,
                     TROOP_SIZE,
-                    u.yaw,
-                    u.surface,
-                );
+                    pose.yaw,
+                    pose.surface,
+                ));
             }
         }
         Self {
@@ -517,23 +551,24 @@ fn render_world(
             ..default()
         })
     });
-    let unit_box = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    for b in &scene.structures {
-        commands.spawn((
-            Mesh3d(unit_box.clone()),
-            MeshMaterial3d(palette[b.material as usize].clone()),
-            Transform::from_translation(b.position)
-                .with_rotation(Quat::from_rotation_y(b.yaw))
-                .with_scale(b.size),
-        ));
-    }
+    let palette = ScenePalette {
+        unit_box: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        surfaces: palette,
+    };
+    let structures = std::mem::take(&mut scene.structures);
+    let entities = structures
+        .iter()
+        .map(|b| b.spawn(&mut commands, &palette))
+        .collect();
+    commands.insert_resource(StructureViews {
+        structures,
+        entities,
+        revision: None,
+        state: None,
+    });
     if let Some(path) = &scene.reference {
         commands.spawn(WorldAssetRoot(server.load(format!("{path}#Scene0"))));
     }
-    let palette = ScenePalette {
-        unit_box,
-        surfaces: palette,
-    };
     let mut views = BuildingViews::default();
     if scene.use_models {
         if let Some(forest) = scene.forest.take() {
@@ -621,10 +656,85 @@ fn sync_live_buildings(
     views.revision = Some(session.revision());
 }
 
+fn sync_connected_structures(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    mut views: ResMut<StructureViews>,
+    scene: Res<WorldScene>,
+    palette: Res<ScenePalette>,
+) {
+    let Some(session) = session else { return };
+    if views.revision == Some(session.revision()) {
+        return;
+    }
+    views.revision = Some(session.revision());
+    let world = session.world();
+    let state = (
+        world.building_count(),
+        world.terrain_version(),
+        world.map_version(),
+        world.gates_shut_flat(),
+    );
+    if views.state.as_ref() == Some(&state) {
+        return;
+    }
+    views.state = Some(state);
+    let next = connected_structures(world, scene.ground.origin());
+    if views.structures == next {
+        return;
+    }
+    let keep = next.len().min(views.entities.len());
+    for entity in views.entities.drain(keep..) {
+        commands.entity(entity).despawn();
+    }
+    for (i, structure) in next.iter().enumerate() {
+        if i >= keep {
+            views
+                .entities
+                .push(structure.spawn(&mut commands, &palette));
+        } else if structure != &views.structures[i] {
+            commands
+                .entity(views.entities[i])
+                .insert(structure.bundle(&palette));
+        }
+    }
+    views.structures = next;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use game_core::world_restore;
+
+    #[test]
+    fn closing_a_stone_gate_adds_only_the_leaf_across_its_opening() {
+        let origin = Vec2::new(0.0, -300.0);
+        let mut world = World::new(24_718_116_680_949, 0, -300);
+        world.cheat(3, 0, 0);
+        world.cheat(15, 1, 0);
+        assert!(world.place(2, 22, 5, 0) >= 0);
+        let gate = world.place(22, 15, 5, 0);
+        assert!(gate >= 0);
+        let gate = gate as u32;
+        assert_eq!(world.upgrade(gate), 0);
+        assert_eq!(world.upgrade(gate), 0);
+        let open = connected_structures(&world, origin);
+        assert!(open.iter().all(|piece| piece.material != Surface::Timber));
+        assert_eq!(world.gate_set(gate, true), 0);
+        let closed = connected_structures(&world, origin);
+        assert_eq!(closed.len(), open.len() + 1);
+        let leaf = closed
+            .iter()
+            .find(|piece| piece.material == Surface::Timber)
+            .unwrap();
+        assert_eq!(leaf.position.xz(), Vec2::new(15.0, 5.0));
+        assert!(
+            closed
+                .iter()
+                .filter(|piece| piece.material != Surface::Timber)
+                .eq(open.iter())
+        );
+    }
 
     #[test]
     fn royal_scene_reads_the_same_world_after_snapshot_restore() {

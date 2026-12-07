@@ -168,6 +168,8 @@ struct StockStrip;
 struct Inspector;
 #[derive(Component)]
 struct InspectionText;
+#[derive(Component)]
+struct GateTools;
 
 #[derive(Clone, Copy, Component)]
 enum Action {
@@ -176,6 +178,7 @@ enum Action {
     Select(u8),
     Upgrade,
     Repair,
+    ToggleGate,
     RealmToggle,
     Lesson(usize),
     Decree(Decree),
@@ -277,6 +280,17 @@ fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<N
                     button(actions, "Upgrade".into(), Action::Upgrade);
                     button(actions, "Repair".into(), Action::Repair);
                 });
+            panel
+                .spawn((
+                    GateTools,
+                    Node {
+                        display: Display::None,
+                        ..default()
+                    },
+                ))
+                .with_children(|gate| {
+                    button(gate, "Open or close gate".into(), Action::ToggleGate)
+                });
         });
     commands
         .spawn((
@@ -364,7 +378,7 @@ fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<N
 
 fn available(id: u8) -> bool {
     // The remaining earthworks and connected structures need their live geometry and tools.
-    !matches!(id, 2 | 15 | 21 | 22 | 23 | 24 | 32 | 33 | 34 | 37 | 38)
+    !matches!(id, 15 | 23 | 24 | 32 | 33 | 34 | 38)
 }
 
 fn input(
@@ -450,6 +464,7 @@ fn input(
             }
             Some(Action::Upgrade) => session.upgrade_building(),
             Some(Action::Repair) => session.repair_building(),
+            Some(Action::ToggleGate) => session.toggle_gate(),
             Some(Action::Lesson(chapter)) => menu.guide.choose(*chapter),
             Some(Action::Decree(decree)) => menu.guide.decree(session, *decree),
             Some(Action::RealmSetting) => menu.guide.toggle_setting(),
@@ -531,6 +546,7 @@ fn update_inspector(
     menu: Res<ConstructionMenu>,
     help: Res<HelpState>,
     panel: Option<Single<&mut Node, With<Inspector>>>,
+    gate: Option<Single<&mut Node, (With<GateTools>, Without<Inspector>)>>,
     text: Option<Single<&mut Text, With<InspectionText>>>,
     mut previous: Local<Option<InspectionState>>,
 ) {
@@ -578,6 +594,22 @@ fn update_inspector(
         label.push_str(state.2);
     }
     text.0 = label;
+    if let Some(mut gate) = gate {
+        let stone_gate = key.kind == 22 && tier >= 2;
+        gate.display = if stone_gate {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if stone_gate {
+            text.0
+                .push_str(if session.world().gates_shut_flat().contains(&index) {
+                    "\nGate closed"
+                } else {
+                    "\nGate open"
+                });
+        }
+    }
 }
 
 fn add_cost(label: &mut String, operation: &str, cost: &[i32]) {
