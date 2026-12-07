@@ -5,12 +5,32 @@ There is no game server. Every player's browser runs the game and the browsers t
 
 That gives three options, safest first:
 
-1. **Host the built page on a static host** (Cloudflare Pages, GitHub Pages, Netlify). Always on, free, and nothing on your computer is exposed. `cd web && npm run build` and publish `web/dist`. This is what I would use for anything longer than a game night.
+1. **Host the built page on a static host** (Cloudflare Pages, GitHub Pages, Netlify; Cloudflare Pages is set up below, also for itch.io). Always on, free, and nothing on your computer is exposed. `cd web && npm run build` and publish `web/dist`. This is what I would use for anything longer than a game night.
 2. **A Cloudflare quick tunnel from your computer** (below): fastest for tonight, the URL changes every time, and it only works while your computer and the tunnel are running.
 3. **A named Cloudflare tunnel on your own domain**, optionally behind Cloudflare Access (only listed emails get in). Same as 2 but with a stable name and a login.
 
 ## GitHub Pages (set up in `.github/workflows/pages.yml`)
 Once, in the repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**. After that every push to `master`/`main` (or a manual run from the Actions tab) builds the game and publishes it at `https://<your-user>.github.io/<repo>/`. The site is public even if you keep it unlisted (and Pages on a private repository needs a paid plan). The build uses relative links (`base: './'`), so it works from that sub-path; I checked a build served from `/flanders/` loads and starts with no failed requests.
+
+## Cloudflare Pages + itch.io (set up in `.github/workflows/cloudflare.yml`)
+A GitHub Pages address contains your GitHub user name. Cloudflare Pages publishes the game at `https://<project>.pages.dev` under a project name you choose, and the free plan has no bandwidth limit. The itch.io page then only frames that address.
+
+Why not upload the game itself to itch.io: itch.io serves every HTML game from one shared address (`html-classic.itch.zone`), so other games there could read a player's saves and private signing key from browser storage, and the game's update check would never see a new build. Framed from Cloudflare, storage stays on the game's own address and updates work as on any other host.
+
+Once:
+1. Make a free Cloudflare account. Under **My Profile → API Tokens**, create a token with the permission **Account → Cloudflare Pages → Edit**. Your **Account ID** is on the account's home page (Workers & Pages, right-hand side).
+2. In the GitHub repository, **Settings → Secrets and variables → Actions**: add the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Optionally add the variable `CF_PAGES_PROJECT` with the name you want (default `flanders-game`); it becomes the address. Pick a name that says nothing about you.
+3. Run the workflow (Actions → *Publish to Cloudflare Pages* → Run workflow, or push to master). The first run creates the project. If the name was taken, Cloudflare adds a suffix: the *Publish* step prints the real address; set it as the repository variable `GAME_URL` (e.g. `https://flanders-game-abc.pages.dev/`) and run again.
+4. Download the `itch-page` artifact from the run (it is `itch-page.zip`, one `index.html` that frames the game). On itch.io create a project with **Kind of project: HTML**, upload the zip, tick **This file will be played in the browser**, and under *Embed options* pick a size (e.g. 1280×720) and turn on the **Fullscreen button**. Leave *SharedArrayBuffer support* off. Use an itch.io account name that says nothing about you either.
+
+The itch page only needs uploading again if the game's address changes: new builds are picked up by the frame automatically.
+
+Without the two secrets the workflow does nothing (it says so in the run), so it is harmless on forks. Once this is running you may want to turn off GitHub Pages (Settings → Pages) so your user-name address is not around, and disable `.github/workflows/pages.yml`.
+
+Things to know:
+- `web/public/_headers` lets only itch.io (`*.itch.io`, `*.itch.zone`) and the site itself frame the game.
+- Browsers keep a framed site's storage separately per top site: a village played on the itch.io page is not the same as one played at the `pages.dev` address directly. Move it with **Settings → Data & network → Your data** (backup and restore). Safari and browsers that block third-party cookies may limit or clear storage in frames; the game still runs, but tell players to keep a backup, or to play at the `pages.dev` address.
+- *Copy invite link* inside the frame may be refused by the browser, and gives the `pages.dev` address, not the itch.io page. Players can also just agree on a World name.
 
 ## Quick tunnel, step by step
 ```
