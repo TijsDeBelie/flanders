@@ -10,6 +10,10 @@ use bevy::{
 };
 use serde::Deserialize;
 
+#[path = "realm_guide.rs"]
+pub(crate) mod realm_guide;
+use realm_guide::{Decree, Guide, RealmPanel};
+
 use crate::{
     help::{HelpInput, HelpState},
     session::Session,
@@ -65,15 +69,16 @@ pub(crate) struct ConstructionMenu {
     open: bool,
     pointer_over: bool,
     category: u8,
+    guide: Guide,
 }
 
 impl ConstructionMenu {
     pub(crate) fn is_open(&self) -> bool {
-        self.open
+        self.open || self.guide.open
     }
 
     pub(crate) fn captures_input(&self) -> bool {
-        self.open || self.pointer_over
+        self.is_open() || self.pointer_over
     }
 
     pub(crate) fn name(&self, kind: u8) -> &str {
@@ -93,6 +98,7 @@ impl Plugin for ConstructionPlugin {
             open: false,
             pointer_over: false,
             category: 0,
+            guide: Guide::load(),
         })
         .add_systems(Startup, layout)
         .add_systems(
@@ -103,7 +109,15 @@ impl Plugin for ConstructionPlugin {
                 .after(InputSystems)
                 .after(UiSystems::Focus),
         )
-        .add_systems(Update, (update_palette, update_stocks, update_inspector));
+        .add_systems(
+            Update,
+            (
+                update_palette,
+                update_stocks,
+                update_inspector,
+                realm_guide::update,
+            ),
+        );
     }
 }
 
@@ -125,6 +139,10 @@ enum Action {
     Select(u8),
     Upgrade,
     Repair,
+    RealmToggle,
+    Lesson(usize),
+    Decree(Decree),
+    RealmSetting,
 }
 
 #[derive(Component)]
@@ -172,11 +190,16 @@ fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<N
                 position_type: PositionType::Absolute,
                 left: Val::Px(18.0),
                 bottom: Val::Px(16.0),
+                column_gap: Val::Px(5.0),
                 ..default()
             },
             ZIndex(2),
         ))
-        .with_children(|panel| button(panel, "Build (B)".into(), Action::Toggle));
+        .with_children(|panel| {
+            button(panel, "Build (B)".into(), Action::Toggle);
+            button(panel, "Realm (G)".into(), Action::RealmToggle);
+        });
+    realm_guide::layout(&mut commands, &menu.guide);
     commands
         .spawn((
             Inspector,
@@ -309,7 +332,12 @@ fn input(
     mut menu: ResMut<ConstructionMenu>,
     areas: Query<
         (Ref<Interaction>, Option<&Action>),
-        Or<(With<Action>, With<PalettePanel>, With<Inspector>)>,
+        Or<(
+            With<Action>,
+            With<PalettePanel>,
+            With<Inspector>,
+            With<RealmPanel>,
+        )>,
     >,
     mut session: Option<NonSendMut<Session>>,
     wheel: Res<AccumulatedMouseScroll>,
@@ -325,17 +353,25 @@ fn input(
         menu.pointer_over = pointer_over;
     }
     if help.captures_input() {
-        if help.is_open() && menu.open {
+        if help.is_open() && menu.is_open() {
             menu.open = false;
+            menu.guide.open = false;
         }
         return;
     }
     if keys.just_pressed(KeyCode::KeyB) {
         menu.open = !menu.open;
+        menu.guide.open = false;
         return;
     }
-    if menu.open && keys.just_pressed(KeyCode::Escape) {
+    if keys.just_pressed(KeyCode::KeyG) {
+        menu.guide.open = !menu.guide.open;
         menu.open = false;
+        return;
+    }
+    if menu.is_open() && keys.just_pressed(KeyCode::Escape) {
+        menu.open = false;
+        menu.guide.open = false;
         menu.pointer_over = true;
         return;
     }
@@ -359,7 +395,10 @@ fn input(
             continue;
         }
         match action {
-            Some(Action::Toggle) => menu.open = !menu.open,
+            Some(Action::Toggle) => {
+                menu.open = !menu.open;
+                menu.guide.open = false;
+            }
             Some(Action::Category(category)) => {
                 menu.category = *category;
                 if let Some(scroll) = scroll.as_mut() {
@@ -372,6 +411,13 @@ fn input(
             }
             Some(Action::Upgrade) => session.upgrade_building(),
             Some(Action::Repair) => session.repair_building(),
+            Some(Action::RealmToggle) => {
+                menu.guide.open = !menu.guide.open;
+                menu.open = false;
+            }
+            Some(Action::Lesson(chapter)) => menu.guide.choose(*chapter),
+            Some(Action::Decree(decree)) => menu.guide.decree(session, *decree),
+            Some(Action::RealmSetting) => menu.guide.toggle_setting(),
             None => (),
         }
     }
@@ -401,7 +447,7 @@ fn update_palette(
         let selected = match action {
             Action::Toggle => menu.open,
             Action::Category(category) => menu.category == *category,
-            Action::Select(_) | Action::Upgrade | Action::Repair => false,
+            _ => realm_guide::selected(&menu.guide, *action).is_some(),
         };
         let next = if selected || *interaction != Interaction::None {
             ACTIVE
@@ -458,7 +504,7 @@ fn update_inspector(
         session.revision(),
         session.selected(),
         session.building_notice(),
-        menu.open || help.is_open(),
+        menu.is_open() || help.is_open(),
     );
     if *previous == Some(state) {
         return;

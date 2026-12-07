@@ -98,6 +98,15 @@ impl Session {
         self.revision
     }
 
+    pub(crate) fn apply_decree(
+        &mut self,
+        decree: crate::construction::realm_guide::Decree,
+    ) -> &'static str {
+        let result = decree.apply(&mut self.world);
+        self.revision += 1;
+        result
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.running
     }
