@@ -2,6 +2,7 @@ mod atmosphere;
 mod backup;
 mod battle_controls;
 mod camera;
+mod castle_editor;
 mod colour_grade;
 mod construction;
 mod forest;
@@ -9,6 +10,7 @@ mod grass;
 mod ground_material;
 mod help;
 mod journal;
+mod minimap;
 mod orders;
 mod peer;
 mod projectiles;
@@ -329,11 +331,18 @@ fn run() -> Result<(), String> {
     if let Some(result) = peer::dispatch(&arguments) {
         return result;
     }
+    if arguments.first().is_some_and(|argument| argument == "--edit-castle") {
+        return match arguments.as_slice() {
+            [_, path] => castle_editor::run(PathBuf::from(path)),
+            _ => Err("Usage: flanders-bevy --edit-castle PATH".into()),
+        };
+    }
     let Some(options) = Options::parse(arguments)? else {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              With no arguments or --play, play the local saved village.\n\
              Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH\n\
+             flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
                           --peer-receive ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT OUTPUT"
@@ -451,6 +460,7 @@ fn run() -> Result<(), String> {
             scene::ScenePlugin,
             camera::OrbitPlugin,
             colour_grade::ColourGradePlugin,
+            minimap::MinimapPlugin,
             session::SessionPlugin,
             battle_controls::BattleControlsPlugin,
             projectiles::ProjectilePlugin,

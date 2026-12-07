@@ -395,6 +395,7 @@ fn input(
             With<Inspector>,
             With<RealmPanel>,
             With<ArmyPanel>,
+            With<crate::minimap::MapArea>,
         )>,
     >,
     mut session: Option<NonSendMut<Session>>,

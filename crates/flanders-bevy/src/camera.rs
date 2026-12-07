@@ -58,6 +58,11 @@ impl Orbit {
         self.centre
     }
 
+    pub(crate) fn recenter(&mut self, centre: Vec3, transform: &mut Transform) {
+        self.centre = centre;
+        *transform = self.transform();
+    }
+
     fn transform(&self) -> Transform {
         let horizontal = self.distance * self.pitch.cos();
         let offset = Vec3::new(
@@ -105,6 +110,7 @@ fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>, graphics: Res<Gr
 
 fn orbit(
     time: Res<Time>,
+    scene: Res<WorldScene>,
     benchmark: Option<Res<Benchmark>>,
     help: Res<crate::help::HelpState>,
     menu: Res<crate::construction::ConstructionMenu>,
@@ -142,6 +148,9 @@ fn orbit(
     }
     orbit.centre.x = orbit.centre.x.clamp(-480.0, 480.0);
     orbit.centre.z = orbit.centre.z.clamp(-480.0, 480.0);
+    if let Some(height) = scene.ground().height(orbit.centre.xz()) {
+        orbit.centre.y = height.max(0.0);
+    }
     *transform = orbit.transform();
 }
 

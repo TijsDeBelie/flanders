@@ -14,6 +14,10 @@ cargo run -p flanders-bevy --release -- --village 0 --live
 
 Hold the right mouse button to orbit. Use the wheel to zoom and WASD or a middle-button drag to pan. `--inspect` works without a window or GPU and prints the state hash, building count and CPU time for world loading and scene extraction.
 
+The local minimap shows explored ground, buildings, neutral sites, field armies and the camera target. Click a spot on the map to move the camera there.
+
+Run `cargo run -p flanders-bevy --release -- --edit-castle royal_castle_layout.json` to open the native Crown castle editor. A missing file starts from the shipped layout. The preview uses the same Rust generator as the game, and **Save layout** writes the draft in the browser editor's format. Use `--layout PATH` to inspect the draft in 3D or follow the publishing steps to use it in new games. [Publishing a Crown layout](../../docs/CROWN-EDITOR.md#publishing-a-layout)
+
 Click **?** or press F1 to open the glossary. Type a medieval term, use Up and Down to browse results, and press Esc to return to the game. The browser and desktop use the same definitions and search aliases.
 
 In a live village, open **Realm** with G. The manor, Crown, homage, fiefs and Church, and royal siege chapters open over the first five game days. **Unlock all feudal chapters** applies immediately and is saved in the platform's user settings directory. In the Crown chapter, answer demands for tribute, service, an aid or a royal visit, send outstanding tribute, and buy a licence to crenellate. The manor controls and Sunday truce also use the original simulation. The homage and royal siege chapters provide guidance while their native controls are being ported.
