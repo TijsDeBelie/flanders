@@ -28,7 +28,7 @@ pub(crate) fn snow(tick: u64) -> f32 {
     smooth(3.0, 3.15, winter) * (1.0 - smooth(3.8, 4.1, winter))
 }
 
-fn autumn(tick: u64) -> f32 {
+pub(crate) fn autumn(tick: u64) -> f32 {
     let season = (tick % YEAR) as f32 / SEASON as f32;
     smooth(2.05, 2.5, season) * (1.0 - smooth(3.05, 3.3, season))
 }

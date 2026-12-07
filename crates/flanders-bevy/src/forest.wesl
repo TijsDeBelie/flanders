@@ -1,0 +1,36 @@
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
+var<uniform> seasons: vec4<f32>;
+
+@fragment
+fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    var pbr = pbr_input_from_standard_material(vertex, front);
+    var color = pbr.material.base_color.rgb;
+    let seed = vertex.color.a;
+    if seasons.x > 0.001 && seasons.z > 0.5 {
+        let foliage = smoothstep(0.0, 0.04, color.g - color.r);
+        let luma = dot(color, vec3(0.3, 0.59, 0.11)) * 1.45;
+        let turned = mix(
+            mix(vec3(1.18, 0.98, 0.32), vec3(1.3, 0.62, 0.2), smoothstep(0.25, 0.7, seed)),
+            vec3(1.15, 0.4, 0.22),
+            smoothstep(0.75, 1.0, seed),
+        ) * luma;
+        color = mix(color, turned, seasons.x * foliage * (0.55 + 0.45 * fract(seed * 7.13)));
+    }
+    if seasons.y > 0.001 {
+        let flake = fract(seed * 15.83 + 0.31);
+        let cover = smoothstep(0.05, 0.6, pbr.N.y + (flake - 0.5) * 0.3)
+            * smoothstep(0.0, 0.5, seasons.y - flake * 0.3) * 0.85;
+        color = mix(color, vec3(0.93, 0.95, 0.98), cover);
+        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.7, cover);
+    }
+    pbr.material.base_color = vec4(color, 1.0);
+    var output: FragmentOutput;
+    output.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+    return output;
+}

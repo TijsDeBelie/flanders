@@ -4,17 +4,20 @@ use std::{
 };
 
 use bevy::{
-    asset::RenderAssetUsages,
+    asset::{RenderAssetUsages, embedded_asset},
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
     mesh::{Indices, VertexAttributeValues},
+    pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::PrimitiveTopology,
+    render::render_resource::{AsBindGroup, PrimitiveTopology},
+    shader::ShaderRef,
 };
 use game_core::{World, trees_in};
 
 use crate::{
     grass::Clearance,
     scene::{Graphics, ModelLibrary},
+    session::Session,
     terrain::Ground,
 };
 
@@ -25,11 +28,15 @@ const MAX_DISTANCE: f32 = 1300.0;
 #[derive(Resource)]
 pub(crate) struct Forest {
     tiles: BTreeMap<(i32, i32, usize), Vec<Tree>>,
+    origin: Vec2,
+    initial_clearance: Clearance,
+    initial_versions: (u32, u32, u32),
 }
 
 struct Tree {
     transform: Transform,
     tint: Vec3,
+    seasonal_seed: f32,
     thinned: bool,
 }
 
@@ -40,9 +47,10 @@ impl PendingForest {
     pub(crate) fn new(world: &World, ground: &Ground, distant: &Ground) -> Self {
         let seed = world.map_seed();
         let masks = Clearance::for_trees(world);
+        let versions = clearance_versions(world);
         let (ground, distant) = (ground.clone(), distant.clone());
         Self(Some(thread::spawn(move || {
-            Forest::new(seed, &masks, &ground, &distant)
+            Forest::new(seed, masks, versions, &ground, &distant)
         })))
     }
 }
@@ -62,14 +70,20 @@ fn collect_forest(mut commands: Commands, pending: Option<ResMut<PendingForest>>
 }
 
 impl Forest {
-    fn new(seed: u64, masks: &Clearance, ground: &Ground, distant: &Ground) -> Self {
+    fn new(
+        seed: u64,
+        masks: Clearance,
+        versions: (u32, u32, u32),
+        ground: &Ground,
+        distant: &Ground,
+    ) -> Self {
         let origin = ground.origin();
         let low = (origin - Vec2::splat(MAX_DISTANCE)).max(Vec2::splat(-MAP_EDGE));
         let high = (origin + Vec2::splat(MAX_DISTANCE)).min(Vec2::splat(MAP_EDGE));
         let mut tiles: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for sample in trees_in(seed, low.x, low.y, high.x, high.y).chunks_exact(5) {
             let point = Vec2::new(sample[0], sample[1]);
-            if point.abs().max_element() > MAP_EDGE || masks.blocked(point) {
+            if point.abs().max_element() > MAP_EDGE {
                 continue;
             }
             let local = point - origin;
@@ -91,23 +105,57 @@ impl Forest {
                     .with_rotation(Quat::from_rotation_y(angle))
                     .with_scale(Vec3::new(width, crown, width)),
                 tint: shade * Vec3::new(1.0 + hue * 0.6, 1.0 + hue * 0.2, 0.9 + hue),
+                seasonal_seed: {
+                    let block = (point * 0.25).floor();
+                    let value = (block.dot(Vec2::new(12.9898, 78.233))).sin() * 43_758.547;
+                    value - value.floor()
+                },
                 thinned: (angle * 5.1).fract() >= 0.5,
             });
         }
-        Self { tiles }
+        Self {
+            tiles,
+            origin,
+            initial_clearance: masks,
+            initial_versions: versions,
+        }
     }
+}
+
+fn clearance_versions(world: &World) -> (u32, u32, u32) {
+    (
+        world.map_version(),
+        world.terrain_version(),
+        world.building_count(),
+    )
 }
 
 pub struct ForestPlugin;
 
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+struct TreeSeasons {
+    #[uniform(100)]
+    factors: Vec4,
+}
+
+impl MaterialExtension for TreeSeasons {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://flanders_bevy/forest.wesl".into()
+    }
+}
+
+type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeSeasons>;
+
 impl Plugin for ForestPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            (collect_forest, draw_forest)
-                .chain()
-                .before(crate::camera::sample_benchmark),
-        );
+        embedded_asset!(app, "forest.wesl");
+        app.add_plugins(MaterialPlugin::<TreeMaterial>::default())
+            .add_systems(
+                Update,
+                (collect_forest, draw_forest)
+                    .chain()
+                    .before(crate::camera::sample_benchmark),
+            );
     }
 }
 
@@ -117,16 +165,20 @@ struct ForestViews {
     prototypes: Option<[[Prototype; 3]; 3]>,
     tiles: BTreeMap<(i32, i32, usize), TileView>,
     camera: Option<Vec3>,
+    seasons: Option<Vec2>,
+    clearance_versions: Option<(u32, u32, u32)>,
+    live_clearance: Option<Clearance>,
 }
 
 struct Prototype {
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
+    material: Handle<TreeMaterial>,
 }
 
 struct TileView {
     entity: Entity,
     level: (usize, bool),
+    drawn: Vec<usize>,
 }
 
 fn draw_forest(
@@ -134,13 +186,14 @@ fn draw_forest(
     library: Option<Res<ModelLibrary>>,
     forest: Option<Res<Forest>>,
     graphics: Res<Graphics>,
+    session: Option<NonSend<Session>>,
     camera: Single<&Transform, With<Camera3d>>,
     gltf: Res<Assets<Gltf>>,
     gltf_nodes: Res<Assets<GltfNode>>,
     gltf_meshes: Res<Assets<GltfMesh>>,
     gltf_materials: Res<Assets<GltfMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<TreeMaterial>>,
     mut views: Local<ForestViews>,
 ) {
     let Some(library) = library else { return };
@@ -172,11 +225,16 @@ fn draw_forest(
                     .and_then(|material| material.base_color_texture.clone());
                 levels.push(Prototype {
                     mesh: primitive.mesh.clone(),
-                    material: materials.add(StandardMaterial {
-                        base_color_texture: texture,
-                        perceptual_roughness: 1.0,
-                        reflectance: 0.18,
-                        ..default()
+                    material: materials.add(TreeMaterial {
+                        base: StandardMaterial {
+                            base_color_texture: texture,
+                            perceptual_roughness: 1.0,
+                            reflectance: 0.18,
+                            ..default()
+                        },
+                        extension: TreeSeasons {
+                            factors: Vec4::new(0.0, 0.0, (kind != 0) as u8 as f32, 0.0),
+                        },
                     }),
                 });
             }
@@ -184,13 +242,41 @@ fn draw_forest(
         }
         views.prototypes = prototypes.try_into().ok();
     }
-    if views.prototypes.is_none() {
+    let seasons = session.as_ref().map_or(Vec2::ZERO, |session| {
+        let tick = session.world().tick();
+        Vec2::new(
+            crate::atmosphere::autumn(tick),
+            crate::atmosphere::snow(tick),
+        )
+    });
+    let Some(prototypes) = views.prototypes.as_ref() else {
         return;
+    };
+    if views.seasons != Some(seasons) {
+        for prototype in prototypes.iter().flatten() {
+            if let Some(mut material) = materials.get_mut(&prototype.material) {
+                material.extension.factors.x = seasons.x;
+                material.extension.factors.y = seasons.y;
+            }
+        }
+        views.seasons = Some(seasons);
+    }
+    let active_versions = session
+        .as_ref()
+        .map(|session| clearance_versions(session.world()));
+    let clearance_changed = active_versions != views.clearance_versions;
+    if clearance_changed {
+        views.live_clearance = session
+            .as_ref()
+            .filter(|_| active_versions != Some(forest.initial_versions))
+            .map(|session| Clearance::for_trees(session.world()));
+        views.clearance_versions = active_versions;
     }
     let at = camera.translation;
-    if views
-        .camera
-        .is_some_and(|previous| previous.distance_squared(at) < 12.0_f32.powi(2))
+    if !clearance_changed
+        && views
+            .camera
+            .is_some_and(|previous| previous.distance_squared(at) < 12.0_f32.powi(2))
     {
         return;
     }
@@ -200,6 +286,10 @@ fn draw_forest(
         .prototypes
         .as_ref()
         .expect("three species were loaded");
+    let clearance = views
+        .live_clearance
+        .as_ref()
+        .unwrap_or(&forest.initial_clearance);
     for (key, trees) in &forest.tiles {
         let (x, z, kind) = *key;
         let centre = (Vec2::new(x as f32, z as f32) + Vec2::splat(0.5)) * TILE;
@@ -225,23 +315,32 @@ fn draw_forest(
             2
         };
         let thin = graphics.software && distance >= 120.0;
-        if thin && trees.iter().all(|tree| tree.thinned) {
+        let existing = views.tiles.get(key);
+        let same_level = existing.is_some_and(|view| view.level == (level, thin));
+        if same_level && !clearance_changed {
+            continue;
+        }
+        let drawn: Vec<_> = trees
+            .iter()
+            .enumerate()
+            .filter_map(|(id, tree)| {
+                let point = tree.transform.translation.xz() + forest.origin;
+                ((!thin || !tree.thinned) && !clearance.blocked(point)).then_some(id)
+            })
+            .collect();
+        if drawn.is_empty() {
             if let Some(view) = views.tiles.remove(key) {
                 commands.entity(view.entity).despawn();
             }
             continue;
         }
-        if views
-            .tiles
-            .get(key)
-            .is_some_and(|view| view.level == (level, thin))
-        {
+        if same_level && existing.is_some_and(|view| view.drawn == drawn) {
             continue;
         }
         let prototype = &prototypes[kind][level];
         let Some(mesh) = meshes
             .get(&prototype.mesh)
-            .and_then(|mesh| batch_mesh(mesh, trees, thin))
+            .and_then(|mesh| batch_mesh(mesh, drawn.iter().map(|&id| &trees[id])))
         else {
             continue;
         };
@@ -252,6 +351,7 @@ fn draw_forest(
         if let Some(view) = views.tiles.get_mut(key) {
             commands.entity(view.entity).insert(bundle);
             view.level = (level, thin);
+            view.drawn = drawn;
         } else {
             let entity = commands
                 .spawn((bundle, Transform::IDENTITY, bevy::light::NotShadowCaster))
@@ -261,13 +361,14 @@ fn draw_forest(
                 TileView {
                     entity,
                     level: (level, thin),
+                    drawn,
                 },
             );
         }
     }
 }
 
-fn batch_mesh(source: &Mesh, trees: &[Tree], thin: bool) -> Option<Mesh> {
+fn batch_mesh<'a>(source: &Mesh, trees: impl Iterator<Item = &'a Tree>) -> Option<Mesh> {
     let Some(VertexAttributeValues::Float32x3(positions)) =
         source.attribute(Mesh::ATTRIBUTE_POSITION)
     else {
@@ -291,7 +392,7 @@ fn batch_mesh(source: &Mesh, trees: &[Tree], thin: bool) -> Option<Mesh> {
     let mut batch_colors = Vec::new();
     let mut batch_uv: Vec<[f32; 2]> = Vec::new();
     let mut batch_indices = Vec::new();
-    for tree in trees.iter().filter(|tree| !thin || !tree.thinned) {
+    for tree in trees {
         let offset = batch.len() as u32;
         let t = tree.transform;
         batch.extend(
@@ -304,11 +405,10 @@ fn batch_mesh(source: &Mesh, trees: &[Tree], thin: bool) -> Option<Mesh> {
                 .normalize()
                 .to_array()
         }));
-        batch_colors.extend(
-            colors
-                .iter()
-                .map(|color| (Vec4::from_array(*color) * tree.tint.extend(1.0)).to_array()),
-        );
+        batch_colors.extend(colors.iter().map(|color| {
+            let tint = Vec4::from_array(*color).truncate() * tree.tint;
+            tint.extend(tree.seasonal_seed).to_array()
+        }));
         if let Some(uv) = uv {
             batch_uv.extend(uv);
         }
