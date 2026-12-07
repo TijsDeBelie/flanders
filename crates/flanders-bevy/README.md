@@ -40,6 +40,8 @@ Open **Build**, then **Land**, to paint or erase a patch of ground. Use the brac
 
 Select a workplace to adjust or pause its staffing, or return it to automatic allocation. The inspector also shows field fertility and crop rotation, and lets you switch a smokehouse between fish and meat.
 
+When the village asks for a decision, the panel shows its deadline and the same options as the browser. The reeve's proposed focus includes its cost and effect. Royal demands appear in the Crown chapter of the Realm panel.
+
 Open **Army** with M to queue or cancel recruitment, muster the standing troops, select a field army, and recall or halt it. Close the panel and Shift-click the ground to set a destination for the selected army. Field armies use the original unit meshes in a simplified formation. The full formation and battle controls and siege effects remain in development.
 
 During a live battle, F2 selects all troops and F3–F6 select infantry, archers, cavalry or engines. Press H, J, V or L to choose hold, focus attack, fall back or flank, then click the battlefield. F7 and F8 set the aggressive or defensive stance, and F9 clears orders. A village controls its defenders and a Royal City siege controls its attackers. Arrows, crossbow bolts and stones follow the browser's flight timings. Company-level controls, projectile trails and impact effects remain open.

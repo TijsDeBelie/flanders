@@ -209,18 +209,19 @@ impl Session {
         }
     }
 
-    pub(crate) fn answer_crown(&mut self, demand: u8, option: u8) -> &'static str {
-        if self.world.choice_flat().first().copied() != Some(i32::from(demand)) {
-            return "This demand is no longer waiting for an answer";
+    pub(crate) fn answer_choice(&mut self, kind: u8, option: u8) -> &'static str {
+        if self.world.choice_flat().first().copied() != Some(i32::from(kind)) {
+            return "This decision is no longer available";
         }
         match self.world.choose(option) {
             0 => {
                 self.revision += 1;
                 self.record(json!({"op":"choose","kind":option}));
-                "Answer sent to the Crown"
+                "Decision recorded"
             }
             -6 => "Insufficient resources or troops at home",
-            _ => "This answer is unavailable",
+            -8 => "The woodpile is already full",
+            _ => "This option is unavailable",
         }
     }
 

@@ -161,7 +161,7 @@ impl Guide {
 
     pub(super) fn answer_crown(&mut self, session: &mut Session, demand: u8, option: u8) {
         if self.unlocked(CROWN_CHAPTER, session.world().tick()) {
-            self.notice = session.answer_crown(demand, option);
+            self.notice = session.answer_choice(demand, option);
         }
     }
 

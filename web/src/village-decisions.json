@@ -1,0 +1,126 @@
+{
+  "choices": [
+    {
+      "title": "Plague in the village",
+      "story": "The sick lie in every street, and it will be days before the worst is over. Your reeve asks what to do.",
+      "options": [
+        "Quarantine the sick (they stop working for 7 days; a lower peak, fewer die)",
+        "Carry on as usual"
+      ]
+    },
+    {
+      "title": "A travelling preacher",
+      "story": "A preacher with a worn cloak asks leave to speak in the square.",
+      "options": [
+        "Welcome him (20 coins; spirits rise for 10 days)",
+        "Turn him away"
+      ]
+    },
+    {
+      "title": "A noble visits",
+      "story": "A knight with a small train asks for hospitality.",
+      "options": [
+        "Hold a feast (100 grain, 30 coins; he leaves 90 coins)",
+        "Decline politely"
+      ]
+    },
+    {
+      "title": "A hard winter",
+      "story": "The first snow has fallen and the woodpiles are low.",
+      "options": [
+        "Buy firewood (60 coins for 80 wood)",
+        "Share what there is (firewood lasts twice as long, people grumble)",
+        "Do nothing"
+      ]
+    },
+    {
+      "title": "A focus for the village",
+      "story": "Your reeve proposes where to put the village's effort for the next eight days. Each costs something to take up.",
+      "options": []
+    },
+    {
+      "title": "The Crown's tribute",
+      "story": "A royal clerk reads out what the village owes the Crown this season. It counts as paid when your carts reach the king, a few days east; every day it is late costs more of his favour.",
+      "options": [
+        "Send the carts",
+        "Not now (pay later from the Crown card at the town hall)"
+      ]
+    },
+    {
+      "title": "A summons to the host",
+      "story": "The king calls his tenants to war and asks for soldiers for forty days. They will march off the map and come back with a little experience and plunder.",
+      "options": [
+        "Send the soldiers for forty days (they are paid as soldiers in the field)",
+        "Pay scutage instead (2 coins a soldier-day)",
+        "Refuse (the Crown thinks far worse of you, honour -15)"
+      ]
+    },
+    {
+      "title": "An aid for the king",
+      "story": "The king asks his tenants for an aid: his ransom, the knighting of the prince or the wedding of a princess.",
+      "options": [
+        "Pay the aid",
+        "Refuse (the Crown thinks worse of you, honour -5)"
+      ]
+    },
+    {
+      "title": "The royal progress",
+      "story": "The king and his court are travelling the realm and will lodge with you. A plaza or a keep and full stores make a feast he remembers; anything less, a poor one.",
+      "options": [
+        "Lodge the court (what the stores can give)",
+        "Turn the king away (a grave slight, honour -10)"
+      ]
+    },
+    {
+      "title": "Labour is scarce",
+      "story": "The plague has thinned the village. The villeins ask for their week-work to be commuted to money rent; the free tenants ask for higher wages.",
+      "options": [
+        "Grant it (week-work commuted for good: the demesne yields less; the free tenants are paid for a season; a good lord)",
+        "Impose a Statute of Labourers (no wages; three grievances, and unhappy villeins for a season)",
+        "Ignore them (one grievance)"
+      ]
+    },
+    {
+      "title": "The peasants' revolt",
+      "story": "Villeins with pitchforks and scythes have risen inside the village. They want their old customs back.",
+      "options": [
+        "Meet their demands (they go home, nobody is hurt)",
+        "Refuse (it will be fought out: the rebels who fall are your own villagers)"
+      ]
+    }
+  ],
+  "foci": [
+    {
+      "name": "None",
+      "effect": ""
+    },
+    {
+      "name": "War",
+      "effect": "soldiers train 50% faster and half again as many villagers take up arms in a raid"
+    },
+    {
+      "name": "Farming",
+      "effect": "farms work 25% faster"
+    },
+    {
+      "name": "Diplomacy",
+      "effect": "every village you know thinks a little better of you each day"
+    },
+    {
+      "name": "Trade",
+      "effect": "taxes bring in 25% more and the market sells close to cost"
+    },
+    {
+      "name": "Faith",
+      "effect": "happiness +8 and one sick villager is healed each day"
+    },
+    {
+      "name": "Industry",
+      "effect": "workshops (sawmill, smelter, smithy, mint...) work 20% faster"
+    },
+    {
+      "name": "Mining",
+      "effect": "mines, quarries and clay pits work 30% faster"
+    }
+  ]
+}

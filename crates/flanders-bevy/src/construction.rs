@@ -16,6 +16,9 @@ use realm_guide::{Decree, Guide, RealmPanel};
 #[path = "army_menu.rs"]
 pub(crate) mod army_menu;
 use army_menu::{ArmyAction, ArmyMenu, ArmyPanel};
+#[path = "village_choices.rs"]
+mod village_choices;
+use village_choices::DecisionPanel;
 
 use crate::{
     help::{HelpInput, HelpState},
@@ -148,6 +151,7 @@ impl Plugin for ConstructionPlugin {
             guide: Guide::load(),
             army: ArmyMenu::load(),
         })
+        .insert_resource(village_choices::Definitions::load())
         .add_systems(Startup, layout)
         .add_systems(
             PreUpdate,
@@ -165,6 +169,7 @@ impl Plugin for ConstructionPlugin {
                 update_inspector,
                 realm_guide::update,
                 army_menu::update,
+                village_choices::update,
             ),
         );
     }
@@ -206,6 +211,7 @@ enum Action {
     ToggleGate,
     Workers(WorkerOrder),
     Field(u8),
+    Choose(u8),
     RealmToggle,
     Lesson(usize),
     Decree(Decree),
@@ -273,6 +279,7 @@ fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<N
         });
     realm_guide::layout(&mut commands, &menu.guide);
     army_menu::layout(&mut commands, &menu.army);
+    village_choices::layout(&mut commands);
     commands
         .spawn((
             Inspector,
@@ -473,12 +480,14 @@ fn input(
             With<Inspector>,
             With<RealmPanel>,
             With<ArmyPanel>,
+            With<DecisionPanel>,
             With<crate::minimap::MapArea>,
         )>,
     >,
     mut session: Option<NonSendMut<Session>>,
     wheel: Res<AccumulatedMouseScroll>,
     mut scroll: Option<Single<(&mut ScrollPosition, &ComputedNode), With<PaletteEntries>>>,
+    mut decision: Option<Single<&mut DecisionPanel>>,
 ) {
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
         return;
@@ -552,6 +561,13 @@ fn input(
             Some(Action::ToggleGate) => session.toggle_gate(),
             Some(Action::Workers(order)) => session.adjust_workers(*order),
             Some(Action::Field(mode)) => session.change_field_mode(*mode),
+            Some(Action::Choose(option)) => {
+                if let Some(panel) = decision.as_mut()
+                    && let Some(kind) = panel.kind
+                {
+                    panel.notice = session.answer_choice(kind, *option);
+                }
+            }
             Some(Action::Lesson(chapter)) => menu.guide.choose(*chapter),
             Some(Action::Decree(decree)) => menu.guide.decree(session, *decree),
             Some(Action::SendTribute) => menu.guide.send_tribute(session),

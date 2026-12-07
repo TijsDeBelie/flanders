@@ -950,7 +950,7 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
             _ => false,
         },
         Order::Bishop { kind } => *kind <= 1,
-        Order::Choose { kind } => matches!(kind, Some(0..=2)),
+        Order::Choose { kind } => matches!(kind, Some(0..=4)),
         Order::Battleorder {
             tag,
             idx,
