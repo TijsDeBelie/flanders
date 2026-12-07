@@ -11,6 +11,8 @@ use crate::session::WorldKind;
 pub struct Entry {
     tick: u64,
     n: u32,
+    #[serde(default)]
+    e: u32,
     #[serde(flatten)]
     order: Order,
 }
@@ -250,6 +252,98 @@ enum Order {
     },
     Hero,
     Bribe,
+    Attack {
+        units: Option<Vec<u32>>,
+    },
+    Raid {
+        angle: Option<f32>,
+        units: Option<Vec<u32>>,
+        tag: Option<i32>,
+        tech: Option<u16>,
+    },
+    Coorder {
+        tag: Option<i32>,
+        idx: u16,
+        kind: u8,
+        x: Option<f32>,
+        y: Option<f32>,
+        angle: Option<f32>,
+        rot: Option<u16>,
+        to: Option<String>,
+    },
+    Accept {
+        kind: Option<u8>,
+        x: Option<i32>,
+        idx: Option<i32>,
+    },
+    Carhome {
+        kind: Option<u8>,
+        x: Option<i32>,
+        idx: Option<i32>,
+    },
+    Settle {
+        kind: Option<u8>,
+        x: Option<i32>,
+        idx: Option<i32>,
+        y: Option<i32>,
+    },
+    Sendatk {
+        idx: u32,
+        to: Option<String>,
+    },
+    Sendaid {
+        idx: u32,
+        to: Option<String>,
+    },
+    Host {
+        tag: Option<i32>,
+        units: Option<Vec<u32>>,
+    },
+    Unhost {
+        tag: Option<i32>,
+    },
+    Retreat {
+        tag: Option<i32>,
+    },
+    Reinforce {
+        tag: Option<i32>,
+        units: Option<Vec<u32>>,
+        tech: Option<u16>,
+    },
+    Link {
+        x: Option<f32>,
+        y: Option<f32>,
+    },
+    Return {
+        kind: Option<u8>,
+        tag: Option<i32>,
+        units: Option<Vec<u32>>,
+        loot: Option<Vec<i32>>,
+    },
+    Restart {
+        kind: Option<u8>,
+    },
+    Flatten {
+        x: Option<u32>,
+        y: Option<f32>,
+    },
+    Demo {
+        kind: Option<u8>,
+        x: Option<i32>,
+        y: Option<i32>,
+        idx: Option<i32>,
+    },
+    Cheat {
+        kind: Option<u8>,
+        x: Option<i32>,
+        y: Option<i32>,
+    },
+    Goods,
+    Turnback,
+    Arrive,
+    Recallaid,
+    Ask,
+    Refuse,
 }
 
 impl Order {
@@ -587,6 +681,167 @@ impl Order {
             Self::Bribe => {
                 world.bribe();
             }
+            Self::Attack { units } => {
+                world.send_army(units.as_deref().unwrap_or_default());
+            }
+            Self::Raid {
+                angle,
+                units,
+                tag,
+                tech,
+            } => {
+                world.start_raid_equipped(
+                    angle.unwrap_or_default(),
+                    units.as_deref().unwrap_or_default(),
+                    tag.unwrap_or(1),
+                    tech.unwrap_or_default(),
+                );
+            }
+            Self::Coorder {
+                tag,
+                idx,
+                kind,
+                x,
+                y,
+                angle,
+                rot,
+                to,
+            } => {
+                if to.is_none_or(|target| target.is_empty()) {
+                    let formation = rot.unwrap_or_default();
+                    world.co_order(
+                        tag.unwrap_or_default(),
+                        idx,
+                        kind,
+                        x.unwrap_or_default(),
+                        y.unwrap_or_default(),
+                        angle.unwrap_or_default(),
+                        formation as u8,
+                        (formation >> 8) as u8,
+                    );
+                }
+            }
+            Self::Accept { kind, x, idx } => {
+                world.receive_goods_from(
+                    kind.unwrap_or_default(),
+                    x.unwrap_or_default(),
+                    idx.unwrap_or_default(),
+                );
+            }
+            Self::Carhome { kind, x, idx } => {
+                world.caravan_returned(
+                    kind.unwrap_or_default(),
+                    x.unwrap_or_default(),
+                    idx.unwrap_or_default(),
+                );
+            }
+            Self::Settle { kind, x, idx, y } => {
+                world.settle(
+                    kind.unwrap_or_default(),
+                    x.unwrap_or_default(),
+                    idx.unwrap_or_default(),
+                    y.unwrap_or_default(),
+                );
+            }
+            Self::Sendatk { idx, to } => {
+                if let Some(tag) = to
+                    .as_deref()
+                    .filter(|target| !target.is_empty())
+                    .map(tag_of)
+                {
+                    world.det_attack_to(idx, tag);
+                } else {
+                    world.det_send(idx);
+                }
+            }
+            Self::Sendaid { idx, to } => {
+                if let Some(tag) = to
+                    .as_deref()
+                    .filter(|target| !target.is_empty())
+                    .map(tag_of)
+                {
+                    world.det_send_to(idx, tag);
+                } else {
+                    world.det_send(idx);
+                }
+            }
+            Self::Host { tag, units } => {
+                world.host_guests(
+                    tag.unwrap_or_default(),
+                    units.as_deref().unwrap_or_default(),
+                );
+            }
+            Self::Unhost { tag } => {
+                world.release_guests(tag.unwrap_or_default());
+            }
+            Self::Retreat { tag } => {
+                if let Some(tag) = tag.filter(|&tag| tag != 0) {
+                    world.battle_retreat(tag);
+                }
+            }
+            Self::Reinforce { tag, units, tech } => {
+                if let Some(tag) = tag.filter(|&tag| tag != 0) {
+                    world.battle_reinforce_equipped(
+                        tag,
+                        units.as_deref().unwrap_or_default(),
+                        tech.unwrap_or_default(),
+                    );
+                }
+            }
+            Self::Link { x, y } => {
+                world.link_village(x.unwrap_or_default(), y.unwrap_or_default());
+            }
+            Self::Return {
+                kind: Some(1),
+                tag,
+                units,
+                ..
+            } => {
+                world.return_refused_army_from(
+                    tag.unwrap_or_default(),
+                    units.as_deref().unwrap_or_default(),
+                );
+            }
+            Self::Return {
+                tag, units, loot, ..
+            } => {
+                world.return_army_from(
+                    tag.unwrap_or_default(),
+                    units.as_deref().unwrap_or_default(),
+                    loot.as_deref().unwrap_or_default(),
+                );
+            }
+            Self::Restart { kind } => {
+                world.restart();
+                if kind == Some(1) {
+                    world.set_reserves(0, 0);
+                }
+            }
+            Self::Flatten { x, y } => {
+                world.flatten(x.unwrap_or(60), y.map_or(-1.0, |y| y / 10.0));
+            }
+            Self::Demo { kind, x, y, idx } => {
+                world.demo(
+                    kind.unwrap_or_default(),
+                    x.unwrap_or_default(),
+                    y.unwrap_or_default(),
+                    idx.unwrap_or_default(),
+                );
+            }
+            Self::Cheat { kind, x, y } => {
+                world.cheat(
+                    kind.unwrap_or_default(),
+                    x.unwrap_or_default(),
+                    y.unwrap_or_default(),
+                );
+            }
+            // These notices are handled by the addressed player, not replayed in the issuing village.
+            Self::Goods
+            | Self::Turnback
+            | Self::Arrive
+            | Self::Recallaid
+            | Self::Ask
+            | Self::Refuse => {}
         }
     }
 }
@@ -594,6 +849,30 @@ impl Order {
 pub fn read(path: &Path) -> Result<Vec<Entry>, String> {
     let file = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     serde_json::from_reader(file).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+pub fn parse_signed(text: &str, position: usize, epoch: u32) -> Result<Entry, String> {
+    let order: Entry = serde_json::from_str(text)
+        .map_err(|error| format!("invalid order {}: {error}", position + 1))?;
+    if order.e != epoch
+        || epoch > 100_000
+        || matches!(&order.order, Order::Restart { .. }) != (position == 0 && epoch > 0)
+        || order.tick > i32::MAX as u64
+        || order.n > i32::MAX as u32
+    {
+        return Err(format!(
+            "invalid history epoch or sequence at order {}",
+            position + 1
+        ));
+    }
+    Ok(order)
+}
+
+fn tag_of(public_key: &str) -> i32 {
+    let tag = public_key.encode_utf16().fold(7i64, |tag, char| {
+        (tag * 31 + i64::from(char)) % 2_147_483_000
+    });
+    (tag + 1) as i32
 }
 
 pub fn replay(
@@ -617,6 +896,15 @@ pub fn replay(
         return Err(
             "orders need nondecreasing ticks and strictly increasing sequence numbers".into(),
         );
+    }
+    if entries.iter().enumerate().any(|(index, entry)| {
+        matches!(&entry.order, Order::Restart { .. })
+            && (index != 0
+                || entry.tick != 0
+                || entry.n != 0
+                || matches!(kind, WorldKind::RoyalCity))
+    }) {
+        return Err("restart must be the first order of a new village at tick 0".into());
     }
     let mut entries = entries.into_iter().peekable();
     loop {

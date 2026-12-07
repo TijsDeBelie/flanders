@@ -1,3 +1,4 @@
+mod backup;
 mod camera;
 mod ground_material;
 mod orders;
@@ -19,6 +20,8 @@ struct Options {
     seed: Option<u64>,
     village: Option<usize>,
     snapshot: Option<PathBuf>,
+    backup: Option<PathBuf>,
+    backup_key: Option<String>,
     layout: Option<PathBuf>,
     orders: Option<PathBuf>,
     reference: Option<String>,
@@ -52,6 +55,14 @@ impl Options {
                 }
                 "--snapshot" => {
                     options.snapshot = Some(args.next().ok_or("--snapshot needs a path")?.into());
+                }
+                "--import-backup" => {
+                    options.backup =
+                        Some(args.next().ok_or("--import-backup needs a path")?.into());
+                }
+                "--backup-key" => {
+                    options.backup_key =
+                        Some(args.next().ok_or("--backup-key needs a storage key")?);
                 }
                 "--layout" => {
                     options.layout = Some(args.next().ok_or("--layout needs a JSON path")?.into());
@@ -126,6 +137,18 @@ impl Options {
         if options.layout.is_some() && options.village.is_some() {
             return Err("--layout needs the Royal City".into());
         }
+        if options.backup.is_some()
+            && (options.snapshot.is_some()
+                || options.seed.is_some()
+                || options.siege
+                || options.village.is_some()
+                || options.layout.is_some())
+        {
+            return Err("--import-backup already selects the village source".into());
+        }
+        if options.backup.is_none() && options.backup_key.is_some() {
+            return Err("--backup-key needs --import-backup".into());
+        }
         if options.live
             && (options.reference.is_some()
                 || options.benchmark_frames.is_some()
@@ -145,6 +168,11 @@ impl Options {
     }
 
     fn load_world(&self) -> Result<(World, Vec<u8>), String> {
+        if let Some(path) = self.backup.as_deref() {
+            let world = backup::restore(path, self.backup_key.as_deref())?;
+            let bytes = world.snapshot();
+            return Ok((world, bytes));
+        }
         if let Some(path) = &self.snapshot {
             let bytes = fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
             let world = world_restore(&bytes)
@@ -160,18 +188,8 @@ impl Options {
             World::preview_royal_castle(seed, &layout)
                 .ok_or_else(|| format!("invalid Crown castle layout {}", path.display()))?
         } else if let Some(index) = self.village {
-            let sites = village_sites(seed);
-            let site = sites.chunks_exact(2).nth(index).ok_or_else(|| {
-                format!(
-                    "site {index} is outside the {} village sites for seed {seed}",
-                    sites.len() / 2
-                )
-            })?;
-            World::new(
-                seed,
-                (site[0] + 0.5).floor() as i32,
-                (site[1] + 0.5).floor() as i32,
-            )
+            let (x, y) = village_origin(seed, index)?;
+            World::new(seed, x, y)
         } else {
             World::royal_city(seed)
         };
@@ -186,6 +204,18 @@ impl Options {
         let bytes = world.snapshot();
         Ok((world, bytes))
     }
+}
+
+fn village_origin(seed: u64, index: usize) -> Result<(i32, i32), String> {
+    let sites = village_sites(seed);
+    let site = sites.chunks_exact(2).nth(index).ok_or_else(|| {
+        format!(
+            "site {index} is outside the {} village sites for seed {seed}",
+            sites.len() / 2
+        )
+    })?;
+    let round = |value: f32| (f64::from(value) + 0.5).floor() as i32;
+    Ok((round(site[0]), round(site[1])))
 }
 
 /// Identity of the reference's source bytes, independent of the runtime that reads them.
@@ -212,7 +242,7 @@ fn asset_directory() -> Result<PathBuf, String> {
 fn run() -> Result<(), String> {
     let Some(options) = Options::parse()? else {
         println!(
-            "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH]\n\
+            "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH"
         );
         return Ok(());
