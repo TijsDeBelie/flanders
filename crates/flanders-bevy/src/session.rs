@@ -184,6 +184,44 @@ impl Session {
         result
     }
 
+    pub(crate) fn send_tribute(&mut self) -> &'static str {
+        const GOLD: u8 = 8;
+        let outstanding = self.world.tribute_cost();
+        if outstanding.is_empty() {
+            return "No tribute remains to dispatch";
+        }
+        let mut sent = false;
+        for line in outstanding.chunks_exact(2) {
+            let resource = line[0] as u8;
+            let amount = line[1].min(500);
+            if self.world.crown_trade(resource, amount, GOLD, 0, 0) == 0 {
+                self.record(json!({"op":"crown","kind":1,"idx":resource,"x":amount,"y":GOLD,"rot":0,"ax":0}));
+                sent = true;
+            }
+        }
+        if sent {
+            self.revision += 1;
+            "Tribute carts set out for the Crown"
+        } else {
+            "The stores or carts cannot cover the tribute yet"
+        }
+    }
+
+    pub(crate) fn answer_crown(&mut self, demand: u8, option: u8) -> &'static str {
+        if self.world.choice_flat().first().copied() != Some(i32::from(demand)) {
+            return "This demand is no longer waiting for an answer";
+        }
+        match self.world.choose(option) {
+            0 => {
+                self.revision += 1;
+                self.record(json!({"op":"choose","kind":option}));
+                "Answer sent to the Crown"
+            }
+            -6 => "Insufficient resources or troops at home",
+            _ => "This answer is unavailable",
+        }
+    }
+
     pub(crate) fn apply_army_order(
         &mut self,
         order: ArmyAction,

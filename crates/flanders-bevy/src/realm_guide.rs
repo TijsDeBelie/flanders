@@ -7,6 +7,29 @@ use super::{ACTIVE, Action, BUTTON, INK, PANEL, button};
 use crate::{help::HelpState, session::Session, storage::replace_snapshot};
 
 const CHAPTERS: [&str; 5] = ["manor", "crown", "homage", "fiefs", "siege"];
+const CROWN_CHAPTER: usize = 1;
+const DEMANDS: [(u8, &str, &[&str]); 4] = [
+    (
+        game_core::CH_TRIBUTE,
+        "The Crown's tribute",
+        &["Send the carts", "Pay later"],
+    ),
+    (
+        game_core::CH_SUMMONS,
+        "A summons to the host",
+        &["Send soldiers", "Pay scutage", "Refuse"],
+    ),
+    (
+        game_core::CH_AID,
+        "An aid for the king",
+        &["Pay the aid", "Refuse"],
+    ),
+    (
+        game_core::CH_PROGRESS,
+        "The royal progress",
+        &["Lodge the court", "Turn the king away"],
+    ),
+];
 
 #[derive(Deserialize)]
 struct Lesson {
@@ -43,7 +66,7 @@ impl Decree {
     fn chapter(self) -> usize {
         match self {
             Self::Demesne | Self::Harvest | Self::Manumission => 0,
-            Self::Licence => 1,
+            Self::Licence => CROWN_CHAPTER,
             Self::Truce => 3,
         }
     }
@@ -135,6 +158,18 @@ impl Guide {
             self.notice = session.apply_decree(decree);
         }
     }
+
+    pub(super) fn answer_crown(&mut self, session: &mut Session, demand: u8, option: u8) {
+        if self.unlocked(CROWN_CHAPTER, session.world().tick()) {
+            self.notice = session.answer_crown(demand, option);
+        }
+    }
+
+    pub(super) fn send_tribute(&mut self, session: &mut Session) {
+        if self.unlocked(CROWN_CHAPTER, session.world().tick()) {
+            self.notice = session.send_tribute();
+        }
+    }
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -159,6 +194,8 @@ pub(super) struct RealmText;
 pub(super) struct SettingLabel;
 #[derive(Component)]
 pub(super) struct RealmActions(usize);
+#[derive(Component)]
+pub(super) struct CrownResponses(u8);
 
 pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
     commands
@@ -209,7 +246,10 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
                         (Decree::Manumission, "Free villeins"),
                     ][..],
                 ),
-                (1, &[(Decree::Licence, "Buy licence to crenellate")]),
+                (
+                    CROWN_CHAPTER,
+                    &[(Decree::Licence, "Buy licence to crenellate")],
+                ),
                 (3, &[(Decree::Truce, "Toggle Sunday truce")]),
             ] {
                 panel
@@ -225,6 +265,34 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
                     .with_children(|row| {
                         for (decree, title) in decrees {
                             button(row, (*title).into(), Action::Decree(*decree));
+                        }
+                        if chapter == CROWN_CHAPTER {
+                            button(row, "Send outstanding tribute".into(), Action::SendTribute);
+                        }
+                    });
+            }
+            for (demand, _, options) in DEMANDS {
+                panel
+                    .spawn((
+                        CrownResponses(demand),
+                        Node {
+                            display: Display::None,
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: Val::Px(4.0),
+                            row_gap: Val::Px(4.0),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|row| {
+                        for (option, label) in options.iter().enumerate() {
+                            button(
+                                row,
+                                (*label).into(),
+                                Action::CrownResponse {
+                                    demand,
+                                    option: option as u8,
+                                },
+                            );
                         }
                     });
             }
@@ -289,7 +357,8 @@ pub(super) fn update(
     panel: Option<Single<&mut Node, With<RealmPanel>>>,
     mut text: Query<&mut Text, (With<RealmText>, Without<SettingLabel>)>,
     mut setting: Query<&mut Text, (With<SettingLabel>, Without<RealmText>)>,
-    mut actions: Query<(&RealmActions, &mut Node), Without<RealmPanel>>,
+    mut actions: Query<(&RealmActions, &mut Node), (Without<RealmPanel>, Without<CrownResponses>)>,
+    mut responses: Query<(&CrownResponses, &mut Node), Without<RealmPanel>>,
     mut previous: Local<Option<ViewState>>,
 ) {
     let (Some(session), Some(mut panel)) = (session, panel) else {
@@ -309,6 +378,18 @@ pub(super) fn update(
     }
     let world = session.world();
     let unlock = guide.unlocked(guide.chapter, world.tick());
+    let active_demand = if guide.chapter == CROWN_CHAPTER && unlock {
+        world.choice_flat().first().copied()
+    } else {
+        None
+    };
+    for (row, mut node) in &mut responses {
+        node.display = if active_demand == Some(i32::from(row.0)) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
     for (row, mut node) in &mut actions {
         node.display = if row.0 == guide.chapter && unlock {
             Display::Flex
@@ -338,17 +419,42 @@ pub(super) fn update(
                         manor[10]
                     )
                 }
-                1 => {
+                CROWN_CHAPTER => {
                     let crown = world.crown_flat();
                     let licence = if crown[8] != 0 {
                         "Granted".into()
                     } else {
                         format!("{} gold", crown[9])
                     };
-                    format!(
-                        "Crown opinion {} | Licence {licence}\nTribute owed  {} grain, {} iron, {} gold",
-                        crown[0], crown[1], crown[2], crown[3]
-                    )
+                    let mut summary = format!(
+                        "Crown opinion {} | Licence {licence}\nTribute owed  {} grain, {} iron, {} gold\nCarts to the Crown {} | On their way home {}",
+                        crown[0], crown[1], crown[2], crown[3], crown[21], crown[22]
+                    );
+                    if let Some((kind, title, labels)) = DEMANDS
+                        .iter()
+                        .find(|(kind, _, _)| active_demand == Some(i32::from(*kind)))
+                    {
+                        summary.push_str(&format!("\n\n{title}"));
+                        if *kind == game_core::CH_SUMMONS {
+                            summary.push_str(&format!(" ({} soldiers)", crown[7]));
+                        }
+                        for (option, label) in labels.iter().enumerate() {
+                            let cost = world.choice_cost(option as u8);
+                            let cost = cost
+                                .chunks_exact(2)
+                                .filter_map(|line| {
+                                    super::RESOURCES
+                                        .get(line[0] as usize)
+                                        .map(|name| format!("{} {name}", line[1]))
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            if !cost.is_empty() {
+                                summary.push_str(&format!("\n{label} ({cost})"));
+                            }
+                        }
+                    }
+                    summary
                 }
                 3 => {
                     let bishop = world.bishop_flat();

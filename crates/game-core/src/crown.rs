@@ -179,7 +179,7 @@ impl World {
     /// Tribute goods already on the road to the Crown.
     fn tribute_en_route(&self, res: u8) -> i32 { self.caravans.iter().filter(|c| c.to == CROWN && c.res == res).map(|c| c.amount).sum() }
     /// What `CH_TRIBUTE`'s "send the carts" takes from the stores: what is owed less what is already on the road.
-    pub(crate) fn tribute_cost(&self) -> Vec<i32> {
+    pub fn tribute_cost(&self) -> Vec<i32> {
         let mut v = vec![];
         for (i, &r) in TRIBUTE_GOODS.iter().enumerate() { let n = (self.crown.owed[i] - self.tribute_en_route(r)).max(0); if n > 0 { v.extend([r as i32, n]); } }
         v

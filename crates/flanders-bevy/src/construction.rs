@@ -182,6 +182,8 @@ enum Action {
     RealmToggle,
     Lesson(usize),
     Decree(Decree),
+    SendTribute,
+    CrownResponse { demand: u8, option: u8 },
     RealmSetting,
     ArmyToggle,
     Army(ArmyAction),
@@ -467,6 +469,10 @@ fn input(
             Some(Action::ToggleGate) => session.toggle_gate(),
             Some(Action::Lesson(chapter)) => menu.guide.choose(*chapter),
             Some(Action::Decree(decree)) => menu.guide.decree(session, *decree),
+            Some(Action::SendTribute) => menu.guide.send_tribute(session),
+            Some(Action::CrownResponse { demand, option }) => {
+                menu.guide.answer_crown(session, *demand, *option)
+            }
             Some(Action::RealmSetting) => menu.guide.toggle_setting(),
             Some(Action::Army(order)) => menu.army.apply(session, *order),
             None => (),

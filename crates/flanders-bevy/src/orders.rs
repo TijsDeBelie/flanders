@@ -933,6 +933,7 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
             _ => false,
         },
         Order::Bishop { kind } => *kind <= 1,
+        Order::Choose { kind } => matches!(kind, Some(0..=2)),
         Order::Battleorder {
             tag,
             idx,
@@ -948,6 +949,14 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
                 && (!(1..=4).contains(kind)
                     || x.is_some_and(coordinate) && y.is_some_and(coordinate))
         }
+        Order::Crown {
+            kind: Some(1),
+            idx: Some(6 | 8 | 10),
+            x: Some(amount),
+            y: Some(8),
+            rot: Some(0),
+            ax: Some(0),
+        } => (1..=500).contains(amount),
         Order::Crown {
             kind: Some(2),
             idx: None,
