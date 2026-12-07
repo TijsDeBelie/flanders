@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use bevy::{
     app::AppExit,
     asset::LoadState,
-    core_pipeline::tonemapping::Tonemapping,
+    camera::Hdr,
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     pbr::{DistanceFog, FogFalloff},
     prelude::*,
@@ -11,7 +12,10 @@ use bevy::{
     world_serialization::WorldInstance,
 };
 
-use crate::scene::{Graphics, PendingModels, WorldScene};
+use crate::{
+    colour_grade::SceneExposure,
+    scene::{Graphics, PendingModels, WorldScene},
+};
 
 pub struct OrbitPlugin;
 
@@ -80,7 +84,10 @@ fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>, graphics: Res<Gr
             far: 1600.0,
             ..default()
         }),
-        Tonemapping::KhronosPbrNeutral,
+        Hdr,
+        Tonemapping::None,
+        DebandDither::Disabled,
+        SceneExposure::from_night(0.0),
         if graphics.software {
             Msaa::Off
         } else {

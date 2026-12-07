@@ -3,7 +3,7 @@ use bevy::{
     prelude::*,
 };
 
-use crate::{ground_material::GroundSurface, session::Session};
+use crate::{colour_grade::SceneExposure, ground_material::GroundSurface, session::Session};
 
 const DAY: u64 = 240;
 const SEASON: u64 = 10 * DAY;
@@ -63,6 +63,7 @@ fn weather(
     mut state: Local<WeatherState>,
     mut light: Single<(&mut DirectionalLight, &mut Transform)>,
     mut fog: Single<&mut DistanceFog>,
+    mut exposure: Single<&mut SceneExposure>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut clear: ResMut<ClearColor>,
     ground: Res<GroundSurface>,
@@ -101,6 +102,7 @@ fn weather(
     state.rain = rain;
     let elevation = 52.0 * (std::f32::consts::TAU * (phase - 0.25)).sin();
     let night = 1.0 - smooth(-9.0, 7.0, elevation);
+    **exposure = SceneExposure::from_night(night);
     let warm = 1.0 - (elevation / 40.0).clamp(0.0, 1.0);
     let azimuth = (90.0 + (phase - 0.25) * 360.0).to_radians();
     let light_elevation = if elevation > 3.0 {

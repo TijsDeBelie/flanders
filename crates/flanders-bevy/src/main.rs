@@ -2,6 +2,7 @@ mod atmosphere;
 mod backup;
 mod battle_controls;
 mod camera;
+mod colour_grade;
 mod construction;
 mod forest;
 mod grass;
@@ -449,6 +450,7 @@ fn run() -> Result<(), String> {
             water::WaterPlugin,
             scene::ScenePlugin,
             camera::OrbitPlugin,
+            colour_grade::ColourGradePlugin,
             session::SessionPlugin,
             battle_controls::BattleControlsPlugin,
             projectiles::ProjectilePlugin,
