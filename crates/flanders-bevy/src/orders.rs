@@ -905,6 +905,10 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
         }
         Order::Upgrade { idx, kind } => index(*idx) && kind.is_none(),
         Order::Repair { idx } | Order::Recall { idx } | Order::Halt { idx } => index(*idx),
+        Order::Workers { idx, kind } => {
+            index(*idx) && kind.is_some_and(|count| (-1..=1000).contains(&count))
+        }
+        Order::Field { idx, kind } => index(*idx) && matches!(kind, Some(0..=2)),
         Order::Gate { idx, kind } => index(*idx) && matches!(kind, Some(0 | 1)),
         Order::Paint {
             kind,

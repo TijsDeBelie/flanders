@@ -181,7 +181,19 @@ struct Inspector;
 #[derive(Component)]
 struct InspectionText;
 #[derive(Component)]
-struct GateTools;
+enum InspectorTools {
+    Gate,
+    Workers,
+    Field,
+    Smokehouse,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WorkerOrder {
+    Automatic,
+    Pause,
+    Change(i32),
+}
 
 #[derive(Clone, Copy, Component)]
 enum Action {
@@ -192,6 +204,8 @@ enum Action {
     Upgrade,
     Repair,
     ToggleGate,
+    Workers(WorkerOrder),
+    Field(u8),
     RealmToggle,
     Lesson(usize),
     Decree(Decree),
@@ -295,17 +309,53 @@ fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<N
                     button(actions, "Upgrade".into(), Action::Upgrade);
                     button(actions, "Repair".into(), Action::Repair);
                 });
-            panel
-                .spawn((
-                    GateTools,
-                    Node {
-                        display: Display::None,
-                        ..default()
-                    },
-                ))
-                .with_children(|gate| {
-                    button(gate, "Open or close gate".into(), Action::ToggleGate)
-                });
+            for (tools, actions) in [
+                (
+                    InspectorTools::Gate,
+                    &[("Open or close gate", Action::ToggleGate)][..],
+                ),
+                (
+                    InspectorTools::Workers,
+                    &[
+                        ("Fewer workers", Action::Workers(WorkerOrder::Change(-1))),
+                        ("More workers", Action::Workers(WorkerOrder::Change(1))),
+                        ("Auto", Action::Workers(WorkerOrder::Automatic)),
+                        ("Pause work", Action::Workers(WorkerOrder::Pause)),
+                    ],
+                ),
+                (
+                    InspectorTools::Field,
+                    &[
+                        ("Sow", Action::Field(0)),
+                        ("Fallow", Action::Field(1)),
+                        ("Rotate crops", Action::Field(2)),
+                    ],
+                ),
+                (
+                    InspectorTools::Smokehouse,
+                    &[
+                        ("Smoke fish", Action::Field(0)),
+                        ("Smoke meat", Action::Field(1)),
+                    ],
+                ),
+            ] {
+                panel
+                    .spawn((
+                        tools,
+                        Node {
+                            display: Display::None,
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: Val::Px(5.0),
+                            row_gap: Val::Px(5.0),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|row| {
+                        for (label, action) in actions {
+                            button(row, (*label).into(), *action);
+                        }
+                    });
+            }
         });
     commands
         .spawn((
@@ -500,6 +550,8 @@ fn input(
             Some(Action::Upgrade) => session.upgrade_building(),
             Some(Action::Repair) => session.repair_building(),
             Some(Action::ToggleGate) => session.toggle_gate(),
+            Some(Action::Workers(order)) => session.adjust_workers(*order),
+            Some(Action::Field(mode)) => session.change_field_mode(*mode),
             Some(Action::Lesson(chapter)) => menu.guide.choose(*chapter),
             Some(Action::Decree(decree)) => menu.guide.decree(session, *decree),
             Some(Action::SendTribute) => menu.guide.send_tribute(session),
@@ -585,7 +637,7 @@ fn update_inspector(
     menu: Res<ConstructionMenu>,
     help: Res<HelpState>,
     panel: Option<Single<&mut Node, With<Inspector>>>,
-    gate: Option<Single<&mut Node, (With<GateTools>, Without<Inspector>)>>,
+    mut tools: Query<(&InspectorTools, &mut Node), Without<Inspector>>,
     text: Option<Single<&mut Text, With<InspectionText>>>,
     mut previous: Local<Option<InspectionState>>,
 ) {
@@ -628,26 +680,61 @@ fn update_inspector(
         let repair = session.world().repair_cost(index);
         add_cost(&mut label, "Repair", &repair);
     }
+    let workforce = session.workforce(index);
+    if let Some([_, max, want, staff, scaled]) = workforce {
+        let target = match want {
+            -1 => "automatic".into(),
+            0 => "paused".into(),
+            value => format!("{value} requested"),
+        };
+        label.push_str(&format!("\nWorkers {staff}/{max} ({target})"));
+        if scaled != 0 {
+            label.push_str("\nToo few workers in the village");
+        }
+    }
+    let world = session.world();
+    let field = world.field_info(index);
+    if let [fertility, mode, resting] = field.as_slice() {
+        let rotation = match (*mode, *resting) {
+            (0, _) => "Sowing",
+            (1, _) => "Fallow",
+            (_, 0) => "Rotating (sowing)",
+            _ => "Rotating (resting)",
+        };
+        label.push_str(&format!(
+            "\nSoil {:.0}% | {rotation}",
+            *fertility as f32 * 0.01
+        ));
+    }
+    let smoke = world.smoke_mode(index);
+    if smoke >= 0 {
+        label.push_str(if smoke == 0 {
+            "\nSmoking fish"
+        } else {
+            "\nSmoking meat"
+        });
+    }
+    let stone_gate = key.kind == 22 && tier >= 2;
+    if stone_gate {
+        label.push_str(if world.gates_shut_flat().contains(&index) {
+            "\nGate closed"
+        } else {
+            "\nGate open"
+        });
+    }
     if !state.2.is_empty() {
         label.push('\n');
         label.push_str(state.2);
     }
     text.0 = label;
-    if let Some(mut gate) = gate {
-        let stone_gate = key.kind == 22 && tier >= 2;
-        gate.display = if stone_gate {
-            Display::Flex
-        } else {
-            Display::None
+    for (tools, mut row) in &mut tools {
+        let show = match tools {
+            InspectorTools::Gate => stone_gate,
+            InspectorTools::Workers => workforce.is_some(),
+            InspectorTools::Field => !field.is_empty(),
+            InspectorTools::Smokehouse => smoke >= 0,
         };
-        if stone_gate {
-            text.0
-                .push_str(if session.world().gates_shut_flat().contains(&index) {
-                    "\nGate closed"
-                } else {
-                    "\nGate open"
-                });
-        }
+        row.display = if show { Display::Flex } else { Display::None };
     }
 }
 

@@ -486,6 +486,59 @@ impl Session {
         };
     }
 
+    pub(crate) fn workforce(&self, index: u32) -> Option<[i32; 5]> {
+        let staffing = self.world.staffing_flat();
+        let row: [i32; 5] = staffing
+            .chunks_exact(5)
+            .nth(index as usize)?
+            .try_into()
+            .ok()?;
+        (row[1] > 0).then_some(row)
+    }
+
+    pub(crate) fn adjust_workers(&mut self, order: crate::construction::WorkerOrder) {
+        use crate::construction::WorkerOrder;
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        let Some([_, max, requested, staff, _]) = self.workforce(index) else {
+            return;
+        };
+        let next = match order {
+            WorkerOrder::Automatic => -1,
+            WorkerOrder::Pause => 0,
+            WorkerOrder::Change(delta) => {
+                let current = if requested < 0 {
+                    staff
+                } else {
+                    requested.min(max)
+                };
+                let next = (current + delta).clamp(0, max);
+                if requested < 0 && next == max {
+                    -1
+                } else {
+                    next
+                }
+            }
+        };
+        if next != requested && self.world.set_workers(index, next) == 0 {
+            self.building_notice = "Workers updated";
+            self.record(json!({"op":"workers","idx":index,"kind":next}));
+            self.revision += 1;
+        }
+    }
+
+    pub(crate) fn change_field_mode(&mut self, mode: u8) {
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        if self.world.set_field_mode(index, mode) == 0 {
+            self.building_notice = "Production updated";
+            self.record(json!({"op":"field","idx":index,"kind":mode}));
+            self.revision += 1;
+        }
+    }
+
     pub(crate) fn take_foundation(&mut self) -> Option<(Vec2, Vec2)> {
         self.foundation.take()
     }
