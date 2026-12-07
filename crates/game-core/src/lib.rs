@@ -833,6 +833,21 @@ pub fn warm_navigation(seed: u64) { let _ = march::nav_static(seed); }
 #[wasm_bindgen]
 pub fn warm_navigation_step(seed: u64, rows: u32) -> f32 { march::nav_build_step(seed, rows) }
 
+/// A native renderer may build this seed-only grid off-thread and install it on the simulation thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct PreparedNavigation(march::NavStatic);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PreparedNavigation {
+    pub fn build(seed: u64) -> Self {
+        Self(march::build_navigation(seed))
+    }
+
+    pub fn install(self) {
+        march::cache_navigation(self.0);
+    }
+}
+
 #[wasm_bindgen]
 pub fn village_sites(seed: u64) -> Vec<f32> { terrain::sites(seed).into_iter().flat_map(|(x, y)| [x, y]).collect() }
 

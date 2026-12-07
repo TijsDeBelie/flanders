@@ -1,11 +1,16 @@
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    thread::{self, JoinHandle},
+};
 
 use bevy::{gltf::Gltf, input::InputSystems, prelude::*};
 use game_core::{World, footprint_of};
 
 use crate::{
+    construction::army_menu::ArmyAction,
     scene::{
-        ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene, battle_poses,
+        ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene,
+        live_troop_poses,
     },
     storage::replace_snapshot,
 };
@@ -59,13 +64,15 @@ pub struct Session {
     save_status: Option<SaveStatus>,
     frame: Option<Vec<Option<TroopPose>>>,
     units: Vec<Option<Entity>>,
+    navigation: Option<JoinHandle<game_core::PreparedNavigation>>,
+    navigation_started: bool,
 }
 
 impl Session {
     pub fn new(world: World, save: Option<PathBuf>) -> Self {
         Self {
             kind: WorldKind::of(&world),
-            frame: Some(battle_poses(&world)),
+            frame: Some(live_troop_poses(&world)),
             world,
             revision: 0,
             build: None,
@@ -77,17 +84,43 @@ impl Session {
             save,
             save_status: None,
             units: Vec::new(),
+            navigation: None,
+            navigation_started: false,
         }
     }
 
     fn step(&mut self) {
+        self.install_navigation();
         self.kind.step(&mut self.world);
         self.revision += 1;
-        self.frame = Some(battle_poses(&self.world));
+        self.frame = Some(live_troop_poses(&self.world));
         // The native presentation will handle these queues when effects and event logs are ported.
         self.world.take_events();
         self.world.take_shots();
         self.world.take_last_battle_frame();
+    }
+
+    pub(crate) fn prepare_navigation(&mut self) {
+        if self.navigation_started {
+            return;
+        }
+        let seed = self.world.map_seed();
+        self.navigation = Some(thread::spawn(move || {
+            game_core::PreparedNavigation::build(seed)
+        }));
+        self.navigation_started = true;
+    }
+
+    fn install_navigation(&mut self) {
+        if self
+            .navigation
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+            && let Some(job) = self.navigation.take()
+            && let Ok(grid) = job.join()
+        {
+            grid.install();
+        }
     }
 
     pub(crate) fn world(&self) -> &World {
@@ -105,6 +138,82 @@ impl Session {
         let result = decree.apply(&mut self.world);
         self.revision += 1;
         result
+    }
+
+    pub(crate) fn apply_army_order(
+        &mut self,
+        order: ArmyAction,
+        selected: Option<u32>,
+    ) -> (&'static str, Option<u32>) {
+        self.install_navigation();
+        let current_army = || {
+            selected.filter(|id| {
+                self.world
+                    .det_flat()
+                    .chunks_exact(17)
+                    .zip(self.world.det_ally_flat())
+                    .any(|(army, ally)| ally == 0 && army[0] as u32 == *id)
+            })
+        };
+        let mut formed = None;
+        let result = match order {
+            ArmyAction::Train(kind) => match self.world.train(kind, 1) {
+                0 => "Recruit queued",
+                -6 => "Insufficient resources",
+                -11 => "Build a barracks first",
+                -12 => "Upgrade your barracks first",
+                -13 => "Not enough available recruits",
+                _ => "Training unavailable",
+            },
+            ArmyAction::Cancel(kind) => {
+                if self.world.train_cancel(kind, 1) == 0 {
+                    "Recruit removed from queue"
+                } else {
+                    "No recruit of that type to cancel"
+                }
+            }
+            ArmyAction::Form => {
+                let id = self.world.det_form(&self.world.army());
+                if id == 0 {
+                    "No army could be formed from the standing troops"
+                } else {
+                    formed = Some(id);
+                    "Army formed"
+                }
+            }
+            ArmyAction::March(at) => {
+                let Some(id) = current_army() else {
+                    return ("Select an army first", None);
+                };
+                match self.world.det_march(id, at.x, at.y, false, 0.0, 0.0) {
+                    0 => "Army marching",
+                    -3 => "Siege engines need infantry to clear a way",
+                    -5 => "The water is too wide to cross",
+                    _ => "No route to that point",
+                }
+            }
+            ArmyAction::Recall => {
+                let Some(id) = current_army() else {
+                    return ("Select an army first", None);
+                };
+                if self.world.det_recall(id) == 0 {
+                    "Army recalled"
+                } else {
+                    "The army cannot return now"
+                }
+            }
+            ArmyAction::Halt => {
+                let Some(id) = current_army() else {
+                    return ("Select an army first", None);
+                };
+                self.world.det_halt(id);
+                "Halt order issued"
+            }
+            ArmyAction::Select => return ("", None),
+        };
+        self.revision += 1;
+        self.frame = Some(live_troop_poses(&self.world));
+        (result, formed)
     }
 
     pub(crate) fn is_running(&self) -> bool {
@@ -278,8 +387,20 @@ impl Plugin for SessionPlugin {
             .add_systems(FixedUpdate, step)
             .add_systems(
                 Update,
-                (update_units, interpolate_units, update_title).chain(),
+                (
+                    poll_navigation,
+                    update_units,
+                    interpolate_units,
+                    update_title,
+                )
+                    .chain(),
             );
+    }
+}
+
+fn poll_navigation(session: Option<NonSendMut<Session>>) {
+    if let Some(mut session) = session {
+        session.install_navigation();
     }
 }
 
@@ -313,7 +434,7 @@ fn build_controls(
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     scene: Res<WorldScene>,
     help: Res<crate::help::HelpState>,
-    menu: Res<crate::construction::ConstructionMenu>,
+    mut menu: ResMut<crate::construction::ConstructionMenu>,
     session: Option<NonSendMut<Session>>,
 ) {
     let Some(mut session) = session else { return };
@@ -346,7 +467,9 @@ fn build_controls(
         && let Ok(ray) = camera.0.viewport_to_world(camera.1, cursor)
         && let Some(at) = scene.ground().pick(ray)
     {
-        if let Some(build) = session.build {
+        if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            menu.order_march(&mut session, at + scene.ground().origin());
+        } else if let Some(build) = session.build {
             // Placement orders are relative to the village, while building records are absolute.
             session.place(at, build);
         } else {

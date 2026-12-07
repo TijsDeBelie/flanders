@@ -414,6 +414,56 @@ pub(crate) fn battle_poses(world: &World) -> Vec<Option<TroopPose>> {
         .collect()
 }
 
+pub(crate) fn live_troop_poses(world: &World) -> Vec<Option<TroopPose>> {
+    let mut poses = battle_poses(world);
+    for (army, ally) in world.det_flat().chunks_exact(17).zip(world.det_ally_flat()) {
+        if army[8] == 8.0 || poses.len() >= 900 {
+            continue;
+        }
+        let centre = Vec2::new(army[1], army[2]);
+        let heading = army[14];
+        let forward = Vec2::from_angle(heading);
+        let side = forward.perp();
+        let counts = [army[3], army[4], army[5], army[6], army[7], army[16]];
+        let total: f32 = counts.iter().sum();
+        let fraction = (48.0 / total.max(1.0)).min(1.0);
+        let shown = counts.map(|count| {
+            if count > 0.0 {
+                (count * fraction).round().max(1.0) as usize
+            } else {
+                0
+            }
+        });
+        let size: usize = shown.iter().sum();
+        let mut slot = 0;
+        for (kind, count) in shown.into_iter().enumerate() {
+            for _ in 0..count {
+                let columns = (size - (slot / 6) * 6).min(6);
+                let column = (slot % 6) as f32 - (columns - 1) as f32 * 0.5;
+                let row = (slot / 6) as f32;
+                let at = centre + side * column * 1.65 - forward * row * 1.9;
+                poses.push(Some(TroopPose {
+                    position: Vec3::new(
+                        at.x,
+                        world.height_at(at.x, at.y) + TROOP_SIZE.y * 0.5,
+                        at.y,
+                    ),
+                    yaw: std::f32::consts::FRAC_PI_2 - heading,
+                    surface: if ally == 0 {
+                        Surface::Defenders
+                    } else {
+                        Surface::Attackers
+                    },
+                    side: u8::from(ally != 0),
+                    kind: kind as u8,
+                }));
+                slot += 1;
+            }
+        }
+    }
+    poses
+}
+
 #[derive(Resource)]
 pub(crate) struct ScenePalette {
     pub unit_box: Handle<Mesh>,

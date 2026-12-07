@@ -13,6 +13,9 @@ use serde::Deserialize;
 #[path = "realm_guide.rs"]
 pub(crate) mod realm_guide;
 use realm_guide::{Decree, Guide, RealmPanel};
+#[path = "army_menu.rs"]
+pub(crate) mod army_menu;
+use army_menu::{ArmyAction, ArmyMenu, ArmyPanel};
 
 use crate::{
     help::{HelpInput, HelpState},
@@ -70,15 +73,47 @@ pub(crate) struct ConstructionMenu {
     pointer_over: bool,
     category: u8,
     guide: Guide,
+    army: ArmyMenu,
 }
 
 impl ConstructionMenu {
     pub(crate) fn is_open(&self) -> bool {
-        self.open || self.guide.open
+        self.open || self.guide.open || self.army.open
     }
 
     pub(crate) fn captures_input(&self) -> bool {
         self.is_open() || self.pointer_over
+    }
+
+    pub(crate) fn order_march(&mut self, session: &mut Session, at: Vec2) {
+        self.army.apply(session, ArmyAction::March(at));
+    }
+
+    fn close_panels(&mut self) {
+        self.open = false;
+        self.guide.open = false;
+        self.army.open = false;
+    }
+
+    fn toggle(&mut self, action: Action, session: &mut Session) {
+        let open = match action {
+            Action::Toggle => !self.open,
+            Action::RealmToggle => !self.guide.open,
+            Action::ArmyToggle => !self.army.open,
+            _ => return,
+        };
+        self.close_panels();
+        match action {
+            Action::Toggle => self.open = open,
+            Action::RealmToggle => self.guide.open = open,
+            Action::ArmyToggle => {
+                self.army.open = open;
+                if open {
+                    session.prepare_navigation();
+                }
+            }
+            _ => (),
+        }
     }
 
     pub(crate) fn name(&self, kind: u8) -> &str {
@@ -99,6 +134,7 @@ impl Plugin for ConstructionPlugin {
             pointer_over: false,
             category: 0,
             guide: Guide::load(),
+            army: ArmyMenu::load(),
         })
         .add_systems(Startup, layout)
         .add_systems(
@@ -116,6 +152,7 @@ impl Plugin for ConstructionPlugin {
                 update_stocks,
                 update_inspector,
                 realm_guide::update,
+                army_menu::update,
             ),
         );
     }
@@ -143,6 +180,8 @@ enum Action {
     Lesson(usize),
     Decree(Decree),
     RealmSetting,
+    ArmyToggle,
+    Army(ArmyAction),
 }
 
 #[derive(Component)]
@@ -198,8 +237,10 @@ fn layout(mut commands: Commands, menu: Res<ConstructionMenu>, session: Option<N
         .with_children(|panel| {
             button(panel, "Build (B)".into(), Action::Toggle);
             button(panel, "Realm (G)".into(), Action::RealmToggle);
+            button(panel, "Army (M)".into(), Action::ArmyToggle);
         });
     realm_guide::layout(&mut commands, &menu.guide);
+    army_menu::layout(&mut commands, &menu.army);
     commands
         .spawn((
             Inspector,
@@ -337,6 +378,7 @@ fn input(
             With<PalettePanel>,
             With<Inspector>,
             With<RealmPanel>,
+            With<ArmyPanel>,
         )>,
     >,
     mut session: Option<NonSendMut<Session>>,
@@ -354,24 +396,22 @@ fn input(
     }
     if help.captures_input() {
         if help.is_open() && menu.is_open() {
-            menu.open = false;
-            menu.guide.open = false;
+            menu.close_panels();
         }
         return;
     }
-    if keys.just_pressed(KeyCode::KeyB) {
-        menu.open = !menu.open;
-        menu.guide.open = false;
-        return;
-    }
-    if keys.just_pressed(KeyCode::KeyG) {
-        menu.guide.open = !menu.guide.open;
-        menu.open = false;
-        return;
+    for (key, action) in [
+        (KeyCode::KeyB, Action::Toggle),
+        (KeyCode::KeyG, Action::RealmToggle),
+        (KeyCode::KeyM, Action::ArmyToggle),
+    ] {
+        if keys.just_pressed(key) {
+            menu.toggle(action, session);
+            return;
+        }
     }
     if menu.is_open() && keys.just_pressed(KeyCode::Escape) {
-        menu.open = false;
-        menu.guide.open = false;
+        menu.close_panels();
         menu.pointer_over = true;
         return;
     }
@@ -395,9 +435,8 @@ fn input(
             continue;
         }
         match action {
-            Some(Action::Toggle) => {
-                menu.open = !menu.open;
-                menu.guide.open = false;
+            Some(action @ (Action::Toggle | Action::RealmToggle | Action::ArmyToggle)) => {
+                menu.toggle(*action, session)
             }
             Some(Action::Category(category)) => {
                 menu.category = *category;
@@ -411,13 +450,10 @@ fn input(
             }
             Some(Action::Upgrade) => session.upgrade_building(),
             Some(Action::Repair) => session.repair_building(),
-            Some(Action::RealmToggle) => {
-                menu.guide.open = !menu.guide.open;
-                menu.open = false;
-            }
             Some(Action::Lesson(chapter)) => menu.guide.choose(*chapter),
             Some(Action::Decree(decree)) => menu.guide.decree(session, *decree),
             Some(Action::RealmSetting) => menu.guide.toggle_setting(),
+            Some(Action::Army(order)) => menu.army.apply(session, *order),
             None => (),
         }
     }
@@ -447,6 +483,7 @@ fn update_palette(
         let selected = match action {
             Action::Toggle => menu.open,
             Action::Category(category) => menu.category == *category,
+            Action::ArmyToggle => menu.army.open,
             _ => realm_guide::selected(&menu.guide, *action).is_some(),
         };
         let next = if selected || *interaction != Interaction::None {
