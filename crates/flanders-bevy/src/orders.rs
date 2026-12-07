@@ -9,7 +9,7 @@ use crate::session::WorldKind;
 /// Signed backup import and peer message validation are handled separately from this local path.
 #[derive(Deserialize)]
 pub struct Entry {
-    tick: u64,
+    pub(crate) tick: u64,
     n: u32,
     #[serde(default)]
     e: u32,

@@ -111,6 +111,10 @@ pub fn restore(path: &Path, selected: Option<&str>) -> Result<World, String> {
         return Err("invalid saved village tick".into());
     }
     let entries = validate_log(save.log, &public, save.epoch)?;
+    // The browser applies the entire signed history before advancing to the saved tick.
+    let end = entries
+        .last()
+        .map_or(save.tick, |entry| save.tick.max(entry.tick));
     let seed = world_seed(name);
     if let Some(rules) = save.rules.filter(|rules| !rules.is_empty()) {
         let current = game_core::rules_fingerprint(seed);
@@ -122,7 +126,7 @@ pub fn restore(path: &Path, selected: Option<&str>) -> Result<World, String> {
     }
     let (x, y) = village_origin(seed, save.site)?;
     let mut world = World::new_legacy(seed, x, y);
-    orders::replay(&mut world, WorldKind::Village, save.tick, entries, false)?;
+    orders::replay(&mut world, WorldKind::Village, end, entries, false)?;
     if !world.estate_active() {
         world.set_reserves(0, 0);
     }
