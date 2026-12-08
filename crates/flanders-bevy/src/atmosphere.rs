@@ -26,7 +26,8 @@ pub struct AtmospherePlugin;
 impl Plugin for AtmospherePlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "surface_weather.wesl");
-        app.init_resource::<WeatherState>()
+        app.add_plugins(crate::sky::SkyPlugin)
+            .init_resource::<WeatherState>()
             .add_systems(PreStartup, setup_scene_motion)
             .add_systems(Update, (weather, animate_scene).chain());
     }
@@ -146,6 +147,7 @@ fn weather(
     mut exposure: Single<&mut SceneExposure>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut clear: ResMut<ClearColor>,
+    mut backdrop: ResMut<crate::sky::SkyLight>,
 ) {
     let Some(session) = session else { return };
     let tick = session.world().tick();
@@ -172,6 +174,7 @@ fn weather(
     state.rain = rain;
     let Sun {
         ray,
+        sky_sun,
         daylight,
         warm,
         night,
@@ -189,6 +192,7 @@ fn weather(
             Vec3::new(0.52, 0.55, 0.58).lerp(night_fog, night),
             0.65 * rain,
         );
+    *backdrop = crate::sky::SkyLight::new(sky_sun, ray, night, haze, rain);
     fog.color = color(haze);
     fog.falloff = FogFalloff::ExponentialSquared {
         density: 0.0016 + 0.0042 * rain,
@@ -205,6 +209,7 @@ pub(crate) fn day_phase(tick: u64, fraction: f32) -> f32 {
 
 pub(crate) struct Sun {
     pub ray: Vec3,
+    pub sky_sun: Vec3,
     pub daylight: Vec3,
     pub night: f32,
     pub warm: f32,
@@ -216,6 +221,12 @@ pub(crate) fn sun_at(phase: f32) -> Sun {
     let night = 1.0 - smooth(-9.0, 7.0, elevation);
     let warm = 1.0 - (elevation / 40.0).clamp(0.0, 1.0);
     let azimuth = (90.0 + (phase - 0.25) * 360.0).to_radians();
+    let sky_elevation = elevation.to_radians();
+    let sky_sun = Vec3::new(
+        azimuth.sin() * sky_elevation.cos(),
+        sky_elevation.sin(),
+        azimuth.cos() * sky_elevation.cos(),
+    );
     let light_elevation = if elevation > 3.0 {
         elevation
     } else {
@@ -233,6 +244,7 @@ pub(crate) fn sun_at(phase: f32) -> Sun {
     let sky = Vec3::new(0.66, 0.77, 0.93).lerp(Vec3::new(0.35, 0.44, 0.72), night);
     Sun {
         ray,
+        sky_sun,
         daylight,
         night,
         warm,

@@ -15,6 +15,7 @@ use bevy::{
 use crate::{
     colour_grade::SceneExposure,
     scene::{Graphics, PendingModels, WorldScene},
+    terrain::Ground,
 };
 
 pub struct OrbitPlugin;
@@ -58,19 +59,31 @@ impl Orbit {
         self.centre
     }
 
-    pub(crate) fn recenter(&mut self, centre: Vec3, transform: &mut Transform) {
+    pub(crate) fn recenter(&mut self, centre: Vec3, ground: &Ground, transform: &mut Transform) {
         self.centre = centre;
-        *transform = self.transform();
+        *transform = self.transform(ground);
     }
 
-    fn transform(&self) -> Transform {
+    fn transform(&self, ground: &Ground) -> Transform {
         let horizontal = self.distance * self.pitch.cos();
         let offset = Vec3::new(
             self.yaw.sin() * horizontal,
             self.distance * self.pitch.sin(),
             self.yaw.cos() * horizontal,
         );
-        Transform::from_translation(self.centre + offset).looking_at(self.centre, Vec3::Y)
+        let mut eye = self.centre + offset;
+        let clearance = if self.pitch < 0.3 {
+            1.6 + self.pitch * 3.0
+        } else {
+            2.5
+        };
+        if let Some(height) = ground.height(eye.xz()) {
+            eye.y = eye.y.max(height.max(0.0) + clearance);
+        }
+        // At street level the view lifts toward the horizon, as in the browser camera.
+        let low = ((0.45 - self.pitch) / 0.4).clamp(0.0, 1.0);
+        let lift = low * low * (1.4 + self.distance * 0.06);
+        Transform::from_translation(eye).looking_at(self.centre + Vec3::Y * lift, Vec3::Y)
     }
 }
 
@@ -103,7 +116,7 @@ fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>, graphics: Res<Gr
             falloff: FogFalloff::ExponentialSquared { density: 0.0016 },
             ..default()
         },
-        orbit.transform(),
+        orbit.transform(scene.ground()),
         orbit,
     ));
 }
@@ -129,7 +142,7 @@ fn orbit(
     let delta = motion.delta;
     if buttons.pressed(MouseButton::Right) {
         orbit.yaw -= delta.x * 0.004;
-        orbit.pitch = (orbit.pitch + delta.y * 0.004).clamp(0.18, 1.48);
+        orbit.pitch = (orbit.pitch + delta.y * 0.004).clamp(0.03, 1.45);
     }
     let zoom = match scroll.unit {
         bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y * 0.12,
@@ -151,12 +164,13 @@ fn orbit(
     if let Some(height) = scene.ground().height(orbit.centre.xz()) {
         orbit.centre.y = height.max(0.0);
     }
-    *transform = orbit.transform();
+    *transform = orbit.transform(scene.ground());
 }
 
 pub(crate) fn sample_benchmark(
     mut commands: Commands,
     benchmark: Option<ResMut<Benchmark>>,
+    scene: Res<WorldScene>,
     models: Option<Res<PendingModels>>,
     forest: Option<Res<crate::forest::PendingForest>>,
     ships: Option<Res<crate::ships::PendingShips>>,
@@ -197,7 +211,7 @@ pub(crate) fn sample_benchmark(
     benchmark.samples.push(time.delta_secs_f64() * 1000.0);
     let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
     orbit.yaw = -0.85 + progress * 0.6;
-    *transform = orbit.transform();
+    *transform = orbit.transform(scene.ground());
     if benchmark.samples.len() == benchmark.frames {
         benchmark.samples.sort_by(f64::total_cmp);
         let percentile =

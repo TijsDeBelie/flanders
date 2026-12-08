@@ -172,7 +172,7 @@ fn recenter(
         .height(at)
         .unwrap_or(scene.centre_height())
         .max(0.0);
-    orbit.recenter(Vec3::new(at.x, y, at.y), &mut transform);
+    orbit.recenter(Vec3::new(at.x, y, at.y), scene.ground(), &mut transform);
 }
 
 fn update_marker(orbit: Single<&Orbit>, marker: Option<Single<&mut Node, With<CameraMarker>>>) {

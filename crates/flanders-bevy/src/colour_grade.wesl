@@ -1,21 +1,8 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import flanders_bevy::neutral_colour::neutral;
 
 @group(0) @binding(0) var hdr: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> exposure: f32;
-
-// Khronos PBR Neutral and the display grade from web/src/render/look.ts.
-fn neutral(input: vec3<f32>) -> vec3<f32> {
-    let low = min(input.r, min(input.g, input.b));
-    let offset = select(0.04, low - 6.25 * low * low, low < 0.08);
-    let color = input - vec3(offset);
-    let peak = max(color.r, max(color.g, color.b));
-    if peak < 0.76 {
-        return color;
-    }
-    let new_peak = 1.0 - 0.24 * 0.24 / (peak + 0.24 - 0.76);
-    let desaturate = 1.0 - 1.0 / (0.15 * (peak - new_peak) + 1.0);
-    return mix(color * (new_peak / peak), vec3(new_peak), desaturate);
-}
 
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {

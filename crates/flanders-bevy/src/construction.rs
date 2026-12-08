@@ -972,7 +972,11 @@ fn input(
             Some(Action::Home) => {
                 if let Some(camera) = camera {
                     let (mut orbit, mut transform) = camera.into_inner();
-                    orbit.recenter(Vec3::Y * scene.centre_height(), &mut transform);
+                    orbit.recenter(
+                        Vec3::Y * scene.centre_height(),
+                        scene.ground(),
+                        &mut transform,
+                    );
                 }
                 return;
             }

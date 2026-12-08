@@ -15,12 +15,13 @@ use bevy::{
         renderer::{RenderContext, ViewQuery},
         view::ViewTarget,
     },
+    shader::load_shader_library,
 };
 
 #[derive(Component, Clone, Copy, ExtractComponent, ShaderType)]
 #[extract_app(RenderApp)]
 pub(crate) struct SceneExposure {
-    multiplier: f32,
+    pub(crate) multiplier: f32,
 }
 
 impl SceneExposure {
@@ -35,6 +36,7 @@ pub struct ColourGradePlugin;
 
 impl Plugin for ColourGradePlugin {
     fn build(&self, app: &mut App) {
+        load_shader_library!(app, "neutral_colour.wesl");
         embedded_asset!(app, "colour_grade.wesl");
         app.add_plugins((
             ExtractComponentPlugin::<SceneExposure>::default(),

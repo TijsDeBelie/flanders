@@ -23,6 +23,7 @@ mod roads;
 mod scene;
 mod session;
 mod ships;
+mod sky;
 mod storage;
 mod terrain;
 mod ui_fonts;
