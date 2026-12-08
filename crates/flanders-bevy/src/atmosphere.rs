@@ -82,7 +82,7 @@ fn weather(
     } else {
         0.0
     };
-    let phase = ((tick % DAY) as f32 / DAY as f32 + fraction / DAY as f32 + 0.3).fract();
+    let phase = day_phase(tick, fraction);
     let rain = rain(tick);
     let snow = snow(tick);
     let autumn = autumn(tick);
@@ -110,9 +110,48 @@ fn weather(
     }
     state.phase = Some(phase);
     state.rain = rain;
+    let Sun {
+        ray,
+        daylight,
+        warm,
+        night,
+        sky,
+    } = sun_at(phase);
+    **exposure = SceneExposure::from_night(night);
+    light.0.color = color(daylight);
+    light.0.illuminance = (14_000.0 - warm * 4_150.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
+    *light.1 = Transform::from_translation(ray).looking_at(Vec3::ZERO, Vec3::Y);
+    let night_fog = Vec3::new(0.04, 0.06, 0.13);
+    let haze = Vec3::new(0.58 + warm * 0.2, 0.67 - warm * 0.1, 0.78 - warm * 0.2)
+        .lerp(night_fog, night)
+        .lerp(
+            Vec3::new(0.52, 0.55, 0.58).lerp(night_fog, night),
+            0.65 * rain,
+        );
+    fog.color = color(haze);
+    fog.falloff = FogFalloff::ExponentialSquared {
+        density: 0.0016 + 0.0042 * rain,
+    };
+    ambient.color = color(sky);
+    ambient.brightness = (80.0 - 34.0 * night) * (1.0 - 0.15 * rain);
+    clear.0 = fog.color;
+}
+
+pub(crate) fn day_phase(tick: u64, fraction: f32) -> f32 {
+    ((tick % DAY) as f32 / DAY as f32 + fraction / DAY as f32 + 0.3).fract()
+}
+
+pub(crate) struct Sun {
+    pub ray: Vec3,
+    pub daylight: Vec3,
+    pub night: f32,
+    pub warm: f32,
+    pub sky: Vec3,
+}
+
+pub(crate) fn sun_at(phase: f32) -> Sun {
     let elevation = 52.0 * (std::f32::consts::TAU * (phase - 0.25)).sin();
     let night = 1.0 - smooth(-9.0, 7.0, elevation);
-    **exposure = SceneExposure::from_night(night);
     let warm = 1.0 - (elevation / 40.0).clamp(0.0, 1.0);
     let azimuth = (90.0 + (phase - 0.25) * 360.0).to_radians();
     let light_elevation = if elevation > 3.0 {
@@ -128,23 +167,15 @@ fn weather(
     );
     let daylight =
         Vec3::new(1.0, 0.965 - warm * 0.2, 0.9 - warm * 0.38).lerp(Vec3::new(0.5, 0.6, 1.0), night);
-    light.0.color = color(daylight);
-    light.0.illuminance = (14_000.0 - warm * 4_150.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
-    *light.1 = Transform::from_translation(ray).looking_at(Vec3::ZERO, Vec3::Y);
-    let night_fog = Vec3::new(0.04, 0.06, 0.13);
-    let haze = Vec3::new(0.58 + warm * 0.2, 0.67 - warm * 0.1, 0.78 - warm * 0.2)
-        .lerp(night_fog, night)
-        .lerp(
-            Vec3::new(0.52, 0.55, 0.58).lerp(night_fog, night),
-            0.65 * rain,
-        );
-    fog.color = color(haze);
-    fog.falloff = FogFalloff::ExponentialSquared {
-        density: 0.0016 + 0.0042 * rain,
-    };
-    ambient.color = color(Vec3::new(0.66, 0.77, 0.93).lerp(Vec3::new(0.35, 0.44, 0.72), night));
-    ambient.brightness = (80.0 - 34.0 * night) * (1.0 - 0.15 * rain);
-    clear.0 = fog.color;
+
+    let sky = Vec3::new(0.66, 0.77, 0.93).lerp(Vec3::new(0.35, 0.44, 0.72), night);
+    Sun {
+        ray,
+        daylight,
+        night,
+        warm,
+        sky,
+    }
 }
 
 fn color(rgb: Vec3) -> Color {

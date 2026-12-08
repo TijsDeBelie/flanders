@@ -137,6 +137,12 @@ pub struct ForestPlugin;
 struct TreeSeasons {
     #[uniform(100)]
     factors: Vec4,
+    #[uniform(101)]
+    sun: Vec4,
+    #[uniform(102)]
+    daylight: Vec4,
+    #[uniform(103)]
+    sky: Vec4,
 }
 
 impl MaterialExtension for TreeSeasons {
@@ -168,6 +174,7 @@ struct ForestViews {
     tiles: BTreeMap<(i32, i32, usize), TileView>,
     camera: Option<Vec3>,
     seasons: Option<Vec2>,
+    lighting: Option<(f32, f32)>,
     clearance_versions: Option<(u32, u32, u32)>,
     live_clearance: Option<Clearance>,
     planted: PlantedView,
@@ -290,6 +297,7 @@ fn draw_forest(
     graphics: Res<Graphics>,
     scene: Res<WorldScene>,
     session: Option<NonSend<Session>>,
+    fixed: Res<Time<Fixed>>,
     camera: Single<&Transform, With<Camera3d>>,
     gltf: Res<Assets<Gltf>>,
     gltf_nodes: Res<Assets<GltfNode>>,
@@ -336,7 +344,15 @@ fn draw_forest(
                             ..default()
                         },
                         extension: TreeSeasons {
-                            factors: Vec4::new(0.0, 0.0, (kind != 0) as u8 as f32, 0.0),
+                            factors: Vec4::new(
+                                0.0,
+                                0.0,
+                                (kind != 0) as u8 as f32,
+                                (level != 0) as u8 as f32,
+                            ),
+                            sun: Vec4::ZERO,
+                            daylight: Vec4::ZERO,
+                            sky: Vec4::ZERO,
                         },
                     }),
                 });
@@ -355,14 +371,42 @@ fn draw_forest(
     let Some(prototypes) = views.prototypes.as_ref() else {
         return;
     };
-    if views.seasons != Some(seasons) {
+    let (phase, rain) = session.as_ref().map_or((0.5, 0.0), |session| {
+        let tick = session.world().tick();
+        let fraction = if session.is_running() {
+            fixed.overstep_fraction()
+        } else {
+            0.0
+        };
+        (
+            crate::atmosphere::day_phase(tick, fraction),
+            crate::atmosphere::rain(tick),
+        )
+    });
+    let light_changed = views.lighting.is_none_or(|(last, last_rain)| {
+        (phase - last).abs() >= 0.0008 || (rain - last_rain).abs() >= 0.01
+    });
+    if views.seasons != Some(seasons) || light_changed {
+        let sun = crate::atmosphere::sun_at(phase);
+        let pi = std::f32::consts::PI;
+        let daylight = sun.daylight
+            * ((2.7 - 0.8 * sun.warm).lerp(0.55, sun.night) * (1.0 - 0.72 * rain) / pi);
+        let ground = Color::srgb_u8(0x4a, 0x55, 0x30).to_linear();
+        let sky = sun
+            .sky
+            .lerp(Vec3::new(ground.red, ground.green, ground.blue), 0.25)
+            * (0.42_f32.lerp(0.24, sun.night) * (1.0 - 0.15 * rain) / pi);
         for prototype in prototypes.iter().flatten() {
             if let Some(mut material) = materials.get_mut(&prototype.material) {
                 material.extension.factors.x = seasons.x;
                 material.extension.factors.y = seasons.y;
+                material.extension.sun = sun.ray.extend(0.0);
+                material.extension.daylight = daylight.extend(0.0);
+                material.extension.sky = sky.extend(0.0);
             }
         }
         views.seasons = Some(seasons);
+        views.lighting = Some((phase, rain));
     }
     let active_versions = session
         .as_ref()
@@ -430,7 +474,7 @@ fn draw_forest(
         } else {
             2
         };
-        let thin = graphics.software && distance >= 120.0;
+        let thin = graphics.software && at.xz().distance_squared(centre) >= 120.0 * 120.0;
         let existing = views.tiles.get(key);
         let same_level = existing.is_some_and(|view| view.level == (level, thin));
         if same_level && !clearance_changed {

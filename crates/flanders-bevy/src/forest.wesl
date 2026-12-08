@@ -6,6 +6,12 @@ import bevy_pbr::render::{
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> seasons: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101)
+var<uniform> sun: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102)
+var<uniform> daylight: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103)
+var<uniform> sky: vec4<f32>;
 
 @fragment
 fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
@@ -31,6 +37,12 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     }
     pbr.material.base_color = vec4(color, 1.0);
     var output: FragmentOutput;
-    output.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+    if seasons.w > 0.5 {
+        let facing_sun = max(dot(sun.xyz, normalize(vertex.world_normal)), 0.0);
+        let illumination = sky.xyz + daylight.xyz * (0.22 + 0.66 * facing_sun);
+        output.color = main_pass_post_lighting_processing(pbr, vec4(color * illumination, 1.0));
+    } else {
+        output.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+    }
     return output;
 }
