@@ -22,6 +22,7 @@ use bevy::{
 use crate::{building_textures::prepare_normal_map, ground_material::noise_layers};
 
 const MEAN_TIDE: f32 = -0.25;
+pub(crate) const LOW_TIDE: f32 = -0.51;
 const HIGH_TIDE: f32 = MEAN_TIDE + 0.19 + 0.07;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -177,6 +178,18 @@ impl Surface {
         }
     }
 
+    pub(crate) fn level(&self, grid: Vec2, tide: f32) -> f32 {
+        let Some(([x, z], fraction)) = at_cell(grid, self.size) else {
+            return tide;
+        };
+        if !self.river_cells[z * (self.size - 1) + x] {
+            return tide;
+        }
+        let levels =
+            cell_corners(x, z).map(|[x, z]| river_level(self.stages[z * self.size + x], tide));
+        triangle_level(levels, fraction)
+    }
+
     pub fn tile(
         &self,
         offset: Vec2,
@@ -238,6 +251,16 @@ struct BasinVertex {
 }
 
 impl Basin {
+    fn level(&self, key: [usize; 2]) -> f32 {
+        let sample = &self.vertices[&key];
+        if sample.standing {
+            self.standing_level
+                .expect("standing vertices have a basin level")
+        } else {
+            sample.river_height / sample.river_weight
+        }
+    }
+
     fn add(
         &mut self,
         ([x, z, reach, level], river): Channel,
@@ -326,20 +349,25 @@ impl ChannelSurface {
         })
     }
 
+    pub(crate) fn level(&self, grid: Vec2, size: usize) -> f32 {
+        let Some(([x, z], fraction)) = at_cell(grid, size) else {
+            return f32::NEG_INFINITY;
+        };
+        self.basins
+            .iter()
+            .filter(|basin| basin.cells.contains(&[x, z]))
+            .map(|basin| triangle_level(cell_corners(x, z).map(|key| basin.level(key)), fraction))
+            .fold(f32::NEG_INFINITY, f32::max)
+    }
+
     pub fn mesh(&self, offset: Vec2, step: f32, size: usize, ground: &[f32]) -> Option<Mesh> {
         let mut positions = Vec::new();
         let mut attributes = Vec::new();
         let mut indices = Vec::new();
         for basin in &self.basins {
             let mut ids = BTreeMap::new();
-            for (&[x, z], sample) in &basin.vertices {
-                let level = if sample.standing {
-                    basin
-                        .standing_level
-                        .expect("standing vertices have a basin level")
-                } else {
-                    sample.river_height / sample.river_weight
-                };
+            for &[x, z] in basin.vertices.keys() {
+                let level = basin.level([x, z]);
                 let at = offset + step * Vec2::new(x as f32, z as f32);
                 ids.insert([x, z], positions.len() as u32);
                 positions.push([at.x, level, at.y]);
@@ -364,6 +392,22 @@ fn basin_root(roots: &mut [usize], mut index: usize) -> usize {
 
 fn cell_corners(x: usize, z: usize) -> [[usize; 2]; 4] {
     [[x, z], [x, z + 1], [x + 1, z], [x + 1, z + 1]]
+}
+
+fn at_cell(grid: Vec2, size: usize) -> Option<([usize; 2], Vec2)> {
+    if grid.min_element() < 0.0 || grid.max_element() >= (size - 1) as f32 {
+        return None;
+    }
+    let corner = grid.floor();
+    Some(([corner.x as usize, corner.y as usize], grid - corner))
+}
+
+fn triangle_level([nw, sw, ne, se]: [f32; 4], at: Vec2) -> f32 {
+    if at.x + at.y <= 1.0 {
+        nw + (ne - nw) * at.x + (sw - nw) * at.y
+    } else {
+        se + (sw - se) * (1.0 - at.x) + (ne - se) * (1.0 - at.y)
+    }
 }
 
 #[cfg(test)]
@@ -391,6 +435,8 @@ mod tests {
         ];
         let water = ChannelSurface::new(&channels, Vec2::new(100.0, -100.0), 2.0, 10);
         assert_eq!(water.basins.len(), 1);
+        assert_eq!(water.level(Vec2::new(4.4, 3.2), 10), 3.0);
+        assert_eq!(water.level(Vec2::new(-1.0, 4.0), 10), f32::NEG_INFINITY);
         let mesh = water.mesh(Vec2::ZERO, 2.0, 10, &[4.0; 100]).unwrap();
         let Some(VertexAttributeValues::Float32x3(vertices)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)

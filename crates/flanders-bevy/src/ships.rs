@@ -67,13 +67,14 @@ impl PendingShips {
 }
 
 #[derive(Debug)]
-struct Circuit {
+pub(crate) struct Circuit {
     points: Vec<Vec2>,
     legs: Vec<f32>,
 }
 
 impl Circuit {
-    fn new(points: Vec<Vec2>) -> Option<Self> {
+    pub(crate) fn new(mut points: Vec<Vec2>) -> Option<Self> {
+        points.dedup();
         let mut legs = vec![0.0];
         for pair in points.windows(2) {
             legs.push(legs.last().unwrap() + pair[0].distance(pair[1]));
@@ -81,12 +82,16 @@ impl Circuit {
         (legs.last().copied()? > 0.001).then_some(Self { points, legs })
     }
 
-    fn length(&self) -> f32 {
+    pub(crate) fn length(&self) -> f32 {
         self.legs.last().copied().unwrap_or_default()
     }
 
     fn pose(&self, distance: f32) -> (Vec2, Vec2) {
-        let distance = distance.rem_euclid(self.length());
+        self.sample(distance.rem_euclid(self.length()))
+    }
+
+    pub(crate) fn sample(&self, distance: f32) -> (Vec2, Vec2) {
+        let distance = distance.clamp(0.0, self.length());
         let next = self
             .legs
             .partition_point(|&leg| leg <= distance)

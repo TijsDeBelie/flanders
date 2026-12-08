@@ -59,6 +59,7 @@ pub struct WorldScene {
     roads: Option<PreparedRoads>,
     deposits: Option<crate::deposits::DepositLayout>,
     ships: Option<crate::ships::PendingShips>,
+    harbor: Option<crate::harbor::HarborLayout>,
     buildings: Vec<BuildingArt>,
     reference: Option<String>,
     use_models: bool,
@@ -687,6 +688,7 @@ impl WorldScene {
             roads,
             deposits: None,
             ships: None,
+            harbor: use_models.then(|| crate::harbor::HarborLayout::from_world(world)),
             buildings,
             reference,
             use_models,
@@ -940,6 +942,9 @@ fn render_world(
     }
     let mut views = BuildingViews::default();
     if scene.use_models {
+        if let Some(harbor) = scene.harbor.take() {
+            commands.insert_resource(harbor);
+        }
         if let Some(ships) = scene.ships.take() {
             commands.insert_resource(ships);
         }

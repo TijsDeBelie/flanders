@@ -13,7 +13,9 @@ import { Spans } from '../src/render/spans';
 import { Walls } from '../src/render/walls';
 import type { Terrain } from '../src/render/terrain';
 import { treeModelTemplates } from '../src/render/trees';
-import { makeShip } from '../src/render/ships';
+import { drawShipCrew, makeShip } from '../src/render/ships';
+import { drawRowingCrew, rowingCrew } from '../src/render/boats';
+import { makeBoat } from '../src/render/field';
 import { wallTowers } from '../src/render/wallgraph';
 import { buildingSimplifier } from './bevy-building-lod';
 
@@ -299,7 +301,38 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
   const ship = new THREE.Scene();
   ship.name = 'lake-ship';
   ship.add(makeShip());
+  crowd.begin();
+  drawShipCrew(crowd, 0, 0, 0, Math.PI / 2, 0);
+  crowd.end();
+  bakeCrowd(ship, crowd, true);
   contents.set(ship.name, ship);
+  const cog = new THREE.Scene();
+  cog.name = 'moored-cog';
+  cog.add(makeShip(true));
+  contents.set(cog.name, cog);
+  for (let i = 0; i < 4; i++) {
+    const scene = new THREE.Scene();
+    scene.name = `rowboat-${i}`;
+    const hull = makeBoat();
+    hull.scale.setScalar(0.55);
+    scene.add(hull);
+    const poses = Array.from({ length: 4 }, (_, step) => {
+      const pose = new THREE.Group();
+      crowd.begin();
+      drawRowingCrew(crowd, rowingCrew(i), 0, 0, 0, Math.PI / 2, step * Math.PI / 4);
+      crowd.end();
+      bakeCrowd(pose, crowd, true);
+      return [...pose.children] as THREE.Mesh[];
+    });
+    for (const [part, mesh] of poses[0].entries()) {
+      mesh.geometry.morphAttributes.position = poses.slice(1).map(pose => pose[part].geometry.getAttribute('position'));
+      mesh.geometry.morphAttributes.normal = poses.slice(1).map(pose => pose[part].geometry.getAttribute('normal'));
+      mesh.updateMorphTargets();
+      scene.add(mesh);
+    }
+    poses.slice(1).flat().forEach(mesh => mesh.geometry.dispose());
+    contents.set(scene.name, scene);
+  }
   for (const [style, source] of [...wallMats(), metalMat()].entries()) {
     const material = source.clone();
     material.name = `wall-material-${style}`;
@@ -318,7 +351,7 @@ async function serializeScenes(scenes: THREE.Scene[]): Promise<ArrayBuffer> {
   prepareMaterials(exporterRoot);
   const welded = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
   exporterRoot.traverse(node => {
-    if (!(node instanceof THREE.Mesh) || node.geometry.index) return;
+    if (!(node instanceof THREE.Mesh) || node.geometry.index || node.geometry.morphAttributes.position?.length) return;
     const source = node.geometry;
     let mesh = welded.get(source);
     if (!mesh) {

@@ -566,6 +566,13 @@ mod tests {
 }
 
 impl WaterTiles {
+    pub(crate) fn level_at(&self, ground: &Ground, local: Vec2, tide: f32) -> f32 {
+        let grid = (local + ground.origin - ground.corner) / ground.step;
+        self.surface
+            .level(grid, tide)
+            .max(self.basins.level(grid, GRID))
+    }
+
     fn refresh_channels(
         &mut self,
         ground: &Ground,

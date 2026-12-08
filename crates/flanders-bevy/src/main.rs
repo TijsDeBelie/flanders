@@ -11,6 +11,7 @@ mod deposits;
 mod forest;
 mod grass;
 mod ground_material;
+mod harbor;
 mod help;
 mod journal;
 mod minimap;
@@ -480,6 +481,7 @@ fn run() -> Result<(), String> {
             building_surfaces::BuildingSurfacesPlugin,
             deposits::DepositPlugin,
             ships::ShipPlugin,
+            harbor::HarborPlugin,
         ))
         .add_plugins((
             ground_material::GroundMaterialPlugin,
