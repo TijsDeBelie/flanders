@@ -18,7 +18,7 @@ use crate::{
     storage::write_checkpoint,
 };
 
-const TICKS_PER_SECOND: f64 = 0.5;
+pub(crate) const TICKS_PER_SECOND: f64 = 0.5;
 const AUTOSAVE_TICKS: u64 = 30;
 type SaveResult = (u64, io::Result<()>);
 
@@ -340,6 +340,13 @@ impl Session {
 
     pub(crate) fn is_running(&self) -> bool {
         self.running
+    }
+
+    pub(crate) fn set_speed(&mut self, multiplier: u8, clock: &mut Time<Fixed>) {
+        self.running = multiplier > 0;
+        if self.running {
+            clock.set_timestep_hz(TICKS_PER_SECOND * f64::from(multiplier));
+        }
     }
 
     pub(crate) fn is_village(&self) -> bool {

@@ -93,7 +93,11 @@ struct ResultsLabel;
 #[derive(Component)]
 struct PageLabel;
 
-fn spawn_help(mut commands: Commands, benchmark: Option<Res<Benchmark>>) {
+fn spawn_help(
+    mut commands: Commands,
+    benchmark: Option<Res<Benchmark>>,
+    session: Option<NonSend<crate::session::Session>>,
+) {
     if benchmark.is_some() {
         return;
     }
@@ -106,7 +110,11 @@ fn spawn_help(mut commands: Commands, benchmark: Option<Res<Benchmark>>) {
         Node {
             position_type: PositionType::Absolute,
             right: Val::Px(14.0),
-            top: Val::Px(10.0),
+            top: Val::Px(if session.is_some_and(|session| session.is_village()) {
+                52.0
+            } else {
+                10.0
+            }),
             width: Val::Px(34.0),
             height: Val::Px(34.0),
             border: UiRect::all(Val::Px(1.0)),

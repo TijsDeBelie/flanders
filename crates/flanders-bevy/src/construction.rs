@@ -1,6 +1,8 @@
 #![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
 
 use bevy::{
+    asset::RenderAssetUsages,
+    image::{CompressedImageFormats, ImageSampler, ImageType},
     input::{
         ButtonState, InputSystems,
         keyboard::KeyboardInput,
@@ -22,8 +24,10 @@ mod village_choices;
 use village_choices::DecisionPanel;
 
 use crate::{
+    camera::Orbit,
     help::{HelpInput, HelpState},
-    session::Session,
+    scene::WorldScene,
+    session::{Session, TICKS_PER_SECOND},
     ui_fonts::UiFonts,
 };
 
@@ -199,6 +203,7 @@ enum StockStrip {
     Population,
     Army,
     Happiness,
+    Sick,
 }
 #[derive(Component)]
 struct Inspector;
@@ -223,6 +228,8 @@ pub(crate) enum WorkerOrder {
 enum Action {
     Toggle,
     Search,
+    Playback(u8),
+    Home,
     Category(u8),
     Select(u8),
     Paint(u8),
@@ -289,45 +296,140 @@ fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
     ));
 }
 
+const BUILDING_ICONS: usize = 52;
+const HUD_ICONS: usize = BUILDING_ICONS + RESOURCES.len();
+
+fn icon_node(icons: &Handle<Image>, index: usize, size: f32) -> (ImageNode, Node) {
+    let at = Vec2::new((index % 12) as f32, (index / 12) as f32) * 32.0;
+    (
+        ImageNode {
+            image: icons.clone(),
+            rect: Some(Rect {
+                min: at,
+                max: at + Vec2::splat(32.0),
+            }),
+            ..default()
+        },
+        Node {
+            width: Val::Px(size),
+            height: Val::Px(size),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    )
+}
+
 fn building_card(
     parent: &mut ChildSpawnerCommands,
     definition: &Definition,
     detail: String,
     fonts: &UiFonts,
+    icons: &Handle<Image>,
 ) {
-    parent.spawn((
+    parent
+        .spawn((
+            Node {
+                flex_grow: 1.0,
+                column_gap: Val::Px(10.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                ..default()
+            },
+            Interaction::None,
+            FocusPolicy::Block,
+            Action::Select(definition.id),
+            BorderColor::all(PAPER_EDGE),
+            BackgroundColor(PAPER),
+        ))
+        .with_children(|row| {
+            row.spawn((
+                Node {
+                    width: Val::Px(38.0),
+                    height: Val::Px(38.0),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    ..default()
+                },
+                BorderColor::all(PAPER_EDGE),
+                BackgroundColor(Color::srgb_u8(228, 213, 176)),
+            ))
+            .with_children(|badge| {
+                badge.spawn(icon_node(icons, definition.id as usize, 26.0));
+            });
+            row.spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(4.0),
+                    min_width: Val::ZERO,
+                    ..default()
+                },
+                children![
+                    (
+                        Text::new(definition.name.clone()),
+                        TextFont::from_font_size(17.0).with_font(fonts.roman.clone()),
+                        TextColor(PAPER_INK)
+                    ),
+                    (
+                        Text::new(definition.desc.clone()),
+                        TextFont::from_font_size(13.0),
+                        TextColor(Color::srgb_u8(110, 90, 67))
+                    ),
+                    (
+                        Text::new(detail),
+                        TextFont::from_font_size(13.0),
+                        TextColor(PAPER_INK)
+                    ),
+                ],
+            ));
+        });
+}
+
+fn stock_pill(
+    row: &mut ChildSpawnerCommands,
+    stock: StockStrip,
+    fonts: &UiFonts,
+    icons: &Handle<Image>,
+) {
+    let (index, label) = match stock {
+        StockStrip::Resource(index) => (BUILDING_ICONS + index, RESOURCES[index]),
+        StockStrip::Population => (HUD_ICONS, "Population and housing"),
+        StockStrip::Army => (HUD_ICONS + 1, "Army"),
+        StockStrip::Sick => (HUD_ICONS + 2, "Sick villagers"),
+        StockStrip::Happiness => (HUD_ICONS + 3, "Happiness"),
+        StockStrip::Date => return,
+    };
+    row.spawn((
         Node {
-            flex_grow: 1.0,
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(4.0),
-            padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+            width: Val::Px(if matches!(stock, StockStrip::Population) {
+                73.0
+            } else {
+                51.0
+            }),
+            column_gap: Val::Px(4.0),
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
             border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(3.0)),
+            border_radius: BorderRadius::all(Val::Px(2.0)),
             ..default()
         },
-        Interaction::None,
-        FocusPolicy::Block,
-        Action::Select(definition.id),
-        BorderColor::all(PAPER_EDGE),
-        BackgroundColor(PAPER),
-        children![
-            (
-                Text::new(definition.name.clone()),
-                TextFont::from_font_size(17.0).with_font(fonts.roman.clone()),
-                TextColor(PAPER_INK)
-            ),
-            (
-                Text::new(definition.desc.clone()),
-                TextFont::from_font_size(13.0),
-                TextColor(Color::srgb_u8(110, 90, 67))
-            ),
-            (
-                Text::new(detail),
-                TextFont::from_font_size(13.0),
-                TextColor(PAPER_INK)
-            ),
-        ],
-    ));
+        BackgroundColor(Color::srgb_u8(42, 32, 23)),
+        BorderColor::all(Color::srgb_u8(77, 61, 41)),
+        AccessibleLabel(label.into()),
+    ))
+    .with_children(|pill| {
+        pill.spawn(icon_node(icons, index, 16.0));
+        pill.spawn((
+            stock,
+            Text::new(""),
+            TextFont::from_font_size(15.0).with_font(fonts.roman.clone()),
+            TextColor(INK),
+        ));
+    });
 }
 
 fn layout(
@@ -335,10 +437,22 @@ fn layout(
     menu: Res<ConstructionMenu>,
     session: Option<NonSend<Session>>,
     fonts: Res<UiFonts>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     if !session.is_some_and(|session| session.is_village()) {
         return;
     }
+    let icons = images.add(
+        Image::from_buffer(
+            include_bytes!("../assets/ui-icons.png"),
+            ImageType::Extension("png"),
+            CompressedImageFormats::NONE,
+            true,
+            ImageSampler::linear(),
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .expect("the browser HUD icon atlas is a PNG"),
+    );
     commands
         .spawn((
             Node {
@@ -346,16 +460,9 @@ fn layout(
                 left: Val::ZERO,
                 right: Val::ZERO,
                 top: Val::ZERO,
-                padding: UiRect {
-                    left: Val::Px(14.0),
-                    right: Val::Px(66.0),
-                    top: Val::Px(8.0),
-                    bottom: Val::Px(8.0),
-                },
-                column_gap: Val::Px(14.0),
-                row_gap: Val::Px(6.0),
-                flex_wrap: FlexWrap::Wrap,
-                align_items: AlignItems::Center,
+                padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
+                row_gap: Val::Px(5.0),
+                flex_direction: FlexDirection::Column,
                 ..default()
             },
             BackgroundColor(Color::srgba_u8(29, 22, 15, 235)),
@@ -363,47 +470,105 @@ fn layout(
         ))
         .with_children(|bar| {
             bar.spawn(Node {
-                flex_direction: FlexDirection::Column,
+                column_gap: Val::Px(12.0),
+                row_gap: Val::Px(3.0),
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
                 ..default()
             })
-            .with_children(|brand| {
-                brand.spawn((
-                    Text::new("Flanders"),
-                    TextFont::from_font_size(25.0).with_font(fonts.display.clone()),
-                    TextColor(GOLD),
-                ));
-                brand.spawn((
-                    StockStrip::Date,
-                    Text::new(""),
-                    TextFont::from_font_size(13.0).with_font(fonts.roman.clone()),
-                    TextColor(INK),
-                ));
-            });
-            for stock in [
-                StockStrip::Resource(0),
-                StockStrip::Resource(1),
-                StockStrip::Resource(2),
-                StockStrip::Resource(10),
-                StockStrip::Resource(8),
-                StockStrip::Population,
-                StockStrip::Army,
-                StockStrip::Happiness,
-            ] {
-                bar.spawn((
-                    stock,
-                    Text::new(""),
-                    TextFont::from_font_size(15.0).with_font(fonts.roman.clone()),
-                    TextColor(INK),
-                    BackgroundColor(Color::srgb_u8(42, 32, 23)),
-                    BorderColor::all(Color::srgb_u8(77, 61, 41)),
+            .with_children(|top| {
+                top.spawn((
                     Node {
-                        padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        flex_direction: FlexDirection::Column,
                         ..default()
                     },
+                    children![
+                        (
+                            Text::new("Flanders"),
+                            TextFont::from_font_size(25.0).with_font(fonts.display.clone()),
+                            TextColor(GOLD)
+                        ),
+                        (
+                            StockStrip::Date,
+                            Text::new(""),
+                            TextFont::from_font_size(13.0).with_font(fonts.roman.clone()),
+                            TextColor(INK)
+                        ),
+                    ],
                 ));
-            }
+                top.spawn((
+                    Node {
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: Val::Px(2.0),
+                        row_gap: Val::Px(2.0),
+                        min_width: Val::ZERO,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb_u8(42, 32, 23)),
+                ))
+                .with_children(|treasury| {
+                    for index in 0..RESOURCES.len() {
+                        stock_pill(treasury, StockStrip::Resource(index), &fonts, &icons);
+                    }
+                });
+            });
+            bar.spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(4.0),
+                padding: UiRect::right(Val::Px(46.0)),
+                flex_wrap: FlexWrap::Wrap,
+                ..default()
+            })
+            .with_children(|controls| {
+                for stock in [
+                    StockStrip::Population,
+                    StockStrip::Army,
+                    StockStrip::Sick,
+                    StockStrip::Happiness,
+                ] {
+                    stock_pill(controls, stock, &fonts, &icons);
+                }
+                controls
+                    .spawn(Node {
+                        margin: UiRect::left(Val::Auto),
+                        column_gap: Val::Px(2.0),
+                        ..default()
+                    })
+                    .with_children(|speed| {
+                        for (index, (multiplier, label)) in [
+                            (0, "Pause"),
+                            (1, "Normal speed"),
+                            (2, "Double speed"),
+                            (4, "Quadruple speed"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            speed
+                                .spawn((
+                                    Node {
+                                        padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
+                                        min_width: Val::Px(34.0),
+                                        align_items: AlignItems::Center,
+                                        justify_content: JustifyContent::Center,
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                                        ..default()
+                                    },
+                                    Interaction::None,
+                                    FocusPolicy::Block,
+                                    Action::Playback(multiplier),
+                                    BackgroundColor(BUTTON),
+                                    BorderColor::all(Color::srgb_u8(107, 85, 54)),
+                                    AccessibleLabel(label.into()),
+                                ))
+                                .with_children(|button| {
+                                    button.spawn(icon_node(&icons, HUD_ICONS + 4 + index, 18.0));
+                                });
+                        }
+                        button(speed, "Home".into(), Action::Home);
+                    });
+            });
         });
     commands
         .spawn((
@@ -519,7 +684,7 @@ fn layout(
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(14.0),
-                top: Val::Px(66.0),
+                top: Val::Px(96.0),
                 bottom: Val::Px(14.0),
                 width: Val::Px(372.0),
                 max_width: Val::Percent(88.0),
@@ -639,7 +804,9 @@ fn layout(
                                     ..default()
                                 },
                             ))
-                            .with_children(|row| building_card(row, definition, detail, &fonts));
+                            .with_children(|row| {
+                                building_card(row, definition, detail, &fonts, &icons)
+                            });
                     }
                     for (kind, name) in PAINT_NAMES.iter().enumerate() {
                         entries
@@ -713,6 +880,9 @@ fn input(
     wheel: Res<AccumulatedMouseScroll>,
     mut scroll: Option<Single<(&mut ScrollPosition, &ComputedNode), With<PaletteEntries>>>,
     mut decision: Option<Single<&mut DecisionPanel>>,
+    mut clock: ResMut<Time<Fixed>>,
+    camera: Option<Single<(&mut Orbit, &mut Transform), With<Camera3d>>>,
+    scene: Res<WorldScene>,
 ) {
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
         return;
@@ -798,6 +968,14 @@ fn input(
         }
         match action {
             Some(Action::Search) => menu.searching = true,
+            Some(Action::Playback(multiplier)) => session.set_speed(*multiplier, &mut clock),
+            Some(Action::Home) => {
+                if let Some(camera) = camera {
+                    let (mut orbit, mut transform) = camera.into_inner();
+                    orbit.recenter(Vec3::Y * scene.centre_height(), &mut transform);
+                }
+                return;
+            }
             Some(action @ (Action::Toggle | Action::RealmToggle | Action::ArmyToggle)) => {
                 menu.toggle(*action, session)
             }
@@ -856,6 +1034,8 @@ fn update_palette(
     mut entries: Query<(&Entry, &mut Node), Without<PalettePanel>>,
     mut buttons: Query<(&Action, &Interaction, &mut BackgroundColor)>,
     search: Option<Single<&mut Text, With<CatalogQuery>>>,
+    session: Option<NonSend<Session>>,
+    clock: Res<Time<Fixed>>,
 ) {
     if let Some(mut panel) = panel.filter(|_| menu.is_changed()) {
         panel.display = if menu.open {
@@ -889,6 +1069,15 @@ fn update_palette(
     for (action, interaction, mut color) in &mut buttons {
         let selected = match action {
             Action::Toggle => menu.open,
+            Action::Playback(speed) => session.as_ref().is_some_and(|session| {
+                if session.is_running() {
+                    *speed > 0
+                        && (1.0 / clock.timestep().as_secs_f64() / TICKS_PER_SECOND).round() as u8
+                            == *speed
+                } else {
+                    *speed == 0
+                }
+            }),
             Action::Category(category) => menu.category == *category,
             Action::ArmyToggle => menu.army.open,
             _ => realm_guide::selected(&menu.guide, *action).is_some(),
@@ -947,10 +1136,11 @@ fn update_stocks(
                 day + 1,
                 ["Spring", "Summer", "Autumn", "Winter"][world.season() as usize]
             ),
-            StockStrip::Resource(index) => format!("{} {}", RESOURCES[index], stocks[index]),
-            StockStrip::Population => format!("Pop {}/{}", world.population(), world.capacity()),
-            StockStrip::Army => format!("Army {}", world.army().into_iter().sum::<u32>()),
-            StockStrip::Happiness => format!("Joy {}", world.happiness()),
+            StockStrip::Resource(index) => stocks[index].to_string(),
+            StockStrip::Population => format!("{}/{}", world.population(), world.capacity()),
+            StockStrip::Army => world.army().into_iter().sum::<u32>().to_string(),
+            StockStrip::Happiness => world.happiness().to_string(),
+            StockStrip::Sick => world.sick().to_string(),
         };
     }
 }
