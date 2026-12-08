@@ -1,9 +1,11 @@
 use bevy::{
     pbr::{DistanceFog, FogFalloff},
     prelude::*,
+    render::storage::ShaderBuffer,
+    shader::load_shader_library,
 };
 
-use crate::{colour_grade::SceneExposure, ground_material::GroundSurface, session::Session};
+use crate::{colour_grade::SceneExposure, session::Session};
 
 const DAY: u64 = 240;
 const SEASON: u64 = 10 * DAY;
@@ -13,7 +15,63 @@ pub struct AtmospherePlugin;
 
 impl Plugin for AtmospherePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, weather);
+        load_shader_library!(app, "surface_weather.wesl");
+        app.init_resource::<WeatherState>()
+            .add_systems(PreStartup, setup_scene_motion)
+            .add_systems(Update, (weather, animate_scene).chain());
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct SceneMotion {
+    pub buffer: Handle<ShaderBuffer>,
+    elapsed: f32,
+    conditions: [f32; 4],
+}
+
+fn setup_scene_motion(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
+    let buffer = buffers.add(ShaderBuffer::from(vec![
+        [0.0, crate::water::tide(0.0), 0.0, 0.0],
+        [0.0; 4],
+    ]));
+    commands.insert_resource(SceneMotion {
+        buffer,
+        elapsed: 0.0,
+        conditions: [0.0; 4],
+    });
+}
+
+fn animate_scene(
+    session: Option<NonSend<Session>>,
+    time: Res<Time>,
+    weather: Res<WeatherState>,
+    mut motion: ResMut<SceneMotion>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let Some(session) = session else { return };
+    let conditions = [
+        weather.autumn,
+        weather.snow,
+        weather.wetness,
+        weather.cloud_light,
+    ];
+    let elapsed = if session.is_running() {
+        motion.elapsed + time.delta_secs().min(0.1)
+    } else {
+        motion.elapsed
+    };
+    if elapsed == motion.elapsed && conditions == motion.conditions {
+        return;
+    }
+    motion.elapsed = elapsed;
+    motion.conditions = conditions;
+    if let Some(mut buffer) = buffers.get_mut(&motion.buffer) {
+        buffer.clear();
+        let [autumn, snow, wetness, cloud_light] = conditions;
+        buffer.extend([
+            [elapsed, crate::water::tide(elapsed), autumn, snow],
+            [wetness, cloud_light, 0.0, 0.0],
+        ]);
     }
 }
 
@@ -52,28 +110,26 @@ pub(crate) fn rain(tick: u64) -> f32 {
         * (1.0 - smooth(end, end + 0.05, time_in_day))
 }
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 struct WeatherState {
     phase: Option<f32>,
-    snow: Option<f32>,
-    autumn: Option<f32>,
+    snow: f32,
+    autumn: f32,
     rain: f32,
     wetness: f32,
-    applied_wetness: f32,
+    cloud_light: f32,
 }
 
 fn weather(
     session: Option<NonSend<Session>>,
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
-    mut state: Local<WeatherState>,
+    mut state: ResMut<WeatherState>,
     mut light: Single<(&mut DirectionalLight, &mut Transform)>,
     mut fog: Single<&mut DistanceFog>,
     mut exposure: Single<&mut SceneExposure>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut clear: ResMut<ClearColor>,
-    ground: Res<GroundSurface>,
-    mut materials: ResMut<Assets<crate::ground_material::GroundMaterial>>,
 ) {
     let Some(session) = session else { return };
     let tick = session.world().tick();
@@ -84,22 +140,10 @@ fn weather(
     };
     let phase = day_phase(tick, fraction);
     let rain = rain(tick);
-    let snow = snow(tick);
-    let autumn = autumn(tick);
+    state.snow = snow(tick);
+    state.autumn = autumn(tick);
     let wet_rate = if rain > state.wetness { 0.35 } else { 0.02 };
-    let wetness =
-        state.wetness + (rain - state.wetness) * (time.delta_secs() * wet_rate).clamp(0.0, 1.0);
-    if (state.snow != Some(snow)
-        || state.autumn != Some(autumn)
-        || (state.applied_wetness - wetness).abs() >= 0.002)
-        && let Some(mut material) = materials.get_mut(&ground.0)
-    {
-        material.extension.weather(snow, wetness, autumn);
-        state.snow = Some(snow);
-        state.autumn = Some(autumn);
-        state.applied_wetness = wetness;
-    }
-    state.wetness = wetness;
+    state.wetness += (rain - state.wetness) * (time.delta_secs() * wet_rate).clamp(0.0, 1.0);
     if state
         .phase
         .is_some_and(|previous| (previous - phase).abs() < 0.0008)
@@ -117,6 +161,7 @@ fn weather(
         night,
         sky,
     } = sun_at(phase);
+    state.cloud_light = 1.0 - night;
     **exposure = SceneExposure::from_night(night);
     light.0.color = color(daylight);
     light.0.illuminance = (14_000.0 - warm * 4_150.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);

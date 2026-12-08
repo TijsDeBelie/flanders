@@ -9,12 +9,16 @@ use bevy::{
     mesh::{Indices, VertexAttributeValues},
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{AsBindGroup, PrimitiveTopology},
+    render::{
+        render_resource::{AsBindGroup, PrimitiveTopology},
+        storage::ShaderBuffer,
+    },
     shader::ShaderRef,
 };
 use game_core::{World, trees_in};
 
 use crate::{
+    atmosphere::SceneMotion,
     grass::Clearance,
     scene::{Graphics, ModelLibrary, WorldScene},
     session::Session,
@@ -143,6 +147,10 @@ struct TreeSeasons {
     daylight: Vec4,
     #[uniform(103)]
     sky: Vec4,
+    #[uniform(104)]
+    origin: Vec4,
+    #[storage(105, read_only)]
+    climate: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for TreeSeasons {
@@ -306,6 +314,7 @@ fn draw_forest(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TreeMaterial>>,
     mut views: Local<ForestViews>,
+    motion: Res<SceneMotion>,
 ) {
     let Some(library) = library else { return };
     let Some(forest) = forest else { return };
@@ -353,6 +362,8 @@ fn draw_forest(
                             sun: Vec4::ZERO,
                             daylight: Vec4::ZERO,
                             sky: Vec4::ZERO,
+                            origin: forest.origin.extend(0.0).extend(0.0),
+                            climate: motion.buffer.clone(),
                         },
                     }),
                 });

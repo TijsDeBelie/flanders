@@ -1,6 +1,8 @@
+import flanders_bevy::surface_weather::{cloud_shade, cloud_lighting};
+
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::view,
+    mesh_view_bindings::{view, globals},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -11,6 +13,8 @@ var paving: texture_2d_array<f32>;
 var paving_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102)
 var<uniform> road_clock: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103)
+var<storage, read> climate: array<vec4<f32>, 2>;
 
 fn hash(point: vec2<f32>) -> f32 {
     var p = fract(point * vec2(123.34, 456.21));
@@ -69,6 +73,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     }
     pbr.material.base_color = vec4(color, alpha);
     var output: FragmentOutput;
-    output.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+    let shade = cloud_shade(at, globals.time, climate[1].y);
+    output.color = main_pass_post_lighting_processing(pbr, cloud_lighting(apply_pbr_lighting(pbr), shade));
     return output;
 }

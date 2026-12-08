@@ -24,6 +24,7 @@ pub const RADIUS: f32 = (GRID - 1) as f32 * STEP * 0.5;
 pub(crate) struct WaterTiles {
     surface: crate::water::Surface,
     material: Handle<crate::water::WaterMaterial>,
+    channel_material: Handle<crate::water::WaterMaterial>,
     entities: HashMap<(usize, usize), Entity>,
     channels: Vec<Channel>,
     basins: ChannelSurface,
@@ -257,6 +258,7 @@ impl Ground {
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
         material: Handle<crate::water::WaterMaterial>,
+        channel_material: Handle<crate::water::WaterMaterial>,
         channels_in_reference: bool,
     ) {
         let channels = std::mem::take(&mut self.channels);
@@ -269,6 +271,7 @@ impl Ground {
         let mut tiles = WaterTiles {
             surface: crate::water::Surface::new(GRID, &self.rivers),
             material,
+            channel_material,
             entities: HashMap::new(),
             channels,
             basins,
@@ -572,7 +575,13 @@ impl WaterTiles {
         let next = self
             .basins
             .mesh(ground.corner - ground.origin, STEP, GRID, &ground.heights);
-        self.channel_entity = self.replace(self.channel_entity, next, commands, meshes);
+        self.channel_entity = Self::replace(
+            self.channel_entity,
+            next,
+            &self.channel_material,
+            commands,
+            meshes,
+        );
     }
 
     fn refresh(
@@ -590,8 +599,13 @@ impl WaterTiles {
             x..x + TILE,
             z..z + TILE,
         );
-        if let Some(entity) = self.replace(self.entities.get(&at).copied(), next, commands, meshes)
-        {
+        if let Some(entity) = Self::replace(
+            self.entities.get(&at).copied(),
+            next,
+            &self.material,
+            commands,
+            meshes,
+        ) {
             self.entities.insert(at, entity);
         } else {
             self.entities.remove(&at);
@@ -599,9 +613,9 @@ impl WaterTiles {
     }
 
     fn replace(
-        &self,
         existing: Option<Entity>,
         next: Option<Mesh>,
+        material: &Handle<crate::water::WaterMaterial>,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
     ) -> Option<Entity> {
@@ -614,7 +628,7 @@ impl WaterTiles {
                 commands
                     .spawn((
                         Mesh3d(meshes.add(mesh)),
-                        MeshMaterial3d(self.material.clone()),
+                        MeshMaterial3d(material.clone()),
                         bevy::light::NotShadowCaster,
                         Transform::IDENTITY,
                     ))

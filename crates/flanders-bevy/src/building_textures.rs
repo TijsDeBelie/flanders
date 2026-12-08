@@ -58,6 +58,10 @@ pub(crate) fn prepare(
         .count()
 }
 
+pub(crate) fn prepare_normal_map(image: &mut Image) {
+    prepare_image(image, Filter::Normal);
+}
+
 fn prepare_image(image: &mut Image, filter: Filter) -> bool {
     let descriptor = &image.texture_descriptor;
     if descriptor.dimension != TextureDimension::D2

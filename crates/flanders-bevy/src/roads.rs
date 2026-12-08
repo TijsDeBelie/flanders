@@ -8,7 +8,10 @@ use bevy::{
     mesh::Indices,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{AsBindGroup, PrimitiveTopology},
+    render::{
+        render_resource::{AsBindGroup, PrimitiveTopology},
+        storage::ShaderBuffer,
+    },
     shader::ShaderRef,
 };
 use game_core::World;
@@ -32,6 +35,8 @@ pub struct RoadSurface {
     surfaces: Handle<Image>,
     #[uniform(102)]
     clock: Vec4,
+    #[storage(103, read_only)]
+    climate: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for RoadSurface {
@@ -50,7 +55,11 @@ impl Plugin for RoadPlugin {
     }
 }
 
-fn material(images: &mut Assets<Image>, origin: Vec2) -> RoadMaterial {
+fn material(
+    images: &mut Assets<Image>,
+    origin: Vec2,
+    climate: Handle<ShaderBuffer>,
+) -> RoadMaterial {
     let mut surface = Image::from_buffer(
         include_bytes!("../assets/road-surfaces.png"),
         ImageType::Extension("png"),
@@ -78,6 +87,7 @@ fn material(images: &mut Assets<Image>, origin: Vec2) -> RoadMaterial {
         extension: RoadSurface {
             surfaces: images.add(surface),
             clock: Vec4::new(origin.x, origin.y, 1.0e9, 0.0),
+            climate,
         },
     }
 }
@@ -433,10 +443,11 @@ impl PreparedRoads {
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<RoadMaterial>,
         images: &mut Assets<Image>,
+        climate: Handle<ShaderBuffer>,
     ) -> RoadViews {
         let mut views = RoadViews {
             entities: Vec::new(),
-            material: materials.add(material(images, ground.origin())),
+            material: materials.add(material(images, ground.origin(), climate)),
             signature: self.signature,
             tick: u64::MAX,
             revision: None,

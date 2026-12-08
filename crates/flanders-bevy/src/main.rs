@@ -1,6 +1,7 @@
 mod atmosphere;
 mod backup;
 mod battle_controls;
+mod building_surfaces;
 mod building_textures;
 mod camera;
 mod castle_editor;
@@ -189,11 +190,7 @@ impl Options {
         if options.backup.is_none() && options.backup_key.is_some() {
             return Err("--backup-key needs --import-backup".into());
         }
-        if options.live
-            && (options.reference.is_some()
-                || options.benchmark_frames.is_some()
-                || options.inspect)
-        {
+        if options.live && (options.reference.is_some() || options.inspect) {
             return Err("live mode requires an interactive scene built from the world".into());
         }
         if options.save.is_some() && !options.live {
@@ -474,7 +471,11 @@ fn run() -> Result<(), String> {
                     ..default()
                 }),
         )
-        .add_plugins((ui_fonts::UiFontsPlugin, roads::RoadPlugin))
+        .add_plugins((
+            ui_fonts::UiFontsPlugin,
+            roads::RoadPlugin,
+            building_surfaces::BuildingSurfacesPlugin,
+        ))
         .add_plugins((
             ground_material::GroundMaterialPlugin,
             atmosphere::AtmospherePlugin,

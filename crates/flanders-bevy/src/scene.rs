@@ -9,7 +9,7 @@ use game_core::{World, footprint_of};
 
 use crate::{
     grass::Clearance,
-    ground_material::{self, GroundMaterial, GroundSurface},
+    ground_material::{self, GroundMaterial},
     roads::{self, PreparedRoads, RoadMaterial},
     session::Session,
     terrain::{Ground, RADIUS, refresh_foundations, update_lod},
@@ -195,7 +195,11 @@ impl BuildingArt {
         let transform = Transform::from_translation(self.position)
             .with_rotation(Quat::from_rotation_y(self.yaw));
         if let Some((full, reduced)) = models.and_then(|models| self.select(models)) {
-            let mut building = commands.spawn((WorldAssetRoot(full.clone()), transform));
+            let mut building = commands.spawn((
+                WorldAssetRoot(full.clone()),
+                crate::building_surfaces::BuildingShell,
+                transform,
+            ));
             if let Some(reduced) = reduced {
                 building.insert(BuildingDetail {
                     full,
@@ -813,24 +817,41 @@ fn render_world(
     server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut building_materials: ResMut<Assets<crate::building_surfaces::BuildingMaterial>>,
     mut ground_materials: ResMut<Assets<GroundMaterial>>,
     mut water_materials: ResMut<Assets<WaterMaterial>>,
     mut road_materials: ResMut<Assets<RoadMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    motion: Res<crate::atmosphere::SceneMotion>,
 ) {
     let terrain = ground_materials.add(ground_material::material(
         &mut images,
         scene.ground.origin(),
+        motion.buffer.clone(),
     ));
     scene
         .ground
         .spawn(&mut commands, &mut meshes, terrain.clone());
-    let water = water_materials.add(water::material(scene.ground.origin()));
+    let origin = scene.ground.origin();
+    let ripples = images.add(water::normal_texture());
+    let water = water_materials.add(water::material(
+        origin,
+        ripples.clone(),
+        motion.buffer.clone(),
+        false,
+    ));
+    let channel = water_materials.add(water::material(
+        origin,
+        ripples,
+        motion.buffer.clone(),
+        true,
+    ));
     let channels_in_reference = scene.reference.is_some();
     scene.ground.spawn_water(
         &mut commands,
         &mut meshes,
         water.clone(),
+        channel,
         channels_in_reference,
     );
     if let Some(distant) = scene.distant_ground.take() {
@@ -842,7 +863,6 @@ fn render_world(
             water,
         );
     }
-    commands.insert_resource(GroundSurface(terrain));
     if let Some(roads) = scene.roads.take() {
         let views = roads.spawn(
             &scene.ground,
@@ -850,12 +870,21 @@ fn render_world(
             &mut meshes,
             &mut road_materials,
             &mut images,
+            motion.buffer.clone(),
         );
         commands.insert_resource(views);
     }
 
     if let Some((layout, geometry)) = scene.fortifications.take() {
-        let views = WallViews::spawn(layout, geometry, &mut commands, &mut meshes, &mut materials);
+        let views = WallViews::spawn(
+            layout,
+            geometry,
+            &mut commands,
+            &mut meshes,
+            &mut building_materials,
+            origin,
+            &motion,
+        );
         commands.insert_resource(views);
     }
     let palette = [

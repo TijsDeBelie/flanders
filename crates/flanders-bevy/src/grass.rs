@@ -1,6 +1,14 @@
 use bevy::{
-    asset::RenderAssetUsages, light::NotShadowCaster, prelude::*,
-    render::render_resource::PrimitiveTopology,
+    asset::{RenderAssetUsages, embedded_asset},
+    light::NotShadowCaster,
+    material::OpaqueRendererMethod,
+    pbr::{ExtendedMaterial, MaterialExtension},
+    prelude::*,
+    render::{
+        render_resource::{AsBindGroup, PrimitiveTopology},
+        storage::ShaderBuffer,
+    },
+    shader::ShaderRef,
 };
 use game_core::{World, footprint_of};
 use std::collections::BTreeMap;
@@ -119,12 +127,36 @@ fn cell(point: Vec2) -> (i32, i32) {
 
 pub struct GrassPlugin;
 
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+struct GrassWind {
+    #[storage(100, read_only)]
+    clock: Handle<ShaderBuffer>,
+}
+
+impl MaterialExtension for GrassWind {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://flanders_bevy/grass.wesl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://flanders_bevy/grass.wesl".into()
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+}
+
+type GrassMaterial = ExtendedMaterial<StandardMaterial, GrassWind>;
+
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            draw_grass.after(crate::terrain::refresh_foundations),
-        );
+        embedded_asset!(app, "grass.wesl");
+        app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
+            .add_systems(
+                Update,
+                draw_grass.after(crate::terrain::refresh_foundations),
+            );
     }
 }
 
@@ -144,7 +176,8 @@ fn draw_grass(
     camera: Single<&Orbit>,
     mut patch: Local<GrassPatch>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<GrassMaterial>>,
+    motion: Res<atmosphere::SceneMotion>,
 ) {
     if graphics.software {
         return;
@@ -193,10 +226,16 @@ fn draw_grass(
     if let Some(entity) = patch.entity {
         commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
     } else {
-        let material = materials.add(StandardMaterial {
-            cull_mode: None,
-            perceptual_roughness: 1.0,
-            ..default()
+        let material = materials.add(GrassMaterial {
+            base: StandardMaterial {
+                cull_mode: None,
+                perceptual_roughness: 1.0,
+                opaque_render_method: OpaqueRendererMethod::Forward,
+                ..default()
+            },
+            extension: GrassWind {
+                clock: motion.buffer.clone(),
+            },
         });
         patch.entity = Some(
             commands
@@ -219,6 +258,8 @@ fn grass_mesh(scene: &WorldScene, focus: Vec2, masks: &Clearance) -> Mesh {
     let high = ((focus + Vec2::splat(RADIUS)) / CELL).ceil().as_ivec2();
     let mut positions = Vec::new();
     let mut colors = Vec::new();
+    let mut anchors = Vec::new();
+    let mut wind = Vec::new();
     let blades = clump();
     'cells: for z in low.y..=high.y {
         for x in low.x..=high.x {
@@ -255,7 +296,9 @@ fn grass_mesh(scene: &WorldScene, focus: Vec2, masks: &Clearance) -> Mesh {
             for (position, shade) in &blades {
                 let part = *position * Vec3::new(wide, tall, wide);
                 positions.push((root + rotation * part).to_array());
-                colors.push((color * *shade).extend(1.0).to_array());
+                colors.push((color * *shade).extend(wide).to_array());
+                anchors.push(point.to_array());
+                wind.push([position.y, angle]);
             }
             if positions.len() >= MAX_TUFTS * blades.len() {
                 break 'cells;
@@ -270,6 +313,8 @@ fn grass_mesh(scene: &WorldScene, focus: Vec2, masks: &Clearance) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, anchors)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, wind)
 }
 
 fn hash(x: i32, z: i32, salt: i32) -> f32 {

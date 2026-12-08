@@ -10,6 +10,8 @@ use bevy::{
 use game_core::{GATE_HALF, WallPiece, World, link_wall_pieces};
 
 use crate::{
+    atmosphere::SceneMotion,
+    building_surfaces::{self, BuildingMaterial},
     scene::{ModelLibrary, WorldScene},
     session::Session,
     terrain::RADIUS,
@@ -850,7 +852,7 @@ pub struct WallViews {
     layout: Layout,
     pub joined_towers: BTreeSet<usize>,
     revision: Option<u64>,
-    materials: [Handle<StandardMaterial>; 5],
+    materials: [Handle<BuildingMaterial>; 5],
     entities: Vec<Entity>,
     library: Option<AssetId<Gltf>>,
 }
@@ -861,14 +863,20 @@ impl WallViews {
         geometry: WallGeometry,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
+        materials: &mut Assets<BuildingMaterial>,
+        origin: Vec2,
+        motion: &SceneMotion,
     ) -> Self {
         let materials = [0x67513b, 0x9a8b72, 0x88816e, 0xb5ab96, 0x393638].map(|rgb| {
-            materials.add(StandardMaterial {
-                base_color: Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
-                perceptual_roughness: 0.91,
-                ..default()
-            })
+            materials.add(building_surfaces::material(
+                StandardMaterial {
+                    base_color: Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
+                    perceptual_roughness: 0.91,
+                    ..default()
+                },
+                origin,
+                motion,
+            ))
         });
         let mut views = Self {
             layout,
@@ -916,7 +924,7 @@ pub fn update(
     library: Option<Res<ModelLibrary>>,
     libraries: Res<Assets<Gltf>>,
     gltf_materials: Res<Assets<GltfMaterial>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<BuildingMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Some(mut views) = views else {
@@ -933,7 +941,9 @@ pub fn update(
                 .and_then(|material| gltf_materials.get(material))
                 && let Some(mut current) = materials.get_mut(target)
             {
-                *current = bevy::pbr::gltf::standard_material_from_gltf_material(source);
+                let opaque_render_method = current.base.opaque_render_method;
+                current.base = bevy::pbr::gltf::standard_material_from_gltf_material(source);
+                current.base.opaque_render_method = opaque_render_method;
             }
         }
         views.library = Some(library.0.id());

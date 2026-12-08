@@ -4,7 +4,10 @@ use bevy::{
     material::OpaqueRendererMethod,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
+    render::{
+        render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
+        storage::ShaderBuffer,
+    },
     shader::ShaderRef,
 };
 
@@ -17,8 +20,8 @@ pub struct GroundDetail {
     detail: Handle<Image>,
     #[uniform(102)]
     offset: Vec4,
-    #[uniform(103)]
-    autumn: f32,
+    #[storage(103, read_only)]
+    climate: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for GroundDetail {
@@ -29,17 +32,6 @@ impl MaterialExtension for GroundDetail {
 
 pub type GroundMaterial = ExtendedMaterial<StandardMaterial, GroundDetail>;
 
-#[derive(Resource)]
-pub struct GroundSurface(pub Handle<GroundMaterial>);
-
-impl GroundDetail {
-    pub fn weather(&mut self, snow: f32, wetness: f32, autumn: f32) {
-        self.offset.z = snow;
-        self.offset.w = wetness;
-        self.autumn = autumn;
-    }
-}
-
 pub struct GroundMaterialPlugin;
 
 impl Plugin for GroundMaterialPlugin {
@@ -49,7 +41,11 @@ impl Plugin for GroundMaterialPlugin {
     }
 }
 
-pub fn material(images: &mut Assets<Image>, origin: Vec2) -> GroundMaterial {
+pub fn material(
+    images: &mut Assets<Image>,
+    origin: Vec2,
+    climate: Handle<ShaderBuffer>,
+) -> GroundMaterial {
     GroundMaterial {
         base: StandardMaterial {
             opaque_render_method: OpaqueRendererMethod::Forward,
@@ -60,7 +56,7 @@ pub fn material(images: &mut Assets<Image>, origin: Vec2) -> GroundMaterial {
         extension: GroundDetail {
             detail: images.add(detail_texture()),
             offset: Vec4::new(origin.x, origin.y, 0.0, 0.0),
-            autumn: 0.0,
+            climate,
         },
     }
 }
@@ -130,8 +126,21 @@ fn detail_texture() -> Image {
     image
 }
 
-fn tileable_noise(layers: &[(usize, f64, bool)], mut seed: u32) -> Vec<f32> {
-    let mut result = vec![0.0; TEXTURE_SIZE * TEXTURE_SIZE];
+fn tileable_noise(layers: &[(usize, f64, bool)], seed: u32) -> Vec<f32> {
+    let mut result = noise_layers(TEXTURE_SIZE, layers, seed);
+    let (lo, hi) = result
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    for v in &mut result {
+        *v = (*v - lo) / (hi - lo).max(f32::EPSILON);
+    }
+    result
+}
+
+pub(crate) fn noise_layers(size: usize, layers: &[(usize, f64, bool)], mut seed: u32) -> Vec<f32> {
+    let mut result = vec![0.0; size * size];
     for &(cells, amplitude, ridged) in layers {
         let lattice: Vec<f32> = (0..cells * cells)
             .map(|_| {
@@ -139,9 +148,9 @@ fn tileable_noise(layers: &[(usize, f64, bool)], mut seed: u32) -> Vec<f32> {
                 (f64::from(seed) / 4_294_967_296.0) as f32
             })
             .collect();
-        let coords: Vec<_> = (0..TEXTURE_SIZE)
+        let coords: Vec<_> = (0..size)
             .map(|i| {
-                let at = i as f64 * cells as f64 / TEXTURE_SIZE as f64;
+                let at = i as f64 * cells as f64 / size as f64;
                 let index = at.floor() as usize;
                 let t = at.fract();
                 (index, (index + 1) % cells, t * t * (3.0 - 2.0 * t))
@@ -159,18 +168,10 @@ fn tileable_noise(layers: &[(usize, f64, bool)], mut seed: u32) -> Vec<f32> {
                 if ridged {
                     value = 1.0 - (value * 2.0 - 1.0).abs();
                 }
-                let index = y * TEXTURE_SIZE + x;
+                let index = y * size + x;
                 result[index] = (f64::from(result[index]) + value * amplitude) as f32;
             }
         }
-    }
-    let (lo, hi) = result
-        .iter()
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| {
-            (lo.min(v), hi.max(v))
-        });
-    for v in &mut result {
-        *v = (*v - lo) / (hi - lo).max(f32::EPSILON);
     }
     result
 }

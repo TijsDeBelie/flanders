@@ -1,0 +1,50 @@
+import flanders_bevy::surface_weather::{snow_noise, cloud_shade, cloud_lighting};
+
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::globals,
+    pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
+var<uniform> map_origin: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101)
+var<storage, read> climate: array<vec4<f32>, 2>;
+
+@fragment
+fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    var pbr = pbr_input_from_standard_material(vertex, front);
+    pbr.material.base_color = alpha_discard(
+        pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color,
+    );
+    let snow = climate[0].w;
+    let wet = climate[1].x * (1.0 - snow);
+    let up = pbr.N.y;
+    let ground = vertex.world_position.xz + map_origin.xy;
+    var rgb = pbr.material.base_color.rgb;
+    if snow > 0.001 {
+        let flecks = snow_noise(ground * 0.45) * 0.6
+            + snow_noise(ground * 2.3 + vec2(7.0)) * 0.4;
+        let cover = smoothstep(0.38, 0.62, up + (flecks - 0.5) * 0.3)
+            * smoothstep(0.0, 0.35, snow - (1.0 - flecks) * 0.45 + 0.2)
+            * (0.86 + 0.14 * smoothstep(0.25, 0.5, flecks));
+        var snow_color = vec3(0.95, 0.96, 0.98) * (0.93 + 0.09 * flecks);
+        @if(VERTEX_COLORS)
+        snow_color *= mix(1.0, dot(vertex.color.rgb, vec3(0.333)), 0.55);
+        rgb = mix(rgb, snow_color, cover);
+        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.7, cover);
+    }
+    let flat = smoothstep(0.2, 0.9, up);
+    rgb *= 1.0 - wet * (0.22 + 0.18 * flat);
+    pbr.material.perceptual_roughness *= 1.0 - wet * flat * 0.65;
+    pbr.material.base_color = vec4(rgb, pbr.material.base_color.a);
+    var lit = pbr.material.base_color;
+    if (pbr.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        lit = cloud_lighting(apply_pbr_lighting(pbr), cloud_shade(ground, globals.time, climate[1].y));
+    }
+    var output: FragmentOutput;
+    output.color = main_pass_post_lighting_processing(pbr, lit);
+    return output;
+}

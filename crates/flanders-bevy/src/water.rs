@@ -5,24 +5,47 @@ use std::{
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    material::OpaqueRendererMethod,
     mesh::Indices,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{AsBindGroup, PrimitiveTopology},
+    render::{
+        render_resource::{
+            AsBindGroup, Extent3d, PrimitiveTopology, TextureDimension, TextureFormat,
+        },
+        storage::ShaderBuffer,
+    },
     shader::ShaderRef,
 };
 
-const SEA_LEVEL: f32 = 0.14;
+use crate::{building_textures::prepare_normal_map, ground_material::noise_layers};
+
+const MEAN_TIDE: f32 = -0.25;
+const HIGH_TIDE: f32 = MEAN_TIDE + 0.19 + 0.07;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct Water {
     #[uniform(100)]
     origin: Vec4,
+    #[texture(101)]
+    #[sampler(102)]
+    normal: Handle<Image>,
+    #[storage(103, read_only)]
+    clock: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for Water {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://flanders_bevy/water.wesl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://flanders_bevy/water.wesl".into()
+    }
+
+    fn enable_prepass() -> bool {
+        false
     }
 }
 
@@ -37,25 +60,88 @@ impl Plugin for WaterPlugin {
     }
 }
 
-pub fn material(origin: Vec2) -> WaterMaterial {
+pub(crate) fn tide(seconds: f32) -> f32 {
+    MEAN_TIDE + (seconds * 0.09).sin() * 0.19 + (seconds * 0.031).sin() * 0.07
+}
+
+pub fn material(
+    origin: Vec2,
+    normal: Handle<Image>,
+    clock: Handle<ShaderBuffer>,
+    channel: bool,
+) -> WaterMaterial {
     WaterMaterial {
         base: StandardMaterial {
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 0.28,
+            alpha_mode: if channel {
+                AlphaMode::Opaque
+            } else {
+                AlphaMode::Blend
+            },
+            opaque_render_method: OpaqueRendererMethod::Forward,
+            perceptual_roughness: 0.12,
             reflectance: 0.42,
             ..default()
         },
         extension: Water {
-            origin: Vec4::new(origin.x, origin.y, SEA_LEVEL, 0.0),
+            origin: origin.extend(0.0).extend(0.0),
+            normal,
+            clock,
         },
     }
+}
+
+pub fn normal_texture() -> Image {
+    const SIZE: usize = 512;
+    let heights = noise_layers(
+        SIZE,
+        &[
+            (4, 1.0, false),
+            (8, 0.55, false),
+            (16, 0.3, true),
+            (32, 0.16, true),
+        ],
+        1_234_567,
+    );
+    let heights_at = |x: usize, z: usize| heights[(z % SIZE) * SIZE + x % SIZE];
+    let mut pixels = Vec::with_capacity(SIZE * SIZE * 4);
+    for z in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = heights_at(x + 1, z) - heights_at(x + SIZE - 1, z);
+            let dz = heights_at(x, z + 1) - heights_at(x, z + SIZE - 1);
+            let normal = Vec3::new(-dx * 5.5, -dz * 5.5, 1.0).normalize();
+            pixels.extend(
+                (normal * 127.5 + Vec3::splat(127.5))
+                    .to_array()
+                    .map(|value| value as u8),
+            );
+            pixels.push(255);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE as u32,
+            height: SIZE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    prepare_normal_map(&mut image);
+    image
 }
 
 /// Shares the ground's cell boundaries. Each cell belongs to the sea or the river.
 pub struct Surface {
     size: usize,
     river_cells: Vec<bool>,
-    levels: Vec<f32>,
+    stages: Vec<f32>,
 }
 
 impl Surface {
@@ -70,7 +156,7 @@ impl Surface {
                 }
             }
         }
-        let mut levels = vec![SEA_LEVEL; size * size];
+        let mut river_stages = vec![0.0; size * size];
         for z in 1..size - 1 {
             for x in 1..size - 1 {
                 let cell = z * cells + x;
@@ -81,16 +167,13 @@ impl Surface {
                     continue;
                 }
                 let i = z * size + x;
-                let stage = river_vertex(stages, size, x, z);
-                let fraction = (stage / 1.2).clamp(0.0, 1.0);
-                let falloff = fraction * fraction * (3.0 - 2.0 * fraction);
-                levels[i] = (stage + SEA_LEVEL * (1.0 - falloff)).max(SEA_LEVEL);
+                river_stages[i] = river_vertex(stages, size, x, z);
             }
         }
         Self {
             size,
             river_cells,
-            levels,
+            stages: river_stages,
         }
     }
 
@@ -111,23 +194,30 @@ impl Surface {
                 let corners = [(x, z), (x, z + 1), (x + 1, z), (x + 1, z + 1)];
                 let samples = corners.map(|(x, z)| {
                     let i = z * self.size + x;
-                    let level = if river { self.levels[i] } else { SEA_LEVEL };
-                    (level, level - ground[i])
+                    let stage = if river { self.stages[i] } else { 0.0 };
+                    (stage, ground[i])
                 });
-                if samples.iter().all(|&(_, depth)| depth <= 0.01) {
+                if samples
+                    .iter()
+                    .all(|&(stage, land)| river_level(stage, HIGH_TIDE) - land <= 0.01)
+                {
                     continue;
                 }
                 let i = vertices.len() as u32;
-                for ((x, z), (level, depth)) in corners.into_iter().zip(samples) {
+                for ((x, z), (stage, land)) in corners.into_iter().zip(samples) {
                     let at = offset + step * Vec2::new(x as f32, z as f32);
-                    vertices.push([at.x, level, at.y]);
-                    attributes.push([depth, river as u8 as f32, 0.0, 1.0]);
+                    vertices.push([at.x, river_level(stage, MEAN_TIDE), at.y]);
+                    attributes.push([land, river as u8 as f32, 0.0, stage]);
                 }
                 indices.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
             }
         }
         water_mesh(vertices, attributes, indices)
     }
+}
+
+fn river_level(stage: f32, tide: f32) -> f32 {
+    tide.max(stage + tide * (1.0 - crate::atmosphere::smooth(0.0, 1.2, stage)))
 }
 
 pub type Channel = ([f32; 4], bool);
@@ -137,11 +227,12 @@ pub type Channel = ([f32; 4], bool);
 struct Basin {
     cells: BTreeSet<[usize; 2]>,
     vertices: BTreeMap<[usize; 2], BasinVertex>,
+    standing_level: Option<f32>,
 }
 
 #[derive(Default)]
 struct BasinVertex {
-    standing_level: Option<f32>,
+    standing: bool,
     river_height: f32,
     river_weight: f32,
 }
@@ -155,6 +246,12 @@ impl Basin {
         size: usize,
     ) {
         let centre = (Vec2::new(x, z) - corner) / step;
+        if !river {
+            self.standing_level = Some(
+                self.standing_level
+                    .map_or(level, |previous| previous.min(level)),
+            );
+        }
         let radius = reach / step;
         let first = (centre - radius).ceil().max(Vec2::ZERO).as_ivec2();
         let last = (centre + radius)
@@ -184,11 +281,7 @@ impl Basin {
                 vertex.river_height += level * weight;
                 vertex.river_weight += weight;
             } else {
-                vertex.standing_level = Some(
-                    vertex
-                        .standing_level
-                        .map_or(level, |previous| previous.min(level)),
-                );
+                vertex.standing = true;
             }
         }
     }
@@ -240,13 +333,17 @@ impl ChannelSurface {
         for basin in &self.basins {
             let mut ids = BTreeMap::new();
             for (&[x, z], sample) in &basin.vertices {
-                let level = sample
-                    .standing_level
-                    .unwrap_or_else(|| sample.river_height / sample.river_weight);
+                let level = if sample.standing {
+                    basin
+                        .standing_level
+                        .expect("standing vertices have a basin level")
+                } else {
+                    sample.river_height / sample.river_weight
+                };
                 let at = offset + step * Vec2::new(x as f32, z as f32);
                 ids.insert([x, z], positions.len() as u32);
                 positions.push([at.x, level, at.y]);
-                attributes.push([level - ground[z * size + x], 1.0, 1.0, 1.0]);
+                attributes.push([ground[z * size + x], 0.0, 1.0, 0.0]);
             }
             for &[x, z] in &basin.cells {
                 let [nw, sw, ne, se] = cell_corners(x, z).map(|key| ids[&key]);
@@ -275,10 +372,22 @@ mod tests {
     use bevy::mesh::VertexAttributeValues;
 
     #[test]
+    fn coastline_keeps_cells_that_only_flood_at_high_tide() {
+        let surface = Surface::new(4, &[0.0; 16]);
+        let tile = |height| surface.tile(Vec2::ZERO, 2.5, &[height; 16], 0..3, 0..3);
+        assert!(tile(-0.15).is_some());
+        assert!(tile(0.1).is_none());
+        assert_eq!(tide(0.0), MEAN_TIDE);
+        assert!(tide(20.0) > MEAN_TIDE + 0.2);
+        assert_eq!(river_level(0.0, MEAN_TIDE), MEAN_TIDE);
+        assert_eq!(river_level(1.2, MEAN_TIDE), 1.2);
+    }
+
+    #[test]
     fn standing_water_uses_one_height_and_shared_triangles_across_the_basin() {
         let channels = [
             ([106.0, -94.0, 4.0, 3.0], false),
-            ([112.0, -94.0, 4.0, 3.0], false),
+            ([112.0, -94.0, 4.0, 3.5], false),
         ];
         let water = ChannelSurface::new(&channels, Vec2::new(100.0, -100.0), 2.0, 10);
         assert_eq!(water.basins.len(), 1);
@@ -294,7 +403,11 @@ mod tests {
         else {
             panic!("channel depths missing");
         };
-        assert!(colors.iter().all(|color| color[0] == -1.0));
+        assert!(
+            colors
+                .iter()
+                .all(|color| color[0] == 4.0 && color[2] == 1.0)
+        );
     }
 
     #[test]
@@ -328,11 +441,12 @@ mod tests {
                 .sum::<usize>(),
             88
         );
+        assert_eq!(water.basins[1].standing_level, Some(4.0));
         assert!(
             water.basins[1]
                 .vertices
                 .values()
-                .all(|sample| sample.standing_level == Some(4.0))
+                .all(|sample| sample.standing)
         );
     }
 }

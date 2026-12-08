@@ -1,5 +1,8 @@
+import flanders_bevy::surface_weather::{cloud_shade, cloud_lighting};
+
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::globals,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -12,6 +15,10 @@ var<uniform> sun: vec4<f32>;
 var<uniform> daylight: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103)
 var<uniform> sky: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104)
+var<uniform> map_origin: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105)
+var<storage, read> climate: array<vec4<f32>, 2>;
 
 @fragment
 fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
@@ -36,13 +43,14 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.7, cover);
     }
     pbr.material.base_color = vec4(color, 1.0);
+    let shade = cloud_shade(vertex.world_position.xz + map_origin.xy, globals.time, climate[1].y);
     var output: FragmentOutput;
     if seasons.w > 0.5 {
-        let facing_sun = max(dot(sun.xyz, normalize(vertex.world_normal)), 0.0);
-        let illumination = sky.xyz + daylight.xyz * (0.22 + 0.66 * facing_sun);
+        let facing_sun = max(dot(sun.xyz, normalize(vertex.world_normal)), 0.0) * (1.0 - shade);
+        let illumination = (sky.xyz + daylight.xyz * (0.22 + 0.66 * facing_sun)) * (1.0 - 0.5 * shade);
         output.color = main_pass_post_lighting_processing(pbr, vec4(color * illumination, 1.0));
     } else {
-        output.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+        output.color = main_pass_post_lighting_processing(pbr, cloud_lighting(apply_pbr_lighting(pbr), shade));
     }
     return output;
 }
