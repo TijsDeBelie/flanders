@@ -903,6 +903,16 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
                 && *rot < 8
                 && h.is_none()
         }
+        Order::Batch { units, h } => {
+            h.is_none()
+                && (4..=1600).contains(&units.len())
+                && units.len() % 4 == 0
+                && units.chunks_exact(4).all(|piece| {
+                    matches!(piece,
+                    [2 | 21 | 24 | 32, x, y, 0..=7]
+                    if x.unsigned_abs() <= 3000 && y.unsigned_abs() <= 3000)
+                })
+        }
         Order::Upgrade { idx, kind } => index(*idx) && kind.is_none(),
         Order::Repair { idx } | Order::Recall { idx } | Order::Halt { idx } => index(*idx),
         Order::Workers { idx, kind } => {

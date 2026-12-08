@@ -38,7 +38,7 @@ In a live village, click **Build** or press B for building categories and prices
 
 Open **Build**, then **Land**, to paint, erase, level ground or plant trees. Use the bracket keys to resize the brush and press Esc to put it away. When levelling, Page Up and Page Down set the target height, and Home restores automatic levelling to the surrounding land. Saplings cost one wood apiece and take a day and a half to grow.
 
-Place moat pieces from **Defence** and river pieces from **Land**. Connected moats share a water level and carved rivers can descend with the land. Water follows the terrain when the excavation or its banks change.
+Place moat pieces from **Defence** and river pieces from **Land**. Click for one piece, or drag to lay a line of moat, river, wall or fence pieces. Hold Alt to draw at any angle. Press R to adjust the width of a moat. Connected moats share a water level and carved rivers can descend with the land. Water follows the terrain when the excavation or its banks change.
 
 Select a workplace to adjust or pause its staffing, or return it to automatic allocation. The inspector also shows field fertility and crop rotation, and lets you switch a smokehouse between fish and meat.
 
