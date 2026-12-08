@@ -434,6 +434,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn flanders_fleet_matches_the_browser_lake_layout() {
+        let voyages = PendingShips::new(24_718_116_680_949).0.join().unwrap();
+        // The Flanders seed at the browser's initial tide, before its scene clock advances.
+        let expected = [
+            (-735., -765., 289.2489),
+            (-735., -765., 289.2489),
+            (-735., -765., 289.2489),
+            (-81., -603., 274.1913),
+            (-81., -603., 274.1913),
+            (-81., -603., 274.1913),
+            (-813., -615., 158.4427),
+            (-813., -615., 158.4427),
+            (-237., -609., 117.9411),
+            (393., -207., 136.6637),
+        ];
+        assert_eq!(voyages.len(), expected.len());
+        for (voyage, (x, z, length)) in voyages.iter().zip(expected) {
+            assert_eq!(voyage.route.points[0], Vec2::new(x, z));
+            assert!((voyage.route.length() - length).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn fleet_sails_a_closed_route_around_an_island_and_skips_open_ocean() {
         let side = 32;
         let at = |x, z| z * side + x;
