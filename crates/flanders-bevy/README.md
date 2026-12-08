@@ -36,7 +36,7 @@ With `--save` set, the session also checkpoints every 30 game ticks. Disk writes
 
 In a live village, click **Build** or press B for building categories and prices from the original catalog. The stock strip shows the day, population and common resources. The 1–4 shortcuts select a house, farm, storehouse or well. Click the ground to build, use R to turn the selection, and press Esc to clear it. The game checks the original placement rules and refreshes the terrain tiles under the foundation. The window title shows the selected building and the outcome. With the placement tool cleared, click a building to inspect its condition and upgrade or repair it. Wall runs and roads update as you build. Inspect a stone gatehouse to open or close its doors. The browser's wall and road artwork, drag tools, terrain tools, and the complete offline campaign still need native work.
 
-Open **Build**, then **Land**, to paint or erase a patch of ground, or plant trees. Use the bracket keys to change the brush radius and press Esc to put the brush away. Paint respects village borders and writes to the same paint history as the browser. Saplings cost one wood apiece and take a day and a half to grow.
+Open **Build**, then **Land**, to paint, erase, level ground or plant trees. Use the bracket keys to resize the brush and press Esc to put it away. When levelling, Page Up and Page Down set the target height, and Home restores automatic levelling to the surrounding land. Saplings cost one wood apiece and take a day and a half to grow.
 
 Select a workplace to adjust or pause its staffing, or return it to automatic allocation. The inspector also shows field fertility and crop rotation, and lets you switch a smokehouse between fish and meat.
 

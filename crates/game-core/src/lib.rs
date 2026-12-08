@@ -62,6 +62,7 @@ mod terrain;
 mod wilds;
 mod world_math;
 pub use forestry::{BRUSH_MAX as PLANT_BRUSH_MAX, GROW_TICKS as TREE_GROW_TICKS};
+pub use flatten::{FLAT_MAX_H, FLAT_MAX_R, FLAT_MIN_H, FLAT_MIN_R};
 mod realm;
 mod feudal;
 mod crown;

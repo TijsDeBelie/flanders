@@ -208,6 +208,7 @@ enum Action {
     Select(u8),
     Paint(u8),
     PlantTrees,
+    LevelGround,
     Upgrade,
     Repair,
     ToggleGate,
@@ -482,6 +483,18 @@ fn layout(
                                 Action::PlantTrees,
                             )
                         });
+                    entries
+                        .spawn((
+                            Entry(LAND_CATEGORY),
+                            Node {
+                                display: Display::None,
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|row| {
+                            button(row, "Level ground".into(), Action::LevelGround)
+                        });
                 });
         });
 }
@@ -581,6 +594,10 @@ fn input(
             }
             Some(Action::PlantTrees) => {
                 session.choose_planting();
+                menu.open = false;
+            }
+            Some(Action::LevelGround) => {
+                session.choose_levelling();
                 menu.open = false;
             }
             Some(Action::Upgrade) => session.upgrade_building(),

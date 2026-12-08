@@ -19,6 +19,13 @@ const DISTANT_INNER: usize = 4 * TILE;
 const DISTANT_END: usize = DISTANT_INNER + (GRID - 1) / 4;
 pub const RADIUS: f32 = (GRID - 1) as f32 * STEP * 0.5;
 
+#[derive(Resource)]
+pub(crate) struct WaterTiles {
+    surface: crate::water::Surface,
+    material: Handle<crate::water::WaterMaterial>,
+    entities: HashMap<(usize, usize), Entity>,
+}
+
 #[derive(Clone)]
 pub struct Ground {
     origin: Vec2,
@@ -197,7 +204,7 @@ impl Ground {
         world: &World,
         low: Vec2,
         high: Vec2,
-    ) -> Option<(UVec2, UVec2)> {
+    ) -> Option<(UVec2, UVec2, bool)> {
         let limit = Vec2::splat((GRID - 1) as f32);
         let lower = ((low + self.origin - self.corner) / STEP).floor();
         let upper = ((high + self.origin - self.corner) / STEP).ceil();
@@ -209,9 +216,12 @@ impl Ground {
         let point = self.corner + start.as_vec2() * STEP;
         let size = end - start + UVec2::ONE;
         let patch = world.terrain_region(point.x, point.y, size.x, size.y, STEP);
+        let mut height_changed = false;
         for (row, heights) in patch.chunks_exact(size.x as usize).enumerate() {
             let offset = (start.y as usize + row) * GRID + start.x as usize;
-            self.heights[offset..offset + size.x as usize].copy_from_slice(heights);
+            let cells = &mut self.heights[offset..offset + size.x as usize];
+            height_changed |= cells != heights;
+            cells.copy_from_slice(heights);
         }
         // Normals and slope colors also depend on adjacent height samples.
         let first = start.saturating_sub(UVec2::ONE);
@@ -233,7 +243,7 @@ impl Ground {
                 );
             }
         }
-        Some((first, last))
+        Some((first, last, height_changed))
     }
 
     pub fn spawn_water(
@@ -242,23 +252,15 @@ impl Ground {
         meshes: &mut Assets<Mesh>,
         material: Handle<crate::water::WaterMaterial>,
     ) {
-        let surface = crate::water::Surface::new(GRID, &self.rivers);
-        for (x0, z0) in Self::positions() {
-            if let Some(mesh) = surface.tile(
-                self.corner - self.origin,
-                STEP,
-                &self.heights,
-                x0..x0 + TILE,
-                z0..z0 + TILE,
-            ) {
-                commands.spawn((
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(material.clone()),
-                    bevy::light::NotShadowCaster,
-                    Transform::IDENTITY,
-                ));
-            }
+        let mut tiles = WaterTiles {
+            surface: crate::water::Surface::new(GRID, &self.rivers),
+            material,
+            entities: HashMap::new(),
+        };
+        for tile in Self::positions() {
+            tiles.refresh(tile, self, commands, meshes);
         }
+        commands.insert_resource(tiles);
     }
 
     pub fn spawn(
@@ -423,6 +425,25 @@ mod tests {
     use bevy::mesh::VertexAttributeValues;
 
     #[test]
+    fn painting_ground_does_not_invalidate_water_but_levelling_does() {
+        let origin = Vec2::new(0.0, -300.0);
+        let mut world = World::new(24_718_116_680_949, 0, -300);
+        world.cheat(3, 0, 0);
+        let mut ground = Ground::new(&world, origin);
+        let bounds = (Vec2::new(8.0, 8.0), Vec2::new(24.0, 24.0));
+        assert_eq!(world.paint_ground(3, 16, 16, 4, 0, 0), 0);
+        let (_, _, height_changed) = ground
+            .refresh_foundation(&world, bounds.0, bounds.1)
+            .unwrap();
+        assert!(!height_changed);
+        assert_eq!(world.level_ground(16, 16, 5, 15.0), 0);
+        let (_, _, height_changed) = ground
+            .refresh_foundation(&world, bounds.0, bounds.1)
+            .unwrap();
+        assert!(height_changed);
+    }
+
+    #[test]
     fn movement_across_paint_cells_preserves_layer_order_and_erasures() {
         let paint = PaintIndex::new(&[
             -32.0, 0.0, 12.0, 0.0, 0.0, 4.0, -32.0, 0.0, 8.0, 1.0, 45.0, 2.0, -30.0, 2.0, 1.0, 0.0,
@@ -521,18 +542,62 @@ mod tests {
     }
 }
 
+impl WaterTiles {
+    fn refresh(
+        &mut self,
+        at: (usize, usize),
+        ground: &Ground,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+    ) {
+        let (x, z) = at;
+        let next = self.surface.tile(
+            ground.corner - ground.origin,
+            STEP,
+            &ground.heights,
+            x..x + TILE,
+            z..z + TILE,
+        );
+        match (self.entities.get(&at).copied(), next) {
+            (Some(entity), Some(mesh)) => {
+                commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
+            }
+            (None, Some(mesh)) => {
+                let entity = commands
+                    .spawn((
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(self.material.clone()),
+                        bevy::light::NotShadowCaster,
+                        Transform::IDENTITY,
+                    ))
+                    .id();
+                self.entities.insert(at, entity);
+            }
+            (Some(entity), None) => {
+                commands.entity(entity).despawn();
+                self.entities.remove(&at);
+            }
+            (None, None) => {}
+        }
+    }
+}
+
 pub(crate) fn refresh_foundations(
+    mut commands: Commands,
     session: Option<NonSendMut<Session>>,
     mut scene: ResMut<WorldScene>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut tiles: Query<(&mut Mesh3d, &mut TileLod)>,
+    mut water: ResMut<WaterTiles>,
 ) {
     let Some(mut session) = session else { return };
     let Some((lower, upper)) = session.take_foundation() else {
         return;
     };
     let ground = scene.ground_mut();
-    let Some((first, last)) = ground.refresh_foundation(session.world(), lower, upper) else {
+    let Some((first, last, height_changed)) =
+        ground.refresh_foundation(session.world(), lower, upper)
+    else {
         return;
     };
     for (mut mesh, mut tile) in &mut tiles {
@@ -546,6 +611,9 @@ pub(crate) fn refresh_foundations(
         tile.levels = [None, None, None];
         tile.levels[current] = Some(updated.clone());
         mesh.0 = updated;
+        if height_changed {
+            water.refresh(tile.at, ground, &mut commands, &mut meshes);
+        }
     }
 }
 

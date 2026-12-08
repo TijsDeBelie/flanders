@@ -928,6 +928,15 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
                 && y.unsigned_abs() <= 2000
                 && kind.is_some_and(|radius| (1..=game_core::PLANT_BRUSH_MAX).contains(&radius))
         }
+        Order::Level { x, y, kind, h } => {
+            x.unsigned_abs() <= 2000
+                && y.unsigned_abs() <= 2000
+                && (game_core::FLAT_MIN_R..=game_core::FLAT_MAX_R).contains(kind)
+                && h.is_some_and(|height| {
+                    height == -1.0
+                        || (game_core::FLAT_MIN_H..=game_core::FLAT_MAX_H).contains(&height)
+                })
+        }
         Order::Train { kind, x } | Order::Untrain { kind, x } => *kind < 6 && (1..=100).contains(x),
         Order::Form { units } => units.len() == 6 && units.iter().all(|count| *count <= 100_000),
         Order::March {

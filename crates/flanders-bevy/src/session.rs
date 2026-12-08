@@ -81,7 +81,8 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(world: World, save: Option<PathBuf>) -> Self {
+    pub fn new(mut world: World, save: Option<PathBuf>) -> Self {
+        world.take_terrain_box();
         Self {
             kind: WorldKind::of(&world),
             frame: Some(live_troop_poses(&world)),
@@ -111,7 +112,22 @@ impl Session {
     fn step(&mut self) {
         self.install_navigation();
         let previous_tick = self.world.tick();
+        let previous_terrain = self.world.terrain_version();
         self.kind.step(&mut self.world);
+        let terrain_changes = self.world.terrain_version().wrapping_sub(previous_terrain);
+        if terrain_changes != 0 {
+            let bounds = self.world.take_terrain_box();
+            if let [x0, z0, x1, z1, count] = bounds.as_slice()
+                && *count as u32 == terrain_changes
+            {
+                let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+                let low = Vec2::new(*x0, *z0) - origin;
+                let high = Vec2::new(*x1, *z1) - origin;
+                self.mark_ground_dirty((low + high) * 0.5, (high - low) * 0.5);
+            } else {
+                self.mark_ground_dirty(Vec2::ZERO, Vec2::splat(crate::terrain::RADIUS + 3.0));
+            }
+        }
         self.revision += 1;
         self.frame = Some(live_troop_poses(&self.world));
         // The native presentation will handle these queues when effects and event logs are ported.
@@ -381,6 +397,10 @@ impl Session {
         self.choose_brush(BrushKind::Plant, 4);
     }
 
+    pub(crate) fn choose_levelling(&mut self) {
+        self.choose_brush(BrushKind::Level { height: None }, 6);
+    }
+
     fn choose_brush(&mut self, kind: BrushKind, radius: i32) {
         self.brush = Some(Brush { kind, radius });
         self.build = None;
@@ -587,29 +607,38 @@ impl Session {
     fn apply_brush(&mut self, at: Vec2, brush: Brush) {
         let x = (f64::from(at.x) + 0.5).floor() as i32;
         let z = (f64::from(at.y) + 0.5).floor() as i32;
-        let BrushKind::Paint(kind) = brush.kind else {
-            let result = self.world.plant_trees(x, z, brush.radius);
-            self.placement_result = Some(result);
-            if result >= 0 {
-                // A planting attempt can advance the random stream without planting a tree.
-                self.record(json!({"op":"plant","x":x,"y":z,"kind":brush.radius}));
-                self.revision += 1;
+        let (result, order, margin) = match brush.kind {
+            BrushKind::Plant => {
+                let result = self.world.plant_trees(x, z, brush.radius);
+                self.placement_result = Some(result);
+                if result >= 0 {
+                    // A planting attempt can advance the random stream without planting a tree.
+                    self.record(json!({"op":"plant","x":x,"y":z,"kind":brush.radius}));
+                    self.revision += 1;
+                }
+                return;
             }
-            return;
+            BrushKind::Paint(kind) => (
+                self.world
+                    .paint_ground(i32::from(kind), x, z, brush.radius, 0, 0),
+                json!({"op":"paint","kind":kind,"x":x,"y":z,"units":[brush.radius,0],"rot":0}),
+                brush.radius,
+            ),
+            BrushKind::Level { height } => {
+                let height = height.unwrap_or(-1) as f32;
+                (
+                    self.world.level_ground(x, z, brush.radius, height),
+                    json!({"op":"level","kind":brush.radius,"x":x,"y":z,"h":height}),
+                    // Restoring one ditch or crater can change ground beyond the graded patch.
+                    brush.radius + 32,
+                )
+            }
         };
-        let result = self
-            .world
-            .paint_ground(i32::from(kind), x, z, brush.radius, 0, 0);
         self.placement_result = Some(result);
         if result == 0 {
-            self.record(
-                json!({"op":"paint","kind":kind,"x":x,"y":z,"units":[brush.radius,0],"rot":0}),
-            );
+            self.record(order);
             self.revision += 1;
-            self.mark_ground_dirty(
-                Vec2::new(x as f32, z as f32),
-                Vec2::splat(brush.radius as f32),
-            );
+            self.mark_ground_dirty(Vec2::new(x as f32, z as f32), Vec2::splat(margin as f32));
         }
     }
 
@@ -721,6 +750,7 @@ struct Brush {
 enum BrushKind {
     Paint(u8),
     Plant,
+    Level { height: Option<i32> },
 }
 
 pub struct SessionPlugin;
@@ -819,11 +849,25 @@ fn build_controls(
     if let Some(brush) = session.brush.as_mut() {
         let delta = i32::from(keys.just_pressed(KeyCode::BracketRight))
             - i32::from(keys.just_pressed(KeyCode::BracketLeft));
-        let maximum = match brush.kind {
-            BrushKind::Paint(_) => 16,
-            BrushKind::Plant => game_core::PLANT_BRUSH_MAX,
+        let (minimum, maximum) = match &mut brush.kind {
+            BrushKind::Paint(_) => (1, 16),
+            BrushKind::Plant => (1, game_core::PLANT_BRUSH_MAX),
+            BrushKind::Level { height } => {
+                let change = i32::from(keys.just_pressed(KeyCode::PageUp))
+                    - i32::from(keys.just_pressed(KeyCode::PageDown));
+                if change != 0 {
+                    *height = Some(
+                        (height.unwrap_or(6) + change)
+                            .clamp(game_core::FLAT_MIN_H as i32, game_core::FLAT_MAX_H as i32),
+                    );
+                }
+                if keys.just_pressed(KeyCode::Home) {
+                    *height = None;
+                }
+                (game_core::FLAT_MIN_R, game_core::FLAT_MAX_R)
+            }
         };
-        brush.radius = (brush.radius + delta).clamp(1, maximum);
+        brush.radius = (brush.radius + delta).clamp(minimum, maximum);
     }
     if mouse.just_pressed(MouseButton::Left)
         && !battle.consumed_click
@@ -1061,6 +1105,31 @@ fn update_title(
                 " · Plant trees · Radius {radius} · Click to plant · [ ] resize · Esc cancel{result}"
             )
         }
+        (
+            None,
+            Some(Brush {
+                kind: BrushKind::Level { height },
+                radius,
+            }),
+        ) => {
+            let result = match session.placement_result {
+                Some(0) => " · Ground levelled",
+                Some(-1) => " · Levelling is paused during battle",
+                Some(-2) => " · Outside your village border",
+                Some(-6) => " · Not enough resources",
+                Some(-25) => " · No dry ground nearby for Auto height",
+                Some(-26) => " · A building foundation is in the way",
+                Some(_) => " · Cannot level here",
+                None => "",
+            };
+            let height =
+                height.map_or_else(|| "Auto height".into(), |height| format!("Height {height}"));
+            let cost = World::level_cost_flat(radius);
+            format!(
+                " · Level ground · Radius {radius}, {height} · {} wood, {} stone · [ ] radius · PgUp/PgDn height · Home auto{result}",
+                cost[1], cost[3]
+            )
+        }
         (None, None) if matches!(session.kind, WorldKind::Village) => {
             " · B build · 1 House · 2 Farm · 3 Storehouse · 4 Well".into()
         }
@@ -1071,4 +1140,31 @@ fn update_title(
         state.tick
     );
     *previous = Some(state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_burned_building_refreshes_terrain_near_its_foundation() {
+        let mut world = World::new(24_718_116_680_949, 0, -300);
+        world.cheat(3, 0, 0);
+        let house = world.place(0, 0, 16, 0);
+        assert!(house > 0);
+        world.set_fire(house as u32);
+        let mut session = Session::new(world, None);
+        let changed = (0..256).find_map(|_| {
+            session.step();
+            let bounds = session.take_foundation();
+            if session.world.ruins_flat().is_empty() {
+                return None;
+            }
+            Some(bounds.expect("destroying the house should mark its foundation dirty"))
+        });
+        let (low, high) = changed.expect("the fire should leave a terrain change");
+        let house = Vec2::new(0.0, 16.0);
+        assert!(house.cmpge(low).all() && house.cmple(high).all());
+        assert!((high - low).max_element() < 80.0);
+    }
 }
