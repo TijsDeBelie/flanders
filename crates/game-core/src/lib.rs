@@ -37,7 +37,7 @@ mod forestry;
 mod plague;
 pub mod radii;
 mod wallnet;
-pub use wallnet::{Door as WallDoor, GATE_HALF, Seg as WallSegment};
+pub use wallnet::{Door as WallDoor, GATE_HALF, Piece as WallPiece, Seg as WallSegment, link as link_wall_pieces};
 #[cfg(test)]
 mod roadcheck;
 #[cfg(test)]

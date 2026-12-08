@@ -20,6 +20,7 @@ mod session;
 mod storage;
 mod terrain;
 mod ui_fonts;
+mod walls;
 mod water;
 
 use std::{

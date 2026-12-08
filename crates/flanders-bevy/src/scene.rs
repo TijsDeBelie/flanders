@@ -5,13 +5,14 @@ use bevy::{
     gltf::Gltf,
     prelude::*,
 };
-use game_core::{GATE_HALF, World, footprint_of};
+use game_core::{World, footprint_of};
 
 use crate::{
     grass::Clearance,
     ground_material::{self, GroundMaterial, GroundSurface},
     session::Session,
     terrain::{Ground, RADIUS, refresh_foundations, update_lod},
+    walls::{self, WallViews},
     water::{self, WaterMaterial},
 };
 
@@ -27,6 +28,7 @@ impl Plugin for ScenePlugin {
                 spawn_authored_buildings,
                 sync_live_buildings,
                 sync_connected_structures,
+                walls::update,
             )
                 .chain(),
         );
@@ -47,6 +49,7 @@ pub struct WorldScene {
     centre_height: f32,
     royal: bool,
     structures: Vec<Structure>,
+    fortifications: Option<(walls::Layout, Vec<(usize, Mesh)>)>,
     buildings: Vec<BuildingArt>,
     reference: Option<String>,
     use_models: bool,
@@ -265,7 +268,6 @@ struct StructureState {
     buildings: u32,
     terrain: u32,
     map: u32,
-    gates: Vec<u32>,
     bridges: Vec<f32>,
 }
 
@@ -355,62 +357,6 @@ fn connected_structures_with_bridges(
     let mut add_box = |at, height, size, yaw, material| {
         structures.push(Structure::new(at - origin, height, size, yaw, material));
     };
-    let walls = world.wall_geometry();
-    let shut = world.gates_shut_flat();
-    for run in walls.0 {
-        let (a, b) = (Vec2::new(run.ax, run.ay), Vec2::new(run.bx, run.by));
-        let direction = b - a;
-        if direction.length_squared() < 0.02 {
-            continue;
-        }
-        let centre = (a + b) * 0.5;
-        let top = world.height_at(centre.x, centre.y) + 5.5;
-        let base = world.height_at(a.x, a.y).min(world.height_at(b.x, b.y)) - 0.5;
-        let kind = if run.r < 1.0 {
-            Surface::Timber
-        } else {
-            Surface::Stone
-        };
-        add_box(
-            centre,
-            base,
-            Vec3::new(direction.length(), top - base, 2.0 * run.r),
-            -direction.y.atan2(direction.x),
-            kind,
-        );
-    }
-    for gate in walls.1 {
-        let at = Vec2::new(gate.x, gate.y);
-        let axis = Vec2::new(gate.ux, gate.uy);
-        let yaw = -axis.y.atan2(axis.x);
-        let pad = world.height_at(at.x, at.y);
-        for side in [-1.0, 1.0] {
-            let pillar = at + axis * (side * GATE_HALF);
-            add_box(
-                pillar,
-                pad - 0.3,
-                Vec3::new(2.4, 8.3, 2.8),
-                yaw,
-                Surface::Stone,
-            );
-        }
-        add_box(
-            at,
-            pad + 5.0,
-            Vec3::new(2.0 * GATE_HALF, 2.4, 2.75),
-            yaw,
-            Surface::Stone,
-        );
-        if shut.contains(&(gate.b as u32)) {
-            add_box(
-                at,
-                pad,
-                Vec3::new(2.0 * GATE_HALF - 2.2, 5.0, 0.35),
-                yaw,
-                Surface::Timber,
-            );
-        }
-    }
     for r in world.roads_flat().chunks_exact(6) {
         let a = Vec2::new(r[0], r[1]);
         let b = Vec2::new(r[2], r[3]);
@@ -641,6 +587,11 @@ impl WorldScene {
     ) -> Self {
         let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
         let ground = Ground::new(world, origin);
+        let fortifications = reference.is_none().then(|| {
+            let layout = walls::Layout::from_world(world);
+            let meshes = layout.meshes(world, origin);
+            (layout, meshes)
+        });
         let (mut structures, buildings) = if reference.is_none() {
             (
                 connected_structures(world, origin),
@@ -668,6 +619,7 @@ impl WorldScene {
             centre_height: world.height_at(origin.x, origin.y),
             royal: !world.royal_status().is_empty(),
             structures,
+            fortifications,
             buildings,
             reference,
             use_models,
@@ -833,6 +785,10 @@ fn render_world(
         );
     }
     commands.insert_resource(GroundSurface(terrain));
+    if let Some((layout, geometry)) = scene.fortifications.take() {
+        let views = WallViews::spawn(layout, geometry, &mut commands, &mut meshes, &mut materials);
+        commands.insert_resource(views);
+    }
     let palette = [
         Color::srgb(0.53, 0.50, 0.44),
         Color::srgb(0.36, 0.26, 0.18),
@@ -970,7 +926,6 @@ fn sync_connected_structures(
         buildings: world.building_count(),
         terrain: world.terrain_version(),
         map: world.map_version(),
-        gates: world.gates_shut_flat(),
         bridges: world.bridge_spans_flat(),
     };
     if views.state.as_ref() == Some(&state) {
@@ -1030,36 +985,6 @@ mod tests {
     use game_core::world_restore;
 
     #[test]
-    fn closing_a_stone_gate_adds_only_the_leaf_across_its_opening() {
-        let origin = Vec2::new(0.0, -300.0);
-        let mut world = World::new(24_718_116_680_949, 0, -300);
-        world.cheat(3, 0, 0);
-        world.cheat(15, 1, 0);
-        assert!(world.place(2, 22, 5, 0) >= 0);
-        let gate = world.place(22, 15, 5, 0);
-        assert!(gate >= 0);
-        let gate = gate as u32;
-        assert_eq!(world.upgrade(gate), 0);
-        assert_eq!(world.upgrade(gate), 0);
-        let open = connected_structures(&world, origin);
-        assert!(open.iter().all(|piece| piece.material != Surface::Timber));
-        assert_eq!(world.gate_set(gate, true), 0);
-        let closed = connected_structures(&world, origin);
-        assert_eq!(closed.len(), open.len() + 1);
-        let leaf = closed
-            .iter()
-            .find(|piece| piece.material == Surface::Timber)
-            .unwrap();
-        assert_eq!(leaf.position.xz(), Vec2::new(15.0, 5.0));
-        assert!(
-            closed
-                .iter()
-                .filter(|piece| piece.material != Surface::Timber)
-                .eq(open.iter())
-        );
-    }
-
-    #[test]
     fn royal_scene_reads_the_same_world_after_snapshot_restore() {
         let mut world = World::royal_city(1337);
         assert_eq!(world.royal_assault(&[24, 16, 20, 6, 2, 0], 1, 0), 0);
@@ -1072,9 +997,9 @@ mod tests {
         assert!(scene.ground.tile_count() > 1);
         assert!(
             scene
-                .structures
-                .iter()
-                .any(|b| matches!(b.material, Surface::Stone))
+                .fortifications
+                .as_ref()
+                .is_some_and(|(_, walls)| !walls.is_empty())
         );
         for army in [Surface::Attackers, Surface::Defenders] {
             assert!(scene.structures.iter().any(|b| b.material == army));

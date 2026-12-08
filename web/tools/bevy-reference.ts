@@ -3,7 +3,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import init, { World, catalog, world_restore } from '../src/wasm/game_core.js';
 import { ArmyView } from '../src/render/army';
-import { buildModel, setCharred } from '../src/render/buildings';
+import { buildModel, metalMat, setCharred, wallMats } from '../src/render/buildings';
 import { Crowd } from '../src/render/crowd';
 import { moatSurface } from '../src/render/moatwater';
 import { Paths } from '../src/render/paths';
@@ -277,6 +277,14 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
     const scene = new THREE.Scene();
     scene.name = tree.name;
     scene.add(tree);
+    contents.set(scene.name, scene);
+  }
+  for (const [style, source] of [...wallMats(), metalMat()].entries()) {
+    const material = source.clone();
+    material.name = `wall-material-${style}`;
+    const scene = new THREE.Scene();
+    scene.name = `wall-surface-${style}`;
+    scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), material));
     contents.set(scene.name, scene);
   }
   return serializeScenes([...contents.values()]);
