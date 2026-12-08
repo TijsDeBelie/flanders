@@ -15,6 +15,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         discard;
     }
     let river = vertex.color.g > 0.5;
+    let channel = vertex.color.b > 0.5;
     let coverage = smoothstep(0.01, 0.09, depth);
     let water_depth = select(depth, depth * 2.4, river);
     let shallow = exp(-water_depth * 0.62);
@@ -37,6 +38,10 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         color = mix(color, vec3(0.62, 0.74, 0.70), bank * 0.45);
         alpha = mix(alpha, 1.0, smoothstep(0.0, 0.55, pos.y - map_origin.z));
         normal_scale *= 0.42;
+        if channel {
+            color = mix(color, vec3(0.13, 0.25, 0.24), 0.48);
+            alpha = 1.0;
+        }
     } else {
         let crest = smoothstep(0.30, 0.85, sin(a) * sin(b));
         let foam = (1.0 - smoothstep(0.06, 0.5, depth + 0.045 * sin(a))) * crest;

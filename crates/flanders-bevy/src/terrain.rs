@@ -9,6 +9,7 @@ use crate::{
     ground_material::GroundMaterial,
     scene::{Graphics, WorldScene},
     session::Session,
+    water::{Channel, ChannelSurface},
 };
 
 const STEP: f32 = 2.5;
@@ -24,6 +25,9 @@ pub(crate) struct WaterTiles {
     surface: crate::water::Surface,
     material: Handle<crate::water::WaterMaterial>,
     entities: HashMap<(usize, usize), Entity>,
+    channels: Vec<Channel>,
+    basins: ChannelSurface,
+    channel_entity: Option<Entity>,
 }
 
 #[derive(Clone)]
@@ -35,6 +39,7 @@ pub struct Ground {
     base_heights: Vec<f32>,
     colors: Vec<[f32; 4]>,
     rivers: Vec<f32>,
+    channels: Vec<Channel>,
 }
 
 impl Ground {
@@ -75,6 +80,7 @@ impl Ground {
             base_heights: natural.iter().map(|sample| sample[0]).collect(),
             colors,
             rivers: natural.iter().map(|sample| sample[1]).collect(),
+            channels: world.channel_surfaces().collect(),
         }
     }
 
@@ -247,19 +253,31 @@ impl Ground {
     }
 
     pub fn spawn_water(
-        &self,
+        &mut self,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
         material: Handle<crate::water::WaterMaterial>,
+        channels_in_reference: bool,
     ) {
+        let channels = std::mem::take(&mut self.channels);
+        let channels = if channels_in_reference {
+            Vec::new()
+        } else {
+            channels
+        };
+        let basins = ChannelSurface::new(&channels, self.corner, STEP, GRID);
         let mut tiles = WaterTiles {
             surface: crate::water::Surface::new(GRID, &self.rivers),
             material,
             entities: HashMap::new(),
+            channels,
+            basins,
+            channel_entity: None,
         };
         for tile in Self::positions() {
             tiles.refresh(tile, self, commands, meshes);
         }
+        tiles.refresh_channels(self, commands, meshes);
         commands.insert_resource(tiles);
     }
 
@@ -466,6 +484,7 @@ mod tests {
             base_heights: Vec::new(),
             colors: vec![[1.0; 4]; GRID * GRID],
             rivers: Vec::new(),
+            channels: Vec::new(),
         };
         let samples = |mesh: Mesh| {
             let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -497,6 +516,7 @@ mod tests {
             base_heights: Vec::new(),
             colors: vec![[1.0; 4]; GRID * GRID],
             rivers: Vec::new(),
+            channels: Vec::new(),
         };
         let inner = patch(STEP, Vec2::ZERO, 4.0);
         let outer = patch(
@@ -543,6 +563,18 @@ mod tests {
 }
 
 impl WaterTiles {
+    fn refresh_channels(
+        &mut self,
+        ground: &Ground,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+    ) {
+        let next = self
+            .basins
+            .mesh(ground.corner - ground.origin, STEP, GRID, &ground.heights);
+        self.channel_entity = self.replace(self.channel_entity, next, commands, meshes);
+    }
+
     fn refresh(
         &mut self,
         at: (usize, usize),
@@ -558,26 +590,41 @@ impl WaterTiles {
             x..x + TILE,
             z..z + TILE,
         );
-        match (self.entities.get(&at).copied(), next) {
+        if let Some(entity) = self.replace(self.entities.get(&at).copied(), next, commands, meshes)
+        {
+            self.entities.insert(at, entity);
+        } else {
+            self.entities.remove(&at);
+        }
+    }
+
+    fn replace(
+        &self,
+        existing: Option<Entity>,
+        next: Option<Mesh>,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+    ) -> Option<Entity> {
+        match (existing, next) {
             (Some(entity), Some(mesh)) => {
                 commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
+                Some(entity)
             }
-            (None, Some(mesh)) => {
-                let entity = commands
+            (None, Some(mesh)) => Some(
+                commands
                     .spawn((
                         Mesh3d(meshes.add(mesh)),
                         MeshMaterial3d(self.material.clone()),
                         bevy::light::NotShadowCaster,
                         Transform::IDENTITY,
                     ))
-                    .id();
-                self.entities.insert(at, entity);
-            }
+                    .id(),
+            ),
             (Some(entity), None) => {
                 commands.entity(entity).despawn();
-                self.entities.remove(&at);
+                None
             }
-            (None, None) => {}
+            (None, None) => None,
         }
     }
 }
@@ -595,9 +642,21 @@ pub(crate) fn refresh_foundations(
         return;
     };
     let ground = scene.ground_mut();
-    let Some((first, last, height_changed)) =
-        ground.refresh_foundation(session.world(), lower, upper)
-    else {
+    let updated = ground.refresh_foundation(session.world(), lower, upper);
+    let height_changed = updated.is_some_and(|(_, _, changed)| changed);
+    let channels: Vec<_> = session.world().channel_surfaces().collect();
+    let channels_changed = water.channels != channels;
+    if channels_changed {
+        water.basins = ChannelSurface::new(&channels, ground.corner, STEP, GRID);
+        water.channels = channels;
+    }
+    if channels_changed
+        || updated
+            .is_some_and(|(first, last, changed)| changed && water.basins.touches(first, last))
+    {
+        water.refresh_channels(ground, &mut commands, &mut meshes);
+    }
+    let Some((first, last, _)) = updated else {
         return;
     };
     for (mut mesh, mut tile) in &mut tiles {

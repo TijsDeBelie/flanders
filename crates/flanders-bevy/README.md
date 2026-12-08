@@ -38,6 +38,8 @@ In a live village, click **Build** or press B for building categories and prices
 
 Open **Build**, then **Land**, to paint, erase, level ground or plant trees. Use the bracket keys to resize the brush and press Esc to put it away. When levelling, Page Up and Page Down set the target height, and Home restores automatic levelling to the surrounding land. Saplings cost one wood apiece and take a day and a half to grow.
 
+Place moat pieces from **Defence** and river pieces from **Land**. Connected moats share a water level and carved rivers can descend with the land. Water follows the terrain when the excavation or its banks change.
+
 Select a workplace to adjust or pause its staffing, or return it to automatic allocation. The inspector also shows field fertility and crop rotation, and lets you switch a smokehouse between fish and meat.
 
 When the village asks for a decision, the panel shows its deadline and the same options as the browser. The reeve's proposed focus includes its cost and effect. Royal demands appear in the Crown chapter of the Realm panel.

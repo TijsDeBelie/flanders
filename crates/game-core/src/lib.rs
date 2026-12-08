@@ -751,6 +751,12 @@ impl World {
     /// The map seed used by generators alongside this world.
     pub fn map_seed(&self) -> u64 { self.seed }
 
+    /// Water pieces and whether each belongs to a carved river rather than a standing moat.
+    pub fn channel_surfaces(&self) -> impl Iterator<Item = ([f32; 4], bool)> + '_ {
+        self.moat_water.iter().copied().zip(self.buildings.iter()
+            .filter(|b| matches!(b.kind, MOAT | RIVER)).map(|b| b.kind == RIVER))
+    }
+
     /// Natural height and signed river stage at each vertex, before pads and earthworks.
     pub fn natural_land_region(&self, x0: f32, y0: f32, nx: u32, ny: u32, step: f32) -> Vec<[f32; 2]> {
         (0..ny).flat_map(|j| (0..nx).map(move |i| {

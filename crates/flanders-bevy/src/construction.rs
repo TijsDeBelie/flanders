@@ -501,7 +501,7 @@ fn layout(
 
 fn available(id: u8) -> bool {
     // The remaining earthworks and connected structures need their live geometry and tools.
-    !matches!(id, 15 | 23 | 24 | 32 | 33 | 34 | 38)
+    !matches!(id, 15 | 23 | 33 | 34 | 38)
 }
 
 fn input(

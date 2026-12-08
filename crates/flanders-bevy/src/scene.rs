@@ -523,9 +523,13 @@ fn render_world(
         .ground
         .spawn(&mut commands, &mut meshes, terrain.clone());
     let water = water_materials.add(water::material(scene.ground.origin()));
-    scene
-        .ground
-        .spawn_water(&mut commands, &mut meshes, water.clone());
+    let channels_in_reference = scene.reference.is_some();
+    scene.ground.spawn_water(
+        &mut commands,
+        &mut meshes,
+        water.clone(),
+        channels_in_reference,
+    );
     if let Some(distant) = scene.distant_ground.take() {
         distant.spawn_distant(
             &scene.ground,
