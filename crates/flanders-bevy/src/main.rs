@@ -7,6 +7,7 @@ mod camera;
 mod castle_editor;
 mod colour_grade;
 mod construction;
+mod deposits;
 mod forest;
 mod grass;
 mod ground_material;
@@ -20,6 +21,7 @@ mod rain;
 mod roads;
 mod scene;
 mod session;
+mod ships;
 mod storage;
 mod terrain;
 mod ui_fonts;
@@ -475,6 +477,8 @@ fn run() -> Result<(), String> {
             ui_fonts::UiFontsPlugin,
             roads::RoadPlugin,
             building_surfaces::BuildingSurfacesPlugin,
+            deposits::DepositPlugin,
+            ships::ShipPlugin,
         ))
         .add_plugins((
             ground_material::GroundMaterialPlugin,

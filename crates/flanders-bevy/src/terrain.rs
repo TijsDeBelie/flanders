@@ -643,6 +643,12 @@ impl WaterTiles {
     }
 }
 
+#[derive(Message)]
+pub(crate) struct GroundHeightChange {
+    pub lower: Vec2,
+    pub upper: Vec2,
+}
+
 pub(crate) fn refresh_foundations(
     mut commands: Commands,
     session: Option<NonSendMut<Session>>,
@@ -650,6 +656,7 @@ pub(crate) fn refresh_foundations(
     mut meshes: ResMut<Assets<Mesh>>,
     mut tiles: Query<(&mut Mesh3d, &mut TileLod)>,
     mut water: ResMut<WaterTiles>,
+    mut height_changes: MessageWriter<GroundHeightChange>,
 ) {
     let Some(mut session) = session else { return };
     let Some((lower, upper)) = session.take_foundation() else {
@@ -658,6 +665,12 @@ pub(crate) fn refresh_foundations(
     let ground = scene.ground_mut();
     let updated = ground.refresh_foundation(session.world(), lower, upper);
     let height_changed = updated.is_some_and(|(_, _, changed)| changed);
+    if height_changed || updated.is_none() {
+        height_changes.write(GroundHeightChange {
+            lower: lower + ground.origin(),
+            upper: upper + ground.origin(),
+        });
+    }
     let channels: Vec<_> = session.world().channel_surfaces().collect();
     let channels_changed = water.channels != channels;
     if channels_changed {

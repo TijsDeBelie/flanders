@@ -13,6 +13,7 @@ import { Spans } from '../src/render/spans';
 import { Walls } from '../src/render/walls';
 import type { Terrain } from '../src/render/terrain';
 import { treeModelTemplates } from '../src/render/trees';
+import { makeShip } from '../src/render/ships';
 import { wallTowers } from '../src/render/wallgraph';
 import { buildingSimplifier } from './bevy-building-lod';
 
@@ -295,6 +296,10 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
     scene.add(tree);
     contents.set(scene.name, scene);
   }
+  const ship = new THREE.Scene();
+  ship.name = 'lake-ship';
+  ship.add(makeShip());
+  contents.set(ship.name, ship);
   for (const [style, source] of [...wallMats(), metalMat()].entries()) {
     const material = source.clone();
     material.name = `wall-material-${style}`;

@@ -159,6 +159,7 @@ pub(crate) fn sample_benchmark(
     benchmark: Option<ResMut<Benchmark>>,
     models: Option<Res<PendingModels>>,
     forest: Option<Res<crate::forest::PendingForest>>,
+    ships: Option<Res<crate::ships::PendingShips>>,
     time: Res<Time<Real>>,
     server: Res<AssetServer>,
     scenes: Query<(&WorldAssetRoot, Option<&WorldInstance>)>,
@@ -169,7 +170,11 @@ pub(crate) fn sample_benchmark(
     let Some(mut benchmark) = benchmark else {
         return;
     };
-    if models.is_some() || forest.is_some() || benchmark.samples.len() == benchmark.frames {
+    if models.is_some()
+        || forest.is_some()
+        || ships.is_some()
+        || benchmark.samples.len() == benchmark.frames
+    {
         return;
     }
     for (scene, instance) in &scenes {

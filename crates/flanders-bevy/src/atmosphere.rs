@@ -29,6 +29,12 @@ pub(crate) struct SceneMotion {
     conditions: [f32; 4],
 }
 
+impl SceneMotion {
+    pub(crate) fn elapsed_seconds(&self) -> f32 {
+        self.elapsed
+    }
+}
+
 fn setup_scene_motion(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
     let buffer = buffers.add(ShaderBuffer::from(vec![
         [0.0, crate::water::tide(0.0), 0.0, 0.0],

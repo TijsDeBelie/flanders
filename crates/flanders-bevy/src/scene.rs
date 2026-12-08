@@ -21,20 +21,22 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, render_world).add_systems(
-            Update,
-            (
-                refresh_foundations,
-                update_lod,
-                spawn_authored_buildings,
-                walls::update,
-                sync_live_buildings,
-                update_building_detail,
-                sync_connected_structures,
-                roads::update_roads,
-            )
-                .chain(),
-        );
+        app.add_message::<crate::terrain::GroundHeightChange>()
+            .add_systems(Startup, render_world)
+            .add_systems(
+                Update,
+                (
+                    refresh_foundations,
+                    update_lod,
+                    spawn_authored_buildings,
+                    walls::update,
+                    sync_live_buildings,
+                    update_building_detail,
+                    sync_connected_structures,
+                    roads::update_roads,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -55,6 +57,8 @@ pub struct WorldScene {
     structures: Vec<Structure>,
     fortifications: Option<(walls::Layout, walls::WallGeometry)>,
     roads: Option<PreparedRoads>,
+    deposits: Option<crate::deposits::DepositLayout>,
+    ships: Option<crate::ships::PendingShips>,
     buildings: Vec<BuildingArt>,
     reference: Option<String>,
     use_models: bool,
@@ -681,6 +685,8 @@ impl WorldScene {
             structures,
             fortifications,
             roads,
+            deposits: None,
+            ships: None,
             buildings,
             reference,
             use_models,
@@ -695,7 +701,9 @@ impl WorldScene {
     }
     pub fn extend_horizon(&mut self, world: &World) {
         let distant = self.ground.distant(world);
+        self.deposits = Some(crate::deposits::DepositLayout::from_world(world));
         if self.use_models {
+            self.ships = Some(crate::ships::PendingShips::new(world.map_seed()));
             self.forest = Some(crate::forest::PendingForest::new(
                 world,
                 &self.ground,
@@ -854,6 +862,17 @@ fn render_world(
         channel,
         channels_in_reference,
     );
+    if let Some(deposits) = scene.deposits.take() {
+        deposits.spawn(
+            &scene.ground,
+            scene.distant_ground.as_ref(),
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &mut building_materials,
+            &motion,
+        );
+    }
     if let Some(distant) = scene.distant_ground.take() {
         distant.spawn_distant(
             &scene.ground,
@@ -921,6 +940,9 @@ fn render_world(
     }
     let mut views = BuildingViews::default();
     if scene.use_models {
+        if let Some(ships) = scene.ships.take() {
+            commands.insert_resource(ships);
+        }
         if let Some(forest) = scene.forest.take() {
             commands.insert_resource(forest);
         }
