@@ -923,6 +923,11 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
                 && (1..=16).contains(radius)
                 && *rot == Some(0)
         }
+        Order::Plant { x, y, kind } => {
+            x.unsigned_abs() <= 2000
+                && y.unsigned_abs() <= 2000
+                && kind.is_some_and(|radius| (1..=game_core::PLANT_BRUSH_MAX).contains(&radius))
+        }
         Order::Train { kind, x } | Order::Untrain { kind, x } => *kind < 6 && (1..=100).contains(x),
         Order::Form { units } => units.len() == 6 && units.iter().all(|count| *count <= 100_000),
         Order::March {

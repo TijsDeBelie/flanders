@@ -207,6 +207,7 @@ enum Action {
     Category(u8),
     Select(u8),
     Paint(u8),
+    PlantTrees,
     Upgrade,
     Repair,
     ToggleGate,
@@ -465,6 +466,22 @@ fn layout(
                                 button(row, (*name).into(), Action::Paint(kind as u8))
                             });
                     }
+                    entries
+                        .spawn((
+                            Entry(LAND_CATEGORY),
+                            Node {
+                                display: Display::None,
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|row| {
+                            button(
+                                row,
+                                "Plant trees\n1 Wood per tree".into(),
+                                Action::PlantTrees,
+                            )
+                        });
                 });
         });
 }
@@ -560,6 +577,10 @@ fn input(
             }
             Some(Action::Paint(kind)) => {
                 session.choose_paint(*kind);
+                menu.open = false;
+            }
+            Some(Action::PlantTrees) => {
+                session.choose_planting();
                 menu.open = false;
             }
             Some(Action::Upgrade) => session.upgrade_building(),

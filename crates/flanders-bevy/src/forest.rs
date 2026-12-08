@@ -16,7 +16,7 @@ use game_core::{World, trees_in};
 
 use crate::{
     grass::Clearance,
-    scene::{Graphics, ModelLibrary},
+    scene::{Graphics, ModelLibrary, WorldScene},
     session::Session,
     terrain::Ground,
 };
@@ -105,11 +105,7 @@ impl Forest {
                     .with_rotation(Quat::from_rotation_y(angle))
                     .with_scale(Vec3::new(width, crown, width)),
                 tint: shade * Vec3::new(1.0 + hue * 0.6, 1.0 + hue * 0.2, 0.9 + hue),
-                seasonal_seed: {
-                    let block = (point * 0.25).floor();
-                    let value = (block.dot(Vec2::new(12.9898, 78.233))).sin() * 43_758.547;
-                    value - value.floor()
-                },
+                seasonal_seed: tree_seed((point * 0.25).floor()),
                 thinned: (angle * 5.1).fract() >= 0.5,
             });
         }
@@ -128,6 +124,11 @@ fn clearance_versions(world: &World) -> (u32, u32, u32) {
         world.terrain_version(),
         world.building_count(),
     )
+}
+
+fn tree_seed(point: Vec2) -> f32 {
+    let value = point.dot(Vec2::new(12.9898, 78.233)).sin() * 43_758.547;
+    value - value.floor()
 }
 
 pub struct ForestPlugin;
@@ -154,6 +155,7 @@ impl Plugin for ForestPlugin {
                 Update,
                 (collect_forest, draw_forest)
                     .chain()
+                    .after(crate::terrain::refresh_foundations)
                     .before(crate::camera::sample_benchmark),
             );
     }
@@ -168,6 +170,7 @@ struct ForestViews {
     seasons: Option<Vec2>,
     clearance_versions: Option<(u32, u32, u32)>,
     live_clearance: Option<Clearance>,
+    planted: PlantedView,
 }
 
 struct Prototype {
@@ -181,11 +184,111 @@ struct TileView {
     drawn: Vec<usize>,
 }
 
+#[derive(Default)]
+struct PlantedView {
+    versions: Option<(u32, u32, u32)>,
+    positions: Vec<f32>,
+    next_refresh: u64,
+    entity: Option<Entity>,
+}
+
+impl PlantedView {
+    fn refresh(
+        &mut self,
+        world: &World,
+        ground: &Ground,
+        model: &Prototype,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+    ) {
+        let tick = world.tick();
+        let versions = clearance_versions(world);
+        if self.versions == Some(versions) && tick < self.next_refresh {
+            return;
+        }
+        let planted = world.planted_flat();
+        if self.positions == planted
+            && self
+                .versions
+                .is_some_and(|previous| previous.1 == versions.1)
+            && tick < self.next_refresh
+        {
+            self.versions = Some(versions);
+            return;
+        }
+        if planted.is_empty() {
+            if let Some(entity) = self.entity.take() {
+                commands.entity(entity).despawn();
+            }
+            self.versions = Some(versions);
+            self.positions.clear();
+            self.next_refresh = u64::MAX;
+            return;
+        }
+        let Some(source) = meshes.get(&model.mesh) else {
+            return;
+        };
+        let origin = ground.origin();
+        let mut growing = false;
+        let trees: Vec<_> = planted
+            .chunks_exact(3)
+            .map(|row| {
+                let point = Vec2::new(row[0], row[1]);
+                let local = point - origin;
+                let progress =
+                    ((tick as f32 - row[2]) / game_core::TREE_GROW_TICKS as f32).clamp(0.0, 1.0);
+                growing |= progress < 1.0;
+                let scale =
+                    (0.18 + 0.82 * progress.powf(0.8)) * (0.85 + 0.3 * tree_seed(point)) * 0.9;
+                let height = ground
+                    .height(local)
+                    .unwrap_or_else(|| world.height_at(point.x, point.y));
+                Tree {
+                    transform: Transform::from_xyz(local.x, height, local.y)
+                        .with_rotation(Quat::from_rotation_y(
+                            (point.x * 7.3 + point.y * 3.1) % 6.28,
+                        ))
+                        .with_scale(Vec3::splat(scale)),
+                    tint: Vec3::ONE,
+                    seasonal_seed: tree_seed((point * 0.25).floor()),
+                    thinned: false,
+                }
+            })
+            .collect();
+        let Some(mesh) = batch_mesh(source, trees.iter()) else {
+            return;
+        };
+        let mesh = Mesh3d(meshes.add(mesh));
+        if let Some(entity) = self.entity {
+            commands.entity(entity).insert(mesh);
+        } else {
+            self.entity = Some(
+                commands
+                    .spawn((
+                        mesh,
+                        MeshMaterial3d(model.material.clone()),
+                        Transform::IDENTITY,
+                        bevy::light::NotShadowCaster,
+                    ))
+                    .id(),
+            );
+        }
+        self.versions = Some(versions);
+        self.positions = planted;
+        self.next_refresh = if growing {
+            tick.saturating_add(12)
+        } else {
+            u64::MAX
+        };
+    }
+}
+
 fn draw_forest(
     mut commands: Commands,
     library: Option<Res<ModelLibrary>>,
     forest: Option<Res<Forest>>,
     graphics: Res<Graphics>,
+    scene: Res<WorldScene>,
     session: Option<NonSend<Session>>,
     camera: Single<&Transform, With<Camera3d>>,
     gltf: Res<Assets<Gltf>>,
@@ -272,6 +375,20 @@ fn draw_forest(
             .map(|session| Clearance::for_trees(session.world()));
         views.clearance_versions = active_versions;
     }
+    let views = &mut *views;
+    if let Some(session) = session.as_ref() {
+        let model = &views
+            .prototypes
+            .as_ref()
+            .expect("three species were loaded")[1][1];
+        views.planted.refresh(
+            session.world(),
+            scene.ground(),
+            model,
+            &mut commands,
+            &mut meshes,
+        );
+    }
     let at = camera.translation;
     if !clearance_changed
         && views
@@ -281,7 +398,6 @@ fn draw_forest(
         return;
     }
     views.camera = Some(at);
-    let views = &mut *views;
     let prototypes = views
         .prototypes
         .as_ref()

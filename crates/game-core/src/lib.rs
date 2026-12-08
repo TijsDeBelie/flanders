@@ -61,6 +61,7 @@ mod siege;
 mod terrain;
 mod wilds;
 mod world_math;
+pub use forestry::{BRUSH_MAX as PLANT_BRUSH_MAX, GROW_TICKS as TREE_GROW_TICKS};
 mod realm;
 mod feudal;
 mod crown;

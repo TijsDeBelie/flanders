@@ -374,7 +374,15 @@ impl Session {
     }
 
     pub(crate) fn choose_paint(&mut self, kind: u8) {
-        self.brush = Some(Brush { kind, radius: 8 });
+        self.choose_brush(BrushKind::Paint(kind), 8);
+    }
+
+    pub(crate) fn choose_planting(&mut self) {
+        self.choose_brush(BrushKind::Plant, 4);
+    }
+
+    fn choose_brush(&mut self, kind: BrushKind, radius: i32) {
+        self.brush = Some(Brush { kind, radius });
         self.build = None;
         self.selected = None;
         self.placement_result = None;
@@ -576,15 +584,27 @@ impl Session {
         );
     }
 
-    fn paint_at(&mut self, at: Vec2, brush: Brush) {
+    fn apply_brush(&mut self, at: Vec2, brush: Brush) {
         let x = (f64::from(at.x) + 0.5).floor() as i32;
         let z = (f64::from(at.y) + 0.5).floor() as i32;
+        let BrushKind::Paint(kind) = brush.kind else {
+            let result = self.world.plant_trees(x, z, brush.radius);
+            self.placement_result = Some(result);
+            if result >= 0 {
+                // A planting attempt can advance the random stream without planting a tree.
+                self.record(json!({"op":"plant","x":x,"y":z,"kind":brush.radius}));
+                self.revision += 1;
+            }
+            return;
+        };
         let result = self
             .world
-            .paint_ground(i32::from(brush.kind), x, z, brush.radius, 0, 0);
+            .paint_ground(i32::from(kind), x, z, brush.radius, 0, 0);
         self.placement_result = Some(result);
         if result == 0 {
-            self.record(json!({"op":"paint","kind":brush.kind,"x":x,"y":z,"units":[brush.radius,0],"rot":0}));
+            self.record(
+                json!({"op":"paint","kind":kind,"x":x,"y":z,"units":[brush.radius,0],"rot":0}),
+            );
             self.revision += 1;
             self.mark_ground_dirty(
                 Vec2::new(x as f32, z as f32),
@@ -693,8 +713,14 @@ struct BuildSelection {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Brush {
-    kind: u8,
+    kind: BrushKind,
     radius: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrushKind {
+    Paint(u8),
+    Plant,
 }
 
 pub struct SessionPlugin;
@@ -793,7 +819,11 @@ fn build_controls(
     if let Some(brush) = session.brush.as_mut() {
         let delta = i32::from(keys.just_pressed(KeyCode::BracketRight))
             - i32::from(keys.just_pressed(KeyCode::BracketLeft));
-        brush.radius = (brush.radius + delta).clamp(1, 16);
+        let maximum = match brush.kind {
+            BrushKind::Paint(_) => 16,
+            BrushKind::Plant => game_core::PLANT_BRUSH_MAX,
+        };
+        brush.radius = (brush.radius + delta).clamp(1, maximum);
     }
     if mouse.just_pressed(MouseButton::Left)
         && !battle.consumed_click
@@ -807,7 +837,7 @@ fn build_controls(
             // Placement orders are relative to the village, while building records are absolute.
             session.place(at, build);
         } else if let Some(brush) = session.brush {
-            session.paint_at(at, brush);
+            session.apply_brush(at, brush);
         } else {
             session.select_building(at + scene.ground().origin());
         }
@@ -995,7 +1025,13 @@ fn update_title(
                 u16::from(build.rotation) * 45
             )
         }
-        (None, Some(brush)) => {
+        (
+            None,
+            Some(Brush {
+                kind: BrushKind::Paint(kind),
+                radius,
+            }),
+        ) => {
             let result = match session.placement_result {
                 Some(0) => " · Ground updated",
                 Some(-2) => " · Outside your village border",
@@ -1003,10 +1039,26 @@ fn update_title(
                 Some(_) => " · Cannot paint here",
                 None => "",
             };
-            let name = crate::construction::PAINT_NAMES[usize::from(brush.kind)];
+            let name = crate::construction::PAINT_NAMES[usize::from(kind)];
             format!(
-                " · {name} · Radius {} · Click to paint · [ ] resize · Esc cancel{result}",
-                brush.radius
+                " · {name} · Radius {radius} · Click to paint · [ ] resize · Esc cancel{result}"
+            )
+        }
+        (
+            None,
+            Some(Brush {
+                kind: BrushKind::Plant,
+                radius,
+            }),
+        ) => {
+            let result = match session.placement_result {
+                Some(count) if count > 0 => format!(" · Planted {count}"),
+                Some(0) => " · No room or wood for saplings".into(),
+                Some(_) => " · Cannot plant here".into(),
+                None => String::new(),
+            };
+            format!(
+                " · Plant trees · Radius {radius} · Click to plant · [ ] resize · Esc cancel{result}"
             )
         }
         (None, None) if matches!(session.kind, WorldKind::Village) => {
