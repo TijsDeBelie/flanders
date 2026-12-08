@@ -164,7 +164,7 @@ fn weather(
     state.cloud_light = 1.0 - night;
     **exposure = SceneExposure::from_night(night);
     light.0.color = color(daylight);
-    light.0.illuminance = (14_000.0 - warm * 4_150.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
+    light.0.illuminance = (12_400.0 - warm * 3_900.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
     *light.1 = Transform::from_translation(ray).looking_at(Vec3::ZERO, Vec3::Y);
     let night_fog = Vec3::new(0.04, 0.06, 0.13);
     let haze = Vec3::new(0.58 + warm * 0.2, 0.67 - warm * 0.1, 0.78 - warm * 0.2)
@@ -178,7 +178,8 @@ fn weather(
         density: 0.0016 + 0.0042 * rain,
     };
     ambient.color = color(sky);
-    ambient.brightness = (80.0 - 34.0 * night) * (1.0 - 0.15 * rain);
+    // The browser's sky environment and hemisphere light fill the faces turned away from the sun.
+    ambient.brightness = 560.0_f32.lerp(100.0, night) * (1.0 - 0.15 * rain);
     clear.0 = fog.color;
 }
 
