@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -43,6 +43,11 @@ pub struct Layout {
     terrain: u32,
 }
 
+pub struct WallGeometry {
+    pub meshes: Vec<(usize, Mesh)>,
+    pub joined_towers: BTreeSet<usize>,
+}
+
 impl Layout {
     pub fn from_world(world: &World) -> Self {
         Self {
@@ -52,8 +57,16 @@ impl Layout {
         }
     }
 
-    pub fn meshes(&self, world: &World, origin: Vec2) -> Vec<(usize, Mesh)> {
+    pub fn geometry(&self, world: &World, origin: Vec2) -> WallGeometry {
         let (edges, adjacent) = link_wall_pieces(&self.pieces);
+        let joined_towers = self
+            .pieces
+            .iter()
+            .zip(&adjacent)
+            .filter_map(|(piece, neighbors)| {
+                (piece.kind == TOWER && !neighbors.is_empty()).then_some(piece.b)
+            })
+            .collect();
         let towers = curtain_towers(&self.pieces, &adjacent);
         let boundary: Vec<_> = edges
             .iter()
@@ -216,10 +229,14 @@ impl Layout {
                 _ => {}
             }
         }
-        batches
+        let meshes = batches
             .into_iter()
             .map(|((_, _, style), builder)| (style, builder.mesh()))
-            .collect()
+            .collect();
+        WallGeometry {
+            meshes,
+            joined_towers,
+        }
     }
 }
 
@@ -831,6 +848,7 @@ impl WallDraw<'_> {
 #[derive(Resource)]
 pub struct WallViews {
     layout: Layout,
+    pub joined_towers: BTreeSet<usize>,
     revision: Option<u64>,
     materials: [Handle<StandardMaterial>; 5],
     entities: Vec<Entity>,
@@ -840,7 +858,7 @@ pub struct WallViews {
 impl WallViews {
     pub fn spawn(
         layout: Layout,
-        geometry: Vec<(usize, Mesh)>,
+        geometry: WallGeometry,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
@@ -854,6 +872,7 @@ impl WallViews {
         });
         let mut views = Self {
             layout,
+            joined_towers: BTreeSet::new(),
             revision: None,
             materials,
             entities: Vec::new(),
@@ -865,15 +884,16 @@ impl WallViews {
 
     fn replace(
         &mut self,
-        geometry: Vec<(usize, Mesh)>,
+        geometry: WallGeometry,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
     ) {
-        let shared = self.entities.len().min(geometry.len());
+        self.joined_towers = geometry.joined_towers;
+        let shared = self.entities.len().min(geometry.meshes.len());
         for entity in self.entities.drain(shared..) {
             commands.entity(entity).despawn();
         }
-        for (index, (style, mesh)) in geometry.into_iter().enumerate() {
+        for (index, (style, mesh)) in geometry.meshes.into_iter().enumerate() {
             let bundle = (
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(self.materials[style].clone()),
@@ -929,7 +949,7 @@ pub fn update(
     if layout == views.layout {
         return;
     }
-    let geometry = layout.meshes(session.world(), scene.ground().origin());
+    let geometry = layout.geometry(session.world(), scene.ground().origin());
     views.replace(geometry, &mut commands, &mut meshes);
     views.layout = layout;
 }
@@ -938,6 +958,42 @@ pub fn update(
 mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn only_a_tower_joined_to_a_wall_run_uses_the_masonry_base() {
+        let tower = WallPiece {
+            b: 7,
+            x: 0.0,
+            y: 0.0,
+            kind: TOWER,
+            rot: 0,
+            tier: 2,
+            options: 0,
+        };
+        let layout = Layout {
+            pieces: vec![
+                tower,
+                WallPiece {
+                    b: 12,
+                    x: 6.0,
+                    kind: WALL,
+                    ..tower
+                },
+                WallPiece {
+                    b: 23,
+                    x: 30.0,
+                    ..tower
+                },
+            ],
+            closed: vec![],
+            terrain: 0,
+        };
+        let world = World::new(1337, 0, 0);
+        assert_eq!(
+            layout.geometry(&world, Vec2::ZERO).joined_towers,
+            BTreeSet::from([7])
+        );
+    }
 
     #[test]
     fn raised_portcullis_and_guardhouse_leave_the_passage_open() {

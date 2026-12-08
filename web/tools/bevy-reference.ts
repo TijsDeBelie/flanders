@@ -14,14 +14,15 @@ import { Walls } from '../src/render/walls';
 import type { Terrain } from '../src/render/terrain';
 import { treeModelTemplates } from '../src/render/trees';
 import { wallTowers } from '../src/render/wallgraph';
+import { buildingSimplifier } from './bevy-building-lod';
 
 const TERRAIN_HALF = 520;
 const STEP = 2.5;
 const GRID = 2 * TERRAIN_HALF / STEP + 1;
 const WALL_OR_GROUND = new Set([2, 21, 22, 24, 32, 33, 34, 37, 38]);
 
-function buildingKey(kind: number, tier: number, opts: number, variant: number, damaged: boolean) {
-  return `building-${kind}-${tier}-${opts}-${variant}-${Number(damaged)}`;
+function buildingKey(kind: number, tier: number, opts: number, variant: number, damaged: boolean, joined: boolean) {
+  return `building-${kind}-${tier}-${opts}-${variant}-${Number(damaged)}${joined ? '-wall' : ''}`;
 }
 
 function isDamaged(health: Float32Array, index: number) {
@@ -235,27 +236,42 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
 /** Unpositioned templates can be reused by native saves and new worlds. */
 export async function exportModels(world: World): Promise<ArrayBuffer> {
   const contents = new Map<string, THREE.Scene>();
-  const add = (kind: number, tier: number, opts: number, variant: number, damaged: boolean) => {
+  const simplify = await buildingSimplifier();
+  const add = (kind: number, tier: number, opts: number, variant: number, damaged: boolean, joined = false) => {
     if (WALL_OR_GROUND.has(kind)) return;
-    const key = buildingKey(kind, tier, opts, variant, damaged);
+    const key = buildingKey(kind, tier, opts, variant, damaged, joined);
     if (contents.has(key)) return;
     const scene = new THREE.Scene();
     scene.name = key;
-    const model = buildModel(kind, tier, 0xd4af37, variant, opts);
+    const model = buildModel(kind, tier, 0xd4af37, variant, opts, undefined, true, [], 0, joined);
     if (damaged) setCharred(model, true, variant);
+    model.traverse(node => { node.userData = {}; });
     scene.add(model);
     contents.set(key, scene);
+    const lod = simplify(model);
+    if (lod) {
+      const distant = new THREE.Scene();
+      distant.name = `${key}-lod`;
+      distant.add(lod);
+      contents.set(distant.name, distant);
+    }
   };
   for (const def of JSON.parse(catalog()) as { id: number; maxTier: number }[]) {
     const variants = [0, 1, 3, 15, 26].includes(def.id) ? 4 : 1;
     for (let tier = 0; tier <= def.maxTier; tier++) {
-      for (let variant = 0; variant < variants; variant++) add(def.id, tier, 0, variant, false);
+      for (let variant = 0; variant < variants; variant++) {
+        add(def.id, tier, 0, variant, false);
+        if (def.id === 3) add(def.id, tier, 0, variant, false, true);
+      }
     }
   }
   const flat = world.buildings_flat(), options = world.options_flat(), health = world.building_health();
   for (let i = 0; i < flat.length / 10; i++) {
     const [kind, tier, x, z] = flat.subarray(i * 10, i * 10 + 4);
-    add(kind, tier, options[i], Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4, isDamaged(health, i));
+    const variant = Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4;
+    const damaged = isDamaged(health, i);
+    add(kind, tier, options[i], variant, damaged);
+    if (kind === 3) add(kind, tier, options[i], variant, damaged, true);
   }
   const flatGround = { walkAt: () => 0, heightAt: () => 0, renderedWaterAt: () => -0.5 } as unknown as Terrain;
   const crowd = new Crowd();

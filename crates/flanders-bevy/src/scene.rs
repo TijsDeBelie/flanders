@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState},
-    gltf::Gltf,
+    gltf::{Gltf, GltfMaterial},
     prelude::*,
 };
 use game_core::{World, footprint_of};
@@ -27,9 +27,10 @@ impl Plugin for ScenePlugin {
                 refresh_foundations,
                 update_lod,
                 spawn_authored_buildings,
-                sync_live_buildings,
-                sync_connected_structures,
                 walls::update,
+                sync_live_buildings,
+                update_building_detail,
+                sync_connected_structures,
                 roads::update_roads,
             )
                 .chain(),
@@ -40,6 +41,7 @@ impl Plugin for ScenePlugin {
 #[derive(Resource)]
 pub struct Graphics {
     pub software: bool,
+    pub full_building_detail: bool,
 }
 
 #[derive(Resource)]
@@ -51,7 +53,7 @@ pub struct WorldScene {
     centre_height: f32,
     royal: bool,
     structures: Vec<Structure>,
-    fortifications: Option<(walls::Layout, Vec<(usize, Mesh)>)>,
+    fortifications: Option<(walls::Layout, walls::WallGeometry)>,
     roads: Option<PreparedRoads>,
     buildings: Vec<BuildingArt>,
     reference: Option<String>,
@@ -73,12 +75,59 @@ struct BuildingArt {
     options: u32,
     variant: u8,
     damaged: bool,
+    joined: bool,
     position: Vec3,
     yaw: f32,
 }
 
+#[derive(Component)]
+struct BuildingDetail {
+    full: Handle<WorldAsset>,
+    reduced: Handle<WorldAsset>,
+    switch_distance: f32,
+}
+
+impl BuildingDetail {
+    fn use_reduced(&self, distance_squared: f32, was_reduced: bool) -> bool {
+        let boundary = self.switch_distance + if was_reduced { -12.0 } else { 12.0 };
+        distance_squared > boundary * boundary
+    }
+}
+
+fn update_building_detail(
+    graphics: Res<Graphics>,
+    camera: Single<&Transform, With<Camera3d>>,
+    mut models: Query<(&Transform, &BuildingDetail, &mut WorldAssetRoot), Without<Camera3d>>,
+    added: Query<(), Added<BuildingDetail>>,
+    mut previous: Local<Option<Vec3>>,
+) {
+    if graphics.full_building_detail
+        || (added.is_empty()
+            && previous.is_some_and(|at| at.distance_squared(camera.translation) < 4.0))
+    {
+        return;
+    }
+    *previous = Some(camera.translation);
+    for (transform, detail, mut root) in &mut models {
+        let distance = transform.translation.distance_squared(camera.translation);
+        let next = if detail.use_reduced(distance, root.0 == detail.reduced) {
+            &detail.reduced
+        } else {
+            &detail.full
+        };
+        if root.0 != *next {
+            root.0 = next.clone();
+        }
+    }
+}
+
 impl BuildingArt {
-    fn from_world(world: &World, flat: &[f32], origin: Vec2) -> Vec<Self> {
+    fn from_world(
+        world: &World,
+        flat: &[f32],
+        origin: Vec2,
+        joined_towers: Option<&BTreeSet<usize>>,
+    ) -> Vec<Self> {
         let mut buildings = Vec::new();
         let options = world.options_flat();
         let health = world.building_health();
@@ -101,6 +150,7 @@ impl BuildingArt {
                 options: options[index],
                 variant,
                 damaged: burning > 0.0 || (max > 0.0 && hp < max * 0.4),
+                joined: joined_towers.is_some_and(|towers| towers.contains(&index)),
                 position: Vec3::new(at.x, b[5], at.y),
                 yaw: b[4] * std::f32::consts::FRAC_PI_4,
             });
@@ -108,21 +158,29 @@ impl BuildingArt {
         buildings
     }
 
-    fn select<'a>(&self, models: &'a Gltf) -> Option<&'a Handle<WorldAsset>> {
+    fn select(&self, models: &Gltf) -> Option<(Handle<WorldAsset>, Option<Handle<WorldAsset>>)> {
         let damage = u8::from(self.damaged);
-        for (options, variant, damaged) in [
+        let variants = [
             (self.options, self.variant, damage),
             (self.options, self.variant, 0),
             (self.options, 0, 0),
             (0, self.variant, 0),
             (0, 0, 0),
-        ] {
-            let name = format!(
-                "building-{}-{}-{options}-{variant}-{damaged}",
-                self.kind, self.tier
-            );
-            if let Some(model) = models.named_scenes.get(name.as_str()) {
-                return Some(model);
+        ];
+        let styles: &[_] = if self.joined { &["-wall", ""] } else { &[""] };
+        for style in styles {
+            for (options, variant, damaged) in variants {
+                let name = format!(
+                    "building-{}-{}-{options}-{variant}-{damaged}{style}",
+                    self.kind, self.tier
+                );
+                if let Some(model) = models.named_scenes.get(name.as_str()) {
+                    let reduced = models
+                        .named_scenes
+                        .get(format!("{name}-lod").as_str())
+                        .cloned();
+                    return Some((model.clone(), reduced));
+                }
             }
         }
         None
@@ -136,10 +194,16 @@ impl BuildingArt {
     ) -> Entity {
         let transform = Transform::from_translation(self.position)
             .with_rotation(Quat::from_rotation_y(self.yaw));
-        if let Some(model) = models.and_then(|models| self.select(models)) {
-            return commands
-                .spawn((WorldAssetRoot(model.clone()), transform))
-                .id();
+        if let Some((full, reduced)) = models.and_then(|models| self.select(models)) {
+            let mut building = commands.spawn((WorldAssetRoot(full.clone()), transform));
+            if let Some(reduced) = reduced {
+                building.insert(BuildingDetail {
+                    full,
+                    reduced,
+                    switch_distance: (160.0 + footprint_of(self.kind, self.tier) * 5.0).min(310.0),
+                });
+            }
+            return building.id();
         }
         let height = match self.kind {
             3 => 5.0 + f32::from(self.tier) * 2.0,
@@ -574,13 +638,20 @@ impl WorldScene {
             .then(|| PreparedRoads::from_world(world, &ground));
         let fortifications = reference.is_none().then(|| {
             let layout = walls::Layout::from_world(world);
-            let meshes = layout.meshes(world, origin);
-            (layout, meshes)
+            let geometry = layout.geometry(world, origin);
+            (layout, geometry)
         });
         let (mut structures, buildings) = if reference.is_none() {
             (
                 connected_structures(world, origin),
-                BuildingArt::from_world(world, &world.buildings_flat(), origin),
+                BuildingArt::from_world(
+                    world,
+                    &world.buildings_flat(),
+                    origin,
+                    fortifications
+                        .as_ref()
+                        .map(|(_, geometry)| &geometry.joined_towers),
+                ),
             )
         } else {
             (Vec::new(), Vec::new())
@@ -856,6 +927,8 @@ fn spawn_authored_buildings(
     pending: Option<Res<PendingModels>>,
     server: Res<AssetServer>,
     assets: Res<Assets<Gltf>>,
+    imported_materials: Res<Assets<GltfMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     scene: Res<WorldScene>,
     palette: Res<ScenePalette>,
     mut views: ResMut<BuildingViews>,
@@ -873,7 +946,10 @@ fn spawn_authored_buildings(
         }
         _ => return,
     };
-    if model.is_some() {
+    if let Some(model) = model {
+        let texture_count =
+            crate::building_textures::prepare(model, &imported_materials, &mut images);
+        info!("Prepared filtered mipmaps for {texture_count} model textures");
         commands.insert_resource(ModelLibrary(pending.0.clone()));
     }
     views.update(
@@ -892,6 +968,7 @@ fn sync_live_buildings(
     mut views: ResMut<BuildingViews>,
     assets: Res<Assets<Gltf>>,
     library: Option<Res<ModelLibrary>>,
+    walls: Option<Res<WallViews>>,
     scene: Res<WorldScene>,
     palette: Res<ScenePalette>,
 ) {
@@ -900,7 +977,12 @@ fn sync_live_buildings(
         return;
     }
     let world = session.world();
-    let buildings = BuildingArt::from_world(world, &world.buildings_flat(), scene.ground.origin());
+    let buildings = BuildingArt::from_world(
+        world,
+        &world.buildings_flat(),
+        scene.ground.origin(),
+        walls.as_deref().map(|views| &views.joined_towers),
+    );
     let models = library.as_ref().and_then(|library| assets.get(&library.0));
     views.update(buildings, &mut commands, &palette, models);
     views.revision = Some(session.revision());
@@ -956,6 +1038,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn building_detail_stays_stable_near_the_switch_distance() {
+        let detail = BuildingDetail {
+            full: Handle::default(),
+            reduced: Handle::default(),
+            switch_distance: 180.0,
+        };
+        assert!(!detail.use_reduced(180.0_f32.powi(2), false));
+        assert!(detail.use_reduced(180.0_f32.powi(2), true));
+        assert!(detail.use_reduced(193.0_f32.powi(2), false));
+        assert!(!detail.use_reduced(167.0_f32.powi(2), true));
+    }
+
+    #[test]
     fn bridges_follow_both_banks_and_use_a_wider_cambered_stone_deck() {
         let world = World::new(1337, 0, 0);
         let mut span = [1.0, 20.0, 0.0, 0.0, 20.0, 0.0, 0.0, 4.0, 6.0, 5.0];
@@ -996,7 +1091,7 @@ mod tests {
             scene
                 .fortifications
                 .as_ref()
-                .is_some_and(|(_, walls)| !walls.is_empty())
+                .is_some_and(|(_, walls)| !walls.meshes.is_empty())
         );
         for army in [Surface::Attackers, Surface::Defenders] {
             assert!(scene.structures.iter().any(|b| b.material == army));

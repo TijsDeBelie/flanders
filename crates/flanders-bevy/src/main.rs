@@ -1,6 +1,7 @@
 mod atmosphere;
 mod backup;
 mod battle_controls;
+mod building_textures;
 mod camera;
 mod castle_editor;
 mod colour_grade;
@@ -57,6 +58,7 @@ struct Options {
     capture: Option<PathBuf>,
     siege: bool,
     software: bool,
+    full_building_detail: bool,
     placeholder_art: bool,
     inspect: bool,
     live: bool,
@@ -115,6 +117,7 @@ impl Options {
                 }
                 "--siege" => options.siege = true,
                 "--software" => options.software = true,
+                "--full-building-detail" => options.full_building_detail = true,
                 "--placeholder-art" => options.placeholder_art = true,
                 "--live" => options.live = true,
                 "--trace-replay" => options.trace_replay = true,
@@ -354,7 +357,7 @@ fn run() -> Result<(), String> {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              With no arguments or --play, play the local saved village.\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --placeholder-art, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --inspect, --trace-replay, --live, --save PATH\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -448,6 +451,7 @@ fn run() -> Result<(), String> {
         .insert_resource(scene)
         .insert_resource(scene::Graphics {
             software: options.software,
+            full_building_detail: options.full_building_detail,
         })
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .add_plugins(
