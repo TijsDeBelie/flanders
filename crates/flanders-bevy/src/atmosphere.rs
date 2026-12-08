@@ -10,6 +10,16 @@ use crate::{colour_grade::SceneExposure, session::Session};
 const DAY: u64 = 240;
 const SEASON: u64 = 10 * DAY;
 const YEAR: u64 = 4 * SEASON;
+pub(crate) const NOON_SUN: f32 = 12_400.0;
+const NOON_SKY: f32 = 560.0;
+
+pub(crate) fn noon_ambient() -> GlobalAmbientLight {
+    GlobalAmbientLight {
+        color: color(sun_at(0.5).sky),
+        brightness: NOON_SKY,
+        ..default()
+    }
+}
 
 pub struct AtmospherePlugin;
 
@@ -170,7 +180,7 @@ fn weather(
     state.cloud_light = 1.0 - night;
     **exposure = SceneExposure::from_night(night);
     light.0.color = color(daylight);
-    light.0.illuminance = (12_400.0 - warm * 3_900.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
+    light.0.illuminance = (NOON_SUN - warm * 3_900.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
     *light.1 = Transform::from_translation(ray).looking_at(Vec3::ZERO, Vec3::Y);
     let night_fog = Vec3::new(0.04, 0.06, 0.13);
     let haze = Vec3::new(0.58 + warm * 0.2, 0.67 - warm * 0.1, 0.78 - warm * 0.2)
@@ -185,7 +195,7 @@ fn weather(
     };
     ambient.color = color(sky);
     // The browser's sky environment and hemisphere light fill the faces turned away from the sun.
-    ambient.brightness = 560.0_f32.lerp(100.0, night) * (1.0 - 0.15 * rain);
+    ambient.brightness = NOON_SKY.lerp(100.0, night) * (1.0 - 0.15 * rain);
     clear.0 = fog.color;
 }
 

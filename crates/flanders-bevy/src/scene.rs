@@ -960,7 +960,7 @@ fn render_world(
     commands.spawn((
         DirectionalLight {
             color: Color::linear_rgb(1.0, 0.965, 0.9),
-            illuminance: 14_000.0,
+            illuminance: crate::atmosphere::NOON_SUN,
             shadow_maps_enabled: !graphics.software,
             ..default()
         },

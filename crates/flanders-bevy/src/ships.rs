@@ -148,16 +148,15 @@ fn launch_ships(
         };
         info!("Placed {} lake ships", voyages.len());
         for voyage in voyages {
-            let (point, direction) = voyage.route.pose(voyage.offset);
-            let heading = direction.x.atan2(direction.y);
+            let (point, _) = voyage.route.pose(voyage.offset);
             let at = point - origin;
             world.spawn((
                 WorldAssetRoot(template.clone()),
                 Transform::from_xyz(at.x, tide(0.0) + 0.12, at.y)
-                    .with_rotation(Quat::from_rotation_y(heading - std::f32::consts::FRAC_PI_2)),
+                    .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2)),
                 SailingShip {
                     voyage,
-                    heading,
+                    heading: 0.0,
                     last_time: -1.0,
                 },
             ));
@@ -170,7 +169,7 @@ fn sail_ships(
     scene: Res<WorldScene>,
     mut ships: Query<(Entity, &mut SailingShip, &mut Transform)>,
     children: Query<&Children>,
-    mut parts: Query<(&Name, &mut Transform), Without<SailingShip>>,
+    mut parts: Query<(&Name, &mut Transform), (Without<SailingShip>, Without<Mesh3d>)>,
 ) {
     let time = clock.elapsed_seconds();
     let origin = scene.ground().origin();

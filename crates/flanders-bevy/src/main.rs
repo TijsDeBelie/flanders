@@ -453,6 +453,7 @@ fn run() -> Result<(), String> {
             full_building_detail: options.full_building_detail,
         })
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
+        .insert_resource(atmosphere::noon_ambient())
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
