@@ -751,6 +751,12 @@ impl World {
     /// The map seed used by generators alongside this world.
     pub fn map_seed(&self) -> u64 { self.seed }
 
+    /// What can change a presentation of road geometry or paving, including a resurface.
+    pub fn road_render_revision(&self) -> (u64, u32, u32, u32) {
+        let tiers = self.road_tier.iter().fold(0x811c9dc5u32, |hash, &tier| (hash ^ u32::from(tier)).wrapping_mul(0x01000193));
+        (self.road_sig, self.terrain_ver, self.map_ver, tiers)
+    }
+
     /// Water pieces and whether each belongs to a carved river rather than a standing moat.
     pub fn channel_surfaces(&self) -> impl Iterator<Item = ([f32; 4], bool)> + '_ {
         self.moat_water.iter().copied().zip(self.buildings.iter()
@@ -3748,6 +3754,7 @@ impl World {
         let mut v = vec![d.x, d.y, 0.0]; for w in d.path.iter().skip(d.wi) { v.extend_from_slice(&[w.x, w.y, w.mode as f32]); } v
     }
     pub fn map_version(&self) -> u32 { self.map_ver }
+
     /// Choose what a farm does with its field: 0 always sow, 1 let it lie fallow, 2 rotate (rest when the soil is worn, sow again when it is restored). 0 ok, -1 not a farm, -2 bad mode.
     pub fn set_field_mode(&mut self, idx: u32, mode: u8) -> i32 {
         let Some(b) = self.buildings.get_mut(idx as usize) else { return -1 };

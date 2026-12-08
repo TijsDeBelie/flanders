@@ -15,6 +15,7 @@ mod orders;
 mod peer;
 mod projectiles;
 mod rain;
+mod roads;
 mod scene;
 mod session;
 mod storage;
@@ -469,7 +470,7 @@ fn run() -> Result<(), String> {
                     ..default()
                 }),
         )
-        .add_plugins(ui_fonts::UiFontsPlugin)
+        .add_plugins((ui_fonts::UiFontsPlugin, roads::RoadPlugin))
         .add_plugins((
             ground_material::GroundMaterialPlugin,
             atmosphere::AtmospherePlugin,

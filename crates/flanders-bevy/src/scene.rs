@@ -10,6 +10,7 @@ use game_core::{World, footprint_of};
 use crate::{
     grass::Clearance,
     ground_material::{self, GroundMaterial, GroundSurface},
+    roads::{self, PreparedRoads, RoadMaterial},
     session::Session,
     terrain::{Ground, RADIUS, refresh_foundations, update_lod},
     walls::{self, WallViews},
@@ -29,6 +30,7 @@ impl Plugin for ScenePlugin {
                 sync_live_buildings,
                 sync_connected_structures,
                 walls::update,
+                roads::update_roads,
             )
                 .chain(),
         );
@@ -50,6 +52,7 @@ pub struct WorldScene {
     royal: bool,
     structures: Vec<Structure>,
     fortifications: Option<(walls::Layout, Vec<(usize, Mesh)>)>,
+    roads: Option<PreparedRoads>,
     buildings: Vec<BuildingArt>,
     reference: Option<String>,
     use_models: bool,
@@ -276,7 +279,6 @@ pub(crate) enum Surface {
     Stone,
     Timber,
     Tile,
-    Road,
     Defenders,
     Attackers,
 }
@@ -354,26 +356,6 @@ fn connected_structures_with_bridges(
     bridges: &[f32],
 ) -> Vec<Structure> {
     let mut structures = Vec::new();
-    let mut add_box = |at, height, size, yaw, material| {
-        structures.push(Structure::new(at - origin, height, size, yaw, material));
-    };
-    for r in world.roads_flat().chunks_exact(6) {
-        let a = Vec2::new(r[0], r[1]);
-        let b = Vec2::new(r[2], r[3]);
-        let direction = b - a;
-        let centre = (a + b) * 0.5;
-        if direction.length_squared() < 0.01 || (centre - origin).abs().max_element() > RADIUS {
-            continue;
-        }
-        let height = world.height_at(centre.x, centre.y);
-        add_box(
-            centre,
-            height - 0.16,
-            Vec3::new(direction.length() + 0.2, 0.3, 2.4),
-            -direction.y.atan2(direction.x),
-            Surface::Road,
-        );
-    }
     for bridge in bridges.chunks_exact(10) {
         let centre = Vec2::new(bridge[1], bridge[2]);
         if (centre - origin).abs().max_element() <= RADIUS {
@@ -587,6 +569,9 @@ impl WorldScene {
     ) -> Self {
         let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
         let ground = Ground::new(world, origin);
+        let roads = reference
+            .is_none()
+            .then(|| PreparedRoads::from_world(world, &ground));
         let fortifications = reference.is_none().then(|| {
             let layout = walls::Layout::from_world(world);
             let meshes = layout.meshes(world, origin);
@@ -620,6 +605,7 @@ impl WorldScene {
             royal: !world.royal_status().is_empty(),
             structures,
             fortifications,
+            roads,
             buildings,
             reference,
             use_models,
@@ -746,7 +732,7 @@ pub(crate) fn live_troop_poses(world: &World) -> Vec<Option<TroopPose>> {
 #[derive(Resource)]
 pub(crate) struct ScenePalette {
     pub unit_box: Handle<Mesh>,
-    pub surfaces: [Handle<StandardMaterial>; 6],
+    pub surfaces: [Handle<StandardMaterial>; 5],
 }
 
 fn render_world(
@@ -758,6 +744,7 @@ fn render_world(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut ground_materials: ResMut<Assets<GroundMaterial>>,
     mut water_materials: ResMut<Assets<WaterMaterial>>,
+    mut road_materials: ResMut<Assets<RoadMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let terrain = ground_materials.add(ground_material::material(
@@ -785,6 +772,17 @@ fn render_world(
         );
     }
     commands.insert_resource(GroundSurface(terrain));
+    if let Some(roads) = scene.roads.take() {
+        let views = roads.spawn(
+            &scene.ground,
+            &mut commands,
+            &mut meshes,
+            &mut road_materials,
+            &mut images,
+        );
+        commands.insert_resource(views);
+    }
+
     if let Some((layout, geometry)) = scene.fortifications.take() {
         let views = WallViews::spawn(layout, geometry, &mut commands, &mut meshes, &mut materials);
         commands.insert_resource(views);
@@ -793,7 +791,6 @@ fn render_world(
         Color::srgb(0.53, 0.50, 0.44),
         Color::srgb(0.36, 0.26, 0.18),
         Color::srgb(0.32, 0.19, 0.15),
-        Color::srgb(0.39, 0.34, 0.26),
         Color::srgb(0.87, 0.64, 0.22),
         Color::srgb(0.55, 0.13, 0.12),
     ]

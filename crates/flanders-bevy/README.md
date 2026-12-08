@@ -42,6 +42,8 @@ Place moat pieces from **Defence** and river pieces from **Land**. Click for one
 
 Choose **Bridge** under **Defence** and click near water to find a crossing. The span determines the cost. Select the deck to upgrade the bridge.
 
+Roads use terrain-following ribbons with the browser's four surfaces, faded verges, and gradual paving transitions. The native icon and road textures are embedded. The scripts `web/tools/bevy-icons.mjs` and `web/tools/bevy-road-textures.mjs` regenerate them from the browser game.
+
 Select a workplace to adjust or pause its staffing, or return it to automatic allocation. The inspector also shows field fertility and crop rotation, and lets you switch a smokehouse between fish and meat.
 
 When the village asks for a decision, the panel shows its deadline and the same options as the browser. The reeve's proposed focus includes its cost and effect. Royal demands appear in the Crown chapter of the Realm panel.
