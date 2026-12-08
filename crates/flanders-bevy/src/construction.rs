@@ -2,7 +2,8 @@
 
 use bevy::{
     input::{
-        InputSystems,
+        ButtonState, InputSystems,
+        keyboard::KeyboardInput,
         mouse::{AccumulatedMouseScroll, MouseScrollUnit},
     },
     prelude::*,
@@ -30,6 +31,10 @@ const INK: Color = Color::srgb_u8(238, 224, 193);
 const PANEL: Color = Color::srgb_u8(46, 37, 26);
 const BUTTON: Color = Color::srgb_u8(67, 55, 39);
 const ACTIVE: Color = Color::srgb_u8(100, 79, 45);
+const PAPER: Color = Color::srgb_u8(239, 228, 200);
+const PAPER_EDGE: Color = Color::srgb_u8(205, 185, 141);
+const PAPER_INK: Color = Color::srgb_u8(56, 40, 26);
+const GOLD: Color = Color::srgb_u8(217, 181, 106);
 const RESOURCES: [&str; 17] = [
     "Wood",
     "Planks",
@@ -60,6 +65,7 @@ const CATEGORIES: [&str; 8] = [
     "Roads",
 ];
 const LAND_CATEGORY: u8 = 6;
+const ALL_CATEGORIES: u8 = u8::MAX;
 pub(crate) const PAINT_NAMES: [&str; 9] = [
     "Erase paint",
     "Lush grass",
@@ -77,6 +83,7 @@ struct Definition {
     id: u8,
     cat: u8,
     name: String,
+    desc: String,
     cost: Vec<(usize, i32)>,
     #[serde(rename = "maxTier")]
     max_tier: u8,
@@ -88,6 +95,8 @@ pub(crate) struct ConstructionMenu {
     open: bool,
     pointer_over: bool,
     category: u8,
+    query: String,
+    searching: bool,
     guide: Guide,
     army: ArmyMenu,
 }
@@ -107,6 +116,7 @@ impl ConstructionMenu {
 
     fn close_panels(&mut self) {
         self.open = false;
+        self.searching = false;
         self.guide.open = false;
         self.army.open = false;
     }
@@ -148,7 +158,9 @@ impl Plugin for ConstructionPlugin {
                 .expect("valid building catalog"),
             open: false,
             pointer_over: false,
-            category: 0,
+            category: ALL_CATEGORIES,
+            query: String::new(),
+            searching: false,
             guide: Guide::load(),
             army: ArmyMenu::load(),
         })
@@ -181,7 +193,13 @@ struct PalettePanel;
 #[derive(Component)]
 struct PaletteEntries;
 #[derive(Component)]
-struct StockStrip;
+enum StockStrip {
+    Date,
+    Resource(usize),
+    Population,
+    Army,
+    Happiness,
+}
 #[derive(Component)]
 struct Inspector;
 #[derive(Component)]
@@ -204,6 +222,7 @@ pub(crate) enum WorkerOrder {
 #[derive(Clone, Copy, Component)]
 enum Action {
     Toggle,
+    Search,
     Category(u8),
     Select(u8),
     Paint(u8),
@@ -226,23 +245,88 @@ enum Action {
 }
 
 #[derive(Component)]
-struct Entry(u8);
+struct Entry(u8, String);
+
+#[derive(Component)]
+struct CatalogQuery;
 
 fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
+    let paper = matches!(
+        action,
+        Action::Category(_)
+            | Action::Select(_)
+            | Action::Paint(_)
+            | Action::PlantTrees
+            | Action::LevelGround
+            | Action::Search
+    );
     parent.spawn((
         Node {
             padding: UiRect::axes(Val::Px(9.0), Val::Px(6.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            flex_grow: if paper && !matches!(action, Action::Category(_)) {
+                1.0
+            } else {
+                0.0
+            },
             ..default()
         },
         Interaction::None,
         FocusPolicy::Block,
-        BackgroundColor(BUTTON),
+        BorderColor::all(if paper {
+            PAPER_EDGE
+        } else {
+            Color::srgb_u8(107, 85, 54)
+        }),
+        BackgroundColor(if paper { PAPER } else { BUTTON }),
         action,
         children![(
             Text::new(text),
             TextFont::from_font_size(15.0),
-            TextColor(INK)
+            TextColor(if paper { PAPER_INK } else { INK })
         )],
+    ));
+}
+
+fn building_card(
+    parent: &mut ChildSpawnerCommands,
+    definition: &Definition,
+    detail: String,
+    fonts: &UiFonts,
+) {
+    parent.spawn((
+        Node {
+            flex_grow: 1.0,
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(4.0),
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            ..default()
+        },
+        Interaction::None,
+        FocusPolicy::Block,
+        Action::Select(definition.id),
+        BorderColor::all(PAPER_EDGE),
+        BackgroundColor(PAPER),
+        children![
+            (
+                Text::new(definition.name.clone()),
+                TextFont::from_font_size(17.0).with_font(fonts.roman.clone()),
+                TextColor(PAPER_INK)
+            ),
+            (
+                Text::new(definition.desc.clone()),
+                TextFont::from_font_size(13.0),
+                TextColor(Color::srgb_u8(110, 90, 67))
+            ),
+            (
+                Text::new(detail),
+                TextFont::from_font_size(13.0),
+                TextColor(PAPER_INK)
+            ),
+        ],
     ));
 }
 
@@ -255,20 +339,72 @@ fn layout(
     if !session.is_some_and(|session| session.is_village()) {
         return;
     }
-    commands.spawn((
-        StockStrip,
-        Text::new(""),
-        TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
-        TextColor(INK),
-        BackgroundColor(PANEL),
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(18.0),
-            top: Val::Px(16.0),
-            padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
-            ..default()
-        },
-    ));
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::ZERO,
+                right: Val::ZERO,
+                top: Val::ZERO,
+                padding: UiRect {
+                    left: Val::Px(14.0),
+                    right: Val::Px(66.0),
+                    top: Val::Px(8.0),
+                    bottom: Val::Px(8.0),
+                },
+                column_gap: Val::Px(14.0),
+                row_gap: Val::Px(6.0),
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba_u8(29, 22, 15, 235)),
+            ZIndex(2),
+        ))
+        .with_children(|bar| {
+            bar.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                ..default()
+            })
+            .with_children(|brand| {
+                brand.spawn((
+                    Text::new("Flanders"),
+                    TextFont::from_font_size(25.0).with_font(fonts.display.clone()),
+                    TextColor(GOLD),
+                ));
+                brand.spawn((
+                    StockStrip::Date,
+                    Text::new(""),
+                    TextFont::from_font_size(13.0).with_font(fonts.roman.clone()),
+                    TextColor(INK),
+                ));
+            });
+            for stock in [
+                StockStrip::Resource(0),
+                StockStrip::Resource(1),
+                StockStrip::Resource(2),
+                StockStrip::Resource(10),
+                StockStrip::Resource(8),
+                StockStrip::Population,
+                StockStrip::Army,
+                StockStrip::Happiness,
+            ] {
+                bar.spawn((
+                    stock,
+                    Text::new(""),
+                    TextFont::from_font_size(15.0).with_font(fonts.roman.clone()),
+                    TextColor(INK),
+                    BackgroundColor(Color::srgb_u8(42, 32, 23)),
+                    BorderColor::all(Color::srgb_u8(77, 61, 41)),
+                    Node {
+                        padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        ..default()
+                    },
+                ));
+            }
+        });
     commands
         .spawn((
             Node {
@@ -377,17 +513,19 @@ fn layout(
             PalettePanel,
             Interaction::None,
             FocusPolicy::Block,
-            BackgroundColor(PANEL),
+            BackgroundColor(PAPER),
+            BorderColor::all(PAPER_EDGE),
             ZIndex(1),
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(18.0),
-                bottom: Val::Px(56.0),
-                width: Val::Px(370.0),
+                right: Val::Px(14.0),
+                top: Val::Px(66.0),
+                bottom: Val::Px(14.0),
+                width: Val::Px(372.0),
                 max_width: Val::Percent(88.0),
-                max_height: Val::Percent(76.0),
-                padding: UiRect::all(Val::Px(10.0)),
-                row_gap: Val::Px(10.0),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                overflow: Overflow::clip(),
                 flex_direction: FlexDirection::Column,
                 display: Display::None,
                 ..default()
@@ -395,13 +533,56 @@ fn layout(
         ))
         .with_children(|panel| {
             panel
+                .spawn((
+                    Node {
+                        min_height: Val::Px(40.0),
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::horizontal(Val::Px(14.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb_u8(47, 37, 27)),
+                ))
+                .with_children(|tabs| {
+                    tabs.spawn((
+                        Text::new("Build"),
+                        TextFont::from_font_size(19.0).with_font(fonts.display.clone()),
+                        TextColor(GOLD),
+                    ));
+                    button(tabs, "Military".into(), Action::ArmyToggle);
+                    button(tabs, "Realm".into(), Action::RealmToggle);
+                    button(tabs, "›".into(), Action::Toggle);
+                });
+            panel.spawn((
+                Node {
+                    margin: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                    padding: UiRect::axes(Val::Px(9.0), Val::Px(7.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    ..default()
+                },
+                Interaction::None,
+                FocusPolicy::Block,
+                Action::Search,
+                BorderColor::all(PAPER_EDGE),
+                BackgroundColor(Color::srgb_u8(248, 240, 216)),
+                children![(
+                    CatalogQuery,
+                    Text::new("Search buildings or tools…"),
+                    TextFont::from_font_size(16.0),
+                    TextColor(PAPER_INK)
+                )],
+            ));
+            panel
                 .spawn(Node {
                     flex_wrap: FlexWrap::Wrap,
                     column_gap: Val::Px(5.0),
                     row_gap: Val::Px(5.0),
+                    padding: UiRect::all(Val::Px(12.0)),
                     ..default()
                 })
                 .with_children(|buttons| {
+                    button(buttons, "All".into(), Action::Category(ALL_CATEGORIES));
                     for (category, label) in CATEGORIES.iter().enumerate() {
                         if category as u8 == LAND_CATEGORY
                             || menu
@@ -418,6 +599,8 @@ fn layout(
                     PaletteEntries,
                     Node {
                         flex_grow: 1.0,
+                        min_height: Val::ZERO,
+                        padding: UiRect::all(Val::Px(12.0)),
                         flex_direction: FlexDirection::Column,
                         row_gap: Val::Px(4.0),
                         overflow: Overflow::scroll_y(),
@@ -425,40 +608,43 @@ fn layout(
                     },
                 ))
                 .with_children(|entries| {
-                    for definition in menu
+                    let mut catalog: Vec<_> = menu
                         .definitions
                         .iter()
                         .filter(|definition| available(definition.id))
-                    {
+                        .collect();
+                    catalog.sort_by_key(|definition| (definition.cat, definition.id));
+                    for definition in catalog {
                         let cost = definition
                             .cost
                             .iter()
                             .map(|(resource, count)| format!("{count} {}", RESOURCES[*resource]))
                             .collect::<Vec<_>>()
                             .join(", ");
-                        let name = &definition.name;
-                        let label = if definition.id == 38 {
-                            format!("{name}\nCost depends on span")
-                        } else if cost.is_empty() {
-                            name.clone()
+                        let detail = if definition.id == 38 {
+                            "Cost depends on span".into()
                         } else {
-                            format!("{name}\n{cost}")
+                            cost
                         };
                         entries
                             .spawn((
-                                Entry(definition.cat),
+                                Entry(
+                                    definition.cat,
+                                    format!("{} {} {detail}", definition.name, definition.desc)
+                                        .to_lowercase(),
+                                ),
                                 Node {
                                     display: Display::None,
                                     flex_shrink: 0.0,
                                     ..default()
                                 },
                             ))
-                            .with_children(|row| button(row, label, Action::Select(definition.id)));
+                            .with_children(|row| building_card(row, definition, detail, &fonts));
                     }
                     for (kind, name) in PAINT_NAMES.iter().enumerate() {
                         entries
                             .spawn((
-                                Entry(LAND_CATEGORY),
+                                Entry(LAND_CATEGORY, name.to_lowercase()),
                                 Node {
                                     display: Display::None,
                                     flex_shrink: 0.0,
@@ -471,7 +657,7 @@ fn layout(
                     }
                     entries
                         .spawn((
-                            Entry(LAND_CATEGORY),
+                            Entry(LAND_CATEGORY, "plant trees saplings".into()),
                             Node {
                                 display: Display::None,
                                 flex_shrink: 0.0,
@@ -487,7 +673,7 @@ fn layout(
                         });
                     entries
                         .spawn((
-                            Entry(LAND_CATEGORY),
+                            Entry(LAND_CATEGORY, "level ground height".into()),
                             Node {
                                 display: Display::None,
                                 flex_shrink: 0.0,
@@ -508,6 +694,7 @@ fn available(id: u8) -> bool {
 
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
+    mut keyboard: MessageReader<KeyboardInput>,
     help: Res<HelpState>,
     mut menu: ResMut<ConstructionMenu>,
     areas: Query<
@@ -537,17 +724,50 @@ fn input(
         menu.pointer_over = pointer_over;
     }
     if help.captures_input() {
+        keyboard.clear();
         if help.is_open() && menu.is_open() {
             menu.close_panels();
         }
         return;
+    }
+    if menu.open && menu.searching {
+        for event in keyboard
+            .read()
+            .filter(|event| event.state == ButtonState::Pressed)
+        {
+            match event.key_code {
+                KeyCode::Escape => {
+                    menu.query.clear();
+                    menu.searching = false;
+                }
+                KeyCode::Enter => menu.searching = false,
+                KeyCode::Backspace => {
+                    menu.query.pop();
+                }
+                _ => {
+                    if let Some(text) = &event.text {
+                        let left = 80usize.saturating_sub(menu.query.chars().count());
+                        menu.query.extend(
+                            text.chars()
+                                .filter(|character| !character.is_control())
+                                .take(left),
+                        );
+                    }
+                }
+            }
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            return;
+        }
+    } else {
+        keyboard.clear();
     }
     for (key, action) in [
         (KeyCode::KeyB, Action::Toggle),
         (KeyCode::KeyG, Action::RealmToggle),
         (KeyCode::KeyM, Action::ArmyToggle),
     ] {
-        if keys.just_pressed(key) {
+        if !menu.searching && keys.just_pressed(key) {
             menu.toggle(action, session);
             return;
         }
@@ -577,30 +797,33 @@ fn input(
             continue;
         }
         match action {
+            Some(Action::Search) => menu.searching = true,
             Some(action @ (Action::Toggle | Action::RealmToggle | Action::ArmyToggle)) => {
                 menu.toggle(*action, session)
             }
             Some(Action::Category(category)) => {
                 menu.category = *category;
+                menu.query.clear();
+                menu.searching = false;
                 if let Some(scroll) = scroll.as_mut() {
                     scroll.0.0.y = 0.0;
                 }
             }
             Some(Action::Select(kind)) => {
                 session.choose_building(*kind);
-                menu.open = false;
+                menu.close_panels();
             }
             Some(Action::Paint(kind)) => {
                 session.choose_paint(*kind);
-                menu.open = false;
+                menu.close_panels();
             }
             Some(Action::PlantTrees) => {
                 session.choose_planting();
-                menu.open = false;
+                menu.close_panels();
             }
             Some(Action::LevelGround) => {
                 session.choose_levelling();
-                menu.open = false;
+                menu.close_panels();
             }
             Some(Action::Upgrade) => session.upgrade_building(),
             Some(Action::Repair) => session.repair_building(),
@@ -632,6 +855,7 @@ fn update_palette(
     panel: Option<Single<&mut Node, With<PalettePanel>>>,
     mut entries: Query<(&Entry, &mut Node), Without<PalettePanel>>,
     mut buttons: Query<(&Action, &Interaction, &mut BackgroundColor)>,
+    search: Option<Single<&mut Text, With<CatalogQuery>>>,
 ) {
     if let Some(mut panel) = panel.filter(|_| menu.is_changed()) {
         panel.display = if menu.open {
@@ -639,8 +863,23 @@ fn update_palette(
         } else {
             Display::None
         };
+        let query = menu.query.to_lowercase();
+        if let Some(mut search) = search {
+            search.0 = if query.is_empty() && !menu.searching {
+                "Search buildings or tools…".into()
+            } else if menu.searching {
+                format!("{}▏", menu.query)
+            } else {
+                menu.query.clone()
+            };
+        }
         for (entry, mut node) in &mut entries {
-            node.display = if menu.category == entry.0 {
+            let visible = if query.trim().is_empty() {
+                menu.category == ALL_CATEGORIES || menu.category == entry.0
+            } else {
+                query.split_whitespace().all(|word| entry.1.contains(word))
+            };
+            node.display = if visible {
                 Display::Flex
             } else {
                 Display::None
@@ -656,6 +895,27 @@ fn update_palette(
         };
         let next = if matches!(action, Action::Choose(_)) {
             village_choices::button_color(*interaction)
+        } else if matches!(action, Action::Search) {
+            Color::srgb_u8(248, 240, 216)
+        } else if matches!(action, Action::Select(_)) {
+            if *interaction != Interaction::None {
+                Color::srgb_u8(248, 240, 216)
+            } else {
+                Color::srgb_u8(243, 233, 205)
+            }
+        } else if matches!(
+            action,
+            Action::Category(_)
+                | Action::Select(_)
+                | Action::Paint(_)
+                | Action::PlantTrees
+                | Action::LevelGround
+        ) {
+            if selected || *interaction != Interaction::None {
+                Color::srgb_u8(248, 240, 216)
+            } else {
+                Color::srgb_u8(228, 213, 176)
+            }
         } else if selected || *interaction != Interaction::None {
             ACTIVE
         } else {
@@ -669,29 +929,30 @@ fn update_palette(
 
 fn update_stocks(
     session: Option<NonSend<Session>>,
-    label: Option<Single<&mut Text, With<StockStrip>>>,
+    mut labels: Query<(&StockStrip, &mut Text)>,
     mut revision: Local<Option<u64>>,
 ) {
-    let (Some(session), Some(mut label)) = (session, label) else {
-        return;
-    };
+    let Some(session) = session else { return };
     if *revision == Some(session.revision()) {
         return;
     }
     *revision = Some(session.revision());
     let world = session.world();
     let stocks = world.stocks();
-    label.0 = format!(
-        "Day {} | Pop {}/{} | Wood {} | Planks {} | Stone {} | Grain {} | Gold {}",
-        world.tick() / game_core::DAY + 1,
-        world.population(),
-        world.capacity(),
-        stocks[0],
-        stocks[1],
-        stocks[2],
-        stocks[10],
-        stocks[8],
-    );
+    let day = world.tick() / game_core::DAY;
+    for (stock, mut text) in &mut labels {
+        text.0 = match *stock {
+            StockStrip::Date => format!(
+                "Day {} · {}",
+                day + 1,
+                ["Spring", "Summer", "Autumn", "Winter"][world.season() as usize]
+            ),
+            StockStrip::Resource(index) => format!("{} {}", RESOURCES[index], stocks[index]),
+            StockStrip::Population => format!("Pop {}/{}", world.population(), world.capacity()),
+            StockStrip::Army => format!("Army {}", world.army().into_iter().sum::<u32>()),
+            StockStrip::Happiness => format!("Joy {}", world.happiness()),
+        };
+    }
 }
 
 type InspectionState = (u64, Option<crate::session::BuildingKey>, &'static str, bool);

@@ -14,6 +14,22 @@ var<uniform> map_offset: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103)
 var<uniform> autumn: f32;
 
+fn snow_hash(point: vec2<f32>) -> f32 {
+    var p = fract(point * vec2(127.1, 311.7));
+    p += vec2(dot(p, p + vec2(19.19)));
+    return fract(p.x * p.y);
+}
+
+fn snow_noise(point: vec2<f32>) -> f32 {
+    let cell = floor(point);
+    let f = smoothstep(vec2(0.0), vec2(1.0), fract(point));
+    return mix(
+        mix(snow_hash(cell), snow_hash(cell + vec2(1.0, 0.0)), f.x),
+        mix(snow_hash(cell + vec2(0.0, 1.0)), snow_hash(cell + vec2(1.0, 1.0)), f.x),
+        f.y,
+    );
+}
+
 @fragment
 fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(vertex, front);
@@ -72,11 +88,12 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         }
     }
     if snow > 0.001 {
-        let flecks = broad.r * 0.6 + middle.g * 0.4;
-        let incline = smoothstep(0.38, 0.62, upward + (flecks - 0.5) * 0.3);
+        let flecks = snow_noise(ground * 0.45) * 0.6 + snow_noise(ground * 2.3 + vec2(7.0)) * 0.4;
+        let incline = smoothstep(0.38, 0.62, pbr.N.y + (flecks - 0.5) * 0.3);
         let cover = incline * smoothstep(0.0, 0.35, snow - (1.0 - flecks) * 0.45 + 0.2)
             * (0.86 + 0.14 * smoothstep(0.25, 0.5, flecks));
-        let snow_color = vec3(0.95, 0.96, 0.98) * (0.93 + 0.09 * flecks);
+        let baked_tone = mix(1.0, dot(vertex.color.rgb, vec3(0.333)), 0.55);
+        let snow_color = vec3(0.95, 0.96, 0.98) * (0.93 + 0.09 * flecks) * baked_tone;
         color = mix(color, snow_color, cover);
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.7, cover);
     }

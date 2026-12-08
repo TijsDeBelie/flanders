@@ -105,20 +105,23 @@ fn spawn_help(mut commands: Commands, benchmark: Option<Res<Benchmark>>) {
         HelpButton,
         Node {
             position_type: PositionType::Absolute,
-            right: Val::Px(16.0),
-            top: Val::Px(16.0),
-            width: Val::Px(44.0),
-            height: Val::Px(44.0),
+            right: Val::Px(14.0),
+            top: Val::Px(10.0),
+            width: Val::Px(34.0),
+            height: Val::Px(34.0),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             ..default()
         },
         BackgroundColor(panel_color),
-        ZIndex(2),
+        BorderColor::all(Color::srgb_u8(107, 85, 54)),
+        ZIndex(3),
         AccessibleLabel("Open the glossary".into()),
         children![(
             Text::new("?"),
-            TextFont::from_font_size(24.0),
+            TextFont::from_font_size(20.0),
             TextColor(ink)
         )],
     ));
@@ -137,7 +140,7 @@ fn spawn_help(mut commands: Commands, benchmark: Option<Res<Benchmark>>) {
             ..default()
         },
         BackgroundColor(panel_color),
-        ZIndex(1),
+        ZIndex(4),
         children![
             (
                 Text::new("Feudal glossary"),

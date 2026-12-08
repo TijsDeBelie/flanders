@@ -69,6 +69,8 @@ Export the visual reference from the same snapshot and install the model library
 
 ## Compare the existing artwork
 
+Live play requires the original building and tree library. Set `FLANDERS_ASSETS` to an exported asset directory, or launch the standalone package with its adjacent `assets` directory. The `--placeholder-art` flag is for inspecting geometry without the library.
+
 The art exporter is a development tool. It uses the browser game's own building models, wall graph, road geometry, bridges and painted material maps. Bevy loads the resulting glTF file natively.
 
 1. Save a fixed input with `cargo run -p flanders-bevy --release -- --siege --inspect --write-snapshot royal-siege.snapshot`.

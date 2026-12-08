@@ -247,7 +247,10 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
     contents.set(key, scene);
   };
   for (const def of JSON.parse(catalog()) as { id: number; maxTier: number }[]) {
-    for (let tier = 0; tier <= def.maxTier; tier++) add(def.id, tier, 0, 0, false);
+    const variants = [0, 1, 3, 15, 26].includes(def.id) ? 4 : 1;
+    for (let tier = 0; tier <= def.maxTier; tier++) {
+      for (let variant = 0; variant < variants; variant++) add(def.id, tier, 0, variant, false);
+    }
   }
   const flat = world.buildings_flat(), options = world.options_flat(), health = world.building_health();
   for (let i = 0; i < flat.length / 10; i++) {

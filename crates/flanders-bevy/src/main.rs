@@ -55,6 +55,7 @@ struct Options {
     capture: Option<PathBuf>,
     siege: bool,
     software: bool,
+    placeholder_art: bool,
     inspect: bool,
     live: bool,
     trace_replay: bool,
@@ -112,6 +113,7 @@ impl Options {
                 }
                 "--siege" => options.siege = true,
                 "--software" => options.software = true,
+                "--placeholder-art" => options.placeholder_art = true,
                 "--live" => options.live = true,
                 "--trace-replay" => options.trace_replay = true,
                 "--advance" => {
@@ -322,7 +324,12 @@ fn asset_directory() -> Result<PathBuf, String> {
         && let Some(parent) = exe.parent()
         && parent.join("assets").is_dir()
     {
-        return Ok(parent.join("assets"));
+        let adjacent = parent.join("assets");
+        if adjacent.join(scene::MODEL_LIBRARY).is_file()
+            || !cwd.join("assets").join(scene::MODEL_LIBRARY).is_file()
+        {
+            return Ok(adjacent);
+        }
     }
     Ok(cwd.join("assets"))
 }
@@ -332,7 +339,10 @@ fn run() -> Result<(), String> {
     if let Some(result) = peer::dispatch(&arguments) {
         return result;
     }
-    if arguments.first().is_some_and(|argument| argument == "--edit-castle") {
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "--edit-castle")
+    {
         return match arguments.as_slice() {
             [_, path] => castle_editor::run(PathBuf::from(path)),
             _ => Err("Usage: flanders-bevy --edit-castle PATH".into()),
@@ -342,7 +352,7 @@ fn run() -> Result<(), String> {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              With no arguments or --play, play the local saved village.\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --placeholder-art, --inspect, --trace-replay, --live, --save PATH\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -391,6 +401,13 @@ fn run() -> Result<(), String> {
         println!("reference={path}");
     }
     let use_models = assets.join(scene::MODEL_LIBRARY).is_file();
+    if options.live && !options.inspect && !use_models && !options.placeholder_art {
+        return Err(format!(
+            "The original building and tree library is missing at {}. Install the packaged assets, or set FLANDERS_ASSETS to the directory containing {}. Use --placeholder-art for geometry debugging.",
+            assets.join(scene::MODEL_LIBRARY).display(),
+            scene::MODEL_LIBRARY,
+        ));
+    }
     let mut scene = scene::WorldScene::from_world(&world, reference, !options.live, use_models);
     if !options.inspect {
         scene.extend_horizon(&world);

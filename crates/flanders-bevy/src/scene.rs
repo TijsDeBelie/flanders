@@ -103,18 +103,23 @@ impl BuildingArt {
     }
 
     fn select<'a>(&self, models: &'a Gltf) -> Option<&'a Handle<WorldAsset>> {
-        let exact = format!(
-            "building-{}-{}-{}-{}-{}",
-            self.kind,
-            self.tier,
-            self.options,
-            self.variant,
-            u8::from(self.damaged),
-        );
-        models.named_scenes.get(exact.as_str()).or_else(|| {
-            let default = format!("building-{}-{}-0-0-0", self.kind, self.tier);
-            models.named_scenes.get(default.as_str())
-        })
+        let damage = u8::from(self.damaged);
+        for (options, variant, damaged) in [
+            (self.options, self.variant, damage),
+            (self.options, self.variant, 0),
+            (self.options, 0, 0),
+            (0, self.variant, 0),
+            (0, 0, 0),
+        ] {
+            let name = format!(
+                "building-{}-{}-{options}-{variant}-{damaged}",
+                self.kind, self.tier
+            );
+            if let Some(model) = models.named_scenes.get(name.as_str()) {
+                return Some(model);
+            }
+        }
+        None
     }
 
     fn spawn(
