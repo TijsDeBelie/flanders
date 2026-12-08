@@ -1,0 +1,527 @@
+mod atmosphere;
+mod backup;
+mod battle_controls;
+mod building_surfaces;
+mod building_textures;
+mod camera;
+mod castle_editor;
+mod colour_grade;
+mod construction;
+mod deposits;
+mod forest;
+mod grass;
+mod ground_material;
+mod harbor;
+mod help;
+mod journal;
+mod minimap;
+mod orders;
+mod peer;
+mod projectiles;
+mod rain;
+mod roads;
+mod scene;
+mod session;
+mod ships;
+mod sky;
+mod storage;
+mod terrain;
+mod ui_fonts;
+mod walls;
+mod water;
+
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Instant,
+};
+
+use bevy::{asset::AssetPlugin, prelude::*, window::PresentMode};
+use game_core::{World, village_sites};
+
+const DEFAULT_SEED: u64 = 1337;
+
+#[derive(Default)]
+struct Options {
+    play: bool,
+    seed: Option<u64>,
+    village: Option<usize>,
+    snapshot: Option<PathBuf>,
+    backup: Option<PathBuf>,
+    backup_key: Option<String>,
+    layout: Option<PathBuf>,
+    orders: Option<PathBuf>,
+    record_orders: Option<PathBuf>,
+    reference: Option<String>,
+    write_snapshot: Option<PathBuf>,
+    save: Option<PathBuf>,
+    advance: u32,
+    benchmark_frames: Option<usize>,
+    benchmark_warmup: Option<usize>,
+    capture: Option<PathBuf>,
+    siege: bool,
+    software: bool,
+    full_building_detail: bool,
+    placeholder_art: bool,
+    inspect: bool,
+    live: bool,
+    trace_replay: bool,
+}
+
+impl Options {
+    fn parse(arguments: Vec<String>) -> Result<Option<Self>, String> {
+        let mut options = Self {
+            play: arguments.is_empty(),
+            ..Self::default()
+        };
+        let mut args = arguments.into_iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(None),
+                "--play" => options.play = true,
+                "--seed" => {
+                    let seed = args.next().ok_or("--seed needs a number")?;
+                    options.seed = Some(seed.parse().map_err(|_| "invalid seed")?);
+                }
+                "--village" => {
+                    let site = args.next().ok_or("--village needs a site index")?;
+                    options.village = Some(site.parse().map_err(|_| "invalid site index")?);
+                }
+                "--snapshot" => {
+                    options.snapshot = Some(args.next().ok_or("--snapshot needs a path")?.into());
+                }
+                "--import-backup" => {
+                    options.backup =
+                        Some(args.next().ok_or("--import-backup needs a path")?.into());
+                }
+                "--backup-key" => {
+                    options.backup_key =
+                        Some(args.next().ok_or("--backup-key needs a storage key")?);
+                }
+                "--layout" => {
+                    options.layout = Some(args.next().ok_or("--layout needs a JSON path")?.into());
+                }
+                "--orders" => {
+                    options.orders = Some(args.next().ok_or("--orders needs a path")?.into());
+                }
+                "--record-orders" => {
+                    options.record_orders =
+                        Some(args.next().ok_or("--record-orders needs a path")?.into());
+                }
+                "--reference" => {
+                    options.reference = Some(args.next().ok_or("--reference needs an asset path")?);
+                }
+                "--write-snapshot" => {
+                    options.write_snapshot =
+                        Some(args.next().ok_or("--write-snapshot needs a path")?.into());
+                }
+                "--save" => {
+                    options.save = Some(args.next().ok_or("--save needs a path")?.into());
+                }
+                "--siege" => options.siege = true,
+                "--software" => options.software = true,
+                "--full-building-detail" => options.full_building_detail = true,
+                "--placeholder-art" => options.placeholder_art = true,
+                "--live" => options.live = true,
+                "--trace-replay" => options.trace_replay = true,
+                "--advance" => {
+                    let ticks = args.next().ok_or("--advance needs a tick count")?;
+                    options.advance = ticks
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|&n| n <= 10_000)
+                        .ok_or("invalid tick count")?;
+                }
+                "--benchmark" => {
+                    let frames = args.next().ok_or("--benchmark needs a frame count")?;
+                    options.benchmark_frames = Some(
+                        frames
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|n| (1..=100_000).contains(n))
+                            .ok_or("invalid benchmark frame count")?,
+                    );
+                }
+                "--warmup" => {
+                    let frames = args.next().ok_or("--warmup needs a frame count")?;
+                    options.benchmark_warmup = Some(
+                        frames
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&n| n <= 10_000)
+                            .ok_or("invalid warmup frame count")?,
+                    );
+                }
+                "--capture" => {
+                    let path = PathBuf::from(args.next().ok_or("--capture needs a PNG path")?);
+                    if path.extension().and_then(|ext| ext.to_str()) != Some("png") {
+                        return Err("--capture needs a .png output path".into());
+                    }
+                    options.capture = Some(path);
+                }
+                "--inspect" => options.inspect = true,
+                _ => return Err(format!("unknown option {arg}")),
+            }
+        }
+        if options.play {
+            options.select_local_campaign()?;
+        }
+        if options.snapshot.is_some()
+            && (options.seed.is_some()
+                || options.siege
+                || options.village.is_some()
+                || options.layout.is_some())
+        {
+            return Err("choose a generated city or an existing snapshot".into());
+        }
+        if options.siege && options.village.is_some() {
+            return Err("--siege needs the Royal City".into());
+        }
+        if options.layout.is_some() && options.village.is_some() {
+            return Err("--layout needs the Royal City".into());
+        }
+        if options.backup.is_some()
+            && (options.snapshot.is_some()
+                || options.seed.is_some()
+                || options.siege
+                || options.village.is_some()
+                || options.layout.is_some())
+        {
+            return Err("--import-backup already selects the village source".into());
+        }
+        if options.backup.is_none() && options.backup_key.is_some() {
+            return Err("--backup-key needs --import-backup".into());
+        }
+        if options.live && (options.reference.is_some() || options.inspect) {
+            return Err("live mode requires an interactive scene built from the world".into());
+        }
+        if options.save.is_some() && !options.live {
+            return Err("--save needs --live".into());
+        }
+        if options.record_orders.is_some() && !options.live {
+            return Err("--record-orders needs --live".into());
+        }
+        if let (Some(journal), Some(snapshot)) = (&options.record_orders, &options.save)
+            && [snapshot.clone(), storage::previous_checkpoint(snapshot)]
+                .iter()
+                .any(|slot| {
+                    journal == slot
+                        || output_slot(journal).is_some_and(|path| output_slot(slot) == Some(path))
+                })
+        {
+            return Err("The order journal and snapshot need different paths".into());
+        }
+        if options.benchmark_frames.is_none()
+            && (options.capture.is_some() || options.benchmark_warmup.is_some())
+        {
+            return Err("--capture and --warmup need --benchmark".into());
+        }
+        Ok(Some(options))
+    }
+
+    fn select_local_campaign(&mut self) -> Result<(), String> {
+        if self.seed.is_some()
+            || self.village.is_some()
+            || self.snapshot.is_some()
+            || self.layout.is_some()
+            || self.backup.is_some()
+            || self.siege
+            || self.benchmark_frames.is_some()
+            || self.reference.is_some()
+        {
+            return Err("--play uses the saved local village or starts a new one".into());
+        }
+        let path = self
+            .save
+            .take()
+            .or_else(storage::default_campaign_path)
+            .ok_or("Could not locate the native data directory. Supply --save PATH.")?;
+        if path.try_exists().map_err(|error| error.to_string())?
+            || storage::previous_checkpoint(&path)
+                .try_exists()
+                .map_err(|error| error.to_string())?
+        {
+            self.snapshot = Some(path.clone());
+        } else {
+            let sites = village_sites(DEFAULT_SEED);
+            self.village = sites
+                .chunks_exact(2)
+                .enumerate()
+                .min_by(|(_, a), (_, b)| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))
+                .map(|(index, _)| index);
+        }
+        if !self.inspect {
+            self.live = true;
+            if let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("{}: {error}", parent.display()))?;
+            }
+            self.save = Some(path);
+        }
+        Ok(())
+    }
+
+    fn load_world(&self) -> Result<(World, Vec<u8>), String> {
+        if let Some(path) = self.backup.as_deref() {
+            let world = backup::restore(path, self.backup_key.as_deref())?;
+            let bytes = world.snapshot();
+            return Ok((world, bytes));
+        }
+        if let Some(path) = &self.snapshot {
+            return storage::load_checkpoint(path);
+        }
+        let seed = self.seed.unwrap_or(DEFAULT_SEED);
+        let mut world = if let Some(path) = self.layout.as_deref() {
+            let file =
+                fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let layout: [i32; 9] = serde_json::from_reader(file)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            World::preview_royal_castle(seed, &layout)
+                .ok_or_else(|| format!("invalid Crown castle layout {}", path.display()))?
+        } else if let Some(index) = self.village {
+            let (x, y) = village_origin(seed, index)?;
+            World::new(seed, x, y)
+        } else {
+            World::royal_city(seed)
+        };
+        if self.siege {
+            if world.royal_assault(&[100, 60, 55, 50, 12, 16], 1, 0) != 0 {
+                return Err("could not start the reference siege".into());
+            }
+            for _ in 0..8 {
+                world.royal_step();
+            }
+        }
+        let bytes = world.snapshot();
+        Ok((world, bytes))
+    }
+}
+
+fn village_origin(seed: u64, index: usize) -> Result<(i32, i32), String> {
+    let sites = village_sites(seed);
+    let site = sites.chunks_exact(2).nth(index).ok_or_else(|| {
+        format!(
+            "site {index} is outside the {} village sites for seed {seed}",
+            sites.len() / 2
+        )
+    })?;
+    let round = |value: f32| (f64::from(value) + 0.5).floor() as i32;
+    Ok((round(site[0]), round(site[1])))
+}
+
+/// Identity of the reference's source bytes, independent of the runtime that reads them.
+fn snapshot_id(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+fn asset_directory() -> Result<PathBuf, String> {
+    let cwd = env::current_dir().map_err(|error| error.to_string())?;
+    if let Some(path) = env::var_os("FLANDERS_ASSETS") {
+        return Ok(cwd.join(path));
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(parent) = exe.parent()
+        && parent.join("assets").is_dir()
+    {
+        let adjacent = parent.join("assets");
+        if adjacent.join(scene::MODEL_LIBRARY).is_file()
+            || !cwd.join("assets").join(scene::MODEL_LIBRARY).is_file()
+        {
+            return Ok(adjacent);
+        }
+    }
+    Ok(cwd.join("assets"))
+}
+
+fn run() -> Result<(), String> {
+    let arguments = env::args().skip(1).collect::<Vec<_>>();
+    if let Some(result) = peer::dispatch(&arguments) {
+        return result;
+    }
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "--edit-castle")
+    {
+        return match arguments.as_slice() {
+            [_, path] => castle_editor::run(PathBuf::from(path)),
+            _ => Err("Usage: flanders-bevy --edit-castle PATH".into()),
+        };
+    }
+    let Some(options) = Options::parse(arguments)? else {
+        println!(
+            "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
+             With no arguments or --play, play the local saved village.\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --inspect, --trace-replay, --live, --save PATH\n\
+             flanders-bevy --edit-castle PATH\n\
+             Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
+                          --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
+                          --peer-receive ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT OUTPUT"
+        );
+        return Ok(());
+    };
+
+    let start = Instant::now();
+    let (mut world, mut bytes) = options.load_world()?;
+    if options.advance > 0 || options.trace_replay || options.orders.is_some() {
+        let history = options
+            .orders
+            .as_deref()
+            .map(orders::read)
+            .transpose()?
+            .unwrap_or_default();
+        let kind = session::WorldKind::of(&world);
+        let end = world
+            .tick()
+            .checked_add(u64::from(options.advance))
+            .ok_or("replay tick overflow")?;
+        orders::replay(&mut world, kind, end, history, options.trace_replay)?;
+    }
+    if options.advance > 0 || options.orders.is_some() {
+        bytes = world.snapshot();
+    }
+    if let Some(path) = options.write_snapshot {
+        fs::File::create_new(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+    }
+    let loaded = start.elapsed();
+    let state_hash = world.state_hash();
+    let tick = world.tick();
+    let buildings = world.building_count();
+    let assets = asset_directory()?;
+    let name = format!("flanders-{:016x}.glb", snapshot_id(&bytes));
+    let reference = options
+        .reference
+        .or_else(|| (!options.live && assets.join(&name).is_file()).then_some(name.clone()));
+    if let Some(path) = &reference {
+        if !assets.join(path).is_file() {
+            return Err(format!("missing glTF reference {path}"));
+        }
+        println!("reference={path}");
+    }
+    let use_models = assets.join(scene::MODEL_LIBRARY).is_file();
+    if options.live && !options.inspect && !use_models && !options.placeholder_art {
+        return Err(format!(
+            "The original building and tree library is missing at {}. Install the packaged assets, or set FLANDERS_ASSETS to the directory containing {}. Use --placeholder-art for geometry debugging.",
+            assets.join(scene::MODEL_LIBRARY).display(),
+            scene::MODEL_LIBRARY,
+        ));
+    }
+    let mut scene = scene::WorldScene::from_world(&world, reference, !options.live, use_models);
+    if !options.inspect {
+        scene.extend_horizon(&world);
+    }
+    println!(
+        "tick={tick} state_hash={state_hash} buildings={buildings} reference_name={name} world_ms={:.1} scene_data_ms={:.1}",
+        loaded.as_secs_f64() * 1000.0,
+        (start.elapsed() - loaded).as_secs_f64() * 1000.0,
+    );
+    if options.inspect {
+        return Ok(());
+    }
+
+    let mut app = App::new();
+    if let Some(frames) = options.benchmark_frames {
+        app.insert_resource(camera::Benchmark::new(
+            frames,
+            options.benchmark_warmup.unwrap_or(60),
+            options.capture,
+        ));
+    }
+    if options.live {
+        let mut session = session::Session::new(world, options.save);
+        if options.play {
+            session.save_on_close();
+        }
+        if let Some(path) = options.record_orders {
+            if !session.is_village() {
+                return Err("Native order recording requires a village".into());
+            }
+            session.record_to(journal::Journal::create(&path)?);
+        }
+        app.insert_non_send(session);
+    }
+    let result = app
+        .insert_resource(scene)
+        .insert_resource(scene::Graphics {
+            software: options.software,
+            full_building_detail: options.full_building_detail,
+        })
+        .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
+        .insert_resource(atmosphere::noon_ambient())
+        .add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: assets.to_string_lossy().into_owned(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Flanders · Native viewer".into(),
+                        resolution: (1280, 800).into(),
+                        present_mode: if options.benchmark_frames.is_some() {
+                            PresentMode::AutoNoVsync
+                        } else {
+                            PresentMode::AutoVsync
+                        },
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        )
+        .add_plugins((
+            ui_fonts::UiFontsPlugin,
+            roads::RoadPlugin,
+            building_surfaces::BuildingSurfacesPlugin,
+            deposits::DepositPlugin,
+            ships::ShipPlugin,
+            harbor::HarborPlugin,
+        ))
+        .add_plugins((
+            ground_material::GroundMaterialPlugin,
+            atmosphere::AtmospherePlugin,
+            grass::GrassPlugin,
+            forest::ForestPlugin,
+            rain::RainPlugin,
+            water::WaterPlugin,
+            scene::ScenePlugin,
+            camera::OrbitPlugin,
+            colour_grade::ColourGradePlugin,
+            minimap::MinimapPlugin,
+            session::SessionPlugin,
+            battle_controls::BattleControlsPlugin,
+            projectiles::ProjectilePlugin,
+            help::HelpPlugin,
+            construction::ConstructionPlugin,
+        ))
+        .run();
+    if result.is_error() {
+        return Err("the native viewer exited with an error".into());
+    }
+    Ok(())
+}
+
+fn output_slot(path: &Path) -> Option<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Some(fs::canonicalize(parent).ok()?.join(path.file_name()?))
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}

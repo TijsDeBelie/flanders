@@ -1,0 +1,1082 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use bevy::{
+    asset::RenderAssetUsages,
+    gltf::{Gltf, GltfMaterial},
+    mesh::Indices,
+    prelude::*,
+    render::render_resource::PrimitiveTopology,
+};
+use game_core::{GATE_HALF, WallPiece, World, link_wall_pieces};
+
+use crate::{
+    atmosphere::SceneMotion,
+    building_surfaces::{self, BuildingMaterial},
+    scene::{ModelLibrary, WorldScene},
+    session::Session,
+    terrain::RADIUS,
+};
+
+const WALL: u8 = 2;
+const TOWER: u8 = 3;
+const FENCE: u8 = 21;
+const GATE: u8 = 22;
+const HEIGHT: [f32; 4] = [2.4, 3.0, 3.8, 4.4];
+const WIDTH: [f32; 4] = [0.8, 1.2, 2.2, 2.6];
+const PARAPET: [f32; 4] = [0.0, 0.5, 0.7, 0.9];
+const PARAPET_WIDTH: f32 = 0.24;
+const RAMPART: u32 = 16;
+const STAIR: u32 = 1;
+const TOWER_HALF: [f32; 4] = [1.6, 1.95, 2.05, 2.45];
+const TOWER_FLOOR: [f32; 4] = [4.95, 4.25, 6.85, 8.65];
+const WOOD: usize = 0;
+const IRON: usize = 4;
+const WHITE: [f32; 4] = [1.0; 4];
+const WALK: [f32; 4] = [0.74, 0.68, 0.60, 1.0];
+const CAP: [f32; 4] = [1.12, 1.10, 1.06, 1.0];
+
+type Batch = (i32, i32, usize);
+type Batches = BTreeMap<Batch, Builder>;
+
+#[derive(PartialEq)]
+pub struct Layout {
+    pieces: Vec<WallPiece>,
+    closed: Vec<u32>,
+    terrain: u32,
+}
+
+pub struct WallGeometry {
+    pub meshes: Vec<(usize, Mesh)>,
+    pub joined_towers: BTreeSet<usize>,
+}
+
+impl Layout {
+    pub fn from_world(world: &World) -> Self {
+        Self {
+            pieces: world.wall_pieces(),
+            closed: world.gates_shut_flat(),
+            terrain: world.terrain_version(),
+        }
+    }
+
+    pub fn geometry(&self, world: &World, origin: Vec2) -> WallGeometry {
+        let (edges, adjacent) = link_wall_pieces(&self.pieces);
+        let joined_towers = self
+            .pieces
+            .iter()
+            .zip(&adjacent)
+            .filter_map(|(piece, neighbors)| {
+                (piece.kind == TOWER && !neighbors.is_empty()).then_some(piece.b)
+            })
+            .collect();
+        let towers = curtain_towers(&self.pieces, &adjacent);
+        let boundary: Vec<_> = edges
+            .iter()
+            .filter_map(|&(a, b)| {
+                (self.pieces[a].kind != FENCE)
+                    .then(|| (point(self.pieces[a]), point(self.pieces[b])))
+            })
+            .collect();
+        let mut batches = BTreeMap::new();
+        let mut draw = WallDraw {
+            world,
+            origin,
+            boundary: &boundary,
+            batches: &mut batches,
+        };
+        let axis = |index: usize| {
+            let at = point(self.pieces[index]);
+            match adjacent[index].as_slice() {
+                [a, b, ..] if self.pieces[index].kind == GATE => {
+                    (point(self.pieces[*b]) - point(self.pieces[*a])).normalize_or_zero()
+                }
+                [a, ..] => (point(self.pieces[*a]) - at).normalize_or_zero(),
+                [] => Vec2::from_angle(
+                    -f32::from(self.pieces[index].rot) * std::f32::consts::FRAC_PI_4,
+                ),
+            }
+        };
+        let end = |index: usize, toward: Vec2| {
+            let piece = self.pieces[index];
+            let at = point(piece);
+            match piece.kind {
+                GATE => {
+                    let along = axis(index);
+                    at + along * (GATE_HALF + 0.7) * (toward - at).dot(along).signum()
+                }
+                TOWER => at + (toward - at).normalize_or_zero() * (TOWER_HALF[tier(piece)] - 0.25),
+                _ => at,
+            }
+        };
+        let mitre = |index: usize, other: usize, normal: Vec2, half: f32| {
+            let [a, b] = adjacent[index].as_slice() else {
+                return 0.0;
+            };
+            if self.pieces[index].kind != WALL || towers[index] {
+                return 0.0;
+            }
+            let beside = if *a == other { *b } else { *a };
+            let at = point(self.pieces[index]);
+            (bend(self.pieces[index], self.pieces[*a], self.pieces[*b]).min(1.4) * 0.5).tan()
+                * half
+                * normal.dot(point(self.pieces[beside]) - at).signum()
+        };
+        for (i, j) in edges {
+            let (a, b) = (self.pieces[i], self.pieces[j]);
+            let (at, to) = (point(a), point(b));
+            if a.kind == FENCE {
+                draw.fence(at, to, a.b.min(b.b));
+                continue;
+            }
+            if a.kind != WALL && b.kind != WALL {
+                continue;
+            }
+            if a.kind != GATE
+                && b.kind != GATE
+                && self.pieces.iter().any(|gate| {
+                    gate.kind == GATE && distance_to_segment(point(*gate), at, to) < GATE_HALF + 0.4
+                })
+            {
+                continue;
+            }
+            let start = end(i, to);
+            let stop = end(j, at);
+            if (stop - start).dot(to - at) <= 0.0 || start.distance(stop) <= 0.4 {
+                continue;
+            }
+            let level = match (a.kind == WALL, b.kind == WALL) {
+                (true, true) => tier(a).min(tier(b)),
+                (true, false) => tier(a),
+                _ => tier(b),
+            };
+            let width = WIDTH[level]
+                * if a.kind == WALL && b.kind == WALL && a.options & b.options & RAMPART != 0 {
+                    1.6
+                } else {
+                    1.0
+                };
+            let normal = (stop - start).normalize().perp();
+            draw.run(Run {
+                start,
+                stop,
+                width,
+                level,
+                mitres: [
+                    mitre(i, j, normal, width * 0.5),
+                    -mitre(j, i, normal, width * 0.5),
+                ],
+                stairs: [
+                    a.kind == WALL && a.options & STAIR != 0,
+                    b.kind == WALL && b.options & STAIR != 0,
+                ],
+                id: a.b.min(b.b),
+            });
+        }
+        for (i, piece) in self.pieces.iter().copied().enumerate() {
+            let at = point(piece);
+            let direction = axis(i);
+            let level = tier(piece);
+            match piece.kind {
+                WALL => {
+                    if adjacent[i].is_empty() {
+                        draw.run(Run {
+                            start: at - direction * 2.4,
+                            stop: at + direction * 2.4,
+                            width: WIDTH[level],
+                            level,
+                            mitres: [0.0; 2],
+                            stairs: [false; 2],
+                            id: piece.b,
+                        });
+                        draw.post(at, direction, level, piece.options, true);
+                    } else if towers[i]
+                        || adjacent[i].len() != 2
+                        || bend(
+                            piece,
+                            self.pieces[adjacent[i][0]],
+                            self.pieces[adjacent[i][1]],
+                        ) < 0.02
+                    {
+                        draw.post(at, direction, level, piece.options, towers[i]);
+                    }
+                    if piece.options & STAIR != 0 {
+                        draw.stair(at, direction, level, piece.options & RAMPART != 0);
+                    }
+                }
+                GATE => draw.gate(
+                    at,
+                    direction,
+                    level,
+                    piece.options,
+                    self.closed.contains(&(piece.b as u32)),
+                ),
+                TOWER if !adjacent[i].is_empty() => {
+                    let style = adjacent[i]
+                        .iter()
+                        .map(|&j| tier(self.pieces[j]))
+                        .max()
+                        .unwrap_or(level);
+                    draw.pillar(
+                        at,
+                        direction,
+                        TOWER_HALF[level],
+                        draw.height(at) + TOWER_FLOOR[level],
+                        style,
+                        false,
+                    );
+                }
+                FENCE if adjacent[i].is_empty() => {
+                    draw.fence(at - direction * 1.8, at + direction * 1.8, piece.b)
+                }
+                _ => {}
+            }
+        }
+        let meshes = batches
+            .into_iter()
+            .map(|((_, _, style), builder)| (style, builder.mesh()))
+            .collect();
+        WallGeometry {
+            meshes,
+            joined_towers,
+        }
+    }
+}
+
+fn point(piece: WallPiece) -> Vec2 {
+    Vec2::new(piece.x, piece.y)
+}
+
+fn tier(piece: WallPiece) -> usize {
+    usize::from(piece.tier.min(3))
+}
+
+fn distance_to_segment(at: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let line = b - a;
+    let along = ((at - a).dot(line) / line.length_squared().max(0.0001)).clamp(0.0, 1.0);
+    at.distance(a + line * along)
+}
+
+fn bend(at: WallPiece, a: WallPiece, b: WallPiece) -> f32 {
+    let a = (point(a) - point(at)).normalize_or_zero();
+    let b = (point(b) - point(at)).normalize_or_zero();
+    std::f32::consts::PI - a.dot(b).clamp(-1.0, 1.0).acos()
+}
+
+fn curtain_towers(pieces: &[WallPiece], adjacent: &[Vec<usize>]) -> Vec<bool> {
+    let fixed = |i: usize| {
+        let piece = pieces[i];
+        piece.kind == WALL
+            && (piece.tier == 0
+                || adjacent[i].len() != 2
+                || adjacent[i].iter().any(|&j| {
+                    let other = pieces[j];
+                    other.kind == WALL
+                        && (other.tier < piece.tier
+                            || piece.options & !other.options & RAMPART != 0)
+                }))
+    };
+    let mut towers: Vec<_> = (0..pieces.len()).map(fixed).collect();
+    let free: Vec<_> = pieces
+        .iter()
+        .enumerate()
+        .map(|(i, piece)| piece.kind == WALL && !towers[i])
+        .collect();
+    let mut seen = vec![false; pieces.len()];
+    let angles: Vec<_> = adjacent
+        .iter()
+        .enumerate()
+        .map(|(i, neighbors)| match neighbors.as_slice() {
+            [a, b] if free[i] => bend(pieces[i], pieces[*a], pieces[*b]),
+            _ => 0.0,
+        })
+        .collect();
+    for closed in [false, true] {
+        for i in 0..pieces.len() {
+            let starts = if closed {
+                if free[i] {
+                    adjacent[i]
+                        .first()
+                        .map(|&previous| (i, previous))
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                }
+            } else if !free[i] {
+                adjacent[i].iter().map(|&next| (next, i)).collect()
+            } else {
+                Vec::new()
+            };
+            for (mut current, mut previous) in starts {
+                let mut run = Vec::new();
+                while free[current] && !seen[current] {
+                    seen[current] = true;
+                    run.push(current);
+                    let next = if adjacent[current][0] == previous {
+                        adjacent[current][1]
+                    } else {
+                        adjacent[current][0]
+                    };
+                    (current, previous) = (next, current);
+                }
+                if !run.is_empty() {
+                    space_towers(&run, closed, &angles, &mut towers);
+                }
+            }
+        }
+    }
+    towers
+}
+
+fn space_towers(run: &[usize], closed: bool, angles: &[f32], towers: &mut [bool]) {
+    let len = run.len() as i32;
+    let mut chosen = if closed { Vec::new() } else { vec![-1, len] };
+    let mut corners: Vec<_> = (0..len)
+        .filter(|&i| angles[run[i as usize]] > 1.0)
+        .collect();
+    corners.sort_by(|&a, &b| angles[run[b as usize]].total_cmp(&angles[run[a as usize]]));
+    for corner in corners {
+        let clearance = if angles[run[corner as usize]] > 1.2 {
+            2
+        } else {
+            3
+        };
+        if chosen.iter().all(|&other| {
+            let distance = (other - corner).abs();
+            (if closed {
+                distance.min(len - distance)
+            } else {
+                distance
+            }) >= clearance
+        }) {
+            chosen.push(corner);
+        }
+    }
+    if chosen.is_empty() {
+        chosen.push(0);
+    }
+    chosen.sort_unstable();
+    if closed {
+        chosen.push(chosen[0] + len);
+    }
+    for &post in &chosen {
+        if (0..len).contains(&post) {
+            towers[run[post as usize]] = true;
+        }
+    }
+    for ends in chosen.windows(2) {
+        let distance = ends[1] - ends[0];
+        let count = (distance + 4) / 5;
+        for i in 1..count {
+            let post = (ends[0] + (distance * i * 2 + count) / (count * 2)).rem_euclid(len);
+            towers[run[post as usize]] = true;
+        }
+    }
+}
+
+#[derive(Default)]
+struct Builder {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uv: Vec<[f32; 2]>,
+    colors: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+}
+
+fn vertex(at: Vec2, y: f32) -> Vec3 {
+    Vec3::new(at.x, y, at.y)
+}
+
+impl Builder {
+    fn face<const N: usize>(&mut self, corners: [Vec3; N], uv: [[f32; 2]; N], color: [f32; 4]) {
+        let normal = (corners[1] - corners[0])
+            .cross(corners[2] - corners[0])
+            .normalize_or_zero()
+            .to_array();
+        let first = self.positions.len() as u32;
+        self.positions.extend(corners.map(|at| at.to_array()));
+        self.normals.extend([normal; N]);
+        self.uv.extend(uv);
+        self.colors.extend([color; N]);
+        for i in 1..N as u32 - 1 {
+            self.indices.extend([first, first + i, first + i + 1]);
+        }
+    }
+
+    fn side(
+        &mut self,
+        a: Vec2,
+        b: Vec2,
+        low: [f32; 2],
+        high: [f32; 2],
+        u: [f32; 2],
+        tint: [f32; 4],
+    ) {
+        self.face(
+            [
+                vertex(a, low[0]),
+                vertex(a, high[0]),
+                vertex(b, high[1]),
+                vertex(b, low[1]),
+            ],
+            [
+                [u[0], -low[0] * 0.5],
+                [u[0], -high[0] * 0.5],
+                [u[1], -high[1] * 0.5],
+                [u[1], -low[1] * 0.5],
+            ],
+            tint,
+        );
+    }
+
+    fn block(&mut self, at: Vec2, axis: Vec2, half: Vec2, range: [f32; 2], tint: [f32; 4]) {
+        let along = axis * half.x;
+        let across = axis.perp() * half.y;
+        let corners = [
+            at - along - across,
+            at + along - across,
+            at + along + across,
+            at - along + across,
+        ];
+        for i in 0..4 {
+            let a = corners[i];
+            let b = corners[(i + 1) % 4];
+            self.side(
+                a,
+                b,
+                [range[0]; 2],
+                [range[1]; 2],
+                [0.0, a.distance(b) * 0.5],
+                tint,
+            );
+        }
+        self.face(
+            [corners[3], corners[2], corners[1], corners[0]].map(|at| vertex(at, range[1])),
+            [[0.0, 0.0], [half.x, 0.0], [half.x, half.y], [0.0, half.y]],
+            tint,
+        );
+        self.face(
+            corners.map(|at| vertex(at, range[0])),
+            [[0.0, 0.0], [half.x, 0.0], [half.x, half.y], [0.0, half.y]],
+            tint,
+        );
+    }
+
+    fn mesh(self) -> Mesh {
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+        .with_inserted_indices(Indices::U32(self.indices));
+        let _ = mesh.generate_tangents();
+        mesh
+    }
+}
+
+struct Run {
+    start: Vec2,
+    stop: Vec2,
+    width: f32,
+    level: usize,
+    mitres: [f32; 2],
+    stairs: [bool; 2],
+    id: usize,
+}
+
+struct WallDraw<'a> {
+    world: &'a World,
+    origin: Vec2,
+    boundary: &'a [(Vec2, Vec2)],
+    batches: &'a mut Batches,
+}
+
+impl WallDraw<'_> {
+    fn height(&self, at: Vec2) -> f32 {
+        self.world.height_at(at.x, at.y).max(-0.3)
+    }
+
+    fn batch(&mut self, at: Vec2, style: usize) -> &mut Builder {
+        let tile = ((at - self.origin) / 64.0).floor().as_ivec2();
+        self.batches.entry((tile.x, tile.y, style)).or_default()
+    }
+
+    fn inside(&self, at: Vec2, normal: Vec2) -> f32 {
+        let mut vote = 0;
+        for angle in [0.0, 0.21, -0.17] {
+            for side in [-1, 1] {
+                let ray = Vec2::from_angle(angle).rotate(normal) * side as f32;
+                let from = at + ray * 0.3;
+                let crossings = self
+                    .boundary
+                    .iter()
+                    .filter(|(a, b)| {
+                        let edge = *b - *a;
+                        let delta = *a - from;
+                        let determinant = ray.perp_dot(edge);
+                        determinant.abs() > 0.00001
+                            && delta.perp_dot(edge) / determinant > 0.0
+                            && (0.0..1.0).contains(&(delta.perp_dot(ray) / determinant))
+                    })
+                    .count();
+                if crossings % 2 == 1 {
+                    vote += side;
+                }
+            }
+        }
+        match vote {
+            2.. => 1.0,
+            ..=-2 => -1.0,
+            _ if (self.origin - at).dot(normal) < 0.0 => -1.0,
+            _ => 1.0,
+        }
+    }
+
+    fn run(&mut self, run: Run) {
+        let length = run.start.distance(run.stop);
+        let axis = (run.stop - run.start) / length;
+        let normal = axis.perp();
+        let centre = (run.start + run.stop) * 0.5;
+        if (centre - self.origin).abs().max_element() > RADIUS {
+            return;
+        }
+        let (half, level) = (run.width * 0.5, run.level);
+        let origin = self.origin;
+        let sample = |s: f32, across: f32| {
+            let t = s / length;
+            let mitre = run.mitres[0] * (1.0 - t) + run.mitres[1] * t;
+            run.start + axis * (s + across / half * mitre) + normal * across - origin
+        };
+        let ground = |s: f32| {
+            let at = run.start + axis * s;
+            let g = self.height(at);
+            let low = g
+                .min(self.height(at + normal * 3.0))
+                .min(self.height(at - normal * 3.0))
+                - 0.7;
+            (low, g + HEIGHT[level])
+        };
+        let samples: Vec<_> = (0..=length.ceil() as usize)
+            .map(|i| {
+                let s = (i as f32).min(length);
+                let (low, high) = ground(s);
+                (s, low, high)
+            })
+            .collect();
+        let inner = (run.stairs[0] || run.stairs[1]).then(|| self.inside(centre, normal));
+        let mesh = self.batch(centre, level);
+        for pair in samples.windows(2) {
+            let (s, low, high) = pair[0];
+            let (t, next_low, next_high) = pair[1];
+            let u = (s + run.id as f32 * 0.37) * 0.5;
+            let v = u + (t - s) * 0.5;
+            mesh.side(
+                sample(s, -half),
+                sample(t, -half),
+                [low, next_low],
+                [high, next_high],
+                [u, v],
+                WHITE,
+            );
+            mesh.side(
+                sample(t, half),
+                sample(s, half),
+                [next_low, low],
+                [next_high, high],
+                [v, u],
+                WHITE,
+            );
+            mesh.face(
+                [
+                    vertex(sample(s, half), high),
+                    vertex(sample(t, half), next_high),
+                    vertex(sample(t, -half), next_high),
+                    vertex(sample(s, -half), high),
+                ],
+                [[u, 0.0], [v, 0.0], [v, half], [u, half]],
+                if level == 0 { WHITE } else { WALK },
+            );
+            if level == 0 {
+                continue;
+            }
+            for side in [-1.0, 1.0] {
+                if Some(side) == inner
+                    && ((run.stairs[0] && s < 1.4) || (run.stairs[1] && t > length - 1.4))
+                {
+                    continue;
+                }
+                let stop = if level == 3 { t.min(s + 0.62) } else { t };
+                let offset = side * (half - PARAPET_WIDTH * 0.5 + 0.035);
+                let a = sample(s, offset);
+                let b = sample(stop, offset);
+                let base = high.min(next_high) - 0.04;
+                mesh.block(
+                    (a + b) * 0.5,
+                    axis,
+                    Vec2::new(a.distance(b) * 0.5, PARAPET_WIDTH * 0.5),
+                    [
+                        base,
+                        base + PARAPET[level] + if level == 3 { 0.14 } else { 0.04 },
+                    ],
+                    WHITE,
+                );
+            }
+        }
+        for (i, (s, low, high)) in [samples[0], samples[samples.len() - 1]]
+            .into_iter()
+            .enumerate()
+        {
+            let sign = if i == 0 { 1.0 } else { -1.0 };
+            mesh.side(
+                sample(s, sign * half),
+                sample(s, -sign * half),
+                [low; 2],
+                [high; 2],
+                [0.0, half],
+                WHITE,
+            );
+        }
+    }
+
+    fn pillar(&mut self, at: Vec2, axis: Vec2, half: f32, top: f32, style: usize, cap: bool) {
+        if (at - self.origin).abs().max_element() > RADIUS {
+            return;
+        }
+        let mut base = self.height(at);
+        for offset in [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y] {
+            base = base.min(self.height(at + offset * (half + 2.5)));
+        }
+        let local = at - self.origin;
+        let mesh = self.batch(at, style);
+        mesh.block(local, axis, Vec2::splat(half), [base - 0.7, top], WHITE);
+        if cap && style >= 1 {
+            mesh.block(
+                local,
+                axis,
+                Vec2::splat(half + 0.12),
+                [top, top + 0.28],
+                CAP,
+            );
+        }
+    }
+
+    fn post(&mut self, at: Vec2, axis: Vec2, level: usize, options: u32, tower: bool) {
+        let wide = if options & RAMPART != 0 { 1.6 } else { 1.0 };
+        let extra = if tower {
+            [0.35, 0.9, 0.9, 1.5][level]
+        } else {
+            -0.75
+        };
+        self.pillar(
+            at,
+            axis,
+            WIDTH[level] * wide * 0.5 + if tower { 0.28 } else { 0.2 },
+            self.height(at) + HEIGHT[level] + extra,
+            level,
+            true,
+        );
+    }
+
+    fn stair(&mut self, at: Vec2, axis: Vec2, level: usize, wide: bool) {
+        if (at - self.origin).abs().max_element() > RADIUS {
+            return;
+        }
+        let normal = axis.perp() * self.inside(at + axis * 1.2, axis.perp());
+        let half = WIDTH[level] * if wide { 0.8 } else { 0.5 };
+        let off = half + 0.62;
+        let top = self.height(at) + HEIGHT[level];
+        let landing = at + axis * 0.9 + normal * (half + 0.58);
+        let stone = [0.92, 0.90, 0.88, 1.0];
+        let plank = [0.74, 0.59, 0.44, 1.0];
+        let origin = self.origin;
+        let base = self.height(landing) - 0.5;
+        self.batch(landing, 2).block(
+            landing - origin,
+            axis,
+            Vec2::new(0.505, 0.6),
+            [base, top - 0.06],
+            stone,
+        );
+        self.batch(landing, WOOD).block(
+            landing - origin,
+            axis,
+            Vec2::new(0.51, 0.62),
+            [top - 0.06, top + 0.02],
+            plank,
+        );
+        let steps = (HEIGHT[level] / 0.34).ceil() as usize;
+        for step in 1..steps {
+            let distance = 1.4 + (step as f32 - 0.5) * 0.34;
+            let tread = at + axis * distance + normal * off;
+            let ground = self.height(tread);
+            let top = (top - step as f32 * HEIGHT[level] / steps as f32).max(ground + 0.1);
+            self.batch(tread, 2).block(
+                tread - origin,
+                axis,
+                Vec2::new(0.175, 0.56),
+                [ground - 0.5, top - 0.06],
+                stone,
+            );
+            self.batch(tread, WOOD).block(
+                tread - origin + axis * 0.02,
+                axis,
+                Vec2::new(0.2, 0.6),
+                [top - 0.06, top + 0.03],
+                plank,
+            );
+        }
+    }
+
+    fn gate(&mut self, at: Vec2, axis: Vec2, level: usize, options: u32, shut: bool) {
+        if (at - self.origin).abs().max_element() > RADIUS {
+            return;
+        }
+        let half = (0.72 + level as f32 * 0.06).max(WIDTH[level] * 0.5 + 0.12);
+        let a = at - axis * GATE_HALF;
+        let b = at + axis * GATE_HALF;
+        let ground = self.height(at).max(self.height(a)).max(self.height(b));
+        let height = (HEIGHT[level] + 1.5 + level as f32 * 0.25).max(5.4);
+        let top = ground + height;
+        for side in [a, b] {
+            self.pillar(side, axis, half, top, level, true);
+        }
+        let local = at - self.origin;
+        let lintel = [top - 1.08, top - 0.08];
+        self.batch(at, level).block(
+            local,
+            axis,
+            Vec2::new(GATE_HALF, half + 0.07),
+            lintel,
+            WHITE,
+        );
+        if shut {
+            let open = GATE_HALF - half + 0.12;
+            let base = self.height(at) - 0.3;
+            let high = lintel[0] + 0.02;
+            self.batch(at, WOOD)
+                .block(local, axis, Vec2::new(open, 0.16), [base, high], WHITE);
+            self.batch(at, WOOD).block(
+                local,
+                axis,
+                Vec2::new(0.05, 0.22),
+                [base, high],
+                [0.55, 0.55, 0.55, 1.0],
+            );
+            for fraction in [0.22, 0.52, 0.8] {
+                let y = base + (high - base) * fraction;
+                self.batch(at, IRON).block(
+                    local,
+                    axis,
+                    Vec2::new(open, 0.19),
+                    [y - 0.1, y + 0.1],
+                    WHITE,
+                );
+            }
+        } else {
+            for i in -3..=3 {
+                self.batch(at, IRON).block(
+                    local + axis * (i as f32 * 0.38),
+                    axis,
+                    Vec2::splat(0.05),
+                    [lintel[0] - 1.0, lintel[0]],
+                    WHITE,
+                );
+            }
+        }
+        if level >= 1 && options & 8 != 0 {
+            let inside = self.inside(at, axis.perp());
+            let hut = at
+                + axis * inside * (GATE_HALF + (1.35 - half).max(0.0) + 0.1)
+                + axis.perp() * inside * (half + 1.25);
+            let base = self.height(hut);
+            let local = hut - self.origin;
+            self.batch(hut, level).block(
+                local,
+                axis,
+                Vec2::new(1.1, 0.9),
+                [base - 0.3, base + 1.9],
+                [0.85, 0.75, 0.6, 1.0],
+            );
+            self.batch(hut, level).block(
+                local,
+                axis,
+                Vec2::new(1.35, 1.15),
+                [base + 1.9, base + 2.1],
+                [0.5, 0.35, 0.28, 1.0],
+            );
+        }
+    }
+
+    fn fence(&mut self, a: Vec2, b: Vec2, id: usize) {
+        let count = (a.distance(b) / 0.62).round().max(2.0) as usize;
+        let normal = (b - a).normalize_or_zero().perp();
+        for i in 0..=count {
+            let hash = ((id as f64 * 12.9898 + i as f64 * 78.233).sin() * 43758.5453)
+                .rem_euclid(1.0) as f32;
+            self.log(
+                a.lerp(b, i as f32 / count as f32) + normal * ((hash - 0.5) * 0.14),
+                1.9 + hash * 0.7,
+                0.23,
+            );
+        }
+    }
+
+    fn log(&mut self, at: Vec2, height: f32, radius: f32) {
+        if (at - self.origin).abs().max_element() > RADIUS {
+            return;
+        }
+        let ground = self.height(at);
+        let local = at - self.origin;
+        let mesh = self.batch(at, WOOD);
+        let ring =
+            |i: usize| local + Vec2::from_angle(std::f32::consts::TAU * i as f32 / 7.0) * radius;
+        let top = ground + height;
+        for i in 0..7 {
+            let (a, b) = (ring(i), ring(i + 1));
+            let (u, v) = (i as f32 / 7.0, (i + 1) as f32 / 7.0);
+            mesh.side(a, b, [ground - 0.5; 2], [top; 2], [u, v], WHITE);
+            mesh.face(
+                [vertex(b, top), vertex(a, top), vertex(local, top + 0.6)],
+                [[v, 0.0], [u, 0.0], [(u + v) * 0.5, 0.3]],
+                CAP,
+            );
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct WallViews {
+    layout: Layout,
+    pub joined_towers: BTreeSet<usize>,
+    revision: Option<u64>,
+    materials: [Handle<BuildingMaterial>; 5],
+    entities: Vec<Entity>,
+    library: Option<AssetId<Gltf>>,
+}
+
+impl WallViews {
+    pub fn spawn(
+        layout: Layout,
+        geometry: WallGeometry,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<BuildingMaterial>,
+        origin: Vec2,
+        motion: &SceneMotion,
+    ) -> Self {
+        let materials = [0x67513b, 0x9a8b72, 0x88816e, 0xb5ab96, 0x393638].map(|rgb| {
+            materials.add(building_surfaces::material(
+                StandardMaterial {
+                    base_color: Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
+                    perceptual_roughness: 0.91,
+                    ..default()
+                },
+                origin,
+                motion,
+            ))
+        });
+        let mut views = Self {
+            layout,
+            joined_towers: BTreeSet::new(),
+            revision: None,
+            materials,
+            entities: Vec::new(),
+            library: None,
+        };
+        views.replace(geometry, commands, meshes);
+        views
+    }
+
+    fn replace(
+        &mut self,
+        geometry: WallGeometry,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+    ) {
+        self.joined_towers = geometry.joined_towers;
+        let shared = self.entities.len().min(geometry.meshes.len());
+        for entity in self.entities.drain(shared..) {
+            commands.entity(entity).despawn();
+        }
+        for (index, (style, mesh)) in geometry.meshes.into_iter().enumerate() {
+            let bundle = (
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(self.materials[style].clone()),
+            );
+            if index < shared {
+                commands.entity(self.entities[index]).insert(bundle);
+            } else {
+                let entity = commands.spawn((bundle, Transform::IDENTITY)).id();
+                self.entities.push(entity);
+            }
+        }
+    }
+}
+
+pub fn update(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    views: Option<ResMut<WallViews>>,
+    scene: Res<WorldScene>,
+    library: Option<Res<ModelLibrary>>,
+    libraries: Res<Assets<Gltf>>,
+    gltf_materials: Res<Assets<GltfMaterial>>,
+    mut materials: ResMut<Assets<BuildingMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let Some(mut views) = views else {
+        return;
+    };
+    if let Some(library) = library
+        && views.library != Some(library.0.id())
+        && let Some(file) = libraries.get(&library.0)
+    {
+        for (style, target) in views.materials.iter().enumerate() {
+            if let Some(source) = file
+                .named_materials
+                .get(format!("wall-material-{style}").as_str())
+                .and_then(|material| gltf_materials.get(material))
+                && let Some(mut current) = materials.get_mut(target)
+            {
+                let opaque_render_method = current.base.opaque_render_method;
+                current.base = bevy::pbr::gltf::standard_material_from_gltf_material(source);
+                current.base.opaque_render_method = opaque_render_method;
+            }
+        }
+        views.library = Some(library.0.id());
+    }
+    let Some(session) = session else {
+        return;
+    };
+    if views.revision == Some(session.revision()) {
+        return;
+    }
+    views.revision = Some(session.revision());
+    let layout = Layout::from_world(session.world());
+    if layout == views.layout {
+        return;
+    }
+    let geometry = layout.geometry(session.world(), scene.ground().origin());
+    views.replace(geometry, &mut commands, &mut meshes);
+    views.layout = layout;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn only_a_tower_joined_to_a_wall_run_uses_the_masonry_base() {
+        let tower = WallPiece {
+            b: 7,
+            x: 0.0,
+            y: 0.0,
+            kind: TOWER,
+            rot: 0,
+            tier: 2,
+            options: 0,
+        };
+        let layout = Layout {
+            pieces: vec![
+                tower,
+                WallPiece {
+                    b: 12,
+                    x: 6.0,
+                    kind: WALL,
+                    ..tower
+                },
+                WallPiece {
+                    b: 23,
+                    x: 30.0,
+                    ..tower
+                },
+            ],
+            closed: vec![],
+            terrain: 0,
+        };
+        let world = World::new(1337, 0, 0);
+        assert_eq!(
+            layout.geometry(&world, Vec2::ZERO).joined_towers,
+            BTreeSet::from([7])
+        );
+    }
+
+    #[test]
+    fn raised_portcullis_and_guardhouse_leave_the_passage_open() {
+        let world = World::new(1337, 0, 0);
+        let at = Vec2::new(15.0, 5.0);
+        let mut batches = BTreeMap::new();
+        let mut draw = WallDraw {
+            world: &world,
+            origin: at,
+            boundary: &[],
+            batches: &mut batches,
+        };
+        let ground = draw.height(at);
+        draw.gate(at, Vec2::X, 2, 8, false);
+        assert!(
+            batches
+                .values()
+                .flat_map(|mesh| &mesh.positions)
+                .all(|p| { p[0].abs() >= 1.6 || p[1] > ground + 3.0 }),
+            "no pillar, hut or lowered bar inside the gateway"
+        );
+
+        let previous = batches.len();
+        let mut draw = WallDraw {
+            world: &world,
+            origin: at,
+            boundary: &[],
+            batches: &mut batches,
+        };
+        draw.gate(at, Vec2::X, 2, 8, true);
+        assert!(batches.len() > previous);
+        let leaf = batches
+            .get(&(0, 0, WOOD))
+            .expect("closed gate has timber leaves");
+        assert!(
+            leaf.positions.iter().any(|point| {
+                point[0].abs() < 0.1 && point[2].abs() < 0.25 && point[1] < ground
+            })
+        );
+    }
+
+    #[test]
+    fn boxed_masonry_has_outward_normals_and_repeatable_uvs() {
+        let mut builder = Builder::default();
+        builder.block(Vec2::ZERO, Vec2::X, Vec2::splat(1.0), [0.0, 2.0], WHITE);
+        assert_eq!(builder.normals[0], [0.0, 0.0, -1.0]);
+        assert_eq!(builder.normals[16], [0.0, 1.0, 0.0]);
+        let mesh = builder.mesh();
+        assert!(
+            matches!(mesh.attribute(Mesh::ATTRIBUTE_UV_0), Some(VertexAttributeValues::Float32x2(points)) if points.len() == 24)
+        );
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+    }
+
+    #[test]
+    fn straight_walls_keep_towers_evenly_spaced_between_end_posts() {
+        let pieces: Vec<_> = (0..11)
+            .map(|i| WallPiece {
+                b: i,
+                x: i as f32 * 6.0,
+                y: 0.0,
+                kind: WALL,
+                rot: 0,
+                tier: 3,
+                options: 0,
+            })
+            .collect();
+        let (_, adjacency) = link_wall_pieces(&pieces);
+        let towers: Vec<_> = curtain_towers(&pieces, &adjacency)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, tower)| tower.then_some(i))
+            .collect();
+        assert_eq!(towers, [0, 5, 10]);
+    }
+}

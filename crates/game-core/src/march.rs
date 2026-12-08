@@ -298,11 +298,15 @@ thread_local! { static NAV: RefCell<Option<(u64, Rc<NavStatic>)>> = const { RefC
 
 pub fn nav_static(seed: u64) -> Rc<NavStatic> {
     if let Some(n) = nav_cached(seed) { return n; }
+    cache_navigation(build_navigation(seed))
+}
+
+pub(crate) fn build_navigation(seed: u64) -> NavStatic {
     let n = NW as usize * NY as usize;
     let h = terrain::grid(seed, ORG + CELL / 2.0, ORG + CELL / 2.0, NW as u32, NY as u32, CELL);
     let mut cnt = vec![0u8; n];
     count_trees(&mut cnt, 0, NW as usize, &terrain::trees(seed, ORG, ORG, -ORG, -ORG));
-    nav_install(seed, h, cnt)
+    navigation_from_samples(seed, h, cnt)
 }
 
 fn nav_cached(seed: u64) -> Option<Rc<NavStatic>> {
@@ -352,10 +356,16 @@ fn part_from(seed: u64, c0: usize, w: usize, h: Vec<f32>, cnt: Vec<u8>, corridor
 }
 
 /// The old map's part from its heights and tree counts, cached for `seed`.
-fn nav_install(seed: u64, h: Vec<f32>, cnt: Vec<u8>) -> Rc<NavStatic> {
+fn navigation_from_samples(seed: u64, h: Vec<f32>, cnt: Vec<u8>) -> NavStatic {
     let tunnels: Vec<[f32; 5]> = terrain::tunnels(seed).into_iter().map(|t| [t[0], t[1], t[2], t[3], 3.6]).collect();
     let west = part_from(seed, 0, NW as usize, h, cnt, &tunnels);
-    let ns = Rc::new(NavStatic { seed, west, east: std::cell::OnceCell::new() });
+    NavStatic { seed, west, east: std::cell::OnceCell::new() }
+}
+
+pub(crate) fn cache_navigation(grid: NavStatic) -> Rc<NavStatic> {
+    let seed = grid.seed;
+    if let Some(n) = nav_cached(seed) { return n; }
+    let ns = Rc::new(grid);
     NAV.with(|c| *c.borrow_mut() = Some((seed, ns.clone())));
     ns
 }
@@ -396,7 +406,7 @@ pub fn nav_build_step(seed: u64, units: u32) -> f32 {
         count_trees(&mut b.cnt, 0, NW as usize, &terrain::trees_cells(seed, c0, c1, b.strip, b.strip + k));
         b.strip += k; left -= k as u32;
     }
-    if b.rows >= NY as u32 && b.strip >= c1 { nav_install(seed, b.h, b.cnt); return 1.0; }
+    if b.rows >= NY as u32 && b.strip >= c1 { cache_navigation(navigation_from_samples(seed, b.h, b.cnt)); return 1.0; }
     let done = b.rows + (b.strip - c0) as u32;
     NAV_BUILD.with(|x| *x.borrow_mut() = Some(b));
     (done as f32 / total as f32).min(0.999)

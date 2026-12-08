@@ -37,6 +37,7 @@ mod forestry;
 mod plague;
 pub mod radii;
 mod wallnet;
+pub use wallnet::{Door as WallDoor, GATE_HALF, Piece as WallPiece, Seg as WallSegment, link as link_wall_pieces};
 #[cfg(test)]
 mod roadcheck;
 #[cfg(test)]
@@ -59,6 +60,9 @@ mod snapshot_tests;
 mod siege;
 mod terrain;
 mod wilds;
+mod world_math;
+pub use forestry::{BRUSH_MAX as PLANT_BRUSH_MAX, GROW_TICKS as TREE_GROW_TICKS};
+pub use flatten::{FLAT_MAX_H, FLAT_MAX_R, FLAT_MIN_H, FLAT_MIN_R};
 mod realm;
 mod feudal;
 mod crown;
@@ -744,6 +748,29 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
 }
 
 impl World {
+    /// The map seed used by generators alongside this world.
+    pub fn map_seed(&self) -> u64 { self.seed }
+
+    /// What can change a presentation of road geometry or paving, including a resurface.
+    pub fn road_render_revision(&self) -> (u64, u32, u32, u32) {
+        let tiers = self.road_tier.iter().fold(0x811c9dc5u32, |hash, &tier| (hash ^ u32::from(tier)).wrapping_mul(0x01000193));
+        (self.road_sig, self.terrain_ver, self.map_ver, tiers)
+    }
+
+    /// Water pieces and whether each belongs to a carved river rather than a standing moat.
+    pub fn channel_surfaces(&self) -> impl Iterator<Item = ([f32; 4], bool)> + '_ {
+        self.moat_water.iter().copied().zip(self.buildings.iter()
+            .filter(|b| matches!(b.kind, MOAT | RIVER)).map(|b| b.kind == RIVER))
+    }
+
+    /// Natural height and signed river stage at each vertex, before pads and earthworks.
+    pub fn natural_land_region(&self, x0: f32, y0: f32, nx: u32, ny: u32, step: f32) -> Vec<[f32; 2]> {
+        (0..ny).flat_map(|j| (0..nx).map(move |i| {
+            let (height, stage) = terrain::land_ext::<true>(self.seed, &self.sites, x0 + i as f32 * step, y0 + j as f32 * step);
+            [height, stage]
+        })).collect()
+    }
+
     /// After a snapshot is read: every field the rules use as an index (or as a place) holds something they can use, so a corrupt snapshot
     /// is refused instead of restoring a world that panics on its first tick. A shorter list of wild places visited (saved before newer
     /// places were added) is filled up with "not yet", as a replay from the start would have it.
@@ -819,6 +846,21 @@ pub fn warm_navigation(seed: u64) { let _ = march::nav_static(seed); }
 /// letting the page breathe in between. Returns the progress, 0..1. The grid it ends with is identical to the one `warm_navigation` builds.
 #[wasm_bindgen]
 pub fn warm_navigation_step(seed: u64, rows: u32) -> f32 { march::nav_build_step(seed, rows) }
+
+/// A native renderer may build this seed-only grid off-thread and install it on the simulation thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct PreparedNavigation(march::NavStatic);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PreparedNavigation {
+    pub fn build(seed: u64) -> Self {
+        Self(march::build_navigation(seed))
+    }
+
+    pub fn install(self) {
+        march::cache_navigation(self.0);
+    }
+}
 
 #[wasm_bindgen]
 pub fn village_sites(seed: u64) -> Vec<f32> { terrain::sites(seed).into_iter().flat_map(|(x, y)| [x, y]).collect() }
@@ -1024,13 +1066,13 @@ impl World {
         let (ox, oy) = (self.ox as f32, self.oy as f32);
         let mut live: Vec<(f32, f32, f32)> = terrain::neutrals(self.seed).iter().enumerate()
             .filter(|(i, n)| n.0 >= 2 && !self.neutral_done.get(*i).copied().unwrap_or(false))
-            .map(|(_, n)| ((n.1 - ox).hypot(n.2 - oy), n.1, n.2)).collect();
+            .map(|(_, n)| (world_math::hypot(n.1 - ox, n.2 - oy), n.1, n.2)).collect();
         if live.is_empty() { return None; }
         live.sort_by(|a, b| a.0.total_cmp(&b.0));
         let k = self.rng.range(live.len().min(3) as u32) as usize;
         let (_, x, y) = live[k];
         self.wilds.raid_from = terrain::neutrals(self.seed).iter().position(|n| n.1 == x && n.2 == y).map_or(-1, |i| i as i32);
-        Some((y - oy).atan2(x - ox))
+        Some(world_math::atan2(y - oy, x - ox))
     }
     /// Raiders can only be seen coming if a watchtower (tower or keep) stands: otherwise there is no warning, they are simply noticed when they reach the fields.
     pub fn raid_spotted(&self) -> bool { self.buildings.iter().any(|b| matches!(b.kind, TOWER | KEEP)) }
@@ -3712,6 +3754,7 @@ impl World {
         let mut v = vec![d.x, d.y, 0.0]; for w in d.path.iter().skip(d.wi) { v.extend_from_slice(&[w.x, w.y, w.mode as f32]); } v
     }
     pub fn map_version(&self) -> u32 { self.map_ver }
+
     /// Choose what a farm does with its field: 0 always sow, 1 let it lie fallow, 2 rotate (rest when the soil is worn, sow again when it is restored). 0 ok, -1 not a farm, -2 bad mode.
     pub fn set_field_mode(&mut self, idx: u32, mode: u8) -> i32 {
         let Some(b) = self.buildings.get_mut(idx as usize) else { return -1 };

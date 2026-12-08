@@ -1,0 +1,1356 @@
+use std::{
+    io,
+    path::PathBuf,
+    thread::{self, JoinHandle},
+};
+
+use bevy::{gltf::Gltf, input::InputSystems, prelude::*};
+use game_core::{World, footprint_of};
+use serde_json::{Value, json};
+
+use crate::{
+    construction::army_menu::ArmyAction,
+    journal::Journal,
+    scene::{
+        ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene, bridge_hit,
+        live_troop_poses,
+    },
+    storage::write_checkpoint,
+};
+
+pub(crate) const TICKS_PER_SECOND: f64 = 0.5;
+const AUTOSAVE_TICKS: u64 = 30;
+type SaveResult = (u64, io::Result<()>);
+
+#[derive(Clone, Copy)]
+pub(crate) enum WorldKind {
+    Village,
+    RoyalCity,
+}
+
+impl WorldKind {
+    pub(crate) fn of(world: &World) -> Self {
+        if world.royal_status().is_empty() {
+            Self::Village
+        } else {
+            Self::RoyalCity
+        }
+    }
+
+    pub(crate) fn step(self, world: &mut World) {
+        match self {
+            Self::Village => world.step(),
+            Self::RoyalCity => world.royal_step(),
+        }
+    }
+}
+
+pub(crate) fn print_hashes(world: &World) {
+    let hashes = world
+        .state_hash_and_parts()
+        .into_iter()
+        .map(|hash| hash.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!("replay {} {hashes}", world.tick());
+}
+
+pub struct Session {
+    world: World,
+    revision: u64,
+    build: Option<BuildSelection>,
+    brush: Option<Brush>,
+    placement_result: Option<i32>,
+    selected: Option<BuildingKey>,
+    building_notice: &'static str,
+    foundation: Option<(Vec2, Vec2)>,
+    kind: WorldKind,
+    running: bool,
+    save: Option<PathBuf>,
+    save_status: Option<SaveStatus>,
+    save_at_exit: bool,
+    saved_revision: Option<u64>,
+    save_job: Option<JoinHandle<SaveResult>>,
+    queued_save: Option<(u64, Vec<u8>)>,
+    journal: Option<Journal>,
+    frame: Option<Vec<Option<TroopPose>>>,
+    units: Vec<Option<Entity>>,
+    projectiles: Vec<f32>,
+    navigation: Option<JoinHandle<game_core::PreparedNavigation>>,
+    navigation_started: bool,
+}
+
+impl Session {
+    pub fn new(mut world: World, save: Option<PathBuf>) -> Self {
+        world.take_terrain_box();
+        Self {
+            kind: WorldKind::of(&world),
+            frame: Some(live_troop_poses(&world)),
+            world,
+            revision: 0,
+            build: None,
+            brush: None,
+            placement_result: None,
+            selected: None,
+            building_notice: "",
+            foundation: None,
+            running: false,
+            save,
+            save_status: None,
+            save_at_exit: false,
+            saved_revision: None,
+            save_job: None,
+            queued_save: None,
+            journal: None,
+            units: Vec::new(),
+            projectiles: Vec::new(),
+            navigation: None,
+            navigation_started: false,
+        }
+    }
+
+    fn step(&mut self) {
+        self.install_navigation();
+        let previous_tick = self.world.tick();
+        let previous_terrain = self.world.terrain_version();
+        self.kind.step(&mut self.world);
+        let terrain_changes = self.world.terrain_version().wrapping_sub(previous_terrain);
+        if terrain_changes != 0 {
+            let bounds = self.world.take_terrain_box();
+            if let [x0, z0, x1, z1, count] = bounds.as_slice()
+                && *count as u32 == terrain_changes
+            {
+                let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+                let low = Vec2::new(*x0, *z0) - origin;
+                let high = Vec2::new(*x1, *z1) - origin;
+                self.mark_ground_dirty((low + high) * 0.5, (high - low) * 0.5);
+            } else {
+                self.mark_ground_dirty(Vec2::ZERO, Vec2::splat(crate::terrain::RADIUS + 3.0));
+            }
+        }
+        self.revision += 1;
+        self.frame = Some(live_troop_poses(&self.world));
+        // The native presentation will handle these queues when effects and event logs are ported.
+        self.world.take_events();
+        let shots = self.world.take_shots();
+        let available = (crate::projectiles::CAPACITY * 7)
+            .saturating_sub(self.projectiles.len())
+            .min(shots.len());
+        self.projectiles.extend_from_slice(&shots[..available]);
+        self.world.take_last_battle_frame();
+        if self.world.tick() > previous_tick && self.world.tick().is_multiple_of(AUTOSAVE_TICKS) {
+            self.save();
+        }
+    }
+
+    pub(crate) fn prepare_navigation(&mut self) {
+        if self.navigation_started {
+            return;
+        }
+        let seed = self.world.map_seed();
+        self.navigation = Some(thread::spawn(move || {
+            game_core::PreparedNavigation::build(seed)
+        }));
+        self.navigation_started = true;
+    }
+
+    pub(crate) fn take_projectiles(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.projectiles)
+    }
+
+    fn install_navigation(&mut self) {
+        if self
+            .navigation
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+            && let Some(job) = self.navigation.take()
+            && let Ok(grid) = job.join()
+        {
+            grid.install();
+        }
+    }
+
+    pub(crate) fn world(&self) -> &World {
+        &self.world
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn apply_decree(
+        &mut self,
+        decree: crate::construction::realm_guide::Decree,
+    ) -> &'static str {
+        use crate::construction::realm_guide::Decree;
+        if self.journal.is_some() {
+            let order = match decree {
+                Decree::Demesne => {
+                    json!({"op":"realm","kind":6,"idx":(self.world.manor_flat()[3] + 1) % 4})
+                }
+                Decree::Harvest => json!({"op":"realm","kind":8,"idx":1}),
+                Decree::Manumission => json!({"op":"realm","kind":9,"idx":0}),
+                Decree::Licence => json!({"op":"crown","kind":2}),
+                Decree::Truce => {
+                    json!({"op":"bishop","kind":u8::from(self.world.bishop_flat()[1] == 0)})
+                }
+            };
+            self.record(order);
+        }
+        let result = decree.apply(&mut self.world);
+        self.revision += 1;
+        result
+    }
+
+    pub(crate) fn send_tribute(&mut self) -> &'static str {
+        const GOLD: u8 = 8;
+        let outstanding = self.world.tribute_cost();
+        if outstanding.is_empty() {
+            return "No tribute remains to dispatch";
+        }
+        let mut sent = false;
+        for line in outstanding.chunks_exact(2) {
+            let resource = line[0] as u8;
+            let amount = line[1].min(500);
+            if self.world.crown_trade(resource, amount, GOLD, 0, 0) == 0 {
+                self.record(json!({"op":"crown","kind":1,"idx":resource,"x":amount,"y":GOLD,"rot":0,"ax":0}));
+                sent = true;
+            }
+        }
+        if sent {
+            self.revision += 1;
+            "Tribute carts set out for the Crown"
+        } else {
+            "The stores or carts cannot cover the tribute yet"
+        }
+    }
+
+    pub(crate) fn answer_choice(&mut self, kind: u8, option: u8) -> &'static str {
+        if self.world.choice_flat().first().copied() != Some(i32::from(kind)) {
+            return "This decision is no longer available";
+        }
+        match self.world.choose(option) {
+            0 => {
+                self.revision += 1;
+                self.record(json!({"op":"choose","kind":option}));
+                "Decision recorded"
+            }
+            -6 => "Insufficient resources or troops at home",
+            -8 => "The woodpile is already full",
+            _ => "This option is unavailable",
+        }
+    }
+
+    pub(crate) fn apply_army_order(
+        &mut self,
+        order: ArmyAction,
+        selected: Option<u32>,
+    ) -> (&'static str, Option<u32>) {
+        self.install_navigation();
+        let current_army = if matches!(
+            order,
+            ArmyAction::March(_) | ArmyAction::Recall | ArmyAction::Halt
+        ) {
+            selected.filter(|id| {
+                self.world
+                    .det_flat()
+                    .chunks_exact(17)
+                    .zip(self.world.det_ally_flat())
+                    .any(|(army, ally)| ally == 0 && army[0] as u32 == *id)
+            })
+        } else {
+            None
+        };
+        if self.journal.is_some() {
+            let recorded = match (order, current_army) {
+                (ArmyAction::Train(kind), _) => Some(json!({"op":"train","kind":kind,"x":1})),
+                (ArmyAction::Cancel(kind), _) => Some(json!({"op":"untrain","kind":kind,"x":1})),
+                (ArmyAction::Form, _) => Some(json!({"op":"form","units":self.world.army()})),
+                (ArmyAction::March(at), Some(id)) => {
+                    Some(json!({"op":"march","idx":id,"x":at.x,"y":at.y}))
+                }
+                (ArmyAction::Recall, Some(id)) => Some(json!({"op":"recall","idx":id})),
+                (ArmyAction::Halt, Some(id)) => Some(json!({"op":"halt","idx":id})),
+                _ => None,
+            };
+            if let Some(recorded) = recorded {
+                self.record(recorded);
+            }
+        }
+        let mut formed = None;
+        let result = match order {
+            ArmyAction::Train(kind) => match self.world.train(kind, 1) {
+                0 => "Recruit queued",
+                -6 => "Insufficient resources",
+                -11 => "Build a barracks first",
+                -12 => "Upgrade your barracks first",
+                -13 => "Not enough available recruits",
+                _ => "Training unavailable",
+            },
+            ArmyAction::Cancel(kind) => {
+                if self.world.train_cancel(kind, 1) == 0 {
+                    "Recruit removed from queue"
+                } else {
+                    "No recruit of that type to cancel"
+                }
+            }
+            ArmyAction::Form => {
+                let id = self.world.det_form(&self.world.army());
+                if id == 0 {
+                    "No army could be formed from the standing troops"
+                } else {
+                    formed = Some(id);
+                    "Army formed"
+                }
+            }
+            ArmyAction::March(at) => {
+                let Some(id) = current_army else {
+                    return ("Select an army first", None);
+                };
+                match self.world.det_march(id, at.x, at.y, false, 0.0, 0.0) {
+                    0 => "Army marching",
+                    -3 => "Siege engines need infantry to clear a way",
+                    -5 => "The water is too wide to cross",
+                    _ => "No route to that point",
+                }
+            }
+            ArmyAction::Recall => {
+                let Some(id) = current_army else {
+                    return ("Select an army first", None);
+                };
+                if self.world.det_recall(id) == 0 {
+                    "Army recalled"
+                } else {
+                    "The army cannot return now"
+                }
+            }
+            ArmyAction::Halt => {
+                let Some(id) = current_army else {
+                    return ("Select an army first", None);
+                };
+                self.world.det_halt(id);
+                "Halt order issued"
+            }
+            ArmyAction::Select => return ("", None),
+        };
+        self.revision += 1;
+        self.frame = Some(live_troop_poses(&self.world));
+        (result, formed)
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.running
+    }
+
+    pub(crate) fn set_speed(&mut self, multiplier: u8, clock: &mut Time<Fixed>) {
+        self.running = multiplier > 0;
+        if self.running {
+            clock.set_timestep_hz(TICKS_PER_SECOND * f64::from(multiplier));
+        }
+    }
+
+    pub(crate) fn is_village(&self) -> bool {
+        matches!(self.kind, WorldKind::Village)
+    }
+
+    pub(crate) fn command_battle(&mut self, group: u8, mode: u8, at: Vec2) -> bool {
+        let tag = if self.is_village() {
+            0
+        } else {
+            self.world.battle_tag()
+        };
+        if !self.world.battle_order(tag, group, mode, at.x, at.y) {
+            return false;
+        }
+        if self.journal.is_some() {
+            self.record(
+                json!({"op":"battleorder","idx":group,"kind":mode,"x":at.x,"y":at.y,"tag":tag}),
+            );
+        }
+        self.revision += 1;
+        true
+    }
+
+    pub(crate) fn record_to(&mut self, journal: Journal) {
+        self.journal = Some(journal);
+    }
+
+    pub(crate) fn save_on_close(&mut self) {
+        self.save_at_exit = true;
+    }
+
+    fn record(&mut self, order: Value) {
+        if let Some(journal) = &mut self.journal
+            && let Err(error) = journal.record(self.world.tick(), order)
+        {
+            self.journal = None;
+            error!("Stopped recording native orders: {error}");
+        }
+    }
+
+    pub(crate) fn choose_building(&mut self, kind: u8) {
+        self.build = Some(BuildSelection { kind, rotation: 0 });
+        self.brush = None;
+        self.placement_result = None;
+        self.selected = None;
+        self.building_notice = "";
+    }
+
+    pub(crate) fn choose_paint(&mut self, kind: u8) {
+        self.choose_brush(BrushKind::Paint(kind), 8);
+    }
+
+    pub(crate) fn choose_planting(&mut self) {
+        self.choose_brush(BrushKind::Plant, 4);
+    }
+
+    pub(crate) fn choose_levelling(&mut self) {
+        self.choose_brush(BrushKind::Level { height: None }, 6);
+    }
+
+    fn choose_brush(&mut self, kind: BrushKind, radius: i32) {
+        self.brush = Some(Brush { kind, radius });
+        self.build = None;
+        self.selected = None;
+        self.placement_result = None;
+        self.building_notice = "";
+    }
+
+    pub(crate) fn selected(&self) -> Option<BuildingKey> {
+        self.selected
+    }
+
+    pub(crate) fn building_notice(&self) -> &'static str {
+        self.building_notice
+    }
+
+    pub(crate) fn inspect_building(&self) -> Option<(u32, u8)> {
+        let selected = self.selected?;
+        self.world
+            .buildings_flat()
+            .chunks_exact(10)
+            .enumerate()
+            .find(|(_, building)| BuildingKey::of(building) == selected)
+            .map(|(index, building)| (index as u32, building[1] as u8))
+    }
+
+    fn select_building(&mut self, at: Vec2, ray: Ray3d, origin: Vec2) {
+        let buildings = self.world.buildings_flat();
+        let spans = self.world.bridge_spans_flat();
+        let bridge = spans
+            .chunks_exact(10)
+            .filter_map(|span| {
+                bridge_hit(span, ray, origin).map(|distance| (span[0] as usize, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .and_then(|(index, _)| buildings.get(index * 10..index * 10 + 10))
+            .map(BuildingKey::of);
+        let ordinary = buildings.chunks_exact(10).filter_map(|building| {
+            let key = BuildingKey::of(building);
+            if key.kind == 38 {
+                return None;
+            }
+            let radius = footprint_of(key.kind, building[1] as u8);
+            let distance = at.distance_squared(key.at);
+            (distance <= radius * radius).then_some((key, distance))
+        });
+        self.selected = bridge.or_else(|| {
+            ordinary
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(key, _)| key)
+        });
+        self.building_notice = "";
+    }
+
+    pub(crate) fn upgrade_building(&mut self) {
+        let (Some(key), Some((index, tier))) = (self.selected, self.inspect_building()) else {
+            return;
+        };
+        let result = self.world.upgrade(index);
+        self.building_notice = match result {
+            0 => "Upgraded",
+            -3 => "A neighbour blocks the upgrade",
+            -6 => "Insufficient resources",
+            -10 => "Highest tier reached",
+            -14 => "The building is on fire",
+            -31 => "This house needs more village services",
+            -104 => "Available after the battle",
+            _ => "Upgrade unavailable",
+        };
+        if result == 0 {
+            if self.journal.is_some() {
+                self.record(json!({"op":"upgrade","idx":index}));
+            }
+            self.revision += 1;
+            let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+            self.changed_foundation(key.kind, tier + 1, key.at - origin);
+        }
+    }
+
+    pub(crate) fn repair_building(&mut self) {
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        let result = self.world.repair(index);
+        self.building_notice = match result {
+            0 => "Repaired",
+            -6 => "Insufficient resources",
+            -14 => "The building is on fire",
+            -15 => "Already in good condition",
+            -104 => "Available after the battle",
+            _ => "Repair unavailable",
+        };
+        if result == 0 {
+            if self.journal.is_some() {
+                self.record(json!({"op":"repair","idx":index}));
+            }
+            self.revision += 1;
+        }
+    }
+
+    pub(crate) fn toggle_gate(&mut self) {
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        let close = !self.world.gates_shut_flat().contains(&index);
+        self.building_notice = match self.world.gate_set(index, close) {
+            0 => {
+                if self.journal.is_some() {
+                    self.record(json!({"op":"gate","idx":index,"kind":u8::from(close)}));
+                }
+                self.revision += 1;
+                if self.world.gates_shut_flat().contains(&index) {
+                    if close {
+                        "Gate closed"
+                    } else {
+                        "Gate held shut during the battle"
+                    }
+                } else {
+                    "Gate open"
+                }
+            }
+            -2 => "A stone gatehouse is required",
+            _ => "Gate unavailable",
+        };
+    }
+
+    pub(crate) fn workforce(&self, index: u32) -> Option<[i32; 5]> {
+        let staffing = self.world.staffing_flat();
+        let row: [i32; 5] = staffing
+            .chunks_exact(5)
+            .nth(index as usize)?
+            .try_into()
+            .ok()?;
+        (row[1] > 0).then_some(row)
+    }
+
+    pub(crate) fn adjust_workers(&mut self, order: crate::construction::WorkerOrder) {
+        use crate::construction::WorkerOrder;
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        let Some([_, max, requested, staff, _]) = self.workforce(index) else {
+            return;
+        };
+        let next = match order {
+            WorkerOrder::Automatic => -1,
+            WorkerOrder::Pause => 0,
+            WorkerOrder::Change(delta) => {
+                let current = if requested < 0 {
+                    staff
+                } else {
+                    requested.min(max)
+                };
+                let next = (current + delta).clamp(0, max);
+                if requested < 0 && next == max {
+                    -1
+                } else {
+                    next
+                }
+            }
+        };
+        if next != requested && self.world.set_workers(index, next) == 0 {
+            self.building_notice = "Workers updated";
+            self.record(json!({"op":"workers","idx":index,"kind":next}));
+            self.revision += 1;
+        }
+    }
+
+    pub(crate) fn change_field_mode(&mut self, mode: u8) {
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        if self.world.set_field_mode(index, mode) == 0 {
+            self.building_notice = "Production updated";
+            self.record(json!({"op":"field","idx":index,"kind":mode}));
+            self.revision += 1;
+        }
+    }
+
+    pub(crate) fn take_foundation(&mut self) -> Option<(Vec2, Vec2)> {
+        self.foundation.take()
+    }
+
+    fn place(&mut self, at: Vec2, build: BuildSelection) {
+        let x = (f64::from(at.x) + 0.5).floor() as i32;
+        let z = (f64::from(at.y) + 0.5).floor() as i32;
+        let placed = self.world.place(build.kind, x, z, build.rotation);
+        self.placement_result = Some(placed);
+        if placed >= 0 {
+            if self.journal.is_some() {
+                self.record(
+                    json!({"op":"place","kind":build.kind,"x":x,"y":z,"rot":build.rotation}),
+                );
+            }
+            self.revision += 1;
+            self.changed_foundation(build.kind, 0, Vec2::new(x as f32, z as f32));
+        }
+    }
+
+    fn place_stroke(
+        &mut self,
+        build: BuildSelection,
+        start: Vec2,
+        end: Vec2,
+        spacing: f64,
+        free: bool,
+    ) {
+        let pieces = build_line(build, start, end, spacing, free);
+        let results = self.world.place_batch(&pieces);
+        self.placement_result = results.iter().copied().max();
+        if self.placement_result.is_some_and(|result| result >= 0) {
+            if self.journal.is_some() {
+                self.record(json!({"op":"batch","units":pieces}));
+            }
+            self.revision += 1;
+            for (piece, result) in pieces.chunks_exact(4).zip(results) {
+                if result >= 0 {
+                    self.changed_foundation(
+                        build.kind,
+                        0,
+                        Vec2::new(piece[1] as f32, piece[2] as f32),
+                    );
+                }
+            }
+        }
+    }
+
+    fn changed_foundation(&mut self, kind: u8, tier: u8, position: Vec2) {
+        let margin = Vec2::splat(footprint_of(kind, tier) * 1.8 + 10.0);
+        self.mark_ground_dirty(position, margin);
+    }
+
+    fn mark_ground_dirty(&mut self, position: Vec2, margin: Vec2) {
+        let low = position - margin;
+        let high = position + margin;
+        self.foundation = Some(
+            self.foundation
+                .map_or((low, high), |(previous_low, previous_high)| {
+                    (previous_low.min(low), previous_high.max(high))
+                }),
+        );
+    }
+
+    fn apply_brush(&mut self, at: Vec2, brush: Brush) {
+        let x = (f64::from(at.x) + 0.5).floor() as i32;
+        let z = (f64::from(at.y) + 0.5).floor() as i32;
+        let (result, order, margin) = match brush.kind {
+            BrushKind::Plant => {
+                let result = self.world.plant_trees(x, z, brush.radius);
+                self.placement_result = Some(result);
+                if result >= 0 {
+                    // A planting attempt can advance the random stream without planting a tree.
+                    self.record(json!({"op":"plant","x":x,"y":z,"kind":brush.radius}));
+                    self.revision += 1;
+                }
+                return;
+            }
+            BrushKind::Paint(kind) => (
+                self.world
+                    .paint_ground(i32::from(kind), x, z, brush.radius, 0, 0),
+                json!({"op":"paint","kind":kind,"x":x,"y":z,"units":[brush.radius,0],"rot":0}),
+                brush.radius,
+            ),
+            BrushKind::Level { height } => {
+                let height = height.unwrap_or(-1) as f32;
+                (
+                    self.world.level_ground(x, z, brush.radius, height),
+                    json!({"op":"level","kind":brush.radius,"x":x,"y":z,"h":height}),
+                    // Restoring one ditch or crater can change ground beyond the graded patch.
+                    brush.radius + 32,
+                )
+            }
+        };
+        self.placement_result = Some(result);
+        if result == 0 {
+            self.record(order);
+            self.revision += 1;
+            self.mark_ground_dirty(Vec2::new(x as f32, z as f32), Vec2::splat(margin as f32));
+        }
+    }
+
+    fn save(&mut self) {
+        if let Some(journal) = &self.journal
+            && let Err(error) = journal.sync()
+        {
+            error!("Could not flush native orders: {error}");
+        }
+        if self.save.is_some() {
+            self.saved_revision = Some(self.revision);
+            self.queued_save = Some((self.world.tick(), self.world.snapshot()));
+            self.poll_save();
+        }
+    }
+
+    fn poll_save(&mut self) {
+        if self.save_job.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(job) = self.save_job.take()
+        {
+            self.finish_save(job);
+        }
+        if self.save_job.is_none()
+            && let Some(path) = self.save.clone()
+            && let Some((tick, bytes)) = self.queued_save.take()
+        {
+            self.save_status = Some(SaveStatus::Saving);
+            self.save_job = Some(thread::spawn(move || {
+                (tick, write_checkpoint(&path, &bytes))
+            }));
+        }
+    }
+
+    fn finish_save(&mut self, job: JoinHandle<SaveResult>) {
+        self.save_status = Some(match job.join() {
+            Ok((tick, Ok(()))) => SaveStatus::Saved(tick),
+            Ok((_, Err(error))) => {
+                error!("Could not save checkpoint: {error}");
+                SaveStatus::Failed
+            }
+            Err(_) => {
+                error!("Checkpoint writer exited unexpectedly");
+                SaveStatus::Failed
+            }
+        });
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(journal) = &self.journal
+            && let Err(error) = journal.sync()
+        {
+            error!("Could not flush final native orders: {error}");
+        }
+        if let Some(job) = self.save_job.take() {
+            self.finish_save(job);
+        }
+        if self.save_at_exit
+            && (self.saved_revision != Some(self.revision)
+                || self.save_status == Some(SaveStatus::Failed))
+        {
+            self.queued_save = Some((self.world.tick(), self.world.snapshot()));
+        }
+        if let Some(path) = self.save.as_deref()
+            && let Some((_, bytes)) = self.queued_save.take()
+            && let Err(error) = write_checkpoint(path, &bytes)
+        {
+            error!("Could not save final checkpoint: {error}");
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveStatus {
+    Saving,
+    Saved(u64),
+    Failed,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct BuildingKey {
+    pub(crate) kind: u8,
+    at: Vec2,
+}
+
+impl BuildingKey {
+    fn of(building: &[f32]) -> Self {
+        Self {
+            kind: building[0] as u8,
+            at: Vec2::new(building[2], building[3]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BuildSelection {
+    kind: u8,
+    rotation: u8,
+}
+
+fn line_spacing(kind: u8) -> Option<f64> {
+    match kind {
+        2 => Some(6.0),
+        21 | 24 | 32 => Some(4.0),
+        _ => None,
+    }
+}
+
+fn build_line(build: BuildSelection, start: Vec2, end: Vec2, spacing: f64, free: bool) -> Vec<i32> {
+    let start = start.as_dvec2();
+    let delta = end.as_dvec2() - start;
+    let length = delta.length();
+    let angle = std::f64::consts::FRAC_PI_4;
+    let heading = delta.y.atan2(delta.x);
+    let round = |value: f64| (value + 0.5).floor();
+    let heading = if free {
+        heading
+    } else {
+        round(heading / angle) * angle
+    };
+    let rotation = if build.kind == 24 {
+        i32::from(build.rotation)
+    } else {
+        (round(-heading / angle) as i32).rem_euclid(8)
+    };
+    let direction = bevy::math::DVec2::from_angle(heading);
+    let count = ((length + 0.000001) / spacing).floor() as usize;
+    let mut pieces = Vec::new();
+    for i in 0..=count.min(399) {
+        let at = if i == count && length > 0.000001 && length - spacing * i as f64 <= spacing * 0.25
+        {
+            length
+        } else {
+            spacing * i as f64
+        };
+        let point = start + direction * at;
+        let piece = [
+            i32::from(build.kind),
+            round(point.x) as i32,
+            round(point.y) as i32,
+            rotation,
+        ];
+        if !pieces.ends_with(&piece) {
+            pieces.extend(piece);
+        }
+    }
+    if pieces.len() < 1600 && length - spacing * count as f64 > spacing * 0.25 {
+        let point = start + direction * length;
+        pieces.extend([
+            i32::from(build.kind),
+            round(point.x) as i32,
+            round(point.y) as i32,
+            rotation,
+        ]);
+    }
+    pieces
+}
+
+#[derive(Clone, Copy)]
+struct PendingStroke {
+    build: BuildSelection,
+    ground: Vec2,
+    cursor: Vec2,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Brush {
+    kind: BrushKind,
+    radius: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrushKind {
+    Paint(u8),
+    Plant,
+    Level { height: Option<i32> },
+}
+
+pub struct SessionPlugin;
+
+impl Plugin for SessionPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(Time::<Fixed>::from_hz(TICKS_PER_SECOND))
+            .add_systems(
+                PreUpdate,
+                (controls, build_controls)
+                    .chain()
+                    .after(InputSystems)
+                    .after(crate::battle_controls::BattleInput),
+            )
+            .add_systems(FixedUpdate, step)
+            .add_systems(
+                Update,
+                (
+                    poll_background_jobs,
+                    update_units,
+                    interpolate_units,
+                    update_title,
+                )
+                    .chain(),
+            );
+    }
+}
+
+fn poll_background_jobs(session: Option<NonSendMut<Session>>) {
+    if let Some(mut session) = session {
+        session.install_navigation();
+        session.poll_save();
+    }
+}
+
+fn controls(
+    keys: Res<ButtonInput<KeyCode>>,
+    session: Option<NonSendMut<Session>>,
+    help: Res<crate::help::HelpState>,
+    menu: Res<crate::construction::ConstructionMenu>,
+) {
+    if help.is_open() || menu.is_open() {
+        return;
+    }
+    let Some(mut session) = session else { return };
+    if keys.just_pressed(KeyCode::Space) {
+        session.running = !session.running;
+    }
+    if !session.running && keys.just_pressed(KeyCode::KeyN) {
+        session.step();
+    }
+    if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
+        && keys.just_pressed(KeyCode::KeyS)
+    {
+        session.save();
+    }
+}
+
+fn build_controls(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Single<&Window>,
+    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+    scene: Res<WorldScene>,
+    help: Res<crate::help::HelpState>,
+    mut menu: ResMut<crate::construction::ConstructionMenu>,
+    battle: Res<crate::battle_controls::BattleControls>,
+    session: Option<NonSendMut<Session>>,
+    mut stroke: Local<Option<PendingStroke>>,
+) {
+    let Some(mut session) = session else { return };
+    if help.captures_input() || menu.captures_input() || !session.is_village() {
+        *stroke = None;
+        return;
+    }
+    for (key, kind) in [
+        (KeyCode::Digit1, 0),
+        (KeyCode::Digit2, 1),
+        (KeyCode::Digit3, 25),
+        (KeyCode::Digit4, 16),
+    ] {
+        if keys.just_pressed(key) {
+            session.choose_building(kind);
+        }
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        *stroke = None;
+        session.build = None;
+        session.brush = None;
+        session.placement_result = None;
+        session.selected = None;
+        session.building_notice = "";
+    }
+    if let Some(build) = session.build.as_mut()
+        && keys.just_pressed(KeyCode::KeyR)
+    {
+        build.rotation = (build.rotation + 1) % 8;
+    }
+    if let Some(brush) = session.brush.as_mut() {
+        let delta = i32::from(keys.just_pressed(KeyCode::BracketRight))
+            - i32::from(keys.just_pressed(KeyCode::BracketLeft));
+        let (minimum, maximum) = match &mut brush.kind {
+            BrushKind::Paint(_) => (1, 16),
+            BrushKind::Plant => (1, game_core::PLANT_BRUSH_MAX),
+            BrushKind::Level { height } => {
+                let change = i32::from(keys.just_pressed(KeyCode::PageUp))
+                    - i32::from(keys.just_pressed(KeyCode::PageDown));
+                if change != 0 {
+                    *height = Some(
+                        (height.unwrap_or(6) + change)
+                            .clamp(game_core::FLAT_MIN_H as i32, game_core::FLAT_MAX_H as i32),
+                    );
+                }
+                if keys.just_pressed(KeyCode::Home) {
+                    *height = None;
+                }
+                (game_core::FLAT_MIN_R, game_core::FLAT_MAX_R)
+            }
+        };
+        brush.radius = (brush.radius + delta).clamp(minimum, maximum);
+    }
+    let released = if !mouse.pressed(MouseButton::Left) {
+        stroke.take()
+    } else {
+        None
+    };
+    let pressed = mouse.just_pressed(MouseButton::Left) && !battle.consumed_click;
+    if !pressed && released.is_none() {
+        return;
+    }
+    let pick = || {
+        let cursor = window.cursor_position()?;
+        let ray = camera.0.viewport_to_world(camera.1, cursor).ok()?;
+        Some((cursor, scene.ground().pick(ray)?, ray))
+    };
+    if let Some((cursor, at, ray)) = pick() {
+        if let Some(pending) = released
+            && session.build == Some(pending.build)
+        {
+            if cursor.distance_squared(pending.cursor) > 64.0
+                && let Some(spacing) = line_spacing(pending.build.kind)
+            {
+                let free = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+                session.place_stroke(pending.build, pending.ground, at, spacing, free);
+            } else {
+                session.place(at, pending.build);
+            }
+            return;
+        }
+        if !pressed {
+            return;
+        }
+        if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            menu.order_march(&mut session, at + scene.ground().origin());
+        } else if let Some(build) = session.build {
+            // Placement orders are relative to the village, while building records are absolute.
+            if line_spacing(build.kind).is_some() && mouse.pressed(MouseButton::Left) {
+                *stroke = Some(PendingStroke {
+                    build,
+                    ground: at,
+                    cursor,
+                });
+            } else {
+                session.place(at, build);
+            }
+        } else if let Some(brush) = session.brush {
+            session.apply_brush(at, brush);
+        } else {
+            session.select_building(at + scene.ground().origin(), ray, scene.ground().origin());
+        }
+    }
+}
+
+fn step(session: Option<NonSendMut<Session>>) {
+    if let Some(mut session) = session
+        && session.running
+    {
+        session.step();
+    }
+}
+
+#[derive(Component)]
+struct MovingTroop {
+    from: Transform,
+    to: Transform,
+    model: Option<AssetId<WorldAsset>>,
+}
+
+fn update_units(
+    mut commands: Commands,
+    session: Option<NonSendMut<Session>>,
+    palette: Res<ScenePalette>,
+    pending: Option<Res<PendingModels>>,
+    library: Option<Res<ModelLibrary>>,
+    assets: Res<Assets<Gltf>>,
+    mut units: Query<(
+        &Transform,
+        &mut MovingTroop,
+        Option<&mut MeshMaterial3d<StandardMaterial>>,
+    )>,
+) {
+    let Some(mut session) = session else { return };
+    if pending.is_some() {
+        return;
+    }
+    let Some(frame) = session.frame.take() else {
+        return;
+    };
+    let origin = Vec3::new(
+        session.world.origin_x() as f32,
+        0.0,
+        session.world.origin_y() as f32,
+    );
+    let keep = frame.len().min(session.units.len());
+    for entity in session.units.drain(keep..).flatten() {
+        commands.entity(entity).despawn();
+    }
+    session.units.resize(frame.len(), None);
+    let models = library.as_ref().and_then(|library| assets.get(&library.0));
+    for (entity, pose) in session.units.iter_mut().zip(frame) {
+        let Some(pose) = pose else {
+            if let Some(id) = entity.take() {
+                commands.entity(id).despawn();
+            }
+            continue;
+        };
+        let art = models.and_then(|models| {
+            let key = format!("unit-{}-{}", pose.side, pose.kind);
+            models.named_scenes.get(key.as_str())
+        });
+        let model = art.map(Handle::id);
+        let mut to = Transform::from_translation(pose.position - origin)
+            .with_rotation(Quat::from_rotation_y(pose.yaw));
+        if art.is_some() {
+            to.translation.y -= TROOP_SIZE.y * 0.5;
+        } else {
+            to.scale = TROOP_SIZE;
+        }
+        let material = &palette.surfaces[pose.surface as usize];
+        if let Some(id) = *entity
+            && let Ok((transform, mut troop, current_material)) = units.get_mut(id)
+        {
+            if troop.model == model {
+                troop.from = *transform;
+                troop.to = to;
+                if let Some(mut current_material) = current_material
+                    && current_material.0 != *material
+                {
+                    current_material.0 = material.clone();
+                }
+                continue;
+            }
+            commands.entity(id).despawn();
+        }
+        let mut unit = commands.spawn((
+            to,
+            MovingTroop {
+                from: to,
+                to,
+                model,
+            },
+        ));
+        if let Some(art) = art {
+            unit.insert(WorldAssetRoot(art.clone()));
+        } else {
+            unit.insert((
+                Mesh3d(palette.unit_box.clone()),
+                MeshMaterial3d(material.clone()),
+            ));
+        }
+        *entity = Some(unit.id());
+    }
+}
+
+fn interpolate_units(
+    session: Option<NonSend<Session>>,
+    time: Res<Time<Fixed>>,
+    mut units: Query<(&mut MovingTroop, &mut Transform)>,
+) {
+    let Some(session) = session else { return };
+    let fraction = if session.running {
+        time.overstep_fraction()
+    } else {
+        1.0
+    };
+    for (mut unit, mut transform) in &mut units {
+        if !session.running {
+            unit.from = unit.to;
+            transform.set_if_neq(unit.to);
+            continue;
+        }
+        transform.translation = unit.from.translation.lerp(unit.to.translation, fraction);
+        transform.rotation = unit.from.rotation.slerp(unit.to.rotation, fraction);
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct TitleState {
+    running: bool,
+    tick: u64,
+    save: Option<SaveStatus>,
+    build: Option<BuildSelection>,
+    brush: Option<Brush>,
+    placement_result: Option<i32>,
+}
+
+fn update_title(
+    session: Option<NonSend<Session>>,
+    menu: Res<crate::construction::ConstructionMenu>,
+    mut window: Single<&mut Window>,
+    mut previous: Local<Option<TitleState>>,
+) {
+    let Some(session) = session else { return };
+    let state = TitleState {
+        running: session.running,
+        tick: session.world.tick(),
+        save: session.save_status,
+        build: session.build,
+        brush: session.brush,
+        placement_result: session.placement_result,
+    };
+    if previous.as_ref() == Some(&state) {
+        return;
+    }
+    let playback = if state.running { "Running" } else { "Paused" };
+    let save = match session.save_status {
+        Some(SaveStatus::Saving) => " · Saving".into(),
+        Some(SaveStatus::Saved(tick)) => format!(" · Saved tick {tick}"),
+        Some(SaveStatus::Failed) => " · Save failed".into(),
+        None if session.save.is_some() => " · Ctrl+S save".into(),
+        None => String::new(),
+    };
+    let build = match (session.build, session.brush) {
+        (Some(build), _) => {
+            let result = match session.placement_result {
+                Some(-2) => " · Outside your village border",
+                Some(-3) => " · Something is in the way",
+                Some(-4) => " · Too close to water",
+                Some(-5) => " · Ground is too steep",
+                Some(-6) => " · Not enough resources",
+                Some(-17) => " · An ore or stone deposit is in the way",
+                Some(-18) if build.kind == 38 => " · No crossing near this spot",
+                Some(-19) if build.kind == 38 => " · Too wide for a wooden bridge",
+                Some(-20) if build.kind == 22 => " · A gate needs a nearby wall",
+                Some(-27) => " · Too far out. Lay a road here first.",
+                Some(-104) => " · Building is paused during battle",
+                Some(code) if code < 0 => " · Cannot build here",
+                Some(_) => " · Built",
+                None => "",
+            };
+            let rotation = if build.kind == 24 {
+                format!("Width {} · R widen", build.rotation + 1)
+            } else if build.kind == 38 {
+                "Snaps to the banks".into()
+            } else {
+                format!("{}° · R rotate", u16::from(build.rotation) * 45)
+            };
+            let guide = if build.kind == 38 {
+                "Click near water to build"
+            } else if line_spacing(build.kind).is_some() {
+                "Click for one · Drag a line · Alt any angle"
+            } else {
+                "Click to build"
+            };
+            format!(
+                " · {} · {rotation} · {guide} · Esc cancel{result}",
+                menu.name(build.kind)
+            )
+        }
+        (
+            None,
+            Some(Brush {
+                kind: BrushKind::Paint(kind),
+                radius,
+            }),
+        ) => {
+            let result = match session.placement_result {
+                Some(0) => " · Ground updated",
+                Some(-2) => " · Outside your village border",
+                Some(-30) => " · Paint limit reached",
+                Some(_) => " · Cannot paint here",
+                None => "",
+            };
+            let name = crate::construction::PAINT_NAMES[usize::from(kind)];
+            format!(
+                " · {name} · Radius {radius} · Click to paint · [ ] resize · Esc cancel{result}"
+            )
+        }
+        (
+            None,
+            Some(Brush {
+                kind: BrushKind::Plant,
+                radius,
+            }),
+        ) => {
+            let result = match session.placement_result {
+                Some(count) if count > 0 => format!(" · Planted {count}"),
+                Some(0) => " · No room or wood for saplings".into(),
+                Some(_) => " · Cannot plant here".into(),
+                None => String::new(),
+            };
+            format!(
+                " · Plant trees · Radius {radius} · Click to plant · [ ] resize · Esc cancel{result}"
+            )
+        }
+        (
+            None,
+            Some(Brush {
+                kind: BrushKind::Level { height },
+                radius,
+            }),
+        ) => {
+            let result = match session.placement_result {
+                Some(0) => " · Ground levelled",
+                Some(-1) => " · Levelling is paused during battle",
+                Some(-2) => " · Outside your village border",
+                Some(-6) => " · Not enough resources",
+                Some(-25) => " · No dry ground nearby for Auto height",
+                Some(-26) => " · A building foundation is in the way",
+                Some(_) => " · Cannot level here",
+                None => "",
+            };
+            let height =
+                height.map_or_else(|| "Auto height".into(), |height| format!("Height {height}"));
+            let cost = World::level_cost_flat(radius);
+            format!(
+                " · Level ground · Radius {radius}, {height} · {} wood, {} stone · [ ] radius · PgUp/PgDn height · Home auto{result}",
+                cost[1], cost[3]
+            )
+        }
+        (None, None) if matches!(session.kind, WorldKind::Village) => {
+            " · B build · 1 House · 2 Farm · 3 Storehouse · 4 Well".into()
+        }
+        (None, None) => String::new(),
+    };
+    window.title = format!(
+        "Flanders · {playback} · Tick {} · Space play/pause · N step{save}{build}",
+        state.tick
+    );
+    *previous = Some(state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn straight_strokes_use_browser_spacing_angles_and_endpoints() {
+        let moat = BuildSelection {
+            kind: 24,
+            rotation: 2,
+        };
+        assert_eq!(
+            build_line(moat, Vec2::new(0.0, -0.5), Vec2::new(8.7, -0.5), 4.0, true),
+            [24, 0, 0, 2, 24, 4, 0, 2, 24, 9, 0, 2],
+        );
+        let wall = BuildSelection {
+            kind: 2,
+            rotation: 0,
+        };
+        assert_eq!(
+            build_line(wall, Vec2::ZERO, Vec2::new(9.0, 8.0), 6.0, false),
+            [2, 0, 0, 7, 2, 4, 4, 7, 2, 9, 9, 7],
+        );
+        let long = build_line(wall, Vec2::ZERO, Vec2::new(3000.0, 0.0), 6.0, true);
+        assert_eq!(long.len(), 1600);
+        assert_eq!(&long[1596..], &[2, 2394, 0, 0]);
+    }
+
+    #[test]
+    fn a_burned_building_refreshes_terrain_near_its_foundation() {
+        let mut world = World::new(24_718_116_680_949, 0, -300);
+        world.cheat(3, 0, 0);
+        let house = world.place(0, 0, 16, 0);
+        assert!(house > 0);
+        world.set_fire(house as u32);
+        let mut session = Session::new(world, None);
+        let changed = (0..256).find_map(|_| {
+            session.step();
+            let bounds = session.take_foundation();
+            if session.world.ruins_flat().is_empty() {
+                return None;
+            }
+            Some(bounds.expect("destroying the house should mark its foundation dirty"))
+        });
+        let (low, high) = changed.expect("the fire should leave a terrain change");
+        let house = Vec2::new(0.0, 16.0);
+        assert!(house.cmpge(low).all() && house.cmple(high).all());
+        assert!((high - low).max_element() < 80.0);
+    }
+}

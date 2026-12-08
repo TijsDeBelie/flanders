@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/game-core"]
+members = ["crates/game-core", "crates/flanders-bevy"]
+default-members = ["crates/game-core"]
 resolver = "2"
 
 [profile.release]

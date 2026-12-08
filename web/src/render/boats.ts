@@ -11,6 +11,20 @@ interface Berth { x: number; z: number; yaw: number; scale: number }
 const hullSamples = [[0, 0], [0, 1.55], [0, -1.55], [2.6, 1.28], [2.6, -1.28], [-2.6, 1.28], [-2.6, -1.28],
   [4.3, 0.65], [4.3, -0.65], [-4.25, 0.65], [-4.25, -0.65], [5.47, 0], [-5.2, 0]];
 
+export function rowingCrew(index: number) {
+  const crew = [{ body: [0x8a7a4a, 0x5f7a3b, 0x3b5f8c, 0x8c3b2f][index % 4], hat: HAT.STRAW }];
+  if (index % 2) crew.push({ body: 0x7a5a3a, hat: HAT.CAP });
+  return crew;
+}
+
+export function drawRowingCrew(crowd: Crowd, crew: Boat['crew'], x: number, y: number, z: number, yaw: number, phase: number) {
+  const fx = Math.sin(yaw), fz = Math.cos(yaw);
+  crew.forEach(({ body, hat }, i) => {
+    const off = (i === 0 ? -0.13 : 1.04) * 0.55;
+    crowd.add({ x: x + fx * off, y: y - 0.15, z: z + fz * off, yaw, pose: 5, phase: phase + i, speed: 0, body, skin: 0xd9a877, hat, scale: 0.9 });
+  });
+}
+
 /** Find a berth with enough water under the hull at low tide. Prefer a berth beside the pier. */
 export function portBerth(x: number, z: number, turn: number, depth: (x: number, z: number) => number, homeScale = 0.83): Berth | null {
   const c = Math.cos(turn), s = Math.sin(turn), alongPier = turn - Math.PI / 2;
@@ -100,7 +114,7 @@ export class Boats {
       const n = r.loop && r.total > 90 ? 2 : 1;
       for (let j = 0; j < n; j++) {
         const mesh = makeBoat(); mesh.scale.setScalar(0.55); this.group.add(mesh);
-        const crew = [{ body: [0x8a7a4a, 0x5f7a3b, 0x3b5f8c, 0x8c3b2f][(k + j) % 4], hat: HAT.STRAW }, ...(((k + j) % 2) ? [{ body: 0x7a5a3a, hat: HAT.CAP }] : [])];
+        const crew = rowingCrew(k + j);
         this.boats.push({ mesh, route: r, s: (r.total * j) / n + k * 7, dir: 1, speed: 1.0 + 0.25 * ((k * 3 + j) % 3), yaw: 0, crew, seed: k * 5.3 + j });
       }
     });
@@ -142,11 +156,7 @@ export class Boats {
     const r2 = radius * radius;
     for (const b of this.boats) {
       const p = b.mesh.position; if ((p.x - cx) ** 2 + (p.z - cz) ** 2 > r2) continue;
-      const fx = Math.sin(b.yaw), fz = Math.cos(b.yaw);
-      b.crew.forEach((c, i) => {
-        const off = (i === 0 ? -0.13 : 1.04) * 0.55;
-        crowd.add({ x: p.x + fx * off, y: p.y - 0.15, z: p.z + fz * off, yaw: b.yaw, pose: 5, phase: this.t * 1.2 + b.seed + i, speed: 0, body: c.body, skin: 0xd9a877, hat: c.hat, scale: 0.9 });
-      });
+      drawRowingCrew(crowd, b.crew, p.x, p.y, p.z, b.yaw, this.t * 1.2 + b.seed);
     }
   }
 }

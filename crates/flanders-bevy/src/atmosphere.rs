@@ -1,0 +1,274 @@
+use bevy::{
+    pbr::{DistanceFog, FogFalloff},
+    prelude::*,
+    render::storage::ShaderBuffer,
+    shader::load_shader_library,
+};
+
+use crate::{colour_grade::SceneExposure, session::Session};
+
+const DAY: u64 = 240;
+const SEASON: u64 = 10 * DAY;
+const YEAR: u64 = 4 * SEASON;
+pub(crate) const NOON_SUN: f32 = 12_400.0;
+const NOON_SKY: f32 = 560.0;
+
+pub(crate) fn noon_ambient() -> GlobalAmbientLight {
+    GlobalAmbientLight {
+        color: color(sun_at(0.5).sky),
+        brightness: NOON_SKY,
+        ..default()
+    }
+}
+
+pub struct AtmospherePlugin;
+
+impl Plugin for AtmospherePlugin {
+    fn build(&self, app: &mut App) {
+        load_shader_library!(app, "surface_weather.wesl");
+        app.add_plugins(crate::sky::SkyPlugin)
+            .init_resource::<WeatherState>()
+            .add_systems(PreStartup, setup_scene_motion)
+            .add_systems(Update, (weather, animate_scene).chain());
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct SceneMotion {
+    pub buffer: Handle<ShaderBuffer>,
+    elapsed: f32,
+    conditions: [f32; 4],
+}
+
+impl SceneMotion {
+    pub(crate) fn elapsed_seconds(&self) -> f32 {
+        self.elapsed
+    }
+}
+
+fn setup_scene_motion(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
+    let buffer = buffers.add(ShaderBuffer::from(vec![
+        [0.0, crate::water::tide(0.0), 0.0, 0.0],
+        [0.0; 4],
+    ]));
+    commands.insert_resource(SceneMotion {
+        buffer,
+        elapsed: 0.0,
+        conditions: [0.0; 4],
+    });
+}
+
+fn animate_scene(
+    session: Option<NonSend<Session>>,
+    time: Res<Time>,
+    weather: Res<WeatherState>,
+    mut motion: ResMut<SceneMotion>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let Some(session) = session else { return };
+    let conditions = [
+        weather.autumn,
+        weather.snow,
+        weather.wetness,
+        weather.cloud_light,
+    ];
+    let elapsed = if session.is_running() {
+        motion.elapsed + time.delta_secs().min(0.1)
+    } else {
+        motion.elapsed
+    };
+    if elapsed == motion.elapsed && conditions == motion.conditions {
+        return;
+    }
+    motion.elapsed = elapsed;
+    motion.conditions = conditions;
+    if let Some(mut buffer) = buffers.get_mut(&motion.buffer) {
+        buffer.clear();
+        let [autumn, snow, wetness, cloud_light] = conditions;
+        buffer.extend([
+            [elapsed, crate::water::tide(elapsed), autumn, snow],
+            [wetness, cloud_light, 0.0, 0.0],
+        ]);
+    }
+}
+
+pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub(crate) fn snow(tick: u64) -> f32 {
+    let season = (tick % YEAR) as f32 / SEASON as f32;
+    let winter = if season < 1.0 { season + 4.0 } else { season };
+    smooth(3.0, 3.15, winter) * (1.0 - smooth(3.8, 4.1, winter))
+}
+
+pub(crate) fn autumn(tick: u64) -> f32 {
+    let season = (tick % YEAR) as f32 / SEASON as f32;
+    smooth(2.05, 2.5, season) * (1.0 - smooth(3.05, 3.3, season))
+}
+
+pub(crate) fn rain(tick: u64) -> f32 {
+    let time = tick % YEAR;
+    let day = time / DAY;
+    let season = (time / SEASON) as usize;
+    let random = |n: f64| {
+        let value = (day as f64 * 127.1 + n * 311.7).sin() * 43_758.5453;
+        (value - value.floor()) as f32
+    };
+    if season == 3 || random(1.0) > [0.45, 0.25, 0.5][season] {
+        return 0.0;
+    }
+    let start = 0.1 + random(2.0) * 0.6;
+    let end = start + 0.1 + random(3.0) * 0.18;
+    let time_in_day = (time % DAY) as f32 / DAY as f32;
+    (0.55 + 0.45 * random(4.0))
+        * smooth(start, start + 0.04, time_in_day)
+        * (1.0 - smooth(end, end + 0.05, time_in_day))
+}
+
+#[derive(Resource, Default)]
+struct WeatherState {
+    phase: Option<f32>,
+    snow: f32,
+    autumn: f32,
+    rain: f32,
+    wetness: f32,
+    cloud_light: f32,
+}
+
+fn weather(
+    session: Option<NonSend<Session>>,
+    time: Res<Time>,
+    fixed: Res<Time<Fixed>>,
+    mut state: ResMut<WeatherState>,
+    mut light: Single<(&mut DirectionalLight, &mut Transform)>,
+    mut fog: Single<&mut DistanceFog>,
+    mut exposure: Single<&mut SceneExposure>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut clear: ResMut<ClearColor>,
+    mut backdrop: ResMut<crate::sky::SkyLight>,
+) {
+    let Some(session) = session else { return };
+    let tick = session.world().tick();
+    let fraction = if session.is_running() {
+        fixed.overstep_fraction()
+    } else {
+        0.0
+    };
+    let phase = day_phase(tick, fraction);
+    let rain = rain(tick);
+    state.snow = snow(tick);
+    state.autumn = autumn(tick);
+    let wet_rate = if rain > state.wetness { 0.35 } else { 0.02 };
+    state.wetness += (rain - state.wetness) * (time.delta_secs() * wet_rate).clamp(0.0, 1.0);
+    if state
+        .phase
+        .is_some_and(|previous| (previous - phase).abs() < 0.0008)
+        && (state.rain - rain).abs() < 0.01
+        && (rain != 0.0 || state.rain == 0.0)
+    {
+        return;
+    }
+    state.phase = Some(phase);
+    state.rain = rain;
+    let Sun {
+        ray,
+        sky_sun,
+        daylight,
+        warm,
+        night,
+        sky,
+    } = sun_at(phase);
+    state.cloud_light = 1.0 - night;
+    **exposure = SceneExposure::from_night(night);
+    light.0.color = color(daylight);
+    light.0.illuminance = (NOON_SUN - warm * 3_900.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
+    *light.1 = Transform::from_translation(ray).looking_at(Vec3::ZERO, Vec3::Y);
+    let night_fog = Vec3::new(0.04, 0.06, 0.13);
+    let haze = Vec3::new(0.58 + warm * 0.2, 0.67 - warm * 0.1, 0.78 - warm * 0.2)
+        .lerp(night_fog, night)
+        .lerp(
+            Vec3::new(0.52, 0.55, 0.58).lerp(night_fog, night),
+            0.65 * rain,
+        );
+    *backdrop = crate::sky::SkyLight::new(sky_sun, ray, night, haze, rain);
+    fog.color = color(haze);
+    fog.falloff = FogFalloff::ExponentialSquared {
+        density: 0.0016 + 0.0042 * rain,
+    };
+    ambient.color = color(sky);
+    // The browser's sky environment and hemisphere light fill the faces turned away from the sun.
+    ambient.brightness = NOON_SKY.lerp(100.0, night) * (1.0 - 0.15 * rain);
+    clear.0 = fog.color;
+}
+
+pub(crate) fn day_phase(tick: u64, fraction: f32) -> f32 {
+    ((tick % DAY) as f32 / DAY as f32 + fraction / DAY as f32 + 0.3).fract()
+}
+
+pub(crate) struct Sun {
+    pub ray: Vec3,
+    pub sky_sun: Vec3,
+    pub daylight: Vec3,
+    pub night: f32,
+    pub warm: f32,
+    pub sky: Vec3,
+}
+
+pub(crate) fn sun_at(phase: f32) -> Sun {
+    let elevation = 52.0 * (std::f32::consts::TAU * (phase - 0.25)).sin();
+    let night = 1.0 - smooth(-9.0, 7.0, elevation);
+    let warm = 1.0 - (elevation / 40.0).clamp(0.0, 1.0);
+    let azimuth = (90.0 + (phase - 0.25) * 360.0).to_radians();
+    let sky_elevation = elevation.to_radians();
+    let sky_sun = Vec3::new(
+        azimuth.sin() * sky_elevation.cos(),
+        sky_elevation.sin(),
+        azimuth.cos() * sky_elevation.cos(),
+    );
+    let light_elevation = if elevation > 3.0 {
+        elevation
+    } else {
+        3.0 + (3.0 - elevation) * 0.5
+    }
+    .to_radians();
+    let ray = Vec3::new(
+        azimuth.sin() * light_elevation.cos(),
+        light_elevation.sin(),
+        azimuth.cos() * light_elevation.cos(),
+    );
+    let daylight =
+        Vec3::new(1.0, 0.965 - warm * 0.2, 0.9 - warm * 0.38).lerp(Vec3::new(0.5, 0.6, 1.0), night);
+
+    let sky = Vec3::new(0.66, 0.77, 0.93).lerp(Vec3::new(0.35, 0.44, 0.72), night);
+    Sun {
+        ray,
+        sky_sun,
+        daylight,
+        night,
+        warm,
+        sky,
+    }
+}
+
+fn color(rgb: Vec3) -> Color {
+    Color::linear_rgb(rgb.x, rgb.y, rgb.z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_the_browser_winter_and_spring_weather() {
+        assert!((snow(0) - 0.259_259_25).abs() < 0.000_1);
+        assert!((rain(342) - 0.722_562_1).abs() < 0.000_1);
+        assert_eq!(snow(342), 0.0);
+        assert_eq!(snow(7950), 1.0);
+        assert_eq!(rain(7950), 0.0);
+        assert_eq!(autumn(4800), 0.0);
+        assert_eq!(autumn(6000), 1.0);
+        assert_eq!(autumn(8000), 0.0);
+    }
+}

@@ -1,0 +1,32 @@
+{
+  "manor": {
+    "day": 1,
+    "title": "The manor",
+    "where": "Town Hall and Courthouse",
+    "text": "Start with food and housing. In the Manor panel, see who works your land and what they owe. Raising dues above local custom can cause grievances."
+  },
+  "crown": {
+    "day": 2,
+    "title": "The Crown",
+    "where": "Town Hall",
+    "text": "Check the Crown’s opinion, tribute and trade. Carts take time to reach the king. A licence to crenellate keeps major fortifications in his good graces."
+  },
+  "homage": {
+    "day": 3,
+    "title": "Homage and kinship",
+    "where": "Town Hall and Players",
+    "text": "Offer homage to a lord or invite a vassal. A bond brings service and protection. Marriage creates kinship, and a herald of defiance can end a bond before war."
+  },
+  "fiefs": {
+    "day": 4,
+    "title": "Fiefs and the Church",
+    "where": "Cleared camps and Town Hall",
+    "text": "Build a Manor House or Tower House at a cleared camp. Grant a manor to a knight for service. The bishop’s panel explains tithes, allegiance and the Sunday truce."
+  },
+  "siege": {
+    "day": 5,
+    "title": "The royal siege",
+    "where": "Town Hall, under the Crown",
+    "text": "The royal city is ready to attack when you are. Prepare an army first. A Duke claiming the Crown in multiplayer also needs vassals and must defeat loyalist counterattacks."
+  }
+}

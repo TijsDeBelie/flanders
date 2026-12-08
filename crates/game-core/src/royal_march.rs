@@ -9,6 +9,7 @@
 //! left under the sea: every height that was land is unchanged, bit for bit (see `land_ext` and the tests in royal_tests.rs). Everything here is a pure function of the
 //! seed, so every peer has the same March.
 use super::{fbm, lerp, smoothstep, land_sample, sites, HALF, X_MAX, RIVER_LEVEL};
+use crate::world_math::hypot;
 use std::rc::Rc;
 
 /// West of this nothing of the March is ever looked at: the land there is the old land, exactly.
@@ -39,7 +40,7 @@ pub struct March {
 
 impl March {
     /// The length of the king's road from `head` to the west gate.
-    pub fn road_length(&self) -> f32 { self.road.windows(2).map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1)).sum() }
+    pub fn road_length(&self) -> f32 { self.road.windows(2).map(|p| hypot(p[1].0 - p[0].0, p[1].1 - p[0].1)).sum() }
 }
 
 thread_local! { static MARCHES: std::cell::RefCell<Vec<(u64, Rc<March>)>> = const { std::cell::RefCell::new(Vec::new()) }; }
@@ -87,7 +88,7 @@ fn march_uncached(seed: u64) -> March {
     road.push((cross.0 - 30.0, 0.0));
     road.push((cross.0 + 30.0, 0.0));
     road.push(WEST_GATE);
-    road.dedup_by(|a, b| (a.0 - b.0).hypot(a.1 - b.1) < 0.5);
+    road.dedup_by(|a, b| hypot(a.0 - b.0, a.1 - b.1) < 0.5);
     March { head, spine, road, deck: [cross.0 - 21.0, 0.0, cross.0 + 21.0, 0.0] }
 }
 
@@ -95,7 +96,7 @@ fn seg_dist(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l2 = dx * dx + dy * dy;
     let t = if l2 > 0.0 { (((px - a.0) * dx + (py - a.1) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (px - (a.0 + dx * t)).hypot(py - (a.1 + dy * t))
+    hypot(px - (a.0 + dx * t), py - (a.1 + dy * t))
 }
 
 pub(crate) fn poly_dist(p: &[(f32, f32)], x: f32, y: f32) -> f32 { p.windows(2).map(|w| seg_dist(x, y, w[0], w[1])).fold(f32::MAX, f32::min) }
@@ -109,7 +110,7 @@ pub(super) fn sample(seed: u64, x: f32, y: f32) -> Option<(f32, f32)> {
     let (ox, rx, ry) = OVAL;
     let (ex, ey) = ((x - ox) / rx, y / ry);
     let coast = (ex * ex + ey * ey).sqrt() + (fbm(seed + 202, x * 0.004, y * 0.004, 3) - 0.5) * 0.3;
-    let neck = 1.0 - smoothstep(150.0, 230.0, (x - 1870.0).hypot(y * 1.4));   // (solid land round the royal bridge, whatever the coast does)
+    let neck = 1.0 - smoothstep(150.0, 230.0, hypot(x - 1870.0, y * 1.4));   // (solid land round the royal bridge, whatever the coast does)
     let main = (1.0 - smoothstep(0.86, 1.0, coast)).max(neck);
     let hw = 46.0 + 18.0 * (fbm(seed + 201, x * 0.01, y * 0.01, 2) - 0.5) * 2.0;
     let bridge = 1.0 - smoothstep(hw * 0.75, hw * 1.35, db);
@@ -119,7 +120,7 @@ pub(super) fn sample(seed: u64, x: f32, y: f32) -> Option<(f32, f32)> {
     let mut h = 7.5 + (hills - 0.5) * 8.0;
     // hills and mountains far from the city and the road
     let (cx, cy) = ROYAL_CITY;
-    let dcity = (x - cx).hypot(y - cy);
+    let dcity = hypot(x - cx, y - cy);
     let droad = poly_dist(&m.road, x, y);
     let ridge = { let n = fbm(seed + 204, x * 0.006, y * 0.006, 4); let r = 1.0 - (2.0 * n - 1.0).abs(); r * r };
     let mtn = smoothstep(0.42, 0.7, fbm(seed + 205, x * 0.003, y * 0.003, 3)) * smoothstep(520.0, 760.0, dcity) * smoothstep(70.0, 180.0, droad);
@@ -127,7 +128,7 @@ pub(super) fn sample(seed: u64, x: f32, y: f32) -> Option<(f32, f32)> {
     // the bridge is low and even; the city stands on a broad plateau that falls gently away all round (the glacis)
     let only_bridge = bridge * (1.0 - main);
     // (it rises gently from the old shore, so where it meets the old land, which keeps every height of 1 and more, there is no step)
-    let from_head = (x - m.head.0).hypot(y - m.head.1);
+    let from_head = hypot(x - m.head.0, y - m.head.1);
     h = lerp(h, lerp(1.4, 5.6 + (hills - 0.5) * 2.5, smoothstep(30.0, 190.0, from_head)), only_bridge);
     h = lerp(h, 13.0 + (hills - 0.5) * 1.2, 1.0 - smoothstep(300.0, 470.0, dcity));
     h = lerp(h, 16.5, 1.0 - smoothstep(222.0, 236.0, dcity));   // the town's terrace: its wall stands above the lists and the outer wall

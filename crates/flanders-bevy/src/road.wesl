@@ -1,0 +1,79 @@
+import flanders_bevy::surface_weather::{cloud_shade, cloud_lighting};
+
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::{view, globals},
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
+var paving: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101)
+var paving_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102)
+var<uniform> road_clock: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103)
+var<storage, read> climate: array<vec4<f32>, 2>;
+
+fn hash(point: vec2<f32>) -> f32 {
+    var p = fract(point * vec2(123.34, 456.21));
+    p += vec2(dot(p, p + vec2(45.32)));
+    return fract(p.x * p.y);
+}
+
+fn noise(point: vec2<f32>) -> f32 {
+    let cell = floor(point);
+    let f = smoothstep(vec2(0.0), vec2(1.0), fract(point));
+    return mix(
+        mix(hash(cell), hash(cell + vec2(1.0, 0.0)), f.x),
+        mix(hash(cell + vec2(0.0, 1.0)), hash(cell + vec2(1.0, 1.0)), f.x),
+        f.y,
+    );
+}
+
+fn noise_layers(at: vec2<f32>) -> f32 {
+    return noise(at * 2.1) * 0.5
+        + noise(at * 5.3 + vec2(7.1)) * 0.3
+        + noise(at * 11.7 + vec2(3.3)) * 0.2;
+}
+
+@fragment
+fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    var pbr = pbr_input_from_standard_material(vertex, front);
+    let at = vertex.world_position.xz + road_clock.xy;
+    let tier = clamp(vertex.color.b, 0.0, 3.0);
+    let floor_tier = i32(floor(tier));
+    let fraction = fract(tier);
+    let weight = select(0.0, smoothstep(0.30, 0.70, fraction + (noise_layers(at) - 0.5) * 0.62), fraction > 0.001);
+    let first = textureSample(paving, paving_sampler, vertex.uv, floor_tier).rgb;
+    let second = textureSample(paving, paving_sampler, vertex.uv, min(floor_tier + 1, 3)).rgb;
+    let surface = mix(first, second, weight);
+    let edge = clamp(vertex.color.a / 0.95, 0.0, 1.0);
+    let broad = noise_layers(at * 0.9 + vec2(11.0));
+    let fine = noise(at * 7.0 + vec2(3.0));
+    let ragged = edge + (broad - 0.5) * 0.6 + (fine - 0.5) * 0.22;
+    let fringe = 1.0 - smoothstep(0.22, 0.62, ragged);
+    var color = mix(surface, surface * vec3(0.78, 0.74, 0.55) + vec3(0.015, 0.02, 0.0), fringe * 0.45);
+    color *= (0.94 + 0.06 * sin(at.x * 1.7 + at.y * 2.3)) * (0.9 + 0.2 * noise_layers(at * 0.33 + vec2(5.0)));
+    let grow = clamp((road_clock.z - vertex.color.r) / 240.0, 0.0, 1.0);
+    let alpha = 0.97 * smoothstep(0.04, 0.46, ragged) * smoothstep(0.0, 0.12, edge)
+        * (1.0 - smoothstep(grow * 1.2 - 0.2, grow * 1.2, vertex.color.g));
+    let brightness = dot(surface, vec3(0.3, 0.59, 0.11));
+    let range = distance(view.world_position, vertex.world_position.xyz);
+    let gradient = vec2(dpdx(brightness), dpdy(brightness)) * 0.55 * (1.0 - smoothstep(25.0, 90.0, range));
+    let dx = normalize(dpdx(vertex.world_position.xyz));
+    let dy = normalize(dpdy(vertex.world_position.xyz));
+    let cross_x = cross(dy, pbr.N);
+    let cross_y = cross(pbr.N, dx);
+    let determinant = dot(dx, cross_x) * select(-1.0, 1.0, front);
+    let bent = abs(determinant) * pbr.N - sign(determinant) * (gradient.x * cross_x + gradient.y * cross_y);
+    if dot(bent, bent) > 1e-12 {
+        pbr.N = normalize(bent);
+    }
+    pbr.material.base_color = vec4(color, alpha);
+    var output: FragmentOutput;
+    let shade = cloud_shade(at, globals.time, climate[1].y);
+    output.color = main_pass_post_lighting_processing(pbr, cloud_lighting(apply_pbr_lighting(pbr), shade));
+    return output;
+}

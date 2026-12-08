@@ -16,6 +16,7 @@
 //!   crossbows and guns), each gate between twin towers.
 //! * **Ring 4**: the citadel: the palace castle (the town hall at the top tier) and the keep (a Bergfried at the top tier).
 use super::*;
+use crate::world_math::{atan2, cos, hypot, sin};
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
 pub const R_MOAT: f32 = 268.0;
@@ -56,7 +57,7 @@ const BRIDGE_LINES: [f32; 2] = [0.40, 0.85];
 const BARRIER_STEP: f32 = 7.0;
 const BARRIER_MAX: f32 = 220.0;
 const BARRIER_TOWER_EVERY: usize = 5;
-fn facing(dx: f32, dy: f32) -> u8 { ((((dx.atan2(dy) / FRAC_PI_4).round() as i32) % 8 + 8) % 8) as u8 }
+fn facing(dx: f32, dy: f32) -> u8 { ((((atan2(dx, dy) / FRAC_PI_4).round() as i32) % 8 + 8) % 8) as u8 }
 
 impl World {
     /// Put up a finished building of the royal city: no checks and no cost (the Crown laid it out); its tier, design options and hit points as given.
@@ -65,13 +66,13 @@ impl World {
     /// Returns the gate and the way out of it towards the old land (a unit vector).
     fn royal_barrier(&mut self, m: &terrain::royal_march::March, at: f32) -> [f32; 4] {
         let sp = &m.spine;
-        let total: f32 = sp.windows(2).map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1)).sum();
+        let total: f32 = sp.windows(2).map(|p| hypot(p[1].0 - p[0].0, p[1].1 - p[0].1)).sum();
         let (mut left, mut p) = (total * at, sp[0]);
-        for q in sp.windows(2) { let l = (q[1].0 - q[0].0).hypot(q[1].1 - q[0].1); if left <= l { let t = left / l.max(1e-3); p = (q[0].0 + (q[1].0 - q[0].0) * t, q[0].1 + (q[1].1 - q[0].1) * t); break; } left -= l; p = q[1]; }
+        for q in sp.windows(2) { let l = hypot(q[1].0 - q[0].0, q[1].1 - q[0].1); if left <= l { let t = left / l.max(1e-3); p = (q[0].0 + (q[1].0 - q[0].0) * t, q[0].1 + (q[1].1 - q[0].1) * t); break; } left -= l; p = q[1]; }
         // the gate stands where the road comes nearest that point, the line square to the road there
-        let k: usize = (0..m.road.len()).min_by(|&a, &b| { let d = |i: usize| (m.road[i].0 - p.0).hypot(m.road[i].1 - p.1); d(a).total_cmp(&d(b)) }).unwrap_or(0);
+        let k: usize = (0..m.road.len()).min_by(|&a, &b| { let d = |i: usize| hypot(m.road[i].0 - p.0, m.road[i].1 - p.1); d(a).total_cmp(&d(b)) }).unwrap_or(0);
         let (a, b) = (m.road[k.saturating_sub(1)], m.road[(k + 1).min(m.road.len() - 1)]);
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1); let l = dx.hypot(dy).max(1e-3); let (ux, uy) = (dx / l, dy / l);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1); let l = hypot(dx, dy).max(1e-3); let (ux, uy) = (dx / l, dy / l);
         let g = m.road[k];
         self.royal_put(GATE, g.0, g.1, facing(ux, uy), 3, GATE_OPTS);
         for side in [-1.0f32, 1.0] {
@@ -104,12 +105,12 @@ impl World {
     fn royal_road(&mut self, pts: &[(f32, f32)], tier: u8) {
         let mut prev: Option<(f32, f32)> = None;
         for w in pts.windows(2) {
-            let (a, b) = (w[0], w[1]); let l = (b.0 - a.0).hypot(b.1 - a.1); let n = (l / 7.5).ceil().max(1.0) as i32;
+            let (a, b) = (w[0], w[1]); let l = hypot(b.0 - a.0, b.1 - a.1); let n = (l / 7.5).ceil().max(1.0) as i32;
             for k in 0..=n {
                 if k == 0 && prev.is_some() { continue; }
                 let t = k as f32 / n as f32; let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
                 let h = self.height_ground(x, y);
-                if h < 0.5 || self.ground_is_wet(x, y, h) || self.buildings.iter().any(|o| !matches!(o.kind, ROAD | RAISE | LOWER) && (o.x - x).hypot(o.y - y) < footprint(o.kind, o.tier) + 1.5) { prev = None; continue; }
+                if h < 0.5 || self.ground_is_wet(x, y, h) || self.buildings.iter().any(|o| !matches!(o.kind, ROAD | RAISE | LOWER) && hypot(o.x - x, o.y - y) < footprint(o.kind, o.tier) + 1.5) { prev = None; continue; }
                 let to = [prev.map_or(roadline::Tgt::default(), |p| roadline::Tgt { x: p.0, y: p.1, k: 1 }), roadline::Tgt::default()];
                 let i = self.place_checked(ROAD, x, y, 0, Some(to), -1) as usize;
                 self.buildings[i].tier = tier;
@@ -123,16 +124,16 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn royal_ring(&mut self, r: f32, n: usize, gates: &[f32], every: usize, tower_tier: u8, opts: u16, tier_at: impl Fn(f32) -> u8) -> Vec<(f32, f32)> {
         let (cx, cy) = terrain::ROYAL_CITY;
-        let slot = |k: f32| { let a = k * TAU / n as f32; (cx + a.cos() * r, cy + a.sin() * r, a) };
+        let slot = |k: f32| { let a = k * TAU / n as f32; (cx + cos(a) * r, cy + sin(a) * r, a) };
         let gate_slots: Vec<usize> = gates.iter().map(|&g| ((g.rem_euclid(TAU) / TAU * n as f32).round() as usize) % n).collect();
         let near_gate = |k: usize, d: usize| gate_slots.iter().any(|&g| { let dk = (k as i32 - g as i32).rem_euclid(n as i32) as usize; dk.min(n - dk) <= d });
         let mut out = vec![];
         for k in 0..n {
             let (x, y, a) = slot(k as f32);
-            if gate_slots.contains(&k) { self.royal_put(GATE, x, y, facing(-a.cos(), -a.sin()), 3, GATE_OPTS); out.push((x, y)); continue; }
+            if gate_slots.contains(&k) { self.royal_put(GATE, x, y, facing(-cos(a), -sin(a)), 3, GATE_OPTS); out.push((x, y)); continue; }
             self.royal_put(WALL, x, y, 0, tier_at(a), if tier_at(a) >= 3 { opts } else { CURTAIN_OPTS });
         }
-        let tower = |w: &mut World, k: f32, push: f32| { let (x, y, a) = slot(k); let (ux, uy) = (a.cos(), a.sin()); w.royal_put(TOWER, x + ux * push, y + uy * push, facing(ux, uy), tower_tier, TOWER_OPTS); };
+        let tower = |w: &mut World, k: f32, push: f32| { let (x, y, a) = slot(k); let (ux, uy) = (cos(a), sin(a)); w.royal_put(TOWER, x + ux * push, y + uy * push, facing(ux, uy), tower_tier, TOWER_OPTS); };
         for k in 0..n { if k % every == every / 2 && !near_gate(k, 2) { tower(self, k as f32 + 0.5, 3.0); } }
         for &g in &gate_slots { for s in [-1.5f32, 1.5] { tower(self, g as f32 + s, 3.4); } }
         out
@@ -158,25 +159,25 @@ impl World {
         { let p = MOUND_H; let hall = &mut w.buildings[0]; hall.tier = 3; hall.opts = 1 | (1 << 1) | (1 << 2); hall.hp = battle::max_hp(TOWN_HALL, 3); hall.pad_h = p; w.terrain_ver += 1; }   // (the hill's height, not `height_at`: that would read the hall's own old pad, at the town's height, and pin the courtyard down to it)
         w.royal_put(KEEP, keep.0, keep.1, layout[8] as u8, 3, KEEP_OPTS);
         // the dry neck ditch where the hill faces the town's main (west) gate
-        for k in 0..46 { let a = PI * 0.75 + k as f32 / 45.0 * PI * 0.5; w.royal_earthwork(LOWER, cx + a.cos() * 101.0, cy + a.sin() * 101.0, 9.0); }
+        for k in 0..46 { let a = PI * 0.75 + k as f32 / 45.0 * PI * 0.5; w.royal_earthwork(LOWER, cx + cos(a) * 101.0, cy + sin(a) * 101.0, 9.0); }
         // the castle: outer curtain (lower, the top tier as a shield wall facing the west gate) and inner curtain, each gate between twin towers
-        let castle_gate = w.royal_ring(R_CASTLE_OUT, N_CASTLE_OUT, &[castle_angle], layout[2] as usize, 2, WALL_OPTS, |a| if a.cos() < -0.85 { 3 } else { layout[4] as u8 })[0];
+        let castle_gate = w.royal_ring(R_CASTLE_OUT, N_CASTLE_OUT, &[castle_angle], layout[2] as usize, 2, WALL_OPTS, |a| if cos(a) < -0.85 { 3 } else { layout[4] as u8 })[0];
         w.royal_ring(R_CASTLE_IN, N_CASTLE_IN, &[castle_angle], layout[3] as usize, 3, WALL_OPTS, |_| layout[5] as u8);
         // ring 2: the inner town wall; ring 1: the outer wall and its moat, a drawbridge before each gate
         let inner_gates = w.royal_ring(R_INNER, N_INNER, &INNER_GATES, 4, 3, WALL_OPTS, |_| 3);
         let outer_gate = w.royal_ring(R_OUTER, N_OUTER, &OUTER_GATES, 5, 3, WALL_OPTS, |_| 3)[0];
-        for k in 0..N_MOAT { let a = k as f32 * TAU / N_MOAT as f32; w.royal_put(MOAT, cx + a.cos() * R_MOAT, cy + a.sin() * R_MOAT, 7, 0, 0); }
+        for k in 0..N_MOAT { let a = k as f32 * TAU / N_MOAT as f32; w.royal_put(MOAT, cx + cos(a) * R_MOAT, cy + sin(a) * R_MOAT, 7, 0, 0); }
         // the canal that feeds the moat from the river's bend to the north
         for k in 0..26 { let t = k as f32 / 25.0; w.royal_put(RIVER, cx + 10.0 - 10.0 * t, cy - 384.0 + (384.0 - R_MOAT - 4.0) * t, 0, 0, 0); }   // (stopping short of the river itself: the moat keeps its own level, brim-full)
-        for &g in &OUTER_GATES { let (ux, uy) = (g.cos(), g.sin()); w.royal_put(DRAWBRIDGE, cx + ux * R_MOAT, cy + uy * R_MOAT, facing(ux, uy), 0, 3); }
+        for &g in &OUTER_GATES { let (ux, uy) = (cos(g), sin(g)); w.royal_put(DRAWBRIDGE, cx + ux * R_MOAT, cy + uy * R_MOAT, facing(ux, uy), 0, 3); }
         // the royal town
         w.royal_town(&inner_gates, castle_gate);
         // the royal bridge over the river on the king's road, and its bridge-head fort (a gate between two towers in a short wall across the road)
         let m = terrain::march(seed);
         let d = m.deck;
-        let (bx, by, l) = ((d[0] + d[2]) / 2.0, (d[1] + d[3]) / 2.0, (d[2] - d[0]).hypot(d[3] - d[1]));
-        let deg = (((d[3] - d[1]).atan2(d[2] - d[0]).to_degrees().round() as i32) % 360 + 360) % 360;
-        let (ux, uy) = ((deg as f32).to_radians().cos(), (deg as f32).to_radians().sin());
+        let (bx, by, l) = ((d[0] + d[2]) / 2.0, (d[1] + d[3]) / 2.0, hypot(d[2] - d[0], d[3] - d[1]));
+        let deg = ((atan2(d[3] - d[1], d[2] - d[0]).to_degrees().round() as i32) % 360 + 360) % 360;
+        let (ux, uy) = (cos((deg as f32).to_radians()), sin((deg as f32).to_radians()));
         let (ha, hb) = (w.height_at(bx - ux * l / 2.0, by - uy * l / 2.0), w.height_at(bx + ux * l / 2.0, by + uy * l / 2.0));
         w.buildings.push(Building { kind: BRIDGE, tier: 3, x: bx, y: by, rot: facing(ux, uy), pad_h: (ha + hb) / 2.0, progress: 0, status: 4, aux: deg + 360 * ((l * 10.0).round() as i32), staff: 0, residents: 0, hp: battle::max_hp(BRIDGE, 3), burning: 0.0, garrison: 0, born: 0, opts: 3, fert: FERT_MAX, mode: 0, target: -1, beff: 100 });
         let (fx, fy) = (d[2] + 12.0, d[3]);
@@ -199,7 +200,7 @@ impl World {
         w.stock = [5000; N_RES];
         w.population = 4000;
         // the siege (siege_crown.rs): each stage's gate and the way out of it towards an army coming over the land bridge, the stages in the order it meets them
-        let out = |g: (f32, f32)| { let (dx, dy) = (g.0 - cx, g.1 - cy); let l = dx.hypot(dy).max(1e-3); [g.0, g.1, dx / l, dy / l] };
+        let out = |g: (f32, f32)| { let (dx, dy) = (g.0 - cx, g.1 - cy); let l = hypot(dx, dy).max(1e-3); [g.0, g.1, dx / l, dy / l] };
         let anchors = [bridge_walls[0], bridge_walls[1], [fx, fy, -ux, -uy], out(outer_gate), out(inner_gates[0]), out(castle_gate), [keep.0, keep.1, 1.0, 0.0]];
         w.royal = Some(crate::siege_crown::RoyalSiege::new(anchors));
         w.military_tech = siege_crown::ROYAL_TECH;   // (padded armour and spear drill, masonry and drill manuals: well-armed men, not the best of the realm)
@@ -210,14 +211,14 @@ impl World {
     /// squares by the gates a market and a barracks; the cathedral on its square in the south; storehouses, wells, a courthouse and a hospital; houses in rings in between.
     fn royal_town(&mut self, gates: &[(f32, f32)], castle_gate: (f32, f32)) {
         let (cx, cy) = terrain::ROYAL_CITY;
-        let at = |a: f32, r: f32| (cx + a.cos() * r, cy + a.sin() * r);
+        let at = |a: f32, r: f32| (cx + cos(a) * r, cy + sin(a) * r);
         let mut taken: Vec<(f32, f32, f32)> = vec![];
         let mut special = |w: &mut World, kind: u8, a: f32, r: f32, tier: u8, opts: u16| {
             let (x, y) = at(a, r); let i = w.royal_put(kind, x, y, facing(cx - x, cy - y), tier, opts);
             taken.push((x, y, footprint(kind, w.buildings[i].tier)));
         };
         for (k, &(gx, gy)) in gates.iter().enumerate() {
-            let a = (gy - cy).atan2(gx - cx);
+            let a = atan2(gy - cy, gx - cx);
             special(self, MARKET, a + 0.13, R_INNER - 28.0, 3, 7);
             special(self, BARRACKS, a - 0.14, R_INNER - 30.0, 3, 7);
             special(self, WELL, a + 0.05, R_INNER - 46.0, 1, 3);
@@ -232,18 +233,18 @@ impl World {
         special(self, MARKET, PI * 0.82, 142.0, 3, 7);
         // the streets: from each gate in to the ring street, the ring street, and the ramp up to the castle gate (the road grades the slope)
         let mut lines: Vec<((f32, f32), (f32, f32))> = vec![];
-        for &(gx, gy) in gates { let a = (gy - cy).atan2(gx - cx); lines.push(((gx - a.cos() * 6.0, gy - a.sin() * 6.0), at(a, 114.0))); }
+        for &(gx, gy) in gates { let a = atan2(gy - cy, gx - cx); lines.push(((gx - cos(a) * 6.0, gy - sin(a) * 6.0), at(a, 114.0))); }
         let ring: Vec<(f32, f32)> = (0..=48).map(|k| at(k as f32 * TAU / 48.0, 114.0)).collect();
         for w in ring.windows(2) { lines.push((w[0], w[1])); }
-        let castle_angle = (castle_gate.1 - cy).atan2(castle_gate.0 - cx);
+        let castle_angle = atan2(castle_gate.1 - cy, castle_gate.0 - cx);
         lines.push((at(castle_angle, 114.0), at(castle_angle, R_CASTLE_OUT + 6.0)));
         // houses on rings, clear of the streets and the larger buildings
-        let street_d = |x: f32, y: f32| lines.iter().map(|&(a, b)| { let (dx, dy) = (b.0 - a.0, b.1 - a.1); let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0); (x - a.0 - dx * t).hypot(y - a.1 - dy * t) }).fold(f32::MAX, f32::min);
+        let street_d = |x: f32, y: f32| lines.iter().map(|&(a, b)| { let (dx, dy) = (b.0 - a.0, b.1 - a.1); let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0); hypot(x - a.0 - dx * t, y - a.1 - dy * t) }).fold(f32::MAX, f32::min);
         for (ri, r) in [128.0f32, 141.0, 158.0, 171.0, 188.0].into_iter().enumerate() {
             let n = (TAU * r / 11.5) as usize;
             for k in 0..n {
                 let a = (k as f32 + 0.5 * (ri % 2) as f32) * TAU / n as f32; let (x, y) = at(a, r);
-                if street_d(x, y) < 8.0 || taken.iter().any(|&(tx, ty, tr)| (tx - x).hypot(ty - y) < tr + 6.5) { continue; }
+                if street_d(x, y) < 8.0 || taken.iter().any(|&(tx, ty, tr)| hypot(tx - x, ty - y) < tr + 6.5) { continue; }
                 let i = self.royal_put(HOUSE, x, y, facing(cx - x, cy - y), 3, if (k + ri) % 3 == 0 { 0b0101_0011 } else { 0b0100_0001 });
                 taken.push((x, y, footprint(HOUSE, self.buildings[i].tier)));
             }

@@ -1,0 +1,353 @@
+use bevy::{
+    asset::{RenderAssetUsages, embedded_asset},
+    light::NotShadowCaster,
+    material::OpaqueRendererMethod,
+    pbr::{ExtendedMaterial, MaterialExtension},
+    prelude::*,
+    render::{
+        render_resource::{AsBindGroup, PrimitiveTopology},
+        storage::ShaderBuffer,
+    },
+    shader::ShaderRef,
+};
+use game_core::{World, footprint_of};
+use std::collections::BTreeMap;
+
+use crate::{
+    atmosphere,
+    camera::Orbit,
+    scene::{Graphics, WorldScene},
+    session::Session,
+};
+
+const RADIUS: f32 = 115.0;
+const CELL: f32 = 1.25;
+const MASK_CELL: f32 = 16.0;
+const MAX_TUFTS: usize = 9_000;
+
+#[derive(Clone, Copy)]
+struct Mask {
+    a: Vec2,
+    b: Vec2,
+    radius: f32,
+}
+
+impl Mask {
+    fn covers(self, point: Vec2) -> bool {
+        let axis = self.b - self.a;
+        let t = ((point - self.a).dot(axis) / axis.length_squared().max(0.001)).clamp(0.0, 1.0);
+        point.distance_squared(self.a + axis * t) < self.radius * self.radius
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Clearance {
+    cells: BTreeMap<(i32, i32), Vec<Mask>>,
+}
+
+impl Clearance {
+    pub(crate) fn new(world: &World) -> Self {
+        let mut clearance = Self::default();
+        for building in world.buildings_flat().chunks_exact(10) {
+            let kind = building[0] as u8;
+            if matches!(kind, 24 | 32 | 33 | 34 | 37) {
+                continue;
+            }
+            let centre = Vec2::new(building[2], building[3]);
+            let r = footprint_of(kind, building[1] as u8) * 1.15;
+            let radius = if r >= 20.0 {
+                r
+            } else {
+                (r * 0.78 - 1.2).max(0.5)
+            };
+            clearance.add(Mask {
+                a: centre,
+                b: centre,
+                radius: radius + 0.6,
+            });
+        }
+        for road in world.roads_flat().chunks_exact(6) {
+            clearance.add(Mask {
+                a: Vec2::new(road[0], road[1]),
+                b: Vec2::new(road[2], road[3]),
+                radius: 2.0,
+            });
+        }
+        clearance
+    }
+
+    fn add(&mut self, mask: Mask) {
+        let low = cell(mask.a.min(mask.b) - Vec2::splat(mask.radius));
+        let high = cell(mask.a.max(mask.b) + Vec2::splat(mask.radius));
+        for z in low.1..=high.1 {
+            for x in low.0..=high.0 {
+                self.cells.entry((x, z)).or_default().push(mask);
+            }
+        }
+    }
+
+    pub(crate) fn for_trees(world: &World) -> Self {
+        let mut masks = Self::new(world);
+        for clearings in [world.felled_flat(), world.scorch_flat()] {
+            for disc in clearings.chunks_exact(3) {
+                let centre = Vec2::new(disc[0], disc[1]);
+                masks.add(Mask {
+                    a: centre,
+                    b: centre,
+                    radius: disc[2],
+                });
+            }
+        }
+        for rock in world
+            .deposits_flat()
+            .chunks_exact(5)
+            .filter(|rock| rock[4] > 0.0)
+        {
+            let centre = Vec2::new(rock[1], rock[2]);
+            masks.add(Mask {
+                a: centre,
+                b: centre,
+                radius: 5.0,
+            });
+        }
+        masks
+    }
+
+    pub(crate) fn blocked(&self, point: Vec2) -> bool {
+        self.cells
+            .get(&cell(point))
+            .is_some_and(|masks| masks.iter().any(|mask| mask.covers(point)))
+    }
+}
+
+fn cell(point: Vec2) -> (i32, i32) {
+    let c = (point / MASK_CELL).floor().as_ivec2();
+    (c.x, c.y)
+}
+
+pub struct GrassPlugin;
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+struct GrassWind {
+    #[storage(100, read_only)]
+    clock: Handle<ShaderBuffer>,
+}
+
+impl MaterialExtension for GrassWind {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://flanders_bevy/grass.wesl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://flanders_bevy/grass.wesl".into()
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+}
+
+type GrassMaterial = ExtendedMaterial<StandardMaterial, GrassWind>;
+
+impl Plugin for GrassPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "grass.wesl");
+        app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
+            .add_systems(
+                Update,
+                draw_grass.after(crate::terrain::refresh_foundations),
+            );
+    }
+}
+
+#[derive(Default)]
+struct GrassPatch {
+    focus: Option<Vec2>,
+    entity: Option<Entity>,
+    live_clearance: Option<Clearance>,
+    landscape: Option<(u32, u32)>,
+}
+
+fn draw_grass(
+    mut commands: Commands,
+    graphics: Res<Graphics>,
+    scene: Res<WorldScene>,
+    session: Option<NonSend<Session>>,
+    camera: Single<&Orbit>,
+    mut patch: Local<GrassPatch>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<GrassMaterial>>,
+    motion: Res<atmosphere::SceneMotion>,
+) {
+    if graphics.software {
+        return;
+    }
+    if session
+        .as_ref()
+        .is_some_and(|session| atmosphere::snow(session.world().tick()) > 0.4)
+    {
+        if let Some(entity) = patch.entity.take() {
+            commands.entity(entity).despawn();
+        }
+        patch.focus = None;
+        return;
+    }
+    let focus = camera.centre().xz();
+    let landscape = session.as_ref().map(|session| {
+        let world = session.world();
+        (world.terrain_version(), world.building_count())
+    });
+    if !scene.is_changed()
+        && landscape == patch.landscape
+        && patch
+            .focus
+            .is_some_and(|old| old.distance_squared(focus) < (RADIUS * 0.2).powi(2))
+    {
+        return;
+    }
+    if landscape != patch.landscape {
+        patch.live_clearance = session
+            .as_ref()
+            .map(|session| Clearance::new(session.world()));
+        patch.landscape = landscape;
+    }
+    patch.focus = Some(focus);
+    let masks = patch
+        .live_clearance
+        .as_ref()
+        .unwrap_or_else(|| scene.clearance());
+    let mesh = grass_mesh(&scene, focus, masks);
+    if mesh.count_vertices() == 0 {
+        if let Some(entity) = patch.entity.take() {
+            commands.entity(entity).despawn();
+        }
+        return;
+    }
+    if let Some(entity) = patch.entity {
+        commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
+    } else {
+        let material = materials.add(GrassMaterial {
+            base: StandardMaterial {
+                cull_mode: None,
+                perceptual_roughness: 1.0,
+                opaque_render_method: OpaqueRendererMethod::Forward,
+                ..default()
+            },
+            extension: GrassWind {
+                clock: motion.buffer.clone(),
+            },
+        });
+        patch.entity = Some(
+            commands
+                .spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(material),
+                    Transform::IDENTITY,
+                    NotShadowCaster,
+                ))
+                .id(),
+        );
+    }
+}
+
+fn grass_mesh(scene: &WorldScene, focus: Vec2, masks: &Clearance) -> Mesh {
+    let ground = scene.ground();
+    let origin = ground.origin();
+    let focus = focus + origin;
+    let low = ((focus - Vec2::splat(RADIUS)) / CELL).floor().as_ivec2();
+    let high = ((focus + Vec2::splat(RADIUS)) / CELL).ceil().as_ivec2();
+    let mut positions = Vec::new();
+    let mut colors = Vec::new();
+    let mut anchors = Vec::new();
+    let mut wind = Vec::new();
+    let blades = clump();
+    'cells: for z in low.y..=high.y {
+        for x in low.x..=high.x {
+            let random = |seed| hash(x, z, seed);
+            let point = Vec2::new(x as f32 + random(1), z as f32 + random(2)) * CELL;
+            let distance = point.distance(focus);
+            if distance > RADIUS {
+                continue;
+            }
+            let drift = (point.x * 0.09 + (point.y * 0.05).sin() * 2.0).sin()
+                * (point.y * 0.08 - point.x * 0.03).cos()
+                * 0.5
+                + 0.5;
+            let density =
+                (0.12 + drift * 0.5) * (1.0 - 0.88 * atmosphere::smooth(42.0, 64.0, distance));
+            if random(3) > density {
+                continue;
+            }
+            let local = point - origin;
+            let Some((height, ground_color)) = ground.grass_sample(local) else {
+                continue;
+            };
+            if masks.blocked(point) {
+                continue;
+            }
+            let fade = 1.0 - ((distance - RADIUS * 0.75) / (RADIUS * 0.25)).max(0.0);
+            let tall = (0.55 + drift * 0.45) * (0.7 + random(4) * 0.6) * fade;
+            let wide = 0.8 + random(6) * 0.7;
+            let angle = random(5) * std::f32::consts::TAU;
+            let rotation = Quat::from_rotation_y(angle);
+            let root = Vec3::new(local.x, height - 0.05, local.y);
+            let grey = ground_color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+            let color = ground_color.lerp(Vec3::splat(grey), 0.18) * (0.9 + random(7) * 0.16);
+            for (position, shade) in &blades {
+                let part = *position * Vec3::new(wide, tall, wide);
+                positions.push((root + rotation * part).to_array());
+                colors.push((color * *shade).extend(wide).to_array());
+                anchors.push(point.to_array());
+                wind.push([position.y, angle]);
+            }
+            if positions.len() >= MAX_TUFTS * blades.len() {
+                break 'cells;
+            }
+        }
+    }
+    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, anchors)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, wind)
+}
+
+fn hash(x: i32, z: i32, salt: i32) -> f32 {
+    let value =
+        (f64::from(x) * 127.1 + f64::from(z) * 311.7 + f64::from(salt) * 74.7).sin() * 43_758.5453;
+    (value - value.floor()) as f32
+}
+
+fn clump() -> Vec<(Vec3, Vec3)> {
+    let mut seed = 7u64;
+    let mut random = || {
+        seed = (seed * 16_807) % 2_147_483_647;
+        seed as f32 / 2_147_483_647.0
+    };
+    let mut blade = Vec::with_capacity(27);
+    for i in 0..9 {
+        let angle = i as f32 / 9.0 * std::f32::consts::TAU + random() * 0.6;
+        let r = 0.05 + random() * 0.12;
+        let w = 0.07 + random() * 0.05;
+        let h = 0.55 + random() * 0.45;
+        let lean = 0.12 + random() * 0.3;
+        let axis = Vec3::new(angle.cos(), 0.0, angle.sin());
+        let across = Vec3::new((angle + 1.57).cos(), 0.0, (angle + 1.57).sin());
+        let centre = r * axis;
+        let tip = 0.85 + random() * 0.2;
+        blade.extend([
+            (centre - w * across, Vec3::splat(0.45)),
+            (centre + w * across, Vec3::splat(0.45)),
+            (
+                centre + lean * axis + Vec3::Y * h,
+                Vec3::new(1.06, 1.03, 0.84) * tip,
+            ),
+        ]);
+    }
+    blade
+}

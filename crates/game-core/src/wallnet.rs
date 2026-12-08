@@ -12,8 +12,8 @@ pub const TOWER_REACH: f32 = 7.2;
 const GATE_TRIM: f32 = GATE_HALF + 0.7;
 
 /// A piece of wall, fence or gate: its building index, position and kind.
-#[derive(Clone, Copy)]
-pub struct Piece { pub b: usize, pub x: f32, pub y: f32, pub kind: u8, pub rot: u8 }
+#[derive(Clone, Copy, PartialEq)]
+pub struct Piece { pub b: usize, pub x: f32, pub y: f32, pub kind: u8, pub rot: u8, pub tier: u8, pub options: u32 }
 
 /// A solid line (wall run, fence run, a shut gate's doors) of the given half-thickness.
 pub struct Seg { pub ax: f32, pub ay: f32, pub bx: f32, pub by: f32, pub r: f32 }
@@ -61,6 +61,17 @@ pub fn link(nodes: &[Piece]) -> (Vec<(usize, usize)>, Vec<Vec<usize>>) {
 }
 
 impl World {
+    /// The pieces that participate in the wall graph, in building order.
+    pub fn wall_pieces(&self) -> Vec<Piece> {
+        self.buildings.iter().enumerate()
+            .filter(|(_, b)| matches!(b.kind, WALL | FENCE | GATE | TOWER))
+            .map(|(i, b)| Piece { b: i, x: b.x, y: b.y, kind: b.kind, rot: b.rot, tier: b.tier, options: b.opts as u32 })
+            .collect()
+    }
+
+    /// The fixed wall runs and gate openings for a native renderer. Gate leaves are drawn separately.
+    pub fn wall_geometry(&self) -> (Vec<Seg>, Vec<Door>) { self.wall_lines_for(true) }
+
     /// Every solid line of walls and fences, and the doorways of the gates. A shut gate's doors are a solid line across its doorway.
     pub(crate) fn wall_lines(&self) -> (Vec<Seg>, Vec<Door>) { self.wall_lines_for(false) }
 
@@ -68,7 +79,7 @@ impl World {
     pub(crate) fn friendly_wall_lines(&self) -> (Vec<Seg>, Vec<Door>) { self.wall_lines_for(true) }
 
     fn wall_lines_for(&self, friendly: bool) -> (Vec<Seg>, Vec<Door>) {
-        let nodes: Vec<Piece> = self.buildings.iter().enumerate().filter(|(_, b)| matches!(b.kind, WALL | FENCE | GATE | TOWER)).map(|(i, b)| Piece { b: i, x: b.x, y: b.y, kind: b.kind, rot: b.rot }).collect();
+        let nodes = self.wall_pieces();
         if nodes.is_empty() { return (vec![], vec![]); }
         let (edges, adj) = link(&nodes);
         let axis: Vec<Option<(f32, f32)>> = nodes.iter().enumerate().map(|(i, n)| {
