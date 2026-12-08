@@ -437,7 +437,9 @@ fn layout(
                             .collect::<Vec<_>>()
                             .join(", ");
                         let name = &definition.name;
-                        let label = if cost.is_empty() {
+                        let label = if definition.id == 38 {
+                            format!("{name}\nCost depends on span")
+                        } else if cost.is_empty() {
                             name.clone()
                         } else {
                             format!("{name}\n{cost}")
@@ -501,7 +503,7 @@ fn layout(
 
 fn available(id: u8) -> bool {
     // The remaining earthworks and connected structures need their live geometry and tools.
-    !matches!(id, 15 | 23 | 33 | 34 | 38)
+    !matches!(id, 15 | 23 | 33 | 34)
 }
 
 fn input(

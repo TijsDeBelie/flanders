@@ -40,6 +40,8 @@ Open **Build**, then **Land**, to paint, erase, level ground or plant trees. Use
 
 Place moat pieces from **Defence** and river pieces from **Land**. Click for one piece, or drag to lay a line of moat, river, wall or fence pieces. Hold Alt to draw at any angle. Press R to adjust the width of a moat. Connected moats share a water level and carved rivers can descend with the land. Water follows the terrain when the excavation or its banks change.
 
+Choose **Bridge** under **Defence** and click near water to find a crossing. The span determines the cost. Select the deck to upgrade the bridge.
+
 Select a workplace to adjust or pause its staffing, or return it to automatic allocation. The inspector also shows field fertility and crop rotation, and lets you switch a smokehouse between fish and meat.
 
 When the village asks for a decision, the panel shows its deadline and the same options as the browser. The reeve's proposed focus includes its cost and effect. Royal demands appear in the Crown chapter of the Realm panel.

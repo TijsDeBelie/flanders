@@ -12,7 +12,7 @@ use crate::{
     construction::army_menu::ArmyAction,
     journal::Journal,
     scene::{
-        ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene,
+        ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene, bridge_hit,
         live_troop_poses,
     },
     storage::write_checkpoint,
@@ -427,19 +427,31 @@ impl Session {
             .map(|(index, building)| (index as u32, building[1] as u8))
     }
 
-    fn select_building(&mut self, at: Vec2) {
-        self.selected = self
-            .world
-            .buildings_flat()
+    fn select_building(&mut self, at: Vec2, ray: Ray3d, origin: Vec2) {
+        let buildings = self.world.buildings_flat();
+        let spans = self.world.bridge_spans_flat();
+        let bridge = spans
             .chunks_exact(10)
-            .filter_map(|building| {
-                let key = BuildingKey::of(building);
-                let radius = footprint_of(key.kind, building[1] as u8);
-                let distance = at.distance_squared(key.at);
-                (distance <= radius * radius).then_some((key, distance))
+            .filter_map(|span| {
+                bridge_hit(span, ray, origin).map(|distance| (span[0] as usize, distance))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(key, _)| key);
+            .and_then(|(index, _)| buildings.get(index * 10..index * 10 + 10))
+            .map(BuildingKey::of);
+        let ordinary = buildings.chunks_exact(10).filter_map(|building| {
+            let key = BuildingKey::of(building);
+            if key.kind == 38 {
+                return None;
+            }
+            let radius = footprint_of(key.kind, building[1] as u8);
+            let distance = at.distance_squared(key.at);
+            (distance <= radius * radius).then_some((key, distance))
+        });
+        self.selected = bridge.or_else(|| {
+            ordinary
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(key, _)| key)
+        });
         self.building_notice = "";
     }
 
@@ -977,9 +989,9 @@ fn build_controls(
     let pick = || {
         let cursor = window.cursor_position()?;
         let ray = camera.0.viewport_to_world(camera.1, cursor).ok()?;
-        Some((cursor, scene.ground().pick(ray)?))
+        Some((cursor, scene.ground().pick(ray)?, ray))
     };
-    if let Some((cursor, at)) = pick() {
+    if let Some((cursor, at, ray)) = pick() {
         if let Some(pending) = released
             && session.build == Some(pending.build)
         {
@@ -1012,7 +1024,7 @@ fn build_controls(
         } else if let Some(brush) = session.brush {
             session.apply_brush(at, brush);
         } else {
-            session.select_building(at + scene.ground().origin());
+            session.select_building(at + scene.ground().origin(), ray, scene.ground().origin());
         }
     }
 }
@@ -1185,6 +1197,8 @@ fn update_title(
                 Some(-5) => " · Ground is too steep",
                 Some(-6) => " · Not enough resources",
                 Some(-17) => " · An ore or stone deposit is in the way",
+                Some(-18) if build.kind == 38 => " · No crossing near this spot",
+                Some(-19) if build.kind == 38 => " · Too wide for a wooden bridge",
                 Some(-20) if build.kind == 22 => " · A gate needs a nearby wall",
                 Some(-27) => " · Too far out. Lay a road here first.",
                 Some(-104) => " · Building is paused during battle",
@@ -1194,10 +1208,14 @@ fn update_title(
             };
             let rotation = if build.kind == 24 {
                 format!("Width {} · R widen", build.rotation + 1)
+            } else if build.kind == 38 {
+                "Snaps to the banks".into()
             } else {
                 format!("{}° · R rotate", u16::from(build.rotation) * 45)
             };
-            let guide = if line_spacing(build.kind).is_some() {
+            let guide = if build.kind == 38 {
+                "Click near water to build"
+            } else if line_spacing(build.kind).is_some() {
                 "Click for one · Drag a line · Alt any angle"
             } else {
                 "Click to build"

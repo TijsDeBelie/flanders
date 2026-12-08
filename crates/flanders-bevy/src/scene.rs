@@ -78,7 +78,7 @@ impl BuildingArt {
         let health = world.building_health();
         for (index, b) in flat.chunks_exact(10).enumerate() {
             let (kind, tier) = (b[0] as u8, b[1] as u8);
-            if matches!(kind, 2 | 21 | 22 | 24 | 32 | 33 | 34 | 37) {
+            if matches!(kind, 2 | 21 | 22 | 24 | 32 | 33 | 34 | 37 | 38) {
                 continue;
             }
             let [hp, max, burning] = health[3 * index..3 * index + 3] else {
@@ -217,6 +217,7 @@ struct Structure {
     position: Vec3,
     size: Vec3,
     yaw: f32,
+    pitch: f32,
     material: Surface,
 }
 
@@ -226,6 +227,7 @@ impl Structure {
             position: Vec3::new(at.x, height + size.y * 0.5, at.y),
             size,
             yaw,
+            pitch: 0.0,
             material,
         }
     }
@@ -235,7 +237,7 @@ impl Structure {
             Mesh3d(palette.unit_box.clone()),
             MeshMaterial3d(palette.surfaces[self.material as usize].clone()),
             Transform::from_translation(self.position)
-                .with_rotation(Quat::from_rotation_y(self.yaw))
+                .with_rotation(Quat::from_rotation_y(self.yaw) * Quat::from_rotation_z(self.pitch))
                 .with_scale(self.size),
         )
     }
@@ -250,7 +252,16 @@ struct StructureViews {
     structures: Vec<Structure>,
     entities: Vec<Entity>,
     revision: Option<u64>,
-    state: Option<(u32, u32, u32, Vec<u32>)>,
+    state: Option<StructureState>,
+}
+
+#[derive(PartialEq)]
+struct StructureState {
+    buildings: u32,
+    terrain: u32,
+    map: u32,
+    gates: Vec<u32>,
+    bridges: Vec<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -263,7 +274,78 @@ pub(crate) enum Surface {
     Attackers,
 }
 
+const BRIDGE_WIDTH: [f32; 4] = [2.4, 2.8, 3.4, 4.2];
+
+fn bridge_coordinates(span: &[f32], at: Vec2) -> Vec2 {
+    let delta = at - Vec2::new(span[1], span[2]);
+    let axis = Vec2::from_angle(span[3]);
+    Vec2::new(delta.dot(axis), delta.dot(axis.perp()))
+}
+
+pub(crate) fn bridge_hit(span: &[f32], ray: Ray3d, origin: Vec2) -> Option<f32> {
+    let length = span[4];
+    if !(0.1..=RADIUS * 2.0).contains(&length) {
+        return None;
+    }
+    let direction = *ray.direction;
+    let local = bridge_coordinates(span, ray.origin.xz() + origin);
+    let axis = Vec2::from_angle(span[3]);
+    let u = direction.xz().dot(axis);
+    let v = direction.xz().dot(axis.perp());
+    let width = BRIDGE_WIDTH[(span[5] as usize).min(3)];
+    let segments = (length * 0.5).ceil() as usize;
+    let step = length / segments as f32;
+    (0..segments)
+        .filter_map(|i| {
+            let start = -length * 0.5 + i as f32 * step;
+            let a = bridge_deck(span, start);
+            let b = bridge_deck(span, start + step);
+            let slope = (b - a) / step;
+            let denominator = direction.y - slope * u;
+            let distance = (a + slope * (local.x - start) - ray.origin.y) / denominator;
+            let along = local.x + u * distance;
+            let across = local.y + v * distance;
+            (distance.is_finite()
+                && distance >= 0.0
+                && along >= start - 0.001
+                && along <= start + step + 0.001
+                && across.abs() <= width * 0.5 + 0.3)
+                .then_some(distance)
+        })
+        .min_by(f32::total_cmp)
+}
+
+fn bridge_deck(span: &[f32], distance: f32) -> f32 {
+    let along = (distance + span[4] * 0.5) / span[4];
+    let tier = (span[5] as usize).min(3);
+    span[7]
+        + (span[8] - span[7]) * along
+        + 0.55
+        + (std::f32::consts::PI * along).sin() * [0.0, 0.0, 0.45, 0.7][tier]
+}
+
+fn troop_ground(world: &World, bridges: &[f32], at: Vec2, elevation: f32) -> f32 {
+    let ground = world.height_at(at.x, at.y) + elevation;
+    bridges
+        .chunks_exact(10)
+        .filter_map(|span| {
+            let local = bridge_coordinates(span, at);
+            let width = BRIDGE_WIDTH[(span[5] as usize).min(3)];
+            (span[4] > 0.0 && local.x.abs() <= span[4] * 0.5 && local.y.abs() <= width * 0.5)
+                .then(|| bridge_deck(span, local.x))
+        })
+        .fold(ground, f32::max)
+}
+
 fn connected_structures(world: &World, origin: Vec2) -> Vec<Structure> {
+    connected_structures_with_bridges(world, origin, &world.bridge_spans_flat())
+}
+
+fn connected_structures_with_bridges(
+    world: &World,
+    origin: Vec2,
+    bridges: &[f32],
+) -> Vec<Structure> {
     let mut structures = Vec::new();
     let mut add_box = |at, height, size, yaw, material| {
         structures.push(Structure::new(at - origin, height, size, yaw, material));
@@ -341,7 +423,208 @@ fn connected_structures(world: &World, origin: Vec2) -> Vec<Structure> {
             Surface::Road,
         );
     }
+    for bridge in bridges.chunks_exact(10) {
+        let centre = Vec2::new(bridge[1], bridge[2]);
+        if (centre - origin).abs().max_element() <= RADIUS {
+            append_bridge(world, origin, bridge, &mut structures);
+        }
+    }
     structures
+}
+
+fn append_bridge(world: &World, origin: Vec2, span: &[f32], structures: &mut Vec<Structure>) {
+    let centre = Vec2::new(span[1], span[2]);
+    let axis = Vec2::from_angle(span[3]);
+    let across = axis.perp();
+    let length = span[4];
+    if !(0.1..=RADIUS * 2.0).contains(&length) {
+        return;
+    }
+    let tier = (span[5] as usize).min(3);
+    let options = span[6] as u32;
+    let (a, b) = (span[7], span[8]);
+    let width = BRIDGE_WIDTH[tier];
+    let stone = tier >= 2;
+    let material = if stone {
+        Surface::Stone
+    } else {
+        Surface::Timber
+    };
+    let half = length * 0.5;
+    let deck = |s| bridge_deck(span, s);
+    let mut add = |s, t, y, size: Vec3, pitch, surface| {
+        let at = centre + axis * s + across * t - origin;
+        let mut item = Structure::new(at, y - size.y * 0.5, size, -span[3], surface);
+        item.pitch = pitch;
+        structures.push(item);
+    };
+    let step = if stone { 1.0 } else { 0.5 };
+    let mut s = -half + step * 0.5;
+    while s < half {
+        let thickness = if stone { 0.4 } else { 0.14 };
+        add(
+            s,
+            0.0,
+            deck(s) - thickness * 0.5,
+            Vec3::new(step * 0.96, thickness, width),
+            0.0,
+            material,
+        );
+        if stone {
+            add(
+                s,
+                0.0,
+                deck(s) - 0.7,
+                Vec3::new(step, 0.6, width - 0.5),
+                0.0,
+                material,
+            );
+        }
+        s += step;
+    }
+    for side in [-1.0, 1.0] {
+        let t = side * (width * 0.5 - 0.1);
+        if stone {
+            let mut s = -half + 0.5;
+            while s < half {
+                add(
+                    s,
+                    side * (width * 0.5 + 0.1),
+                    deck(s) + 0.4,
+                    Vec3::new(1.0, 0.8, 0.36),
+                    0.0,
+                    material,
+                );
+                s += 1.0;
+            }
+        } else {
+            let mut s = -half + 0.2;
+            while s <= half + 0.01 {
+                add(
+                    s,
+                    t,
+                    deck(s) + 0.55,
+                    Vec3::new(0.2, 1.1, 0.2),
+                    0.0,
+                    material,
+                );
+                if s + 1.2 < half {
+                    add(
+                        s + 1.2,
+                        t,
+                        deck(s + 1.2) + 0.95,
+                        Vec3::new(2.4, 0.12, 0.12),
+                        0.0,
+                        material,
+                    );
+                }
+                s += 2.4;
+            }
+        }
+    }
+    let water = length - 3.2;
+    if water > 7.0 {
+        let sections = (water / [5.5, 6.5, 8.5, 11.0][tier]).ceil() as usize;
+        for i in 1..sections {
+            let s = -half + 1.6 + i as f32 * water / sections as f32;
+            let at = centre + axis * s;
+            let top = deck(s);
+            let bed = world.height_at(at.x, at.y) - 0.3;
+            let height = (top - bed).max(0.1);
+            let mid = bed + height * 0.5;
+            if stone {
+                let pier = if tier == 3 { 2.2 } else { 1.6 };
+                add(
+                    s,
+                    0.0,
+                    mid,
+                    Vec3::new(pier, height, width - 0.6),
+                    0.0,
+                    material,
+                );
+                for side in [-1.0, 1.0] {
+                    add(
+                        s + side * (pier * 0.5 + 0.3),
+                        0.0,
+                        mid,
+                        Vec3::new(0.8, height, width - 1.2),
+                        0.0,
+                        material,
+                    );
+                }
+            } else {
+                let post = [0.32, 0.4][tier];
+                for side in [-1.0, 1.0] {
+                    let t = side * (width * 0.5 - [0.3, 0.2][tier]);
+                    add(s, t, mid, Vec3::new(post, height, post), 0.0, material);
+                    if tier == 1 {
+                        add(
+                            s + side * 0.5,
+                            t,
+                            mid,
+                            Vec3::new(0.14, height * 1.04, 0.14),
+                            side * 0.1,
+                            material,
+                        );
+                    }
+                }
+                add(
+                    s,
+                    0.0,
+                    top - 0.45,
+                    Vec3::new(post, 0.24, width),
+                    0.0,
+                    material,
+                );
+            }
+        }
+    }
+    for (end, bank) in [(-1.0, a), (1.0, b)] {
+        let s = end * (half - 0.5);
+        let h = deck(s);
+        add(
+            s,
+            0.0,
+            (bank + h - 0.1) * 0.5 - 0.3,
+            Vec3::new(1.0, (h - bank + 0.6).max(0.3), width + 0.2),
+            0.0,
+            material,
+        );
+        let s = end * (half - 0.3);
+        let top = deck(s);
+        if options & 1 != 0 {
+            for side in [-1.0, 1.0] {
+                let t = side * width * 0.5;
+                add(
+                    s,
+                    t,
+                    top + 1.0,
+                    Vec3::new(0.14, 2.0, 0.14),
+                    0.0,
+                    Surface::Timber,
+                );
+                add(s, t, top + 2.1, Vec3::splat(0.3), 0.0, Surface::Tile);
+            }
+        }
+        if options & 2 != 0 {
+            add(
+                s,
+                0.0,
+                top + 1.2,
+                Vec3::new(0.1, 2.4, 0.1),
+                0.0,
+                Surface::Timber,
+            );
+            add(
+                s + end * 0.4,
+                0.0,
+                top + 2.1,
+                Vec3::new(0.8, 0.5, 0.05),
+                0.0,
+                Surface::Attackers,
+            );
+        }
+    }
 }
 
 impl WorldScene {
@@ -425,6 +708,10 @@ pub(crate) struct TroopPose {
 }
 
 pub(crate) fn battle_poses(world: &World) -> Vec<Option<TroopPose>> {
+    battle_poses_with_bridges(world, &world.bridge_spans_flat())
+}
+
+fn battle_poses_with_bridges(world: &World, bridges: &[f32]) -> Vec<Option<TroopPose>> {
     world
         .battle_units_flat()
         .chunks_exact(14)
@@ -432,7 +719,7 @@ pub(crate) fn battle_poses(world: &World) -> Vec<Option<TroopPose>> {
             (u[6] != 0.0).then(|| TroopPose {
                 position: Vec3::new(
                     u[2],
-                    world.height_at(u[2], u[3]) + u[9] + TROOP_SIZE.y * 0.5,
+                    troop_ground(world, bridges, Vec2::new(u[2], u[3]), u[9]) + TROOP_SIZE.y * 0.5,
                     u[3],
                 ),
                 yaw: std::f32::consts::FRAC_PI_2 - u[8],
@@ -449,7 +736,8 @@ pub(crate) fn battle_poses(world: &World) -> Vec<Option<TroopPose>> {
 }
 
 pub(crate) fn live_troop_poses(world: &World) -> Vec<Option<TroopPose>> {
-    let mut poses = battle_poses(world);
+    let bridges = world.bridge_spans_flat();
+    let mut poses = battle_poses_with_bridges(world, &bridges);
     for (army, ally) in world.det_flat().chunks_exact(17).zip(world.det_ally_flat()) {
         if army[8] == 8.0 || poses.len() >= 900 {
             continue;
@@ -479,7 +767,7 @@ pub(crate) fn live_troop_poses(world: &World) -> Vec<Option<TroopPose>> {
                 poses.push(Some(TroopPose {
                     position: Vec3::new(
                         at.x,
-                        world.height_at(at.x, at.y) + TROOP_SIZE.y * 0.5,
+                        troop_ground(world, &bridges, at, 0.0) + TROOP_SIZE.y * 0.5,
                         at.y,
                     ),
                     yaw: std::f32::consts::FRAC_PI_2 - heading,
@@ -673,17 +961,18 @@ fn sync_connected_structures(
     }
     views.revision = Some(session.revision());
     let world = session.world();
-    let state = (
-        world.building_count(),
-        world.terrain_version(),
-        world.map_version(),
-        world.gates_shut_flat(),
-    );
+    let state = StructureState {
+        buildings: world.building_count(),
+        terrain: world.terrain_version(),
+        map: world.map_version(),
+        gates: world.gates_shut_flat(),
+        bridges: world.bridge_spans_flat(),
+    };
     if views.state.as_ref() == Some(&state) {
         return;
     }
+    let next = connected_structures_with_bridges(world, scene.ground.origin(), &state.bridges);
     views.state = Some(state);
-    let next = connected_structures(world, scene.ground.origin());
     if views.structures == next {
         return;
     }
@@ -708,6 +997,31 @@ fn sync_connected_structures(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridges_follow_both_banks_and_use_a_wider_cambered_stone_deck() {
+        let world = World::new(1337, 0, 0);
+        let mut span = [1.0, 20.0, 0.0, 0.0, 20.0, 0.0, 0.0, 4.0, 6.0, 5.0];
+        let mut wood = Vec::new();
+        append_bridge(&world, Vec2::ZERO, &span, &mut wood);
+        let deck = |part: &Structure| part.position.y + part.size.y * 0.5;
+        assert!((deck(&wood[0]) - 4.575).abs() < 0.0001);
+        assert!((deck(&wood[39]) - 6.525).abs() < 0.0001);
+        assert_eq!(wood[0].size.z, BRIDGE_WIDTH[0]);
+        span[5] = 2.0;
+        let mut stone = Vec::new();
+        append_bridge(&world, Vec2::ZERO, &span, &mut stone);
+        assert_eq!(stone[0].size.z, BRIDGE_WIDTH[2]);
+        assert!((deck(&stone[20]) - 6.04861).abs() < 0.0001);
+        assert!(stone.iter().all(|part| part.material == Surface::Stone));
+        let ray = Ray3d::new(
+            Vec3::new(0.0, 20.0, 10.0),
+            Dir3::new(Vec3::new(0.0, -14.0, -10.0)).unwrap(),
+        );
+        assert!(bridge_hit(&span, ray, Vec2::new(20.0, 0.0)).is_some());
+        let beside = Ray3d::new(ray.origin, Dir3::NEG_Y);
+        assert!(bridge_hit(&span, beside, Vec2::new(20.0, 0.0)).is_none());
+    }
     use game_core::world_restore;
 
     #[test]
