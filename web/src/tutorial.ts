@@ -82,6 +82,7 @@ const CSS = `
 #tutorial p { margin: 0 0 8px; }
 #tutorial .tb { display: flex; gap: 6px; align-items: center; }
 #tutorial .tb span { margin-left: auto; opacity: .7; font-size: 12px; }
+#tutorial .tb .more { display: none; }
 #tutorial button { cursor: pointer; padding: 4px 10px; border-radius: 6px; border: 1px solid #c9a24a; background: #3a2c18; color: #f1e4c3; font: inherit; }
 .tut-hl { outline: 3px solid #ffd34d !important; outline-offset: 2px; animation: tutpulse 1.4s ease-in-out infinite; }
 @keyframes tutpulse { 50% { outline-color: #ffd34d55; } }
@@ -126,6 +127,7 @@ export class Tutorial {
   }
 
   get showsRealmTips() { return !this.skipped; }
+  get isActive() { return this.active; }
 
   private finish(how: 'done' | 'skipped') { this.active = false; this.skipped = how === 'skipped'; saveProgress(how); this.box?.remove(); this.box = null; this.unlight(); }
 
@@ -138,6 +140,11 @@ export class Tutorial {
     const p = document.createElement('p'); p.textContent = stepText(s, document.body.classList.contains('mobile'), this.label);
     const tb = document.createElement('div'); tb.className = 'tb';
     if (!s.done) { const n = document.createElement('button'); n.textContent = this.step === STEPS.length - 1 ? 'Finish' : 'Next'; n.onclick = () => { this.step++; saveProgress(this.step >= STEPS.length ? 'done' : { step: this.step }); this.render(); if (this.lastCounts) this.update(this.lastCounts); }; tb.appendChild(n); }
+    // on a short phone the step's text is cut to three lines (ui/mobile.css): More shows the rest (audit 2026-12-09 G4)
+    const more = document.createElement('button'); more.className = 'more'; more.type = 'button';
+    const full = this.box.classList.contains('full'); more.textContent = full ? 'Less' : 'More'; more.setAttribute('aria-expanded', String(full));
+    more.onclick = () => { const on = this.box!.classList.toggle('full'); more.textContent = on ? 'Less' : 'More'; more.setAttribute('aria-expanded', String(on)); };
+    tb.appendChild(more);
     const skip = document.createElement('button'); skip.textContent = 'Skip guide'; skip.onclick = () => this.finish('skipped'); tb.appendChild(skip);
     const cnt = document.createElement('span'); cnt.textContent = `${this.step + 1} / ${STEPS.length}`; tb.appendChild(cnt);
     this.box.append(h, p, tb); this.point();

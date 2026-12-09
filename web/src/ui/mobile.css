@@ -144,6 +144,7 @@ body.mobile .chip { padding: 6px 12px; font-size: 15px; }
 body.mobile .btn.small, body.mobile .pbtn.small { min-height: 40px; padding: 6px 12px; }
 body.mobile #minimap-card .btn.small { font-size: 0; gap: 0; min-width: var(--tap); height: var(--tap); padding: 0; display: grid; place-items: center; background: #2a2017ee; box-shadow: 0 4px 14px #0008; }
 body.mobile #minimap-card .btn.small svg { width: 22px; height: 22px; }
+body.mobile #minimap-card .btn.small { flex: none; }   /* (they shrank to 40 px in a short column on a 360 px Android phone: audit 2026-12-09 G9) */
 body.mobile #minimap-card > div { display: flex; flex-direction: column; gap: 6px; }
 body.mobile .card { padding: 10px 12px; }
 body.mobile .card .key { display: none; }   /* keyboard shortcut hints mean nothing without a keyboard */
@@ -321,6 +322,13 @@ body.mobile .overlay :is(h1, h2, h3)[tabindex="-1"]:focus { outline: none; }
 
 /* collapsible section headers (Stock reserves, Winter, Workers, Villagers, Muster…) were 18-21 px tall: a finger-sized row (touch audit T15) */
 body.mobile .sect > summary { min-height: var(--tap); display: flex; align-items: center; }
+/* the muster box sits inside a section, so the rule above missed its header (20 px tall); and its steppers were 26-30 × 24 px, −1 touching −5 (audit 2026-12-09 G3).
+   On touch the stepper takes its own full-width line under the unit's name, every part a finger wide. */
+body.mobile #muster-box > summary { min-height: var(--tap); display: flex; align-items: center; }
+body.mobile .mrow { grid-template-columns: 26px minmax(0, 1fr); row-gap: 4px; }
+body.mobile .mrow .step { grid-column: 1 / -1; width: 100%; grid-template-columns: var(--tap) var(--tap) minmax(56px, 1fr) var(--tap) var(--tap); }
+body.mobile .step button, body.mobile .step input { min-height: var(--tap); }
+body.mobile .step button + button { border-left: 1px solid var(--paper-edge); }
 
 /* ---------- touch audit, second round ---------- */
 
@@ -364,4 +372,49 @@ body.phone.speed-docked #speed-dock .speed:has(.btn[data-s="0"].on) .btn[data-s=
 @media (orientation: portrait) {
   body.tablet #penbar, body.tablet #levelbar { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; max-width: 100%; scrollbar-width: none; touch-action: pan-x; }
   body.tablet #penbar button, body.tablet #levelbar button { flex: none; }
+}
+
+/* ---- audit 2026-12-09 G8, G9: the last targets under 44 px on touch. Text fields (Help search 36 px, build search 42, villager search and reserves 36),
+   the world map's close × (41 wide), short choices such as Off, On and 0% (39-42 wide) and the panel's fold arrow on tablets (42 tall). */
+body.mobile :is(input[type=search], input[type=text], input[type=number], input[type=password]) { min-height: var(--tap); }
+body.mobile .btnrow .pbtn, body.mobile .maphead .btn { min-width: var(--tap); }
+body.mobile .maphead .btn { min-height: var(--tap); }
+body.mobile #ledger-min { min-height: var(--tap); }
+
+/* ---- a tablet on its side has the width for two rows, not three: the resources on the first, the status and the controls side by side on the second
+   (the portrait layout's three full-width rows cost about 150 px of height on a 1180 px iPad: audit 2026-12-09 G12) */
+@media (orientation: landscape) {
+  body.tablet .vitals { flex: 0 1 auto; order: 2; }
+  body.tablet .tools { flex: 1 1 0; order: 3; justify-content: flex-end; gap: 6px; min-width: 0; }
+  body.tablet .tools .speed { margin-right: auto; margin-left: 12px; }
+}
+
+/* ---- a short phone in portrait (iPhone SE / mini, most 360 px Androids): the guide's text is cut to three lines, with More to read the rest, so the village
+   still shows on the first screen (audit 2026-12-09 G4) */
+@media (orientation: portrait) and (max-height: 800px) {
+  body.phone #tutorial:not(.full) p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+  body.phone #tutorial .tb .more { display: inline-block; }
+}
+
+/* ---- a phone: the building categories are one row that scrolls sideways, not three rows. With search and three rows of chips the open sheet showed about
+   one building on an iPhone SE (audit 2026-12-09 G5). The right edge fades, so a half-shown chip reads as "more this way". */
+body.phone #cats { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; touch-action: pan-x; overscroll-behavior-x: contain; padding-bottom: 2px;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); }
+body.phone #cats::-webkit-scrollbar { display: none; }
+body.phone #cats .chip { flex: none; }
+/* (flex took away the summary's own disclosure triangle: draw it, as the other sections show theirs) */
+body.mobile #muster-box > summary { list-style: none; gap: 8px; }
+body.mobile #muster-box > summary::-webkit-details-marker { display: none; }
+body.mobile #muster-box > summary::before { content: '▸'; color: var(--ink-soft); }
+body.mobile #muster-box[open] > summary::before { content: '▾'; }
+
+/* ---- a phone with the sheet opened again while a building is being placed (to pick another, say): the hint, the shape bar and the touch tools stacked above
+   the open sheet ran up under the top bar, and Build here, Rotate and Cancel sat behind the status pills (found re-checking audit 2026-12-09). With the sheet
+   open only the tools stay; the hint and the shapes come back when it folds. */
+body.phone:has(#ledger:not(.min)):has(#touch-tools:not([hidden])) #tool-dock :is(#hint, #penbar, #levelbar) { display: none; }
+
+/* ---- a tablet on its side is short (746 px on an iPad in a Safari tab): the guide card, anchored above the minimap, reaches up over the Goals card. While the
+   guide is up it gives the same first steps, so the Goals card waits (found re-checking audit 2026-12-09 G12; it was hidden under the guide before as well). */
+@media (orientation: landscape) and (max-height: 860px) {
+  body.tablet.guide-up #goals { display: none; }
 }

@@ -113,7 +113,7 @@ export function manorHtml(m: Manor, o: { season: number; towns: TownHeld[]; recl
   // the demesne
   const dAbove = (n: number) => m.customSet && n > m.customDemesne;
   h += `<p>Demesne (villeins' week-work on the lord's land) <span class="muted">(each step: farms and workshops faster, rent lower, villeins less happy)</span></p><div class="btnrow wrap">`
-    + [0, 1, 2, 3].map(n => `<button class="pbtn${n === m.demesne ? ' primary' : ''}${dAbove(n) ? ' warn' : ''}" data-act="realm:6:${n}" ${n === m.demesne ? 'disabled' : ''}>${pct(n)}${m.customSet && n === m.customDemesne ? ' ✓' : ''}</button>`).join('') + `</div>`;
+    + [0, 1, 2, 3].map(n => `<button class="pbtn${n === m.demesne ? ' primary' : ''}${dAbove(n) ? ' warn' : ''}" aria-pressed="${n === m.demesne}"${n === m.demesne ? '' : ` data-act="realm:6:${n}"`}>${pct(n)}${m.customSet && n === m.customDemesne ? ' ✓' : ''}</button>`).join('') + `</div>`;
   if (m.demesne) h += `<p class="muted">Week-work: farms and workshops +${m.pace}%, rent ${m.rent}% of the usual${m.commuted ? ' (commuted: half the service)' : ''}.${customMark(dAbove(m.demesne))}</p>`;
   // the dues
   h += `<p>Dues <span class="muted">(each costs a little happiness among the villeins; ✓ is custom)</span></p><div class="btnrow wrap">`;

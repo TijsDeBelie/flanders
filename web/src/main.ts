@@ -9,6 +9,7 @@ import '@fontsource/alegreya-sans/700.css';
 import './ui/style.css';
 import './ui/mobile.css';
 import { sceneIsStill, skipFrame } from './idle';
+import { attackTargetsFromLog, keepLiving, sanitizeOrders, type ArmyOrders } from './armyorders';
 import { clockGap, owe, ticksThisFrame } from './clock';
 import { initViewport, viewW, viewH, keepSizeForKeyboard } from './viewport';
 import { initDevice, deviceClass, touchDefaults, touchLimits, isTouchDevice } from './device';
@@ -97,7 +98,6 @@ import { replayInSlices, warmNavigationInSlices, collectInSlices } from './loade
 import { resumeFromCheckpoint, checksum, loadCheckpoint, saveCheckpoint, deleteCheckpoint, type Checkpoint } from './checkpoint';
 import type { ReplicaReplayReply, ReplicaReplayRequest } from './replica-replay.worker';
 import { GOALS, countsOf } from './goals';
-import { togglePhotoMode } from './photo';
 import { Ledger } from './ledger';
 import { dayPhase, DAY_TICKS } from './daycycle';
 import { cleanWorld, hashSeed, inviteLink, withWorld } from './worldname';
@@ -108,8 +108,7 @@ import { Replay } from './replay';
 import { ReplicaTrack, ResyncPolicy, SYNC_PROTOCOL, describe, sameBuild, isNewerBuild, type Verdict } from './net/sync';
 import { APP_ID, BUILD_TIME, deployedBuild, isOutdated, mayReload, reloadUrl, whenCalm } from './update';
 import { showReplayBar, type ReplayBar } from './replayui';
-import { runModelVillageIn } from './modelrunner';
-import { buildShowcaseVillage } from './showcasevillage';
+// (the model and showcase villages and photo mode are loaded when first used, not with the game: audit 2026-12-09 B3)
 import { studyLock, ARMY_STUDIES, type Study } from './research';
 import { compassWord } from './ui/compass';
 const GOLD = 8;   // the gold store (catalog GD)
@@ -403,7 +402,7 @@ function saveFailed(why: string) {
 }
 function writeSave() {
   if (resetting || replay?.target === lv || commitsInFlight > 0) return;
-  const d: SaveData = { site: mySite, name: myName, log: myLog.slice(), savedAt: Date.now(), tick: Number(lv.world.tick()), steward: watch.mode, paused: speed === 0, v: SYNC_PROTOCOL, rules: myRules, epoch: myEpoch, restartedAt: lastRestartAt };
+  const d: SaveData = { site: mySite, name: myName, log: myLog.slice(), savedAt: Date.now(), tick: Number(lv.world.tick()), steward: watch.mode, paused: speed === 0, v: SYNC_PROTOCOL, rules: myRules, epoch: myEpoch, restartedAt: lastRestartAt, orders: armyOrders() };
   if (saveStore.broken) {   // no IndexedDB here: the whole history in localStorage, as before
     try { localStorage.setItem(saveKey(), JSON.stringify(d)); storedN = d.log.length; } catch (e) { saveFailed((e as Error)?.name || 'localStorage refused it'); }
     return;
@@ -822,7 +821,7 @@ function showFreshVillage() {
   const o = siteOrigin(mySite);
   showWorld(lv, lv.world, true);
   deposits.sync(lv.world.deposits_flat(), lv.world.deposits_asleep()); deposits.attach(lv.world.buildings_flat());
-  selectedIdx = null; selectedDet = null; selectedRuin = null; selectedPlace = null; visitOnArrival.clear(); selectKind(null); attackTargets.clear(); lentBridges = new Set();
+  selectedIdx = null; selectedDet = null; selectedRuin = null; selectedPlace = null; visitOnArrival.clear(); joinUps.clear(); joinTries.clear(); crownMarch.clear(); selectKind(null); attackTargets.clear(); lentBridges = new Set();
   updateSelection(); updateHud(); updateGoals(); refreshAll();
   rig.focus(o.x, o.z, 75);
   for (const r of rivals.values()) chainTo(r);   // the invisible roads to the other villages went with the old village
@@ -922,6 +921,7 @@ function toggleShowroom() {
 }
 
 async function runShowcaseVillage() {
+  const [{ runModelVillageIn }, { buildShowcaseVillage }] = await Promise.all([import('./modelrunner'), import('./showcasevillage')]);
   if (!(await ui.confirm('This clears every building except the town hall and builds a showcase village: a square wall with round bastions, ramparts with crossbows and guns, and one of every building.', 'Build it', 'Build the showcase village?'))) return;
   const w = lv.world;
   const missing = runModelVillageIn({ world: w, commit: c => commit(c), changed: () => { deposits.sync(w.deposits_flat(), w.deposits_asleep()); deposits.refit(); forestDirtyFlag = true; afterLocalChange(); refreshTerrain(w); } }, buildShowcaseVillage);
@@ -933,6 +933,7 @@ async function runShowcaseVillage() {
 
 async function runModelVillage(ask: boolean) {
   if (ask && !(await ui.confirm('This clears every building except the town hall and builds a model village in its place.', 'Build it', 'Build the model village?'))) return;
+  const { runModelVillageIn } = await import('./modelrunner');
   const w = lv.world;
   if (!runModelVillageIn({ world: w, commit: c => commit(c), changed: () => { deposits.sync(w.deposits_flat(), w.deposits_asleep()); deposits.refit(); forestDirtyFlag = true; afterLocalChange(); refreshTerrain(w); } })) { ui.toast('Not during a battle.', 'bad'); return; }
   lv.afterTick(); updateHud(); updateSelection();
@@ -1451,6 +1452,24 @@ const pendingArmyOrders = new Map<number, symbol>();
 /** Armies marching to join another (a merge ordered from too far off): army → the army it joins once it is there. */
 const joinUps = new Map<number, number>();
 const joinTries = new Map<number, number>();
+/** The orders above that the core does not keep, for the save (audit 2026-12-09 B2; see armyorders.ts). */
+function armyOrders(): ArmyOrders {
+  return {
+    visit: [...visitOnArrival].map(([id, p]) => [id, p.x, p.z]),
+    join: [...joinUps].map(([id, to]) => [id, to, joinTries.get(id) ?? 0]),
+    crown: [...crownMarch],
+  };
+}
+/** After loading: march targets from the history, the rest from the save, for the armies still in the field. */
+function restoreArmyOrders(targets: Map<number, string>, stored: ArmyOrders) {
+  const f = lv.world.det_flat(), alive = new Set<number>();
+  for (let o = 0; o < f.length; o += 17) alive.add(f[o]);
+  const o = keepLiving(stored, alive);
+  for (const [id, key] of targets) if (alive.has(id)) attackTargets.set(id, key);
+  for (const [id, x, z] of o.visit) visitOnArrival.set(id, { x, z });
+  for (const [id, to, tries] of o.join) { joinUps.set(id, to); if (tries) joinTries.set(id, tries); }
+  for (const id of o.crown) crownMarch.add(id);
+}
 
 function cancelMarchPreview() {
   previewWanted = null;
@@ -1968,6 +1987,7 @@ async function startGame(name: string, username: string, pve = false) {
   const openedAt = Date.now();
   ui.setMilitaryUpgrades(JSON.parse(military_upgrades()));
   if (started) return; started = true; pveMode = pve; computerVillages = true;
+  if (pve) ui.setSolo();
   worldName = cleanWorld(name); seedBig = hashSeed(worldName); history.replaceState(null, '', withWorld(location.href, worldName)); myName = cleanName(username);
   try { localStorage.setItem('flanders:name', myName); } catch { /* ignore */ }
   ui.setOwner(myName);
@@ -2053,8 +2073,9 @@ async function startGame(name: string, username: string, pve = false) {
   await warmNavigationInSlices(warm_navigation_step, seedBig, { onProgress: f => ui.progress(50 + Math.round(f * 9), 'Mapping the roads…') });
   ui.progress(60, 'Gathering your villagers…'); await nextFrame();
   // your village: restore from the last visit, or found a new one
-  type SavedFile = { site: number; name: string; log: Signed[]; savedAt: number; tick: number; steward?: StewardMode; paused?: boolean; v?: number; rules?: string; epoch?: number; restartedAt?: number | null };
+  type SavedFile = { site: number; name: string; log: Signed[]; savedAt: number; tick: number; steward?: StewardMode; paused?: boolean; v?: number; rules?: string; epoch?: number; restartedAt?: number | null; orders?: unknown };
   let saved: SavedFile | null = null;
+  let loggedTargets = new Map<number, string>();
   try { saved = await migrateSave(saveStore, localStorage, saveKey()) as SavedFile | null; } catch { /* ignore */ }
   try { void navigator.storage?.persist?.(); } catch { /* not offered: the browser may clear the village under storage pressure */ }
   let storedAtLoad = 0;
@@ -2070,6 +2091,7 @@ async function startGame(name: string, username: string, pve = false) {
   if (saved) {
     const entries = validSavedLog(saved.log);
     for (const s of entries) { myLog.push(s.signed); cmdN = Math.max(cmdN, s.cmd.n + 1); }
+    loggedTargets = attackTargetsFromLog(entries.map(e => e.cmd));
     storedN = Math.min(storedAtLoad, myLog.length); if (myLog.length > storedN) save();   // (what a pagehide left pending goes into the store now)
     myEpoch = entries.length ? entries[0].cmd.e ?? 0 : 0; lastRestartAt = typeof saved.restartedAt === 'number' ? saved.restartedAt : null;
     sharedCount = countShared(entries);
@@ -2085,6 +2107,7 @@ async function startGame(name: string, username: string, pve = false) {
     console.info(`Replayed your history: ${rep.timing.commands} commands and ${rep.timing.ticks} ticks in ${Math.round(rep.timing.totalMs)} ms (ticks alone ${Math.round(rep.timing.stepMs)} ms; slowest commands: ${slow || 'none'}).`);
   }
   lv = new Village(w, 'me', myName, true, shared, 0x2f5fa8); lv.foeColor = foeColorOf; villagesChanged();
+  restoreArmyOrders(loggedTargets, sanitizeOrders(saved?.orders));
   if (saved?.paused === true) speed = 0;
   watch.mode = saved?.steward === 'steward' ? 'steward' : 'pause';
   if (!w.estate_active()) {
@@ -2106,8 +2129,6 @@ async function startGame(name: string, username: string, pve = false) {
   try { myRules = rules_fingerprint(seedBig); ui.setRules(myRules); } catch { /* without a fingerprint other players cannot tell our build */ }
   if (saved && (saved.v !== SYNC_PROTOCOL || saved.rules !== myRules)) console.info('This village was saved by an older build. Its history was restored before applying the current ration rules.');
   ui.setTab('build');
-  ui.hint('Choose a building on the right, then click the ground. Start with houses and a farm.');
-  setTimeout(() => ui.hint(null), 7000);
   addEventListener('resize', () => { if (keepSizeForKeyboard()) return; const s = renderer.getSize(tmpSize); if (s.x !== viewW() || s.y !== viewH()) renderer.setSize(viewW(), viewH()); });   // (not for the on-screen keyboard, nor for a size it already has: T22)
   bindInput();
   watch.openSave(performance.now(), saved ? openedAt - saved.savedAt : 0);
@@ -2144,6 +2165,10 @@ async function startGame(name: string, username: string, pve = false) {
   setInterval(() => { save(); updatePeers(); checkpoint(); saveRoyal(); }, 8000);
   ui.setFeudalDiplomacy(realmOpen('homage'));
   tutorial.begin(!saved); lastRealmGuideDay = realmDay(Number(lv.world.tick())); updateGoals();
+  // While the guide is up it is the one voice on screen: the opening hint says what its first steps say, and the computer villages' introduction goes into the
+  // chronicle instead of a toast. On a small phone the guide, the hint and that toast together hid the whole village (audit 2026-12-09 G4).
+  if (!tutorial.isActive) { ui.hint('Choose a building on the right, then click the ground. Start with houses and a farm.'); setTimeout(() => ui.hint(null), 7000); }
+  if (pveIntro) { if (tutorial.isActive) ui.log(pveIntro, 'info', Number(lv.world.tick())); else ui.toast(pveIntro, 'info'); pveIntro = ''; }
   // A Home Screen app on iPhone and iPad keeps its own storage, apart from Safari's: a player who started in Safari finds an empty village here at first.
   if (!saved && isInstalledApp()) ui.toast('Playing from the Home Screen keeps its own save. To bring a village over from the browser, save a backup there and restore it here (Settings → Data & network).', 'info');
   if (hasSavedFlag() || !lv.world.style()) applyFlag(loadFlag());
@@ -2850,6 +2875,8 @@ async function loadPveVillage(key: string, goal: number): Promise<{ world: World
 }
 
 /** Make the two computer villages of a PVE game: each on a site near yours, each with a layout picked at random from the demo layouts, each run by an `Ai` that plays by the player's rules. */
+/** The single-player welcome line, shown once the guide has started (see startGame). */
+let pveIntro = '';
 async function setupPve() {
   const layouts = pickLayouts(worldName, myName, Ai.layout_count()), picks = pickSites(sites, mySite);
   const goal0 = Number(lv.world.tick());
@@ -2877,7 +2904,7 @@ async function setupPve() {
     }
     refreshAll();
   }
-  ui.toast(`Two villages near you are run by the computer: ${[...rivals.values()].filter(r => r.ai).map(r => r.name).join(' and ')}. They grow, trade and raid like real players.`, 'info');
+  pveIntro = `Two villages near you are run by the computer: ${[...rivals.values()].filter(r => r.ai).map(r => r.name).join(' and ')}. They grow, trade and raid like real players.`;
   updatePeers();
 }
 
@@ -3887,7 +3914,8 @@ function libraryHtml(stocks: number[]): string {
 /** The town hall's rule: decrees, title and charters, the focus, and the soldiers' pay (see realm.rs). */
 function realmHtml(): string {
   const r = Array.from(lv.world.realm_flat()), [tax, rations, long, muster, title, renown, next, left, focus, focusDays, home, field, pay] = r, granted = r.slice(13);
-  const pick = (act: number, cur: number, names: string[]) => `<div class="btnrow wrap">${names.map((n, v) => `<button class="pbtn${v === cur ? ' primary' : ''}" data-act="realm:${act}:${v}" ${v === cur ? 'disabled' : ''}>${n}</button>`).join('')}</div>`;
+  // the choice in force is pressed, not disabled: drawn disabled it was the palest button in its row and read as "dimmed" (audit 2026-12-09 G2); it has no action
+  const pick = (act: number, cur: number, names: string[]) => `<div class="btnrow wrap">${names.map((n, v) => (v === cur ? `<button class="pbtn primary" aria-pressed="true">${n}</button>` : `<button class="pbtn" aria-pressed="false" data-act="realm:${act}:${v}">${n}</button>`)).join('')}</div>`;
   let h = `<div class="act-sec"><h3>Decrees</h3>`;
   h += `<p>Taxes <span class="muted">(low: half the gold, +6 happiness · high: half again, −8)</span></p>${pick(1, tax, ['Normal', 'Low', 'High'])}`;
   h += `<p>Rations <span class="muted">(lean: 80% food, −6, no births · generous: 120%, +4)</span></p>${pick(2, rations, ['Normal', 'Lean', 'Generous'])}`;
@@ -5241,10 +5269,10 @@ function bindInput() {
       case 'commandScreen': if (!e.repeat) toggleBattleView(); break;
       case 'fullMap': ui.toggleMap(); break;
       case 'fullscreen': e.preventDefault(); toggleFullscreen(); break;
-      case 'photo': e.preventDefault(); togglePhotoMode(renderer.domElement, () => perf.render(renderer, drawScene), t => ui.toast(t, 'info'), {
+      case 'photo': e.preventDefault(); void import('./photo').then(({ togglePhotoMode }) => togglePhotoMode(renderer.domElement, () => perf.render(renderer, drawScene), t => ui.toast(t, 'info'), {
         phase: () => photoPhase ?? lastPhase, setPhase: p => { photoPhase = p; lastPhase = -1; },
         blur: () => post.miniatureOn, setBlur: on => { const s = settings(); post.configure({ ambientOcclusion: s.ambientOcclusion, glow: s.glow, miniature: on ?? s.miniature }); },
-      }); break;
+      })).catch(() => ui.toast('Photo mode could not be loaded. Reload the page to get the latest version.', 'bad')); break;
       case 'musterAll': { const a = Array.from(lv.world.army()).slice(0, 6); if (a.some(n => n > 0)) doMuster(a, true); else if (lv.field.ids().length) selectDets(lv.field.ids()); else ui.toast('There are no soldiers available to muster.', 'info'); break; }
       case 'toggleMinimap': ui.toggleMinimap(); break;
       default: break;

@@ -8,6 +8,8 @@ export interface SavedEntry { cmd: string; sig: string }
 export interface SaveData {
   site: number; name: string; log: SavedEntry[]; savedAt: number; tick: number;
   steward?: string; paused?: boolean; v?: number; rules?: string; epoch?: number; restartedAt?: number | null;
+  /** Army orders the core does not keep (armyorders.ts). Local only: never sent, and never part of the history. */
+  orders?: unknown;
 }
 /** What is kept next to the records: everything but the history, plus how many records there are and the first one (to tell a new history from a longer one). */
 interface Meta extends Omit<SaveData, 'log'> { count: number; first: string }
