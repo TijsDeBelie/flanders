@@ -20,6 +20,7 @@ mod help;
 mod journal;
 mod menu;
 mod minimap;
+mod net;
 mod news;
 mod orders;
 mod pbr_textures;
@@ -34,6 +35,7 @@ mod ships;
 mod sky;
 mod storage;
 mod terrain;
+mod together;
 mod ui_fonts;
 mod walls;
 mod water;
@@ -82,6 +84,7 @@ struct Options {
     no_rivals: bool,
     mute: bool,
     panel: Option<construction::StartPanel>,
+    room: together::StartRoom,
 }
 
 impl Options {
@@ -152,11 +155,17 @@ impl Options {
                 "--no-camera-smoothing" => options.no_camera_smoothing = true,
                 "--no-rivals" => options.no_rivals = true,
                 "--mute" => options.mute = true,
+                "--room" => options.room = together::StartRoom::Host,
+                "--join" => {
+                    options.room = together::StartRoom::Join(
+                        args.next().ok_or("--join needs an invite code")?,
+                    );
+                }
                 "--panel" => {
                     let name = args.next().ok_or("--panel needs a panel name")?;
                     options.panel = Some(
                         construction::StartPanel::parse(&name)
-                            .ok_or("--panel needs build, realm, army, neighbours or menu")?,
+                            .ok_or("--panel needs build, realm, army, neighbours, menu or together")?,
                     );
                 }
                 "--zoom" => {
@@ -401,7 +410,7 @@ fn run() -> Result<(), String> {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              With no arguments or --play, play the local saved village.\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --no-rivals, --mute, --panel build|realm|army|neighbours|menu, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --no-rivals, --mute, --panel build|realm|army|neighbours|menu|together, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -506,6 +515,7 @@ fn run() -> Result<(), String> {
         .insert_resource(audio::StartMuted(options.mute))
         .insert_resource(pbr_textures::AssetDirectory(assets.clone()))
         .insert_resource(options.panel.unwrap_or_default())
+        .insert_resource(options.room)
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .insert_resource(atmosphere::noon_ambient())
         .add_plugins(
@@ -541,7 +551,7 @@ fn run() -> Result<(), String> {
             goals::GoalsPlugin,
             menu::MenuPlugin,
         ))
-        .add_plugins(pbr_textures::PbrTexturesPlugin)
+        .add_plugins((pbr_textures::PbrTexturesPlugin, together::TogetherPlugin))
         .add_plugins((
             ground_material::GroundMaterialPlugin,
             atmosphere::AtmospherePlugin,

@@ -17,6 +17,7 @@ enum MenuAction {
     Resume,
     Save,
     NewVillage,
+    Together,
     Graphics,
     Sound,
     Quit,
@@ -113,6 +114,7 @@ fn layout(mut commands: Commands) {
                         MenuAction::Resume,
                         MenuAction::Save,
                         MenuAction::NewVillage,
+                        MenuAction::Together,
                         MenuAction::Graphics,
                         MenuAction::Sound,
                         MenuAction::Quit,
@@ -156,8 +158,15 @@ fn escape(
     construction: Option<Res<ConstructionMenu>>,
     help: Option<Res<HelpState>>,
     session: Option<NonSend<Session>>,
+    together: Option<ResMut<crate::together::Together>>,
 ) {
     if !keys.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    if let Some(mut together) = together
+        && together.is_open()
+    {
+        together.close();
         return;
     }
     if menu.open {
@@ -183,6 +192,7 @@ fn press(
     graphics: Res<Graphics>,
     sound: Option<ResMut<crate::audio::Sound>>,
     mut exit: MessageWriter<AppExit>,
+    together: Option<ResMut<crate::together::Together>>,
 ) {
     let Some(action) = buttons
         .iter()
@@ -230,6 +240,12 @@ fn press(
                     }
                     Err(error) => menu.notice = error,
                 }
+            }
+        }
+        MenuAction::Together => {
+            if let Some(mut together) = together {
+                together.show();
+                menu.open = false;
             }
         }
         MenuAction::Graphics => {
@@ -298,6 +314,7 @@ fn update(
                     "Found a new village (saved games only)".into()
                 }
             }
+            MenuAction::Together => "Play together…".into(),
             MenuAction::Graphics => format!("Graphics: {} (F10)", quality.name()),
             MenuAction::Sound => format!(
                 "Sound: {} (F11)",
