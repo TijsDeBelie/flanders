@@ -16,6 +16,7 @@ mod harbor;
 mod help;
 mod journal;
 mod minimap;
+mod news;
 mod orders;
 mod peer;
 mod projectiles;
@@ -511,6 +512,7 @@ fn run() -> Result<(), String> {
             ships::ShipPlugin,
             harbor::HarborPlugin,
             graphics::GraphicsPlugin,
+            news::NewsPlugin,
         ))
         .add_plugins((
             ground_material::GroundMaterialPlugin,

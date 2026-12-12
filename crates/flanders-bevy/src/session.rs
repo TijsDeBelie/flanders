@@ -78,12 +78,18 @@ pub struct Session {
     projectiles: Vec<f32>,
     navigation: Option<JoinHandle<game_core::PreparedNavigation>>,
     navigation_started: bool,
+    /// Core events not yet shown; the first batch, from before the window opened, goes to the chronicle only.
+    events: Vec<i32>,
+    loaded_events: Vec<i32>,
 }
 
 impl Session {
     pub fn new(mut world: World, save: Option<PathBuf>) -> Self {
         world.take_terrain_box();
+        let loaded_events = world.take_events();
         Self {
+            events: Vec::new(),
+            loaded_events,
             kind: WorldKind::of(&world),
             frame: Some(live_troop_poses(&world)),
             world,
@@ -130,8 +136,8 @@ impl Session {
         }
         self.revision += 1;
         self.frame = Some(live_troop_poses(&self.world));
-        // The native presentation will handle these queues when effects and event logs are ported.
-        self.world.take_events();
+        let events = self.world.take_events();
+        self.events.extend(events);
         let shots = self.world.take_shots();
         let available = (crate::projectiles::CAPACITY * 7)
             .saturating_sub(self.projectiles.len())
@@ -891,10 +897,21 @@ impl Plugin for SessionPlugin {
     }
 }
 
-fn poll_background_jobs(session: Option<NonSendMut<Session>>) {
+fn poll_background_jobs(
+    session: Option<NonSendMut<Session>>,
+    mut news: ResMut<crate::news::News>,
+) {
     if let Some(mut session) = session {
         session.install_navigation();
         session.poll_save();
+        if !session.loaded_events.is_empty() {
+            let loaded = std::mem::take(&mut session.loaded_events);
+            news.record_events(&loaded, false);
+        }
+        if !session.events.is_empty() {
+            let events = std::mem::take(&mut session.events);
+            news.record_events(&events, true);
+        }
     }
 }
 
