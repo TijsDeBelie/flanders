@@ -18,7 +18,10 @@ pub(crate) mod realm_guide;
 use realm_guide::{Decree, Guide, RealmPanel};
 #[path = "army_menu.rs"]
 pub(crate) mod army_menu;
+#[path = "neighbours_menu.rs"]
+pub(crate) mod neighbours_menu;
 use army_menu::{ArmyAction, ArmyMenu, ArmyPanel};
+use neighbours_menu::{NeighbourAction, NeighboursMenu};
 #[path = "village_choices.rs"]
 mod village_choices;
 use village_choices::DecisionPanel;
@@ -103,11 +106,12 @@ pub(crate) struct ConstructionMenu {
     searching: bool,
     guide: Guide,
     army: ArmyMenu,
+    neighbours: NeighboursMenu,
 }
 
 impl ConstructionMenu {
     pub(crate) fn is_open(&self) -> bool {
-        self.open || self.guide.open || self.army.open
+        self.open || self.guide.open || self.army.open || self.neighbours.open
     }
 
     pub(crate) fn captures_input(&self) -> bool {
@@ -123,6 +127,7 @@ impl ConstructionMenu {
         self.searching = false;
         self.guide.open = false;
         self.army.open = false;
+        self.neighbours.open = false;
     }
 
     fn toggle(&mut self, action: Action, session: &mut Session) {
@@ -130,12 +135,14 @@ impl ConstructionMenu {
             Action::Toggle => !self.open,
             Action::RealmToggle => !self.guide.open,
             Action::ArmyToggle => !self.army.open,
+            Action::NeighboursToggle => !self.neighbours.open,
             _ => return,
         };
         self.close_panels();
         match action {
             Action::Toggle => self.open = open,
             Action::RealmToggle => self.guide.open = open,
+            Action::NeighboursToggle => self.neighbours.open = open,
             Action::ArmyToggle => {
                 self.army.open = open;
                 if open {
@@ -154,6 +161,37 @@ impl ConstructionMenu {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ConstructionInput;
 
+/// A panel to open once the village has loaded (`--panel`), for screenshots and quick checks.
+#[derive(Resource, Default, Clone, Copy)]
+pub(crate) struct StartPanel(Option<u8>);
+
+impl StartPanel {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        let index = ["build", "realm", "army", "neighbours"]
+            .iter()
+            .position(|panel| *panel == name.to_ascii_lowercase())?;
+        Some(Self(Some(index as u8)))
+    }
+}
+
+fn open_start_panel(
+    mut start: ResMut<StartPanel>,
+    mut menu: ResMut<ConstructionMenu>,
+    session: Option<NonSendMut<Session>>,
+) {
+    let (Some(panel), Some(mut session)) = (start.0, session) else {
+        return;
+    };
+    start.0 = None;
+    let action = match panel {
+        0 => Action::Toggle,
+        1 => Action::RealmToggle,
+        2 => Action::ArmyToggle,
+        _ => Action::NeighboursToggle,
+    };
+    menu.toggle(action, &mut session);
+}
+
 pub struct ConstructionPlugin;
 impl Plugin for ConstructionPlugin {
     fn build(&self, app: &mut App) {
@@ -167,7 +205,9 @@ impl Plugin for ConstructionPlugin {
             searching: false,
             guide: Guide::load(),
             army: ArmyMenu::load(),
+            neighbours: NeighboursMenu::new(),
         })
+        .init_resource::<StartPanel>()
         .insert_resource(village_choices::Definitions::load())
         .add_systems(Startup, layout)
         .add_systems(
@@ -185,7 +225,9 @@ impl Plugin for ConstructionPlugin {
                 update_stocks,
                 update_inspector,
                 realm_guide::update,
+                open_start_panel,
                 army_menu::update,
+                neighbours_menu::update,
                 village_choices::update,
             ),
         );
@@ -249,6 +291,8 @@ enum Action {
     RealmSetting,
     ArmyToggle,
     Army(ArmyAction),
+    NeighboursToggle,
+    Neighbour(NeighbourAction),
 }
 
 #[derive(Component)]
@@ -585,9 +629,11 @@ fn layout(
             button(panel, "Build (B)".into(), Action::Toggle);
             button(panel, "Realm (G)".into(), Action::RealmToggle);
             button(panel, "Army (M)".into(), Action::ArmyToggle);
+            button(panel, "Neighbours (P)".into(), Action::NeighboursToggle);
         });
     realm_guide::layout(&mut commands, &menu.guide);
     army_menu::layout(&mut commands, &menu.army);
+    neighbours_menu::layout(&mut commands);
     village_choices::layout(&mut commands, &fonts);
     commands
         .spawn((
@@ -936,6 +982,7 @@ fn input(
         (KeyCode::KeyB, Action::Toggle),
         (KeyCode::KeyG, Action::RealmToggle),
         (KeyCode::KeyM, Action::ArmyToggle),
+        (KeyCode::KeyP, Action::NeighboursToggle),
     ] {
         if !menu.searching && keys.just_pressed(key) {
             menu.toggle(action, session);
@@ -977,9 +1024,12 @@ fn input(
                 }
                 return;
             }
-            Some(action @ (Action::Toggle | Action::RealmToggle | Action::ArmyToggle)) => {
-                menu.toggle(*action, session)
-            }
+            Some(
+                action @ (Action::Toggle
+                | Action::RealmToggle
+                | Action::ArmyToggle
+                | Action::NeighboursToggle),
+            ) => menu.toggle(*action, session),
             Some(Action::Category(category)) => {
                 menu.category = *category;
                 menu.query.clear();
@@ -1024,6 +1074,10 @@ fn input(
             }
             Some(Action::RealmSetting) => menu.guide.toggle_setting(),
             Some(Action::Army(order)) => menu.army.apply(session, *order),
+            Some(Action::Neighbour(order)) => {
+                let army = menu.army.selected;
+                menu.neighbours.apply(session, *order, army)
+            }
             None => (),
         }
     }
@@ -1081,6 +1135,7 @@ fn update_palette(
             }),
             Action::Category(category) => menu.category == *category,
             Action::ArmyToggle => menu.army.open,
+            Action::NeighboursToggle => menu.neighbours.open,
             _ => realm_guide::selected(&menu.guide, *action).is_some(),
         };
         let next = if matches!(action, Action::Choose(_)) {

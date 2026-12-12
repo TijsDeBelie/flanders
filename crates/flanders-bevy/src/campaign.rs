@@ -35,7 +35,7 @@ const JK_WAR: i32 = 5;
 const JK_DEFY: i32 = 7;
 const JK_RECLAIM: i32 = 10;
 const RESOURCES: usize = 17;
-const RIVALS_MAGIC: &[u8; 8] = b"FLRIVAL1";
+const RIVALS_MAGIC: &[u8; 8] = b"FLRIVAL2";
 
 /// The browser's xorshift stream (pve.ts `stream`), for the same choices from the same names.
 fn stream(seed: u32) -> impl FnMut() -> f64 {
@@ -147,6 +147,8 @@ pub struct Rival {
     pub tag: i32,
     pub world: World,
     ai: Ai,
+    /// The last battle report seen in this village (the player's armies fight here).
+    report_seq: i32,
 }
 
 impl Rival {
@@ -160,6 +162,92 @@ pub struct Campaign {
     my_tag: i32,
     frame: u32,
     report_seq: Option<i32>,
+    /// Field armies of the player marching on a neighbour: army id and the neighbour's index.
+    attacks: Vec<(u32, usize)>,
+}
+
+/// What the player can send a neighbour from the Neighbours panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Errand {
+    Envoy,
+    TradePact,
+    Peace,
+    Alliance,
+    Marriage,
+    Defy,
+    War,
+    /// Goods: a resource and an amount; a gift asks nothing in return.
+    Caravan {
+        res: u8,
+        amount: i32,
+        gift: bool,
+    },
+}
+
+/// How the player stands with a neighbour.
+pub struct Standing {
+    pub relation: i32,
+    pub married: bool,
+    pub trade: bool,
+    pub peace: bool,
+    pub alliance: bool,
+    pub at_war: bool,
+}
+
+/// One line of the Neighbours panel.
+pub struct NeighbourView {
+    pub name: &'static str,
+    pub road: f32,
+    pub buildings: u32,
+    pub people: u32,
+    pub soldiers: u32,
+    pub standing: Standing,
+}
+
+/// Relations at or below this are war (main.ts `WAR_BELOW`).
+const WAR_BELOW: i32 = -60;
+const HEAR_TREACHERY: u8 = 8;
+/// Forty days of service and ten of castle guard (main.ts `standardHomage`).
+const STANDARD_HOMAGE: i32 = 40 + 10 * 64;
+
+/// The feudal bond with `tag`, if any: [tag, lord?, terms, ...] (main.ts `feudalBond`).
+fn bond(world: &World, tag: i32) -> Option<Vec<i32>> {
+    world
+        .bonds_flat()
+        .chunks_exact(7)
+        .find(|row| row[0] == tag)
+        .map(<[i32]>::to_vec)
+}
+
+/// A computer lord sends soldiers to stand in the player's village (main.ts `computerFeudalAid`).
+fn feudal_aid(other: &mut World, player: &mut World, idx: i32, mine: i32, soldiers: u32) -> bool {
+    if player.det_ally_flat().contains(&idx) {
+        return false;
+    }
+    let available = other.army();
+    let mut units = vec![0; available.len()];
+    let mut remaining = soldiers;
+    for kind in 0..4.min(available.len()) {
+        let n = remaining.min(available[kind] / 2);
+        units[kind] = n;
+        remaining -= n;
+    }
+    if remaining > 0 {
+        return false;
+    }
+    let id = other.det_form(&units);
+    if id == 0 {
+        return false;
+    }
+    let sent = other.det_send_to(id, mine);
+    if sent.is_empty() {
+        return false;
+    }
+    if !player.host_guests(idx, &sent) {
+        other.return_refused_army_from(mine, &sent);
+        return false;
+    }
+    true
 }
 
 /// What the campaign tells the player.
@@ -189,6 +277,7 @@ impl Campaign {
             my_tag: Self::local_tag(),
             frame: 0,
             report_seq: Some(player.last_report().first().copied().unwrap_or(-1)),
+            attacks: Vec::new(),
         };
         for (n, site) in pick_sites(&sites, mine, AI_COUNT).into_iter().enumerate() {
             let (x, z) = site_origin(sites[site]);
@@ -199,6 +288,7 @@ impl Campaign {
                 tag,
                 world: World::new(seed, x, z),
                 ai: Ai::new(seed, n as u32, layout, tag),
+                report_seq: -1,
             });
         }
         campaign.link(player);
@@ -268,6 +358,614 @@ impl Campaign {
             self.raid(index, player, units, say);
         }
         self.battle_report(player);
+        self.errands_arrived(player, now, say);
+        self.armies_arrived(player, say);
+        for index in 0..self.rivals.len() {
+            self.away_report(index, player, say);
+        }
+        if now.is_multiple_of(10) {
+            self.homage(player, say);
+        }
+    }
+
+    /// Letters between the player's house and the computer lords: homage, aid, relief and summons (main.ts `pollHomage`).
+    fn homage(&mut self, player: &mut World, say: Say) {
+        let mine = self.my_tag;
+        let guests_due = player.guests_due_flat();
+        let liege = player.liege_tag();
+        let (mut kin, mut peace, mut excommunicated, mut bishop, mut rebels) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let spouses: Vec<usize> = (0..self.rivals.len())
+            .filter(|&i| player.married_to(self.rivals[i].tag))
+            .collect();
+        for rival in &self.rivals {
+            let (tag, other) = (rival.tag, &rival.world);
+            if other.feudal_excommunicated() {
+                excommunicated.push(tag);
+            }
+            if other.bishop_vassal() {
+                bishop.push(tag);
+            }
+            if other.war_lawful(-1) >= 0 {
+                rebels.push(tag);
+            }
+            if player.feudal_peace_broken(tag) {
+                continue;
+            }
+            if spouses
+                .iter()
+                .any(|&s| self.rivals[s].world.married_to(tag))
+            {
+                kin.push(tag);
+            }
+            if liege != -1 && liege == other.liege_tag() {
+                peace.push(tag);
+            }
+        }
+        for (kind, mut tags) in [
+            (1, kin),
+            (2, peace),
+            (3, excommunicated),
+            (4, bishop),
+            (5, rebels),
+        ] {
+            tags.sort_unstable();
+            tags.dedup();
+            tags.truncate(64);
+            player.feudal_relatives(kind, &tags);
+        }
+        for index in 0..self.rivals.len() {
+            let distance = self.road_to(player, index);
+            let rival = &mut self.rivals[index];
+            let (idx, name) = (rival.tag, rival.name);
+            player.homage_epoch(idx, 0);
+            let letters = rival.world.homage_letters(mine, player.homage_seen(idx));
+            for letter in letters.chunks_exact(3) {
+                let (id, kind, x) = (letter[0], letter[1], letter[2]);
+                if !player.homage_receive(idx, id, kind as u8, x) {
+                    break;
+                }
+                match kind {
+                    32 => say(
+                        format!(
+                            "{name} has defied you: your treaties and marriage with them are ended. War may follow."
+                        ),
+                        Tone::Bad,
+                    ),
+                    33 => say(
+                        if x == 1 {
+                            format!("{name} has declared war on you, after defying you.")
+                        } else {
+                            format!(
+                                "{name} has declared war on you without defiance! Everyone will hear of their treachery."
+                            )
+                        },
+                        Tone::Bad,
+                    ),
+                    34 => {
+                        if player.married_to(idx) {
+                            say(
+                                format!("A royal marriage joins your house to {name}'s."),
+                                Tone::Good,
+                            );
+                        }
+                    }
+                    _ => say(
+                        format!(
+                            "A herald from {name} has arrived. See the Feudal chapter of the Realm panel (G)."
+                        ),
+                        Tone::Info,
+                    ),
+                }
+            }
+            let hostages = player.hostage_flat();
+            for h in hostages.chunks_exact(3) {
+                if h[0] == idx && h[2] != 0 && !player.has_treaty(idx, 1) {
+                    player.homage_send(idx, 23, h[1], distance);
+                }
+            }
+            let inbox = player.homage_inbox();
+            for row in inbox.chunks_exact(4) {
+                if row[0] == idx && row[1] == 25 && rival.world.fief_raider(mine, row[2] as u32) {
+                    player.homage_send(idx, 26, row[2], distance);
+                }
+            }
+            if bond(player, idx).is_some_and(|b| b[1] != 0) {
+                player.homage_send(idx, 28, player.realm_flat()[4], distance);
+            }
+            for row in inbox.chunks_exact(4) {
+                if row[0] == idx && row[1] == 11 {
+                    player.homage_send(idx, 27, row[2], distance);
+                }
+            }
+            if guests_due.contains(&idx) && !player.battle_active() {
+                let back = player.release_guests(idx);
+                if back.iter().any(|&n| n > 0) {
+                    rival.world.return_refused_army_from(mine, &back);
+                    say(
+                        format!("{name}'s soldiers are on their way home."),
+                        Tone::Info,
+                    );
+                }
+            }
+            let other = &mut rival.world;
+            if other.guests_due_flat().contains(&mine) && !other.battle_active() {
+                let back = other.release_guests(mine);
+                if back.len() <= 6 && back.iter().any(|&n| n > 0) {
+                    player.return_refused_army_from(idx, &back);
+                }
+            }
+            let ours = player.homage_letters(idx, other.homage_seen(mine));
+            for letter in ours.chunks_exact(3) {
+                if !other.homage_receive(mine, letter[0], letter[1] as u8, letter[2]) {
+                    break;
+                }
+            }
+            let theirs = other.homage_inbox();
+            for row in theirs.chunks_exact(4) {
+                let (from, kind, terms) = (row[0], row[1], row[2]);
+                if from != mine {
+                    continue;
+                }
+                if (kind == 1 || kind == 2)
+                    && other.relation_with_honour(mine, player.honour()) >= 0
+                    && (kind == 1 || player.liege_tag() != idx)
+                {
+                    other.homage_send(mine, kind as u8 + 2, terms, distance);
+                }
+                if kind == 5 {
+                    let willing = other.honour() >= 40 && other.relation(mine) >= 20;
+                    if willing && feudal_aid(other, player, idx, mine, (terms >> 6) as u32) {
+                        say(
+                            format!("{name} sends soldiers to stand with you."),
+                            Tone::Good,
+                        );
+                        other.homage_send(mine, 20, 0, distance);
+                    } else if !other.homage_send(mine, 6, 0, distance) && !willing {
+                        other.homage_send(mine, 7, 0, distance);
+                    }
+                }
+                if kind == 8 && player.battle_active() && feudal_aid(other, player, idx, mine, 5) {
+                    say(
+                        format!("{name} sends 5 soldiers to stand with you."),
+                        Tone::Good,
+                    );
+                    other.homage_send(mine, 15, 0, distance);
+                }
+                if kind == 9 {
+                    other.homage_send(mine, 13, terms, distance);
+                }
+                if kind == 18 {
+                    other.homage_send(mine, 19, 0, distance);
+                }
+                if kind == 25 && player.fief_raider(idx, terms as u32) {
+                    other.homage_send(mine, 26, terms, distance);
+                }
+            }
+            let day = other.tick() / game_core::DAY;
+            match bond(other, mine) {
+                Some(b) if b[1] != 0 => {
+                    if other.battle_active() {
+                        other.homage_send(mine, 8, 0, distance);
+                    }
+                    other.homage_send(mine, 28, other.realm_flat()[4], distance);
+                    let relief = other.feudal_relief(mine);
+                    if relief != 0 {
+                        other.homage_send(mine, 29, i32::from(relief), distance);
+                    }
+                    if other.opinion_flat(mine).chunks_exact(3).any(|o| o[0] == 25)
+                        && other.war_lawful_now(mine)
+                    {
+                        other.journey_start(JK_DEFY as u8, mine, 0, distance);
+                    }
+                }
+                Some(b) => {
+                    if day > 0 && day.is_multiple_of(10) {
+                        other.homage_send(
+                            mine,
+                            5,
+                            (b[2] & 63).min(5) + 64 * ((b[2] >> 6) & 127).min(5),
+                            distance,
+                        );
+                    }
+                    let next = player.realm_flat()[4] + 1;
+                    let needed = [0, 150, 350, 700].get(next as usize).copied();
+                    if other.relation(mine) >= 20
+                        && needed.is_some_and(|needed| player.realm_flat()[5] >= needed)
+                    {
+                        other.homage_send(mine, 10, next, distance);
+                    }
+                }
+                None => {
+                    if day >= 5
+                        && player.realm_flat()[5] > other.realm_flat()[5] + 40
+                        && player.liege_tag() != idx
+                    {
+                        other.homage_send(mine, 1, STANDARD_HOMAGE, distance);
+                    }
+                }
+            }
+        }
+    }
+
+    /// How the player stands with neighbour `index`.
+    pub fn standing(&self, player: &World, index: usize) -> Standing {
+        let tag = self.rivals[index].tag;
+        let row = player
+            .relations_flat()
+            .chunks_exact(4)
+            .find(|row| row[0] == tag)
+            .map_or([tag, 0, 0, 0], |row| [row[0], row[1], row[2], row[3]]);
+        Standing {
+            relation: row[1],
+            married: row[2] == 1,
+            trade: row[3] & 1 != 0,
+            peace: row[3] & 2 != 0,
+            alliance: row[3] & 4 != 0,
+            at_war: !player.feudal_peace(tag) && row[1] <= WAR_BELOW,
+        }
+    }
+
+    /// What the player can see of every neighbour.
+    pub fn views(&self, player: &World) -> Vec<NeighbourView> {
+        (0..self.rivals.len())
+            .map(|index| {
+                let rival = &self.rivals[index];
+                NeighbourView {
+                    name: rival.name,
+                    road: self.road_to(player, index),
+                    buildings: rival.world.building_count(),
+                    people: rival.world.population(),
+                    soldiers: rival.world.army().iter().sum::<u32>() + rival.world.guards(),
+                    standing: self.standing(player, index),
+                }
+            })
+            .collect()
+    }
+
+    /// The length of the road to a neighbour (main.ts `roadTo`).
+    fn road_to(&self, player: &World, index: usize) -> f32 {
+        let (x, z) = self.rivals[index].origin();
+        let points = player.link_points(x, z);
+        let length: f32 = points
+            .chunks_exact(2)
+            .collect::<Vec<_>>()
+            .windows(2)
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum();
+        let straight = (x - player.origin_x() as f32).hypot(z - player.origin_y() as f32);
+        (if length > 1.0 { length } else { straight }).min(2900.0)
+    }
+
+    /// Sends an envoy, an offer, a herald or a caravan along the road (main.ts `doTrade`).
+    pub fn send(
+        &mut self,
+        player: &mut World,
+        index: usize,
+        errand: Errand,
+    ) -> Result<String, String> {
+        let distance = self.road_to(player, index);
+        let rival = &self.rivals[index];
+        let (tag, name) = (rival.tag, rival.name);
+        if let Errand::Caravan { res, amount, gift } = errand {
+            let kind = if gift { res | 64 } else { res };
+            return match player.caravan_send(kind, amount, tag, distance, 0) {
+                0 => Ok(format!(
+                    "A {} of {amount} {} sets out for {name}.",
+                    if gift { "gift caravan" } else { "caravan" },
+                    RESOURCE_NAMES.get(res as usize).copied().unwrap_or("goods")
+                )),
+                -2 => Err("You do not have that much to send.".into()),
+                -4 => Err(
+                    "The embassy has all its caravans out: upgrade it to send more at once.".into(),
+                ),
+                -5 => Err("They loathe you too much to take a gift.".into()),
+                _ => Err("Cannot send that. Caravans need an embassy.".into()),
+            };
+        }
+        let kind = match errand {
+            Errand::TradePact => JK_TRADE,
+            Errand::Peace => JK_PEACE,
+            Errand::Alliance => JK_ALLIANCE,
+            Errand::Envoy => JK_ENVOY,
+            Errand::Marriage => JK_MARRIAGE,
+            Errand::War => JK_WAR,
+            Errand::Defy => JK_DEFY,
+            Errand::Caravan { .. } => unreachable!(),
+        };
+        let days = if kind <= JK_ALLIANCE { 30 } else { 0 };
+        let unlawful = kind == JK_WAR && !player.war_lawful_now(tag);
+        match player.journey_start(kind as u8, tag, days, distance) {
+            0 => Ok(match kind {
+                JK_ENVOY => format!("An envoy with gifts sets out for {name}."),
+                JK_MARRIAGE => format!("A wedding party sets out for {name}."),
+                JK_WAR => format!(
+                    "A herald with your declaration of war rides for {name}.{}",
+                    if unlawful {
+                        " You have not defied them: unless a defiance is in force when he arrives, this is war without defiance (honour -25)."
+                    } else {
+                        ""
+                    }
+                ),
+                JK_DEFY => format!(
+                    "A herald rides to {name} with your defiance. When he arrives your treaties and marriage with them end, and a war a day later is lawful."
+                ),
+                _ => format!(
+                    "Envoys set out for {name} to offer {} for {days} days.",
+                    match kind {
+                        JK_ALLIANCE => "an alliance",
+                        JK_PEACE => "peace",
+                        _ => "a trade pact",
+                    }
+                ),
+            }),
+            code => Err(match code {
+                -7 if kind == JK_DEFY => "A herald with your defiance is already on his way.",
+                -8 => "The embassy has all its parties out: wait for one to arrive, or upgrade the embassy.",
+                -7 => "One of those is already on its way.",
+                -20 => "An envoy went recently: wait a few days.",
+                -21 => "They do not like you enough yet. Send envoys first.",
+                -6 if kind == JK_ENVOY => "An envoy costs 20 gold.",
+                -6 => "A wedding costs 150 gold.",
+                -1 if kind == JK_MARRIAGE => "You are already married into that house.",
+                -22 if kind == JK_ALLIANCE => "They will not ally with you yet: you need a trade pact and warm relations.",
+                -22 if kind == JK_TRADE => "They do not like you enough for a trade pact yet. Send an envoy.",
+                -22 => "They will not make peace with you.",
+                _ => "Cannot send that now. Diplomacy needs an embassy.",
+            }
+            .into()),
+        }
+    }
+
+    /// Our errands and caravans that reached a neighbour: it answers (main.ts `pollTrade`, `aiAnswers`, `aiTakesGoods`).
+    fn errands_arrived(&mut self, player: &mut World, now: u64, say: Say) {
+        let my_tag = self.my_tag;
+        let delivered = player.take_delivered();
+        for d in delivered.chunks_exact(3) {
+            let (res, amount, to) = (d[0], d[1], d[2]);
+            let Some(rival) = self.rivals.iter_mut().find(|r| r.tag == to) else {
+                continue;
+            };
+            let gift = res & 64 != 0;
+            let paid = rival.world.receive_goods_from(res as u8, amount, my_tag);
+            if paid < 0 {
+                if player.caravan_returned(res as u8, amount, rival.tag) {
+                    say(
+                        format!(
+                            "{} turned your caravan back. The goods are home again.",
+                            rival.name
+                        ),
+                        Tone::Bad,
+                    );
+                }
+                continue;
+            }
+            let awaiting = player.is_awaiting(res as u8, amount, rival.tag);
+            let got = player.settle(res as u8, amount, rival.tag, if gift { 0 } else { paid });
+            if gift && awaiting {
+                say(format!("{} accepted your gift.", rival.name), Tone::Good);
+            } else if awaiting {
+                say(
+                    if got > 0 {
+                        format!("{} paid {got} gold for the goods.", rival.name)
+                    } else {
+                        format!(
+                            "{} took the goods but had no gold to pay for them.",
+                            rival.name
+                        )
+                    },
+                    if got > 0 { Tone::Good } else { Tone::Bad },
+                );
+            }
+        }
+        let arrived = player.take_arrivals();
+        for a in arrived.chunks_exact(4) {
+            let (kind, tag, days, at) = (a[0], a[1], a[2], a[3]);
+            if now.saturating_sub(at.max(0) as u64) > 40 {
+                continue;
+            }
+            let Some(index) = self.rivals.iter().position(|r| r.tag == tag) else {
+                continue;
+            };
+            let name = self.rivals[index].name;
+            let treachery = kind == JK_WAR && player.war_lawful(tag) == 0;
+            let text = match kind {
+                JK_DEFY => format!(
+                    "Your herald reached {name} with your defiance: your treaties and marriage with them are ended."
+                ),
+                JK_TRADE => format!("Your trade pact reached {name}."),
+                JK_PEACE => format!("Your offer of peace reached {name}."),
+                JK_ALLIANCE => format!("Your offer of an alliance reached {name}."),
+                JK_ENVOY => format!("Your envoy and his gifts reached {name}."),
+                JK_MARRIAGE => format!("The wedding party reached {name}: your houses are joined."),
+                JK_RECLAIM => {
+                    format!("Your bailiff reached {name} and demands your runaway villeins back.")
+                }
+                _ => format!("Your herald reached {name}: war is declared."),
+            };
+            say(
+                if treachery {
+                    format!(
+                        "{text} It was war without defiance: your honour falls to {}.",
+                        player.honour()
+                    )
+                } else {
+                    text
+                },
+                if matches!(kind, JK_WAR | JK_DEFY) {
+                    Tone::Bad
+                } else {
+                    Tone::Good
+                },
+            );
+            if treachery {
+                for (other, rival) in self.rivals.iter_mut().enumerate() {
+                    if other != index {
+                        rival.world.hear(HEAR_TREACHERY, my_tag, false);
+                    }
+                }
+            }
+            if matches!(kind, JK_WAR | JK_DEFY | JK_MARRIAGE) {
+                continue;
+            }
+            let rival = &mut self.rivals[index];
+            if kind <= JK_ALLIANCE {
+                if rival
+                    .world
+                    .treaty_acceptable_with(my_tag, kind as u8, player.honour())
+                    && rival
+                        .world
+                        .treaty_set(my_tag, kind as u8, days.max(0) as u32)
+                {
+                    say(format!("{name} accepts."), Tone::Good);
+                } else {
+                    player.treaty_end(tag, kind as u8);
+                    say(format!("{name} turned the offer down."), Tone::Info);
+                }
+            } else if kind == JK_ENVOY {
+                rival.world.hear(kind as u8, my_tag, false);
+            }
+        }
+    }
+
+    /// Sends a field army against a neighbour: it halts outside their border and attacks on arrival (main.ts `marchOn`).
+    pub fn attack(
+        &mut self,
+        player: &mut World,
+        army: u32,
+        index: usize,
+    ) -> Result<String, String> {
+        let standing = self.standing(player, index);
+        let rival = &self.rivals[index];
+        if !standing.at_war {
+            return Err(format!(
+                "You are not at war with {}. Declare war on them first.",
+                rival.name
+            ));
+        }
+        if player.battle_active() {
+            return Err("You cannot march while your own village is under attack.".into());
+        }
+        let (x, z) = rival.origin();
+        let home = (player.origin_x() as f32, player.origin_y() as f32);
+        let (dx, dz) = (home.0 - x, home.1 - z);
+        let length = dx.hypot(dz).max(1.0);
+        let stand = rival.world.build_radius() as f32 + 12.0;
+        let (tx, tz) = (x + dx / length * stand, z + dz / length * stand);
+        match player.det_march(army, tx, tz, true, x, z) {
+            0 => {
+                self.attacks.retain(|&(id, _)| id != army);
+                self.attacks.push((army, index));
+                Ok(format!("Your army marches on {}.", rival.name))
+            }
+            -3 => Err("Siege engines need infantry to clear a way.".into()),
+            -5 => Err("The water is too wide to cross.".into()),
+            _ => Err("No route there.".into()),
+        }
+    }
+
+    /// Armies that reached a neighbour's border go in (main.ts `checkArrivals`, `attackAway`).
+    fn armies_arrived(&mut self, player: &mut World, say: Say) {
+        let my_tag = self.my_tag;
+        let armies: Vec<(u32, u32)> = player
+            .det_flat()
+            .chunks_exact(17)
+            .map(|a| (a[0] as u32, a[8] as u32))
+            .collect();
+        self.attacks
+            .retain(|(id, _)| armies.iter().any(|(army, _)| army == id));
+        let arrived: Vec<(u32, usize)> = self
+            .attacks
+            .iter()
+            .copied()
+            .filter(|(id, _)| {
+                armies
+                    .iter()
+                    .any(|&(army, state)| army == *id && state == 5)
+            })
+            .collect();
+        for (id, index) in arrived {
+            self.attacks.retain(|&(army, _)| army != id);
+            let rival = &mut self.rivals[index];
+            if player.feudal_peace(rival.tag) {
+                player.det_halt(id);
+                say(
+                    format!("Your army halts under the peace with {}.", rival.name),
+                    Tone::Info,
+                );
+                continue;
+            }
+            let sent = player.det_attack_to(id, rival.tag);
+            if sent.is_empty() {
+                continue;
+            }
+            let home = (player.origin_x() as f32, player.origin_y() as f32);
+            let (x, z) = rival.origin();
+            let angle = (home.1 - z).atan2(home.0 - x);
+            let tech = player.military_tech();
+            if rival.world.start_raid_equipped(angle, &sent, my_tag, tech) {
+                say(
+                    format!(
+                        "Your army attacks {}'s village and its defences!",
+                        rival.name
+                    ),
+                    Tone::Good,
+                );
+            } else if rival.world.battle_active()
+                && rival.world.battle_tag() == my_tag
+                && rival.world.battle_reinforce_equipped(my_tag, &sent, tech)
+            {
+                say(
+                    format!(
+                        "More of your soldiers join the fight at {}'s village.",
+                        rival.name
+                    ),
+                    Tone::Good,
+                );
+            } else {
+                player.return_refused_army_from(rival.tag, &sent);
+                say(
+                    format!(
+                        "{}'s village cannot be attacked just now. Your army comes home.",
+                        rival.name
+                    ),
+                    Tone::Info,
+                );
+            }
+        }
+    }
+
+    /// A battle ended in a neighbour's village: if we attacked, our survivors come home with the loot (main.ts `onRivalReport`).
+    fn away_report(&mut self, index: usize, player: &mut World, say: Say) {
+        let my_tag = self.my_tag;
+        let rival = &mut self.rivals[index];
+        let report = rival.world.last_report();
+        let Some(&seq) = report.first() else { return };
+        if seq == rival.report_seq {
+            return;
+        }
+        rival.report_seq = seq;
+        if report.len() < 12 + RESOURCES || report[2] != my_tag {
+            return;
+        }
+        let survivors: Vec<u32> = report[6..12].iter().map(|&n| n.max(0) as u32).collect();
+        let loot = &report[12..12 + RESOURCES];
+        player.return_army_from(rival.tag, &survivors, loot);
+        say(
+            if report[1] != 0 {
+                format!("Your army was destroyed at {}.", rival.name)
+            } else {
+                format!(
+                    "Victory! Your army returns from {} with {} gold and other spoils.",
+                    rival.name, loot[8]
+                )
+            },
+            if report[1] != 0 {
+                Tone::Bad
+            } else {
+                Tone::Good
+            },
+        );
     }
 
     /// What a neighbour sent the player arrived: offers, envoys and caravans of goods.
@@ -379,6 +1077,12 @@ impl Campaign {
                 bytes.extend((part.len() as u32).to_le_bytes());
                 bytes.extend(part);
             }
+            bytes.extend(rival.report_seq.to_le_bytes());
+        }
+        bytes.extend((self.attacks.len() as u32).to_le_bytes());
+        for &(army, index) in &self.attacks {
+            bytes.extend(army.to_le_bytes());
+            bytes.extend((index as u32).to_le_bytes());
         }
         bytes
     }
@@ -402,15 +1106,27 @@ impl Campaign {
             let world = game_core::world_restore(take(len)?)?;
             let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
             let ai = Ai::restore(take(len)?)?;
-            restored.push((world, ai));
-        }
-        for (rival, (world, ai)) in self.rivals.iter_mut().zip(restored) {
+            let seq = i32::from_le_bytes(take(4)?.try_into().ok()?);
             if world.tick() != tick {
                 return None;
             }
+            restored.push((world, ai, seq));
+        }
+        let count = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+        let mut attacks = Vec::new();
+        for _ in 0..count {
+            let army = u32::from_le_bytes(take(4)?.try_into().ok()?);
+            let index = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+            if index < restored.len() {
+                attacks.push((army, index));
+            }
+        }
+        for (rival, (world, ai, seq)) in self.rivals.iter_mut().zip(restored) {
             rival.world = world;
             rival.ai = ai;
+            rival.report_seq = seq;
         }
+        self.attacks = attacks;
         Some(())
     }
 }
@@ -550,6 +1266,32 @@ mod tests {
         assert!(fresh.restore(&saved, tick + 1).is_none());
         let restored: Vec<u64> = fresh.rivals.iter().map(|r| r.world.state_hash()).collect();
         assert_eq!(hashes, restored);
+    }
+    #[test]
+    fn errands_are_refused_until_earned_and_war_comes_first() {
+        let seed = 1337;
+        let sites = sorted_sites(seed);
+        let (x, z) = site_origin(sites[0]);
+        let mut player = World::new(seed, x, z);
+        let mut campaign = Campaign::new(seed, &mut player, "seed-1337", "player");
+        let standing = campaign.standing(&player, 0);
+        assert!(!standing.at_war && !standing.trade && !standing.married);
+        let sent = campaign.send(&mut player, 0, Errand::Envoy).unwrap();
+        assert!(sent.contains(campaign.rivals[0].name), "{sent}");
+        let again = campaign.send(&mut player, 0, Errand::Envoy).unwrap_err();
+        assert_eq!(again, "One of those is already on its way.");
+        let wedding = campaign.send(&mut player, 1, Errand::Marriage).unwrap_err();
+        assert!(wedding.contains("do not like you"), "{wedding}");
+        let caravan = Errand::Caravan {
+            res: 0,
+            amount: 400,
+            gift: true,
+        };
+        let short = campaign.send(&mut player, 0, caravan).unwrap_err();
+        assert_eq!(short, "You do not have that much to send.");
+        let refused = campaign.attack(&mut player, 1, 0).unwrap_err();
+        assert!(refused.contains("not at war"), "{refused}");
+        assert!(campaign.road_to(&player, 0) > 100.0);
     }
 }
 

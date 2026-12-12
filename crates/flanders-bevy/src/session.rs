@@ -356,6 +356,59 @@ impl Session {
         (result, formed)
     }
 
+    /// The computer neighbours, for the Neighbours panel: name, road length, buildings, people and standing.
+    pub(crate) fn neighbours(&self) -> Vec<crate::campaign::NeighbourView> {
+        self.campaign
+            .as_ref()
+            .map(|campaign| campaign.views(&self.world))
+            .unwrap_or_default()
+    }
+
+    /// Sends an envoy, an offer or a caravan to a computer neighbour.
+    pub(crate) fn send_errand(
+        &mut self,
+        index: usize,
+        errand: crate::campaign::Errand,
+    ) -> Result<String, String> {
+        let Some(campaign) = &mut self.campaign else {
+            return Err("There are no neighbours in this game.".into());
+        };
+        if index >= campaign.rivals.len() {
+            return Err("Choose a neighbour first.".into());
+        }
+        let result = campaign.send(&mut self.world, index, errand);
+        self.revision += 1;
+        result
+    }
+
+    /// Marches a field army on a computer neighbour you are at war with.
+    pub(crate) fn attack_neighbour(
+        &mut self,
+        army: Option<u32>,
+        index: usize,
+    ) -> Result<String, String> {
+        self.install_navigation();
+        let Some(campaign) = &mut self.campaign else {
+            return Err("There are no neighbours in this game.".into());
+        };
+        if index >= campaign.rivals.len() {
+            return Err("Choose a neighbour first.".into());
+        }
+        let Some(army) = army.filter(|id| {
+            self.world
+                .det_flat()
+                .chunks_exact(17)
+                .zip(self.world.det_ally_flat())
+                .any(|(a, ally)| ally == 0 && a[0] as u32 == *id)
+        }) else {
+            return Err("Form and select an army in the Army panel (M) first.".into());
+        };
+        let result = campaign.attack(&mut self.world, army, index);
+        self.revision += 1;
+        self.frame = Some(live_troop_poses(&self.world));
+        result
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.running
     }
