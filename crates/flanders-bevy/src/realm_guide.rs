@@ -172,6 +172,10 @@ impl Guide {
     }
 }
 
+pub(crate) fn settings_directory() -> Option<PathBuf> {
+    settings_path()?.parent().map(PathBuf::from)
+}
+
 fn settings_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = env::var_os("APPDATA").map(PathBuf::from);

@@ -154,7 +154,7 @@ fn recenter(
     help: Res<HelpState>,
     menu: Res<ConstructionMenu>,
     scene: Res<WorldScene>,
-    orbit: Single<(&mut Orbit, &mut Transform)>,
+    mut orbit: Single<&mut Orbit>,
 ) {
     if !mouse.just_pressed(MouseButton::Left) || help.captures_input() || menu.is_open() {
         return;
@@ -166,13 +166,12 @@ fn recenter(
         return;
     };
     let at = (point * DIAMETER).clamp(Vec2::splat(-RADIUS + 3.0), Vec2::splat(RADIUS - 3.0));
-    let (mut orbit, mut transform) = orbit.into_inner();
     let y = scene
         .ground()
         .height(at)
         .unwrap_or(scene.centre_height())
         .max(0.0);
-    orbit.recenter(Vec3::new(at.x, y, at.y), scene.ground(), &mut transform);
+    orbit.recenter(Vec3::new(at.x, y, at.y));
 }
 
 fn update_marker(orbit: Single<&Orbit>, marker: Option<Single<&mut Node, With<CameraMarker>>>) {

@@ -1,5 +1,7 @@
 use bevy::{
+    anti_alias::smaa::smaa,
     asset::embedded_asset,
+    core_pipeline::tonemapping::tonemapping,
     core_pipeline::{Core3dSystems, FullscreenShader, schedule::Core3d},
     prelude::*,
     render::{
@@ -43,9 +45,15 @@ impl Plugin for ColourGradePlugin {
             UniformComponentPlugin::<SceneExposure>::default(),
         ));
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
-            render_app
-                .add_systems(RenderStartup, prepare)
-                .add_systems(Core3d, grade.in_set(Core3dSystems::PostProcess));
+            render_app.add_systems(RenderStartup, prepare).add_systems(
+                Core3d,
+                // After bloom and depth of field, on the HDR image, and before SMAA,
+                // which expects the graded picture.
+                grade
+                    .after(tonemapping)
+                    .before(smaa)
+                    .in_set(Core3dSystems::PostProcess),
+            );
         }
     }
 }

@@ -27,8 +27,19 @@ impl Plugin for OrbitPlugin {
     }
 }
 
+/// The camera pose shown this frame. Input moves `goal`, and the shown pose eases towards it,
+/// so pans, zooms and minimap jumps glide instead of stepping.
 #[derive(Component)]
 pub(crate) struct Orbit {
+    centre: Vec3,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    goal: Pose,
+}
+
+#[derive(Clone, Copy)]
+struct Pose {
     centre: Vec3,
     yaw: f32,
     pitch: f32,
@@ -59,9 +70,52 @@ impl Orbit {
         self.centre
     }
 
-    pub(crate) fn recenter(&mut self, centre: Vec3, ground: &Ground, transform: &mut Transform) {
-        self.centre = centre;
-        *transform = self.transform(ground);
+    /// The distance from the camera to the point it orbits, as currently shown.
+    pub(crate) fn distance(&self) -> f32 {
+        self.distance
+    }
+
+    /// Glides the view to a new centre.
+    pub(crate) fn recenter(&mut self, centre: Vec3) {
+        self.goal.centre = centre;
+    }
+
+    fn new(centre: Vec3, yaw: f32, pitch: f32, distance: f32) -> Self {
+        Self {
+            centre,
+            yaw,
+            pitch,
+            distance,
+            goal: Pose {
+                centre,
+                yaw,
+                pitch,
+                distance,
+            },
+        }
+    }
+
+    /// Moves the shown pose towards the goal; frame-rate independent.
+    fn ease(&mut self, seconds: f32) {
+        let follow = |rate: f32| 1.0 - (-rate * seconds).exp();
+        let turn = follow(22.0);
+        self.yaw += (self.goal.yaw - self.yaw) * turn;
+        self.pitch += (self.goal.pitch - self.pitch) * turn;
+        // Zoom eases in log space so it feels the same near the ground and at map height.
+        let zoom = follow(11.0);
+        self.distance *= (self.goal.distance / self.distance).powf(zoom);
+        let glide = follow(9.0);
+        self.centre += (self.goal.centre - self.centre) * glide;
+        if self.centre.distance_squared(self.goal.centre) < 1e-6 {
+            self.centre = self.goal.centre;
+        }
+    }
+
+    fn snap(&mut self) {
+        self.centre = self.goal.centre;
+        self.yaw = self.goal.yaw;
+        self.pitch = self.goal.pitch;
+        self.distance = self.goal.distance;
     }
 
     fn transform(&self, ground: &Ground) -> Transform {
@@ -87,13 +141,23 @@ impl Orbit {
     }
 }
 
-fn spawn_camera(mut commands: Commands, scene: Res<WorldScene>, graphics: Res<Graphics>) {
-    let orbit = Orbit {
-        centre: Vec3::Y * scene.centre_height(),
-        yaw: -0.85,
-        pitch: 0.65,
-        distance: if scene.is_royal() { 590.0 } else { 145.0 },
-    };
+/// The starting orbit distance, when given on the command line.
+#[derive(Resource)]
+pub struct StartZoom(pub Option<f32>);
+
+fn spawn_camera(
+    mut commands: Commands,
+    scene: Res<WorldScene>,
+    graphics: Res<Graphics>,
+    zoom: Res<StartZoom>,
+) {
+    let orbit = Orbit::new(
+        Vec3::Y * scene.centre_height(),
+        -0.85,
+        0.65,
+        zoom.0
+            .unwrap_or(if scene.is_royal() { 590.0 } else { 145.0 }),
+    );
     commands.spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
@@ -131,41 +195,57 @@ fn orbit(
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
+    smoothing: Res<CameraSmoothing>,
     mut cameras: Query<(&mut Orbit, &mut Transform)>,
 ) {
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;
     };
-    if benchmark.is_some() || help.captures_input() || menu.captures_input() {
+    if benchmark.is_some() {
         return;
     }
-    let delta = motion.delta;
-    if buttons.pressed(MouseButton::Right) {
-        orbit.yaw -= delta.x * 0.004;
-        orbit.pitch = (orbit.pitch + delta.y * 0.004).clamp(0.03, 1.45);
+    if !(help.captures_input() || menu.captures_input()) {
+        let goal = &mut orbit.goal;
+        let delta = motion.delta;
+        if buttons.pressed(MouseButton::Right) {
+            goal.yaw -= delta.x * 0.004;
+            goal.pitch = (goal.pitch + delta.y * 0.004).clamp(0.03, 1.45);
+        }
+        let zoom = match scroll.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y * 0.12,
+            bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y * 0.002,
+        };
+        goal.distance = (goal.distance * (-zoom).exp()).clamp(18.0, 1150.0);
+        let forward = Vec3::new(-goal.yaw.sin(), 0.0, -goal.yaw.cos());
+        let right = forward.cross(Vec3::Y);
+        let speed = goal.distance * 0.62 * time.delta_secs();
+        let along = keys.pressed(KeyCode::KeyW) as i32 - keys.pressed(KeyCode::KeyS) as i32;
+        let across = keys.pressed(KeyCode::KeyD) as i32 - keys.pressed(KeyCode::KeyA) as i32;
+        goal.centre += (forward * along as f32 + right * across as f32) * speed;
+        if buttons.pressed(MouseButton::Middle) {
+            let scale = goal.distance * 0.0016;
+            goal.centre += (-right * delta.x + forward * delta.y) * scale;
+        }
+        goal.centre.x = goal.centre.x.clamp(-480.0, 480.0);
+        goal.centre.z = goal.centre.z.clamp(-480.0, 480.0);
     }
-    let zoom = match scroll.unit {
-        bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y * 0.12,
-        bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y * 0.002,
-    };
-    orbit.distance = (orbit.distance * (-zoom).exp()).clamp(18.0, 1150.0);
-    let forward = Vec3::new(-orbit.yaw.sin(), 0.0, -orbit.yaw.cos());
-    let right = forward.cross(Vec3::Y);
-    let speed = orbit.distance * 0.62 * time.delta_secs();
-    let along = keys.pressed(KeyCode::KeyW) as i32 - keys.pressed(KeyCode::KeyS) as i32;
-    let across = keys.pressed(KeyCode::KeyD) as i32 - keys.pressed(KeyCode::KeyA) as i32;
-    orbit.centre += (forward * along as f32 + right * across as f32) * speed;
-    if buttons.pressed(MouseButton::Middle) {
-        let scale = orbit.distance * 0.0016;
-        orbit.centre += (-right * delta.x + forward * delta.y) * scale;
+    if let Some(height) = scene.ground().height(orbit.goal.centre.xz()) {
+        orbit.goal.centre.y = height.max(0.0);
     }
-    orbit.centre.x = orbit.centre.x.clamp(-480.0, 480.0);
-    orbit.centre.z = orbit.centre.z.clamp(-480.0, 480.0);
-    if let Some(height) = scene.ground().height(orbit.centre.xz()) {
-        orbit.centre.y = height.max(0.0);
+    if smoothing.0 {
+        orbit.ease(time.delta_secs().min(0.1));
+    } else {
+        orbit.snap();
     }
-    *transform = orbit.transform(scene.ground());
+    let next = orbit.transform(scene.ground());
+    if *transform != next {
+        *transform = next;
+    }
 }
+
+/// Whether the camera eases towards its goal (on unless `--no-camera-smoothing`).
+#[derive(Resource)]
+pub struct CameraSmoothing(pub bool);
 
 pub(crate) fn sample_benchmark(
     mut commands: Commands,
@@ -211,6 +291,7 @@ pub(crate) fn sample_benchmark(
     benchmark.samples.push(time.delta_secs_f64() * 1000.0);
     let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
     orbit.yaw = -0.85 + progress * 0.6;
+    orbit.goal.yaw = orbit.yaw;
     *transform = orbit.transform(scene.ground());
     if benchmark.samples.len() == benchmark.frames {
         benchmark.samples.sort_by(f64::total_cmp);

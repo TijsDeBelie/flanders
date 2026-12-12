@@ -881,7 +881,7 @@ fn input(
     mut scroll: Option<Single<(&mut ScrollPosition, &ComputedNode), With<PaletteEntries>>>,
     mut decision: Option<Single<&mut DecisionPanel>>,
     mut clock: ResMut<Time<Fixed>>,
-    camera: Option<Single<(&mut Orbit, &mut Transform), With<Camera3d>>>,
+    camera: Option<Single<&mut Orbit, With<Camera3d>>>,
     scene: Res<WorldScene>,
 ) {
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
@@ -971,12 +971,9 @@ fn input(
             Some(Action::Playback(multiplier)) => session.set_speed(*multiplier, &mut clock),
             Some(Action::Home) => {
                 if let Some(camera) = camera {
-                    let (mut orbit, mut transform) = camera.into_inner();
-                    orbit.recenter(
-                        Vec3::Y * scene.centre_height(),
-                        scene.ground(),
-                        &mut transform,
-                    );
+                    camera
+                        .into_inner()
+                        .recenter(Vec3::Y * scene.centre_height());
                 }
                 return;
             }

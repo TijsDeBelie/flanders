@@ -170,6 +170,13 @@ impl Ground {
             self.heights[i + GRID],
             self.heights[i + GRID + 1],
         );
+        if follows_falling_diagonal(a, c, b, d) {
+            return Some(if delta.x >= delta.y {
+                a + (b - a) * delta.x + (d - b) * delta.y
+            } else {
+                a + (c - a) * delta.y + (d - c) * delta.x
+            });
+        }
         Some(if delta.x + delta.y <= 1.0 {
             a + (b - a) * delta.x + (c - a) * delta.y
         } else {
@@ -393,6 +400,7 @@ impl Ground {
                         continue;
                     }
                 }
+                let height = |x: usize, z: usize| self.heights[z * GRID + x];
                 let mut vertex = |x, z| sample_vertex(x * 4, z * 4);
                 if stride == 1 || (x != x0 && z != z0 && east != x1 && south != z1) {
                     let (nw, sw, ne, se) = (
@@ -401,7 +409,18 @@ impl Ground {
                         vertex(east, z),
                         vertex(east, south),
                     );
-                    indices.extend([nw, sw, ne, sw, se, ne]);
+                    // Fold each cell along the diagonal whose corners are closest in height, so
+                    // banks and cuttings follow their contour instead of a sawtooth.
+                    if follows_falling_diagonal(
+                        height(x, z),
+                        height(x, south),
+                        height(east, z),
+                        height(east, south),
+                    ) {
+                        indices.extend([nw, sw, se, nw, se, ne]);
+                    } else {
+                        indices.extend([nw, sw, ne, sw, se, ne]);
+                    }
                     continue;
                 }
                 // Every tile meets its neighbours at full grid resolution even when its
@@ -440,10 +459,25 @@ impl Ground {
     }
 }
 
+/// Whether a grid cell should be split along its north-west to south-east diagonal.
+/// Ties keep the original south-west to north-east split.
+fn follows_falling_diagonal(nw: f32, sw: f32, ne: f32, se: f32) -> bool {
+    (nw - se).abs() + 1e-4 < (sw - ne).abs()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn cells_fold_along_the_bank_contour() {
+        // A bank running north-west to south-east: those two corners are on the same level.
+        assert!(follows_falling_diagonal(0.0, -3.0, 0.0, 0.0));
+        // The other way round, or flat ground, keeps the original fold.
+        assert!(!follows_falling_diagonal(0.0, 0.0, 0.0, -3.0));
+        assert!(!follows_falling_diagonal(1.0, 1.0, 1.0, 1.0));
+    }
 
     #[test]
     fn painting_ground_does_not_invalidate_water_but_levelling_does() {

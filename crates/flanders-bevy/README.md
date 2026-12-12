@@ -14,6 +14,18 @@ cargo run -p flanders-bevy --release -- --village 0 --live
 
 Hold the right mouse button to orbit, including down to a street-level view. Use the wheel to zoom and WASD or a middle-button drag to pan. `--inspect` works without a window or GPU and prints the state hash, building count and CPU time for world loading and scene extraction.
 
+## Graphics quality
+
+Press F10 to cycle **Low**, **Medium**, **High** and **Ultra**, or start with `--graphics low|medium|high|ultra`. The choice is saved in `native-graphics.json` beside the other native settings. A new install starts on High. `--software` always uses Low.
+
+- **Low** and **Medium** match the browser presets with the same names. Low has no sun shadows. Medium uses 1024-pixel shadow maps out to 150 m with 4× MSAA. Use them for side-by-side parity checks.
+- **High** adds effects the browser does not have: screen-space ambient occlusion, contact shadows where buildings meet the ground, a soft glow on the brightest light, and SMAA. It uses 2048-pixel shadow cascades that follow the camera's zoom, so the whole Royal City keeps its shadows at map height.
+- **Ultra** adds 4096-pixel shadows, higher-quality ambient occlusion and SMAA, and a gentle miniature depth of field focused on the camera target.
+
+The camera eases toward each pan, zoom, orbit and minimap jump instead of stepping. Pass `--no-camera-smoothing` to turn this off. `--zoom DISTANCE` sets the starting camera distance, for example for close-up benchmark captures.
+
+Terrain cells now fold along whichever diagonal follows the slope, so river banks and cuttings follow their contour instead of a sawtooth. Picking and ground height use the same triangles.
+
 The local minimap shows explored ground, buildings, neutral sites, field armies and the camera target. Click a spot on the map to move the camera there.
 
 Run `cargo run -p flanders-bevy --release -- --edit-castle royal_castle_layout.json` to open the native Crown castle editor. A missing file starts from the shipped layout. The preview uses the same Rust generator as the game, and **Save layout** writes the draft in the browser editor's format. Use `--layout PATH` to inspect the draft in 3D or follow the publishing steps to use it in new games. [Publishing a Crown layout](../../docs/CROWN-EDITOR.md#publishing-a-layout)

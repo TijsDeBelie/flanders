@@ -9,6 +9,7 @@ mod colour_grade;
 mod construction;
 mod deposits;
 mod forest;
+mod graphics;
 mod grass;
 mod ground_material;
 mod harbor;
@@ -68,6 +69,9 @@ struct Options {
     inspect: bool,
     live: bool,
     trace_replay: bool,
+    quality: Option<graphics::Quality>,
+    no_camera_smoothing: bool,
+    zoom: Option<f32>,
 }
 
 impl Options {
@@ -126,6 +130,26 @@ impl Options {
                 "--placeholder-art" => options.placeholder_art = true,
                 "--live" => options.live = true,
                 "--trace-replay" => options.trace_replay = true,
+                "--graphics" => {
+                    let name = args
+                        .next()
+                        .ok_or("--graphics needs low, medium, high or ultra")?;
+                    options.quality = Some(
+                        graphics::Quality::parse(&name)
+                            .ok_or("--graphics needs low, medium, high or ultra")?,
+                    );
+                }
+                "--no-camera-smoothing" => options.no_camera_smoothing = true,
+                "--zoom" => {
+                    let distance = args.next().ok_or("--zoom needs a camera distance")?;
+                    options.zoom = Some(
+                        distance
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|d| (18.0..=1150.0).contains(d))
+                            .ok_or("--zoom needs a distance from 18 to 1150")?,
+                    );
+                }
                 "--advance" => {
                     let ticks = args.next().ok_or("--advance needs a tick count")?;
                     options.advance = ticks
@@ -358,7 +382,7 @@ fn run() -> Result<(), String> {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              With no arguments or --play, play the local saved village.\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --inspect, --trace-replay, --live, --save PATH\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -454,6 +478,9 @@ fn run() -> Result<(), String> {
             software: options.software,
             full_building_detail: options.full_building_detail,
         })
+        .insert_resource(options.quality.unwrap_or_else(graphics::load))
+        .insert_resource(camera::CameraSmoothing(!options.no_camera_smoothing))
+        .insert_resource(camera::StartZoom(options.zoom))
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .insert_resource(atmosphere::noon_ambient())
         .add_plugins(
@@ -483,6 +510,7 @@ fn run() -> Result<(), String> {
             deposits::DepositPlugin,
             ships::ShipPlugin,
             harbor::HarborPlugin,
+            graphics::GraphicsPlugin,
         ))
         .add_plugins((
             ground_material::GroundMaterialPlugin,
