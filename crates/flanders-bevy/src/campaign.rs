@@ -35,7 +35,7 @@ const JK_WAR: i32 = 5;
 const JK_DEFY: i32 = 7;
 const JK_RECLAIM: i32 = 10;
 const RESOURCES: usize = 17;
-const RIVALS_MAGIC: &[u8; 8] = b"FLRIVAL2";
+const RIVALS_MAGIC: &[u8; 8] = b"FLRIVAL3";
 
 /// The browser's xorshift stream (pve.ts `stream`), for the same choices from the same names.
 fn stream(seed: u32) -> impl FnMut() -> f64 {
@@ -164,6 +164,9 @@ pub struct Campaign {
     report_seq: Option<i32>,
     /// Field armies of the player marching on a neighbour: army id and the neighbour's index.
     attacks: Vec<(u32, usize)>,
+    /// The royal city, besieged from the player's village.
+    pub royal: crate::royal_siege::RoyalSiege,
+    seed: u64,
 }
 
 /// What the player can send a neighbour from the Neighbours panel.
@@ -288,6 +291,8 @@ impl Campaign {
             frame: 0,
             report_seq: Some(player.last_report().first().copied().unwrap_or(-1)),
             attacks: Vec::new(),
+            royal: crate::royal_siege::RoyalSiege::new(seed, player),
+            seed,
         };
         for (n, site) in pick_sites(&sites, mine, AI_COUNT).into_iter().enumerate() {
             let (x, z) = site_origin(sites[site]);
@@ -376,6 +381,7 @@ impl Campaign {
         if now.is_multiple_of(10) {
             self.homage(player, say);
         }
+        self.royal.step(player, say);
     }
 
     /// Letters between the player's house and the computer lords: homage, aid, relief and summons (main.ts `pollHomage`).
@@ -1272,6 +1278,18 @@ impl Campaign {
             bytes.extend(army.to_le_bytes());
             bytes.extend((index as u32).to_le_bytes());
         }
+        let royal = if self.royal.pristine() {
+            Vec::new()
+        } else {
+            self.royal.world.snapshot()
+        };
+        bytes.extend((royal.len() as u32).to_le_bytes());
+        bytes.extend(royal);
+        let marching = self.royal.marching();
+        bytes.extend((marching.len() as u32).to_le_bytes());
+        for army in marching {
+            bytes.extend(army.to_le_bytes());
+        }
         bytes
     }
 
@@ -1309,6 +1327,23 @@ impl Campaign {
                 attacks.push((army, index));
             }
         }
+        let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+        let royal = match len {
+            0 => None,
+            _ => Some(
+                game_core::world_restore(take(len)?)
+                    .filter(|world| !world.royal_status().is_empty())?,
+            ),
+        };
+        let count = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+        let mut marching = Vec::new();
+        for _ in 0..count {
+            marching.push(u32::from_le_bytes(take(4)?.try_into().ok()?));
+        }
+        if let Some(world) = royal {
+            self.royal = crate::royal_siege::RoyalSiege::with_world(self.seed, world);
+        }
+        self.royal.set_marching(marching);
         for (rival, (world, ai, seq)) in self.rivals.iter_mut().zip(restored) {
             rival.world = world;
             rival.ai = ai;

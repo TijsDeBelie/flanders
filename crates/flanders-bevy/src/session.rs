@@ -408,6 +408,66 @@ impl Session {
         result
     }
 
+    /// The war with the Crown for the Siege chapter, and whether the captive king waits for a choice.
+    pub(crate) fn siege(&self) -> Option<(String, bool)> {
+        let campaign = self.campaign.as_ref()?;
+        Some((
+            campaign.royal.summary(&self.world),
+            campaign.royal.awaiting_choice(&self.world),
+        ))
+    }
+
+    /// The selected army marches on the royal city; the first press warns of rebellion.
+    pub(crate) fn march_on_crown(
+        &mut self,
+        army: Option<u32>,
+        confirmed: bool,
+    ) -> Result<String, String> {
+        self.install_navigation();
+        let Some(campaign) = &mut self.campaign else {
+            return Err("The royal city is not part of this game.".into());
+        };
+        let Some(army) = army.filter(|id| {
+            self.world
+                .det_flat()
+                .chunks_exact(17)
+                .zip(self.world.det_ally_flat())
+                .any(|(a, ally)| ally == 0 && a[0] as u32 == *id)
+        }) else {
+            return Err("Form and select an army in the Army panel (M) first.".into());
+        };
+        let result = campaign.royal.march(&mut self.world, army, confirmed);
+        self.revision += 1;
+        self.frame = Some(live_troop_poses(&self.world));
+        result
+    }
+
+    /// The keep fell: a ransom, or the crown.
+    pub(crate) fn choose_siege_outcome(
+        &mut self,
+        outcome: crate::royal_siege::Outcome,
+    ) -> Result<String, String> {
+        let Some(campaign) = &mut self.campaign else {
+            return Err("The royal city is not part of this game.".into());
+        };
+        let tick = self.world.tick();
+        let notes = &mut self.notes;
+        let result = campaign
+            .royal
+            .choose(&mut self.world, outcome, &mut |text, tone| {
+                notes.push((text, tone, tick))
+            });
+        self.revision += 1;
+        result
+    }
+
+    /// Pays off the Crown's punitive army.
+    pub(crate) fn turn_back_punitive(&mut self) -> Result<String, String> {
+        let result = crate::royal_siege::turn_back(&mut self.world);
+        self.revision += 1;
+        result
+    }
+
     /// Marches a field army on a computer neighbour you are at war with.
     pub(crate) fn attack_neighbour(
         &mut self,

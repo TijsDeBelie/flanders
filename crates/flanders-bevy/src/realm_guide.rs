@@ -8,6 +8,15 @@ use crate::{help::HelpState, session::Session, storage::replace_snapshot};
 
 const CHAPTERS: [&str; 5] = ["manor", "crown", "homage", "fiefs", "siege"];
 const CROWN_CHAPTER: usize = 1;
+const SIEGE_CHAPTER: usize = 4;
+
+#[derive(Clone, Copy)]
+pub(crate) enum SiegeOrder {
+    March,
+    Ransom,
+    Crown,
+    TurnBack,
+}
 const DEMANDS: [(u8, &str, &[&str]); 4] = [
     (
         game_core::CH_TRIBUTE,
@@ -50,7 +59,8 @@ pub(super) struct Guide {
     path: Option<PathBuf>,
     pub(super) open: bool,
     chapter: usize,
-    notice: &'static str,
+    notice: String,
+    march_armed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -124,7 +134,8 @@ impl Guide {
             path,
             open: false,
             chapter: 0,
-            notice: "",
+            notice: String::new(),
+            march_armed: false,
         }
     }
 
@@ -139,12 +150,14 @@ impl Guide {
 
     pub(super) fn choose(&mut self, chapter: usize) {
         self.chapter = chapter;
-        self.notice = "";
+        self.notice.clear();
+        self.march_armed = false;
     }
 
     pub(super) fn toggle_setting(&mut self) {
         self.settings.unlock_all_realm = !self.settings.unlock_all_realm;
-        self.notice = "";
+        self.notice.clear();
+        self.march_armed = false;
         let Some(path) = &self.path else { return };
         let Some(parent) = path.parent() else { return };
         let bytes = serde_json::to_vec(&self.settings).expect("settings serialize");
@@ -154,25 +167,45 @@ impl Guide {
                 "Could not save realm settings to {}: {error}",
                 path.display()
             );
-            self.notice = "Change applied for this session";
+            self.notice = "Change applied for this session".into();
         }
     }
 
     pub(super) fn decree(&mut self, session: &mut Session, decree: Decree) {
         if self.unlocked(decree.chapter(), session.world().tick()) {
-            self.notice = session.apply_decree(decree);
+            self.notice = session.apply_decree(decree).into();
         }
     }
 
     pub(super) fn answer_crown(&mut self, session: &mut Session, demand: u8, option: u8) {
         if self.unlocked(CROWN_CHAPTER, session.world().tick()) {
-            self.notice = session.answer_choice(demand, option);
+            self.notice = session.answer_choice(demand, option).into();
         }
+    }
+
+    pub(super) fn siege(&mut self, session: &mut Session, order: SiegeOrder, army: Option<u32>) {
+        if !self.unlocked(SIEGE_CHAPTER, session.world().tick()) {
+            return;
+        }
+        let result = match order {
+            SiegeOrder::March => {
+                let result = session.march_on_crown(army, self.march_armed);
+                self.march_armed = result.is_err() && !self.march_armed && army.is_some();
+                result
+            }
+            SiegeOrder::Ransom => session.choose_siege_outcome(crate::royal_siege::Outcome::Ransom),
+            SiegeOrder::Crown => session.choose_siege_outcome(crate::royal_siege::Outcome::Crown),
+            SiegeOrder::TurnBack => session.turn_back_punitive(),
+        };
+        if !matches!(order, SiegeOrder::March) {
+            self.march_armed = false;
+        }
+        self.notice = result.unwrap_or_else(|refusal| refusal);
     }
 
     pub(super) fn send_tribute(&mut self, session: &mut Session) {
         if self.unlocked(CROWN_CHAPTER, session.world().tick()) {
-            self.notice = session.send_tribute();
+            self.notice = session.send_tribute().into();
         }
     }
 }
@@ -205,6 +238,8 @@ pub(super) struct SettingLabel;
 pub(super) struct RealmActions(usize);
 #[derive(Component)]
 pub(super) struct CrownResponses(u8);
+#[derive(Component)]
+pub(super) struct SiegeChoice;
 
 pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
     commands
@@ -260,6 +295,7 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
                     &[(Decree::Licence, "Buy licence to crenellate")],
                 ),
                 (3, &[(Decree::Truce, "Toggle Sunday truce")]),
+                (SIEGE_CHAPTER, &[][..]),
             ] {
                 panel
                     .spawn((
@@ -278,8 +314,43 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
                         if chapter == CROWN_CHAPTER {
                             button(row, "Send outstanding tribute".into(), Action::SendTribute);
                         }
+                        if chapter == SIEGE_CHAPTER {
+                            button(
+                                row,
+                                "March the selected army on the royal city".into(),
+                                Action::Siege(SiegeOrder::March),
+                            );
+                            button(
+                                row,
+                                "Pay off the punitive army".into(),
+                                Action::Siege(SiegeOrder::TurnBack),
+                            );
+                        }
                     });
             }
+            panel
+                .spawn((
+                    SiegeChoice,
+                    Node {
+                        display: Display::None,
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: Val::Px(4.0),
+                        row_gap: Val::Px(4.0),
+                        ..default()
+                    },
+                ))
+                .with_children(|row| {
+                    button(
+                        row,
+                        "Take the ransom".into(),
+                        Action::Siege(SiegeOrder::Ransom),
+                    );
+                    button(
+                        row,
+                        "Take the crown".into(),
+                        Action::Siege(SiegeOrder::Crown),
+                    );
+                });
             for (demand, _, options) in DEMANDS {
                 panel
                     .spawn((
@@ -357,7 +428,7 @@ mod tests {
     }
 }
 
-type ViewState = (u64, usize, bool, bool, &'static str);
+type ViewState = (u64, usize, bool, bool, String);
 
 pub(super) fn update(
     session: Option<NonSend<Session>>,
@@ -366,8 +437,26 @@ pub(super) fn update(
     panel: Option<Single<&mut Node, With<RealmPanel>>>,
     mut text: Query<&mut Text, (With<RealmText>, Without<SettingLabel>)>,
     mut setting: Query<&mut Text, (With<SettingLabel>, Without<RealmText>)>,
-    mut actions: Query<(&RealmActions, &mut Node), (Without<RealmPanel>, Without<CrownResponses>)>,
+    mut actions: Query<
+        (&RealmActions, &mut Node),
+        (
+            Without<RealmPanel>,
+            Without<CrownResponses>,
+            Without<SiegeChoice>,
+        ),
+    >,
     mut responses: Query<(&CrownResponses, &mut Node), Without<RealmPanel>>,
+    choice: Option<
+        Single<
+            &mut Node,
+            (
+                With<SiegeChoice>,
+                Without<RealmPanel>,
+                Without<CrownResponses>,
+                Without<RealmActions>,
+            ),
+        >,
+    >,
     mut previous: Local<Option<ViewState>>,
 ) {
     let (Some(session), Some(mut panel)) = (session, panel) else {
@@ -376,8 +465,14 @@ pub(super) fn update(
     let guide = &menu.guide;
     let open = guide.open && !help.is_open();
     let all = guide.settings.unlock_all_realm;
-    let state = (session.revision(), guide.chapter, open, all, guide.notice);
-    if *previous == Some(state) {
+    let state = (
+        session.revision(),
+        guide.chapter,
+        open,
+        all,
+        guide.notice.clone(),
+    );
+    if previous.as_ref() == Some(&state) {
         return;
     }
     *previous = Some(state);
@@ -394,6 +489,16 @@ pub(super) fn update(
     };
     for (row, mut node) in &mut responses {
         node.display = if active_demand == Some(i32::from(row.0)) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if let Some(mut choice) = choice {
+        let waiting = guide.chapter == SIEGE_CHAPTER
+            && unlock
+            && session.siege().is_some_and(|(_, waiting)| waiting);
+        choice.display = if waiting {
             Display::Flex
         } else {
             Display::None
@@ -465,6 +570,24 @@ pub(super) fn update(
                     }
                     summary
                 }
+                2 => {
+                    let liege = world.liege_tag();
+                    format!(
+                        "Honour {} | {}\nOpen Neighbours (P) to offer homage, answer letters and summon vassals.",
+                        world.honour(),
+                        if liege == -1 {
+                            "Tenant of the Crown"
+                        } else if world.bishop_vassal() {
+                            "Vassal of the bishop"
+                        } else {
+                            "Holds from a neighbouring lord"
+                        }
+                    )
+                }
+                SIEGE_CHAPTER => session.siege().map_or_else(
+                    || "The royal city is not part of this game.".into(),
+                    |(summary, _)| summary,
+                ),
                 3 => {
                     let bishop = world.bishop_flat();
                     format!(
@@ -475,11 +598,15 @@ pub(super) fn update(
                 }
                 _ => String::new(),
             };
-            [lesson.text.replace('’', "'"), overview, guide.notice.into()]
-                .into_iter()
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n")
+            [
+                lesson.text.replace('’', "'"),
+                overview,
+                guide.notice.clone(),
+            ]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
         };
     }
 }

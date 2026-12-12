@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 #[path = "realm_guide.rs"]
 pub(crate) mod realm_guide;
-use realm_guide::{Decree, Guide, RealmPanel};
+use realm_guide::{Decree, Guide, RealmPanel, SiegeOrder};
 #[path = "army_menu.rs"]
 pub(crate) mod army_menu;
 #[path = "neighbours_menu.rs"]
@@ -293,6 +293,7 @@ enum Action {
     Army(ArmyAction),
     NeighboursToggle,
     Neighbour(NeighbourAction),
+    Siege(SiegeOrder),
 }
 
 #[derive(Component)]
@@ -1073,6 +1074,10 @@ fn input(
                 menu.guide.answer_crown(session, *demand, *option)
             }
             Some(Action::RealmSetting) => menu.guide.toggle_setting(),
+            Some(Action::Siege(order)) => {
+                let army = menu.army.selected;
+                menu.guide.siege(session, *order, army)
+            }
             Some(Action::Army(order)) => menu.army.apply(session, *order),
             Some(Action::Neighbour(order)) => {
                 let army = menu.army.selected;

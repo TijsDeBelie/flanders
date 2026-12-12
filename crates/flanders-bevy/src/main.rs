@@ -23,6 +23,7 @@ mod peer;
 mod projectiles;
 mod rain;
 mod roads;
+mod royal_siege;
 mod scene;
 mod session;
 mod ships;
