@@ -381,6 +381,33 @@ impl Session {
         result
     }
 
+    /// The feudal standing with a neighbour and the letters the player can send.
+    pub(crate) fn feudal(
+        &self,
+        index: usize,
+    ) -> Option<(String, Vec<crate::campaign::FeudalAction>)> {
+        let campaign = self.campaign.as_ref()?;
+        (index < campaign.rivals.len()).then(|| campaign.feudal(&self.world, index))
+    }
+
+    /// Sends a feudal letter to a computer neighbour.
+    pub(crate) fn send_letter(
+        &mut self,
+        index: usize,
+        kind: u8,
+        arg: i32,
+    ) -> Result<String, String> {
+        let Some(campaign) = &mut self.campaign else {
+            return Err("There are no neighbours in this game.".into());
+        };
+        if index >= campaign.rivals.len() {
+            return Err("Choose a neighbour first.".into());
+        }
+        let result = campaign.send_letter(&mut self.world, index, kind, arg);
+        self.revision += 1;
+        result
+    }
+
     /// Marches a field army on a computer neighbour you are at war with.
     pub(crate) fn attack_neighbour(
         &mut self,

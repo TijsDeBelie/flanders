@@ -204,6 +204,16 @@ pub struct NeighbourView {
     pub standing: Standing,
 }
 
+/// A feudal letter the player can send from the Neighbours panel.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FeudalAction {
+    pub label: String,
+    pub kind: u8,
+    pub arg: i32,
+}
+
+const TITLES: [&str; 4] = ["Lord", "Baron", "Count", "Duke"];
+
 /// Relations at or below this are war (main.ts `WAR_BELOW`).
 const WAR_BELOW: i32 = -60;
 const HEAR_TREACHERY: u8 = 8;
@@ -621,6 +631,184 @@ impl Campaign {
                 }
             })
             .collect()
+    }
+
+    /// The feudal standing with a neighbour and the letters the player can send them (main.ts `feudalRealmHtml`).
+    pub fn feudal(&self, player: &World, index: usize) -> (String, Vec<FeudalAction>) {
+        let rival = &self.rivals[index];
+        let (tag, their) = (rival.tag, &rival.world);
+        let mine = self.my_tag;
+        let bonds: Vec<Vec<i32>> = player
+            .bonds_flat()
+            .chunks_exact(7)
+            .map(<[i32]>::to_vec)
+            .collect();
+        let inbox: Vec<Vec<i32>> = player
+            .homage_inbox()
+            .chunks_exact(4)
+            .map(<[i32]>::to_vec)
+            .collect();
+        let fiefs: Vec<Vec<i32>> = player
+            .fiefs_flat()
+            .chunks_exact(3)
+            .map(<[i32]>::to_vec)
+            .collect();
+        let mut actions = Vec::new();
+        let mut add =
+            |label: String, kind: u8, arg: i32| actions.push(FeudalAction { label, kind, arg });
+        let title = |rank: i32| TITLES.get(rank.max(0) as usize).copied().unwrap_or("Lord");
+        let mut description = format!(
+            "{} {} | honour {}",
+            title(their.realm_flat()[4]),
+            rival.name,
+            their.honour()
+        );
+        match bonds.iter().find(|b| b[0] == tag) {
+            None => {
+                if player.liege_tag() == -1 && their.liege_tag() != mine {
+                    add("Offer homage".into(), 1, STANDARD_HOMAGE);
+                }
+                if their.liege_tag() == -1 && player.liege_tag() != tag {
+                    add("Invite to do homage".into(), 2, STANDARD_HOMAGE);
+                }
+                add("Offer simple homage".into(), 1, STANDARD_HOMAGE + 16384);
+                for kind in player.homage_offers(tag) {
+                    add(
+                        if kind == 1 {
+                            "Withdraw offer"
+                        } else {
+                            "Withdraw invitation"
+                        }
+                        .into(),
+                        31,
+                        i32::from(kind),
+                    );
+                }
+            }
+            Some(b) => {
+                let lord = b[1] != 0;
+                description.push_str(&format!(
+                    " | {} | {} service days, {} soldiers | {} days served",
+                    if lord { "your lord" } else { "your vassal" },
+                    b[2] & 63,
+                    (b[2] >> 6) & 127,
+                    b[4]
+                ));
+                if lord {
+                    if player.battle_active() {
+                        add("Ask for protection".into(), 8, 0);
+                    }
+                    add("Ask consent to marry".into(), 18, 0);
+                    let relief = i32::from(player.feudal_relief(tag));
+                    if relief != 0 {
+                        add(format!("Pay relief ({} gold)", relief * 15), 29, relief);
+                    }
+                } else {
+                    if player.aid_available() {
+                        add("Ask for aid (50 gold)".into(), 9, 50);
+                    }
+                    add(
+                        "Summon for five days".into(),
+                        5,
+                        (b[2] & 63).min(5) + 64 * ((b[2] >> 6) & 127).min(5),
+                    );
+                    if b[6] != 0 {
+                        add("Forfeit title (costs vassal 30 honour)".into(), 12, 0);
+                    }
+                    let next = their.realm_flat()[4] + 1;
+                    if next < player.realm_flat()[4] {
+                        add(format!("Grant {}", title(next)), 10, next);
+                    }
+                    for f in &fiefs {
+                        if f[1] != 0 && f[2] == 0 && f[1] != 3 {
+                            add(format!("Grant fief {}", f[0] + 1), 16, f[0]);
+                        }
+                    }
+                }
+            }
+        }
+        for f in &fiefs {
+            if f[1] != 0 && f[2] == tag {
+                add(
+                    format!("Reclaim fief {} (-15 honour without felony)", f[0] + 1),
+                    17,
+                    f[0],
+                );
+            }
+        }
+        for f in their.fiefs_flat().chunks_exact(3) {
+            if f[2] == 0 && player.fief_raider(tag, f[0] as u32) {
+                add(format!("Raid fief {}", f[0] + 1), 25, f[0]);
+            }
+        }
+        if player.married_to(tag) {
+            add("Send dowry (50 gold)".into(), 24, 50);
+        }
+        let hostages = player.hostage_flat();
+        if let Some(h) = hostages.chunks_exact(3).find(|h| h[0] == tag && h[2] == 0) {
+            description.push_str(&format!(" | {} hostage(s) pledged", h[1]));
+        } else if player.has_treaty(tag, 1) {
+            add("Pledge one soldier as a hostage".into(), 22, 1);
+        }
+        for row in inbox.iter().filter(|row| row[0] == tag) {
+            let (kind, arg) = (row[1], row[2]);
+            match kind {
+                1 | 2 => {
+                    description.push_str(&format!(
+                        "\n{} {} for {} days' service and {} soldiers.",
+                        rival.name,
+                        if kind == 1 {
+                            "offers you homage"
+                        } else {
+                            "invites you to do homage"
+                        },
+                        arg & 63,
+                        (arg >> 6) & 127
+                    ));
+                    add("Accept homage terms".into(), kind as u8 + 2, arg);
+                    add("Decline homage".into(), 30, kind);
+                }
+                5 => {
+                    description.push_str(&format!(
+                        "\nYour lord summons {} soldiers for {} days.",
+                        arg >> 6,
+                        arg & 63
+                    ));
+                    add(
+                        format!(
+                            "Pay {} gold scutage (+1 honour)",
+                            2 * (arg & 63) * (arg >> 6)
+                        ),
+                        6,
+                        0,
+                    );
+                    add("Refuse summons (-15 honour)".into(), 7, 0);
+                }
+                8 => description.push_str("\nProtection requested."),
+                9 => add(format!("Pay aid of {arg} gold (+1 honour)"), 13, arg),
+                11 => description.push_str("\nYour lord calls for peace with a fellow vassal."),
+                18 => add("Consent to marriage".into(), 19, 0),
+                _ => {}
+            }
+        }
+        (description, actions)
+    }
+
+    /// Sends a feudal letter to a neighbour (main.ts `sendFeudal`).
+    pub fn send_letter(
+        &mut self,
+        player: &mut World,
+        index: usize,
+        kind: u8,
+        arg: i32,
+    ) -> Result<String, String> {
+        let distance = self.road_to(player, index);
+        let rival = &self.rivals[index];
+        if player.homage_send(rival.tag, kind, arg, distance) {
+            Ok(format!("Your herald sets out for {}.", rival.name))
+        } else {
+            Err("The herald cannot be sent with those terms now.".into())
+        }
     }
 
     /// The length of the road to a neighbour (main.ts `roadTo`).
@@ -1292,6 +1480,32 @@ mod tests {
         let refused = campaign.attack(&mut player, 1, 0).unwrap_err();
         assert!(refused.contains("not at war"), "{refused}");
         assert!(campaign.road_to(&player, 0) > 100.0);
+    }
+    #[test]
+    fn a_computer_lord_answers_homage() {
+        let seed = 1337;
+        let sites = sorted_sites(seed);
+        let (x, z) = site_origin(sites[0]);
+        let mut player = World::new(seed, x, z);
+        let mut campaign = Campaign::new(seed, &mut player, "seed-1337", "player");
+        let (_, letters) = campaign.feudal(&player, 0);
+        let offer = letters
+            .iter()
+            .find(|l| l.label == "Offer homage")
+            .expect("a tenant of the Crown can offer homage")
+            .clone();
+        campaign
+            .send_letter(&mut player, 0, offer.kind, offer.arg)
+            .unwrap();
+        let mut said = Vec::new();
+        for _ in 0..(3 * game_core::DAY) {
+            player.step();
+            campaign.step(&mut player, &mut |text, _| said.push(text));
+        }
+        let tag = campaign.rivals[0].tag;
+        assert_eq!(player.liege_tag(), tag, "{said:#?}");
+        let (description, _) = campaign.feudal(&player, 0);
+        assert!(description.contains("your lord"), "{description}");
     }
 }
 

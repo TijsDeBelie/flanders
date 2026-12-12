@@ -1,7 +1,10 @@
 use bevy::{prelude::*, ui::FocusPolicy};
 
 use super::{Action, INK, PANEL, RESOURCES, button};
-use crate::{campaign::Errand, session::Session};
+use crate::{
+    campaign::{Errand, FeudalAction},
+    session::Session,
+};
 
 /// The goods a caravan can carry from the Neighbours panel, and how much of each.
 const CARAVAN_GOODS: [(u8, i32); 6] = [(1, 20), (2, 20), (6, 10), (10, 30), (11, 10), (14, 30)];
@@ -55,6 +58,7 @@ impl NeighboursMenu {
                     gift: self.gift,
                 },
             ),
+            NeighbourAction::Letter(kind, arg) => session.send_letter(self.selected, kind, arg),
             NeighbourAction::Attack => session.attack_neighbour(army, self.selected),
         };
         self.notice = result.unwrap_or_else(|refusal| refusal);
@@ -67,6 +71,7 @@ pub(crate) enum NeighbourAction {
     ToggleGift,
     Send(Errand),
     Goods(u8, i32),
+    Letter(u8, i32),
     Attack,
 }
 
@@ -76,6 +81,10 @@ pub(super) struct NeighboursPanel;
 pub(super) struct NeighboursStatus;
 #[derive(Component)]
 pub(super) struct GiftLabel;
+#[derive(Component)]
+pub(super) struct FeudalText;
+#[derive(Component)]
+pub(super) struct FeudalButtons;
 
 fn row(panel: &mut ChildSpawnerCommands, buttons: &[(String, NeighbourAction)]) {
     panel
@@ -164,22 +173,45 @@ pub(super) fn layout(commands: &mut Commands) {
             }));
             goods.push(("50 Gold".into(), NeighbourAction::Goods(GOLD, 50)));
             row(panel, &goods);
+            panel.spawn((
+                FeudalText,
+                Text::new(""),
+                TextFont::from_font_size(14.0),
+                TextColor(INK),
+            ));
+            panel.spawn((
+                FeudalButtons,
+                Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(5.0),
+                    row_gap: Val::Px(4.0),
+                    ..default()
+                },
+            ));
         });
 }
 
 type ViewState = (u64, bool, usize, bool, String);
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn update(
+    mut commands: Commands,
     session: Option<NonSend<Session>>,
     menu: Res<super::ConstructionMenu>,
     panel: Option<Single<&mut Node, With<NeighboursPanel>>>,
-    mut status: Query<&mut Text, (With<NeighboursStatus>, Without<GiftLabel>)>,
-    mut gift: Query<&mut Text, (With<GiftLabel>, Without<NeighboursStatus>)>,
+    mut texts: ParamSet<(
+        Query<&mut Text, With<NeighboursStatus>>,
+        Query<&mut Text, With<GiftLabel>>,
+        Query<&mut Text, With<FeudalText>>,
+    )>,
+    feudal_buttons: Option<Single<Entity, With<FeudalButtons>>>,
     mut previous: Local<Option<ViewState>>,
+    mut shown_letters: Local<Vec<FeudalAction>>,
 ) {
     let (Some(session), Some(mut panel)) = (session, panel) else {
         return;
     };
+    let guide = &menu.guide;
     let menu = &menu.neighbours;
     let state = (
         session.revision(),
@@ -200,17 +232,55 @@ pub(super) fn update(
     if !menu.open {
         return;
     }
-    if let Ok(mut gift) = gift.single_mut() {
+    let neighbours = session.neighbours();
+    let selected = if neighbours.is_empty() {
+        0
+    } else {
+        menu.selected % neighbours.len()
+    };
+    let (feudal_text, letters) = session.feudal(selected).unwrap_or_default();
+    let (homage_open, homage_day) = guide.homage_open(session.world().tick());
+    let letters = if homage_open || feudal_text.contains('\n') {
+        letters
+    } else {
+        Vec::new()
+    };
+    if let Ok(mut text) = texts.p2().single_mut() {
+        text.0 = if neighbours.is_empty() {
+            String::new()
+        } else if homage_open || feudal_text.contains('\n') {
+            format!("Feudal: {feudal_text}")
+        } else {
+            format!("Feudal letters open on Day {homage_day} (Realm panel, Homage chapter).")
+        };
+    }
+    if let Some(container) = feudal_buttons
+        && *shown_letters != letters
+    {
+        let container = *container;
+        commands.entity(container).despawn_related::<Children>();
+        commands.entity(container).with_children(|row| {
+            for letter in &letters {
+                button(
+                    row,
+                    letter.label.clone(),
+                    Action::Neighbour(NeighbourAction::Letter(letter.kind, letter.arg)),
+                );
+            }
+        });
+        *shown_letters = letters;
+    }
+    if let Ok(mut gift) = texts.p1().single_mut() {
         gift.0 = if menu.gift {
             "Caravans go as gifts: they ask nothing and warm relations.".into()
         } else {
             "Caravans sell their goods: the neighbour pays in gold if it has any.".into()
         };
     }
+    let mut status = texts.p0();
     let Ok(mut status) = status.single_mut() else {
         return;
     };
-    let neighbours = session.neighbours();
     if neighbours.is_empty() {
         status.0 =
             "No computer neighbours in this game (started with --no-rivals or replaying orders)."
@@ -240,11 +310,7 @@ pub(super) fn update(
             }
             format!(
                 "{} {}  {:.0} m road | {} buildings, {} people, {} soldiers | relations {}{}",
-                if index == menu.selected % neighbours.len() {
-                    "›"
-                } else {
-                    "  "
-                },
+                if index == selected { "›" } else { "  " },
                 n.name,
                 n.road,
                 n.buildings,

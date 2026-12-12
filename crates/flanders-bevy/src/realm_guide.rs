@@ -128,6 +128,11 @@ impl Guide {
         }
     }
 
+    /// Whether the Homage chapter is open, and the day it opens.
+    pub(super) fn homage_open(&self, tick: u64) -> (bool, u64) {
+        (self.unlocked(2, tick), self.lessons[2].day)
+    }
+
     fn unlocked(&self, chapter: usize, tick: u64) -> bool {
         self.settings.unlock_all_realm || tick / game_core::DAY + 1 >= self.lessons[chapter].day
     }
