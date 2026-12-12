@@ -2,7 +2,7 @@
 
 Flanders reads `game-core` directly and opens a native desktop window. Launching with no arguments or with `--play` opens the local village and resumes its checkpoint from the platform's user data directory. It checkpoints on a clean window close. Use `--play --save PATH` for another local village file. The reference modes can generate the Royal City, show a fixed siege fixture, or open a Rust world snapshot.
 
-Build with Rust 1.97.1 or later. A graphical run needs a desktop window server and a graphics driver supported by Bevy. The initial Linux feature uses X11, including XWayland.
+Build with Rust 1.97.1 or later. A graphical run needs a desktop window server and a graphics driver supported by Bevy. The initial Linux feature uses X11, including XWayland. Building on Linux also needs the ALSA development headers (`libasound2-dev` on Debian and Ubuntu) for sound.
 
 ```sh
 cargo run -p flanders-bevy --release
@@ -13,6 +13,12 @@ cargo run -p flanders-bevy --release -- --village 0 --live
 ```
 
 Hold the right mouse button to orbit, including down to a street-level view. Use the wheel to zoom and WASD or a middle-button drag to pan. `--inspect` works without a window or GPU and prints the state hash, building count and CPU time for world loading and scene extraction.
+
+## Sound and goals
+
+Sound is synthesised at start-up in the same way as the browser: no audio files are shipped. Building, upgrading, demolishing, good and bad news, button presses, battle horns and clashes, and fires each have a sound. Wind, water, rain, the village hum and fire play as beds whose volume follows the camera. Voices, carts, the smithy, woodcutting, stone dressing, birds, crickets and owls come and go with what stands near the point the camera looks at. Press F11 to mute and Alt+[ or Alt+] to change the volume. These settings are saved in the platform's user settings directory. `--mute` starts silent without changing the saved setting.
+
+The next three goals of the browser's checklist appear at the top right of a live village. Press O to hide or show them.
 
 ## Graphics quality
 
@@ -32,7 +38,7 @@ Run `cargo run -p flanders-bevy --release -- --edit-castle royal_castle_layout.j
 
 Click **?** or press F1 to open the glossary. Type a medieval term, use Up and Down to browse results, and press Esc to return to the game. The browser and desktop use the same definitions and search aliases.
 
-In a live village, open **Realm** with G. The manor, Crown, homage, fiefs and Church, and royal siege chapters open over the first five game days. **Unlock all feudal chapters** applies immediately and is saved in the platform's user settings directory. In the Crown chapter, answer demands for tribute, service, an aid or a royal visit, send outstanding tribute, and buy a licence to crenellate. The manor controls and Sunday truce also use the original simulation. The homage and royal siege chapters provide guidance while their native controls are being ported.
+In a live village, open **Realm** with G. The manor, Crown, homage, fiefs and Church, and royal siege chapters open over the first five game days. **Unlock all feudal chapters** applies immediately and is saved in the platform's user settings directory. In the Crown chapter, answer demands for tribute, service, an aid or a royal visit, send outstanding tribute, and buy a licence to crenellate. The manor controls and Sunday truce also use the original simulation. The Homage chapter points to the Neighbours panel, where the feudal letters are sent. The Siege chapter shows the war with the Crown and its controls.
 
 Use `--snapshot path/to/world.snapshot --advance 1 --inspect` to check a single simulation tick. After building both Rust targets, run `node web/tools/bevy-replay.mjs target/release/flanders-bevy siege.snapshot 192` to compare each tick and report the first divergent state section. The `flanders` and seed 1337 sieges restored at tick 8 match at every checkpoint through tick 200. Native Crown city generation also matches the Wasm build for seeds 1, 1337 and 24718116680949. These checks cover Linux x86-64 and Wasm on shared fixtures.
 

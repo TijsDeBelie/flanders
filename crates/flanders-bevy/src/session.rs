@@ -192,6 +192,10 @@ impl Session {
         &self.world
     }
 
+    pub(crate) fn kind(&self) -> WorldKind {
+        self.kind
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }

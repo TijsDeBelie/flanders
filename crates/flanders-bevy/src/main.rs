@@ -1,4 +1,5 @@
 mod atmosphere;
+mod audio;
 mod backup;
 mod battle_controls;
 mod building_surfaces;
@@ -10,6 +11,7 @@ mod colour_grade;
 mod construction;
 mod deposits;
 mod forest;
+mod goals;
 mod graphics;
 mod grass;
 mod ground_material;
@@ -76,6 +78,7 @@ struct Options {
     no_camera_smoothing: bool,
     zoom: Option<f32>,
     no_rivals: bool,
+    mute: bool,
     panel: Option<construction::StartPanel>,
 }
 
@@ -146,6 +149,7 @@ impl Options {
                 }
                 "--no-camera-smoothing" => options.no_camera_smoothing = true,
                 "--no-rivals" => options.no_rivals = true,
+                "--mute" => options.mute = true,
                 "--panel" => {
                     let name = args.next().ok_or("--panel needs a panel name")?;
                     options.panel = Some(
@@ -395,7 +399,7 @@ fn run() -> Result<(), String> {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              With no arguments or --play, play the local saved village.\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --no-rivals, --panel build|realm|army|neighbours, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --no-rivals, --mute, --panel build|realm|army|neighbours, --inspect, --trace-replay, --live, --save PATH\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -497,6 +501,7 @@ fn run() -> Result<(), String> {
         .insert_resource(options.quality.unwrap_or_else(graphics::load))
         .insert_resource(camera::CameraSmoothing(!options.no_camera_smoothing))
         .insert_resource(camera::StartZoom(options.zoom))
+        .insert_resource(audio::StartMuted(options.mute))
         .insert_resource(options.panel.unwrap_or_default())
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .insert_resource(atmosphere::noon_ambient())
@@ -529,6 +534,8 @@ fn run() -> Result<(), String> {
             harbor::HarborPlugin,
             graphics::GraphicsPlugin,
             news::NewsPlugin,
+            audio::AudioPlugin,
+            goals::GoalsPlugin,
         ))
         .add_plugins((
             ground_material::GroundMaterialPlugin,

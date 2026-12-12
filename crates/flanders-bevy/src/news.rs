@@ -726,6 +726,7 @@ pub struct News {
     pub chronicle: VecDeque<Entry>,
     fresh: Vec<Entry>,
     revision: u64,
+    cues: Vec<Tone>,
 }
 
 const CHRONICLE_LENGTH: usize = 120;
@@ -737,6 +738,7 @@ impl Default for News {
             chronicle: VecDeque::new(),
             fresh: Vec::new(),
             revision: 0,
+            cues: Vec::new(),
         }
     }
 }
@@ -752,6 +754,11 @@ impl News {
         }
     }
 
+    /// The tones of the notices announced since the last call, for the sounds that go with them.
+    pub fn take_cues(&mut self) -> Vec<Tone> {
+        std::mem::take(&mut self.cues)
+    }
+
     /// Adds a line said by the session (rivals, trade, the Crown).
     pub fn say(&mut self, text: impl Into<String>, tone: Tone, tick: u64) {
         self.push(text.into(), tone, tick, true);
@@ -764,6 +771,7 @@ impl News {
             day: tick / game_core::DAY + 1,
         };
         if announce {
+            self.cues.push(entry.tone);
             self.fresh.push(entry.clone());
         }
         self.chronicle.push_front(entry);

@@ -1,0 +1,1019 @@
+#![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
+//! Procedural sound, as in the browser (web/src/audio.ts and soundscape.ts): no audio files. Every effect is synthesised at start-up from
+//! tones and filtered noise and played through Bevy's audio. The ambient beds (wind, water, rain, the village hum and fire) loop, and their
+//! volumes follow what the camera hears. F11 mutes; `[` and `]` with Alt change the volume.
+
+use std::{f32::consts::TAU, path::PathBuf, sync::Arc};
+
+use bevy::{
+    audio::{AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, Volume},
+    prelude::*,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{camera::Orbit, news::Tone, session::Session};
+
+const RATE: u32 = 22_050;
+
+/// A small deterministic random stream (the browser uses Math.random; here the variants are fixed at start-up).
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Wave {
+    Sine,
+    Triangle,
+    Saw,
+    Square,
+}
+
+#[derive(Clone, Copy)]
+enum Filter {
+    Low,
+    High,
+    Band,
+}
+
+/// An RBJ biquad, as the Web Audio BiquadFilterNode.
+struct Biquad {
+    b: [f32; 3],
+    a: [f32; 2],
+    x: [f32; 2],
+    y: [f32; 2],
+}
+
+impl Biquad {
+    fn new(filter: Filter, freq: f32, q: f32) -> Self {
+        let w = TAU * freq.min(RATE as f32 * 0.45) / RATE as f32;
+        let alpha = w.sin() / (2.0 * q.max(0.05));
+        let cos = w.cos();
+        let (b, a0, a1, a2) = match filter {
+            Filter::Low => {
+                let k = (1.0 - cos) / 2.0;
+                ([k, 1.0 - cos, k], 1.0 + alpha, -2.0 * cos, 1.0 - alpha)
+            }
+            Filter::High => {
+                let k = (1.0 + cos) / 2.0;
+                ([k, -(1.0 + cos), k], 1.0 + alpha, -2.0 * cos, 1.0 - alpha)
+            }
+            Filter::Band => ([alpha, 0.0, -alpha], 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
+        };
+        Self {
+            b: b.map(|v| v / a0),
+            a: [a1 / a0, a2 / a0],
+            x: [0.0; 2],
+            y: [0.0; 2],
+        }
+    }
+
+    fn run(&mut self, input: f32) -> f32 {
+        let out = self.b[0] * input + self.b[1] * self.x[0] + self.b[2] * self.x[1]
+            - self.a[0] * self.y[0]
+            - self.a[1] * self.y[1];
+        self.x = [input, self.x[0]];
+        self.y = [out, self.y[0]];
+        out
+    }
+}
+
+/// A buffer the effects are mixed into.
+struct Synth {
+    samples: Vec<f32>,
+    random: Random,
+}
+
+impl Synth {
+    fn new(seconds: f32, seed: u64) -> Self {
+        Self {
+            samples: vec![0.0; (seconds * RATE as f32) as usize],
+            random: Random(seed | 1),
+        }
+    }
+
+    fn rand(&mut self) -> f32 {
+        self.random.next()
+    }
+
+    /// Brown-ish noise, as the browser's noise buffer.
+    fn noise(&mut self, n: usize) -> Vec<f32> {
+        let mut last = 0.0;
+        (0..n)
+            .map(|_| {
+                let white = self.rand() * 2.0 - 1.0;
+                last = (last + 0.02 * white) / 1.02;
+                last * 3.5
+            })
+            .collect()
+    }
+
+    /// The browser's `tone`: an oscillator with a fast exponential attack and decay, optionally sliding in pitch.
+    fn tone(&mut self, freq: f32, dur: f32, wave: Wave, gain: f32, when: f32, slide: Option<f32>) {
+        let start = (when * RATE as f32) as usize;
+        let n = (dur * RATE as f32) as usize;
+        let mut phase = 0.0f32;
+        for i in 0..n {
+            let t = i as f32 / RATE as f32;
+            let f = slide.map_or(freq, |to| freq * (to / freq).powf(t / dur));
+            phase = (phase + f / RATE as f32).fract();
+            let v = match wave {
+                Wave::Sine => (TAU * phase).sin(),
+                Wave::Triangle => 1.0 - 4.0 * (phase - 0.5).abs(),
+                Wave::Saw => 2.0 * phase - 1.0,
+                Wave::Square => {
+                    if phase < 0.5 {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                }
+            };
+            let envelope = if t < 0.012 {
+                0.0001 * (gain / 0.0001).powf(t / 0.012)
+            } else {
+                gain * (0.0001 / gain).powf(((t - 0.012) / (dur - 0.012).max(0.001)).min(1.0))
+            };
+            if let Some(sample) = self.samples.get_mut(start + i) {
+                *sample += v * envelope;
+            }
+        }
+    }
+
+    /// The browser's `burst`: filtered noise with an exponential decay.
+    fn burst(&mut self, dur: f32, freq: f32, q: f32, gain: f32, when: f32, filter: Filter) {
+        let start = (when * RATE as f32) as usize;
+        let n = (dur * RATE as f32) as usize;
+        let noise = self.noise(n);
+        let mut biquad = Biquad::new(filter, freq, q);
+        for (i, v) in noise.into_iter().enumerate() {
+            let t = i as f32 / RATE as f32;
+            let envelope = gain * (0.0001 / gain).powf(t / dur);
+            if let Some(sample) = self.samples.get_mut(start + i) {
+                *sample += biquad.run(v) * envelope;
+            }
+        }
+    }
+
+    fn wav(&self) -> AudioSource {
+        wav(&self.samples)
+    }
+}
+
+/// 16-bit mono PCM in a WAV container.
+fn wav(samples: &[f32]) -> AudioSource {
+    let data = (samples.len() * 2) as u32;
+    let mut bytes = Vec::with_capacity(44 + data as usize);
+    bytes.extend(b"RIFF");
+    bytes.extend((36 + data).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(RATE.to_le_bytes());
+    bytes.extend((RATE * 2).to_le_bytes());
+    bytes.extend(2u16.to_le_bytes());
+    bytes.extend(16u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend(data.to_le_bytes());
+    for sample in samples {
+        bytes.extend(((sample.clamp(-1.0, 1.0) * 32_000.0) as i16).to_le_bytes());
+    }
+    AudioSource {
+        bytes: Arc::from(bytes),
+    }
+}
+
+/// A looping bed: noise through filters, with its end faded into its start so the loop has no seam.
+fn bed(
+    seconds: f32,
+    seed: u64,
+    filters: &[(Filter, f32, f32)],
+    swell: Option<(f32, f32)>,
+) -> AudioSource {
+    let fade = (0.6 * RATE as f32) as usize;
+    let n = (seconds * RATE as f32) as usize;
+    let mut synth = Synth::new(0.0, seed);
+    let mut samples = synth.noise(n + fade);
+    for &(filter, freq, q) in filters {
+        let mut biquad = Biquad::new(filter, freq, q);
+        for v in &mut samples {
+            *v = biquad.run(*v);
+        }
+    }
+    if let Some((rate, depth)) = swell {
+        let cycles = (rate * seconds).round().max(1.0);
+        for (i, v) in samples.iter_mut().enumerate() {
+            *v *= 1.0 - depth + depth * (0.5 + 0.5 * (TAU * cycles * i as f32 / n as f32).sin());
+        }
+    }
+    for i in 0..fade {
+        let t = i as f32 / fade as f32;
+        samples[i] = samples[i] * t + samples[n + i] * (1.0 - t);
+    }
+    samples.truncate(n);
+    let peak = samples.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-6);
+    for v in &mut samples {
+        *v *= 0.8 / peak;
+    }
+    wav(&samples)
+}
+
+/// Every effect the game plays, with a few variants of the ones that come again and again.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Sfx {
+    Click,
+    Error,
+    Place,
+    Upgrade,
+    Demolish,
+    Coin,
+    Alert,
+    Horn,
+    Train,
+    Bird,
+    Clash,
+    Voice,
+    Cart,
+    Forge,
+    Timber,
+    Stone,
+    Cricket,
+    Owl,
+    Gurgle,
+    Drip,
+    Crackle,
+}
+
+const VARIANTS: usize = 5;
+
+fn render(sfx: Sfx, seed: u64) -> AudioSource {
+    let mut s = Synth::new(3.2, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ sfx as u64);
+    match sfx {
+        Sfx::Click => s.tone(520.0, 0.06, Wave::Triangle, 0.1, 0.0, None),
+        Sfx::Error => s.tone(160.0, 0.16, Wave::Saw, 0.07, 0.0, Some(110.0)),
+        Sfx::Place => {
+            let w = 1.0 + seed as f32;
+            s.tone(
+                110.0 - w * 6.0,
+                0.22 + w * 0.03,
+                Wave::Sine,
+                0.22 + w * 0.03,
+                0.0,
+                Some(45.0),
+            );
+            s.burst(
+                0.12 + w * 0.02,
+                320.0 + (6.0 - w) * 90.0,
+                1.4,
+                0.35 + w * 0.05,
+                0.0,
+                Filter::Band,
+            );
+            if w >= 3.0 {
+                s.burst(0.32, 120.0, 0.8, 0.3, 0.04, Filter::Band);
+            }
+            s.tone(660.0, 0.1, Wave::Triangle, 0.05, 0.03, None);
+        }
+        Sfx::Upgrade => {
+            for (i, f) in [523.25, 659.25, 783.99, 1046.5].into_iter().enumerate() {
+                s.tone(f, 0.5, Wave::Triangle, 0.09, i as f32 * 0.07, None);
+            }
+            s.burst(0.25, 500.0, 1.0, 0.15, 0.0, Filter::Band);
+        }
+        Sfx::Demolish => {
+            s.burst(0.5, 220.0, 0.7, 0.5, 0.0, Filter::Band);
+            s.tone(70.0, 0.4, Wave::Sine, 0.2, 0.0, Some(35.0));
+        }
+        Sfx::Coin => {
+            s.tone(1318.5, 0.18, Wave::Sine, 0.07, 0.0, None);
+            s.tone(1760.0, 0.3, Wave::Sine, 0.06, 0.07, None);
+        }
+        Sfx::Alert => {
+            s.tone(220.0, 0.35, Wave::Saw, 0.07, 0.0, Some(170.0));
+            s.tone(220.0, 0.35, Wave::Saw, 0.07, 0.4, Some(170.0));
+        }
+        Sfx::Horn => {
+            s.tone(120.0, 1.2, Wave::Saw, 0.12, 0.0, Some(150.0));
+            s.tone(180.0, 1.2, Wave::Saw, 0.06, 0.0, Some(225.0));
+        }
+        Sfx::Train => {
+            s.tone(392.0, 0.2, Wave::Triangle, 0.08, 0.0, None);
+            s.tone(587.0, 0.25, Wave::Triangle, 0.08, 0.1, None);
+        }
+        Sfx::Bird => {
+            let base = 2200.0 + s.rand() * 1600.0;
+            let n = 2 + (s.rand() * 4.0) as usize;
+            for i in 0..n {
+                let to = base * (1.25 + s.rand() * 0.4);
+                s.tone(base, 0.09, Wave::Sine, 0.025, i as f32 * 0.13, Some(to));
+            }
+        }
+        Sfx::Clash => {
+            let f = 1400.0 + s.rand() * 2600.0;
+            s.burst(0.09, f, 8.0, 0.16, 0.0, Filter::Band);
+            s.tone(f * 0.6, 0.14, Wave::Triangle, 0.025, 0.0, None);
+            if s.rand() < 0.3 {
+                let low = 80.0 + s.rand() * 40.0;
+                s.tone(low, 0.2, Wave::Sine, 0.1, 0.0, Some(50.0));
+            }
+        }
+        Sfx::Voice => {
+            let pitch = if s.rand() < 0.5 {
+                110.0 + s.rand() * 40.0
+            } else {
+                190.0 + s.rand() * 60.0
+            };
+            let n = 2 + (s.rand() * 4.0) as usize;
+            let mut t = 0.0;
+            for _ in 0..n {
+                let d = 0.09 + s.rand() * 0.08;
+                let mut syllable = Synth::new(d + 0.05, seed ^ (t * 1000.0) as u64);
+                let from = pitch * (0.9 + s.rand() * 0.25);
+                let to = pitch * (0.85 + s.rand() * 0.3);
+                syllable.tone(from, d, Wave::Saw, 0.024, 0.0, Some(to));
+                let mut mouth = Biquad::new(Filter::Band, 500.0 + s.rand() * 900.0, 4.0);
+                let at = (t * RATE as f32) as usize;
+                for (i, v) in syllable.samples.iter().enumerate() {
+                    if let Some(out) = s.samples.get_mut(at + i) {
+                        *out += mouth.run(*v) * 3.0;
+                    }
+                }
+                t += 0.13 + s.rand() * 0.08;
+            }
+        }
+        Sfx::Cart => {
+            let d = 1.4 + s.rand();
+            let mut rumble = Synth::new(d, seed);
+            let noise = rumble.noise((d * RATE as f32) as usize);
+            let mut low = Biquad::new(Filter::Low, 160.0, 0.7);
+            for (i, v) in noise.into_iter().enumerate() {
+                let t = i as f32 / RATE as f32 / d;
+                let envelope = if t < 0.4 { t / 0.4 } else { (1.0 - t) / 0.6 };
+                if let Some(out) = s.samples.get_mut(i) {
+                    *out += low.run(v) * envelope * 0.12;
+                }
+            }
+            for i in 0..2 {
+                let f = 330.0 + s.rand() * 120.0;
+                s.tone(
+                    f,
+                    0.18,
+                    Wave::Triangle,
+                    0.012,
+                    d * (0.25 + i as f32 * 0.3),
+                    Some(280.0),
+                );
+            }
+        }
+        Sfx::Forge => {
+            let n = 2 + (s.rand() * 3.0) as usize;
+            let base = 1500.0 + s.rand() * 300.0;
+            for i in 0..n {
+                let w = i as f32 * 0.42;
+                s.tone(base, 0.35, Wave::Sine, 0.04, w, None);
+                s.tone(base * 2.76, 0.18, Wave::Sine, 0.02, w, None);
+                s.burst(0.03, 3000.0, 2.0, 0.03, w, Filter::Band);
+            }
+        }
+        Sfx::Timber => {
+            if s.rand() < 0.6 {
+                for i in 0..2 {
+                    let f = 450.0 + s.rand() * 150.0;
+                    s.burst(0.07, f, 2.5, 0.09, i as f32 * 0.9, Filter::Band);
+                    s.tone(140.0, 0.08, Wave::Sine, 0.035, i as f32 * 0.9, Some(90.0));
+                }
+            } else {
+                for i in 0..4 {
+                    let f = 1900.0 + (i % 2) as f32 * 500.0;
+                    s.burst(0.28, f, 1.5, 0.03, i as f32 * 0.32, Filter::Band);
+                }
+            }
+        }
+        Sfx::Stone => {
+            for i in 0..3 {
+                s.burst(0.04, 2300.0, 3.0, 0.06, i as f32 * 0.3, Filter::Band);
+                s.tone(900.0, 0.05, Wave::Square, 0.007, i as f32 * 0.3, None);
+            }
+        }
+        Sfx::Cricket => {
+            let f = 4200.0 + s.rand() * 600.0;
+            for i in 0..4 {
+                s.tone(f, 0.022, Wave::Sine, 0.01, i as f32 * 0.045, None);
+            }
+        }
+        Sfx::Owl => {
+            s.tone(390.0, 0.4, Wave::Sine, 0.022, 0.0, Some(360.0));
+            s.tone(380.0, 0.55, Wave::Sine, 0.02, 0.55, Some(340.0));
+        }
+        Sfx::Gurgle => {
+            let f = 380.0 + s.rand() * 500.0;
+            let to = f * (1.3 + s.rand() * 0.5);
+            s.tone(f, 0.07, Wave::Sine, 0.02, 0.0, Some(to));
+        }
+        Sfx::Drip => {
+            let f = 2500.0 + s.rand() * 3000.0;
+            s.burst(0.02, f, 4.0, 0.05, 0.0, Filter::Band);
+        }
+        Sfx::Crackle => {
+            let f = 2500.0 + s.rand() * 2500.0;
+            s.burst(0.05, f, 3.0, 0.12, 0.0, Filter::Band);
+        }
+    }
+    // (trim the silence after the last sound)
+    let end = s
+        .samples
+        .iter()
+        .rposition(|v| v.abs() > 1e-4)
+        .map_or(1, |i| i + 1);
+    s.samples.truncate(end);
+    s.wav()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Bed {
+    Wind,
+    Water,
+    Rain,
+    Hum,
+    Fire,
+}
+
+const BEDS: [Bed; 5] = [Bed::Wind, Bed::Water, Bed::Rain, Bed::Hum, Bed::Fire];
+
+#[derive(Component)]
+struct BedSound(Bed);
+
+/// A button that clicks when pressed.
+#[derive(Component, Clone, Copy, Default)]
+pub(crate) struct ClickSound;
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct AudioSettings {
+    muted: bool,
+    volume: Option<f32>,
+}
+
+/// What the camera hears (soundscape.ts `Ambience`).
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(crate) struct Ambience {
+    pub water: f32,
+    pub village: f32,
+    pub forge: f32,
+    pub timber: f32,
+    pub stone: f32,
+    pub country: f32,
+    pub height: f32,
+    pub night: f32,
+    pub rain: f32,
+}
+
+const FORGE: [u8; 3] = [12, 13, 14];
+const TIMBER: [u8; 4] = [4, 5, 48, 20];
+const STONE: [u8; 4] = [6, 8, 9, 10];
+
+/// Listen at (x, z) (soundscape.ts `listen`): buildings_flat, the share of water round the point, the camera's height, night and rain.
+pub(crate) fn listen(
+    x: f32,
+    z: f32,
+    buildings: &[f32],
+    wet: f32,
+    height: f32,
+    night: f32,
+    rain: f32,
+) -> Ambience {
+    const R: f32 = 38.0;
+    let (mut people, mut forge, mut timber, mut stone) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for b in buildings.chunks_exact(10) {
+        let (dx, dz) = (b[2] - x, b[3] - z);
+        let d2 = dx * dx + dz * dz;
+        if d2 > R * R {
+            continue;
+        }
+        let near = 1.0 - d2.sqrt() / R;
+        let kind = b[0] as u8;
+        people += near * (1.0 + b[9] * 0.25);
+        if !(b[6] == 0.0 && b[8] > 0.0) {
+            continue;
+        }
+        if FORGE.contains(&kind) {
+            forge = forge.max(near);
+        } else if TIMBER.contains(&kind) {
+            timber = timber.max(near);
+        } else if STONE.contains(&kind) {
+            stone = stone.max(near);
+        }
+    }
+    let h = crate::atmosphere::smooth(15.0, 160.0, height);
+    let close = 1.0 - 0.85 * h;
+    let village = (people / 9.0).clamp(0.0, 1.0);
+    Ambience {
+        water: (wet * 2.2).clamp(0.0, 1.0) * close,
+        village: village * close,
+        forge: forge * close,
+        timber: timber * close,
+        stone: stone * close,
+        country: (1.0 - village * 0.8).clamp(0.0, 1.0) * (1.0 - 0.6 * h),
+        height: h,
+        night: night.clamp(0.0, 1.0),
+        rain: rain.clamp(0.0, 1.0),
+    }
+}
+
+/// The effects, the beds and their state.
+#[derive(Resource)]
+pub(crate) struct Sound {
+    effects: Vec<(Sfx, Vec<Handle<AudioSource>>)>,
+    places: Vec<Handle<AudioSource>>,
+    muted: bool,
+    volume: f32,
+    path: Option<PathBuf>,
+    pick: Random,
+    clocks: [f32; 10],
+    battle: bool,
+    battle_clock: f32,
+    fire_level: f32,
+    ambience: Ambience,
+    queue: Vec<Sfx>,
+    place_queue: Vec<u8>,
+    last_revision: u64,
+    last_shape: Option<(u32, u32)>,
+    notice: Option<(String, f32)>,
+}
+
+impl Sound {
+    pub(crate) fn play(&mut self, sfx: Sfx) {
+        if self.queue.len() < 12 {
+            self.queue.push(sfx);
+        }
+    }
+
+    /// A building set down: a wooden thud whose weight grows with its size (1..6).
+    pub(crate) fn place(&mut self, weight: u8) {
+        self.place_queue.push(weight.clamp(1, 6));
+    }
+
+    fn level(&self) -> f32 {
+        if self.muted { 0.0 } else { self.volume * 0.5 }
+    }
+
+    fn save(&self) {
+        let Some(path) = &self.path else { return };
+        let settings = AudioSettings {
+            muted: self.muted,
+            volume: Some(self.volume),
+        };
+        if let (Some(parent), Ok(bytes)) = (path.parent(), serde_json::to_vec(&settings)) {
+            let _ = std::fs::create_dir_all(parent)
+                .and_then(|()| crate::storage::replace_snapshot(path, &bytes));
+        }
+    }
+}
+
+/// Command-line switch: `--mute` starts silent (it is not saved).
+#[derive(Resource, Clone, Copy, Default)]
+pub(crate) struct StartMuted(pub bool);
+
+pub struct AudioPlugin;
+
+impl Plugin for AudioPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<StartMuted>()
+            .add_systems(Startup, setup)
+            .add_systems(
+                Update,
+                (keys, cues, soundscape, play_queue, show_notice).chain(),
+            );
+    }
+}
+
+fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start: Res<StartMuted>) {
+    let path = crate::construction::realm_guide::settings_directory()
+        .map(|dir| dir.join("native-audio.json"));
+    let settings: AudioSettings = path
+        .as_ref()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let all = [
+        Sfx::Click,
+        Sfx::Error,
+        Sfx::Upgrade,
+        Sfx::Demolish,
+        Sfx::Coin,
+        Sfx::Alert,
+        Sfx::Horn,
+        Sfx::Train,
+        Sfx::Bird,
+        Sfx::Clash,
+        Sfx::Voice,
+        Sfx::Cart,
+        Sfx::Forge,
+        Sfx::Timber,
+        Sfx::Stone,
+        Sfx::Cricket,
+        Sfx::Owl,
+        Sfx::Gurgle,
+        Sfx::Drip,
+        Sfx::Crackle,
+    ];
+    let effects = all
+        .into_iter()
+        .map(|sfx| {
+            let variants = if matches!(
+                sfx,
+                Sfx::Bird
+                    | Sfx::Clash
+                    | Sfx::Voice
+                    | Sfx::Cart
+                    | Sfx::Forge
+                    | Sfx::Timber
+                    | Sfx::Gurgle
+                    | Sfx::Drip
+                    | Sfx::Crackle
+            ) {
+                VARIANTS
+            } else {
+                1
+            };
+            (
+                sfx,
+                (0..variants)
+                    .map(|v| sources.add(render(sfx, v as u64 + 1)))
+                    .collect(),
+            )
+        })
+        .collect();
+    let places = (0..6).map(|w| sources.add(render(Sfx::Place, w))).collect();
+    for kind in BEDS {
+        let source = match kind {
+            Bed::Wind => bed(9.0, 11, &[(Filter::Low, 420.0, 0.7)], Some((0.07, 0.5))),
+            Bed::Water => bed(
+                7.0,
+                12,
+                &[(Filter::High, 350.0, 0.7), (Filter::Band, 1100.0, 0.6)],
+                Some((0.23, 0.25)),
+            ),
+            Bed::Rain => bed(
+                6.0,
+                13,
+                &[(Filter::High, 1600.0, 0.7), (Filter::Low, 7000.0, 0.7)],
+                None,
+            ),
+            Bed::Hum => bed(8.0, 14, &[(Filter::Band, 380.0, 1.1)], Some((0.4, 0.35))),
+            Bed::Fire => bed(5.0, 15, &[(Filter::High, 1400.0, 0.7)], None),
+        };
+        commands.spawn((
+            BedSound(kind),
+            AudioPlayer(sources.add(source)),
+            PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
+        ));
+    }
+    commands.insert_resource(Sound {
+        effects,
+        places,
+        muted: settings.muted || start.0,
+        volume: settings.volume.unwrap_or(0.7).clamp(0.0, 1.0),
+        path,
+        pick: Random(0x5EED_0F_50_u64),
+        clocks: [1.0, 6.0, 1.0, 2.0, 3.0, 0.5, 20.0, 0.5, 0.2, 2.0],
+        battle: false,
+        battle_clock: 0.0,
+        fire_level: 0.0,
+        ambience: Ambience::default(),
+        queue: Vec::new(),
+        place_queue: Vec::new(),
+        last_revision: 0,
+        last_shape: None,
+        notice: None,
+    });
+}
+
+fn keys(keyboard: Res<ButtonInput<KeyCode>>, sound: Option<ResMut<Sound>>) {
+    let Some(mut sound) = sound else { return };
+    let alt = keyboard.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    let mut changed = false;
+    if keyboard.just_pressed(KeyCode::F11) {
+        sound.muted = !sound.muted;
+        changed = true;
+    }
+    if alt && keyboard.just_pressed(KeyCode::BracketRight) {
+        sound.volume = (sound.volume + 0.1).min(1.0);
+        sound.muted = false;
+        changed = true;
+    }
+    if alt && keyboard.just_pressed(KeyCode::BracketLeft) {
+        sound.volume = (sound.volume - 0.1).max(0.0);
+        changed = true;
+    }
+    if changed {
+        sound.save();
+        let text = if sound.muted {
+            "Sound off (F11)".to_string()
+        } else {
+            format!(
+                "Sound {:.0}% (F11 mutes, Alt+[ and Alt+] set the volume)",
+                sound.volume * 100.0
+            )
+        };
+        sound.notice = Some((text, 2.5));
+    }
+}
+
+/// What happened in the game since the last frame, as sounds: news, buildings, battles, button presses.
+fn cues(
+    session: Option<NonSend<Session>>,
+    mut news: Option<ResMut<crate::news::News>>,
+    sound: Option<ResMut<Sound>>,
+    buttons: Query<&Interaction, (Changed<Interaction>, With<ClickSound>)>,
+) {
+    let Some(mut sound) = sound else { return };
+    if buttons.iter().any(|i| *i == Interaction::Pressed) {
+        sound.play(Sfx::Click);
+    }
+    if let Some(news) = news.as_mut() {
+        let tones = news.take_cues();
+        if tones.contains(&Tone::Bad) {
+            sound.play(Sfx::Alert);
+        } else if tones.contains(&Tone::Good) {
+            sound.play(Sfx::Coin);
+        }
+    }
+    let Some(session) = session else { return };
+    if session.revision() == sound.last_revision {
+        return;
+    }
+    sound.last_revision = session.revision();
+    let world = session.world();
+    let buildings = world.buildings_flat();
+    let count = (buildings.len() / 10) as u32;
+    let tiers = buildings.chunks_exact(10).map(|b| b[1] as u32).sum::<u32>();
+    if let Some((old_count, old_tiers)) = sound.last_shape {
+        if count > old_count {
+            let kind = buildings[(count as usize - 1) * 10] as u8;
+            let weight = if FORGE.contains(&kind) || STONE.contains(&kind) {
+                3
+            } else {
+                2
+            };
+            sound.place(weight);
+        } else if count < old_count {
+            sound.play(Sfx::Demolish);
+        } else if tiers > old_tiers {
+            sound.play(Sfx::Upgrade);
+        }
+    }
+    sound.last_shape = Some((count, tiers));
+}
+
+/// The beds follow the camera, and the sounds that come and go are played on their own clocks (audio.ts `update`).
+fn soundscape(
+    time: Res<Time>,
+    session: Option<NonSend<Session>>,
+    camera: Option<Single<&Orbit>>,
+    sound: Option<ResMut<Sound>>,
+    mut beds: Query<(&BedSound, &mut AudioSink)>,
+) {
+    let Some(mut sound) = sound else { return };
+    let dt = time.delta_secs().min(0.25);
+    let (Some(session), Some(camera)) = (session, camera) else {
+        for (_, mut sink) in &mut beds {
+            sink.set_volume(Volume::Linear(0.0));
+        }
+        return;
+    };
+    let world = session.world();
+    let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+    let centre = camera.centre();
+    let (x, z) = (centre.x + origin.x, centre.z + origin.y);
+    let mut wet = 0.0;
+    for (dx, dz) in [
+        (0.0, 0.0),
+        (25.0, 0.0),
+        (-25.0, 0.0),
+        (0.0, 25.0),
+        (0.0, -25.0),
+        (18.0, 18.0),
+        (-18.0, -18.0),
+        (18.0, -18.0),
+        (-18.0, 18.0),
+    ] {
+        if world.height_at(x + dx, z + dz) < -0.3 {
+            wet += 1.0 / 9.0;
+        }
+    }
+    let tick = world.tick();
+    let night = crate::atmosphere::sun_at(crate::atmosphere::day_phase(tick, 0.0)).night;
+    let rain = crate::atmosphere::rain(tick);
+    let height = camera.distance() * 0.6;
+    let a = listen(x, z, &world.buildings_flat(), wet, height, night, rain);
+    sound.ambience = a;
+    let battle = world.battle_active();
+    let fires = world
+        .building_health()
+        .chunks_exact(3)
+        .filter(|b| b[2] > 0.0)
+        .count() as f32;
+    let level = sound.level();
+    let target = (fires * 0.025).min(0.14);
+    sound.fire_level += (target - sound.fire_level) * (dt * 2.0).min(1.0);
+    let day = (1.0 - a.night) * (1.0 - a.rain * 0.8);
+    let calm = if battle { 0.3 } else { 1.0 };
+    for (bed, mut sink) in &mut beds {
+        let goal = match bed.0 {
+            Bed::Wind => 0.045 + 0.09 * a.height,
+            Bed::Water => 0.11 * a.water,
+            Bed::Rain => 0.16 * a.rain,
+            Bed::Hum => a.village * 0.065 * (0.35 + 0.65 * day) * calm,
+            Bed::Fire => sound.fire_level,
+        } * level
+            * 2.5;
+        let now = sink.volume().to_linear();
+        sink.set_volume(Volume::Linear(now + (goal - now) * (dt * 2.0).min(1.0)));
+    }
+    if level == 0.0 || !session.is_running() {
+        return;
+    }
+    if fires > 0.0 && sound.pick.next() < dt * 14.0 {
+        sound.play(Sfx::Crackle);
+    }
+    // birds, and each sound that comes and goes on its own clock, more often the more there is of it
+    let rates = [
+        (Sfx::Voice, 2.2 * a.village * day * calm),
+        (Sfx::Cart, 0.08 * a.village * day),
+        (Sfx::Forge, 0.3 * a.forge * day),
+        (Sfx::Timber, 0.35 * a.timber * day),
+        (Sfx::Stone, 0.3 * a.stone * day),
+        (Sfx::Cricket, 3.0 * a.night * a.country * (1.0 - a.height)),
+        (Sfx::Owl, 0.03 * a.night * a.country),
+        (Sfx::Gurgle, 3.0 * a.water),
+        (Sfx::Drip, 9.0 * a.rain),
+        (
+            Sfx::Bird,
+            if !battle && fires == 0.0 && day > 0.5 {
+                (0.4 + 1.4 * a.country * day) / 8.5
+            } else {
+                0.0
+            },
+        ),
+    ];
+    for (i, (sfx, rate)) in rates.into_iter().enumerate() {
+        sound.clocks[i] -= dt;
+        if sound.clocks[i] > 0.0 {
+            continue;
+        }
+        let jitter = 0.6 + sound.pick.next() * 0.8;
+        sound.clocks[i] = jitter / rate.max(0.02);
+        if rate > 0.02 {
+            sound.play(sfx);
+        }
+    }
+    if battle && !sound.battle {
+        sound.play(Sfx::Horn);
+    }
+    sound.battle = battle;
+    sound.battle_clock -= dt;
+    if battle && sound.battle_clock <= 0.0 {
+        sound.battle_clock = 0.12 + sound.pick.next() * 0.35;
+        sound.play(Sfx::Clash);
+    }
+}
+
+fn play_queue(mut commands: Commands, sound: Option<ResMut<Sound>>) {
+    let Some(mut sound) = sound else { return };
+    let level = sound.level();
+    let queue = std::mem::take(&mut sound.queue);
+    let places = std::mem::take(&mut sound.place_queue);
+    if level == 0.0 {
+        return;
+    }
+    for sfx in queue {
+        let pick = sound.pick.next();
+        let Some(variants) = sound
+            .effects
+            .iter()
+            .find(|(s, _)| *s == sfx)
+            .map(|(_, v)| v)
+        else {
+            continue;
+        };
+        let handle =
+            variants[((pick * variants.len() as f32) as usize).min(variants.len() - 1)].clone();
+        commands.spawn((
+            AudioPlayer(handle),
+            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(level * 2.0)),
+        ));
+    }
+    for weight in places {
+        let handle = sound.places[usize::from(weight - 1)].clone();
+        commands.spawn((
+            AudioPlayer(handle),
+            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(level * 2.0)),
+        ));
+    }
+}
+
+#[derive(Component)]
+struct SoundNotice;
+
+fn show_notice(
+    mut commands: Commands,
+    time: Res<Time>,
+    sound: Option<ResMut<Sound>>,
+    mut shown: Query<(Entity, &mut Text), With<SoundNotice>>,
+) {
+    let Some(mut sound) = sound else { return };
+    let Some((text, left)) = sound.notice.as_mut() else {
+        for (entity, _) in &shown {
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
+    *left -= time.delta_secs();
+    let (text, expired) = (text.clone(), *left <= 0.0);
+    if expired {
+        sound.notice = None;
+        return;
+    }
+    if let Ok((_, mut shown)) = shown.single_mut() {
+        shown.0 = text;
+    } else {
+        commands.spawn((
+            SoundNotice,
+            Text::new(text),
+            TextFont::from_font_size(15.0),
+            TextColor(Color::WHITE),
+            BackgroundColor(Color::srgba(0.1, 0.08, 0.06, 0.8)),
+            ZIndex(5),
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(18.0),
+                bottom: Val::Px(18.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                ..default()
+            },
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effects_are_audible_and_short() {
+        for sfx in [
+            Sfx::Click,
+            Sfx::Coin,
+            Sfx::Horn,
+            Sfx::Bird,
+            Sfx::Voice,
+            Sfx::Place,
+        ] {
+            let source = render(sfx, 2);
+            let bytes = &source.bytes;
+            assert_eq!(&bytes[..4], b"RIFF");
+            let samples = (bytes.len() - 44) / 2;
+            assert!(samples > 100, "{sfx:?} is silent");
+            assert!(samples < RATE as usize * 3, "{sfx:?} is too long");
+            let peak = bytes[44..]
+                .chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+                .max()
+                .unwrap();
+            assert!(peak > 200, "{sfx:?} peak {peak}");
+        }
+    }
+
+    #[test]
+    fn beds_loop_without_a_click() {
+        let source = bed(2.0, 3, &[(Filter::Low, 420.0, 0.7)], Some((0.5, 0.5)));
+        let samples: Vec<i16> = source.bytes[44..]
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        let step = |a: i16, b: i16| (i32::from(a) - i32::from(b)).abs();
+        let largest = samples.windows(2).map(|w| step(w[0], w[1])).max().unwrap();
+        let seam = step(samples[samples.len() - 1], samples[0]);
+        assert!(seam <= largest * 2, "seam {seam} vs largest step {largest}");
+    }
+
+    #[test]
+    fn listening_matches_the_browser() {
+        // a working smithy right by the camera, at the ground, by day
+        let buildings = [13.0, 0.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0];
+        let a = listen(10.0, 10.0, &buildings, 0.0, 0.0, 0.0, 0.0);
+        assert!((a.forge - 1.0).abs() < 1e-6);
+        assert!((a.village - 1.0 / 9.0).abs() < 1e-6);
+        let high = listen(10.0, 10.0, &buildings, 0.5, 400.0, 1.0, 0.0);
+        assert_eq!(high.height, 1.0);
+        assert!(high.forge < 0.2 && high.water < 0.2);
+    }
+}

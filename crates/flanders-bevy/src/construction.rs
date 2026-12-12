@@ -333,6 +333,7 @@ fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
         }),
         BackgroundColor(if paper { PAPER } else { BUTTON }),
         action,
+        crate::audio::ClickSound,
         children![(
             Text::new(text),
             TextFont::from_font_size(15.0),
