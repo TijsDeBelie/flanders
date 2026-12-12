@@ -1,0 +1,357 @@
+#![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
+//! The game menu (Escape): resume, save, start a new village, graphics and sound, and quit. Escape first cancels a building tool or closes
+//! an open panel; with nothing else to close it opens this menu.
+
+use bevy::{app::AppExit, prelude::*, ui::FocusPolicy};
+
+use crate::{
+    construction::{ConstructionInput, ConstructionMenu},
+    graphics::Quality,
+    help::{HelpInput, HelpState},
+    scene::Graphics,
+    session::Session,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MenuAction {
+    Resume,
+    Save,
+    NewVillage,
+    Graphics,
+    Sound,
+    Quit,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct GameMenu {
+    open: bool,
+    confirm_new: bool,
+    notice: String,
+}
+
+impl GameMenu {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(crate) fn show(&mut self) {
+        self.open = true;
+    }
+}
+
+#[derive(Component)]
+struct MenuPanel;
+#[derive(Component)]
+struct MenuStatus;
+#[derive(Component)]
+struct MenuButton(MenuAction);
+#[derive(Component)]
+struct MenuLabel(MenuAction);
+
+pub struct MenuPlugin;
+
+impl Plugin for MenuPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<GameMenu>()
+            .add_systems(Startup, layout)
+            .add_systems(
+                PreUpdate,
+                escape
+                    .before(ConstructionInput)
+                    .before(HelpInput)
+                    .after(bevy::input::InputSystems),
+            )
+            .add_systems(Update, (press, update).chain());
+    }
+}
+
+const PANEL: Color = Color::srgba(0.16, 0.12, 0.08, 0.94);
+const BUTTON: Color = Color::srgb(0.33, 0.26, 0.17);
+const HOVER: Color = Color::srgb(0.45, 0.35, 0.22);
+const INK: Color = Color::srgb(0.95, 0.91, 0.8);
+
+fn layout(mut commands: Commands) {
+    commands
+        .spawn((
+            MenuPanel,
+            Interaction::None,
+            FocusPolicy::Block,
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+            GlobalZIndex(40),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                top: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|screen| {
+            screen
+                .spawn((
+                    BackgroundColor(PANEL),
+                    Node {
+                        width: Val::Px(360.0),
+                        padding: UiRect::all(Val::Px(18.0)),
+                        row_gap: Val::Px(8.0),
+                        flex_direction: FlexDirection::Column,
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                ))
+                .with_children(|panel| {
+                    panel.spawn((
+                        Text::new("Flanders"),
+                        TextFont::from_font_size(28.0),
+                        TextColor(INK),
+                    ));
+                    for action in [
+                        MenuAction::Resume,
+                        MenuAction::Save,
+                        MenuAction::NewVillage,
+                        MenuAction::Graphics,
+                        MenuAction::Sound,
+                        MenuAction::Quit,
+                    ] {
+                        panel
+                            .spawn((
+                                MenuButton(action),
+                                crate::audio::ClickSound,
+                                Interaction::None,
+                                FocusPolicy::Block,
+                                BackgroundColor(BUTTON),
+                                Node {
+                                    padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|button| {
+                                button.spawn((
+                                    MenuLabel(action),
+                                    Text::new(""),
+                                    TextFont::from_font_size(17.0),
+                                    TextColor(INK),
+                                ));
+                            });
+                    }
+                    panel.spawn((
+                        MenuStatus,
+                        Text::new(""),
+                        TextFont::from_font_size(14.0),
+                        TextColor(INK),
+                    ));
+                });
+        });
+}
+
+/// Escape opens the menu only when nothing else would take it: a panel, the help, or a building tool.
+fn escape(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut menu: ResMut<GameMenu>,
+    construction: Option<Res<ConstructionMenu>>,
+    help: Option<Res<HelpState>>,
+    session: Option<NonSend<Session>>,
+) {
+    if !keys.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    if menu.open {
+        menu.open = false;
+        return;
+    }
+    let busy = construction.is_some_and(|c| c.is_open())
+        || help.is_some_and(|h| h.is_open())
+        || session.as_ref().is_some_and(|s| s.has_tool());
+    if !busy {
+        menu.open = true;
+        menu.confirm_new = false;
+        menu.notice.clear();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn press(
+    mut menu: ResMut<GameMenu>,
+    buttons: Query<(&MenuButton, &Interaction), Changed<Interaction>>,
+    session: Option<NonSendMut<Session>>,
+    mut quality: ResMut<Quality>,
+    graphics: Res<Graphics>,
+    sound: Option<ResMut<crate::audio::Sound>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(action) = buttons
+        .iter()
+        .find(|(_, i)| **i == Interaction::Pressed)
+        .map(|(b, _)| b.0)
+    else {
+        return;
+    };
+    if action != MenuAction::NewVillage {
+        menu.confirm_new = false;
+    }
+    let mut session = session;
+    match action {
+        MenuAction::Resume => menu.open = false,
+        MenuAction::Save => {
+            menu.notice = if session.as_mut().is_some_and(|s| s.save_now()) {
+                "Saved.".into()
+            } else {
+                "This view has no save file.".into()
+            };
+        }
+        MenuAction::NewVillage => {
+            let Some(session) = session.as_mut() else {
+                return;
+            };
+            if !session.is_campaign() {
+                menu.notice = "A new village can be founded from your own saved game.".into();
+            } else if !menu.confirm_new {
+                menu.confirm_new = true;
+                menu.notice = "Your village and its neighbours are kept as an archive beside the save. Press again to found a new village.".into();
+            } else {
+                match session.archive_for_new_village() {
+                    Ok(archive) => {
+                        info!("Archived the village at {}", archive.display());
+                        match restart() {
+                            Ok(()) => {
+                                exit.write(AppExit::Success);
+                            }
+                            Err(error) => {
+                                menu.notice = format!(
+                                    "The village is archived, but the game could not restart ({error}). Start it again to found a new village."
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => menu.notice = error,
+                }
+            }
+        }
+        MenuAction::Graphics => {
+            if graphics.software {
+                menu.notice = "Software rendering stays on Low.".into();
+            } else {
+                *quality = quality.next();
+                crate::graphics::save(*quality);
+                menu.notice.clear();
+            }
+        }
+        MenuAction::Sound => {
+            if let Some(mut sound) = sound {
+                let muted = !sound.muted();
+                sound.set_muted(muted);
+            }
+        }
+        MenuAction::Quit => {
+            exit.write(AppExit::Success);
+        }
+    }
+}
+
+/// Starts the game again with the same arguments: with the save moved aside, it founds a new village.
+fn restart() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .spawn()
+        .map(|_| ())
+}
+
+fn update(
+    menu: Res<GameMenu>,
+    quality: Res<Quality>,
+    sound: Option<Res<crate::audio::Sound>>,
+    session: Option<NonSend<Session>>,
+    panel: Option<Single<&mut Node, With<MenuPanel>>>,
+    mut labels: Query<(&MenuLabel, &mut Text), Without<MenuStatus>>,
+    mut status: Query<&mut Text, With<MenuStatus>>,
+    mut buttons: Query<(&MenuButton, &Interaction, &mut BackgroundColor)>,
+) {
+    let Some(mut panel) = panel else { return };
+    let display = if menu.open {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if panel.display != display {
+        panel.display = display;
+    }
+    if !menu.open {
+        return;
+    }
+    let campaign = session.as_ref().is_some_and(|s| s.is_campaign());
+    for (label, mut text) in &mut labels {
+        let value = match label.0 {
+            MenuAction::Resume => "Resume (Esc)".to_string(),
+            MenuAction::Save => "Save now".into(),
+            MenuAction::NewVillage => {
+                if menu.confirm_new {
+                    "Found a new village: press again".into()
+                } else if campaign {
+                    "Found a new village".into()
+                } else {
+                    "Found a new village (saved games only)".into()
+                }
+            }
+            MenuAction::Graphics => format!("Graphics: {} (F10)", quality.name()),
+            MenuAction::Sound => format!(
+                "Sound: {} (F11)",
+                if sound.as_ref().is_some_and(|s| s.muted()) {
+                    "off"
+                } else {
+                    "on"
+                }
+            ),
+            MenuAction::Quit => "Save and quit".into(),
+        };
+        if text.0 != value {
+            text.0 = value;
+        }
+    }
+    if let Ok(mut status) = status.single_mut()
+        && status.0 != menu.notice
+    {
+        status.0 = menu.notice.clone();
+    }
+    for (_, interaction, mut colour) in &mut buttons {
+        let next = if *interaction == Interaction::None {
+            BUTTON
+        } else {
+            HOVER
+        };
+        if colour.0 != next {
+            colour.0 = next;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::session::Session;
+
+    #[test]
+    fn a_new_village_archives_the_old_one() {
+        let dir = std::env::temp_dir().join(format!("flanders-menu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("village.snapshot");
+        let world = game_core::World::new(1337, 0, 0);
+        let mut session = Session::new(world, Some(path.clone()));
+        assert!(!session.is_campaign());
+        session.save_on_close();
+        session.start_campaign();
+        assert!(session.is_campaign());
+        let archive = session.archive_for_new_village().unwrap();
+        assert!(!path.exists());
+        assert!(archive.exists());
+        assert!(dir.join("village.snapshot.rivals.archive").exists());
+        assert!(!session.is_campaign());
+        drop(session);
+        assert!(!path.exists(), "nothing is saved after archiving");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

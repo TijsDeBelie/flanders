@@ -167,7 +167,7 @@ pub(crate) struct StartPanel(Option<u8>);
 
 impl StartPanel {
     pub(crate) fn parse(name: &str) -> Option<Self> {
-        let index = ["build", "realm", "army", "neighbours"]
+        let index = ["build", "realm", "army", "neighbours", "menu"]
             .iter()
             .position(|panel| *panel == name.to_ascii_lowercase())?;
         Some(Self(Some(index as u8)))
@@ -177,12 +177,17 @@ impl StartPanel {
 fn open_start_panel(
     mut start: ResMut<StartPanel>,
     mut menu: ResMut<ConstructionMenu>,
+    mut game_menu: ResMut<crate::menu::GameMenu>,
     session: Option<NonSendMut<Session>>,
 ) {
     let (Some(panel), Some(mut session)) = (start.0, session) else {
         return;
     };
     start.0 = None;
+    if panel == 4 {
+        game_menu.show();
+        return;
+    }
     let action = match panel {
         0 => Action::Toggle,
         1 => Action::RealmToggle,

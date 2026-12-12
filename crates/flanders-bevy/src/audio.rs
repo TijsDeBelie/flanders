@@ -560,6 +560,15 @@ impl Sound {
         self.place_queue.push(weight.clamp(1, 6));
     }
 
+    pub(crate) fn muted(&self) -> bool {
+        self.muted
+    }
+
+    pub(crate) fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        self.save();
+    }
+
     fn level(&self) -> f32 {
         if self.muted { 0.0 } else { self.volume * 0.5 }
     }

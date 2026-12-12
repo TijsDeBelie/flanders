@@ -51,7 +51,7 @@ impl Quality {
         }
     }
 
-    fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         Self::ALL[(Self::ALL.iter().position(|&q| q == self).unwrap_or(0) + 1) % Self::ALL.len()]
     }
 
@@ -91,7 +91,7 @@ pub fn load() -> Quality {
         .unwrap_or_default()
 }
 
-fn save(quality: Quality) {
+pub(crate) fn save(quality: Quality) {
     let Some(path) = settings_path() else { return };
     let bytes = serde_json::to_vec(&Saved {
         quality: Some(quality),

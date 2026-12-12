@@ -537,6 +537,60 @@ impl Session {
         self.journal = Some(journal);
     }
 
+    /// Whether this is the player's own saved village (`--play`), which the game menu may archive and start again.
+    pub(crate) fn is_campaign(&self) -> bool {
+        self.save_at_exit && self.save.is_some()
+    }
+
+    /// Whether Escape has something to cancel here: a building tool, a brush or a selection.
+    pub(crate) fn has_tool(&self) -> bool {
+        self.build.is_some() || self.brush.is_some() || self.selected.is_some()
+    }
+
+    /// Saves the village now. False when it has no save file.
+    pub(crate) fn save_now(&mut self) -> bool {
+        if self.save.is_none() {
+            return false;
+        }
+        self.save();
+        true
+    }
+
+    /// Moves the saved village and its neighbours aside (`<save>.archive`), so the next start founds a new village.
+    /// Nothing more is saved from this session.
+    pub(crate) fn archive_for_new_village(&mut self) -> Result<PathBuf, String> {
+        if !self.is_campaign() {
+            return Err("Only your own saved village can be started again.".into());
+        }
+        self.save();
+        if let Some(job) = self.save_job.take() {
+            self.finish_save(job);
+        }
+        if let Some((tick, bytes, rivals)) = self.queued_save.take() {
+            let path = self.save.clone().expect("a campaign has a save path");
+            write_all(&path, &bytes, rivals.as_deref()).map_err(|error| error.to_string())?;
+            self.save_status = Some(SaveStatus::Saved(tick));
+        }
+        let path = self.save.take().expect("a campaign has a save path");
+        self.save_at_exit = false;
+        let archive = |from: &std::path::Path| {
+            let mut name = from.as_os_str().to_owned();
+            name.push(".archive");
+            PathBuf::from(name)
+        };
+        for file in [
+            path.clone(),
+            crate::storage::previous_checkpoint(&path),
+            crate::campaign::rivals_path(&path),
+        ] {
+            if file.exists() {
+                std::fs::rename(&file, archive(&file))
+                    .map_err(|error| format!("{}: {error}", file.display()))?;
+            }
+        }
+        Ok(archive(&path))
+    }
+
     pub(crate) fn save_on_close(&mut self) {
         self.save_at_exit = true;
     }
