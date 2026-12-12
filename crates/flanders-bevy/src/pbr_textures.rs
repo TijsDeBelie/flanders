@@ -1,0 +1,613 @@
+//! Photo-scanned PBR texture sets for the High and Ultra presets.
+//!
+//! The browser paints its building textures at 256–512 pixels on a canvas.
+//! When `web/tools/bevy-textures.mjs` has put Poly Haven's CC0 sets in
+//! `assets/textures`, High swaps them in at 1024 pixels and Ultra at 2048:
+//! albedo, normal map and the packed occlusion/roughness/metal map, which feeds
+//! both Bevy's occlusion and metallic-roughness slots. Each set is recoloured
+//! to the average colour of the painted texture it replaces, so the village
+//! keeps its palette and gains the detail of real stone, brick and thatch.
+//! Low and Medium keep the painted textures, as the browser draws them.
+
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use bevy::{
+    asset::{AssetEvent, LoadState},
+    image::{ImageLoaderSettings, ImageSampler},
+    math::Affine2,
+    prelude::*,
+};
+
+use crate::{building_surfaces::BuildingMaterial, graphics::Quality, scene::Graphics};
+
+/// A painted texture with a photo replacement: its name in the model library, the
+/// set's folder, how many times the photo repeats over one painted tile, and whether
+/// it must turn a quarter so planks and rows run the painted way.
+struct SetSpec {
+    name: &'static str,
+    scale: f32,
+    turn: bool,
+}
+
+const SETS: &[SetSpec] = &[
+    SetSpec {
+        name: "stone",
+        scale: 0.45,
+        turn: false,
+    },
+    SetSpec {
+        name: "darkstone",
+        scale: 0.4,
+        turn: false,
+    },
+    SetSpec {
+        name: "brick",
+        scale: 0.4,
+        turn: false,
+    },
+    SetSpec {
+        name: "cobble",
+        scale: 1.0,
+        turn: false,
+    },
+    SetSpec {
+        name: "wood",
+        scale: 0.67,
+        turn: false,
+    },
+    SetSpec {
+        name: "darkwood",
+        scale: 0.85,
+        turn: true,
+    },
+    SetSpec {
+        name: "thatch",
+        scale: 0.5,
+        turn: false,
+    },
+    SetSpec {
+        name: "tile",
+        scale: 0.5,
+        turn: false,
+    },
+    SetSpec {
+        name: "slate",
+        scale: 0.3,
+        turn: false,
+    },
+    SetSpec {
+        name: "plaster",
+        scale: 0.5,
+        turn: false,
+    },
+    SetSpec {
+        name: "mud",
+        scale: 0.5,
+        turn: false,
+    },
+];
+
+const MAPS: [&str; 3] = ["albedo", "normal", "arm"];
+
+/// Where the game's assets are on disk.
+#[derive(Resource, Clone)]
+pub(crate) struct AssetDirectory(pub PathBuf);
+
+/// The loaded photo sets and the material changes made with them.
+#[derive(Resource, Default)]
+struct PhotoSets {
+    loading: Vec<(usize, [Handle<Image>; 3])>,
+    /// Painted base-colour texture → set index, once the model library is known.
+    painted: HashMap<AssetId<Image>, usize>,
+    /// Processed sets by (set, edge length).
+    ready: HashMap<(usize, u32), [Handle<Image>; 3]>,
+    /// The painted textures each changed material had before.
+    originals: HashMap<AssetId<BuildingMaterial>, Original>,
+    applied: Option<u32>,
+    /// The ground's grass, earth and rock layers, each as albedo, normal and arm.
+    ground: Option<[[Handle<Image>; 3]; 3]>,
+    /// The ground layers stacked into arrays, by edge length.
+    ground_ready: HashMap<u32, [Handle<Image>; 3]>,
+    ground_applied: Option<Option<u32>>,
+}
+
+#[derive(Clone)]
+struct Original {
+    set: usize,
+    normal: Option<Handle<Image>>,
+    base: Handle<Image>,
+    uv: Affine2,
+}
+
+pub(crate) struct PbrTexturesPlugin;
+
+impl Plugin for PbrTexturesPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PhotoSets>()
+            .add_systems(Startup, load_sets)
+            .add_systems(PostUpdate, ((find_painted, apply).chain(), apply_ground));
+    }
+}
+
+fn load_sets(
+    server: Res<AssetServer>,
+    directory: Option<Res<AssetDirectory>>,
+    graphics: Res<Graphics>,
+    mut sets: ResMut<PhotoSets>,
+) {
+    let Some(directory) = directory else { return };
+    if graphics.software {
+        return;
+    }
+    let load = |name: &str| -> Option<[Handle<Image>; 3]> {
+        let folder = directory.0.join("textures").join(name);
+        if !MAPS
+            .iter()
+            .all(|map| folder.join(format!("{map}.jpg")).is_file())
+        {
+            return None;
+        }
+        Some(MAPS.map(|map| {
+            let srgb = map == "albedo";
+            server
+                .load_builder()
+                .with_settings(move |settings: &mut ImageLoaderSettings| {
+                    settings.is_srgb = srgb;
+                })
+                .load(format!("textures/{name}/{map}.jpg"))
+        }))
+    };
+    for (index, spec) in SETS.iter().enumerate() {
+        if let Some(handles) = load(spec.name) {
+            sets.loading.push((index, handles));
+        }
+    }
+    let ground = crate::ground_material::PHOTO_LAYERS.map(load);
+    if ground.iter().all(Option::is_some) {
+        sets.ground = Some(ground.map(|layer| layer.expect("checked above")));
+    }
+    if !sets.loading.is_empty() {
+        info!("Loading {} photo texture sets", sets.loading.len());
+    }
+}
+
+/// Names the model library's textures from its glTF header, and so finds the painted
+/// textures that have a photo set.
+fn find_painted(
+    library: Option<Res<crate::scene::ModelLibrary>>,
+    directory: Option<Res<AssetDirectory>>,
+    gltfs: Res<Assets<Gltf>>,
+    materials: Res<Assets<bevy::gltf::GltfMaterial>>,
+    mut sets: ResMut<PhotoSets>,
+    mut done: Local<bool>,
+) {
+    if *done || sets.loading.is_empty() {
+        return;
+    }
+    let (Some(library), Some(directory)) = (library, directory) else {
+        return;
+    };
+    let Some(gltf) = gltfs.get(&library.0) else {
+        return;
+    };
+    *done = true;
+    let names = match texture_names(&directory.0.join(crate::scene::MODEL_LIBRARY)) {
+        Ok(names) => names,
+        Err(error) => {
+            warn!("Could not read the model library's texture names: {error}");
+            return;
+        }
+    };
+    for handle in &gltf.materials {
+        let Some(texture) = materials
+            .get(handle)
+            .and_then(|material| material.base_color_texture.as_ref())
+        else {
+            continue;
+        };
+        let Some(index) = texture
+            .path()
+            .and_then(|path| path.label().map(str::to_owned))
+            .and_then(|label| label.strip_prefix("Texture")?.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        if let Some(set) = names
+            .get(index)
+            .and_then(|name| SETS.iter().position(|spec| spec.name == name))
+        {
+            sets.painted.insert(texture.id(), set);
+        }
+    }
+}
+
+/// The `name` of each texture in a binary glTF file, by index.
+fn texture_names(path: &Path) -> Result<Vec<String>, String> {
+    let mut file = File::open(path).map_err(|error| error.to_string())?;
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header)
+        .map_err(|error| error.to_string())?;
+    if &header[..4] != b"glTF" || &header[16..20] != b"JSON" {
+        return Err("not a binary glTF file".into());
+    }
+    let length = u32::from_le_bytes(header[12..16].try_into().expect("four bytes")) as usize;
+    let mut json = vec![0; length];
+    file.read_exact(&mut json)
+        .map_err(|error| error.to_string())?;
+    let document: serde_json::Value =
+        serde_json::from_slice(&json).map_err(|error| error.to_string())?;
+    Ok(document["textures"]
+        .as_array()
+        .map(|textures| {
+            textures
+                .iter()
+                .map(|texture| texture["name"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// The edge length the photo sets are drawn at for a preset, or `None` for the painted look.
+fn resolution(quality: Quality, graphics: &Graphics) -> Option<u32> {
+    match quality {
+        _ if graphics.software => None,
+        Quality::High => Some(1024),
+        Quality::Ultra => Some(2048),
+        Quality::Low | Quality::Medium => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply(
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    server: Res<AssetServer>,
+    mut sets: ResMut<PhotoSets>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<BuildingMaterial>>,
+    mut added: MessageReader<AssetEvent<BuildingMaterial>>,
+    mut pending: Local<bool>,
+) {
+    let new_materials = added
+        .read()
+        .any(|event| matches!(event, AssetEvent::Added { .. }));
+    *pending |= new_materials;
+    let wanted = resolution(*quality, &graphics);
+    if sets.painted.is_empty() || (!*pending && !quality.is_changed() && sets.applied == wanted) {
+        return;
+    }
+    if wanted.is_some()
+        && sets.loading.iter().any(|(_, handles)| {
+            handles.iter().any(|handle| {
+                matches!(
+                    server.load_state(handle),
+                    LoadState::Loading | LoadState::NotLoaded
+                )
+            })
+        })
+    {
+        return;
+    }
+    *pending = false;
+    if let Some(size) = wanted {
+        process(&mut sets, &mut images, size);
+    }
+    let sets = &mut *sets;
+    for (id, material) in materials.iter_mut() {
+        let original = match sets.originals.get(&id) {
+            Some(original) => original.clone(),
+            None => {
+                let Some(set) = material
+                    .base
+                    .base_color_texture
+                    .as_ref()
+                    .and_then(|texture| sets.painted.get(&texture.id()))
+                else {
+                    continue;
+                };
+                let original = Original {
+                    set: *set,
+                    normal: material.base.normal_map_texture.clone(),
+                    base: material
+                        .base
+                        .base_color_texture
+                        .clone()
+                        .expect("checked above"),
+                    uv: material.base.uv_transform,
+                };
+                sets.originals.insert(id, original.clone());
+                original
+            }
+        };
+        let photo = wanted.and_then(|size| sets.ready.get(&(original.set, size)));
+        let base = &mut material.base;
+        match photo {
+            Some([albedo, normal, arm]) => {
+                let spec = &SETS[original.set];
+                let turn = if spec.turn {
+                    Affine2::from_angle(std::f32::consts::FRAC_PI_2)
+                } else {
+                    Affine2::IDENTITY
+                };
+                base.base_color_texture = Some(albedo.clone());
+                base.normal_map_texture = Some(normal.clone());
+                base.metallic_roughness_texture = Some(arm.clone());
+                base.occlusion_texture = Some(arm.clone());
+                base.uv_transform =
+                    original.uv * Affine2::from_scale(Vec2::splat(spec.scale)) * turn;
+            }
+            None => {
+                base.base_color_texture = Some(original.base.clone());
+                base.normal_map_texture = original.normal.clone();
+                base.metallic_roughness_texture = None;
+                base.occlusion_texture = None;
+                base.uv_transform = original.uv;
+            }
+        }
+    }
+    sets.applied = wanted;
+}
+
+fn loaded(server: &AssetServer, handles: &[Handle<Image>]) -> bool {
+    handles.iter().all(|handle| {
+        !matches!(
+            server.load_state(handle),
+            LoadState::Loading | LoadState::NotLoaded
+        )
+    })
+}
+
+/// Puts the photo ground layers on the terrain for High and Ultra.
+fn apply_ground(
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    server: Res<AssetServer>,
+    blank: Res<crate::ground_material::BlankLayers>,
+    mut sets: ResMut<PhotoSets>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<crate::ground_material::GroundMaterial>>,
+    mut added: MessageReader<AssetEvent<crate::ground_material::GroundMaterial>>,
+) {
+    let new = added
+        .read()
+        .any(|event| matches!(event, AssetEvent::Added { .. }));
+    let Some(layers) = sets.ground.clone() else {
+        return;
+    };
+    let wanted = resolution(*quality, &graphics);
+    if !new && sets.ground_applied == Some(wanted) {
+        return;
+    }
+    if wanted.is_some() && !loaded(&server, layers.as_flattened()) {
+        return;
+    }
+    let photos = match wanted {
+        Some(size) => {
+            if !sets.ground_ready.contains_key(&size) {
+                match ground_arrays(&layers, &mut images, size) {
+                    Some(arrays) => {
+                        sets.ground_ready.insert(size, arrays);
+                    }
+                    None => {
+                        warn!("The photo ground layers could not be prepared");
+                        sets.ground = None;
+                        return;
+                    }
+                }
+            }
+            sets.ground_ready.get(&size).cloned()
+        }
+        None => None,
+    };
+    for (_, material) in materials.iter_mut() {
+        material.extension.set_photos(photos.clone(), &blank);
+    }
+    sets.ground_applied = Some(wanted);
+}
+
+/// Stacks the three ground layers of each map into one mipmapped array texture.
+/// The albedo is recoloured to a neutral mid grey on average, so the photos add
+/// detail without changing the colours the map gives each patch of ground.
+fn ground_arrays(
+    layers: &[[Handle<Image>; 3]; 3],
+    images: &mut Assets<Image>,
+    size: u32,
+) -> Option<[Handle<Image>; 3]> {
+    let kinds = [
+        crate::building_textures::Kind::Colour,
+        crate::building_textures::Kind::Normal,
+        crate::building_textures::Kind::Data,
+    ];
+    let mut arrays = Vec::new();
+    for (map, kind) in kinds.into_iter().enumerate() {
+        let mut stacked: Option<Image> = None;
+        for layer in layers {
+            let mut image = images.get(&layer[map])?.clone();
+            if map == 0 {
+                let mean = mean_linear(&image)?;
+                recolour(&mut image, Vec3::splat(0.214) / mean.max(Vec3::splat(1e-4)));
+            }
+            if !crate::building_textures::mipmapped_at(&mut image, kind, size) {
+                return None;
+            }
+            match &mut stacked {
+                None => stacked = Some(image),
+                Some(array) => {
+                    let same = array.texture_descriptor.size.width
+                        == image.texture_descriptor.size.width
+                        && array.texture_descriptor.size.height
+                            == image.texture_descriptor.size.height
+                        && array.texture_descriptor.mip_level_count
+                            == image.texture_descriptor.mip_level_count
+                        && array.texture_descriptor.format == image.texture_descriptor.format;
+                    if !same {
+                        return None;
+                    }
+                    // Layer-major order: each layer's whole mip chain follows the last.
+                    array.data.as_mut()?.extend_from_slice(image.data.as_ref()?);
+                    array.texture_descriptor.size.depth_or_array_layers += 1;
+                }
+            }
+        }
+        let mut array = stacked?;
+        array.texture_view_descriptor =
+            Some(bevy::render::render_resource::TextureViewDescriptor {
+                dimension: Some(bevy::render::render_resource::TextureViewDimension::D2Array),
+                ..default()
+            });
+        let mut sampler = bevy::image::ImageSamplerDescriptor {
+            address_mode_u: bevy::image::ImageAddressMode::Repeat,
+            address_mode_v: bevy::image::ImageAddressMode::Repeat,
+            ..bevy::image::ImageSamplerDescriptor::linear()
+        };
+        sampler.set_anisotropic_filter(16);
+        array.sampler = ImageSampler::Descriptor(sampler);
+        arrays.push(images.add(array));
+    }
+    arrays.try_into().ok()
+}
+
+/// Recolours, scales and mipmaps each loaded set for one edge length.
+fn process(sets: &mut PhotoSets, images: &mut Assets<Image>, size: u32) {
+    let painted_means: HashMap<usize, Vec3> = sets
+        .painted
+        .iter()
+        .filter_map(|(id, set)| Some((*set, mean_linear(images.get(*id)?)?)))
+        .collect();
+    let loading = sets.loading.clone();
+    for (set, handles) in loading {
+        if sets.ready.contains_key(&(set, size)) {
+            continue;
+        }
+        let Some(sources) = handles
+            .iter()
+            .map(|handle| images.get(handle).cloned())
+            .collect::<Option<Vec<_>>>()
+        else {
+            warn!("Could not load the {} photo texture set", SETS[set].name);
+            continue;
+        };
+        let [mut albedo, mut normal, mut arm]: [Image; 3] =
+            sources.try_into().expect("three maps per set");
+        if let (Some(target), Some(photo)) = (painted_means.get(&set), mean_linear(&albedo)) {
+            recolour(&mut albedo, *target / photo.max(Vec3::splat(1e-4)));
+        }
+        let mut ok = true;
+        for (image, kind) in [
+            (&mut albedo, crate::building_textures::Kind::Colour),
+            (&mut normal, crate::building_textures::Kind::Normal),
+            (&mut arm, crate::building_textures::Kind::Data),
+        ] {
+            ok &= crate::building_textures::mipmapped_at(image, kind, size);
+            image.sampler = ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+                address_mode_u: bevy::image::ImageAddressMode::Repeat,
+                address_mode_v: bevy::image::ImageAddressMode::Repeat,
+                ..bevy::image::ImageSamplerDescriptor::linear()
+            });
+            if let ImageSampler::Descriptor(sampler) = &mut image.sampler {
+                sampler.set_anisotropic_filter(16);
+            }
+        }
+        if !ok {
+            warn!(
+                "The {} photo texture set has an unexpected format",
+                SETS[set].name
+            );
+            continue;
+        }
+        sets.ready.insert(
+            (set, size),
+            [images.add(albedo), images.add(normal), images.add(arm)],
+        );
+    }
+}
+
+fn srgb_to_linear(code: u8) -> f32 {
+    let value = f32::from(code) / 255.0;
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(value: f32) -> u8 {
+    let value = value.clamp(0.0, 1.0);
+    let code = if value <= 0.003_130_8 {
+        12.92 * value
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    };
+    (code * 255.0).round() as u8
+}
+
+/// Average linear colour of the base level of an RGBA8 sRGB image.
+fn mean_linear(image: &Image) -> Option<Vec3> {
+    let size = image.texture_descriptor.size;
+    let texels = (size.width * size.height) as usize;
+    let data = image.data.as_ref()?.get(..texels * 4)?;
+    if texels == 0 {
+        return None;
+    }
+    let table: [f32; 256] = std::array::from_fn(|code| srgb_to_linear(code as u8));
+    let sum = data.chunks_exact(4).fold(Vec3::ZERO, |sum, texel| {
+        sum + Vec3::new(
+            table[texel[0] as usize],
+            table[texel[1] as usize],
+            table[texel[2] as usize],
+        )
+    });
+    Some(sum / texels as f32)
+}
+
+/// Multiplies an sRGB image's linear colour by `gain`.
+fn recolour(image: &mut Image, gain: Vec3) {
+    let gain = gain.clamp(Vec3::splat(0.2), Vec3::splat(5.0));
+    let tables: [[u8; 256]; 3] = std::array::from_fn(|channel| {
+        std::array::from_fn(|code| linear_to_srgb(srgb_to_linear(code as u8) * gain[channel]))
+    });
+    if let Some(data) = image.data.as_mut() {
+        for texel in data.chunks_exact_mut(4) {
+            for channel in 0..3 {
+                texel[channel] = tables[channel][texel[channel] as usize];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_conversions_round_trip() {
+        for code in [0u8, 1, 12, 100, 187, 255] {
+            assert_eq!(linear_to_srgb(srgb_to_linear(code)), code);
+        }
+    }
+
+    #[test]
+    fn every_set_has_a_painted_counterpart() {
+        let painted = include_str!("../../../web/src/render/painted.ts");
+        for spec in SETS {
+            assert!(
+                painted.contains(&format!("finish(p, '{}'", spec.name)),
+                "{} is not a painted texture",
+                spec.name
+            );
+        }
+        let tool = include_str!("../../../web/tools/bevy-textures.mjs");
+        for spec in SETS {
+            assert!(
+                tool.contains(&format!("  {}: '", spec.name)),
+                "{}",
+                spec.name
+            );
+        }
+    }
+}

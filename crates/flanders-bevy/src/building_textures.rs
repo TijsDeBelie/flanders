@@ -62,6 +62,46 @@ pub(crate) fn prepare_normal_map(image: &mut Image) {
     prepare_image(image, Filter::Normal);
 }
 
+/// What a texture holds, for filtering its mipmaps.
+#[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    Colour,
+    Normal,
+    Data,
+}
+
+/// Builds the mip chain of an RGBA8 texture and drops the levels above `size`
+/// pixels, so a 2K photo can be drawn at 1K with the same filtering as its mips.
+pub(crate) fn mipmapped_at(image: &mut Image, kind: Kind, size: u32) -> bool {
+    let filter = match kind {
+        Kind::Colour if image.texture_descriptor.format.is_srgb() => Filter::Srgb,
+        Kind::Normal => Filter::Normal,
+        _ => Filter::Linear,
+    };
+    if !prepare_image(image, filter) {
+        return false;
+    }
+    let descriptor = &mut image.texture_descriptor;
+    let (mut width, mut height) = (descriptor.size.width, descriptor.size.height);
+    let mut skip = 0;
+    let mut levels = descriptor.mip_level_count;
+    while width.max(height) > size && levels > 1 {
+        skip += (width * height * 4) as usize;
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+        levels -= 1;
+    }
+    if skip > 0 {
+        descriptor.size.width = width;
+        descriptor.size.height = height;
+        descriptor.mip_level_count = levels;
+        if let Some(data) = image.data.as_mut() {
+            data.drain(..skip);
+        }
+    }
+    true
+}
+
 fn prepare_image(image: &mut Image, filter: Filter) -> bool {
     let descriptor = &image.texture_descriptor;
     if descriptor.dimension != TextureDimension::D2

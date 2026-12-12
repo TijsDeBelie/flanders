@@ -5,14 +5,32 @@
 //! renderer's extra effects: ambient occlusion, contact shadows, a soft glow on
 //! the brightest light, sharper anti-aliasing, shadow cascades that follow the
 //! camera out to map height, and (Ultra) a gentle miniature depth of field.
+//!
+//! High and Ultra also leave the browser's look behind for Bevy's physically
+//! based lighting: the sky is Bevy's scattering atmosphere, the sun and moon
+//! shine at real illuminance through a camera exposure, the atmosphere lights
+//! every surface as an environment map (blue from above, warm round the sun,
+//! reflected in still water), and Bevy's filmic tonemapper replaces the
+//! browser's colour grade. Ultra adds volumetric fog with light shafts.
 
 use std::{fs, path::PathBuf};
 
 use bevy::{
     anti_alias::smaa::{Smaa, SmaaPreset},
-    core_pipeline::prepass::{DepthPrepass, NormalPrepass},
-    light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap},
-    pbr::{ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
+    camera::Exposure,
+    core_pipeline::{
+        prepass::{DepthPrepass, NormalPrepass},
+        tonemapping::{DebandDither, Tonemapping},
+    },
+    light::{
+        Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfig, CascadeShadowConfigBuilder,
+        DirectionalLightShadowMap, EnvironmentMapLight, FogVolume, GeneratedEnvironmentMapLight,
+        SunDisk, VolumetricFog, VolumetricLight, atmosphere::ScatteringMedium,
+    },
+    pbr::{
+        AtmosphereSettings, ContactShadows, ScreenSpaceAmbientOcclusion,
+        ScreenSpaceAmbientOcclusionQualityLevel,
+    },
     post_process::{
         bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
         dof::{DepthOfField, DepthOfFieldMode},
@@ -21,7 +39,19 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{camera::Orbit, scene::Graphics, ui_fonts::UiFonts};
+use crate::{camera::Orbit, colour_grade::SceneExposure, scene::Graphics, ui_fonts::UiFonts};
+
+/// Whether the scene is lit with Bevy's physical sky (High and Ultra) rather than the browser's look.
+#[derive(Resource, Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct PhysicalSky(pub bool);
+
+/// Camera exposure (EV100) by day and by night under the physical sky.
+pub(crate) const DAY_EV100: f32 = 13.0;
+pub(crate) const NIGHT_EV100: f32 = 8.6;
+
+/// The ground haze that the light shafts of Ultra shine through.
+#[derive(Component)]
+struct GroundHaze;
 
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -113,16 +143,19 @@ pub struct GraphicsPlugin;
 
 impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostStartup, apply_quality).add_systems(
-            Update,
-            (
-                cycle_quality,
-                apply_quality.run_if(resource_changed::<Quality>),
-                follow_camera,
-                fade_notice,
-            )
-                .chain(),
-        );
+        app.init_resource::<PhysicalSky>()
+            .add_systems(Startup, spawn_atmosphere)
+            .add_systems(PostStartup, apply_quality)
+            .add_systems(
+                Update,
+                (
+                    cycle_quality,
+                    apply_quality.run_if(resource_changed::<Quality>),
+                    follow_camera,
+                    fade_notice,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -180,14 +213,38 @@ fn fade_notice(
     }
 }
 
+/// The planet's atmosphere. It is only drawn for cameras that carry `AtmosphereSettings`.
+fn spawn_atmosphere(mut commands: Commands, mut media: ResMut<Assets<ScatteringMedium>>) {
+    let medium = media.add(ScatteringMedium::earth(256, 256));
+    commands.spawn(Atmosphere {
+        // Flanders' fields and woods are darker than the planet-wide default.
+        ground_albedo: Vec3::new(0.18, 0.22, 0.14),
+        ..Atmosphere::earth(medium)
+    });
+    // A layer of haze over the map for the light shafts of Ultra; thin until the weather thickens it.
+    // The village is drawn round the origin and the camera sees 1600 units at most.
+    let size = Vec2::splat(3200.0);
+    commands.spawn((
+        GroundHaze,
+        FogVolume {
+            density_factor: 0.0,
+            ..default()
+        },
+        Transform::from_xyz(0.0, 30.0, 0.0).with_scale(Vec3::new(size.x, 70.0, size.y)),
+        Visibility::Hidden,
+    ));
+}
+
 /// Adds or removes the camera and light components for the current preset.
 fn apply_quality(
     mut commands: Commands,
     graphics: Res<Graphics>,
     quality: Res<Quality>,
+    mut physical: ResMut<PhysicalSky>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
     cameras: Query<Entity, With<Camera3d>>,
-    mut lights: Query<&mut DirectionalLight>,
+    mut lights: Query<(Entity, &mut DirectionalLight)>,
+    mut haze: Query<&mut Visibility, With<GroundHaze>>,
 ) {
     let quality = if graphics.software {
         Quality::Low
@@ -198,12 +255,69 @@ fn apply_quality(
     if shadows > 0 {
         shadow_map.size = shadows;
     }
-    for mut light in &mut lights {
+    let sky = quality.enhanced();
+    let shafts = quality == Quality::Ultra;
+    physical.set_if_neq(PhysicalSky(sky));
+    for (entity, mut light) in &mut lights {
         light.shadow_maps_enabled = shadows > 0;
         light.contact_shadows_enabled = quality.enhanced();
+        let mut entity = commands.entity(entity);
+        if sky {
+            entity.insert(SunDisk::EARTH);
+        } else {
+            entity.remove::<SunDisk>();
+        }
+        if shafts {
+            entity.insert(VolumetricLight);
+        } else {
+            entity.remove::<VolumetricLight>();
+        }
+    }
+    for mut visibility in &mut haze {
+        *visibility = if shafts {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
     }
     for camera in &cameras {
         let mut camera = commands.entity(camera);
+        if sky {
+            camera.remove::<SceneExposure>().insert((
+                AtmosphereSettings {
+                    // The map is a few kilometres across at most; spend the slices where the town is.
+                    aerial_view_lut_max_distance: 6_000.0,
+                    ..default()
+                },
+                AtmosphereEnvironmentMapLight::default(),
+                Exposure { ev100: DAY_EV100 },
+                Tonemapping::TonyMcMapface,
+                DebandDither::Enabled,
+            ));
+        } else {
+            camera
+                .remove::<(
+                    AtmosphereSettings,
+                    AtmosphereEnvironmentMapLight,
+                    GeneratedEnvironmentMapLight,
+                    EnvironmentMapLight,
+                    Exposure,
+                )>()
+                .insert((
+                    SceneExposure::from_night(0.0),
+                    Tonemapping::None,
+                    DebandDither::Disabled,
+                ));
+        }
+        if shafts {
+            camera.insert(VolumetricFog {
+                ambient_intensity: 0.0,
+                step_count: 48,
+                ..default()
+            });
+        } else {
+            camera.remove::<VolumetricFog>();
+        }
         if quality.enhanced() {
             camera.insert((
                 Msaa::Off,

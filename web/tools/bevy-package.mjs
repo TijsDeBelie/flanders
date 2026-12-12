@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { constants } from 'node:fs';
 import {
-  access, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile,
+  access, copyFile, cp, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile,
 } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { checkModelLibrary } from './bevy-model-library.mjs';
@@ -50,6 +50,14 @@ try {
         '',
       ].join('\n')),
     ]);
+    // The photo texture sets from bevy-textures.mjs, when they sit beside the model library.
+    const textures = join(dirname(resolve(models)), 'textures');
+    if (await stat(textures).then(entry => entry.isDirectory(), () => false)) {
+      await cp(textures, join(payload, 'assets', 'textures'), {
+        recursive: true,
+        filter: source => !source.endsWith('.part'),
+      });
+    }
     for (const license of await readdir(licenseDirectory)) {
       if (license.endsWith('-OFL.txt')) {
         await copyFile(new URL(license, licenseDirectory), join(payload, 'licenses', license));

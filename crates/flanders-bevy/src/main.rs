@@ -22,6 +22,7 @@ mod menu;
 mod minimap;
 mod news;
 mod orders;
+mod pbr_textures;
 mod peer;
 mod projectiles;
 mod rain;
@@ -503,6 +504,7 @@ fn run() -> Result<(), String> {
         .insert_resource(camera::CameraSmoothing(!options.no_camera_smoothing))
         .insert_resource(camera::StartZoom(options.zoom))
         .insert_resource(audio::StartMuted(options.mute))
+        .insert_resource(pbr_textures::AssetDirectory(assets.clone()))
         .insert_resource(options.panel.unwrap_or_default())
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .insert_resource(atmosphere::noon_ambient())
@@ -539,6 +541,7 @@ fn run() -> Result<(), String> {
             goals::GoalsPlugin,
             menu::MenuPlugin,
         ))
+        .add_plugins(pbr_textures::PbrTexturesPlugin)
         .add_plugins((
             ground_material::GroundMaterialPlugin,
             atmosphere::AtmospherePlugin,

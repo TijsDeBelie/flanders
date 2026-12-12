@@ -1,11 +1,22 @@
 use bevy::{
+    camera::Exposure,
+    light::{FogVolume, SunDisk},
     pbr::{DistanceFog, FogFalloff},
     prelude::*,
     render::storage::ShaderBuffer,
     shader::load_shader_library,
 };
 
-use crate::{colour_grade::SceneExposure, session::Session};
+use crate::{
+    colour_grade::SceneExposure,
+    graphics::{DAY_EV100, NIGHT_EV100, PhysicalSky},
+    session::Session,
+};
+
+/// Direct sunlight above the atmosphere, in lux, for the physical sky.
+const SUNLIGHT: f32 = 128_000.0;
+/// Moonlight for the physical sky. Far brighter than a real moon, so a night village stays playable.
+const MOONLIGHT: f32 = 2_400.0;
 
 const DAY: u64 = 240;
 const SEASON: u64 = 10 * DAY;
@@ -137,14 +148,18 @@ struct WeatherState {
     cloud_light: f32,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn weather(
     session: Option<NonSend<Session>>,
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
+    physical: Res<PhysicalSky>,
     mut state: ResMut<WeatherState>,
-    mut light: Single<(&mut DirectionalLight, &mut Transform)>,
+    mut light: Single<(&mut DirectionalLight, &mut Transform, Option<&mut SunDisk>)>,
     mut fog: Single<&mut DistanceFog>,
-    mut exposure: Single<&mut SceneExposure>,
+    mut grade: Query<&mut SceneExposure>,
+    mut exposure: Query<&mut Exposure>,
+    mut haze: Query<&mut FogVolume>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut clear: ResMut<ClearColor>,
     mut backdrop: ResMut<crate::sky::SkyLight>,
@@ -162,9 +177,10 @@ fn weather(
     state.autumn = autumn(tick);
     let wet_rate = if rain > state.wetness { 0.35 } else { 0.02 };
     state.wetness += (rain - state.wetness) * (time.delta_secs() * wet_rate).clamp(0.0, 1.0);
-    if state
-        .phase
-        .is_some_and(|previous| (previous - phase).abs() < 0.0008)
+    if !physical.is_changed()
+        && state
+            .phase
+            .is_some_and(|previous| (previous - phase).abs() < 0.0008)
         && (state.rain - rain).abs() < 0.01
         && (rain != 0.0 || state.rain == 0.0)
     {
@@ -181,10 +197,46 @@ fn weather(
         sky,
     } = sun_at(phase);
     state.cloud_light = 1.0 - night;
-    **exposure = SceneExposure::from_night(night);
-    light.0.color = color(daylight);
-    light.0.illuminance = (NOON_SUN - warm * 3_900.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
-    *light.1 = Transform::from_translation(ray).looking_at(Vec3::ZERO, Vec3::Y);
+    for mut grade in &mut grade {
+        *grade = SceneExposure::from_night(night);
+    }
+    if physical.0 {
+        // Bevy's atmosphere reddens and dims a low sun by itself, so the light stays white
+        // at real strength. Once the sun is well below the horizon the moon takes over,
+        // opposite it in the sky; the swap happens while both are dark.
+        let sun_up = smooth(-0.07, 0.03, sky_sun.y);
+        let (toward, illuminance, tint) = if sky_sun.y > -0.07 {
+            (sky_sun, SUNLIGHT * sun_up * (1.0 - 0.8 * rain), Vec3::ONE)
+        } else {
+            let moon_up = smooth(-0.07, -0.25, sky_sun.y);
+            (
+                -sky_sun,
+                MOONLIGHT * moon_up * (1.0 - 0.6 * rain),
+                Vec3::new(0.78, 0.86, 1.0),
+            )
+        };
+        light.0.color = color(tint);
+        light.0.illuminance = illuminance;
+        if let Some(disk) = light.2.as_mut() {
+            // The star layer paints the moon; the atmosphere only draws the sun's disc.
+            disk.intensity = if sky_sun.y > -0.07 { 1.0 } else { 0.0 };
+        }
+        *light.1 = Transform::from_translation(toward).looking_at(Vec3::ZERO, Vec3::Y);
+        for mut exposure in &mut exposure {
+            exposure.ev100 = DAY_EV100.lerp(NIGHT_EV100, night) - 1.3 * rain;
+        }
+        // Morning mist after sunrise, and rain, thicken the haze the light shafts shine through.
+        let mist = smooth(0.2, 0.26, phase) * (1.0 - smooth(0.3, 0.42, phase));
+        for mut volume in &mut haze {
+            volume.density_factor = 0.0008 + 0.006 * mist + 0.01 * rain;
+            volume.fog_color = color(Vec3::new(1.0, 0.97, 0.92).lerp(Vec3::splat(0.85), rain));
+        }
+    } else {
+        light.0.color = color(daylight);
+        light.0.illuminance =
+            (NOON_SUN - warm * 3_900.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
+        *light.1 = Transform::from_translation(ray).looking_at(Vec3::ZERO, Vec3::Y);
+    }
     let night_fog = Vec3::new(0.04, 0.06, 0.13);
     let haze = Vec3::new(0.58 + warm * 0.2, 0.67 - warm * 0.1, 0.78 - warm * 0.2)
         .lerp(night_fog, night)
@@ -192,14 +244,22 @@ fn weather(
             Vec3::new(0.52, 0.55, 0.58).lerp(night_fog, night),
             0.65 * rain,
         );
-    *backdrop = crate::sky::SkyLight::new(sky_sun, ray, night, haze, rain);
+    let moon = if physical.0 { -sky_sun } else { ray };
+    *backdrop = crate::sky::SkyLight::new(sky_sun, moon, night, haze, rain);
     fog.color = color(haze);
+    // The physical sky adds its own aerial perspective, so its haze is lighter.
+    let haze_scale = if physical.0 { 0.55 } else { 1.0 };
     fog.falloff = FogFalloff::ExponentialSquared {
-        density: 0.0016 + 0.0042 * rain,
+        density: (0.0016 + 0.0042 * rain) * haze_scale,
     };
     ambient.color = color(sky);
-    // The browser's sky environment and hemisphere light fill the faces turned away from the sun.
-    ambient.brightness = NOON_SKY.lerp(100.0, night) * (1.0 - 0.15 * rain);
+    ambient.brightness = if physical.0 {
+        // The atmosphere's environment light does this job; keep a little fill for the darkest corners.
+        60.0
+    } else {
+        // The browser's sky environment and hemisphere light fill the faces turned away from the sun.
+        NOON_SKY.lerp(100.0, night) * (1.0 - 0.15 * rain)
+    };
     clear.0 = fog.color;
 }
 

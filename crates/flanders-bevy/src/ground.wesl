@@ -15,6 +15,44 @@ var detail_sampler: sampler;
 var<uniform> map_offset: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103)
 var<storage, read> climate: array<vec4<f32>, 2>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104)
+var photo_albedo: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105)
+var photo_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106)
+var photo_normal: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107)
+var photo_arm: texture_2d_array<f32>;
+
+struct Photo {
+    albedo: vec3<f32>,
+    normal: vec3<f32>,
+    arm: vec3<f32>,
+}
+
+// One photo layer at two scales: close up the fine scan, further out a larger
+// repeat, so neither the tiling nor a blur shows at map height.
+fn photo_layer(uv: vec2<f32>, layer: u32, far: f32) -> Photo {
+    let near_uv = uv * 0.32;
+    let far_uv = uv * 0.071 + vec2(0.37, 0.11);
+    var result: Photo;
+    result.albedo = mix(
+        textureSample(photo_albedo, photo_sampler, near_uv, layer).rgb,
+        textureSample(photo_albedo, photo_sampler, far_uv, layer).rgb,
+        far,
+    );
+    result.normal = mix(
+        textureSample(photo_normal, photo_sampler, near_uv, layer).xyz,
+        textureSample(photo_normal, photo_sampler, far_uv, layer).xyz,
+        far,
+    ) * 2.0 - vec3(1.0);
+    result.arm = mix(
+        textureSample(photo_arm, photo_sampler, near_uv, layer).rgb,
+        textureSample(photo_arm, photo_sampler, far_uv, layer).rgb,
+        far,
+    );
+    return result;
+}
 
 @fragment
 fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
@@ -54,7 +92,32 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let snow = climate[0].w;
     let wet = climate[1].x;
     let upward = pbr.N.y;
-    if bump > 0.0 && dot(surface_x, surface_x) > 1e-14 && dot(surface_y, surface_y) > 1e-14 {
+    let photos = map_offset.z > 0.5;
+    if photos {
+        // High and Ultra: scanned grass, earth and rock, weighted by the terrain's own
+        // colour and slope. The layers are recoloured to mid grey when loaded, so they
+        // add detail without changing the map's palette.
+        let far = smoothstep(18.0, 90.0, range);
+        let steep = 1.0 - smoothstep(0.62, 0.86, upward);
+        let w_grass = grass * (1.0 - steep);
+        let w_rock = steep;
+        let w_earth = max(1.0 - w_grass - w_rock, 0.0);
+        let total = w_grass + w_earth + w_rock;
+        let g = photo_layer(ground, 0u, far);
+        let e = photo_layer(ground, 1u, far);
+        let r = photo_layer(ground, 2u, far);
+        let albedo = (g.albedo * w_grass + e.albedo * w_earth + r.albedo * w_rock) / total;
+        let normal = (g.normal * w_grass + e.normal * w_earth + r.normal * w_rock) / total;
+        let arm = (g.arm * w_grass + e.arm * w_earth + r.arm * w_rock) / total;
+        let fade = 1.0 - smoothstep(150.0, 420.0, range);
+        color *= mix(vec3(1.0), albedo / 0.2140, fade);
+        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, arm.g, fade);
+        pbr.diffuse_occlusion *= mix(1.0, arm.r, fade);
+        // The scans lie flat on the map: u runs along +x and v along +z.
+        let bent = pbr.N * max(normal.z, 0.2) + vec3(normal.x, 0.0, normal.y) * fade;
+        pbr.N = normalize(bent);
+    }
+    if bump > 0.0 && !photos && dot(surface_x, surface_x) > 1e-14 && dot(surface_y, surface_y) > 1e-14 {
         let uv = ground * 1.15;
         let gx = dx * 1.15;
         let gy = dy * 1.15;

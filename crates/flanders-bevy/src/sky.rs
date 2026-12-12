@@ -126,6 +126,7 @@ fn spawn_sky(
 
 fn sync_sky(
     light: Res<SkyLight>,
+    physical: Res<crate::graphics::PhysicalSky>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut layers: Query<(&MeshMaterial3d<SkyMaterial>, &mut Visibility)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
@@ -138,13 +139,17 @@ fn sync_sky(
         let Some(material) = materials.get(handle.id()) else {
             continue;
         };
-        if material.stars {
-            visibility.set_if_neq(if settings.moon.w > 0.001 {
-                Visibility::Visible
-            } else {
-                Visibility::Hidden
-            });
-        }
+        // Under the physical sky Bevy's atmosphere draws the sky and the moon disc; the stars stay.
+        let shown = if material.stars {
+            settings.moon.w > 0.001
+        } else {
+            !physical.0
+        };
+        visibility.set_if_neq(if shown {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
         if material.light != settings
             && let Some(mut material) = materials.get_mut(handle.id())
         {

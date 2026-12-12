@@ -833,11 +833,13 @@ fn render_world(
     mut road_materials: ResMut<Assets<RoadMaterial>>,
     mut images: ResMut<Assets<Image>>,
     motion: Res<crate::atmosphere::SceneMotion>,
+    blank: Res<ground_material::BlankLayers>,
 ) {
     let terrain = ground_materials.add(ground_material::material(
         &mut images,
         scene.ground.origin(),
         motion.buffer.clone(),
+        &blank,
     ));
     scene
         .ground

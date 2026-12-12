@@ -22,6 +22,71 @@ pub struct GroundDetail {
     offset: Vec4,
     #[storage(103, read_only)]
     climate: Handle<ShaderBuffer>,
+    /// Photo grass, earth and rock for High and Ultra, as three-layer arrays; the
+    /// shader draws them only while `offset.z` is 1.
+    #[texture(104, dimension = "2d_array")]
+    #[sampler(105)]
+    photo_albedo: Handle<Image>,
+    #[texture(106, dimension = "2d_array")]
+    photo_normal: Handle<Image>,
+    #[texture(107, dimension = "2d_array")]
+    photo_arm: Handle<Image>,
+}
+
+/// The photo ground layers, in the order the shader expects.
+pub(crate) const PHOTO_LAYERS: [&str; 3] = ["ground-grass", "ground-earth", "ground-rock"];
+
+impl GroundDetail {
+    /// Draws the photo layers, or the painted detail alone when `photos` is `None`.
+    pub(crate) fn set_photos(&mut self, photos: Option<[Handle<Image>; 3]>, blank: &BlankLayers) {
+        let [albedo, normal, arm] = photos.unwrap_or_else(|| blank.0.clone());
+        self.photo_albedo = albedo;
+        self.photo_normal = normal;
+        self.photo_arm = arm;
+        self.offset.z = if self.photo_albedo == blank.0[0] {
+            0.0
+        } else {
+            1.0
+        };
+    }
+}
+
+/// One-texel stand-ins for the photo arrays while they are off.
+#[derive(Resource, Clone)]
+pub(crate) struct BlankLayers(pub [Handle<Image>; 3]);
+
+impl FromWorld for BlankLayers {
+    fn from_world(world: &mut World) -> Self {
+        let mut images = world.resource_mut::<Assets<Image>>();
+        Self(
+            [
+                ([128, 128, 128, 255], TextureFormat::Rgba8UnormSrgb),
+                ([128, 128, 255, 255], TextureFormat::Rgba8Unorm),
+                ([255, 255, 0, 255], TextureFormat::Rgba8Unorm),
+            ]
+            .map(|(texel, format)| {
+                let mut image = Image::new_fill(
+                    Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: PHOTO_LAYERS.len() as u32,
+                    },
+                    TextureDimension::D2,
+                    &texel,
+                    format,
+                    RenderAssetUsages::RENDER_WORLD,
+                );
+                image.texture_view_descriptor =
+                    Some(bevy::render::render_resource::TextureViewDescriptor {
+                        dimension: Some(
+                            bevy::render::render_resource::TextureViewDimension::D2Array,
+                        ),
+                        ..default()
+                    });
+                images.add(image)
+            }),
+        )
+    }
 }
 
 impl MaterialExtension for GroundDetail {
@@ -37,7 +102,8 @@ pub struct GroundMaterialPlugin;
 impl Plugin for GroundMaterialPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "ground.wesl");
-        app.add_plugins(MaterialPlugin::<GroundMaterial>::default());
+        app.add_plugins(MaterialPlugin::<GroundMaterial>::default())
+            .init_resource::<BlankLayers>();
     }
 }
 
@@ -45,6 +111,7 @@ pub fn material(
     images: &mut Assets<Image>,
     origin: Vec2,
     climate: Handle<ShaderBuffer>,
+    blank: &BlankLayers,
 ) -> GroundMaterial {
     GroundMaterial {
         base: StandardMaterial {
@@ -57,6 +124,9 @@ pub fn material(
             detail: images.add(detail_texture()),
             offset: Vec4::new(origin.x, origin.y, 0.0, 0.0),
             climate,
+            photo_albedo: blank.0[0].clone(),
+            photo_normal: blank.0[1].clone(),
+            photo_arm: blank.0[2].clone(),
         },
     }
 }
