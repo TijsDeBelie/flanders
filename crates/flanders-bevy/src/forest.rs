@@ -186,11 +186,15 @@ struct ForestViews {
     clearance_versions: Option<(u32, u32, u32)>,
     live_clearance: Option<Clearance>,
     planted: PlantedView,
+    physical: Option<bool>,
 }
 
 struct Prototype {
     mesh: Handle<Mesh>,
+    /// The same tree with rounded crown normals, for the physical sky of High and Ultra.
+    soft: Handle<Mesh>,
     material: Handle<TreeMaterial>,
+    level: usize,
 }
 
 struct TileView {
@@ -314,7 +318,7 @@ fn draw_forest(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TreeMaterial>>,
     mut views: Local<ForestViews>,
-    motion: Res<SceneMotion>,
+    (motion, physical): (Res<SceneMotion>, Res<crate::graphics::PhysicalSky>),
 ) {
     let Some(library) = library else { return };
     let Some(forest) = forest else { return };
@@ -343,7 +347,13 @@ fn draw_forest(
                     .as_ref()
                     .and_then(|id| gltf_materials.get(id))
                     .and_then(|material| material.base_color_texture.clone());
+                let soft = meshes
+                    .get(&primitive.mesh)
+                    .and_then(rounded_crowns)
+                    .map_or_else(|| primitive.mesh.clone(), |mesh| meshes.add(mesh));
                 levels.push(Prototype {
+                    level,
+                    soft,
                     mesh: primitive.mesh.clone(),
                     material: materials.add(TreeMaterial {
                         base: StandardMaterial {
@@ -371,6 +381,25 @@ fn draw_forest(
             prototypes.push(levels.try_into().ok().unwrap());
         }
         views.prototypes = prototypes.try_into().ok();
+    }
+    if views.physical != Some(physical.0) {
+        // High and Ultra light every tree with Bevy's lights, let leaves pass light and let
+        // nearer trees cast shadows; the tiles are drawn again with the matching meshes.
+        if let Some(prototypes) = views.prototypes.as_ref() {
+            for prototype in prototypes.iter().flatten() {
+                if let Some(mut material) = materials.get_mut(&prototype.material) {
+                    material.extension.factors.w =
+                        (prototype.level != 0 && !physical.0) as u8 as f32;
+                    material.base.diffuse_transmission = if physical.0 { 0.32 } else { 0.0 };
+                    material.extension.origin.z = physical.0 as u8 as f32;
+                }
+            }
+        }
+        for view in std::mem::take(&mut views.tiles).into_values() {
+            commands.entity(view.entity).despawn();
+        }
+        views.camera = None;
+        views.physical = Some(physical.0);
     }
     let seasons = session.as_ref().map_or(Vec2::ZERO, |session| {
         let tick = session.world().tick();
@@ -509,8 +538,13 @@ fn draw_forest(
             continue;
         }
         let prototype = &prototypes[kind][level];
+        let source = if physical.0 {
+            &prototype.soft
+        } else {
+            &prototype.mesh
+        };
         let Some(mesh) = meshes
-            .get(&prototype.mesh)
+            .get(source)
             .and_then(|mesh| batch_mesh(mesh, drawn.iter().map(|&id| &trees[id])))
         else {
             continue;
@@ -524,9 +558,12 @@ fn draw_forest(
             view.level = (level, thin);
             view.drawn = drawn;
         } else {
-            let entity = commands
-                .spawn((bundle, Transform::IDENTITY, bevy::light::NotShadowCaster))
-                .id();
+            let mut entity = commands.spawn((bundle, Transform::IDENTITY));
+            // Shadows from the nearer trees under the physical sky; the browser's trees cast none.
+            if !(physical.0 && level < 2) {
+                entity.insert(bevy::light::NotShadowCaster);
+            }
+            let entity = entity.id();
             views.tiles.insert(
                 *key,
                 TileView {
@@ -537,6 +574,82 @@ fn draw_forest(
             );
         }
     }
+}
+
+/// Rounds the normals of a low-poly tree's crowns: each foliage vertex leans its
+/// faceted normal toward the direction out from the middle of its clump, so a
+/// crown shades like a mass of leaves rather than a cut gem. Trunks keep theirs.
+fn rounded_crowns(source: &Mesh) -> Option<Mesh> {
+    let Some(VertexAttributeValues::Float32x3(positions)) =
+        source.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return None;
+    };
+    let Some(VertexAttributeValues::Float32x3(normals)) = source.attribute(Mesh::ATTRIBUTE_NORMAL)
+    else {
+        return None;
+    };
+    let Some(VertexAttributeValues::Float32x4(colors)) = source.attribute(Mesh::ATTRIBUTE_COLOR)
+    else {
+        return None;
+    };
+    let indices: Vec<usize> = source.indices()?.iter().collect();
+    let foliage = |i: usize| colors[i][1] > colors[i][0] + 0.02;
+    // Weld vertices by position so flat-shaded faces join their neighbours, then
+    // gather the foliage triangles into clumps.
+    let mut parent: Vec<usize> = (0..positions.len()).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut welded: BTreeMap<[i32; 3], usize> = BTreeMap::new();
+    for (i, p) in positions.iter().enumerate() {
+        let key = p.map(|v| (v * 1000.0).round() as i32);
+        let first = *welded.entry(key).or_insert(i);
+        let (a, b) = (find(&mut parent, first), find(&mut parent, i));
+        parent[a] = b;
+    }
+    for triangle in indices.chunks_exact(3) {
+        if triangle.iter().all(|&i| foliage(i)) {
+            let a = find(&mut parent, triangle[0]);
+            for &i in &triangle[1..] {
+                let b = find(&mut parent, i);
+                parent[b] = a;
+            }
+        }
+    }
+    let mut sums: BTreeMap<usize, (Vec3, f32)> = BTreeMap::new();
+    for (i, p) in positions.iter().enumerate() {
+        if foliage(i) {
+            let root = find(&mut parent, i);
+            let entry = sums.entry(root).or_default();
+            entry.0 += Vec3::from_array(*p);
+            entry.1 += 1.0;
+        }
+    }
+    let rounded: Vec<[f32; 3]> = positions
+        .iter()
+        .zip(normals)
+        .enumerate()
+        .map(|(i, (p, n))| {
+            let flat = Vec3::from_array(*n);
+            if !foliage(i) {
+                return *n;
+            }
+            let (sum, count) = sums[&find(&mut parent, i)];
+            let outward = (Vec3::from_array(*p) - sum / count) * Vec3::new(1.0, 0.8, 1.0);
+            let Some(outward) = outward.try_normalize() else {
+                return *n;
+            };
+            (flat * 0.3 + outward * 0.7).normalize_or(flat).to_array()
+        })
+        .collect();
+    let mut mesh = source.clone();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, rounded);
+    Some(mesh)
 }
 
 fn batch_mesh<'a>(source: &Mesh, trees: impl Iterator<Item = &'a Tree>) -> Option<Mesh> {
