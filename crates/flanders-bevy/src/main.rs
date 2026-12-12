@@ -4,6 +4,7 @@ mod battle_controls;
 mod building_surfaces;
 mod building_textures;
 mod camera;
+mod campaign;
 mod castle_editor;
 mod colour_grade;
 mod construction;
@@ -73,6 +74,7 @@ struct Options {
     quality: Option<graphics::Quality>,
     no_camera_smoothing: bool,
     zoom: Option<f32>,
+    no_rivals: bool,
 }
 
 impl Options {
@@ -141,6 +143,7 @@ impl Options {
                     );
                 }
                 "--no-camera-smoothing" => options.no_camera_smoothing = true,
+                "--no-rivals" => options.no_rivals = true,
                 "--zoom" => {
                     let distance = args.next().ok_or("--zoom needs a camera distance")?;
                     options.zoom = Some(
@@ -383,7 +386,7 @@ fn run() -> Result<(), String> {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              With no arguments or --play, play the local saved village.\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --no-rivals, --inspect, --trace-replay, --live, --save PATH\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -464,6 +467,9 @@ fn run() -> Result<(), String> {
         let mut session = session::Session::new(world, options.save);
         if options.play {
             session.save_on_close();
+        }
+        if !options.no_rivals && options.record_orders.is_none() {
+            session.start_campaign();
         }
         if let Some(path) = options.record_orders {
             if !session.is_village() {

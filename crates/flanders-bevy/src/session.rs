@@ -71,7 +71,7 @@ pub struct Session {
     save_at_exit: bool,
     saved_revision: Option<u64>,
     save_job: Option<JoinHandle<SaveResult>>,
-    queued_save: Option<(u64, Vec<u8>)>,
+    queued_save: Option<(u64, Vec<u8>, Option<Vec<u8>>)>,
     journal: Option<Journal>,
     frame: Option<Vec<Option<TroopPose>>>,
     units: Vec<Option<Entity>>,
@@ -81,6 +81,9 @@ pub struct Session {
     /// Core events not yet shown; the first batch, from before the window opened, goes to the chronicle only.
     events: Vec<i32>,
     loaded_events: Vec<i32>,
+    /// The computer-run neighbours of a solo game, and what they said this tick.
+    campaign: Option<crate::campaign::Campaign>,
+    notes: Vec<(String, crate::news::Tone, u64)>,
 }
 
 impl Session {
@@ -90,6 +93,8 @@ impl Session {
         Self {
             events: Vec::new(),
             loaded_events,
+            campaign: None,
+            notes: Vec::new(),
             kind: WorldKind::of(&world),
             frame: Some(live_troop_poses(&world)),
             world,
@@ -120,6 +125,13 @@ impl Session {
         let previous_tick = self.world.tick();
         let previous_terrain = self.world.terrain_version();
         self.kind.step(&mut self.world);
+        if let Some(campaign) = &mut self.campaign {
+            let tick = self.world.tick();
+            let notes = &mut self.notes;
+            campaign.step(&mut self.world, &mut |text, tone| {
+                notes.push((text, tone, tick))
+            });
+        }
         let terrain_changes = self.world.terrain_version().wrapping_sub(previous_terrain);
         if terrain_changes != 0 {
             let bounds = self.world.take_terrain_box();
@@ -703,9 +715,75 @@ impl Session {
         }
         if self.save.is_some() {
             self.saved_revision = Some(self.revision);
-            self.queued_save = Some((self.world.tick(), self.world.snapshot()));
+            self.queued_save = Some(self.checkpoint());
             self.poll_save();
         }
+    }
+
+    /// The player's snapshot and, in a solo game, the neighbours saved beside it.
+    fn checkpoint(&self) -> (u64, Vec<u8>, Option<Vec<u8>>) {
+        let tick = self.world.tick();
+        (
+            tick,
+            self.world.snapshot(),
+            self.campaign
+                .as_ref()
+                .map(|campaign| campaign.snapshot(tick)),
+        )
+    }
+
+    /// Adds the two computer-run neighbours of a solo game, restored from beside the
+    /// checkpoint or grown to the village's tick.
+    pub fn start_campaign(&mut self) {
+        if !self.is_village() {
+            return;
+        }
+        let seed = self.world.map_seed();
+        let started = std::time::Instant::now();
+        let mut campaign = crate::campaign::Campaign::new(
+            seed,
+            &mut self.world,
+            &format!("seed-{seed}"),
+            "player",
+        );
+        let tick = self.world.tick();
+        let restored = self
+            .save
+            .as_deref()
+            .and_then(crate::campaign::read_rivals)
+            .and_then(|bytes| campaign.restore(&bytes, tick));
+        if restored.is_none() && tick > 0 {
+            campaign.grow_to(&self.world, tick);
+        }
+        info!(
+            "Computer neighbours {} in {:.0} ms",
+            campaign
+                .rivals
+                .iter()
+                .map(|r| r.name)
+                .collect::<Vec<_>>()
+                .join(" and "),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        self.notes.push((
+            format!(
+                "Two villages near you are run by the computer: {}. They grow, trade and raid like real players.",
+                campaign
+                    .rivals
+                    .iter()
+                    .map(|r| r.name)
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ),
+            crate::news::Tone::Info,
+            tick,
+        ));
+        self.campaign = Some(campaign);
+        self.revision += 1;
+    }
+
+    pub(crate) fn take_notes(&mut self) -> Vec<(String, crate::news::Tone, u64)> {
+        std::mem::take(&mut self.notes)
     }
 
     fn poll_save(&mut self) {
@@ -716,11 +794,11 @@ impl Session {
         }
         if self.save_job.is_none()
             && let Some(path) = self.save.clone()
-            && let Some((tick, bytes)) = self.queued_save.take()
+            && let Some((tick, bytes, rivals)) = self.queued_save.take()
         {
             self.save_status = Some(SaveStatus::Saving);
             self.save_job = Some(thread::spawn(move || {
-                (tick, write_checkpoint(&path, &bytes))
+                (tick, write_all(&path, &bytes, rivals.as_deref()))
             }));
         }
     }
@@ -754,15 +832,24 @@ impl Drop for Session {
             && (self.saved_revision != Some(self.revision)
                 || self.save_status == Some(SaveStatus::Failed))
         {
-            self.queued_save = Some((self.world.tick(), self.world.snapshot()));
+            self.queued_save = Some(self.checkpoint());
         }
         if let Some(path) = self.save.as_deref()
-            && let Some((_, bytes)) = self.queued_save.take()
-            && let Err(error) = write_checkpoint(path, &bytes)
+            && let Some((_, bytes, rivals)) = self.queued_save.take()
+            && let Err(error) = write_all(path, &bytes, rivals.as_deref())
         {
             error!("Could not save final checkpoint: {error}");
         }
     }
+}
+
+/// Writes the neighbours first: a checkpoint is never newer than the neighbours beside it
+/// unless the second write fails, and then they are grown again on the next start.
+fn write_all(path: &std::path::Path, snapshot: &[u8], rivals: Option<&[u8]>) -> io::Result<()> {
+    if let Some(rivals) = rivals {
+        crate::campaign::write_rivals(path, rivals)?;
+    }
+    write_checkpoint(path, snapshot)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -908,6 +995,9 @@ fn poll_background_jobs(session: Option<NonSendMut<Session>>, mut news: ResMut<c
         if !session.events.is_empty() {
             let events = std::mem::take(&mut session.events);
             news.record_events(&events, true);
+        }
+        for (text, tone, tick) in session.take_notes() {
+            news.say(text, tone, tick);
         }
     }
 }

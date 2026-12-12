@@ -806,7 +806,7 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
         NoticeStack,
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(58.0),
+            top: Val::Px(108.0),
             left: Val::Percent(50.0),
             margin: UiRect::left(Val::Px(-260.0)),
             width: Val::Px(520.0),
