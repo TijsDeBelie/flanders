@@ -897,10 +897,7 @@ impl Plugin for SessionPlugin {
     }
 }
 
-fn poll_background_jobs(
-    session: Option<NonSendMut<Session>>,
-    mut news: ResMut<crate::news::News>,
-) {
+fn poll_background_jobs(session: Option<NonSendMut<Session>>, mut news: ResMut<crate::news::News>) {
     if let Some(mut session) = session {
         session.install_navigation();
         session.poll_save();
