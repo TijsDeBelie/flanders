@@ -155,6 +155,10 @@ pub(super) fn layout(commands: &mut Commands) {
                     ("Defy".into(), NeighbourAction::Send(Errand::Defy)),
                     ("Declare war".into(), NeighbourAction::Send(Errand::War)),
                     ("Attack with selected army".into(), NeighbourAction::Attack),
+                    (
+                        "Send bailiff for runaways".into(),
+                        NeighbourAction::Send(Errand::Reclaim),
+                    ),
                 ],
             );
             panel.spawn((

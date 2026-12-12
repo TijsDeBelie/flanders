@@ -179,6 +179,8 @@ pub enum Errand {
     Marriage,
     Defy,
     War,
+    /// A bailiff demands the player's runaway villeins back.
+    Reclaim,
     /// Goods: a resource and an amount; a gift asks nothing in return.
     Caravan {
         res: u8,
@@ -381,7 +383,48 @@ impl Campaign {
         if now.is_multiple_of(10) {
             self.homage(player, say);
         }
+        if now.is_multiple_of(60) {
+            self.place_runaways(player, say);
+        }
         self.royal.step(player, say);
+    }
+
+    /// Runaway villeins find freedom in the nearest chartered town among the neighbours (main.ts `placeRunaways`).
+    fn place_runaways(&mut self, player: &mut World, say: Say) {
+        let n = player.manor_runaways();
+        if n == 0 || player.battle_active() {
+            return;
+        }
+        let home = (player.origin_x() as f32, player.origin_y() as f32);
+        let town = self
+            .rivals
+            .iter_mut()
+            .filter(|r| {
+                r.world
+                    .realm_flat()
+                    .get(13..)
+                    .is_some_and(|c| c.contains(&0))
+            })
+            .map(|r| {
+                let (x, z) = r.origin();
+                ((x - home.0).hypot(z - home.1), r)
+            })
+            .filter(|(d, _)| *d < 1500.0)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, r)| r);
+        let Some(town) = town else { return };
+        if player.manor_flee(town.tag, n) != 0 {
+            return;
+        }
+        town.world.manor_harbour(self.my_tag, n);
+        say(
+            format!(
+                "{n} runaway villein{} found freedom in {}, a chartered town. You may send a bailiff to demand them back.",
+                if n == 1 { "" } else { "s" },
+                town.name
+            ),
+            Tone::Bad,
+        );
     }
 
     /// Letters between the player's house and the computer lords: homage, aid, relief and summons (main.ts `pollHomage`).
@@ -865,14 +908,26 @@ impl Campaign {
             Errand::Marriage => JK_MARRIAGE,
             Errand::War => JK_WAR,
             Errand::Defy => JK_DEFY,
+            Errand::Reclaim => JK_RECLAIM,
             Errand::Caravan { .. } => unreachable!(),
         };
-        let days = if kind <= JK_ALLIANCE { 30 } else { 0 };
+        let days = match kind {
+            JK_TRADE | JK_PEACE | JK_ALLIANCE => 30,
+            JK_RECLAIM => player.manor_fled_to(tag) as i32,
+            _ => 0,
+        };
+        if kind == JK_RECLAIM && days == 0 {
+            return Err(format!("None of your runaway villeins are in {name}."));
+        }
         let unlawful = kind == JK_WAR && !player.war_lawful_now(tag);
         match player.journey_start(kind as u8, tag, days, distance) {
             0 => Ok(match kind {
                 JK_ENVOY => format!("An envoy with gifts sets out for {name}."),
                 JK_MARRIAGE => format!("A wedding party sets out for {name}."),
+                JK_RECLAIM => format!(
+                    "Your bailiff rides to {name} to demand {days} runaway villein{} back.",
+                    if days == 1 { "" } else { "s" }
+                ),
                 JK_WAR => format!(
                     "A herald with your declaration of war rides for {name}.{}",
                     if unlawful {
@@ -895,6 +950,7 @@ impl Campaign {
             }),
             code => Err(match code {
                 -7 if kind == JK_DEFY => "A herald with your defiance is already on his way.",
+                -7 if kind == JK_RECLAIM => "A bailiff is already on his way there.",
                 -8 => "The embassy has all its parties out: wait for one to arrive, or upgrade the embassy.",
                 -7 => "One of those is already on its way.",
                 -20 => "An envoy went recently: wait a few days.",
@@ -1018,6 +1074,37 @@ impl Campaign {
                 }
             } else if kind == JK_ENVOY {
                 rival.world.hear(kind as u8, my_tag, false);
+            } else if kind == JK_RECLAIM {
+                let w = &mut rival.world;
+                let held = w
+                    .manor_harboured(my_tag)
+                    .saturating_sub(w.manor_gave_back(my_tag));
+                let n = (days.max(0) as u32)
+                    .min(held)
+                    .min(player.manor_fled_to(tag));
+                if n > 0 && w.manor_would_return(my_tag) && w.manor_give_back(my_tag, n) == 0 {
+                    if player.manor_got_back(tag, n) == 0 {
+                        say(
+                            format!(
+                                "{name} sends {n} runaway villein{} home.",
+                                if n == 1 { "" } else { "s" }
+                            ),
+                            Tone::Good,
+                        );
+                    }
+                } else {
+                    w.manor_keep(my_tag, days.max(0) as u32);
+                    say(
+                        if n > 0 {
+                            format!(
+                                "{name} keeps your runaway villeins and sends your bailiff home empty-handed."
+                            )
+                        } else {
+                            format!("Your runaway villeins are no longer in {name}.")
+                        },
+                        if n > 0 { Tone::Bad } else { Tone::Info },
+                    );
+                }
             }
         }
     }
@@ -1503,6 +1590,8 @@ mod tests {
         assert!(sent.contains(campaign.rivals[0].name), "{sent}");
         let again = campaign.send(&mut player, 0, Errand::Envoy).unwrap_err();
         assert_eq!(again, "One of those is already on its way.");
+        let bailiff = campaign.send(&mut player, 1, Errand::Reclaim).unwrap_err();
+        assert!(bailiff.starts_with("None of your runaway"), "{bailiff}");
         let wedding = campaign.send(&mut player, 1, Errand::Marriage).unwrap_err();
         assert!(wedding.contains("do not like you"), "{wedding}");
         let caravan = Errand::Caravan {
