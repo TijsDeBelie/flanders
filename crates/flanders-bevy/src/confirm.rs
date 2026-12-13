@@ -25,6 +25,10 @@ pub(crate) enum Then {
     Demolish(BuildingKey),
     /// Clear the village and build the showcase village (a testing tool).
     Showcase,
+    /// Pull the whole village down and start again on the same ground.
+    Restart,
+    /// Bring back the village the last restart kept.
+    RestoreArchive,
 }
 
 pub(crate) struct Question {
@@ -236,6 +240,16 @@ fn answer(
     match question.then {
         Then::Demolish(key) => session.demolish_building(key),
         Then::Showcase => *start = crate::construction::StartPanel::showcase(),
+        Then::Restart => {
+            if let Err(why) = session.restart_village() {
+                session.tell(why, crate::news::Tone::Bad);
+            }
+        }
+        Then::RestoreArchive => {
+            if let Err(why) = session.restore_restart_archive() {
+                session.tell(why, crate::news::Tone::Bad);
+            }
+        }
     }
 }
 

@@ -123,6 +123,8 @@ enum Choice {
     Showcase,
     Lineup,
     BurnSelected,
+    Restart,
+    RestoreArchive,
 }
 
 /// The soldiers the testing tools add, ten at a time (the browser's first six kinds).
@@ -478,6 +480,8 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                         heading(body, &fonts, "Updates");
                         row(body, &fonts, "Check for updates", "Looks for a newer signed release of the native game.", &[(Choice::CheckUpdates, "")]);
                         row(body, &fonts, "Update automatically", "Downloads and verifies new releases by itself; they apply at the next start.", &[(Choice::AutoUpdate, "")]);
+                        heading(body, &fonts, "Start again");
+                        row(body, &fonts, "Restart village", "Pulls down your whole village (buildings, ground, stock, people, army, treaties and the day count) and begins a new one on the same spot. You are asked to confirm, and the old village is kept once so you can bring it back.", &[(Choice::Restart, "Restart village…"), (Choice::RestoreArchive, "Bring back the old village…")]);
                     });
                     sheet.spawn(section(Tab::Tests)).with_children(|body| {
                         heading(body, &fonts, "Testing tools");
@@ -688,6 +692,50 @@ fn press(
                     yes: "Build it",
                     no: "Cancel",
                     then: crate::confirm::Then::Showcase,
+                });
+                return;
+            }
+            Choice::Restart => {
+                let Some(session) = session.as_mut() else {
+                    return;
+                };
+                if let Some(why) = session.restart_blocker() {
+                    screen.notice = why.into();
+                    return;
+                }
+                let lost = session
+                    .restart_losses()
+                    .iter()
+                    .map(|line| format!("• {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                screen.close();
+                confirm.ask(crate::confirm::Question {
+                    title: "Start the village again".into(),
+                    text: format!(
+                        "This pulls down your whole village and begins again from nothing, on the same ground, as if you had just arrived.\n\nWhat you lose\n{lost}\n\nWhat stays\n• Your name, your flag and the place of your village on the map.\n• Your settings (sound, graphics, controls).\n• A copy of this village, kept beside your save: you can bring it back once from this menu."
+                    ),
+                    yes: "Pull it all down",
+                    no: "Keep my village",
+                    then: crate::confirm::Then::Restart,
+                });
+                return;
+            }
+            Choice::RestoreArchive => {
+                let Some(session) = session.as_mut() else {
+                    return;
+                };
+                let Some((days, buildings)) = session.restart_archive_facts() else {
+                    screen.notice = "There is no archived village to bring back.".into();
+                    return;
+                };
+                screen.close();
+                confirm.ask(crate::confirm::Question {
+                    title: "Bring back the old village?".into(),
+                    text: format!("This brings back the village you pulled down (day {days}, {buildings} buildings). The village you have now is lost, and cannot be brought back."),
+                    yes: "Bring it back",
+                    no: "Cancel",
+                    then: crate::confirm::Then::RestoreArchive,
                 });
                 return;
             }

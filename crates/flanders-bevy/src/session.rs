@@ -590,6 +590,123 @@ impl Session {
         true
     }
 
+    /// A line for the toasts and the chronicle.
+    pub(crate) fn tell(&mut self, text: String, tone: crate::news::Tone) {
+        self.notes.push((text, tone, self.world.tick()));
+    }
+
+    /// Why the village cannot start again now (restart.ts `restartBlocker`), if it cannot.
+    pub(crate) fn restart_blocker(&self) -> Option<&'static str> {
+        if self.world.battle_active() {
+            Some(
+                "A battle is going on. Win it or lose it first: a village cannot start again in the middle of a fight.",
+            )
+        } else if !self.world.det_flat().is_empty() || self.world.away().iter().any(|&n| n > 0) {
+            Some("Your armies are out of the village. Bring them home (or let them return) first.")
+        } else {
+            None
+        }
+    }
+
+    /// What the restart dialog says is lost (restart.ts `lossLines`).
+    pub(crate) fn restart_losses(&self) -> Vec<String> {
+        let w = &self.world;
+        let soldiers: u32 = w.army().iter().sum();
+        let days = w.tick() / game_core::DAY + 1;
+        vec![
+            format!("Every building ({}), road, wall and field.", w.building_count()),
+            "All changes to the land: raised, lowered and levelled ground, ditches, moats and the felled trees.".into(),
+            "Every resource in store, and the market stock.".into(),
+            format!(
+                "Your people ({}), your soldiers{}, your armies and your lord.",
+                w.population(),
+                if soldiers > 0 { format!(" ({soldiers})") } else { String::new() }
+            ),
+            "Treaties, marriages and what other villages think of you; caravans and envoys on the road.".into(),
+            "The ore, stone and clay deposits: they come back at their first size.".into(),
+            format!("The calendar: all {days} days of this village start again from day 1."),
+        ]
+    }
+
+    /// Where the village pulled down by the last restart is kept (one life).
+    fn restart_archive(&self) -> Option<PathBuf> {
+        let save = self.save.as_ref()?;
+        let mut name = save.as_os_str().to_owned();
+        name.push(".restart-archive");
+        Some(PathBuf::from(name))
+    }
+
+    /// The day count and buildings of the village kept by the last restart, if there is one.
+    pub(crate) fn restart_archive_facts(&self) -> Option<(u64, u32)> {
+        let path = self.restart_archive()?;
+        let (world, _) = crate::storage::load_checkpoint(&path).ok()?;
+        Some((world.tick() / game_core::DAY + 1, world.building_count()))
+    }
+
+    /// Start the village again from nothing on the same ground (`World::restart`), keeping a
+    /// copy of the old one beside the save so it can be brought back once.
+    pub(crate) fn restart_village(&mut self) -> Result<(), String> {
+        if let Some(why) = self.restart_blocker() {
+            return Err(why.into());
+        }
+        if let Some(path) = self.restart_archive() {
+            crate::storage::replace_snapshot(&path, &self.world.snapshot()).map_err(|error| {
+                format!("The old village could not be kept ({error}), so nothing was changed.")
+            })?;
+        }
+        if self.journal.take().is_some() {
+            warn!("Stopped recording native orders: the village started again");
+        }
+        self.world.restart();
+        self.after_replacing_village();
+        self.notes.push((
+            "Your village was pulled down. A new one begins on the same ground.".into(),
+            crate::news::Tone::Good,
+            0,
+        ));
+        Ok(())
+    }
+
+    /// Bring back the village the last restart kept; the village there is now is lost.
+    pub(crate) fn restore_restart_archive(&mut self) -> Result<(), String> {
+        if let Some(why) = self.restart_blocker() {
+            return Err(why.into());
+        }
+        let path = self
+            .restart_archive()
+            .ok_or("There is no archived village to bring back.")?;
+        let (world, _) = crate::storage::load_checkpoint(&path)?;
+        if (world.origin_x(), world.origin_y()) != (self.world.origin_x(), self.world.origin_y()) {
+            return Err("The archived village stood somewhere else on the map and cannot be brought back here.".into());
+        }
+        if self.journal.take().is_some() {
+            warn!("Stopped recording native orders: the old village was brought back");
+        }
+        self.world = world;
+        let _ = std::fs::remove_file(&path);
+        self.after_replacing_village();
+        self.notes.push((
+            "Your old village is back.".into(),
+            crate::news::Tone::Good,
+            self.world.tick(),
+        ));
+        Ok(())
+    }
+
+    /// Put everything shown back in step with a village replaced from the inside.
+    fn after_replacing_village(&mut self) {
+        self.build = None;
+        self.brush = None;
+        self.selected = None;
+        self.ruin = None;
+        self.projectiles.clear();
+        self.events.clear();
+        self.frame = Some(live_troop_poses(&self.world));
+        self.ground_changed_everywhere();
+        self.revision += 1;
+        self.save();
+    }
+
     /// Moves the saved village and its neighbours aside (`<save>.archive`), so the next start founds a new village.
     /// Nothing more is saved from this session.
     pub(crate) fn archive_for_new_village(&mut self) -> Result<PathBuf, String> {
@@ -2583,6 +2700,30 @@ mod tests {
         let house = Vec2::new(0.0, 16.0);
         assert!(house.cmpge(low).all() && house.cmple(high).all());
         assert!((high - low).max_element() < 80.0);
+    }
+
+    #[test]
+    fn a_village_starts_again_and_comes_back_once() {
+        let dir = std::env::temp_dir().join(format!("flanders-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("village.snapshot");
+        let mut world = World::new(24_718_116_680_949, 0, -300);
+        world.cheat(3, 0, 0);
+        assert!(world.place(0, 0, 16, 0) > 0);
+        for _ in 0..50 {
+            world.step();
+        }
+        let before = (world.building_count(), world.tick());
+        let mut session = Session::new(world, Some(save));
+        assert!(session.restart_losses()[0].contains(&before.0.to_string()));
+        session.restart_village().expect("nothing blocks a quiet village");
+        assert_eq!(session.world.tick(), 0);
+        assert!(session.world.building_count() < before.0);
+        assert_eq!(session.restart_archive_facts().map(|f| f.1), Some(before.0));
+        session.restore_restart_archive().expect("the old village comes back");
+        assert_eq!((session.world.building_count(), session.world.tick()), before);
+        assert!(session.restart_archive_facts().is_none(), "only once");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
