@@ -1087,6 +1087,9 @@ impl Session {
     /// The `animals` start panel: the preview village with a pasture and a pigsty beside it.
     /// Gives where the pasture stands, in scene coordinates.
     pub(crate) fn preview_animals(&mut self) -> Option<Vec2> {
+        // the woods cleared round the farms, so the herds are not hidden under the canopy
+        self.world.demo(0, 48, 0, 0);
+        self.ground_changed_everywhere();
         self.preview_village()?;
         self.world.cheat(3, 0, 0);
         let mut pasture = None;

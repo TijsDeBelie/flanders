@@ -9,7 +9,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Fonts: IM Fell English (SC) for titles, Alegreya Sans for the interface (`ui_fonts.rs`).
 - [x] Colours: the browser's wood, paper, ink and gold (`style.css` `:root` → `construction.rs` constants).
 - [ ] One shared style module for both: panel, sheet (paper dialog), pill, tab, chip, card, primary and danger buttons, pressed state.
-- [ ] Vignette at the screen edges.
+- [x] Vignette at the screen edges (Bevy's `Vignette` post-process in the browser's warm brown).
 
 ## Layout
 
@@ -58,9 +58,10 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 ### Selected (browser `pane-sel`)
 - [~] Native building card: tier name as in the browser (Hut, Cottage, …), Upgrade, Repair, Demolish (asks first, says the refund) as paper sheet buttons, market stalls, workers, field mode, gate.
 - [x] Villagers: up to 260 articulated walkers from the residents and staff (`villagers.rs`, `figure.rs`), on the core's walking routes, faster on better roads; hand carts of goods to the storehouse, one or two workers at work at every staffed building, a bucket brigade to fires, indoors during battles, builders' crews at damaged buildings, ruins and the paving front of roads. hunters out after game on their shift (stalk, aim, shoot an arrow, carry the kill back). Missing: the named villager roster.
-- [~] Effects (`effects.rs`, the browser's `fx.ts`): flames, a leaning column of smoke and sparks from every fire, flickering light from the nearest, dust where stones land, trails behind stones and fire arrows, water and steam from the bucket brigade. Chimney smoke from working buildings (the model export marks each chimney with a `smoke` node). Missing: collapse and slam dust, bolt sparks, blood specks.
+- [x] Effects (`effects.rs`, the browser's `fx.ts`): flames, a leaning column of smoke and sparks from every fire, flickering light from the nearest, dust where stones land, trails behind stones and fire arrows, water and steam from the bucket brigade. Chimney smoke from working buildings (the model export marks each chimney with a `smoke` node). Slam and collapse dust, the warlord's horn ring, sparks where bolts strike, blood specks where blows land, embers off an enraged boss.
+- [x] Travellers (`travellers.rs`, the browser's `journey.ts` and `travellers.ts`): every journey between villages walks the chained road as its procession (caravans of carts, couriers, peace and alliance parties, envoys, the wedding carriage, heralds of war and defiance, the Crown's summons and punitive army, bailiffs), robbers round a waylaid caravan, a caption over each; the `road` start panel shows one of every kind.
 - [x] Birds (`birds.rs`, the browser's `birds.ts`): flocks crossing the sky round the camera by day in a loose V, dark over land and gulls over water, beating their wings and gliding; they roost at night.
-- [x] Animals (`wildlife.rs`, the browser's `wildlife.ts` and `animalmodels.ts`): deer, boar, rabbits and wolves in the woods round the village (wolves hunt the smaller game), sheep, cows, chickens and pigs about farms, houses, pastures and sties; grazing, wandering, fleeing people, walking, trotting and galloping with their own strides. Missing: bones left where a body rots, googly eyes.
+- [x] Animals (`wildlife.rs`, the browser's `wildlife.ts` and `animalmodels.ts`): deer, boar, rabbits and wolves in the woods round the village (wolves hunt the smaller game), sheep, cows, chickens and pigs about farms, houses, pastures and sties; grazing, wandering, fleeing people, walking, trotting and galloping with their own strides. Missing: googly eyes.
 - [x] Soldiers: foot soldiers, archers, crossbowmen, militia and knights on horses are the same articulated figures (walking, striking in battle) in the village's gold or the attackers' red; catapults and rams keep their models.
 - [x] Figure surfaces: a woven cloth texture on Low and Medium; on High and Ultra Poly Haven's linen, wool, leather and iron (`figure-*` sets of `web/tools/bevy-textures.mjs`) with normal and roughness maps.
 - [x] Ruins: charred rubble where buildings stood (merged per material, as the browser's), click to select, the ruin's page with Rebuild and its cost.
@@ -86,7 +87,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Play together (native iroh panel replaces the browser's shared-world dialog: invite instead of link).
 - [ ] Restart dialog (the browser's restart choices).
 - [ ] Command screen during a battle (K) and company orders (L, O, U).
-- [ ] Photo mode (F9) and performance monitor (F3).
+- [~] Performance monitor (F3, `perf.rs`): frame-time graph, fps and 1% low, percentiles, scene counts, a saved report; the corner counter coloured as in the browser. Missing: photo mode (F9), the automatic cost profiler.
 
 ## Keys (browser defaults; native must match)
 
