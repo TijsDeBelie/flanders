@@ -38,7 +38,6 @@ use crate::{
 };
 
 const INK: Color = Color::srgb_u8(238, 224, 193);
-const PANEL: Color = Color::srgb_u8(46, 37, 26);
 const BUTTON: Color = Color::srgb_u8(67, 55, 39);
 const ACTIVE: Color = Color::srgb_u8(100, 79, 45);
 const PAPER: Color = Color::srgb_u8(239, 228, 200);
@@ -123,6 +122,8 @@ pub(crate) struct ConstructionMenu {
     /// Whether the ledger on the right is out (it folds away to the screen edge).
     shown: bool,
     pane: Pane,
+    /// The pane to go back to when the selection is cleared.
+    before_selection: Option<Pane>,
 }
 
 impl ConstructionMenu {
@@ -270,6 +271,7 @@ impl Plugin for ConstructionPlugin {
             neighbours: NeighboursMenu::new(),
             shown: true,
             pane: Pane::Build,
+            before_selection: None,
         })
         .init_resource::<StartPanel>()
         .insert_resource(village_choices::Definitions::load())
@@ -317,6 +319,8 @@ enum StockStrip {
 struct Inspector;
 #[derive(Component)]
 struct InspectionText;
+#[derive(Component)]
+struct InspectionTitle;
 #[derive(Component)]
 enum InspectorTools {
     Gate,
@@ -772,29 +776,21 @@ fn layout(
     commands
         .spawn((
             Inspector,
-            Interaction::None,
-            FocusPolicy::Block,
-            BackgroundColor(PANEL),
-            ZIndex(1),
-            Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(ledger::RIGHT + ledger::WIDTH + 12.0),
-                bottom: Val::Px(16.0),
-                padding: UiRect::all(Val::Px(12.0)),
-                row_gap: Val::Px(8.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::FlexStart,
-                max_width: Val::Percent(75.0),
-                display: Display::None,
-                ..default()
-            },
+            // The ledger's Selected page, as the browser's `#pane-sel`.
+            ledger::pane_bundle(),
         ))
         .with_children(|panel| {
             panel.spawn((
+                InspectionTitle,
+                Text::new(""),
+                TextFont::from_font_size(26.0).with_font(fonts.display.clone()),
+                TextColor(PAPER_INK),
+            ));
+            panel.spawn((
                 InspectionText,
                 Text::new(""),
-                TextFont::from_font_size(16.0),
-                TextColor(INK),
+                TextFont::from_font_size(15.0),
+                TextColor(PAPER_INK),
             ));
             panel
                 .spawn(Node {
@@ -1334,23 +1330,42 @@ fn update_stocks(
 
 type InspectionState = (u64, Option<crate::session::BuildingKey>, &'static str, bool);
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_inspector(
     session: Option<NonSend<Session>>,
-    menu: Res<ConstructionMenu>,
-    help: Res<HelpState>,
+    mut menu: ResMut<ConstructionMenu>,
     panel: Option<Single<&mut Node, With<Inspector>>>,
     mut tools: Query<(&InspectorTools, &mut Node), Without<Inspector>>,
-    text: Option<Single<&mut Text, With<InspectionText>>>,
+    text: Option<Single<&mut Text, (With<InspectionText>, Without<InspectionTitle>)>>,
+    title: Option<Single<&mut Text, (With<InspectionTitle>, Without<InspectionText>)>>,
     mut previous: Local<Option<InspectionState>>,
+    mut last_selected: Local<Option<crate::session::BuildingKey>>,
 ) {
-    let (Some(session), Some(mut panel), Some(mut text)) = (session, panel, text) else {
+    let (Some(session), Some(mut panel), Some(mut text), Some(mut title)) =
+        (session, panel, text, title)
+    else {
         return;
     };
+    // A new selection opens the Selected page; clearing it goes back to the pane before.
+    let selected = session.selected();
+    if selected != *last_selected {
+        *last_selected = selected;
+        if selected.is_some() && menu.pane != Pane::Selected {
+            menu.before_selection = Some(menu.pane);
+            menu.pane = Pane::Selected;
+            menu.shown = true;
+            menu.sync();
+        }
+    }
+    if selected.is_none() && menu.pane == Pane::Selected {
+        menu.pane = menu.before_selection.take().unwrap_or(Pane::Build);
+        menu.sync();
+    }
     let state = (
         session.revision(),
-        session.selected(),
+        selected,
         session.building_notice(),
-        menu.is_open() || help.is_open(),
+        !(menu.shown && menu.pane == Pane::Selected),
     );
     if *previous == Some(state) {
         return;
@@ -1365,12 +1380,13 @@ fn update_inspector(
     };
     panel.display = Display::Flex;
     let definition = &menu.definitions[usize::from(key.kind)];
+    title.0.clone_from(&definition.name);
     let health = session.world().building_health();
     let at = index as usize * 3;
     let mut label = format!(
-        "{} | Tier {}\nCondition {:.0}/{:.0}",
-        definition.name,
+        "Tier {} of {}\nCondition {:.0}/{:.0}",
         tier + 1,
+        definition.max_tier + 1,
         health[at],
         health[at + 1],
     );

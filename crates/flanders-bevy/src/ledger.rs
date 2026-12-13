@@ -39,6 +39,8 @@ pub(crate) enum Pane {
     Stock,
     Realm,
     Embassy,
+    /// The building clicked in the world (laid out by construction.rs's inspector).
+    Selected,
 }
 
 const TAB_LIST: [(Pane, &str); 5] = [
