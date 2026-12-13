@@ -20,6 +20,39 @@ struct Entry {
     aliases: String,
 }
 
+/// A lesson of "Your first five days" (realm-lessons.json).
+#[derive(Deserialize)]
+struct Lesson {
+    day: u32,
+    title: String,
+    #[serde(rename = "where")]
+    place: String,
+    text: String,
+}
+
+/// The lessons in the order of their days, as one text.
+fn lessons_text() -> String {
+    let lessons: std::collections::BTreeMap<String, Lesson> =
+        serde_json::from_str(include_str!("../../../web/src/realm-lessons.json"))
+            .expect("the shared lessons are valid");
+    let mut lessons: Vec<Lesson> = lessons.into_values().collect();
+    lessons.sort_by_key(|lesson| lesson.day);
+    lessons
+        .iter()
+        .enumerate()
+        .map(|(i, lesson)| {
+            format!(
+                "{}. {} · {}\n{}",
+                i + 1,
+                lesson.title,
+                lesson.place,
+                lesson.text.replace('’', "'")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 struct IndexedEntry {
     entry: Entry,
     term: String,
@@ -92,6 +125,9 @@ struct QueryLabel;
 struct ResultsLabel;
 #[derive(Component)]
 struct PageLabel;
+/// "Your first five days", shown while nothing is searched.
+#[derive(Component)]
+struct LessonsLabel;
 
 fn spawn_help(
     mut commands: Commands,
@@ -126,7 +162,7 @@ fn spawn_help(
         BackgroundColor(panel_color),
         BorderColor::all(Color::srgb_u8(107, 85, 54)),
         ZIndex(3),
-        AccessibleLabel("Open the glossary".into()),
+        AccessibleLabel("Open help".into()),
         children![(
             Text::new("?"),
             TextFont::from_font_size(20.0),
@@ -151,8 +187,19 @@ fn spawn_help(
         ZIndex(4),
         children![
             (
-                Text::new("Feudal glossary"),
+                Text::new("Help"),
                 TextFont::from_font_size(27.0),
+                TextColor(ink)
+            ),
+            (
+                LessonsLabel,
+                Text::new(format!("Your first five days\n\n{}", lessons_text())),
+                TextFont::from_font_size(15.0),
+                TextColor(ink),
+            ),
+            (
+                Text::new("Medieval glossary"),
+                TextFont::from_font_size(20.0),
                 TextColor(ink)
             ),
             (
@@ -236,6 +283,7 @@ fn refresh(
         Single<&mut Text, (With<ResultsLabel>, Without<QueryLabel>, Without<PageLabel>)>,
     >,
     page: Option<Single<&mut Text, (With<PageLabel>, Without<QueryLabel>, Without<ResultsLabel>)>>,
+    lessons: Option<Single<&mut Node, (With<LessonsLabel>, Without<HelpPanel>)>>,
 ) {
     let (Some(mut panel), Some(mut query), Some(mut results), Some(mut page)) =
         (panel, query, results, page)
@@ -253,21 +301,30 @@ fn refresh(
     if !help.open {
         return;
     }
+    if let Some(mut lessons) = lessons {
+        lessons.display = if help.query.is_empty() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
     query.0 = if help.query.is_empty() {
-        "Type to search terms".into()
+        "Type to search medieval terms: homage, scutage, crenellate…".into()
     } else {
         help.query.clone()
     };
+    // with the lessons on show, fewer terms fit
+    let size = if help.query.is_empty() { 2 } else { PAGE_SIZE };
     let matches = search(&help.entries, &help.query);
-    let pages = matches.len().div_ceil(PAGE_SIZE).max(1);
+    let pages = matches.len().div_ceil(size).max(1);
     let current = help.page.min(pages - 1);
     results.0 = if matches.is_empty() {
         "No matching terms".into()
     } else {
         matches
             .iter()
-            .skip(current * PAGE_SIZE)
-            .take(PAGE_SIZE)
+            .skip(current * size)
+            .take(size)
             .map(|entry| format!("{}\n{}", entry.term, entry.meaning.replace('’', "'")))
             .collect::<Vec<_>>()
             .join("\n\n")

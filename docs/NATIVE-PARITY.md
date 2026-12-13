@@ -82,7 +82,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
   - Data & network: backup export and import (native import exists), world and storage.
   - About: release notes, version, updates (native extra).
   - [~] Testing tools: fill stores, villagers, plague, soldiers, the showcase village (`showcase.rs`, with every villager and soldier lined up before the gate; native extra: the figures lineup), level ground at height 5, fires, terrain, raids. Missing: the model village, the test hall of every building and tier, a height field for levelling, full reset.
-- [~] Help: native glossary exists; add "Your first five days" lessons and search as in the browser.
+- [x] Help (F1 or ?): "Your first five days" lessons over the medieval glossary with search, as in the browser.
 - [~] Confirm dialog in the browser's style (Esc / Cancel / beside the sheet: no; Enter: yes): used for Demolish; to follow for the other destructive actions as they come over.
 - [x] Play together (native iroh panel replaces the browser's shared-world dialog: invite instead of link).
 - [x] Restart dialog (Settings > Data & updates > Start again): blockers, what is lost and what stays, `World::restart` on the same ground, the old village kept once and brought back. (No typed confirmation phrase: the paper confirm sheet asks instead.)
