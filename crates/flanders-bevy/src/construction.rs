@@ -256,6 +256,7 @@ impl StartPanel {
             "market",
             "ruin",
             "intro",
+            "people",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -289,6 +290,11 @@ fn open_start_panel(
     }
     if panel >= 100 {
         session.preview_building(panel - 100);
+        return;
+    }
+    if panel == 21 {
+        // Villagers at home and at work in a settled preview village.
+        session.preview_village();
         return;
     }
     if panel == 20 {

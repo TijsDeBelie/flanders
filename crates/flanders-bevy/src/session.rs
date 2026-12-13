@@ -1001,6 +1001,40 @@ impl Session {
         self.select_first(kind)
     }
 
+    /// A settled preview village for the `people` start panel: houses, workplaces, a storehouse
+    /// and a well round the hall, and time for people to move in and go to work.
+    pub(crate) fn preview_village(&mut self) {
+        let before = self.world.stocks();
+        self.world.cheat(3, 0, 0);
+        let plan: [(u8, i32, i32); 10] = [
+            (0, 16, 6),
+            (0, 16, -6),
+            (0, -16, 6),
+            (0, -16, -6),
+            (0, 6, 17),
+            (0, -6, 17),
+            (4, 30, 10),
+            (1, -30, 12),
+            (25, 0, -24),
+            (16, 8, -14),
+        ];
+        for (kind, dx, dy) in plan {
+            for nudge in [0, 4, -4, 8] {
+                if self.world.place(kind, dx + nudge, dy, 0) >= 0 {
+                    break;
+                }
+            }
+        }
+        for (resource, (now, was)) in self.world.stocks().into_iter().zip(before).enumerate() {
+            self.world
+                .cheat(0, resource as i32, (was - now).max(0) + 200);
+        }
+        for _ in 0..400 {
+            self.step();
+        }
+        self.revision += 1;
+    }
+
     /// A ruin for the `ruin` start panel: a preview hut burns down, then the steward's
     /// "Find a ruin" selects it. Gives where it lies, in scene coordinates.
     pub(crate) fn preview_ruin(&mut self) -> Option<Vec2> {

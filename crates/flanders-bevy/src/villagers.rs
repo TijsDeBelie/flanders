@@ -1,0 +1,973 @@
+//! Villagers who live in the houses and walk to their workplaces and back, as the browser's
+//! `People` (render/people.ts): one walker per villager (up to 260), each with a home and a
+//! workplace from the village's residents and staff. They walk the core's routes over the
+//! invisible lines and the village paths (`World::walk_route`), faster on better roads. Workers of
+//! a producing building pull a hand cart of its goods to the nearest storehouse on the way home.
+//! Every staffed workplace always shows a worker or two at work. While something burns and the
+//! village has a well, up to eight of them run a bucket brigade. They shelter indoors in a battle.
+//! The figures themselves are drawn by figure.rs.
+
+use std::collections::HashMap;
+
+use bevy::{light::NotShadowCaster, prelude::*};
+use game_core::{World, doors::door_info, footprint_of};
+
+use crate::{
+    figure::{Crowd, Draw, Geo, Look, Pose, hat, tool},
+    scene::WorldScene,
+    session::{Session, TICKS_PER_SECOND},
+};
+
+const STRIDE: usize = 10;
+const MAX: usize = 260;
+const TOWN_HALL: u8 = 15;
+const WELL: u8 = 16;
+const HUNTER: u8 = 18;
+const BARRACKS: u8 = 19;
+const STOREHOUSE: u8 = 25;
+const PASTURE: u8 = 45;
+const PIGSTY: u8 = 46;
+
+const SKIN: [u32; 5] = [0xe8c4a0, 0xd9a877, 0xc68e63, 0xf0d2b4, 0xb98055];
+const PLAIN: [u32; 9] = [
+    0x8c3b2f, 0x3b5f8c, 0x5f7a3b, 0x8c7a3b, 0x6b4a7a, 0x7a5a3b, 0x4a6b6b, 0xb08a4a, 0x7a3b4a,
+];
+const DRESS: [u32; 6] = [0x9a4a5a, 0x4a6a9a, 0x6a8a4a, 0xa88a4a, 0x7a5a8a, 0xb0706a];
+const LEGS: u32 = 0x4a3a2a;
+
+/// The look of the workers of a kind of building: hat, tool and the colours they wear.
+fn work_look(kind: u8) -> Option<(Option<u8>, u8, &'static [u32])> {
+    Some(match kind {
+        1 => (Some(hat::STRAW), tool::HOE, &[0x8a7a4a, 0x6b7a3a, 0x9a8a5a]),
+        4 => (Some(hat::CAP), tool::AXE, &[0x5a6b3a, 0x7a4a2a, 0x6a5a3a]),
+        5 => (Some(hat::CAP), tool::HAMMER, &[0x8a6b4a, 0x7a5a3a]),
+        6 => (Some(hat::KETTLE), tool::PICK, &[0x7a7a7a, 0x8a8070]),
+        7 => (Some(hat::STRAW), tool::PICK, &[0x9a6a3a, 0x8a5a2a]),
+        8 => (Some(hat::CAP), tool::HAMMER, &[0x9a4a3a, 0x7a3a2a]),
+        9 => (Some(hat::HELM), tool::PICK, &[0x5a5a60, 0x4a4a52]),
+        10 => (Some(hat::HELM), tool::PICK, &[0x8a7a4a, 0x6a6030]),
+        11 => (Some(hat::BANDIT), tool::FORK, &[0x3a3a3a, 0x2f2a26]),
+        12 | 13 => (Some(hat::CAP), tool::HAMMER, &[0x4a3a30, 0x3a2a22]),
+        14 => (Some(hat::CAP), tool::STAFF, &[0x7a6a2a, 0x6a5a20]),
+        18 => (Some(hat::HOOD), tool::BOW, &[0x3f5a30, 0x4a6a38]),
+        20 => (
+            Some(hat::CAP),
+            tool::HAMMER,
+            &[0x8a6b4a, 0x7a5a3a, 0x6a5a40],
+        ),
+        28 => (Some(hat::CAP), 0, &[0x756084, 0x6e553a, 0x643a3b]),
+        PASTURE => (
+            Some(hat::HOOD),
+            tool::STAFF,
+            &[0x747447, 0x806241, 0x845b49],
+        ),
+        PIGSTY => (
+            Some(hat::CAP),
+            tool::BUCKET,
+            &[0x795844, 0x86654a, 0x686044],
+        ),
+        _ => return None,
+    })
+}
+
+/// The colour of the goods a workplace's workers haul to the storehouse, if they haul.
+fn load(kind: u8) -> Option<u32> {
+    Some(match kind {
+        1 => 0xd9b95a,
+        4 => 0x7a5230,
+        5 | 29 => 0xc9a56a,
+        6 => 0x9a9a9a,
+        7 => 0xb5693a,
+        8 => 0xa4553b,
+        9 => 0x6a5a50,
+        10 => 0xb0902a,
+        11 => 0x2a2a2a,
+        12 => 0x8a8a90,
+        13 => 0x777777,
+        14 => 0xe0b030,
+        30 => 0x6a9a3a,
+        41 => 0xaab8be,
+        42 => 0x9a6a2e,
+        43 => 0xd9a860,
+        PASTURE => 0xa16457,
+        PIGSTY => 0xb37362,
+        _ => return None,
+    })
+}
+
+/// How much faster than open ground one walks a road of this surface (none: no road).
+fn road_speed(level: Option<u8>) -> f32 {
+    level.map_or(1.0, |l| 1.25 * (1.0 + 0.08 * f32::from(l.min(3))))
+}
+
+fn hash(seed: f32, k: f32) -> f32 {
+    let x = ((seed * 12.9898 + k * 78.233).sin() * 43758.547) as f64;
+    (x - x.floor()) as f32
+}
+
+pub(crate) struct VillagersPlugin;
+
+impl Plugin for VillagersPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, cart_parts)
+            .add_systems(Update, (walk, draw_carts).chain());
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Place {
+    kind: u8,
+    at: Vec2,
+    radius: f32,
+    door: Option<f32>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Duty {
+    None,
+    /// Bucket brigade: 0 to the well, 1 filling, 2 to the fire, 3 throwing, 4 thrown.
+    Fire(u8),
+}
+
+struct Agent {
+    at: Vec2,
+    yaw: f32,
+    home: usize,
+    work: usize,
+    route: Vec<Vec2>,
+    next: usize,
+    dwell: f32,
+    going_to_work: bool,
+    seed: f32,
+    look: Look,
+    scale: f32,
+    base: f32,
+    gait: f32,
+    pace: f32,
+    /// Pulling a cart of goods to this storehouse.
+    haul: Option<usize>,
+    cart_yaw: f32,
+    duty: Duty,
+    timer: f32,
+    fire: Option<(Vec2, f32)>,
+}
+
+impl Agent {
+    fn rand(&self, k: f32) -> f32 {
+        hash(self.seed, k)
+    }
+    fn walking(&self) -> bool {
+        self.next < self.route.len()
+    }
+}
+
+#[derive(Default)]
+struct People {
+    agents: Vec<Agent>,
+    places: Vec<Place>,
+    layout: Vec<f32>,
+    roster: Vec<(usize, usize)>,
+    terrain: u32,
+    staff: Vec<(usize, usize)>,
+    stores: Vec<usize>,
+    wells: Vec<Vec2>,
+    fires: Vec<(Vec2, f32)>,
+    routes: HashMap<(usize, usize), Option<Vec<Vec2>>>,
+    roads: HashMap<(i32, i32), Vec<[f32; 5]>>,
+    bridges: Vec<f32>,
+    clock: f32,
+    synced: f32,
+}
+
+impl People {
+    /// Takes the village's buildings, residents and workers; rebuilds the walkers when they change.
+    fn sync(&mut self, world: &World) {
+        let buildings = world.buildings_flat();
+        let terrain = world.terrain_version();
+        let layout_changed = terrain != self.terrain
+            || buildings.len() != self.layout.len()
+            || buildings
+                .chunks_exact(STRIDE)
+                .zip(self.layout.chunks_exact(STRIDE))
+                .any(|(a, b)| a[..5] != b[..5]);
+        if layout_changed {
+            self.terrain = terrain;
+            self.routes.clear();
+            self.bridges = world.bridge_spans_flat();
+            self.places = buildings
+                .chunks_exact(STRIDE)
+                .map(|b| {
+                    let (kind, tier, rot) = (b[0] as u8, b[1] as u8, b[4] as i32);
+                    let walled = matches!(kind, 2 | 21..=24 | 32..=34 | 36..=38 | 44);
+                    let door = (!walled).then(|| {
+                        let d = door_info(kind, tier);
+                        let th = (rot & 7) as f32 * std::f32::consts::FRAC_PI_4;
+                        let (s, c) = th.sin_cos();
+                        (-d[4] * s + d[5] * c).atan2(d[4] * c + d[5] * s)
+                    });
+                    Place {
+                        kind,
+                        at: Vec2::new(b[2], b[3]),
+                        radius: footprint_of(kind, tier),
+                        door,
+                    }
+                })
+                .collect();
+            self.stores = (0..self.places.len())
+                .filter(|&i| self.places[i].kind == STOREHOUSE)
+                .collect();
+            self.wells = self
+                .places
+                .iter()
+                .filter(|p| p.kind == WELL)
+                .map(|p| p.at)
+                .collect();
+            self.roads.clear();
+            let tiers = world.road_tiers_flat();
+            for (k, s) in world.roads_flat().chunks_exact(6).enumerate() {
+                let (lo, hi) = (
+                    Vec2::new(s[0], s[1]).min(Vec2::new(s[2], s[3])),
+                    Vec2::new(s[0], s[1]).max(Vec2::new(s[2], s[3])),
+                );
+                for a in ((lo.x - 2.0) / 8.0).floor() as i32..=((hi.x + 2.0) / 8.0).floor() as i32 {
+                    for b in
+                        ((lo.y - 2.0) / 8.0).floor() as i32..=((hi.y + 2.0) / 8.0).floor() as i32
+                    {
+                        self.roads.entry((a, b)).or_default().push([
+                            s[0],
+                            s[1],
+                            s[2],
+                            s[3],
+                            f32::from(tiers.get(k).copied().unwrap_or(0)),
+                        ]);
+                    }
+                }
+            }
+        }
+        self.layout = buildings;
+
+        let mut homes = Vec::new();
+        let mut works = Vec::new();
+        self.staff.clear();
+        for (i, b) in self.layout.chunks_exact(STRIDE).enumerate() {
+            let (staff, residents) = (b[8] as usize, b[9] as usize);
+            homes.extend(std::iter::repeat_n(i, residents));
+            let kind = b[0] as u8;
+            if kind != TOWN_HALL && kind != BARRACKS && staff > 0 {
+                works.extend(std::iter::repeat_n(i, staff));
+                self.staff.push((i, staff));
+            }
+        }
+        let total = MAX.min(world.population() as usize).min(homes.len());
+        let roster: Vec<(usize, usize)> = (0..total)
+            .map(|i| {
+                (
+                    homes[(i * 7) % homes.len()],
+                    works.get(i).copied().unwrap_or(0),
+                )
+            })
+            .collect();
+        if !layout_changed && roster == self.roster {
+            return;
+        }
+        self.roster = roster;
+        self.agents.truncate(self.roster.len());
+        for (i, &(home, work)) in self.roster.iter().enumerate() {
+            if i == self.agents.len() {
+                let seed = i as f32 * 1.7 + 3.0;
+                let start = self.spot(home, 1.0);
+                self.agents.push(Agent {
+                    at: start,
+                    yaw: 0.0,
+                    home,
+                    work,
+                    route: Vec::new(),
+                    next: 0,
+                    dwell: hash(seed, 1.0) * 12.0,
+                    going_to_work: false,
+                    seed,
+                    look: Look::default(),
+                    scale: 1.0,
+                    base: 1.4,
+                    gait: hash(seed, 11.0) * std::f32::consts::TAU,
+                    pace: 0.0,
+                    haul: None,
+                    cart_yaw: 0.0,
+                    duty: Duty::None,
+                    timer: 0.0,
+                    fire: None,
+                });
+            }
+            let places = &self.places;
+            let a = &mut self.agents[i];
+            let changed = a.home != home || a.work != work;
+            a.home = home;
+            a.work = work;
+            if changed || layout_changed {
+                a.route.clear();
+                a.next = 0;
+                a.dwell = a.rand(2.0) * 3.0;
+                a.haul = None;
+                a.going_to_work = false;
+                a.at = spot_of(places, home, 1.0);
+            }
+            dress(a, places.get(work).map_or(TOWN_HALL, |p| p.kind));
+        }
+    }
+
+    /// Where people stand at a building: beside its door, a little apart from each other.
+    fn spot(&self, building: usize, salt: f32) -> Vec2 {
+        spot_of(&self.places, building, salt)
+    }
+
+    fn road_level(&self, at: Vec2) -> Option<u8> {
+        let list = self
+            .roads
+            .get(&((at.x / 8.0).floor() as i32, (at.y / 8.0).floor() as i32))?;
+        list.iter()
+            .filter(|s| {
+                let (a, b) = (Vec2::new(s[0], s[1]), Vec2::new(s[2], s[3]));
+                let d = b - a;
+                let t = ((at - a).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                at.distance(a + d * t) <= 1.5
+            })
+            .map(|s| s[4] as u8)
+            .max()
+    }
+
+    /// The walk from one building to another (from the spot where people stand at the first),
+    /// planned by the core once and kept; none when there is no dry way.
+    fn route(
+        &mut self,
+        world: &World,
+        from: usize,
+        to: usize,
+        budget: &mut u32,
+    ) -> Option<Option<Vec<Vec2>>> {
+        if let Some(route) = self.routes.get(&(from, to)) {
+            return Some(route.clone());
+        }
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let (start, goal) = (self.spot(from, 1.0), self.spot(to, 1.0));
+        let route = plan(world, start, goal);
+        if self.routes.len() >= 512 {
+            self.routes.clear();
+        }
+        self.routes.insert((from, to), route.clone());
+        Some(route)
+    }
+
+    fn update(&mut self, world: &World, dt: f32, speed: f32) {
+        self.clock += dt;
+        let mut budget = 2u32;
+        // who is on fire duty? up to eight villagers, but only if there is a well to draw from
+        let need = if !self.fires.is_empty() && !self.wells.is_empty() {
+            8.min(self.agents.len() / 2)
+        } else {
+            0
+        };
+        let mut have = self.agents.iter().filter(|a| a.duty != Duty::None).count();
+        for a in &mut self.agents {
+            if have < need && a.duty == Duty::None && a.look.tool != tool::BOW {
+                a.duty = Duty::Fire(0);
+                a.route.clear();
+                a.haul = None;
+                have += 1;
+            } else if have > need && a.duty != Duty::None {
+                a.duty = Duty::None;
+                a.route.clear();
+                a.dwell = 1.0 + a.rand(23.0) * 3.0;
+                have -= 1;
+            }
+        }
+        let vs = (0.8 + 0.35 * speed.max(0.5)).min(2.5);
+        let step = dt.min(0.1);
+        for i in 0..self.agents.len() {
+            if let Duty::Fire(stage) = self.agents[i].duty {
+                self.fire_duty(i, stage, step);
+            }
+            let level = self.road_level(self.agents[i].at);
+            let a = &mut self.agents[i];
+            let fighting = a.duty != Duty::None;
+            let carrying = a.haul.is_some() || matches!(a.duty, Duty::Fire(2 | 3));
+            let pace = a.base
+                * vs
+                * road_speed(level)
+                * if carrying { 0.85 } else { 1.0 }
+                * if fighting { 1.7 } else { 1.0 };
+            a.pace = 0.0;
+            if a.walking() {
+                let w = a.route[a.next];
+                let to = w - a.at;
+                let d = to.length();
+                let mv = pace * step;
+                let stride = 0.55 + 0.13 * pace;
+                if d <= mv {
+                    a.at = w;
+                    a.next += 1;
+                    a.gait += std::f32::consts::PI * d / stride;
+                } else {
+                    a.at += to / d * mv;
+                    a.gait += std::f32::consts::PI * mv / stride;
+                    let want = to.x.atan2(to.y);
+                    let turn = (want - a.yaw + std::f32::consts::PI)
+                        .rem_euclid(std::f32::consts::TAU)
+                        - std::f32::consts::PI;
+                    a.yaw += turn * (step * 9.0).min(1.0);
+                }
+                a.pace = pace;
+                if !a.walking() {
+                    a.route.clear();
+                    a.next = 0;
+                    if let Some(store) = a.haul.take() {
+                        // unloaded: now home
+                        let (from, home) = (store, a.home);
+                        match self.route(world, from, home, &mut budget) {
+                            Some(Some(route)) => {
+                                let a = &mut self.agents[i];
+                                a.route = route;
+                                a.next = 1;
+                            }
+                            _ => self.agents[i].dwell = 1.0,
+                        }
+                    } else if !fighting {
+                        a.dwell = if a.going_to_work { 18.0 } else { 8.0 } * (0.6 + a.rand(4.0))
+                            / speed.max(1.0);
+                    }
+                }
+            } else if !fighting {
+                a.dwell -= step * speed.max(1.0);
+                if a.dwell > 0.0 || self.places.is_empty() {
+                    continue;
+                }
+                let going = !a.going_to_work;
+                let from = if going { a.home } else { a.work };
+                let mut to = if going { a.work } else { a.home };
+                let mut haul = None;
+                let work = self.places[a.work.min(self.places.len() - 1)];
+                if !going && a.look.tool != tool::BOW && load(work.kind).is_some() {
+                    let nearest = std::iter::once(0)
+                        .chain(self.stores.iter().copied())
+                        .min_by(|&p, &q| {
+                            self.places[p]
+                                .at
+                                .distance_squared(work.at)
+                                .total_cmp(&self.places[q].at.distance_squared(work.at))
+                        })
+                        .unwrap_or(0);
+                    if nearest != a.work && self.places[nearest].at.distance_squared(work.at) > 49.0
+                    {
+                        to = nearest;
+                        haul = Some(nearest);
+                    }
+                }
+                let start = a.at;
+                let at_spot = start.distance(self.spot(from, 1.0)) < 0.5;
+                let route = if at_spot {
+                    self.route(world, from, to, &mut budget)
+                } else if budget > 0 {
+                    budget -= 1;
+                    Some(plan(world, start, self.spot(to, 1.0)))
+                } else {
+                    None
+                };
+                let Some(route) = route else {
+                    continue; // planned in a later frame
+                };
+                let a = &mut self.agents[i];
+                match route {
+                    Some(route) => {
+                        a.going_to_work = going;
+                        a.route = route;
+                        a.next = 1;
+                        a.haul = haul;
+                    }
+                    // no dry way there: they stay and try again later
+                    None => a.dwell = 6.0 + a.rand(41.0) * 6.0,
+                }
+            }
+        }
+    }
+
+    /// The bucket brigade: fetch water from the well nearest the fire, throw it on, again.
+    fn fire_duty(&mut self, i: usize, stage: u8, step: f32) {
+        if self.agents[i].walking() || self.fires.is_empty() || self.wells.is_empty() {
+            return;
+        }
+        let a = &mut self.agents[i];
+        let straight = |from: Vec2, to: Vec2| vec![from, to];
+        match stage {
+            0 => {
+                let fire = self.fires
+                    [(a.rand(20.0) * self.fires.len() as f32) as usize % self.fires.len()];
+                let well = self
+                    .wells
+                    .iter()
+                    .copied()
+                    .min_by(|p, q| {
+                        p.distance_squared(fire.0)
+                            .total_cmp(&q.distance_squared(fire.0))
+                    })
+                    .unwrap_or(fire.0);
+                let angle = a.rand(21.0) * std::f32::consts::TAU;
+                a.fire = Some(fire);
+                a.route = straight(a.at, well + Vec2::from_angle(angle) * 1.6);
+                a.next = 1;
+                a.duty = Duty::Fire(1);
+            }
+            1 => {
+                a.duty = Duty::Fire(2);
+                a.timer = 0.9;
+            }
+            2 => {
+                a.timer -= step;
+                if a.timer > 0.0 {
+                    return;
+                }
+                let (centre, r) = a.fire.unwrap_or(self.fires[0]);
+                let angle =
+                    (a.at.y - centre.y).atan2(a.at.x - centre.x) + (a.rand(22.0) - 0.5) * 1.4;
+                a.route = straight(a.at, centre + Vec2::from_angle(angle) * (r + 2.4));
+                a.next = 1;
+                a.duty = Duty::Fire(3);
+            }
+            3 => {
+                let (centre, _) = a.fire.unwrap_or(self.fires[0]);
+                let to = centre - a.at;
+                a.yaw = to.x.atan2(to.y);
+                a.duty = Duty::Fire(4);
+                a.timer = 0.7;
+            }
+            _ => {
+                a.timer -= step;
+                if a.timer <= 0.0 {
+                    a.duty = Duty::Fire(0);
+                }
+            }
+        }
+    }
+
+    /// Everyone to draw (walkers and the workers shown at their workplaces), in scene
+    /// coordinates.
+    fn draws(&self, world: &World, origin: Vec2, out: &mut Vec<Draw>) {
+        let ground = |at: Vec2| crate::scene::walk_ground(world, &self.bridges, at);
+        let t = self.clock;
+        let mut present: HashMap<usize, usize> = HashMap::new();
+        for a in &self.agents {
+            let walking = a.walking();
+            if !walking
+                && let Some(p) = self.places.get(a.work)
+                && a.at.distance(p.at) <= p.radius + 4.5
+            {
+                *present.entry(a.work).or_default() += 1;
+            }
+            let pose = if walking {
+                Pose::Walk
+            } else if a.duty == Duty::Fire(4) {
+                Pose::Fight
+            } else if a.duty == Duty::None
+                && a.work > 0
+                && a.going_to_work
+                && a.look.tool != 0
+                && a.look.tool != tool::BOW
+            {
+                Pose::Work
+            } else {
+                Pose::Idle
+            };
+            let mut look = a.look;
+            if a.duty != Duty::None {
+                look.tool = tool::BUCKET;
+            }
+            out.push(Draw {
+                at: (a.at - origin).extend(ground(a.at)).xzy(),
+                yaw: a.yaw
+                    + if walking {
+                        0.0
+                    } else {
+                        (t * 0.9 + a.seed).sin() * 0.35
+                    },
+                pose,
+                phase: if walking { a.gait } else { t + a.seed },
+                speed: if walking { a.pace } else { 0.0 },
+                look,
+                scale: a.scale,
+                swing: (a.duty == Duty::Fire(4)).then(|| (a.timer / 0.7).max(0.05)),
+            });
+        }
+        // every staffed workplace shows one or two of its workers at work beside it
+        for &(b, staff) in &self.staff {
+            let Some(place) = self.places.get(b) else {
+                continue;
+            };
+            let need = staff
+                .min(2)
+                .saturating_sub(present.get(&b).copied().unwrap_or(0));
+            for k in 0..need {
+                let at = self.spot(b, 7.0 + k as f32 * 5.0);
+                let seed = (b * 13 + k * 7) as f32;
+                let r = |j: f32| hash(seed, j);
+                let look = work_look(place.kind);
+                let woman = look.is_none() && r(1.0) < 0.5;
+                let body = match look {
+                    Some((_, _, colours)) => {
+                        colours[(r(2.0) * colours.len() as f32) as usize % colours.len()]
+                    }
+                    None if woman => DRESS[(r(2.0) * DRESS.len() as f32) as usize % DRESS.len()],
+                    None => PLAIN[(r(2.0) * PLAIN.len() as f32) as usize % PLAIN.len()],
+                };
+                let to = place.at - at;
+                out.push(Draw {
+                    at: (at - origin).extend(ground(at)).xzy(),
+                    yaw: to.x.atan2(to.y) + (t * 0.7 + seed).sin() * 0.25,
+                    pose: Pose::Work,
+                    phase: t * 1.1 + seed,
+                    speed: 0.0,
+                    look: Look {
+                        body,
+                        legs: if woman { DRESS[0] } else { LEGS },
+                        skin: SKIN[(r(3.0) * SKIN.len() as f32) as usize % SKIN.len()],
+                        hat: look.and_then(|l| l.0),
+                        tool: look.map_or(0, |l| l.1),
+                        dress: woman,
+                    },
+                    scale: 1.0 + (r(4.0) - 0.5) * 0.1,
+                    swing: None,
+                });
+            }
+        }
+    }
+}
+
+fn spot_of(places: &[Place], building: usize, salt: f32) -> Vec2 {
+    let Some(p) = places.get(building) else {
+        return Vec2::ZERO;
+    };
+    let b = building as f32;
+    let jitter = ((b * 91.7 + salt * 17.3).sin() * 43758.547) % 1.0;
+    let angle = match p.door {
+        Some(door) => door + jitter * 1.2,
+        None => jitter * std::f32::consts::TAU,
+    };
+    let reach = p.radius + 1.3 + (b * 3.1 + salt).sin().abs() * 0.8;
+    p.at + Vec2::from_angle(angle) * reach
+}
+
+/// A dry walk from `start` to `goal` over the core's walking network, or none.
+fn plan(world: &World, start: Vec2, goal: Vec2) -> Option<Vec<Vec2>> {
+    let flat = world.walk_route(start.x, start.y, goal.x, goal.y);
+    if flat.len() < 3 || flat[0] != 1.0 {
+        return None;
+    }
+    let mut route = vec![start];
+    route.extend(flat[1..].chunks_exact(2).map(|p| Vec2::new(p[0], p[1])));
+    Some(route)
+}
+
+/// The look of a villager from where they work (the unemployed are townsfolk: men, women and
+/// children going about their day), and their own walking pace.
+fn dress(a: &mut Agent, kind: u8) {
+    let seed = a.seed;
+    let r = |k: f32| hash(seed, k);
+    let pick = |list: &[u32], k: f32| list[(r(k) * list.len() as f32) as usize % list.len()];
+    let skin = pick(&SKIN, 6.0);
+    let hunter = kind == HUNTER;
+    if let Some((hat, tool, colours)) = work_look(kind) {
+        a.look = Look {
+            body: pick(colours, 5.0),
+            legs: LEGS,
+            skin,
+            hat,
+            tool,
+            dress: false,
+        };
+        a.scale = 1.0 + (r(9.0) - 0.5) * 0.1;
+    } else {
+        let woman = r(7.0) < 0.5;
+        let child = r(8.0) < 0.18;
+        let hat = if woman {
+            (r(4.0) < 0.5).then_some(hat::COIF)
+        } else if r(4.0) < 0.4 {
+            Some(hat::CAP)
+        } else if r(4.0) < 0.6 {
+            Some(hat::STRAW)
+        } else {
+            None
+        };
+        let body = if woman {
+            pick(&DRESS, 5.0)
+        } else {
+            pick(&PLAIN, 5.0)
+        };
+        let dress = woman && !child;
+        a.look = Look {
+            body,
+            legs: if dress { body } else { LEGS },
+            skin,
+            hat,
+            tool: 0,
+            dress,
+        };
+        a.scale = if child {
+            0.68
+        } else {
+            1.0 + (r(9.0) - 0.5) * 0.1
+        };
+    }
+    a.base = (1.0 + r(12.0) * 0.7)
+        * if a.scale < 0.8 { 1.1 } else { 1.0 }
+        * if hunter { 1.12 } else { 1.0 };
+}
+
+#[derive(Resource, Default)]
+struct Village(People);
+
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    time: Res<Time>,
+    clock: Res<Time<Fixed>>,
+    mut crowd: ResMut<Crowd>,
+    village: Option<ResMut<Village>>,
+) {
+    crowd.people.clear();
+    let Some(session) = session else { return };
+    let Some(mut village) = village else {
+        commands.insert_resource(Village::default());
+        return;
+    };
+    let world = session.world();
+    let people = &mut village.0;
+    let dt = time.delta_secs();
+    people.synced -= dt;
+    if people.synced <= 0.0 {
+        people.synced = 0.5;
+        people.sync(world);
+        people.fires = world
+            .fires_flat()
+            .chunks_exact(4)
+            .filter(|f| f[0] == 0.0)
+            .map(|f| (Vec2::new(f[1], f[2]), f[3]))
+            .collect();
+    }
+    // villagers shelter indoors during a battle
+    if world.battle_active() {
+        return;
+    }
+    if session.is_running() {
+        let speed = (1.0 / clock.timestep().as_secs_f64() / TICKS_PER_SECOND) as f32;
+        people.update(world, dt, speed);
+    }
+    people.draws(world, scene.ground().origin(), &mut crowd.people);
+}
+
+// ---- hand carts -------------------------------------------------------------------------------
+
+#[derive(Resource)]
+struct CartParts {
+    frame: Handle<Mesh>,
+    load: Handle<Mesh>,
+    plain: Handle<StandardMaterial>,
+    loads: HashMap<u32, Handle<StandardMaterial>>,
+}
+
+#[derive(Component)]
+struct Cart(Entity);
+
+fn cart_parts(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let wood = 0x7a5a3a;
+    let dark = 0x3a2a1c;
+    let mut frame = Geo::boxed(Vec3::new(1.1, 0.3, 1.6), wood, Vec3::Y * 0.55).with(Geo::boxed(
+        Vec3::new(0.08, 0.08, 1.5),
+        dark,
+        Vec3::new(0.0, 0.85, 1.1),
+    ));
+    for side in [-1.0, 1.0] {
+        frame = frame.with(
+            Geo::cylinder(0.38, 0.38, 0.1, 10, dark)
+                .turned(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))
+                .moved(Vec3::new(side * 0.6, 0.38, 0.0)),
+        );
+    }
+    commands.insert_resource(CartParts {
+        frame: meshes.add(frame.mesh()),
+        load: meshes.add(Geo::boxed(Vec3::new(0.95, 0.5, 1.35), 0xffffff, Vec3::Y * 0.9).mesh()),
+        plain: materials.add(StandardMaterial {
+            perceptual_roughness: 0.9,
+            ..default()
+        }),
+        loads: HashMap::new(),
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_carts(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    village: Option<ResMut<Village>>,
+    parts: Option<ResMut<CartParts>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut carts: Query<(&Cart, &mut Transform, &mut Visibility)>,
+    mut loads: Query<&mut MeshMaterial3d<StandardMaterial>, Without<Cart>>,
+    mut pool: Local<Vec<Entity>>,
+) {
+    let (Some(session), Some(mut village), Some(mut parts)) = (session, village, parts) else {
+        return;
+    };
+    let world = session.world();
+    let origin = scene.ground().origin();
+    let people = &mut village.0;
+    let hidden = world.battle_active();
+    let mut shown = 0;
+    for a in people.agents.iter_mut() {
+        if hidden || a.haul.is_none() || !a.walking() {
+            continue;
+        }
+        let turn = (a.yaw - a.cart_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        a.cart_yaw += turn * 0.12;
+        let back = Vec2::new(a.cart_yaw.sin(), a.cart_yaw.cos());
+        let at = a.at - back * 2.1;
+        let colour = people
+            .places
+            .get(a.work)
+            .and_then(|p| load(p.kind))
+            .unwrap_or(0x9a7a4a);
+        if shown == pool.len() {
+            let load = commands
+                .spawn((
+                    Mesh3d(parts.load.clone()),
+                    MeshMaterial3d(parts.plain.clone()),
+                    NotShadowCaster,
+                ))
+                .id();
+            let cart = commands
+                .spawn((
+                    Name::new("Hand cart"),
+                    Cart(load),
+                    Mesh3d(parts.frame.clone()),
+                    MeshMaterial3d(parts.plain.clone()),
+                    Transform::default(),
+                    Visibility::Hidden,
+                ))
+                .add_child(load)
+                .id();
+            pool.push(cart);
+        }
+        let Ok((cart, mut transform, mut visibility)) = carts.get_mut(pool[shown]) else {
+            shown += 1;
+            continue;
+        };
+        *transform = Transform::from_translation(
+            (at - origin)
+                .extend(crate::scene::walk_ground(world, &people.bridges, at))
+                .xzy(),
+        )
+        .with_rotation(Quat::from_rotation_y(a.cart_yaw));
+        visibility.set_if_neq(Visibility::Inherited);
+        let material = parts
+            .loads
+            .entry(colour)
+            .or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color: Color::srgb_u8(
+                        (colour >> 16) as u8,
+                        (colour >> 8) as u8,
+                        colour as u8,
+                    ),
+                    perceptual_roughness: 0.95,
+                    ..default()
+                })
+            })
+            .clone();
+        if let Ok(mut m) = loads.get_mut(cart.0)
+            && m.0 != material
+        {
+            m.0 = material;
+        }
+        shown += 1;
+    }
+    for &entity in &pool[shown.min(pool.len())..] {
+        if let Ok((_, _, mut visibility)) = carts.get_mut(entity) {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workers_and_townsfolk_dress_as_in_the_browser() {
+        let mut a = People::default();
+        a.places = vec![Place {
+            kind: 4,
+            at: Vec2::ZERO,
+            radius: 2.0,
+            door: None,
+        }];
+        let mut agent = Agent {
+            at: Vec2::ZERO,
+            yaw: 0.0,
+            home: 0,
+            work: 0,
+            route: vec![],
+            next: 0,
+            dwell: 0.0,
+            going_to_work: false,
+            seed: 3.0,
+            look: Look::default(),
+            scale: 1.0,
+            base: 1.0,
+            gait: 0.0,
+            pace: 0.0,
+            haul: None,
+            cart_yaw: 0.0,
+            duty: Duty::None,
+            timer: 0.0,
+            fire: None,
+        };
+        dress(&mut agent, 4);
+        assert_eq!(agent.look.tool, tool::AXE, "a woodcutter carries an axe");
+        assert_eq!(agent.look.hat, Some(hat::CAP));
+        for seed in 0..40 {
+            agent.seed = seed as f32 * 1.7 + 3.0;
+            dress(&mut agent, TOWN_HALL);
+            assert_eq!(agent.look.tool, 0, "townsfolk carry nothing");
+            assert!(
+                (1.0..=1.9).contains(&agent.base),
+                "a walking pace: {}",
+                agent.base
+            );
+        }
+        assert_eq!(road_speed(None), 1.0);
+        assert!(road_speed(Some(3)) > road_speed(Some(0)));
+    }
+
+    #[test]
+    fn people_stand_outside_the_building_by_its_door() {
+        let places = vec![Place {
+            kind: 1,
+            at: Vec2::new(10.0, 4.0),
+            radius: 3.0,
+            door: Some(0.0),
+        }];
+        for salt in [1.0, 3.0, 7.0] {
+            let at = spot_of(&places, 0, salt);
+            let d = at.distance(places[0].at);
+            assert!((4.2..=5.2).contains(&d), "beside the building: {d}");
+            assert!(at.x > places[0].at.x, "on the side of its door");
+        }
+    }
+}

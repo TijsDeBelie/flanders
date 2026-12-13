@@ -406,6 +406,11 @@ fn bridge_deck(span: &[f32], distance: f32) -> f32 {
         + (std::f32::consts::PI * along).sin() * [0.0, 0.0, 0.45, 0.7][tier]
 }
 
+/// The ground (or bridge deck) a person walks on at `at`.
+pub(crate) fn walk_ground(world: &World, bridges: &[f32], at: Vec2) -> f32 {
+    troop_ground(world, bridges, at, 0.0)
+}
+
 fn troop_ground(world: &World, bridges: &[f32], at: Vec2, elevation: f32) -> f32 {
     let ground = world.height_at(at.x, at.y) + elevation;
     bridges
