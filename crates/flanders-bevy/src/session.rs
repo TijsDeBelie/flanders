@@ -90,6 +90,8 @@ pub struct Session {
     visits: Vec<(u32, Vec2)>,
     /// Armies marching over to join another (army → the army it joins, tries), as main.ts `joinUps`.
     join_ups: Vec<(u32, u32, u8)>,
+    /// The rally point being chosen on the ground: 0 the barracks', 1 the castle's.
+    rally_pick: Option<u8>,
 }
 
 impl Session {
@@ -108,6 +110,7 @@ impl Session {
             notes: Vec::new(),
             visits,
             join_ups: Vec::new(),
+            rally_pick: None,
             kind: WorldKind::of(&world),
             frame: Some(live_troop_poses(&world)),
             world,
@@ -1782,6 +1785,49 @@ impl Session {
         }
     }
 
+    /// Where new armies of the barracks (0) or the castle (1) gather, and whether the player chose it.
+    pub(crate) fn rally(&self, which: u8) -> Option<(Vec2, bool)> {
+        let r = self.world.rally_flat(u32::from(which));
+        (r.len() == 3).then(|| (Vec2::new(r[0], r[1]), r[2] == 1.0))
+    }
+
+    /// The next click on the ground sets this rally point (main.ts `rally:0` / `rally:1`).
+    pub(crate) fn pick_rally(&mut self, which: u8) {
+        self.rally_pick = Some(which);
+        self.tell(
+            "Click the ground where new armies should gather.".into(),
+            crate::news::Tone::Info,
+        );
+    }
+
+    fn set_rally(&mut self, which: u8, at: Vec2) {
+        if self.world.set_rally(u32::from(which), at.x, at.y, false) == 0 {
+            self.record(json!({"op":"rally","kind":which,"x":at.x,"y":at.y}));
+            self.revision += 1;
+            self.tell(
+                "New armies will gather there.".into(),
+                crate::news::Tone::Good,
+            );
+        } else {
+            self.tell(
+                "New armies cannot gather there.".into(),
+                crate::news::Tone::Bad,
+            );
+        }
+    }
+
+    /// The rally point goes back to the road in front of the building.
+    pub(crate) fn reset_rally(&mut self, which: u8) {
+        if self.world.set_rally(u32::from(which), 0.0, 0.0, true) == 0 {
+            self.record(json!({"op":"rally","kind":2 + which}));
+            self.revision += 1;
+            self.tell(
+                "New armies gather at the default spot again.".into(),
+                crate::news::Tone::Good,
+            );
+        }
+    }
+
     pub(crate) fn change_field_mode(&mut self, mode: u8) {
         let Some((index, _)) = self.inspect_building() else {
             return;
@@ -2244,6 +2290,9 @@ fn build_controls(
         }
     }
     // Esc first lets go of a path being drawn, then of the building.
+    if keys.just_pressed(KeyCode::Escape) {
+        session.rally_pick = None;
+    }
     if keys.just_pressed(KeyCode::Escape) && !pen.path.is_empty() {
         pen.reset();
     } else if keys.just_pressed(KeyCode::Escape) {
@@ -2329,6 +2378,10 @@ fn build_controls(
         return;
     }
     if !pressed {
+        return;
+    }
+    if let Some(which) = session.rally_pick.take() {
+        session.set_rally(which, at + scene.ground().origin());
         return;
     }
     if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {

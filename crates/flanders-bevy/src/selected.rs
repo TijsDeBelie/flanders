@@ -37,6 +37,7 @@ const FIELD: u8 = 1;
 const GATE: u8 = 22;
 const TOWN_HALL: u8 = 15;
 const LIBRARY: u8 = 51;
+const BARRACKS: u8 = 19;
 
 /// Tower and keep garrison orders, as the browser's `gar+`, `gar-`, `garfill`, `garempty`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -116,6 +117,8 @@ pub(super) struct Facts {
     notice: &'static str,
     /// The town hall's realm: `realm_flat`, and the focus in force (name, effect).
     realm: Option<(Vec<i32>, Option<(String, String)>)>,
+    /// The rally point: which (0 barracks, 1 castle), where, and whether the player chose it.
+    rally: Option<(u8, i32, i32, bool)>,
     /// The Library's studies.
     library: Option<Vec<super::army_menu::LibraryRow>>,
 }
@@ -199,6 +202,15 @@ fn gather(
             (realm, focus)
         }),
         library: None,
+        rally: match (kind, tier) {
+            (BARRACKS, _) => Some(0),
+            (TOWN_HALL, 3..) => Some(1),
+            _ => None,
+        }
+        .and_then(|which| {
+            let (at, mine) = session.rally(which)?;
+            Some((which, at.x.round() as i32, at.y.round() as i32, mine))
+        }),
     })
 }
 
@@ -460,6 +472,23 @@ pub(super) fn update_details(
         }
         if let Some((realm, focus)) = &facts.realm {
             realm_page(body, &fonts, realm, focus.as_ref());
+        }
+        if let Some((which, x, y, mine)) = facts.rally {
+            heading(body, &fonts, "Rally point");
+            muted(
+                body,
+                &format!(
+                    "New armies from the {} gather {} ({x}, {y}).",
+                    if which == 0 { "barracks" } else { "castle" },
+                    if mine { "at the spot you chose" } else { "outside, at the road in front of it" }
+                ),
+            );
+            button_row(body, |row| {
+                act(row, "Set rally point…", Some(Action::Rally(which)), false);
+                if mine {
+                    act(row, "Back to the default", Some(Action::RallyReset(which)), false);
+                }
+            });
         }
         if let Some(rows) = &facts.library {
             library_page(body, &fonts, &icons, rows, &session_stocks);
