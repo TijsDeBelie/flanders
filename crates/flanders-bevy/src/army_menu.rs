@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use serde::Deserialize;
 
 use super::{
-    Action, PAPER_EDGE, PAPER_INK, RESOURCES, button, icon_node,
+    Action, PAPER_EDGE, PAPER_INK, RESOURCES, button, button_marked, icon_node,
     ledger::{INK_SOFT, heading, subheading},
 };
 use crate::session::Session;
@@ -20,6 +20,8 @@ pub(super) struct ArmyMenu {
     pub(super) open: bool,
     pub(super) selected: Option<u32>,
     pub(super) notice: &'static str,
+    /// The muster box's counts per kind.
+    pub(super) muster: [u32; 8],
 }
 
 impl ArmyMenu {
@@ -32,6 +34,7 @@ impl ArmyMenu {
             open: false,
             selected: None,
             notice: "",
+            muster: [0; 8],
         }
     }
 
@@ -46,14 +49,37 @@ impl ArmyMenu {
     }
 
     pub(super) fn apply(&mut self, session: &mut Session, order: ArmyAction) {
-        if matches!(order, ArmyAction::Select) {
-            self.choose_next(session.world());
-            return;
+        match order {
+            ArmyAction::Select => {
+                self.choose_next(session.world());
+                return;
+            }
+            ArmyAction::Pick(row) => {
+                self.selected = home_armies(session.world()).get(usize::from(row)).copied();
+                self.notice = "";
+                return;
+            }
+            ArmyAction::MusterStep(kind, delta) => {
+                let home = session.world().army();
+                let k = usize::from(kind).min(7);
+                let most = home.get(k).copied().unwrap_or(0);
+                self.muster[k] =
+                    (i64::from(self.muster[k]) + i64::from(delta)).clamp(0, i64::from(most)) as u32;
+                self.notice = "";
+                return;
+            }
+            _ => {}
         }
+        let order = if matches!(order, ArmyAction::Muster(_)) {
+            ArmyAction::Muster(self.muster)
+        } else {
+            order
+        };
         let (notice, formed) = session.apply_army_order(order, self.selected);
         self.notice = notice;
         if formed.is_some() {
             self.selected = formed;
+            self.muster = [0; 8];
         }
     }
 }
@@ -72,6 +98,14 @@ pub(crate) enum ArmyAction {
     Train(u8),
     Cancel(u8),
     Form,
+    /// Form an army of these many of each kind (the muster box).
+    Muster([u32; 8]),
+    /// Change the muster box's count of a kind.
+    MusterStep(u8, i8),
+    /// Select the field army in this row of the list.
+    Pick(u8),
+    /// Allow or forbid automatic bridge shortcuts.
+    Bridges,
     Select,
     Recall,
     Halt,
@@ -88,6 +122,21 @@ pub(super) struct ArmyField;
 pub(super) struct UnitCount(u8);
 #[derive(Component)]
 pub(super) struct UnitQueue(u8);
+/// Under a troop count: veterans, in training, away.
+#[derive(Component)]
+pub(super) struct UnitExtra(u8);
+/// A row of the field-army list.
+#[derive(Component)]
+pub(super) struct ArmyRow(u8);
+/// The muster box's count of a kind.
+#[derive(Component)]
+pub(super) struct MusterCount(u8);
+/// The bridge-shortcut toggle's words.
+#[derive(Component)]
+pub(super) struct BridgeToggle;
+
+/// Rows in the field-army list.
+const ARMY_ROWS: u8 = 8;
 
 /// Unit icons sit after the playback glyphs in the atlas (web/tools/bevy-icons.mjs).
 const UNIT_ICONS: usize = super::HUD_ICONS + 8;
@@ -164,6 +213,12 @@ pub(super) fn layout(
                                 TextFont::from_font_size(11.0),
                                 TextColor(INK_SOFT),
                             ));
+                            cell.spawn((
+                                UnitExtra(unit.id),
+                                Text::new(""),
+                                TextFont::from_font_size(10.5),
+                                TextColor(INK_SOFT),
+                            ));
                         });
                     }
                 });
@@ -183,6 +238,17 @@ pub(super) fn layout(
                 ));
                 field
                     .spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(4.0),
+                        ..default()
+                    })
+                    .with_children(|list| {
+                        for row in 0..ARMY_ROWS {
+                            button_marked(list, String::new(), Action::Army(ArmyAction::Pick(row)), ArmyRow(row));
+                        }
+                    });
+                field
+                    .spawn(Node {
                         flex_wrap: FlexWrap::Wrap,
                         column_gap: Val::Px(5.0),
                         row_gap: Val::Px(4.0),
@@ -190,7 +256,7 @@ pub(super) fn layout(
                     })
                     .with_children(|row| {
                         for (title, order) in [
-                            ("Next army", ArmyAction::Select),
+                            ("Next army (Tab)", ArmyAction::Select),
                             ("Halt", ArmyAction::Halt),
                             ("Send home", ArmyAction::Recall),
                         ] {
@@ -199,13 +265,50 @@ pub(super) fn layout(
                     });
                 muted(
                     field,
-                    "Select an army, then Shift-click the ground to march it there. Armies walk round buildings, fell trees in their way and bridge or ferry over water.",
+                    "Click an army's banner (or press Tab) to select it, then Shift-click the ground to march. Armies walk round buildings, fell trees in their way and bridge or ferry over water.",
                 );
+                field
+                    .spawn(Node { flex_direction: FlexDirection::Column, ..default() })
+                    .with_children(|row| {
+                        button_marked(row, String::new(), Action::Army(ArmyAction::Bridges), BridgeToggle);
+                    });
                 subheading(field, fonts, "Muster a new army");
+                muted(field, "Take soldiers out of the barracks into a field army.");
+                for unit in army.units.iter().take(6) {
+                    field
+                        .spawn(Node {
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(4.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            row.spawn(icon_node(icons, UNIT_ICONS + usize::from(unit.id), 22.0));
+                            row.spawn((
+                                Text::new(unit.name.clone()),
+                                TextFont::from_font_size(13.0),
+                                TextColor(PAPER_INK),
+                                Node { flex_grow: 1.0, ..default() },
+                            ));
+                            for (words, step) in [("−5", -5), ("−", -1)] {
+                                button(row, words.into(), Action::Army(ArmyAction::MusterStep(unit.id, step)));
+                            }
+                            row.spawn((
+                                MusterCount(unit.id),
+                                Text::new("0"),
+                                TextFont::from_font_size(14.0),
+                                TextColor(PAPER_INK),
+                                Node { min_width: Val::Px(34.0), justify_content: JustifyContent::Center, ..default() },
+                            ));
+                            for (words, step) in [("+", 1), ("+5", 5)] {
+                                button(row, words.into(), Action::Army(ArmyAction::MusterStep(unit.id, step)));
+                            }
+                        });
+                }
                 field
                     .spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(5.0), ..default() })
                     .with_children(|row| {
-                        button(row, "Muster everyone at home".into(), Action::Army(ArmyAction::Form))
+                        button(row, "Muster".into(), Action::Army(ArmyAction::Muster([0; 8])));
+                        button(row, "Everyone (F)".into(), Action::Army(ArmyAction::Form));
                     });
                 muted(field, "Trade, diplomacy and marching on other villages are handled by the Embassy.");
                 field
@@ -357,5 +460,125 @@ pub(super) fn update(
         .join("\n");
     for mut field in &mut field {
         field.0.clone_from(&text);
+    }
+}
+
+/// The parts of the pane that follow every change: troop details, the field-army list, the
+/// muster box and the bridge toggle.
+#[allow(clippy::type_complexity)]
+pub(super) fn update_details(
+    session: Option<NonSend<Session>>,
+    menu: Res<super::ConstructionMenu>,
+    mut extras: Query<(&UnitExtra, &mut Text), Without<MusterCount>>,
+    mut musters: Query<(&MusterCount, &mut Text), Without<UnitExtra>>,
+    mut rows: Query<(&ArmyRow, &Children, &mut Node)>,
+    bridge: Query<&Children, With<BridgeToggle>>,
+    mut words: Query<&mut Text, (Without<UnitExtra>, Without<MusterCount>)>,
+    mut previous: Local<Option<(u64, Option<u32>, [u32; 8])>>,
+) {
+    let Some(session) = session else { return };
+    let army = &menu.army;
+    if !army.open {
+        return;
+    }
+    let state = (session.revision(), army.selected, army.muster);
+    if *previous == Some(state) {
+        return;
+    }
+    *previous = Some(state);
+    let world = session.world();
+    let (home, vets, queued, away) = (
+        world.army(),
+        world.army_veterans(),
+        world.queued(),
+        world.away(),
+    );
+    let at = |v: &[u32], k: u8| v.get(usize::from(k)).copied().unwrap_or(0);
+    let set = |text: &mut Text, value: String| {
+        if text.0 != value {
+            text.0 = value;
+        }
+    };
+    for (extra, mut text) in &mut extras {
+        let k = extra.0;
+        let mut parts = Vec::new();
+        if at(&vets, k) > 0 {
+            parts.push(format!("★{}", at(&vets, k)));
+        }
+        if at(&queued, k) > 0 {
+            parts.push(format!("+{}", at(&queued, k)));
+        }
+        if at(&away, k) > 0 {
+            parts.push(format!("{} away", at(&away, k)));
+        }
+        set(&mut text, parts.join(" · "));
+    }
+    for (count, mut text) in &mut musters {
+        let k = usize::from(count.0).min(7);
+        set(
+            &mut text,
+            format!("{} / {}", army.muster[k], at(&home, count.0)),
+        );
+    }
+    let names = ["spear", "archer", "sword", "knight", "catapult", "ram"];
+    let list: Vec<(u32, String)> = world
+        .det_flat()
+        .chunks_exact(17)
+        .zip(world.det_ally_flat())
+        .filter(|(_, ally)| *ally == 0)
+        .map(|(d, _)| {
+            let counts = [d[3], d[4], d[5], d[6], d[7], d[16]];
+            let total: f32 = counts.iter().sum();
+            let mix = counts
+                .iter()
+                .zip(names)
+                .filter(|(c, _)| **c > 0.0)
+                .map(|(c, n)| format!("{c:.0} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let id = d[0] as u32;
+            let mark = if army.selected == Some(id) {
+                "▶ "
+            } else {
+                ""
+            };
+            (
+                id,
+                format!(
+                    "{mark}Army {id} · {total:.0} soldier{} · {mix}",
+                    if total == 1.0 { "" } else { "s" }
+                ),
+            )
+        })
+        .collect();
+    for (row, children, mut node) in &mut rows {
+        let entry = list.get(usize::from(row.0));
+        let display = if entry.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if let Some((_, label)) = entry {
+            for child in children {
+                if let Ok(mut text) = words.get_mut(*child) {
+                    set(&mut text, label.clone());
+                }
+            }
+        }
+    }
+    let label = if world.army_bridge_shortcuts() {
+        "☑ Allow automatic bridge shortcuts"
+    } else {
+        "☐ Allow automatic bridge shortcuts"
+    };
+    for children in &bridge {
+        for child in children {
+            if let Ok(mut text) = words.get_mut(*child) {
+                set(&mut text, label.into());
+            }
+        }
     }
 }

@@ -300,6 +300,13 @@ impl Session {
                 (ArmyAction::Train(kind), _) => Some(json!({"op":"train","kind":kind,"x":1})),
                 (ArmyAction::Cancel(kind), _) => Some(json!({"op":"untrain","kind":kind,"x":1})),
                 (ArmyAction::Form, _) => Some(json!({"op":"form","units":self.world.army()})),
+                (ArmyAction::Muster(counts), _) => {
+                    let n = self.world.army().len().min(8);
+                    Some(json!({"op":"form","units":counts[..n].to_vec()}))
+                }
+                (ArmyAction::Bridges, _) => Some(
+                    json!({"op":"armybridge","kind":u8::from(!self.world.army_bridge_shortcuts())}),
+                ),
                 // (a march on a wild place is recorded by `send_to_place`, to the place's edge)
                 (ArmyAction::March(at), Some(id)) if wild_place_near(&self.world, at).is_none() => {
                     Some(json!({"op":"march","idx":id,"x":at.x,"y":at.y}))
@@ -372,7 +379,31 @@ impl Session {
                 self.world.det_halt(id);
                 "Halt order issued"
             }
-            ArmyAction::Select => return ("", None),
+            ArmyAction::Muster(counts) => {
+                let n = self.world.army().len().min(8);
+                if counts[..n].iter().all(|&c| c == 0) {
+                    return ("Choose how many soldiers to muster", None);
+                }
+                let id = self.world.det_form(&counts[..n]);
+                if id == 0 {
+                    "No army could be formed from those troops"
+                } else {
+                    formed = Some(id);
+                    "Army formed"
+                }
+            }
+            ArmyAction::Bridges => {
+                let on = !self.world.army_bridge_shortcuts();
+                self.world.army_set_bridge_shortcuts(on);
+                if on {
+                    "Armies may build bridges to shorten their way"
+                } else {
+                    "Armies build only where there is no other way"
+                }
+            }
+            ArmyAction::Select | ArmyAction::Pick(_) | ArmyAction::MusterStep(..) => {
+                return ("", None);
+            }
         };
         self.revision += 1;
         self.frame = Some(live_troop_poses(&self.world));

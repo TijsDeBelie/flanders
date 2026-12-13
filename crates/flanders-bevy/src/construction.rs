@@ -502,6 +502,7 @@ impl Plugin for ConstructionPlugin {
                 realm_guide::update,
                 open_start_panel,
                 army_menu::update,
+                army_menu::update_details,
                 neighbours_menu::update,
                 village_choices::update,
                 ledger::update_tabs,
@@ -642,6 +643,16 @@ fn catalog_matches(haystack: &str, query: &str) -> bool {
 }
 
 fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
+    button_marked(parent, text, action, ());
+}
+
+/// A button that also carries `marker` (for one whose words or display change).
+fn button_marked(
+    parent: &mut ChildSpawnerCommands,
+    text: String,
+    action: Action,
+    marker: impl Bundle,
+) {
     let paper = matches!(
         action,
         Action::Category(_)
@@ -686,6 +697,7 @@ fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
         }),
         BackgroundColor(if paper || sheet { PAPER } else { BUTTON }),
         action,
+        marker,
         crate::audio::ClickSound,
         children![(
             Text::new(text),
@@ -1433,6 +1445,18 @@ fn input(
         };
         menu.toggle(action, session);
         return;
+    }
+    // Tab selects the next field army, F musters everyone in the barracks (the browser's keys).
+    if !menu.searching && !session.world().battle_active() {
+        for (key, order) in [
+            (KeyCode::Tab, army_menu::ArmyAction::Select),
+            (KeyCode::KeyF, army_menu::ArmyAction::Form),
+        ] {
+            if keys.just_pressed(key) {
+                menu.army.apply(session, order);
+                return;
+            }
+        }
     }
     for (key, action) in [
         (KeyCode::KeyB, Action::Toggle),
