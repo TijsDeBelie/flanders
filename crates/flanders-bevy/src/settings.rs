@@ -895,10 +895,10 @@ fn background(
 fn frame_rate(
     prefs: Res<Prefs>,
     time: Res<Time>,
-    mut counter: Single<(&mut Text, &mut Node), With<FrameRate>>,
+    mut counter: Single<(&mut Text, &mut Node, &mut TextColor), With<FrameRate>>,
     mut smooth: Local<f32>,
 ) {
-    let (text, node) = &mut *counter;
+    let (text, node, colour) = &mut *counter;
     let display = if prefs.show_fps {
         Display::Flex
     } else {
@@ -917,6 +917,7 @@ fn frame_rate(
         *smooth * 0.92 + dt * 0.08
     };
     let label = format!("{:.0} fps · {:.1} ms", 1.0 / *smooth, *smooth * 1000.0);
+    colour.set_if_neq(TextColor(crate::perf::fps_colour(1.0 / *smooth)));
     if text.0 != label {
         text.0 = label;
     }

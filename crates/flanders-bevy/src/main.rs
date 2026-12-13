@@ -33,6 +33,7 @@ mod orders;
 mod pbr_textures;
 mod peer;
 mod pen;
+mod perf;
 mod projectiles;
 mod rain;
 mod roads;
@@ -644,7 +645,11 @@ fn run() -> Result<(), String> {
             birds::BirdsPlugin,
             figure::FigurePlugin,
             villagers::VillagersPlugin,
-            (wildlife::WildlifePlugin, travellers::TravellersPlugin),
+            (
+                wildlife::WildlifePlugin,
+                travellers::TravellersPlugin,
+                perf::PerfPlugin,
+            ),
             intro::IntroPlugin,
             pen::PenPlugin,
         ))
