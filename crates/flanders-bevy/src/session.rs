@@ -1003,7 +1003,8 @@ impl Session {
 
     /// A settled preview village for the `people` start panel: houses, workplaces, a storehouse
     /// and a well round the hall, and time for people to move in and go to work.
-    pub(crate) fn preview_village(&mut self) {
+    /// Gives where the first staffed workplace stands (with its workers beside it), in scene coordinates.
+    pub(crate) fn preview_village(&mut self) -> Option<Vec2> {
         let before = self.world.stocks();
         self.world.cheat(3, 0, 0);
         let plan: [(u8, i32, i32); 10] = [
@@ -1033,6 +1034,48 @@ impl Session {
             self.step();
         }
         self.revision += 1;
+        let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+        self.world
+            .buildings_flat()
+            .chunks_exact(10)
+            .find(|b| b[8] > 0.0 && !matches!(b[0] as u8, 15 | 19))
+            .map(|b| Vec2::new(b[2], b[3]) - origin)
+    }
+
+    /// A testing tool from the settings (the browser's `cheat`): applied and, when it did
+    /// something, recorded like any order. Other players never accept these.
+    pub(crate) fn test_cheat(&mut self, action: u8, a: i32, b: i32) -> bool {
+        let done = self.world.cheat(action, a, b);
+        if done {
+            self.record(json!({"op":"cheat","kind":action,"x":a,"y":b}));
+            self.revision += 1;
+        }
+        done
+    }
+
+    /// Levels the ground round the hall to `height` (a testing tool), recorded.
+    pub(crate) fn level_ground(&mut self, radius: u32, height: f32) -> bool {
+        let done = self.world.flatten(radius, height) == 0;
+        if done {
+            self.record(json!({"op":"flatten","x":radius,"y":(height * 10.0).round() as i32}));
+            self.revision += 1;
+        }
+        done
+    }
+
+    /// The browser's showcase village (showcase.rs): every building at its best, walled, with
+    /// a garrison, built by recorded orders. Gives the kinds it could not place and the hall's
+    /// place in scene coordinates, or none during a battle.
+    pub(crate) fn showcase_village(&mut self, origin: Vec2) -> Option<(Vec<u8>, Vec2)> {
+        let (orders, missing) = crate::showcase::build(&mut self.world)?;
+        if self.journal.is_some() {
+            for order in orders {
+                self.record(order);
+            }
+        }
+        self.revision += 1;
+        let flat = self.world.buildings_flat();
+        Some((missing, Vec2::new(flat[2], flat[3]) - origin))
     }
 
     /// A ruin for the `ruin` start panel: a preview hut burns down, then the steward's
@@ -1626,6 +1669,7 @@ pub struct SessionPlugin;
 impl Plugin for SessionPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz(TICKS_PER_SECOND))
+            .init_resource::<Lineup>()
             .add_systems(
                 PreUpdate,
                 (controls, build_controls)
@@ -1640,7 +1684,7 @@ impl Plugin for SessionPlugin {
                     poll_background_jobs,
                     update_units,
                     interpolate_units,
-                    draw_soldiers.in_set(crate::figure::FillCrowd),
+                    (draw_soldiers, draw_lineup).in_set(crate::figure::FillCrowd),
                     update_title,
                 )
                     .chain(),
@@ -1968,6 +2012,90 @@ fn soldier_look(side: u8, kind: u8, seed: f32) -> crate::figure::Look {
             legs: 0x4a3a2a,
             ..base
         },
+    }
+}
+
+/// The `figures` start panel: villagers and every kind of soldier of both sides in a row in
+/// front of the hall, facing the camera, to compare the figures with the browser's.
+#[derive(Resource, Default)]
+pub(crate) struct Lineup(pub bool, pub Option<Vec2>);
+
+fn draw_lineup(
+    lineup: Res<Lineup>,
+    session: Option<NonSend<Session>>,
+    time: Res<Time>,
+    scene: Res<WorldScene>,
+    camera: Option<Single<&Transform, With<Camera3d>>>,
+    mut crowd: ResMut<crate::figure::Crowd>,
+) {
+    use crate::figure::Pose;
+    let (true, Some(session), Some(camera)) = (lineup.0, session, camera) else {
+        return;
+    };
+    let origin = scene.ground().origin();
+    let flat = session.world.buildings_flat();
+    let hall = Vec2::new(flat[2], flat[3]) - origin;
+    let centre = lineup.1.unwrap_or(hall);
+    let toward = (camera.translation.xz() - centre).normalize_or(Vec2::Y);
+    let centre = if lineup.1.is_some() {
+        centre
+    } else {
+        hall + toward * 11.0
+    };
+    let across = toward.perp();
+    let villagers = crate::villagers::variants();
+    let mut soldiers = Vec::new();
+    for side in [0u8, 1] {
+        for kind in [0u8, 1, 2, 7, 6, 3] {
+            soldiers.push((soldier_look(side, kind, kind as f32 + 0.3), Pose::Idle, 1.0));
+        }
+    }
+    soldiers.push((soldier_look(0, 0, 4.1), Pose::Walk, 1.0));
+    soldiers.push((soldier_look(1, 2, 2.7), Pose::Fight, 1.0));
+    let t = time.elapsed_secs();
+    for (row, depth) in [(villagers, 0.0f32), (soldiers, 4.0)] {
+        draw_row(
+            &mut crowd,
+            &scene,
+            row,
+            centre - toward * depth,
+            toward,
+            across,
+            t,
+        );
+    }
+}
+
+/// A row of figures across `centre`, each facing along `toward`.
+fn draw_row(
+    crowd: &mut crate::figure::Crowd,
+    scene: &WorldScene,
+    row: Vec<(crate::figure::Look, crate::figure::Pose, f32)>,
+    centre: Vec2,
+    toward: Vec2,
+    across: Vec2,
+    t: f32,
+) {
+    use crate::figure::{Draw, Pose};
+    let count = row.len() as f32;
+    for (i, (look, pose, scale)) in row.into_iter().enumerate() {
+        let spacing = if look.mounted { 2.4 } else { 1.4 };
+        let at = centre + across * (i as f32 - (count - 1.0) * 0.5) * spacing;
+        let height = scene.ground().height(at).unwrap_or(0.0);
+        crowd.people.push(Draw {
+            at: at.extend(height).xzy(),
+            yaw: toward.x.atan2(toward.y),
+            pose,
+            phase: if pose == Pose::Walk {
+                t * 4.0
+            } else {
+                t + i as f32
+            },
+            speed: if pose == Pose::Walk { 1.4 } else { 0.0 },
+            look,
+            scale,
+            swing: None,
+        });
     }
 }
 

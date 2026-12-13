@@ -25,6 +25,7 @@ const WELL: u8 = 16;
 const HUNTER: u8 = 18;
 const BARRACKS: u8 = 19;
 const STOREHOUSE: u8 = 25;
+const BUILDERS: u8 = 20;
 const PASTURE: u8 = 45;
 const PIGSTY: u8 = 46;
 
@@ -68,6 +69,95 @@ fn work_look(kind: u8) -> Option<(Option<u8>, u8, &'static [u32])> {
         ),
         _ => return None,
     })
+}
+
+/// One of each look a villager can wear, for the `figures` and `showcase` lineups: the
+/// townsfolk (men with and without a hat, women in a dress, a child), then every trade's
+/// worker at work, then a fire-fighter with a bucket.
+pub(crate) fn variants() -> Vec<(Look, crate::figure::Pose, f32)> {
+    use crate::figure::Pose;
+    let man = Look {
+        body: PLAIN[1],
+        legs: LEGS,
+        skin: SKIN[0],
+        ..Default::default()
+    };
+    let woman = |body: u32, skin: u32, hat: Option<u8>| Look {
+        body,
+        legs: body,
+        skin,
+        hat,
+        dress: true,
+        ..Default::default()
+    };
+    let mut out = vec![
+        (
+            Look {
+                hat: Some(hat::CAP),
+                ..man
+            },
+            Pose::Idle,
+            1.0,
+        ),
+        (
+            Look {
+                body: PLAIN[0],
+                skin: SKIN[2],
+                hat: Some(hat::STRAW),
+                ..man
+            },
+            Pose::Walk,
+            1.0,
+        ),
+        (
+            Look {
+                body: PLAIN[6],
+                skin: SKIN[4],
+                ..man
+            },
+            Pose::Idle,
+            1.0,
+        ),
+        (woman(DRESS[0], SKIN[1], Some(hat::COIF)), Pose::Idle, 1.0),
+        (woman(DRESS[1], SKIN[3], None), Pose::Walk, 1.0),
+        (
+            Look {
+                body: PLAIN[2],
+                skin: SKIN[3],
+                ..man
+            },
+            Pose::Walk,
+            0.68,
+        ),
+    ];
+    for kind in 0..52u8 {
+        if let Some((hat, tool, colours)) = work_look(kind) {
+            let pose = if tool == 0 { Pose::Idle } else { Pose::Work };
+            out.push((
+                Look {
+                    body: colours[0],
+                    legs: LEGS,
+                    skin: SKIN[kind as usize % SKIN.len()],
+                    hat,
+                    tool,
+                    ..Default::default()
+                },
+                pose,
+                1.0,
+            ));
+        }
+    }
+    out.push((
+        Look {
+            body: PLAIN[7],
+            skin: SKIN[1],
+            tool: tool::BUCKET,
+            ..man
+        },
+        Pose::Walk,
+        1.0,
+    ));
+    out
 }
 
 /// The colour of the goods a workplace's workers haul to the storehouse, if they haul.
@@ -129,6 +219,8 @@ enum Duty {
     None,
     /// Bucket brigade: 0 to the well, 1 filling, 2 to the fire, 3 throwing, 4 thrown.
     Fire(u8),
+    /// Builders' crew: 0 choosing a job, 1 walking there, 2 hammering.
+    Crew(u8),
 }
 
 struct Agent {
@@ -174,6 +266,8 @@ struct People {
     stores: Vec<usize>,
     wells: Vec<Vec2>,
     fires: Vec<(Vec2, f32)>,
+    /// Damaged buildings, ruins and roads being paved, for the builders: where and how far out.
+    jobs: Vec<(Vec2, f32)>,
     routes: HashMap<(usize, usize), Option<Vec<Vec2>>>,
     roads: HashMap<(i32, i32), Vec<[f32; 5]>>,
     bridges: Vec<f32>,
@@ -371,14 +465,35 @@ impl People {
         } else {
             0
         };
-        let mut have = self.agents.iter().filter(|a| a.duty != Duty::None).count();
+        // builders from a Builders' Yard go to work on damaged buildings and ruins while there is
+        // something to mend
+        for a in &mut self.agents {
+            let builder = self.places.get(a.work).is_some_and(|p| p.kind == BUILDERS)
+                && !matches!(a.duty, Duty::Fire(_));
+            if builder && !self.jobs.is_empty() && a.duty == Duty::None {
+                a.duty = Duty::Crew(0);
+                a.route.clear();
+                a.next = 0;
+                a.haul = None;
+            } else if matches!(a.duty, Duty::Crew(_)) && (!builder || self.jobs.is_empty()) {
+                a.duty = Duty::None;
+                a.route.clear();
+                a.next = 0;
+                a.dwell = 1.0;
+            }
+        }
+        let mut have = self
+            .agents
+            .iter()
+            .filter(|a| matches!(a.duty, Duty::Fire(_)))
+            .count();
         for a in &mut self.agents {
             if have < need && a.duty == Duty::None && a.look.tool != tool::BOW {
                 a.duty = Duty::Fire(0);
                 a.route.clear();
                 a.haul = None;
                 have += 1;
-            } else if have > need && a.duty != Duty::None {
+            } else if have > need && matches!(a.duty, Duty::Fire(_)) {
                 a.duty = Duty::None;
                 a.route.clear();
                 a.dwell = 1.0 + a.rand(23.0) * 3.0;
@@ -388,12 +503,15 @@ impl People {
         let vs = (0.8 + 0.35 * speed.max(0.5)).min(2.5);
         let step = dt.min(0.1);
         for i in 0..self.agents.len() {
-            if let Duty::Fire(stage) = self.agents[i].duty {
-                self.fire_duty(i, stage, step);
+            match self.agents[i].duty {
+                Duty::Fire(stage) => self.fire_duty(i, stage, step),
+                Duty::Crew(stage) => self.crew_duty(i, stage, step),
+                Duty::None => {}
             }
             let level = self.road_level(self.agents[i].at);
             let a = &mut self.agents[i];
-            let fighting = a.duty != Duty::None;
+            let busy = a.duty != Duty::None;
+            let fighting = matches!(a.duty, Duty::Fire(_));
             let carrying = a.haul.is_some() || matches!(a.duty, Duty::Fire(2 | 3));
             let pace = a.base
                 * vs
@@ -435,12 +553,12 @@ impl People {
                             }
                             _ => self.agents[i].dwell = 1.0,
                         }
-                    } else if !fighting {
+                    } else if !busy {
                         a.dwell = if a.going_to_work { 18.0 } else { 8.0 } * (0.6 + a.rand(4.0))
                             / speed.max(1.0);
                     }
                 }
-            } else if !fighting {
+            } else if !busy {
                 a.dwell -= step * speed.max(1.0);
                 if a.dwell > 0.0 || self.places.is_empty() {
                     continue;
@@ -489,6 +607,53 @@ impl People {
                     }
                     // no dry way there: they stay and try again later
                     None => a.dwell = 6.0 + a.rand(41.0) * 6.0,
+                }
+            }
+        }
+    }
+
+    /// Builders walk to the nearest job (with a little chance in the choice), hammer away for a
+    /// few seconds, then move on to the next.
+    fn crew_duty(&mut self, i: usize, stage: u8, step: f32) {
+        if self.agents[i].walking() {
+            return;
+        }
+        let Some(yard) = self.places.get(self.agents[i].work).map(|p| p.at) else {
+            return;
+        };
+        let clock = self.clock;
+        let a = &mut self.agents[i];
+        match stage {
+            0 => {
+                let chance = a.rand(30.0) * 6.0;
+                let Some(&(at, r)) = self
+                    .jobs
+                    .iter()
+                    .filter(|(at, _)| at.distance(yard) + chance < 70.0)
+                    .min_by(|p, q| p.0.distance(yard).total_cmp(&q.0.distance(yard)))
+                else {
+                    a.duty = Duty::None;
+                    a.dwell = 1.0;
+                    return;
+                };
+                let angle = a.rand(31.0 + clock.floor()) * std::f32::consts::TAU;
+                a.fire = Some((at, r));
+                a.route = vec![a.at, at + Vec2::from_angle(angle) * (r + 1.3)];
+                a.next = 1;
+                a.duty = Duty::Crew(1);
+            }
+            1 => {
+                a.duty = Duty::Crew(2);
+                a.timer = 3.5 + a.rand(33.0) * 3.0;
+                if let Some((at, _)) = a.fire {
+                    let to = at - a.at;
+                    a.yaw = to.x.atan2(to.y);
+                }
+            }
+            _ => {
+                a.timer -= step;
+                if a.timer <= 0.0 {
+                    a.duty = Duty::Crew(0);
                 }
             }
         }
@@ -570,6 +735,8 @@ impl People {
                 Pose::Walk
             } else if a.duty == Duty::Fire(4) {
                 Pose::Fight
+            } else if a.duty == Duty::Crew(2) {
+                Pose::Work
             } else if a.duty == Duty::None
                 && a.work > 0
                 && a.going_to_work
@@ -581,7 +748,7 @@ impl People {
                 Pose::Idle
             };
             let mut look = a.look;
-            if a.duty != Duty::None {
+            if matches!(a.duty, Duty::Fire(_)) {
                 look.tool = tool::BUCKET;
             }
             out.push(Draw {
@@ -643,6 +810,36 @@ impl People {
             }
         }
     }
+}
+
+/// Work for the builders, as the browser's: damaged buildings that are not burning, ruins, and
+/// the front of every road still being paved.
+fn jobs(world: &World, places: &[Place]) -> Vec<(Vec2, f32)> {
+    let mut jobs = Vec::new();
+    for (place, hp) in places.iter().zip(world.building_health().chunks_exact(3)) {
+        if hp[1] > 0.0 && hp[0] / hp[1] < 0.95 && hp[2] <= 0.0 {
+            jobs.push((place.at, place.radius));
+        }
+    }
+    for ruin in world.ruins_flat().chunks_exact(6) {
+        jobs.push((Vec2::new(ruin[0], ruin[1]), ruin[2]));
+    }
+    let born = world.birth_flat();
+    let tick = world.tick() as f32;
+    for road in world.roads_flat().chunks_exact(6) {
+        let birth = |i: f32| {
+            (i >= 0.0)
+                .then(|| born.get(i as usize).copied())
+                .flatten()
+                .unwrap_or(0) as f32
+        };
+        let p = (tick - birth(road[4]).max(birth(road[5])) - 360.0) / 900.0;
+        if p > 0.0 && p < 1.0 {
+            let (a, b) = (Vec2::new(road[0], road[1]), Vec2::new(road[2], road[3]));
+            jobs.push((b + (a - b) * p, 0.6));
+        }
+    }
+    jobs
 }
 
 fn spot_of(places: &[Place], building: usize, salt: f32) -> Vec2 {
@@ -758,6 +955,7 @@ fn walk(
             .filter(|f| f[0] == 0.0)
             .map(|f| (Vec2::new(f[1], f[2]), f[3]))
             .collect();
+        people.jobs = jobs(world, &people.places);
     }
     // villagers shelter indoors during a battle
     if world.battle_active() {

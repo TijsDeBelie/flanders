@@ -1,0 +1,813 @@
+//! The browser's showcase village (web/src/showcasevillage.ts, run by modelrunner.ts), a
+//! testing tool. It clears every building but the town hall and builds:
+//! - a square curtain wall whose corners swell into round gun bastions, with ramparts and
+//!   crossbows and guns along it;
+//! - a gate over a short moat;
+//! - inside and round it, one of every building, at its best tier where that shows something;
+//! - a garrison, and a village big enough to staff every workplace.
+//!
+//! Every model, option and battery, with the villagers and soldiers who use them, can then be
+//! seen in one place. As in the browser, every step is an ordinary order (place, upgrade, option,
+//! road, demo, cheat…), applied to the world and recorded, so a replay or a peer builds the same.
+//! Coordinates are relative to the town hall (x east, y south).
+
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+
+use game_core::{World, natural_river_level};
+use serde_json::{Value, json};
+
+const HOUSE: u8 = 0;
+const FARM: u8 = 1;
+const WALL: u8 = 2;
+const TOWER: u8 = 3;
+const WOODCUTTER: u8 = 4;
+const SAWMILL: u8 = 5;
+const QUARRY: u8 = 6;
+const CLAY_PIT: u8 = 7;
+const BRICKWORKS: u8 = 8;
+const IRON_MINE: u8 = 9;
+const GOLD_MINE: u8 = 10;
+const CHARCOAL: u8 = 11;
+const SMELTER: u8 = 12;
+const BLACKSMITH: u8 = 13;
+const MINT: u8 = 14;
+const WELL: u8 = 16;
+const CHAPEL: u8 = 17;
+const LODGE: u8 = 18;
+const BARRACKS: u8 = 19;
+const BUILDERS: u8 = 20;
+const FENCE: u8 = 21;
+const GATE: u8 = 22;
+const DRAWBRIDGE: u8 = 23;
+const MOAT: u8 = 24;
+const STOREHOUSE: u8 = 25;
+const KEEP: u8 = 26;
+const COURTHOUSE: u8 = 27;
+const MARKET: u8 = 28;
+const WATERWHEEL: u8 = 29;
+const GARDEN: u8 = 30;
+const PARK: u8 = 31;
+const PORT: u8 = 35;
+const TOLL: u8 = 36;
+const ROAD: u8 = 37;
+const BRIDGE: u8 = 38;
+const HOSPITAL: u8 = 39;
+const GRAVEYARD: u8 = 40;
+const FISHING_HUT: u8 = 41;
+const SMOKEHOUSE: u8 = 42;
+const BAKERY: u8 = 43;
+const PLAZA: u8 = 44;
+const PASTURE: u8 = 45;
+const PIGSTY: u8 = 46;
+const STABLE: u8 = 47;
+const FORESTER: u8 = 48;
+const EMBASSY: u8 = 49;
+const FIRE_STATION: u8 = 50;
+const LIBRARY: u8 = 51;
+/// How many kinds of building there are (the catalogue's `DEFS`).
+const KINDS: u8 = 52;
+/// Option bits (catalog.rs): a wall's rampart and its emplacements, a tower's batteries.
+const RAMPART: u8 = 4;
+const WALL_CROSSBOW: u8 = 5;
+const WALL_GUN: u8 = 6;
+const TOWER_CROSSBOW: u8 = 4;
+const TOWER_GUN: u8 = 5;
+
+/// The level ground of the whole site: the city, its moat and the farms and works outside.
+const FLAT_RADIUS: u32 = 108;
+/// Half the side of the square, the bastions' radius round each corner, and where the moat
+/// runs south of the gate.
+const HALF: f32 = 66.0;
+const BASTION: f32 = 12.0;
+const MOAT_Y: f32 = 84.0;
+/// How far south of the hall the lineup of villagers and soldiers stands: on the high
+/// street, just inside the gate.
+pub(crate) const LINEUP: f32 = 52.0;
+/// The most road points the core takes at once, and the longest gap between two of them.
+const ROAD_GAP: f32 = 9.0;
+
+/// The builder: the world, and the orders it has given, in order.
+struct Api<'a> {
+    world: &'a mut World,
+    orders: Vec<Value>,
+}
+
+impl Api<'_> {
+    fn fill(&mut self) {
+        if self.world.cheat(3, 0, 0) {
+            self.orders
+                .push(json!({"op": "cheat", "kind": 3, "x": 0, "y": 0}));
+        }
+    }
+
+    /// Places a building near the wanted spot (spiralling out up to `search`, only at spots
+    /// `ok` accepts): its index, or none.
+    fn place(
+        &mut self,
+        kind: u8,
+        x: f32,
+        y: f32,
+        rot: u8,
+        search: f32,
+        ok: &dyn Fn(i32, i32) -> bool,
+    ) -> Option<u32> {
+        let mut r = 0.0f32;
+        while r <= search {
+            for k in 0..if r > 0.0 { 8 } else { 1 } {
+                let a = k as f32 * FRAC_PI_4 + r;
+                let (px, py) = (
+                    (x + a.cos() * r).round() as i32,
+                    (y + a.sin() * r).round() as i32,
+                );
+                if !ok(px, py) {
+                    continue;
+                }
+                let mut i = self.world.place(kind, px, py, rot);
+                if i == -6 {
+                    self.fill();
+                    i = self.world.place(kind, px, py, rot);
+                }
+                if i >= 0 {
+                    self.orders
+                        .push(json!({"op": "place", "kind": kind, "x": px, "y": py, "rot": rot}));
+                    return Some(i as u32);
+                }
+            }
+            r += 1.5;
+        }
+        None
+    }
+
+    fn upgrade(&mut self, i: u32) -> bool {
+        let mut c = self.world.upgrade(i);
+        if c == -6 {
+            self.fill();
+            c = self.world.upgrade(i);
+        }
+        if c == 0 {
+            self.orders.push(json!({"op": "upgrade", "idx": i}));
+        }
+        c == 0
+    }
+
+    /// Up to `times` tiers higher, as far as it goes.
+    fn up(&mut self, i: Option<u32>, times: u32) {
+        let Some(i) = i else { return };
+        for _ in 0..times {
+            if !self.upgrade(i) {
+                break;
+            }
+        }
+    }
+
+    fn option(&mut self, i: u32, bit: u8) -> bool {
+        let mut c = self.world.set_option(i, bit, true);
+        if c == -6 {
+            self.fill();
+            c = self.world.set_option(i, bit, true);
+        }
+        if c == 0 {
+            self.orders
+                .push(json!({"op": "option", "idx": i, "kind": bit, "x": 1}));
+        }
+        c == 0
+    }
+
+    fn garrison(&mut self, i: u32, n: u32) {
+        if self.world.garrison_set(i, n) == 0 {
+            self.orders
+                .push(json!({"op": "garrison", "idx": i, "kind": n}));
+        }
+    }
+
+    /// Where a placed building ended up, relative to the hall.
+    fn at(&self, i: u32) -> (f32, f32) {
+        let f = self.world.buildings_flat();
+        let k = i as usize * 10;
+        (
+            f[k + 2] - self.world.origin_x() as f32,
+            f[k + 3] - self.world.origin_y() as f32,
+        )
+    }
+
+    fn wet(&self, x: f32, y: f32) -> bool {
+        self.world.height_at(
+            self.world.origin_x() as f32 + x,
+            self.world.origin_y() as f32 + y,
+        ) < 0.0
+    }
+
+    fn soldiers(&mut self, kind: i32, n: i32) {
+        if self.world.cheat(2, kind, n) {
+            self.orders
+                .push(json!({"op": "cheat", "kind": 2, "x": kind, "y": n}));
+        }
+    }
+
+    fn clear_land(&mut self, r: i32) {
+        self.world.demo(0, r, 0, 0);
+        self.orders
+            .push(json!({"op": "demo", "kind": 0, "x": r, "y": 0, "idx": 0}));
+    }
+
+    fn deposit(&mut self, kind: i32, x: i32, y: i32) -> bool {
+        let i = self.world.demo(1, kind, x, y);
+        if i >= 0 {
+            self.orders
+                .push(json!({"op": "demo", "kind": 1, "x": kind, "y": x, "idx": y}));
+        }
+        i >= 0
+    }
+
+    fn grove(&mut self, x: i32, y: i32, r: i32) {
+        if self.world.demo(2, x, y, r) == 0 {
+            self.orders
+                .push(json!({"op": "demo", "kind": 2, "x": x, "y": y, "idx": r}));
+        }
+    }
+
+    /// Lays a road along these points (each stretch broken into steps no longer than the
+    /// core takes); the indices of the pieces laid.
+    fn road(&mut self, points: &[(f32, f32)]) -> Vec<u32> {
+        let mut laid = Vec::new();
+        let mut s = 0;
+        while s + 1 < points.len() {
+            let stretch = &points[s..(s + 41).min(points.len())];
+            let mut flat = vec![stretch[0].0.round() as i32, stretch[0].1.round() as i32];
+            for pair in stretch.windows(2) {
+                let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
+                let n = (((bx - ax).hypot(by - ay)) / ROAD_GAP).ceil().max(1.0) as i32;
+                for k in 1..=n {
+                    let t = k as f32 / n as f32;
+                    flat.push((ax + (bx - ax) * t).round() as i32);
+                    flat.push((ay + (by - ay) * t).round() as i32);
+                }
+            }
+            s += 40;
+            if flat.len() > 128 {
+                continue;
+            }
+            let mut before = self.world.building_count();
+            let code = self.world.lay_road(&flat);
+            if self.world.building_count() == before && code == -6 {
+                self.fill();
+                before = self.world.building_count();
+                self.world.lay_road(&flat);
+            }
+            let after = self.world.building_count();
+            if after > before {
+                self.orders.push(json!({"op": "road", "units": flat}));
+                laid.extend(before..after);
+            }
+        }
+        laid
+    }
+
+    fn upgrade_road(&mut self, i: u32) {
+        let mut c = self.world.upgrade_road(i);
+        if c == -6 {
+            self.fill();
+            c = self.world.upgrade_road(i);
+        }
+        if c == 0 {
+            self.orders
+                .push(json!({"op": "upgrade", "idx": i, "kind": 1}));
+        }
+    }
+}
+
+/// The wall's outline: the four sides, each stopping `bastion` short of its corner, and round
+/// each corner three quarters of a circle bulging outwards. Points about `step` apart,
+/// clockwise from the gate (the middle of the south side), which is left out.
+fn square_with_bastions(half: f32, bastion: f32, step: f32) -> Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    let corners = [(half, half), (-half, half), (-half, -half), (half, -half)];
+    let line = |out: &mut Vec<(f32, f32)>, a: (f32, f32), b: (f32, f32), first: bool| {
+        let n = (((b.0 - a.0).hypot(b.1 - a.1)) / step).round().max(1.0) as i32;
+        for k in if first { 0 } else { 1 }..=n {
+            let t = k as f32 / n as f32;
+            out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+        }
+    };
+    let (mut px, mut py) = (0.0f32, half);
+    for c in 0..4 {
+        let (cx, cy) = corners[(c + 1) % 4];
+        let sign = |d: f32| if d.abs() > 0.5 { d.signum() } else { 0.0 };
+        let (dx, dy) = (sign(cx - px), sign(cy - py));
+        let (ex, ey) = (cx - dx * bastion, cy - dy * bastion);
+        line(&mut out, (px, py), (ex, ey), c == 0);
+        let a0 = (ey - cy).atan2(ex - cx);
+        let n = ((1.5 * PI * bastion) / step).round().max(6.0) as i32;
+        let out0 = cy.atan2(cx);
+        let turn = {
+            let s = (out0 - a0).sin().signum();
+            if s == 0.0 { 1.0 } else { s }
+        };
+        for k in 1..=n {
+            let a = a0 + turn * 1.5 * PI * k as f32 / n as f32;
+            out.push((cx + a.cos() * bastion, cy + a.sin() * bastion));
+        }
+        (px, py) = *out.last().expect("points");
+    }
+    line(&mut out, (px, py), (0.0, half), false);
+    out.pop();
+    out
+}
+
+/// Builds the showcase village; gives the orders it gave (to record) and the kinds of
+/// building it could not place. Nothing happens during a battle.
+pub(crate) fn build(world: &mut World) -> Option<(Vec<Value>, Vec<u8>)> {
+    if world.battle_active() {
+        return None;
+    }
+    let mut api = Api {
+        world,
+        orders: Vec::new(),
+    };
+    // clear old earthworks, craters, scorch and ruins, put out fires, pull everything down
+    if api.world.cheat(8, 0, 0) {
+        api.orders
+            .push(json!({"op": "cheat", "kind": 8, "x": 0, "y": 0}));
+    }
+    if api.world.cheat(7, 0, 0) {
+        api.orders
+            .push(json!({"op": "cheat", "kind": 7, "x": 0, "y": 0}));
+    }
+    for i in (1..api.world.building_count()).rev() {
+        if api.world.demolish(i) {
+            api.orders.push(json!({"op": "demolish", "idx": i}));
+        }
+    }
+    // level the whole site first: the castle is only raised once the ground under it is flat
+    let tenths = (natural_river_level() * 10.0).round() as i32 + 5;
+    if api.world.flatten(FLAT_RADIUS, tenths as f32 / 10.0) == 0 {
+        api.orders
+            .push(json!({"op": "flatten", "x": FLAT_RADIUS, "y": tenths}));
+    }
+    let placed = plan(&mut api);
+    Some((api.orders, placed))
+}
+
+/// The plan itself (showcasevillage.ts `buildShowcaseVillage`); gives the kinds it could not
+/// place.
+fn plan(api: &mut Api) -> Vec<u8> {
+    let mut placed: Vec<u8> = vec![15];
+    api.clear_land(150);
+    api.fill();
+    for _ in 0..3 {
+        api.upgrade(0);
+        api.fill();
+    }
+    let mut wall_points: Vec<(f32, f32)> = Vec::new();
+    let mut taken: Vec<(f32, f32, f32)> = vec![(0.0, 0.0, 31.0)];
+    let free = |walls: &[(f32, f32)], taken: &[(f32, f32, f32)], r: f32, x: i32, y: i32| {
+        let (x, y) = (x as f32, y as f32);
+        walls
+            .iter()
+            .all(|(wx, wy)| (wx - x).hypot(wy - y) >= r + 5.4)
+            && taken
+                .iter()
+                .all(|(tx, ty, tr)| (tx - x).hypot(ty - y) >= tr + r + 2.0)
+    };
+    macro_rules! put {
+        ($kind:expr, $x:expr, $y:expr, $r:expr, $search:expr) => {{
+            let (walls, held) = (wall_points.clone(), taken.clone());
+            let r = $r;
+            let i = api.place(
+                $kind,
+                ($x as f32).round(),
+                ($y as f32).round(),
+                0,
+                $search,
+                &|x, y| free(&walls, &held, r, x, y),
+            );
+            if let Some(i) = i {
+                placed.push($kind);
+                let (ax, ay) = api.at(i);
+                taken.push((ax, ay, r));
+            }
+            i
+        }};
+        ($kind:expr, $x:expr, $y:expr, $r:expr, $search:expr, $ok:expr) => {{
+            let i = api.place(
+                $kind,
+                ($x as f32).round(),
+                ($y as f32).round(),
+                0,
+                $search,
+                &$ok,
+            );
+            if let Some(i) = i {
+                placed.push($kind);
+                let (ax, ay) = api.at(i);
+                taken.push((ax, ay, $r));
+            }
+            i
+        }};
+    }
+
+    // 1. the barracks first (the batteries need the one that builds catapults), then the walls
+    let barracks = put!(BARRACKS, 46.0, -40.0, 8.0, 8.0);
+    api.up(barracks, 3);
+    let mut pieces = Vec::new();
+    for (k, (x, y)) in square_with_bastions(HALF, BASTION, 5.6)
+        .into_iter()
+        .enumerate()
+    {
+        if k == 0 {
+            continue;
+        }
+        if let Some(i) = api.place(WALL, x.round(), y.round(), 0, 3.0, &|x, y| {
+            (x as f32).hypot(y as f32 - HALF) >= 5.6
+        }) {
+            pieces.push(i);
+            wall_points.push(api.at(i));
+        }
+    }
+    let gate = api.place(GATE, 0.0, HALF, 0, 0.0, &|_, _| true);
+    if gate.is_some() {
+        wall_points.push((0.0, HALF));
+        placed.push(GATE);
+    }
+    placed.push(WALL);
+    // a gun tower in each bastion, a crossbow tower at the middle of the north, east and west
+    // sides (a tower's battery points along its own +x: turned in eighths to face out)
+    let outward =
+        |x: f32, y: f32| (((-y).atan2(x) / FRAC_PI_4).round() as i32 + 8).rem_euclid(8) as u8;
+    let bastions: Vec<Option<u32>> = [(HALF, HALF), (-HALF, HALF), (-HALF, -HALF), (HALF, -HALF)]
+        .iter()
+        .map(|&(x, y)| api.place(TOWER, x, y, outward(x, y), 2.0, &|_, _| true))
+        .collect();
+    let side_towers: Vec<Option<u32>> = [(0.0, -HALF + 9.0), (HALF - 9.0, 0.0), (-HALF + 9.0, 0.0)]
+        .iter()
+        .map(|&(x, y)| api.place(TOWER, x, y, outward(x, y), 3.0, &|_, _| true))
+        .collect();
+    let towers: Vec<u32> = bastions
+        .iter()
+        .chain(&side_towers)
+        .flatten()
+        .copied()
+        .collect();
+    if !towers.is_empty() {
+        placed.push(TOWER);
+    }
+    for &t in &towers {
+        let (x, y) = api.at(t);
+        taken.push((x, y, 4.0));
+    }
+    api.fill();
+    for &i in &pieces {
+        api.up(Some(i), 3);
+    }
+    api.up(gate, 3);
+    api.fill();
+    // ramparts all round; a crossbow on every sixth piece and a gun on every sixth between them
+    for (k, &i) in pieces.iter().enumerate() {
+        api.option(i, RAMPART);
+        if k % 6 == 2 {
+            api.option(i, WALL_CROSSBOW);
+        } else if k % 6 == 5 {
+            api.option(i, WALL_GUN);
+        }
+        if k % 9 == 0 {
+            api.option(i, 0);
+        }
+    }
+    for &t in bastions.iter().flatten() {
+        api.up(Some(t), 3);
+        api.option(t, TOWER_GUN);
+        api.option(t, 0);
+    }
+    for &t in side_towers.iter().flatten() {
+        api.up(Some(t), 3);
+        api.option(t, TOWER_CROSSBOW);
+        api.option(t, 1);
+    }
+    api.fill();
+
+    // 1b. the streets: the high street from the gate to the castle, a ring round the castle
+    // with rounded corners, and lanes out to the east and west towers; the high street and the
+    // ring cobbled
+    let (ring_r, bend) = (37.0f32, 8.0f32);
+    let mut ring: Vec<(f32, f32)> = Vec::new();
+    for (q, (sx, sy)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+        .iter()
+        .enumerate()
+    {
+        let a0 = q as f32 * FRAC_PI_2;
+        for k in 0..=2 {
+            let a = a0 + k as f32 / 2.0 * FRAC_PI_2;
+            ring.push((
+                sx * (ring_r - bend) + a.cos() * bend,
+                sy * (ring_r - bend) + a.sin() * bend,
+            ));
+        }
+    }
+    let south = ring
+        .iter()
+        .position(|&(_, y)| y > ring_r - 0.5 && y > 0.0)
+        .unwrap_or(0);
+    let mut lane: Vec<(f32, f32)> = vec![(0.0, ring_r)];
+    lane.extend(&ring[south + 1..]);
+    lane.extend(&ring[..=south]);
+    lane.push((0.0, ring_r));
+    let mut cobble = api.road(&[(0.0, HALF - 5.0), (0.0, ring_r + 8.0), (0.0, ring_r)]);
+    cobble.extend(api.road(&lane[..8.min(lane.len())]));
+    cobble.extend(api.road(&lane[7.min(lane.len())..]));
+    api.road(&[(ring_r, 0.0), (ring_r + 8.0, 1.0), (HALF - 15.0, 0.0)]);
+    api.road(&[(-ring_r, 0.0), (-ring_r - 8.0, -1.0), (-HALF + 15.0, 0.0)]);
+    api.road(&[(0.0, ring_r), (0.0, 31.0)]);
+    for &i in &cobble {
+        api.upgrade_road(i);
+        api.upgrade_road(i);
+    }
+
+    // 2. inside the walls: the great buildings round the castle, then the workshops and
+    // houses in the band between them and the walls
+    let keep = put!(KEEP, -40.0, -42.0, 10.0, 8.0);
+    api.up(keep, 3);
+    let inside: [(u8, f32, f32, f32); 23] = [
+        (CHAPEL, 0.0, -46.0, 8.0),
+        (LIBRARY, 22.0, -44.0, 6.0),
+        (HOSPITAL, -46.0, -10.0, 7.0),
+        (COURTHOUSE, 44.0, 22.0, 7.0),
+        (MARKET, -44.0, 24.0, 6.0),
+        (GRAVEYARD, -26.0, -50.0, 6.0),
+        (STOREHOUSE, 24.0, -48.0, 5.0),
+        (BUILDERS, -14.0, 46.0, 5.0),
+        (FIRE_STATION, 16.0, 46.0, 5.0),
+        (STABLE, -50.0, 46.0, 4.0),
+        (PLAZA, 38.0, 44.0, 5.0),
+        (WELL, 28.0, 34.0, 2.0),
+        (GARDEN, -32.0, 38.0, 4.0),
+        (PARK, 52.0, 50.0, 4.0),
+        (SMELTER, -54.0, 6.0, 5.0),
+        (BLACKSMITH, 54.0, 8.0, 4.0),
+        (MINT, -24.0, -36.0, 5.0),
+        (BAKERY, 34.0, -30.0, 4.0),
+        (SMOKEHOUSE, -34.0, -24.0, 4.0),
+        (CHARCOAL, -54.0, -28.0, 4.0),
+        (BRICKWORKS, 54.0, -24.0, 5.0),
+        (SAWMILL, 50.0, 32.0, 5.0),
+        (FORESTER, -52.0, -50.0, 4.0),
+    ];
+    let mut library = None;
+    for (k, x, y, r) in inside {
+        let i = put!(k, x, y, r, 10.0);
+        if k == LIBRARY {
+            library = i;
+        }
+    }
+    // anything that found no room where it was meant to go takes the first free spot round
+    // the band
+    for (k, _, _, r) in inside {
+        let mut a = 0.0f32;
+        while a < TAU && !placed.contains(&k) {
+            for rr in [44.0f32, 52.0, 36.0] {
+                if placed.contains(&k) {
+                    break;
+                }
+                let i = put!(k, a.cos() * rr, a.sin() * rr, r, 3.0);
+                if k == LIBRARY && i.is_some() {
+                    library = i;
+                }
+            }
+            a += 0.13;
+        }
+    }
+    // the library at its best tier (a university)
+    api.up(library, 3);
+    // houses fill the rest of the band, one of each tier and then a mix
+    let mut houses = Vec::new();
+    let mut a = 0.0f32;
+    while a < TAU && houses.len() < 26 {
+        for r in [40.0f32, 52.0] {
+            if let Some(i) = put!(HOUSE, a.cos() * r, a.sin() * r, 3.4, 2.0) {
+                houses.push(i);
+            }
+        }
+        a += 0.21;
+    }
+    for (k, &i) in houses.iter().enumerate() {
+        api.up(Some(i), k as u32 % 4);
+    }
+    api.fill();
+
+    // 3. outside: a moat across the south front with the drawbridge before the gate, the
+    // water works on its far bank, a bridge further along, a road and a toll post
+    let mut x = -54i32;
+    while x <= 54 {
+        api.place(
+            MOAT,
+            x as f32,
+            MOAT_Y,
+            if x % 12 == 0 { 3 } else { 2 },
+            2.0,
+            &|_, _| true,
+        );
+        x += 4;
+    }
+    placed.push(MOAT);
+    let (mut lo, mut hi) = (99.0f32, -99.0f32);
+    let mut k = -14.0f32;
+    while k <= 14.0 {
+        if api.wet(0.0, MOAT_Y + k) {
+            lo = lo.min(k);
+            hi = hi.max(k);
+        }
+        k += 0.5;
+    }
+    let middle = if lo <= hi { (lo + hi) / 2.0 } else { 0.0 };
+    if api
+        .place(
+            DRAWBRIDGE,
+            0.0,
+            (MOAT_Y + middle).round(),
+            0,
+            2.0,
+            &|_, _| true,
+        )
+        .is_some()
+    {
+        placed.push(DRAWBRIDGE);
+    }
+    let bank = MOAT_Y + if lo <= hi { hi } else { 4.0 } + 6.0;
+    for (kind, x) in [(WATERWHEEL, -30.0), (FISHING_HUT, 30.0), (PORT, -46.0)] {
+        for rot in [0, 2, 4, 6] {
+            if let Some(i) = api.place(kind, x, bank - 3.0, rot, 8.0, &|_, _| true) {
+                placed.push(kind);
+                let (ax, ay) = api.at(i);
+                taken.push((ax, ay, 5.0));
+                break;
+            }
+        }
+    }
+    if api
+        .place(BRIDGE, 40.0, MOAT_Y, 0, 4.0, &|_, _| true)
+        .is_some()
+    {
+        placed.push(BRIDGE);
+    }
+    api.road(&[(0.0, HALF + 6.0), (0.0, MOAT_Y - 6.0)]);
+    api.road(&[(0.0, bank.round()), (0.0, bank + 18.0), (0.0, bank + 26.0)]);
+    api.road(&[
+        (0.0, bank + 26.0),
+        (-24.0, bank + 30.0),
+        (-60.0, bank + 24.0),
+        (-92.0, bank + 6.0),
+    ]);
+    api.road(&[
+        (0.0, bank + 26.0),
+        (24.0, bank + 30.0),
+        (60.0, bank + 24.0),
+        (92.0, bank + 6.0),
+    ]);
+    put!(TOLL, 8.0, bank + 12.0, 4.0, 6.0, |_, _| true);
+    let mut x = -20.0f32;
+    while x <= -8.0 {
+        api.place(FENCE, x, bank + 6.0, 0, 1.0, &|_, _| true);
+        x += 3.0;
+    }
+    placed.push(FENCE);
+
+    // 4. beyond the walls: farms and herds, and the trades that need a deposit or a wood
+    let polar = |deg: f32, r: f32| {
+        let a = deg.to_radians();
+        (a.cos() * r, a.sin() * r)
+    };
+    let outside = |walls: &[(f32, f32)], held: &[(f32, f32, f32)], x: i32, y: i32| {
+        (x.abs().max(y.abs()) as f32) >= HALF + BASTION + 8.0 && free(walls, held, 6.0, x, y)
+    };
+    for (deposit, kind, deg) in [
+        (0, QUARRY, -70.0),
+        (1, CLAY_PIT, -110.0),
+        (2, IRON_MINE, 200.0),
+        (3, GOLD_MINE, -20.0),
+    ] {
+        let (x, y) = polar(deg, 112.0);
+        if !api.deposit(deposit, x.round() as i32, y.round() as i32) {
+            continue;
+        }
+        let (bx, by) = polar(deg, 104.0);
+        let (walls, held) = (wall_points.clone(), taken.clone());
+        put!(kind, bx, by, 5.0, 9.0, |x, y| outside(&walls, &held, x, y));
+    }
+    for (kind, deg) in [
+        (FARM, -150.0),
+        (FARM, 160.0),
+        (PASTURE, -45.0),
+        (PIGSTY, 20.0),
+        (EMBASSY, 40.0),
+    ] {
+        let (x, y) = polar(deg, 106.0);
+        let (walls, held) = (wall_points.clone(), taken.clone());
+        put!(kind, x, y, 9.0, 10.0, |x, y| outside(&walls, &held, x, y));
+    }
+    for kind in [EMBASSY, PASTURE, PIGSTY, FARM] {
+        let mut deg = 0.0f32;
+        while deg < 360.0 && !placed.contains(&kind) {
+            for r in [100.0f32, 110.0, 120.0] {
+                if placed.contains(&kind) {
+                    break;
+                }
+                let (x, y) = polar(deg, r);
+                let (walls, held) = (wall_points.clone(), taken.clone());
+                put!(kind, x, y, 9.0, 4.0, |x, y| outside(&walls, &held, x, y));
+            }
+            deg += 15.0;
+        }
+    }
+    let wood = api.world.forest_spot(100.0, 125.0, 0.0, 360.0);
+    if wood.len() >= 2 {
+        let (wx, wy) = (wood[0], wood[1]);
+        api.grove(wx.round() as i32, wy.round() as i32, 22);
+        put!(WOODCUTTER, wx, wy, 4.0, 8.0, |_, _| true);
+        let a = wy.atan2(wx);
+        put!(
+            LODGE,
+            wx + a.sin() * 12.0,
+            wy - a.cos() * 12.0,
+            4.0,
+            10.0,
+            |_, _| true
+        );
+    }
+    api.fill();
+
+    // 5. a garrison, and every workplace staffed by a village big enough to show them working
+    api.soldiers(1, 30);
+    api.soldiers(0, 20);
+    api.soldiers(2, 10);
+    api.soldiers(3, 6);
+    for &t in &towers {
+        api.garrison(t, 2);
+    }
+    if let Some(keep) = keep {
+        api.garrison(keep, 6);
+    }
+    api.fill();
+    placed.push(ROAD);
+    (0..KINDS)
+        .filter(|k| ![32, 33, 34, 15].contains(k) && !placed.contains(k))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wall_rings_the_square_and_leaves_the_gate_open() {
+        let ring = square_with_bastions(HALF, BASTION, 5.6);
+        assert!(ring.len() > 60);
+        let on_outline = |&(x, y): &(f32, f32)| {
+            let side = (x.abs().max(y.abs()) - HALF).abs() < 0.01;
+            let bastion = [(HALF, HALF), (-HALF, HALF), (-HALF, -HALF), (HALF, -HALF)]
+                .iter()
+                .any(|&(cx, cy)| ((x - cx).hypot(y - cy) - BASTION).abs() < 0.01);
+            side || bastion
+        };
+        assert!(
+            ring.iter().all(on_outline),
+            "every point lies on the outline"
+        );
+        let (gx, gy) = ring[0];
+        assert!(
+            gx.abs() < 0.01 && (gy - HALF).abs() < 0.01,
+            "it starts at the gate"
+        );
+        assert!(
+            ring[1..].iter().all(|&(x, y)| x.hypot(y - HALF) > 2.0),
+            "the gate's spot comes only once"
+        );
+    }
+
+    #[test]
+    fn the_showcase_village_places_nearly_every_kind() {
+        let mut world = World::new(1337, 0, 0);
+        let (orders, missing) = build(&mut world).expect("no battle in a new village");
+        assert!(
+            orders.len() > 100,
+            "built with ordinary orders: {}",
+            orders.len()
+        );
+        assert!(
+            world.building_count() > 150,
+            "{} buildings",
+            world.building_count()
+        );
+        assert!(missing.len() <= 6, "could not place {missing:?}");
+    }
+
+    #[test]
+    fn its_recorded_orders_build_the_same_village() {
+        let mut built = World::new(1337, 0, 0);
+        let (orders, _) = build(&mut built).expect("no battle");
+        let mut replayed = World::new(1337, 0, 0);
+        for order in orders {
+            crate::orders::apply_value(&mut replayed, order).expect("a known order");
+        }
+        assert_eq!(built.buildings_flat(), replayed.buildings_flat());
+        assert_eq!(built.stocks(), replayed.stocks());
+    }
+}

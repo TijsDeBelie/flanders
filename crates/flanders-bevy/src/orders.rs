@@ -846,6 +846,14 @@ impl Order {
     }
 }
 
+/// Applies one recorded order to a world, as a replay would (for tests of what records them).
+#[cfg(test)]
+pub(crate) fn apply_value(world: &mut World, value: serde_json::Value) -> Result<(), String> {
+    let order: Order = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    order.apply(world);
+    Ok(())
+}
+
 pub fn read(path: &Path) -> Result<Vec<Entry>, String> {
     let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     read_raw(&bytes)?

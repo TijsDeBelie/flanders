@@ -228,6 +228,11 @@ pub(crate) struct ConstructionInput;
 pub(crate) struct StartPanel(Option<u8>);
 
 impl StartPanel {
+    /// Builds the showcase village and lines up the villagers and soldiers inside its gate.
+    pub(crate) fn showcase() -> Self {
+        Self(Some(23))
+    }
+
     pub(crate) fn parse(name: &str) -> Option<Self> {
         // select:KIND: a building of that kind goes up beside the hall and its page opens.
         if let Some(kind) = name.strip_prefix("select:") {
@@ -257,6 +262,8 @@ impl StartPanel {
             "ruin",
             "intro",
             "people",
+            "figures",
+            "showcase",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -265,6 +272,7 @@ impl StartPanel {
 }
 
 fn open_start_panel(
+    mut commands: Commands,
     mut start: ResMut<StartPanel>,
     mut menu: ResMut<ConstructionMenu>,
     mut game_menu: ResMut<crate::menu::GameMenu>,
@@ -292,9 +300,38 @@ fn open_start_panel(
         session.preview_building(panel - 100);
         return;
     }
+    if panel == 23 {
+        // The showcase village, with every villager and soldier lined up inside the gate.
+        let origin = scene.ground().origin();
+        if let Some((missing, hall)) = session.showcase_village(origin) {
+            if !missing.is_empty() {
+                let names: Vec<&str> = missing.iter().map(|&k| menu.name(k)).collect();
+                warn!("The showcase village has no {}", names.join(", "));
+            }
+            let at = hall + Vec2::new(0.0, crate::showcase::LINEUP);
+            commands.insert_resource(crate::session::Lineup(true, Some(at)));
+            if let Some(camera) = camera {
+                camera
+                    .into_inner()
+                    .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+            }
+        }
+        return;
+    }
+    if panel == 22 {
+        // Villagers and soldiers lined up before the hall.
+        commands.insert_resource(crate::session::Lineup(true, None));
+        return;
+    }
     if panel == 21 {
         // Villagers at home and at work in a settled preview village.
-        session.preview_village();
+        if let Some(at) = session.preview_village()
+            && let Some(camera) = camera
+        {
+            camera
+                .into_inner()
+                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+        }
         return;
     }
     if panel == 20 {

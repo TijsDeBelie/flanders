@@ -306,6 +306,11 @@ pub(crate) fn sample_benchmark(
     let start = *benchmark.start_yaw.get_or_insert(orbit.yaw);
     orbit.yaw = start + progress * 0.6;
     orbit.goal.yaw = orbit.yaw;
+    // a start panel may have moved the view to what it shows
+    orbit.centre = orbit.goal.centre;
+    if let Some(height) = scene.ground().height(orbit.centre.xz()) {
+        orbit.centre.y = height.max(0.0);
+    }
     *transform = orbit.transform(scene.ground());
     if benchmark.samples.len() == benchmark.frames {
         benchmark.samples.sort_by(f64::total_cmp);

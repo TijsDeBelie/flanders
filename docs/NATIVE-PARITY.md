@@ -57,7 +57,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 
 ### Selected (browser `pane-sel`)
 - [~] Native building card: tier name as in the browser (Hut, Cottage, …), Upgrade, Repair, Demolish (asks first, says the refund) as paper sheet buttons, market stalls, workers, field mode, gate.
-- [x] Villagers: up to 260 articulated walkers from the residents and staff (`villagers.rs`, `figure.rs`), on the core's walking routes, faster on better roads; hand carts of goods to the storehouse, one or two workers at work at every staffed building, a bucket brigade to fires, indoors during battles. Missing: hunters stalking game, builders' repair crews, the named villager roster.
+- [x] Villagers: up to 260 articulated walkers from the residents and staff (`villagers.rs`, `figure.rs`), on the core's walking routes, faster on better roads; hand carts of goods to the storehouse, one or two workers at work at every staffed building, a bucket brigade to fires, indoors during battles, builders' crews at damaged buildings, ruins and the paving front of roads. Missing: hunters stalking game, the named villager roster.
 - [x] Soldiers: foot soldiers, archers, crossbowmen, militia and knights on horses are the same articulated figures (walking, striking in battle) in the village's gold or the attackers' red; catapults and rams keep their models.
 - [x] Figure surfaces: a woven cloth texture on Low and Medium; on High and Ultra Poly Haven's linen, wool, leather and iron (`figure-*` sets of `web/tools/bevy-textures.mjs`) with normal and roughness maps.
 - [x] Ruins: charred rubble where buildings stood (merged per material, as the browser's), click to select, the ruin's page with Rebuild and its cost.
@@ -70,14 +70,14 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Start screen as the browser's intro sheet: title, Your name (kept in the native settings, shown over your town hall), Single player, Play together, Settings and controls, version. The World list is not relevant natively (a game is its save; a new village comes from the game menu, friends join by invitation).
 - [x] Title over the town hall: your name and the hall's tier name, once the camera draws back.
 - [ ] Flag designer on the start screen and in the Village tab.
-- [~] Settings with tabs Display, Sound, Gameplay, Controls, Data & network, About, Testing tools (native screen with Display, Sound, Gameplay, Controls, Data & updates, About; key rebinding, backups and testing tools to do):
+- [~] Settings with tabs Display, Sound, Gameplay, Controls, Data & network, About, Testing tools (native screen with Display, Sound, Gameplay, Controls, Data & updates, Testing tools, About; key rebinding and backups to do):
   - Display: full screen, interface size, graphics preset (native extra), the browser's display options (`settingsui.ts`).
   - Sound: master volume slider, sound on/off, mute in the background.
   - Gameplay: when you step away (pause or let the steward work).
   - Controls: key table with rebinding, reset keys.
   - Data & network: backup export and import (native import exists), world and storage.
   - About: release notes, version, updates (native extra).
-  - Testing tools (local only).
+  - [~] Testing tools: fill stores, villagers, plague, soldiers, the showcase village (`showcase.rs`, with every villager and soldier lined up inside the gate; native extra: the figures lineup), level ground at height 5, fires, terrain, raids. Missing: the model village, the test hall of every building and tier, a height field for levelling, burn selected, full reset.
 - [~] Help: native glossary exists; add "Your first five days" lessons and search as in the browser.
 - [~] Confirm dialog in the browser's style (Esc / Cancel / beside the sheet: no; Enter: yes): used for Demolish; to follow for the other destructive actions as they come over.
 - [x] Play together (native iroh panel replaces the browser's shared-world dialog: invite instead of link).

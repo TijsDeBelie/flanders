@@ -86,15 +86,17 @@ enum Tab {
     Gameplay,
     Controls,
     Data,
+    Tests,
     About,
 }
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Display, "Display"),
     (Tab::Sound, "Sound"),
     (Tab::Gameplay, "Gameplay"),
     (Tab::Controls, "Controls"),
     (Tab::Data, "Data & updates"),
+    (Tab::Tests, "Testing tools"),
     (Tab::About, "About"),
 ];
 
@@ -114,7 +116,25 @@ enum Choice {
     CheckUpdates,
     AutoUpdate,
     Reset,
+    /// A core testing tool: `World::cheat(action, a, b)`.
+    Cheat(u8, i32, i32),
+    /// Level the ground round the hall to this radius.
+    Level(u32),
+    Showcase,
+    Lineup,
 }
+
+/// The soldiers the testing tools add, ten at a time (the browser's first six kinds).
+const TEST_SOLDIERS: [(i32, &str); 6] = [
+    (0, "+10 Spearmen"),
+    (1, "+10 Archers"),
+    (2, "+10 Swordsmen"),
+    (3, "+10 Knights"),
+    (4, "+10 Catapults"),
+    (5, "+10 Rams"),
+];
+/// The height the testing tools level the ground to (the browser's default).
+const TEST_LEVEL_HEIGHT: f32 = 5.0;
 
 /// The screen's state: shown or not, and on which tab.
 #[derive(Resource)]
@@ -458,6 +478,22 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                         row(body, &fonts, "Check for updates", "Looks for a newer signed release of the native game.", &[(Choice::CheckUpdates, "")]);
                         row(body, &fonts, "Update automatically", "Downloads and verifies new releases by itself; they apply at the next start.", &[(Choice::AutoUpdate, "")]);
                     });
+                    sheet.spawn(section(Tab::Tests)).with_children(|body| {
+                        heading(body, &fonts, "Testing tools");
+                        muted(body, "For testing only. They change your own village and are kept in your saved history, but other players never accept them: their copy of your village stops matching yours and shows that you used testing tools.");
+                        row(body, &fonts, "Stores and people", "Fill every store, add villagers, or start and cure a plague.", &[(Choice::Cheat(3, 0, 0), "Fill every store"), (Choice::Cheat(1, 10, 0), "+10 villagers"), (Choice::Cheat(6, 0, 0), "Cure plague"), (Choice::Cheat(9, 0, 0), "Start plague")]);
+                        row(body, &fonts, "Soldiers", "Ten of a kind join the army at the barracks.", &TEST_SOLDIERS[..3].iter().map(|&(kind, label)| (Choice::Cheat(2, kind, 10), label)).collect::<Vec<_>>());
+                        row(body, &fonts, "", "", &TEST_SOLDIERS[3..].iter().map(|&(kind, label)| (Choice::Cheat(2, kind, 10), label)).collect::<Vec<_>>());
+                        heading(body, &fonts, "Village");
+                        row(body, &fonts, "Showcase village", "A square wall with round bastions, ramparts with crossbows and guns, gun towers, and one of every building; every villager and soldier lined up inside the gate.", &[(Choice::Showcase, "Build it")]);
+                        row(body, &fonts, "Figures lineup", "Every kind of villager and soldier in a row before the hall, to compare their looks.", &[(Choice::Lineup, "")]);
+                        heading(body, &fonts, "Ground");
+                        row(body, &fonts, "Level ground", "Levels the ground round your town hall to height 5. No materials required.", &[(Choice::Level(30), "Level 30"), (Choice::Level(50), "Level 50"), (Choice::Level(72), "Level 72")]);
+                        heading(body, &fonts, "Repair");
+                        row(body, &fonts, "Fires and terrain", "Put out every fire, or undo earthworks, craters, scorch and ruins.", &[(Choice::Cheat(7, 0, 0), "Extinguish all fires"), (Choice::Cheat(8, 0, 0), "Reset terrain")]);
+                        heading(body, &fonts, "Trouble");
+                        row(body, &fonts, "Raids", "Bandits come for the village.", &[(Choice::Cheat(4, 90, 200), "Small raid"), (Choice::Cheat(4, 200, 700), "Big raid")]);
+                    });
                     sheet.spawn(section(Tab::About)).with_children(|body| {
                         heading(body, &fonts, "Flanders");
                         muted(body, &format!("Native version {}. Built with Bevy; the game rules are the same Rust core as the browser game, so villages and replays agree between the two.", crate::update::version()));
@@ -525,6 +561,10 @@ fn press(
     sound: Option<ResMut<crate::audio::Sound>>,
     updates: Option<ResMut<crate::update::Updates>>,
     session: Option<NonSendMut<Session>>,
+    (mut confirm, mut lineup): (
+        ResMut<crate::confirm::Confirm>,
+        ResMut<crate::session::Lineup>,
+    ),
     done: Query<&Interaction, (Changed<Interaction>, With<Done>)>,
     tabs: Query<(&TabButton, &Interaction), Changed<Interaction>>,
     choices: Query<(&ChoiceButton, &Interaction), Changed<Interaction>>,
@@ -621,6 +661,35 @@ fn press(
                     updates.set_automatic(automatic);
                 }
             }
+            Choice::Cheat(action, a, b) => {
+                let done = session
+                    .as_mut()
+                    .is_some_and(|session| session.test_cheat(action, a, b));
+                screen.notice = if done { "Done." } else { "Nothing to do now." }.into();
+            }
+            Choice::Level(radius) => {
+                let done = session
+                    .as_mut()
+                    .is_some_and(|session| session.level_ground(radius, TEST_LEVEL_HEIGHT));
+                screen.notice = if done {
+                    "The ground is levelled."
+                } else {
+                    "The ground cannot be levelled now."
+                }
+                .into();
+            }
+            Choice::Showcase => {
+                screen.close();
+                confirm.ask(crate::confirm::Question {
+                    title: "Build the showcase village?".into(),
+                    text: "This clears every building except the town hall and builds a showcase village: a square wall with round bastions, ramparts with crossbows and guns, and one of every building.".into(),
+                    yes: "Build it",
+                    no: "Cancel",
+                    then: crate::confirm::Then::Showcase,
+                });
+                return;
+            }
+            Choice::Lineup => lineup.0 = !lineup.0,
             Choice::Reset => {
                 let keep = (prefs.pause_in_background, prefs.mute_in_background);
                 let name = std::mem::take(&mut prefs.name);
@@ -642,6 +711,7 @@ fn refresh(
     quality: Res<Quality>,
     sound: Option<Res<crate::audio::Sound>>,
     updates: Option<Res<crate::update::Updates>>,
+    lineup: Res<crate::session::Lineup>,
     mut root: Query<&mut Node, (With<Screen>, Without<Section>)>,
     mut sections: Query<(&Section, &mut Node), Without<Screen>>,
     mut tabs: Query<
@@ -736,6 +806,7 @@ fn refresh(
             Choice::AutoUpdate => updates
                 .as_ref()
                 .map_or("–".into(), |updates| on_off(updates.automatic)),
+            Choice::Lineup => on_off(lineup.0),
             _ => continue,
         };
         if text.0 != next {

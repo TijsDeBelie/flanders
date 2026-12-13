@@ -23,6 +23,8 @@ const GOLD_EDGE: Color = Color::srgb_u8(109, 77, 24);
 pub(crate) enum Then {
     /// Pull down this building (checked again on yes: the village may have changed meanwhile).
     Demolish(BuildingKey),
+    /// Clear the village and build the showcase village (a testing tool).
+    Showcase,
 }
 
 pub(crate) struct Question {
@@ -195,6 +197,7 @@ fn keys(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut confirm: ResMut<Confirm>,
     mut session: Option<NonSendMut<Session>>,
+    mut start: ResMut<crate::construction::StartPanel>,
 ) {
     if !confirm.is_open() {
         return;
@@ -204,13 +207,23 @@ fn keys(
     // The question has the keyboard: nothing behind it sees these keys.
     keys.reset_all();
     if yes {
-        answer(&mut confirm, session.as_deref_mut(), Answer::Yes);
+        answer(
+            &mut confirm,
+            session.as_deref_mut(),
+            &mut start,
+            Answer::Yes,
+        );
     } else if no {
-        answer(&mut confirm, session.as_deref_mut(), Answer::No);
+        answer(&mut confirm, session.as_deref_mut(), &mut start, Answer::No);
     }
 }
 
-fn answer(confirm: &mut Confirm, session: Option<&mut Session>, answer: Answer) {
+fn answer(
+    confirm: &mut Confirm,
+    session: Option<&mut Session>,
+    start: &mut crate::construction::StartPanel,
+    answer: Answer,
+) {
     let Some(question) = confirm.open.take() else {
         return;
     };
@@ -222,12 +235,14 @@ fn answer(confirm: &mut Confirm, session: Option<&mut Session>, answer: Answer) 
     };
     match question.then {
         Then::Demolish(key) => session.demolish_building(key),
+        Then::Showcase => *start = crate::construction::StartPanel::showcase(),
     }
 }
 
 fn buttons(
     mut confirm: ResMut<Confirm>,
     mut session: Option<NonSendMut<Session>>,
+    mut start: ResMut<crate::construction::StartPanel>,
     mut answers: Query<
         (&Answer, &Interaction, &mut BackgroundColor, Has<Backdrop>),
         Changed<Interaction>,
@@ -250,7 +265,7 @@ fn buttons(
         };
     }
     if let Some(choice) = chosen {
-        answer(&mut confirm, session.as_deref_mut(), choice);
+        answer(&mut confirm, session.as_deref_mut(), &mut start, choice);
     }
 }
 
