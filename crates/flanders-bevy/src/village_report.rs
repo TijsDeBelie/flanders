@@ -368,6 +368,146 @@ pub(crate) fn flow(ledger: &[i32], resource: usize) -> Flow {
     out
 }
 
+/// The name of a building at a tier, as the browser's `tierName` (data.ts `TIER_NAMES`).
+pub(crate) fn tier_name(kind: u8, tier: u8) -> &'static str {
+    const GENERIC: &[&str] = &["Rustic", "Timber", "Stone", "Fortified"];
+    let names: &[&str] = match kind {
+        0 => &["Hut", "Cottage", "Stone House", "Manor House"],
+        1 => &["Small Farm", "Farmstead", "Grange", "Great Farm"],
+        2 => &["Plank Wall", "Timber Wall", "Stone Wall", "Battlement"],
+        3 => &["Wooden Lookout", "Timber Fort", "Stone Tower", "Bastion"],
+        4 => &[
+            "Woodcutter's Hut",
+            "Logging Camp",
+            "Lumber Yard",
+            "Great Lumber Camp",
+        ],
+        5 => &["Pit Saw", "Sawmill", "Water Sawmill", "Great Sawmill"],
+        6 => &["Stone Pit", "Quarry", "Deep Quarry", "Great Quarry"],
+        7 => &["Clay Hole", "Clay Pit", "Deep Clay Pit", "Great Clay Works"],
+        8 => &["Clamp Kiln", "Brick Kiln", "Brickworks", "Great Brickworks"],
+        9 => &["Shallow Mine", "Iron Mine", "Deep Mine", "Great Mine"],
+        10 => &[
+            "Panning Camp",
+            "Gold Mine",
+            "Deep Gold Mine",
+            "Great Gold Mine",
+        ],
+        11 => &[
+            "Charcoal Clamp",
+            "Charcoal Burner",
+            "Charcoal Works",
+            "Great Charcoal Works",
+        ],
+        12 => &["Bloomery", "Smelter", "Blast Furnace", "Great Foundry"],
+        13 => &["Forge", "Smithy", "Blacksmith", "Master Smithy"],
+        14 => &["Coin Press", "Mint", "Royal Mint", "Great Mint"],
+        15 => &["Longhall", "Manor", "Keep", "Castle"],
+        16 => &["Well", "Stone Well", "Fountain", "Great Fountain"],
+        17 => &["Chapel", "Church", "Abbey", "Cathedral"],
+        18 => &[
+            "Hunting Cabin",
+            "Hunter's Lodge",
+            "Forester's Hall",
+            "Hunting Manor",
+        ],
+        19 => &["Drill Yard", "Garrison", "Barracks", "Fortress"],
+        20 => &[
+            "Carpenter's Shed",
+            "Builders' Yard",
+            "Masons' Lodge",
+            "Guild Hall",
+        ],
+        21 => &["Spiked Logs"],
+        22 => &[
+            "Wooden Gate",
+            "Timber Gate",
+            "Stone Gatehouse",
+            "Fortified Gatehouse",
+        ],
+        23 => &["Drawbridge"],
+        24 => &["Moat"],
+        25 => &[
+            "Storehouse",
+            "Warehouse",
+            "Stone Warehouse",
+            "Great Warehouse",
+        ],
+        26 => &["Motte Tower", "Stone Keep", "Great Keep", "Citadel"],
+        27 => &["Moot Hall", "Courthouse", "Assize Hall", "Royal Court"],
+        28 => &[
+            "Market Stalls",
+            "Market Square",
+            "Market Hall",
+            "Grand Market",
+        ],
+        29 => &["Mill Wheel", "Watermill", "Stone Mill", "Great Mill"],
+        30 => &[
+            "Kitchen Garden",
+            "Herb Garden",
+            "Walled Garden",
+            "Pleasure Garden",
+        ],
+        31 => &["Green", "Park", "Gardens", "Royal Park"],
+        32 => &["River"],
+        33 => &["Raised Ground"],
+        34 => &["Lowered Ground"],
+        35 => &["Landing Stage", "Harbour", "Port", "Great Port"],
+        36 => &["Toll Post", "Toll House", "Toll Gate", "Customs House"],
+        37 => &[
+            "Dirt Track",
+            "Gravel Road",
+            "Cobbled Road",
+            "Flagstone Road",
+        ],
+        38 => &[
+            "Footbridge",
+            "Timber Bridge",
+            "Stone Bridge",
+            "Great Bridge",
+        ],
+        39 => &["Infirmary", "Hospice", "Hospital", "Great Hospital"],
+        40 => &["Burial Ground", "Graveyard", "Cemetery", "Great Necropolis"],
+        41 => &[
+            "Fishing Hut",
+            "Fisher's Cottage",
+            "Fishing Wharf",
+            "Fishery",
+        ],
+        42 => &["Smokehouse", "Smokery", "Great Smokery", "Fish Hall"],
+        43 => &["Bakery", "Bakehouse", "Great Bakehouse", "Royal Bakery"],
+        44 => &["Plaza"],
+        45 => &["Sheepfold", "Grazing Yard", "Cattle Pasture"],
+        46 => &["Pigsty", "Pig Farm", "Piggery"],
+        47 => &["Stable"],
+        48 => &[
+            "Forester",
+            "Forester's Lodge",
+            "Woodwarden's Hall",
+            "Royal Forestry",
+        ],
+        49 => &[
+            "Embassy",
+            "Great Embassy",
+            "Royal Embassy",
+            "Imperial Embassy",
+        ],
+        50 => &[
+            "Fire Station",
+            "Fire Brigade",
+            "Fire Hall",
+            "Royal Fire Guard",
+        ],
+        51 => &["Scriptorium", "Library", "Great Library", "University"],
+        _ => GENERIC,
+    };
+    names
+        .get(usize::from(tier))
+        .or(names.last())
+        .copied()
+        .unwrap_or("Building")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

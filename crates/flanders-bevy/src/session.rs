@@ -868,6 +868,94 @@ impl Session {
         }
     }
 
+    /// Selects the newest building other than the town hall, for the `demolish` start panel
+    /// (a capture of the question). A new village has none, so a hut goes up beside the hall
+    /// first; the start panels are for screenshots, not for play.
+    pub(crate) fn select_newest_building(&mut self) {
+        if self.world.buildings_flat().len() <= 10 {
+            let placed = [(18, 0), (-18, 0), (0, 18), (0, -18), (24, 24), (-24, -24)]
+                .iter()
+                .any(|&(dx, dy)| self.world.place(0, dx, dy, 0) >= 0);
+            if placed {
+                self.revision += 1;
+            }
+        }
+        self.selected = self
+            .world
+            .buildings_flat()
+            .chunks_exact(10)
+            .rev()
+            .map(BuildingKey::of)
+            .find(|key| key.kind != 15);
+    }
+
+    /// The question the browser asks before a building is pulled down, or `None` for the
+    /// town hall (which cannot be demolished) and for no selection.
+    pub(crate) fn demolition_question(&self) -> Option<crate::confirm::Question> {
+        let (key, (index, tier)) = (self.selected?, self.inspect_building()?);
+        if key.kind == 15 {
+            return None;
+        }
+        let refund = self.world.demolition_refund_flat(index);
+        let materials: Vec<String> = refund
+            .chunks_exact(2)
+            .map(|pair| {
+                let name = crate::construction::RESOURCES
+                    .get(pair[0] as usize)
+                    .copied()
+                    .unwrap_or("goods");
+                format!("{} {}", pair[1], name.to_lowercase())
+            })
+            .collect();
+        let tip = if materials.is_empty() {
+            "0 materials recovered.".to_string()
+        } else {
+            format!("Returns {} to your stock.", materials.join(", "))
+        };
+        Some(crate::confirm::Question {
+            title: format!(
+                "Demolish the {}?",
+                crate::village_report::tier_name(key.kind, tier)
+            ),
+            text: format!("{tip} This cannot be undone."),
+            yes: "Demolish",
+            no: "Cancel",
+            then: crate::confirm::Then::Demolish(key),
+        })
+    }
+
+    /// Pulls down the building the question was about, if it still stands where it stood.
+    pub(crate) fn demolish_building(&mut self, key: BuildingKey) {
+        let Some(index) = self
+            .world
+            .buildings_flat()
+            .chunks_exact(10)
+            .position(|building| BuildingKey::of(building) == key)
+            .map(|index| index as u32)
+        else {
+            return;
+        };
+        let tier = self.world.buildings_flat()[index as usize * 10 + 1] as u8;
+        if self.world.demolish(index) {
+            if self.journal.is_some() {
+                self.record(json!({"op":"demolish","idx":index}));
+            }
+            if self.selected == Some(key) {
+                self.selected = None;
+            }
+            self.building_notice = "";
+            self.revision += 1;
+            let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+            self.changed_foundation(key.kind, tier, key.at - origin);
+        } else {
+            self.building_notice = if self.world.battle_active() {
+                "Available after the battle: nothing is pulled down while the fighting goes on"
+            } else {
+                "This cannot be demolished"
+            };
+        }
+    }
+
     pub(crate) fn repair_building(&mut self) {
         let Some((index, _)) = self.inspect_building() else {
             return;

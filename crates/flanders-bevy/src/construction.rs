@@ -44,7 +44,7 @@ const PAPER: Color = Color::srgb_u8(239, 228, 200);
 const PAPER_EDGE: Color = Color::srgb_u8(205, 185, 141);
 const PAPER_INK: Color = Color::srgb_u8(56, 40, 26);
 const GOLD: Color = Color::srgb_u8(217, 181, 106);
-const RESOURCES: [&str; 17] = [
+pub(crate) const RESOURCES: [&str; 17] = [
     "Wood",
     "Planks",
     "Stone",
@@ -241,6 +241,8 @@ impl StartPanel {
             "deposits",
             "flow",
             "reserves",
+            "demolish",
+            "search",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -255,12 +257,27 @@ fn open_start_panel(
     mut together: ResMut<crate::together::Together>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut layers: ResMut<crate::map_layers::Layers>,
+    mut confirm: ResMut<crate::confirm::Confirm>,
     session: Option<NonSendMut<Session>>,
 ) {
     let (Some(panel), Some(mut session)) = (start.0, session) else {
         return;
     };
     start.0 = None;
+    if panel == 16 {
+        // The question before a building comes down, over its Selected page.
+        session.select_newest_building();
+        if let Some(question) = session.demolition_question() {
+            confirm.ask(question);
+        }
+        return;
+    }
+    if panel == 17 {
+        // A search with no matches shows the count and the "Search all categories" chip.
+        menu.show(Pane::Build, &mut session);
+        menu.query = "zzz".into();
+        return;
+    }
     match panel {
         11 => layers.map = true,
         12 => layers.reach = true,
@@ -407,6 +424,8 @@ enum Action {
     PlantTrees,
     LevelGround,
     Upgrade,
+    /// Asks first, as the browser does, then pulls the selected building down.
+    Demolish,
     Repair,
     ToggleGate,
     Workers(WorkerOrder),
@@ -442,6 +461,8 @@ enum Action {
     },
     Settings,
     Together,
+    /// Widens a search with no matches to every category, keeping the words typed.
+    SearchAll,
     HideLedger,
     ShowLedger,
 }
@@ -452,6 +473,26 @@ struct Entry(u8, String);
 #[derive(Component)]
 struct CatalogQuery;
 
+/// "N matches" under the search, shown while a search or a category narrows the list.
+#[derive(Component)]
+struct CatalogCount;
+
+/// "No matching buildings or tools." with a chip to search every category.
+#[derive(Component)]
+struct CatalogEmpty;
+
+/// Whether every word typed starts a word of the entry, as the browser's search does.
+fn catalog_matches(haystack: &str, query: &str) -> bool {
+    let words: Vec<&str> = haystack
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    query
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .all(|term| words.iter().any(|word| word.starts_with(term)))
+}
+
 fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
     let paper = matches!(
         action,
@@ -461,6 +502,7 @@ fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
             | Action::PlantTrees
             | Action::LevelGround
             | Action::Search
+            | Action::SearchAll
     );
     parent.spawn((
         Node {
@@ -907,6 +949,7 @@ fn layout(
                 .with_children(|actions| {
                     button(actions, "Upgrade".into(), Action::Upgrade);
                     button(actions, "Repair".into(), Action::Repair);
+                    button(actions, "Demolish".into(), Action::Demolish);
                 });
             for (tools, actions) in [
                 (
@@ -988,10 +1031,21 @@ fn layout(
                 BackgroundColor(Color::srgb_u8(248, 240, 216)),
                 children![(
                     CatalogQuery,
-                    Text::new("Search buildings or tools…"),
+                    Text::new("Search buildings, tools or outputs…"),
                     TextFont::from_font_size(16.0),
                     TextColor(PAPER_INK)
                 )],
+            ));
+            panel.spawn((
+                CatalogCount,
+                Text::new(""),
+                TextFont::from_font_size(13.0),
+                TextColor(ledger::INK_SOFT),
+                Node {
+                    display: Display::None,
+                    margin: UiRect::new(Val::Px(14.0), Val::Px(12.0), Val::ZERO, Val::Px(2.0)),
+                    ..default()
+                },
             ));
             panel
                 .spawn(Node {
@@ -1029,6 +1083,28 @@ fn layout(
                     },
                 ))
                 .with_children(|entries| {
+                    entries
+                        .spawn((
+                            CatalogEmpty,
+                            Node {
+                                display: Display::None,
+                                flex_wrap: FlexWrap::Wrap,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(12.0),
+                                row_gap: Val::Px(8.0),
+                                padding: UiRect::vertical(Val::Px(6.0)),
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|empty| {
+                            empty.spawn((
+                                Text::new("No matching buildings or tools."),
+                                TextFont::from_font_size(15.0),
+                                TextColor(ledger::INK_SOFT),
+                            ));
+                            button(empty, "Search all categories".into(), Action::SearchAll);
+                        });
                     let mut catalog: Vec<_> = menu
                         .definitions
                         .iter()
@@ -1157,13 +1233,17 @@ fn input(
     scene: Res<WorldScene>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut together: ResMut<crate::together::Together>,
-    layers: Res<crate::map_layers::Layers>,
+    (layers, mut confirm): (
+        Res<crate::map_layers::Layers>,
+        ResMut<crate::confirm::Confirm>,
+    ),
 ) {
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
         return;
     };
     // An open Settings sheet or full map covers the world: nothing under it reacts to the pointer.
     let pointer_over = settings.is_open()
+        || confirm.is_open()
         || layers.map
         || areas
             .iter()
@@ -1171,7 +1251,7 @@ fn input(
     if menu.pointer_over != pointer_over {
         menu.pointer_over = pointer_over;
     }
-    if help.captures_input() {
+    if help.captures_input() || confirm.is_open() {
         keyboard.clear();
         return;
     }
@@ -1206,6 +1286,13 @@ fn input(
         }
     } else {
         keyboard.clear();
+    }
+    // "/" opens the Build pane and starts a fresh search, as in the browser.
+    if !menu.searching && keys.just_pressed(KeyCode::Slash) && !help.captures_input() {
+        menu.show(Pane::Build, session);
+        menu.query.clear();
+        menu.searching = true;
+        return;
     }
     // H folds the ledger away or brings it back, as in the browser (in a battle H holds the line).
     if !menu.searching && keys.just_pressed(KeyCode::KeyH) && !session.world().battle_active() {
@@ -1254,6 +1341,10 @@ fn input(
         }
         match action {
             Some(Action::Search) => menu.searching = true,
+            Some(Action::SearchAll) => {
+                menu.category = ALL_CATEGORIES;
+                menu.searching = true;
+            }
             Some(Action::Settings) => settings.show(),
             Some(Action::Together) => together.show(),
             Some(Action::Playback(multiplier)) => session.set_speed(*multiplier, &mut clock),
@@ -1302,6 +1393,11 @@ fn input(
             }
             Some(Action::Upgrade) => session.upgrade_building(),
             Some(Action::Repair) => session.repair_building(),
+            Some(Action::Demolish) => {
+                if let Some(question) = session.demolition_question() {
+                    confirm.ask(question);
+                }
+            }
             Some(Action::ToggleGate) => session.toggle_gate(),
             Some(Action::Workers(order)) => session.adjust_workers(*order),
             Some(Action::Section(section, open_only)) => {
@@ -1362,7 +1458,24 @@ fn update_palette(
         ),
         Without<ledger::Tab>,
     >,
-    search: Option<Single<&mut Text, With<CatalogQuery>>>,
+    mut search: Query<
+        (&mut Text, &mut Node, Has<CatalogCount>),
+        (
+            Or<(With<CatalogQuery>, With<CatalogCount>)>,
+            Without<Entry>,
+            Without<PalettePanel>,
+        ),
+    >,
+    mut empty: Query<
+        &mut Node,
+        (
+            With<CatalogEmpty>,
+            Without<CatalogQuery>,
+            Without<Entry>,
+            Without<PalettePanel>,
+            Without<CatalogCount>,
+        ),
+    >,
     session: Option<NonSend<Session>>,
     clock: Res<Time<Fixed>>,
 ) {
@@ -1373,22 +1486,37 @@ fn update_palette(
             Display::None
         };
         let query = menu.query.to_lowercase();
-        if let Some(mut search) = search {
-            search.0 = if query.is_empty() && !menu.searching {
-                "Search buildings or tools…".into()
+        // As in the browser, a category narrows a search too; an empty list offers all categories.
+        let mut shown = 0;
+        for (entry, mut node) in &mut entries {
+            let visible = (menu.category == ALL_CATEGORIES || menu.category == entry.0)
+                && catalog_matches(&entry.1, &query);
+            shown += usize::from(visible);
+            node.display = if visible {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
+        let narrowed = !query.trim().is_empty() || menu.category != ALL_CATEGORIES;
+        for (mut text, mut node, count) in &mut search {
+            text.0 = if count {
+                node.display = if narrowed {
+                    Display::Flex
+                } else {
+                    Display::None
+                };
+                format!("{shown} {}", if shown == 1 { "match" } else { "matches" })
+            } else if query.is_empty() && !menu.searching {
+                "Search buildings, tools or outputs…".into()
             } else if menu.searching {
                 format!("{}|", menu.query)
             } else {
                 menu.query.clone()
             };
         }
-        for (entry, mut node) in &mut entries {
-            let visible = if query.trim().is_empty() {
-                menu.category == ALL_CATEGORIES || menu.category == entry.0
-            } else {
-                query.split_whitespace().all(|word| entry.1.contains(word))
-            };
-            node.display = if visible {
+        for mut node in &mut empty {
+            node.display = if shown == 0 {
                 Display::Flex
             } else {
                 Display::None
@@ -1434,6 +1562,7 @@ fn update_palette(
             || matches!(
                 action,
                 Action::Category(_)
+                    | Action::SearchAll
                     | Action::Select(_)
                     | Action::Paint(_)
                     | Action::PlantTrees
@@ -1550,11 +1679,12 @@ fn update_inspector(
     };
     panel.display = Display::Flex;
     let definition = &menu.definitions[usize::from(key.kind)];
-    title.0.clone_from(&definition.name);
+    title.0 = crate::village_report::tier_name(key.kind, tier).into();
     let health = session.world().building_health();
     let at = index as usize * 3;
     let mut label = format!(
-        "Tier {} of {}\nCondition {:.0}/{:.0}",
+        "{}\nTier {} of {}\nCondition {:.0}/{:.0}",
+        definition.name,
         tier + 1,
         definition.max_tier + 1,
         health[at],
@@ -1637,4 +1767,19 @@ fn add_cost(label: &mut String, operation: &str, cost: &[i32]) {
             .collect::<Vec<_>>()
             .join(", ")
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::catalog_matches;
+
+    #[test]
+    fn search_words_start_words_of_the_entry() {
+        let entry = "farm grows grain on open fields 20 wood";
+        assert!(catalog_matches(entry, ""));
+        assert!(catalog_matches(entry, "gra"));
+        assert!(catalog_matches(entry, "farm  wood"));
+        assert!(!catalog_matches(entry, "rain"));
+        assert!(!catalog_matches(entry, "farm stone"));
+    }
 }

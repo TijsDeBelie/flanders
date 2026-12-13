@@ -30,7 +30,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Placement ghost: see-through building, ground ring green or red, rings on what is in the way, reason beside the pointer; brush reach ring.
 - [x] The pen: Line, Path, Rectangle, Square, Circle, Ellipse, Triangle, Hexagon, Octagon for walls, fences, moats, rivers and rows of houses, farms and gardens, with every piece previewed green or red.
 - [x] Number keys 1 … 9 and their badges on the cards.
-- [ ] "/" focuses the search; result count; empty state with "Search all categories".
+- [x] "/" focuses the search; result count; empty state with "Search all categories"; words match the starts of words, inside the chosen category, as in the browser.
 
 ### Military (browser `pane-army`)
 - [~] Training (native Army panel trains, forms, marches, halts, recalls).
@@ -56,8 +56,8 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [ ] Market (buy with gold).
 
 ### Selected (browser `pane-sel`)
-- [~] Native building card: name, Upgrade, Repair, workers, field mode, gate.
-- [ ] Full details, Demolish with refund, Rebuild ruins, garrison (fill, empty, ±), rally point, research at the Library, manor, bishop, fief, supply.
+- [~] Native building card: tier name as in the browser (Hut, Cottage, …), Upgrade, Repair, Demolish (asks first, says the refund), workers, field mode, gate.
+- [ ] Full details, Rebuild ruins, garrison (fill, empty, ±), rally point, research at the Library, manor, bishop, fief, supply.
 - [ ] Town hall: the realm (decrees, title, charters, focus, pay), as in `realmHtml()`.
 
 ## Dialogs and screens
@@ -73,7 +73,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
   - About: release notes, version, updates (native extra).
   - Testing tools (local only).
 - [~] Help: native glossary exists; add "Your first five days" lessons and search as in the browser.
-- [ ] Confirm dialog in the browser's style for every destructive action.
+- [~] Confirm dialog in the browser's style (Esc / Cancel / beside the sheet: no; Enter: yes): used for Demolish; to follow for the other destructive actions as they come over.
 - [x] Play together (native iroh panel replaces the browser's shared-world dialog: invite instead of link).
 - [ ] Restart dialog (the browser's restart choices).
 - [ ] Command screen during a battle (K) and company orders (L, O, U).

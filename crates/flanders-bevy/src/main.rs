@@ -8,6 +8,7 @@ mod camera;
 mod campaign;
 mod castle_editor;
 mod colour_grade;
+mod confirm;
 mod construction;
 mod deposits;
 mod forest;
@@ -625,6 +626,7 @@ fn run() -> Result<(), String> {
             ghost::GhostPlugin,
             settings::SettingsPlugin,
             map_layers::MapLayersPlugin,
+            confirm::ConfirmPlugin,
             pen::PenPlugin,
         ))
         .add_plugins((
