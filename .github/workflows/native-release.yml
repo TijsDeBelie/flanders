@@ -1,0 +1,125 @@
+name: Native release
+# Push a tag like v0.2.0 to publish the native game for Windows, Linux and macOS.
+# Installed games find the release through its signed latest.json and update themselves
+# (crates/flanders-bevy/src/update.rs). Needs the FLANDERS_UPDATE_KEY secret: see
+# web/tools/bevy-update-key.mjs.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Version and key
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      public-key: ${{ steps.key.outputs.public-key }}
+    steps:
+      - id: version
+        name: Version from the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "Tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - id: key
+        name: Public half of the update key
+        env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
+        run: |
+          [ -n "$FLANDERS_UPDATE_KEY" ] || { echo "Add the FLANDERS_UPDATE_KEY secret (node web/tools/bevy-update-key.mjs)"; exit 1; }
+          key=$(node -e "const c=require('crypto');console.log(c.createPublicKey(c.createPrivateKey(process.env.FLANDERS_UPDATE_KEY)).export({format:'jwk'}).x)")
+          echo "public-key=$key" >> "$GITHUB_OUTPUT"
+
+  assets:
+    name: Model library and photo textures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: wasm32-unknown-unknown }
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - uses: taiki-e/install-action@wasm-pack
+      - run: npm ci
+        working-directory: web
+      - run: wasm-pack build ../crates/game-core --target web --release --out-dir ../../web/src/wasm
+        working-directory: web
+      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+        working-directory: web
+      - name: Export the building, army and tree library from the browser game
+        working-directory: web
+        run: |
+          npx vite --port 5173 --strictPort > vite.log 2>&1 &
+          for i in $(seq 60); do curl -sf http://127.0.0.1:5173/ >/dev/null && break; sleep 2; done
+          PLAYWRIGHT_MODULE="$PWD/node_modules/playwright" node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/
+      - name: Photo textures for High and Ultra (Poly Haven, CC0)
+        run: node web/tools/bevy-textures.mjs release-assets 2k
+      - uses: actions/upload-artifact@v5
+        with: { name: assets, path: release-assets, retention-days: 3 }
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: [version, assets]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows-x86_64, os: windows-latest, exe: flanders-bevy.exe }
+          - { platform: linux-x86_64, os: ubuntu-22.04, exe: flanders-bevy }
+          - { platform: macos-aarch64, os: macos-14, exe: flanders-bevy }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: release-${{ matrix.platform }} }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libxcursor-dev libxrandr-dev libxi-dev pkg-config
+      - name: Build
+        shell: bash
+        env:
+          FLANDERS_VERSION: ${{ needs.version.outputs.version }}
+          FLANDERS_UPDATE_PUBLIC_KEY: ${{ needs.version.outputs.public-key }}
+          FLANDERS_UPDATE_REPOSITORY: ${{ github.repository }}
+        run: cargo build --locked --release -p flanders-bevy
+      - uses: actions/download-artifact@v6
+        with: { name: assets, path: target/release/assets }
+      - name: Package
+        shell: bash
+        env:
+          FLANDERS_VERSION: ${{ needs.version.outputs.version }}
+          FLANDERS_PLATFORM: ${{ matrix.platform }}
+        run: node web/tools/bevy-package.mjs target/release/${{ matrix.exe }} target/release/assets/flanders-models.glb flanders-${{ matrix.platform }}.tar.gz
+      - uses: actions/upload-artifact@v5
+        with: { name: package-${{ matrix.platform }}, path: flanders-${{ matrix.platform }}.tar.gz, retention-days: 3 }
+
+  publish:
+    name: Publish the release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v6
+        with: { pattern: package-*, path: packages, merge-multiple: true }
+      - name: Signed manifest
+        env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
+        run: node web/tools/bevy-release-manifest.mjs "${{ needs.version.outputs.version }}" packages
+      - name: Release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release create "$GITHUB_REF_NAME" packages/* \
+            --title "Flanders $GITHUB_REF_NAME" \
+            --notes "Download the package for your computer, extract the whole Flanders folder and start flanders-bevy. Installed games update themselves from here."

@@ -36,6 +36,7 @@ mod sky;
 mod storage;
 mod terrain;
 mod together;
+mod update;
 mod ui_fonts;
 mod walls;
 mod water;
@@ -217,6 +218,27 @@ impl Options {
                 _ => return Err(format!("unknown option {arg}")),
             }
         }
+        // Options that only tune the game (graphics, sound, camera, rooms, captures) still
+        // start the local village; only choosing a world or a developer view does not.
+        let chooses_a_view = options.seed.is_some()
+            || options.village.is_some()
+            || options.snapshot.is_some()
+            || options.backup.is_some()
+            || options.layout.is_some()
+            || options.siege
+            || options.live
+            || options.inspect
+            || options.reference.is_some()
+            || options.write_snapshot.is_some()
+            || options.orders.is_some()
+            || options.record_orders.is_some()
+            || options.save.is_some()
+            || options.advance > 0
+            || options.trace_replay
+            || options.benchmark_frames.is_some();
+        if !chooses_a_view {
+            options.play = true;
+        }
         if options.play {
             options.select_local_campaign()?;
         }
@@ -393,6 +415,10 @@ fn asset_directory() -> Result<PathBuf, String> {
 }
 
 fn run() -> Result<(), String> {
+    // An update downloaded last time is installed before anything is loaded.
+    if update::install_staged() {
+        return Ok(());
+    }
     let arguments = env::args().skip(1).collect::<Vec<_>>();
     if let Some(result) = peer::dispatch(&arguments) {
         return result;
@@ -409,7 +435,7 @@ fn run() -> Result<(), String> {
     let Some(options) = Options::parse(arguments)? else {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
-             With no arguments or --play, play the local saved village.\n\
+             Without a world or view option, or with --play, play the local saved village.\n\
              Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --no-rivals, --mute, --panel build|realm|army|neighbours|menu|together, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
@@ -551,7 +577,11 @@ fn run() -> Result<(), String> {
             goals::GoalsPlugin,
             menu::MenuPlugin,
         ))
-        .add_plugins((pbr_textures::PbrTexturesPlugin, together::TogetherPlugin))
+        .add_plugins((
+            pbr_textures::PbrTexturesPlugin,
+            together::TogetherPlugin,
+            update::UpdatePlugin,
+        ))
         .add_plugins((
             ground_material::GroundMaterialPlugin,
             atmosphere::AtmospherePlugin,

@@ -50,6 +50,12 @@ try {
         '',
       ].join('\n')),
     ]);
+    // Release packages update themselves (crates/flanders-bevy/src/update.rs): the release
+    // workflow names the version and platform; a local package has neither and stays as it is.
+    const { FLANDERS_VERSION: version, FLANDERS_PLATFORM: platform } = process.env;
+    if (version && platform) {
+      await writeFile(join(payload, 'install.json'), JSON.stringify({ version, platform }) + '\n');
+    }
     // The photo texture sets from bevy-textures.mjs, when they sit beside the model library.
     const textures = join(dirname(resolve(models)), 'textures');
     if (await stat(textures).then(entry => entry.isDirectory(), () => false)) {

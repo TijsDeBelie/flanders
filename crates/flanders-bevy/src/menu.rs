@@ -18,6 +18,8 @@ enum MenuAction {
     Save,
     NewVillage,
     Together,
+    Update,
+    AutoUpdate,
     Graphics,
     Sound,
     Quit,
@@ -117,6 +119,8 @@ fn layout(mut commands: Commands) {
                         MenuAction::Together,
                         MenuAction::Graphics,
                         MenuAction::Sound,
+                        MenuAction::Update,
+                        MenuAction::AutoUpdate,
                         MenuAction::Quit,
                     ] {
                         panel
@@ -193,6 +197,7 @@ fn press(
     sound: Option<ResMut<crate::audio::Sound>>,
     mut exit: MessageWriter<AppExit>,
     together: Option<ResMut<crate::together::Together>>,
+    updates: Option<ResMut<crate::update::Updates>>,
 ) {
     let Some(action) = buttons
         .iter()
@@ -248,6 +253,31 @@ fn press(
                 menu.open = false;
             }
         }
+        MenuAction::Update => {
+            if let Some(mut updates) = updates {
+                match updates.status.clone() {
+                    crate::update::Status::Ready(_) => {
+                        if let Some(session) = session.as_mut() {
+                            session.save_now();
+                        }
+                        match restart() {
+                            Ok(()) => {
+                                exit.write(AppExit::Success);
+                            }
+                            Err(error) => menu.notice = format!("Start the game again to update ({error})."),
+                        }
+                    }
+                    crate::update::Status::Unavailable(why) => menu.notice = why,
+                    _ => updates.check(),
+                }
+            }
+        }
+        MenuAction::AutoUpdate => {
+            if let Some(mut updates) = updates {
+                let automatic = !updates.automatic;
+                updates.set_automatic(automatic);
+            }
+        }
         MenuAction::Graphics => {
             if graphics.software {
                 menu.notice = "Software rendering stays on Low.".into();
@@ -278,8 +308,10 @@ fn restart() -> std::io::Result<()> {
         .map(|_| ())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update(
     menu: Res<GameMenu>,
+    updates: Option<Res<crate::update::Updates>>,
     quality: Res<Quality>,
     sound: Option<Res<crate::audio::Sound>>,
     session: Option<NonSend<Session>>,
@@ -315,6 +347,17 @@ fn update(
                 }
             }
             MenuAction::Together => "Play together…".into(),
+            MenuAction::Update => updates
+                .as_ref()
+                .map_or_else(String::new, |u| u.status.label()),
+            MenuAction::AutoUpdate => format!(
+                "Automatic updates: {}",
+                if updates.as_ref().is_some_and(|u| u.automatic) {
+                    "on"
+                } else {
+                    "off"
+                }
+            ),
             MenuAction::Graphics => format!("Graphics: {} (F10)", quality.name()),
             MenuAction::Sound => format!(
                 "Sound: {} (F11)",
