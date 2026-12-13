@@ -2,6 +2,7 @@ mod atmosphere;
 mod audio;
 mod backup;
 mod battle_controls;
+mod birds;
 mod building_surfaces;
 mod building_textures;
 mod camera;
@@ -638,6 +639,7 @@ fn run() -> Result<(), String> {
             confirm::ConfirmPlugin,
             ruins::RuinsPlugin,
             effects::EffectsPlugin,
+            birds::BirdsPlugin,
             figure::FigurePlugin,
             villagers::VillagersPlugin,
             intro::IntroPlugin,
