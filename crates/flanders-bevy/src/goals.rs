@@ -120,9 +120,10 @@ fn layout(mut commands: Commands) {
         ZIndex(1),
         Node {
             position_type: PositionType::Absolute,
-            right: Val::Px(18.0),
+            // Top left under the bar, as in the browser; the ledger has the right side.
+            left: Val::Px(14.0),
             top: Val::Px(108.0),
-            max_width: Val::Px(320.0),
+            max_width: Val::Px(262.0),
             padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
             display: Display::None,
             ..default()

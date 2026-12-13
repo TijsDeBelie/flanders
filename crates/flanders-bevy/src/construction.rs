@@ -22,6 +22,9 @@ pub(crate) mod army_menu;
 pub(crate) mod neighbours_menu;
 use army_menu::{ArmyAction, ArmyMenu, ArmyPanel};
 use neighbours_menu::{NeighbourAction, NeighboursMenu};
+#[path = "ledger.rs"]
+pub(crate) mod ledger;
+use ledger::{LedgerArea, LedgerScroll, Pane};
 #[path = "village_choices.rs"]
 mod village_choices;
 use village_choices::DecisionPanel;
@@ -107,15 +110,40 @@ pub(crate) struct ConstructionMenu {
     guide: Guide,
     army: ArmyMenu,
     neighbours: NeighboursMenu,
+    /// Whether the ledger on the right is out (it folds away to the screen edge).
+    shown: bool,
+    pane: Pane,
 }
 
 impl ConstructionMenu {
+    /// Whether the ledger takes the keyboard (typing a search). The ledger itself stays open
+    /// beside the game, as in the browser, and only the pointer over it is kept from the world.
     pub(crate) fn is_open(&self) -> bool {
-        self.open || self.guide.open || self.army.open || self.neighbours.open
+        self.searching
     }
 
     pub(crate) fn captures_input(&self) -> bool {
         self.is_open() || self.pointer_over
+    }
+
+    fn show(&mut self, pane: Pane, session: &mut Session) {
+        self.shown = true;
+        self.pane = pane;
+        if pane == Pane::Military {
+            session.prepare_navigation();
+        }
+        self.sync();
+    }
+
+    /// Mirrors the chosen pane into the flags the pane modules read.
+    fn sync(&mut self) {
+        self.open = self.shown && self.pane == Pane::Build;
+        self.guide.open = self.shown && self.pane == Pane::Realm;
+        self.army.open = self.shown && self.pane == Pane::Military;
+        self.neighbours.open = self.shown && self.pane == Pane::Embassy;
+        if !self.open {
+            self.searching = false;
+        }
     }
 
     pub(crate) fn order_march(&mut self, session: &mut Session, at: Vec2) {
@@ -123,33 +151,30 @@ impl ConstructionMenu {
     }
 
     fn close_panels(&mut self) {
-        self.open = false;
-        self.searching = false;
-        self.guide.open = false;
-        self.army.open = false;
-        self.neighbours.open = false;
+        self.shown = false;
+        self.sync();
     }
 
+    /// A key or a tab: a tab always shows its pane; a key shows it, or folds the ledger away
+    /// when that pane is already showing.
     fn toggle(&mut self, action: Action, session: &mut Session) {
-        let open = match action {
-            Action::Toggle => !self.open,
-            Action::RealmToggle => !self.guide.open,
-            Action::ArmyToggle => !self.army.open,
-            Action::NeighboursToggle => !self.neighbours.open,
+        let pane = match action {
+            Action::Toggle => Pane::Build,
+            Action::RealmToggle => Pane::Realm,
+            Action::ArmyToggle => Pane::Military,
+            Action::NeighboursToggle => Pane::Embassy,
+            Action::Pane(pane) => pane,
+            Action::ShowLedger => self.pane,
+            Action::HideLedger => {
+                self.close_panels();
+                return;
+            }
             _ => return,
         };
-        self.close_panels();
-        match action {
-            Action::Toggle => self.open = open,
-            Action::RealmToggle => self.guide.open = open,
-            Action::NeighboursToggle => self.neighbours.open = open,
-            Action::ArmyToggle => {
-                self.army.open = open;
-                if open {
-                    session.prepare_navigation();
-                }
-            }
-            _ => (),
+        if self.shown && self.pane == pane && !matches!(action, Action::Pane(_)) {
+            self.close_panels();
+        } else {
+            self.show(pane, session);
         }
     }
 
@@ -167,9 +192,18 @@ pub(crate) struct StartPanel(Option<u8>);
 
 impl StartPanel {
     pub(crate) fn parse(name: &str) -> Option<Self> {
-        let index = ["build", "realm", "army", "neighbours", "menu", "together"]
-            .iter()
-            .position(|panel| *panel == name.to_ascii_lowercase())?;
+        let index = [
+            "build",
+            "realm",
+            "army",
+            "neighbours",
+            "menu",
+            "together",
+            "village",
+            "stock",
+        ]
+        .iter()
+        .position(|panel| *panel == name.to_ascii_lowercase())?;
         Some(Self(Some(index as u8)))
     }
 }
@@ -194,10 +228,12 @@ fn open_start_panel(
         return;
     }
     let action = match panel {
-        0 => Action::Toggle,
-        1 => Action::RealmToggle,
-        2 => Action::ArmyToggle,
-        _ => Action::NeighboursToggle,
+        0 => Action::Pane(Pane::Build),
+        1 => Action::Pane(Pane::Realm),
+        2 => Action::Pane(Pane::Military),
+        6 => Action::Pane(Pane::Village),
+        7 => Action::Pane(Pane::Stock),
+        _ => Action::Pane(Pane::Embassy),
     };
     menu.toggle(action, &mut session);
 }
@@ -208,7 +244,7 @@ impl Plugin for ConstructionPlugin {
         app.insert_resource(ConstructionMenu {
             definitions: serde_json::from_str(&game_core::catalog())
                 .expect("valid building catalog"),
-            open: false,
+            open: true,
             pointer_over: false,
             category: ALL_CATEGORIES,
             query: String::new(),
@@ -216,6 +252,8 @@ impl Plugin for ConstructionPlugin {
             guide: Guide::load(),
             army: ArmyMenu::load(),
             neighbours: NeighboursMenu::new(),
+            shown: true,
+            pane: Pane::Build,
         })
         .init_resource::<StartPanel>()
         .insert_resource(village_choices::Definitions::load())
@@ -239,6 +277,8 @@ impl Plugin for ConstructionPlugin {
                 army_menu::update,
                 neighbours_menu::update,
                 village_choices::update,
+                ledger::update_tabs,
+                ledger::update_panes,
             ),
         );
     }
@@ -304,6 +344,9 @@ enum Action {
     NeighboursToggle,
     Neighbour(NeighbourAction),
     Siege(SiegeOrder),
+    Pane(Pane),
+    HideLedger,
+    ShowLedger,
 }
 
 #[derive(Component)]
@@ -626,26 +669,10 @@ fn layout(
                     });
             });
         });
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(18.0),
-                bottom: Val::Px(16.0),
-                column_gap: Val::Px(5.0),
-                ..default()
-            },
-            ZIndex(2),
-        ))
-        .with_children(|panel| {
-            button(panel, "Build (B)".into(), Action::Toggle);
-            button(panel, "Realm (G)".into(), Action::RealmToggle);
-            button(panel, "Army (M)".into(), Action::ArmyToggle);
-            button(panel, "Neighbours (P)".into(), Action::NeighboursToggle);
-        });
     realm_guide::layout(&mut commands, &menu.guide);
     army_menu::layout(&mut commands, &menu.army);
     neighbours_menu::layout(&mut commands);
+    ledger::layout(&mut commands, &fonts, &icons);
     village_choices::layout(&mut commands, &fonts);
     commands
         .spawn((
@@ -656,7 +683,7 @@ fn layout(
             ZIndex(1),
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(18.0),
+                right: Val::Px(ledger::RIGHT + ledger::WIDTH + 12.0),
                 bottom: Val::Px(16.0),
                 padding: UiRect::all(Val::Px(12.0)),
                 row_gap: Val::Px(8.0),
@@ -734,48 +761,20 @@ fn layout(
     commands
         .spawn((
             PalettePanel,
+            LedgerArea,
             Interaction::None,
             FocusPolicy::Block,
             BackgroundColor(PAPER),
-            BorderColor::all(PAPER_EDGE),
-            ZIndex(1),
+            BorderColor::all(Color::srgba_u8(0, 0, 0, 64)),
+            ZIndex(2),
             Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(14.0),
-                top: Val::Px(96.0),
-                bottom: Val::Px(14.0),
-                width: Val::Px(372.0),
-                max_width: Val::Percent(88.0),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(3.0)),
+                padding: UiRect::ZERO,
+                row_gap: Val::ZERO,
                 overflow: Overflow::clip(),
-                flex_direction: FlexDirection::Column,
-                display: Display::None,
-                ..default()
+                ..ledger::slot()
             },
         ))
         .with_children(|panel| {
-            panel
-                .spawn((
-                    Node {
-                        min_height: Val::Px(40.0),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        padding: UiRect::horizontal(Val::Px(14.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb_u8(47, 37, 27)),
-                ))
-                .with_children(|tabs| {
-                    tabs.spawn((
-                        Text::new("Build"),
-                        TextFont::from_font_size(19.0).with_font(fonts.display.clone()),
-                        TextColor(GOLD),
-                    ));
-                    button(tabs, "Military".into(), Action::ArmyToggle);
-                    button(tabs, "Realm".into(), Action::RealmToggle);
-                    button(tabs, "›".into(), Action::Toggle);
-                });
             panel.spawn((
                 Node {
                     margin: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
@@ -820,6 +819,7 @@ fn layout(
             panel
                 .spawn((
                     PaletteEntries,
+                    LedgerScroll,
                     Node {
                         flex_grow: 1.0,
                         min_height: Val::ZERO,
@@ -931,12 +931,16 @@ fn input(
             With<RealmPanel>,
             With<ArmyPanel>,
             With<DecisionPanel>,
+            With<LedgerArea>,
             With<crate::minimap::MapArea>,
         )>,
     >,
     mut session: Option<NonSendMut<Session>>,
     wheel: Res<AccumulatedMouseScroll>,
-    mut scroll: Option<Single<(&mut ScrollPosition, &ComputedNode), With<PaletteEntries>>>,
+    mut scrolls: Query<
+        (&mut ScrollPosition, &ComputedNode, Has<PaletteEntries>),
+        With<LedgerScroll>,
+    >,
     mut decision: Option<Single<&mut DecisionPanel>>,
     mut clock: ResMut<Time<Fixed>>,
     camera: Option<Single<&mut Orbit, With<Camera3d>>>,
@@ -953,9 +957,6 @@ fn input(
     }
     if help.captures_input() {
         keyboard.clear();
-        if help.is_open() && menu.is_open() {
-            menu.close_panels();
-        }
         return;
     }
     if menu.open && menu.searching {
@@ -1006,20 +1007,21 @@ fn input(
         menu.pointer_over = true;
         return;
     }
-    if menu.open
-        && menu.pointer_over
-        && wheel.delta.y != 0.0
-        && let Some(scroll) = scroll.as_mut()
-    {
-        let (position, node) = &mut **scroll;
+    if menu.shown && menu.pointer_over && wheel.delta.y != 0.0 {
         let scale = if wheel.unit == MouseScrollUnit::Line {
             34.0
         } else {
             1.0
         };
-        let maximum =
-            ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
-        position.0.y = (position.0.y - wheel.delta.y * scale).clamp(0.0, maximum);
+        // Only the pane on show has a size; the folded ones measure nothing.
+        for (mut position, node, _) in &mut scrolls {
+            if node.size().y <= 0.0 {
+                continue;
+            }
+            let maximum =
+                ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
+            position.0.y = (position.0.y - wheel.delta.y * scale).clamp(0.0, maximum);
+        }
     }
     for (interaction, action) in &areas {
         if !interaction.is_changed() || *interaction != Interaction::Pressed {
@@ -1040,31 +1042,37 @@ fn input(
                 action @ (Action::Toggle
                 | Action::RealmToggle
                 | Action::ArmyToggle
-                | Action::NeighboursToggle),
+                | Action::NeighboursToggle
+                | Action::Pane(_)
+                | Action::HideLedger
+                | Action::ShowLedger),
             ) => menu.toggle(*action, session),
             Some(Action::Category(category)) => {
                 menu.category = *category;
                 menu.query.clear();
                 menu.searching = false;
-                if let Some(scroll) = scroll.as_mut() {
-                    scroll.0.0.y = 0.0;
+                for (mut position, _, palette) in &mut scrolls {
+                    if palette {
+                        position.0.y = 0.0;
+                    }
                 }
             }
+            // Choosing a tool leaves the ledger open beside the world, as in the browser.
             Some(Action::Select(kind)) => {
                 session.choose_building(*kind);
-                menu.close_panels();
+                menu.searching = false;
             }
             Some(Action::Paint(kind)) => {
                 session.choose_paint(*kind);
-                menu.close_panels();
+                menu.searching = false;
             }
             Some(Action::PlantTrees) => {
                 session.choose_planting();
-                menu.close_panels();
+                menu.searching = false;
             }
             Some(Action::LevelGround) => {
                 session.choose_levelling();
-                menu.close_panels();
+                menu.searching = false;
             }
             Some(Action::Upgrade) => session.upgrade_building(),
             Some(Action::Repair) => session.repair_building(),
@@ -1138,6 +1146,12 @@ fn update_palette(
         }
     }
     for (action, interaction, mut color) in &mut buttons {
+        if matches!(
+            action,
+            Action::Pane(_) | Action::HideLedger | Action::ShowLedger
+        ) {
+            continue;
+        }
         let selected = match action {
             Action::Toggle => menu.open,
             Action::Playback(speed) => session.as_ref().is_some_and(|session| {

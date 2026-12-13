@@ -754,6 +754,11 @@ impl News {
         }
     }
 
+    /// Grows each time a line is added to the chronicle.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// The tones of the notices announced since the last call, for the sounds that go with them.
     pub fn take_cues(&mut self) -> Vec<Tone> {
         std::mem::take(&mut self.cues)

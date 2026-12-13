@@ -3,7 +3,7 @@ use std::{env, fs, path::PathBuf};
 use bevy::{prelude::*, ui::FocusPolicy};
 use serde::{Deserialize, Serialize};
 
-use super::{ACTIVE, Action, BUTTON, INK, PANEL, button};
+use super::{ACTIVE, Action, BUTTON, PAPER_INK, button};
 use crate::{help::HelpState, session::Session, storage::replace_snapshot};
 
 const CHAPTERS: [&str; 5] = ["manor", "crown", "homage", "fiefs", "siege"];
@@ -243,25 +243,7 @@ pub(super) struct SiegeChoice;
 
 pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
     commands
-        .spawn((
-            RealmPanel,
-            Interaction::None,
-            FocusPolicy::Block,
-            BackgroundColor(PANEL),
-            ZIndex(2),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(18.0),
-                bottom: Val::Px(56.0),
-                width: Val::Px(510.0),
-                max_width: Val::Percent(90.0),
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::all(Val::Px(12.0)),
-                row_gap: Val::Px(9.0),
-                display: Display::None,
-                ..default()
-            },
-        ))
+        .spawn((RealmPanel, super::ledger::pane_bundle()))
         .with_children(|panel| {
             panel
                 .spawn(Node {
@@ -279,7 +261,7 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
                 RealmText,
                 Text::new(""),
                 TextFont::from_font_size(16.0),
-                TextColor(INK),
+                TextColor(PAPER_INK),
             ));
             for (chapter, decrees) in [
                 (
@@ -389,7 +371,7 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
                     SettingLabel,
                     Text::new(""),
                     TextFont::from_font_size(15.0),
-                    TextColor(INK)
+                    TextColor(PAPER_INK)
                 )],
             ));
         });

@@ -782,6 +782,16 @@ impl Session {
         self.building_notice = "";
     }
 
+    /// The building being placed: kind and rotation (in eighths of a turn).
+    pub(crate) fn placing(&self) -> Option<(u8, u8)> {
+        self.build.map(|build| (build.kind, build.rotation))
+    }
+
+    /// The radius of the ground brush in use, if any.
+    pub(crate) fn brush_radius(&self) -> Option<i32> {
+        self.brush.map(|brush| brush.radius)
+    }
+
     pub(crate) fn selected(&self) -> Option<BuildingKey> {
         self.selected
     }
@@ -1290,6 +1300,27 @@ fn build_line(build: BuildSelection, start: Vec2, end: Vec2, spacing: f64, free:
     pieces
 }
 
+/// Why a building cannot go where it was tried (`World::can_place` and `place` codes below zero).
+pub(crate) fn refusal(kind: u8, code: i32) -> &'static str {
+    match code {
+        -2 => "Outside your village border",
+        -3 => "Something is in the way",
+        -4 => "Too close to water",
+        -5 => "Ground is too steep",
+        -6 => "Not enough resources",
+        -7 => "Must stand beside a deposit (V shows them)",
+        -8 => "Must stand near forest",
+        -16 => "Needs water nearby",
+        -17 => "An ore or stone deposit is in the way",
+        -18 if kind == 38 => "No crossing near this spot",
+        -19 if kind == 38 => "Too wide for a wooden bridge",
+        -20 if kind == 22 => "A gate needs a nearby wall",
+        -27 => "Too far out. Lay a road here first.",
+        -104 => "Building is paused during battle",
+        _ => "Cannot build here",
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PendingStroke {
     build: BuildSelection,
@@ -1655,20 +1686,9 @@ fn update_title(
     let build = match (session.build, session.brush) {
         (Some(build), _) => {
             let result = match session.placement_result {
-                Some(-2) => " · Outside your village border",
-                Some(-3) => " · Something is in the way",
-                Some(-4) => " · Too close to water",
-                Some(-5) => " · Ground is too steep",
-                Some(-6) => " · Not enough resources",
-                Some(-17) => " · An ore or stone deposit is in the way",
-                Some(-18) if build.kind == 38 => " · No crossing near this spot",
-                Some(-19) if build.kind == 38 => " · Too wide for a wooden bridge",
-                Some(-20) if build.kind == 22 => " · A gate needs a nearby wall",
-                Some(-27) => " · Too far out. Lay a road here first.",
-                Some(-104) => " · Building is paused during battle",
-                Some(code) if code < 0 => " · Cannot build here",
-                Some(_) => " · Built",
-                None => "",
+                Some(code) if code < 0 => format!(" · {}", refusal(build.kind, code)),
+                Some(_) => " · Built".into(),
+                None => String::new(),
             };
             let rotation = if build.kind == 24 {
                 format!("Width {} · R widen", build.rotation + 1)

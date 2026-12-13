@@ -1,7 +1,7 @@
-use bevy::{prelude::*, ui::FocusPolicy};
+use bevy::prelude::*;
 use serde::Deserialize;
 
-use super::{Action, INK, PANEL, RESOURCES, button};
+use super::{Action, PAPER_INK, RESOURCES, button};
 use crate::session::Session;
 
 #[derive(Deserialize)]
@@ -82,31 +82,13 @@ pub(super) struct ArmyStatus;
 
 pub(super) fn layout(commands: &mut Commands, army: &ArmyMenu) {
     commands
-        .spawn((
-            ArmyPanel,
-            Interaction::None,
-            FocusPolicy::Block,
-            BackgroundColor(PANEL),
-            ZIndex(2),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(18.0),
-                bottom: Val::Px(56.0),
-                width: Val::Px(510.0),
-                max_width: Val::Percent(90.0),
-                padding: UiRect::all(Val::Px(12.0)),
-                row_gap: Val::Px(7.0),
-                flex_direction: FlexDirection::Column,
-                display: Display::None,
-                ..default()
-            },
-        ))
+        .spawn((ArmyPanel, super::ledger::pane_bundle()))
         .with_children(|panel| {
             panel.spawn((
                 ArmyStatus,
                 Text::new(""),
                 TextFont::from_font_size(15.0),
-                TextColor(INK),
+                TextColor(PAPER_INK),
             ));
             for unit in &army.units {
                 panel
@@ -134,7 +116,7 @@ pub(super) fn layout(commands: &mut Commands, army: &ArmyMenu) {
                         );
                         row.spawn((
                             Text::new(cost),
-                            TextColor(INK),
+                            TextColor(PAPER_INK),
                             TextFont::from_font_size(13.0),
                         ));
                     });

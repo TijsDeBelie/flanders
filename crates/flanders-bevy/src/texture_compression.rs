@@ -119,11 +119,10 @@ pub(crate) fn compress(image: &Image, target: Target) -> Result<Image, String> {
                 } else {
                     Format::R8G8B8A8_UNORM
                 },
-                color_space: if srgb {
-                    ColorSpace::Srgb
-                } else {
-                    ColorSpace::Linear
-                },
+                // BC7 blocks are the same bytes for sRGB and linear data, and the ISPC encoder
+                // (the only one compiled in on every platform) takes UNORM only: the bytes pass
+                // through untouched and the sRGB view is chosen in `bevy_format`.
+                color_space: ColorSpace::Linear,
                 alpha: AlphaMode::Opaque,
             });
         }
@@ -131,8 +130,7 @@ pub(crate) fn compress(image: &Image, target: Target) -> Result<Image, String> {
     }
     let format = match (target, srgb) {
         (Target::Bc5, _) => Format::BC5_UNORM_BLOCK,
-        (Target::Bc7, true) => Format::BC7_SRGB_BLOCK,
-        (Target::Bc7, false) => Format::BC7_UNORM_BLOCK,
+        (Target::Bc7, _) => Format::BC7_UNORM_BLOCK,
     };
     let output = ctt::convert(
         ctt::Image {

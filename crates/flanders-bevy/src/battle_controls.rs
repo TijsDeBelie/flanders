@@ -67,8 +67,9 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
         BackgroundColor(Color::srgb_u8(46, 37, 26)),
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(74.0),
-            right: Val::Px(16.0),
+            top: Val::Px(108.0),
+            // Beside the ledger on the right, not under it.
+            right: Val::Px(400.0),
             padding: UiRect::all(Val::Px(10.0)),
             max_width: Val::Percent(40.0),
             display: Display::None,

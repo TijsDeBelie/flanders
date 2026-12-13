@@ -104,8 +104,8 @@ fn layout(
             BackgroundColor(Color::srgb_u8(46, 37, 26)),
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(18.0),
-                bottom: Val::Px(56.0),
+                left: Val::Px(14.0),
+                bottom: Val::Px(14.0),
                 flex_direction: FlexDirection::Column,
                 padding: UiRect::all(Val::Px(5.0)),
                 row_gap: Val::Px(4.0),

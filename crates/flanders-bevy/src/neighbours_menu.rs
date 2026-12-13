@@ -1,6 +1,6 @@
-use bevy::{prelude::*, ui::FocusPolicy};
+use bevy::prelude::*;
 
-use super::{Action, INK, PANEL, RESOURCES, button};
+use super::{Action, PAPER_INK, RESOURCES, button};
 use crate::{
     campaign::{Errand, FeudalAction},
     session::Session,
@@ -103,31 +103,13 @@ fn row(panel: &mut ChildSpawnerCommands, buttons: &[(String, NeighbourAction)]) 
 
 pub(super) fn layout(commands: &mut Commands) {
     commands
-        .spawn((
-            NeighboursPanel,
-            Interaction::None,
-            FocusPolicy::Block,
-            BackgroundColor(PANEL),
-            ZIndex(2),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(18.0),
-                bottom: Val::Px(56.0),
-                width: Val::Px(620.0),
-                max_width: Val::Percent(90.0),
-                padding: UiRect::all(Val::Px(12.0)),
-                row_gap: Val::Px(7.0),
-                flex_direction: FlexDirection::Column,
-                display: Display::None,
-                ..default()
-            },
-        ))
+        .spawn((NeighboursPanel, super::ledger::pane_bundle()))
         .with_children(|panel| {
             panel.spawn((
                 NeighboursStatus,
                 Text::new(""),
                 TextFont::from_font_size(15.0),
-                TextColor(INK),
+                TextColor(PAPER_INK),
             ));
             row(
                 panel,
@@ -165,7 +147,7 @@ pub(super) fn layout(commands: &mut Commands) {
                 GiftLabel,
                 Text::new(""),
                 TextFont::from_font_size(13.0),
-                TextColor(INK),
+                TextColor(PAPER_INK),
             ));
             let mut goods: Vec<(String, NeighbourAction)> =
                 vec![("Sell / gift".into(), NeighbourAction::ToggleGift)];
@@ -181,7 +163,7 @@ pub(super) fn layout(commands: &mut Commands) {
                 FeudalText,
                 Text::new(""),
                 TextFont::from_font_size(14.0),
-                TextColor(INK),
+                TextColor(PAPER_INK),
             ));
             panel.spawn((
                 FeudalButtons,
