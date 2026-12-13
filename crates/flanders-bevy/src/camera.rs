@@ -52,6 +52,8 @@ pub struct Benchmark {
     warmup: usize,
     samples: Vec<f64>,
     capture: Option<PathBuf>,
+    /// The view's direction when sampling began; the sweep turns on from there (keeps `--yaw`).
+    start_yaw: Option<f32>,
 }
 
 impl Benchmark {
@@ -61,6 +63,7 @@ impl Benchmark {
             warmup,
             samples: Vec::with_capacity(frames),
             capture,
+            start_yaw: None,
         }
     }
 }
@@ -73,6 +76,11 @@ impl Orbit {
     /// The distance from the camera to the point it orbits, as currently shown.
     pub(crate) fn distance(&self) -> f32 {
         self.distance
+    }
+
+    /// How far the view looks down, in radians above the horizon, as currently shown.
+    pub(crate) fn pitch(&self) -> f32 {
+        self.pitch
     }
 
     /// Glides the view to a new centre.
@@ -294,7 +302,8 @@ pub(crate) fn sample_benchmark(
     }
     benchmark.samples.push(time.delta_secs_f64() * 1000.0);
     let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
-    orbit.yaw = -0.85 + progress * 0.6;
+    let start = *benchmark.start_yaw.get_or_insert(orbit.yaw);
+    orbit.yaw = start + progress * 0.6;
     orbit.goal.yaw = orbit.yaw;
     *transform = orbit.transform(scene.ground());
     if benchmark.samples.len() == benchmark.frames {

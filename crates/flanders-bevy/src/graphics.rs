@@ -236,6 +236,9 @@ fn spawn_atmosphere(mut commands: Commands, mut media: ResMut<Assets<ScatteringM
         GroundHaze,
         FogVolume {
             density_factor: 0.0,
+            // Haze scatters light; it hardly absorbs any. With Bevy's default absorption the long
+            // paths of a low view through it turned the horizon into a brown wall.
+            absorption: 0.02,
             ..default()
         },
         Transform::from_xyz(0.0, 30.0, 0.0).with_scale(Vec3::new(size.x, 70.0, size.y)),
@@ -420,17 +423,20 @@ fn follow_camera(
     orbit: Option<Single<&Orbit>>,
     mut cascades: Query<&mut CascadeShadowConfig, With<DirectionalLight>>,
     mut focus: Query<&mut DepthOfField>,
-    mut previous: Local<Option<(f32, Quality)>>,
+    mut previous: Local<Option<(f32, f32, Quality)>>,
 ) {
     let Some(orbit) = orbit else { return };
     let distance = orbit.distance();
-    let changed = previous.is_none_or(|(last, last_quality)| {
-        last_quality != *quality || (distance / last - 1.0).abs() > 0.04
+    let pitch = orbit.pitch();
+    let changed = previous.is_none_or(|(last, last_pitch, last_quality)| {
+        last_quality != *quality
+            || (distance / last - 1.0).abs() > 0.04
+            || (pitch - last_pitch).abs() > 0.02
     });
     if !changed && !quality.is_changed() {
         return;
     }
-    *previous = Some((distance, *quality));
+    *previous = Some((distance, pitch, *quality));
     if quality.enhanced() && !graphics.software {
         let config = CascadeShadowConfigBuilder {
             num_cascades: 4,
@@ -453,7 +459,10 @@ fn follow_camera(
         // A sensor scaled with the focus distance keeps the blur a constant size on screen:
         // things at twice the focus distance soften by a few pixels, like a tilt-shift photo.
         dof.focal_distance = distance;
-        dof.sensor_height = distance * 0.0055;
+        // Only looking down: towards the horizon the near ground is far closer than the focus, and a
+        // miniature blur would wash out the whole foreground.
+        let tilt = ((pitch - 0.18) / 0.3).clamp(0.0, 1.0);
+        dof.sensor_height = distance * 0.0055 * tilt * tilt * (3.0 - 2.0 * tilt) + 1e-4;
         dof.aperture_f_stops = 1.0;
         dof.max_depth = distance * 6.0;
     }

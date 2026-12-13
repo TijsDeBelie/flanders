@@ -228,7 +228,7 @@ fn weather(
         // Morning mist after sunrise, and rain, thicken the haze the light shafts shine through.
         let mist = smooth(0.2, 0.26, phase) * (1.0 - smooth(0.3, 0.42, phase));
         for mut volume in &mut haze {
-            volume.density_factor = 0.0008 + 0.006 * mist + 0.01 * rain;
+            volume.density_factor = 0.0004 + 0.006 * mist + 0.01 * rain;
             volume.fog_color = color(Vec3::new(1.0, 0.97, 0.92).lerp(Vec3::splat(0.85), rain));
         }
     } else {

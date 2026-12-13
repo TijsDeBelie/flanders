@@ -135,7 +135,9 @@ fn sky(direction: vec3<f32>) -> vec3<f32> {
         let noise = clamp(cloud_field(cloud_uv * 1000.0, drift * 300.0) * 0.7 + 0.5, 0.0, 1.0);
         let threshold = 0.6 - cloud_noise(cloud_uv * 300.0) * 0.222;
         let depth = max(0.0, noise - threshold);
-        let fade = smoothstep(0.0, 0.06, direction.y);
+        // A flat cloud layer stretches into streaks toward the horizon; it thins out over the lowest
+    // ten degrees instead of stopping at a line.
+    let fade = smoothstep(0.015, 0.17, direction.y);
         let cloud_alpha = (1.0 - exp(-4.8 * depth)) * fade;
         let mask = smoothstep(threshold, threshold + 0.3, noise) * fade;
         let beer = exp(-4.0 * depth);
@@ -195,8 +197,8 @@ fn physical_clouds(direction: vec3<f32>) -> vec4<f32> {
     let ambient = light.clouds.rgb * vec3(0.10, 0.12, 0.15) * (1.0 - 0.5 * cover);
     let colour = mix(direct + ambient, (direct + ambient) * 0.35, cover);
     // Far clouds sink into the haze at the horizon.
-    let haze = 1.0 - smoothstep(0.0, 0.25, direction.y);
-    return vec4(colour, alpha * (1.0 - 0.6 * haze));
+    let haze = 1.0 - smoothstep(0.0, 0.3, direction.y);
+    return vec4(colour, alpha * (1.0 - 0.7 * haze));
 }
 
 fn starlight(input: Fragment) -> vec3<f32> {
