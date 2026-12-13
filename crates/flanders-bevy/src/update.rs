@@ -45,11 +45,6 @@ pub(crate) fn version() -> &'static str {
     option_env!("FLANDERS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
-/// The package name for this machine, as the release workflow names them.
-pub(crate) fn platform() -> String {
-    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
-}
-
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub(crate) struct Manifest {
     pub version: String,
@@ -333,6 +328,8 @@ impl Default for Updates {
 }
 
 fn client() -> Result<reqwest::blocking::Client, String> {
+    // Plain TLS to GitHub; iroh brings ring, so no second crypto library is linked.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::blocking::Client::builder()
         .user_agent(concat!("flanders-native/", env!("CARGO_PKG_VERSION")))

@@ -267,8 +267,11 @@ fn press(
                             Err(error) => menu.notice = format!("Start the game again to update ({error})."),
                         }
                     }
-                    crate::update::Status::Unavailable(why) => menu.notice = why,
-                    _ => updates.check(),
+                    status => {
+                        // Say why the last check failed, or why this copy cannot update.
+                        menu.notice = status.detail().unwrap_or_default().to_string();
+                        updates.check();
+                    }
                 }
             }
         }
