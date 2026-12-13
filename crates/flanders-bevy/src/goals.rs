@@ -178,7 +178,7 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                 header.spawn((
                     GoalsChevron,
                     Text::new("▾"),
-                    TextFont::from_font_size(14.0),
+                    TextFont::from_font_size(14.0).with_font(fonts.symbols.clone()),
                     TextColor(GOLD_SOFT),
                 ));
             });

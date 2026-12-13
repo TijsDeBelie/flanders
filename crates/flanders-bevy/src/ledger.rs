@@ -63,6 +63,11 @@ pub(super) struct TabBar;
 pub(super) struct Reopen;
 #[derive(Component)]
 pub(super) struct TabLabel(Pane);
+
+/// A tab in the ledger's tab bar (in-pane buttons that switch panes keep the
+/// normal button look).
+#[derive(Component)]
+pub(super) struct Tab;
 #[derive(Component)]
 pub(super) struct PaneRoot(Pane);
 #[derive(Component, Clone, Copy)]
@@ -83,6 +88,7 @@ pub(super) enum Figure {
     Devotion,
     Care,
     Storage,
+    Stores,
 }
 #[derive(Component)]
 pub(super) enum Fill {
@@ -95,6 +101,24 @@ pub(super) struct StockCell(usize);
 pub(super) struct RateCell(usize);
 #[derive(Component)]
 pub(super) struct ChronicleList;
+
+/// A button on paper (light, darker when pointed at) rather than the dark wooden kind.
+#[derive(Component)]
+pub(super) struct PaperStyle;
+
+/// The folding sheets of the Village pane (closed until asked for, as in the browser).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Section {
+    Winter = 0,
+    Work = 1,
+}
+#[derive(Component)]
+pub(super) struct SectionBody(Section);
+#[derive(Component)]
+pub(super) struct SectionChevron(Section);
+/// The steward's warnings (red), one a line.
+#[derive(Component)]
+pub(super) struct Risks;
 
 /// The pane slot under the tabs, on paper like the browser's ledger.
 pub(super) fn slot() -> Node {
@@ -268,6 +292,98 @@ fn bar(parent: &mut ChildSpawnerCommands, eyebrow: &str, fill: Fill) {
         });
 }
 
+/// A small paper button with an icon, as the browser's steward buttons.
+fn steward_button(
+    parent: &mut ChildSpawnerCommands,
+    icons: &Handle<Image>,
+    icon: usize,
+    label: &str,
+    action: Action,
+) {
+    parent.spawn((
+        Node {
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(6.0),
+            padding: UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            ..default()
+        },
+        Interaction::None,
+        FocusPolicy::Block,
+        action,
+        PaperStyle,
+        crate::audio::ClickSound,
+        BackgroundColor(PAPER_2),
+        BorderColor::all(Color::srgb_u8(110, 85, 50)),
+        children![
+            icon_node(icons, icon, 16.0),
+            (
+                Text::new(label),
+                TextFont::from_font_size(14.5),
+                TextColor(PAPER_INK),
+            )
+        ],
+    ));
+}
+
+/// A folding sheet: a framed header that opens and closes it, and a body filled by
+/// `update_sheets`.
+fn sheet(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, section: Section, title: &str) {
+    parent
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.0,
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                ..default()
+            },
+            BorderColor::all(PAPER_EDGE),
+            BackgroundColor(Color::srgba_u8(255, 250, 235, 70)),
+        ))
+        .with_children(|frame| {
+            frame.spawn((
+                Node {
+                    align_items: AlignItems::Center,
+                    padding: UiRect::axes(Val::Px(12.0), Val::Px(12.0)),
+                    ..default()
+                },
+                Interaction::None,
+                FocusPolicy::Block,
+                Action::Section(section, false),
+                crate::audio::ClickSound,
+                children![
+                    (
+                        Text::new(title),
+                        TextFont::from_font_size(17.0).with_font(fonts.display.clone()),
+                        TextColor(PAPER_INK),
+                        Node {
+                            flex_grow: 1.0,
+                            ..default()
+                        },
+                    ),
+                    (
+                        SectionChevron(section),
+                        Text::new("▸"),
+                        TextFont::from_font_size(13.0).with_font(fonts.symbols.clone()),
+                        TextColor(INK_SOFT),
+                    )
+                ],
+            ));
+            frame.spawn((
+                SectionBody(section),
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(7.0),
+                    padding: UiRect::new(Val::Px(12.0), Val::Px(12.0), Val::ZERO, Val::Px(12.0)),
+                    display: Display::None,
+                    ..default()
+                },
+            ));
+        });
+}
+
 pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Image>) {
     commands
         .spawn((
@@ -305,6 +421,7 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                     Interaction::None,
                     FocusPolicy::Block,
                     Action::Pane(pane),
+                    Tab,
                     crate::audio::ClickSound,
                     BackgroundColor(Color::NONE),
                     BorderColor::all(Color::NONE),
@@ -369,6 +486,57 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
         .spawn((PaneRoot(Pane::Village), pane_bundle()))
         .with_children(|pane| {
             heading(pane, fonts, "Your settlement", "The Village");
+            pane.spawn((
+                Figure::Stores,
+                Text::new(""),
+                TextFont::from_font_size(15.0),
+                TextColor(PAPER_INK),
+                Node {
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+            ));
+            pane.spawn((
+                Risks,
+                Text::new(""),
+                TextFont::from_font_size(14.0),
+                TextColor(BAD),
+                Node {
+                    flex_shrink: 0.0,
+                    display: Display::None,
+                    ..default()
+                },
+            ));
+            pane.spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(6.0),
+                row_gap: Val::Px(6.0),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|row| {
+                steward_button(
+                    row,
+                    icons,
+                    BUILDING_ICONS + 10,
+                    "Food supply",
+                    Action::Pane(Pane::Stock),
+                );
+                steward_button(
+                    row,
+                    icons,
+                    BUILDING_ICONS,
+                    "Winter supplies",
+                    Action::Section(Section::Winter, true),
+                );
+                steward_button(
+                    row,
+                    icons,
+                    BUILDING_ICONS + 11,
+                    "Workers",
+                    Action::Section(Section::Work, true),
+                );
+            });
             stats(
                 pane,
                 fonts,
@@ -390,6 +558,8 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                 21.0,
             );
             muted(pane, Figure::Food, "");
+            sheet(pane, fonts, Section::Winter, "Winter");
+            sheet(pane, fonts, Section::Work, "Workers");
             subheading(pane, fonts, "Health & death care");
             stats(
                 pane,
@@ -570,12 +740,15 @@ pub(super) fn update_tabs(
     mut reopen: Query<&mut Node, (With<Reopen>, Without<TabBar>, Without<PaneRoot>)>,
     mut panes: Query<(&PaneRoot, &mut Node), (Without<TabBar>, Without<Reopen>)>,
     mut labels: Query<(&TabLabel, &mut TextColor)>,
-    mut tabs: Query<(
-        &Action,
-        &Interaction,
-        &mut BackgroundColor,
-        &mut BorderColor,
-    )>,
+    mut tabs: Query<
+        (
+            &Action,
+            &Interaction,
+            &mut BackgroundColor,
+            &mut BorderColor,
+        ),
+        With<Tab>,
+    >,
 ) {
     if menu.is_changed() {
         let show = |visible: bool| {
@@ -688,6 +861,7 @@ pub(super) fn update_panes(
                         vital(10)
                     )
                 }
+                Figure::Stores => crate::village_report::stores_line(&world.steward_status()),
                 Figure::Storage => format!(
                     "Each resource holds up to {storage}. Upgrade the Town Hall to store more."
                 ),
@@ -784,6 +958,320 @@ pub(super) fn update_panes(
             });
         }
     });
+}
+
+/// The icon atlas, for the parts of the ledger that are rebuilt as the village changes.
+#[derive(Resource)]
+pub(super) struct IconAtlas(pub(super) Handle<Image>);
+
+/// Opens and closes the Village pane's sheets and fills the open ones, the steward's warnings
+/// too. A sheet is rebuilt only when what it says changed, so its buttons keep their hover.
+#[allow(clippy::type_complexity)]
+pub(super) fn update_sheets(
+    mut commands: Commands,
+    menu: Res<ConstructionMenu>,
+    session: Option<NonSend<Session>>,
+    fonts: Res<UiFonts>,
+    atlas: Option<Res<IconAtlas>>,
+    mut bodies: Query<(Entity, &SectionBody, &mut Node), Without<Risks>>,
+    mut chevrons: Query<(&SectionChevron, &mut Text), Without<Risks>>,
+    mut risks: Query<(&mut Text, &mut Node), With<Risks>>,
+    mut seen: Local<[String; 3]>,
+) {
+    let (Some(session), Some(atlas)) = (session, atlas) else {
+        return;
+    };
+    if !menu.shown || menu.pane != Pane::Village {
+        *seen = Default::default();
+        return;
+    }
+    let world = session.world();
+    let status = world.steward_status();
+    let warnings = crate::village_report::risks(status.first().copied().unwrap_or(0)).join("\n");
+    if seen[2] != warnings {
+        for (mut text, mut node) in &mut risks {
+            node.display = if warnings.is_empty() {
+                Display::None
+            } else {
+                Display::Flex
+            };
+            text.0 = warnings.clone();
+        }
+        seen[2] = warnings;
+    }
+    for (chevron, mut text) in &mut chevrons {
+        let mark = if menu.sections[chevron.0 as usize] {
+            "▾"
+        } else {
+            "▸"
+        };
+        if text.0 != mark {
+            text.0 = mark.into();
+        }
+    }
+    for (entity, body, mut node) in &mut bodies {
+        let open = menu.sections[body.0 as usize];
+        let display = if open { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+        let slot = &mut seen[body.0 as usize];
+        if !open {
+            slot.clear();
+            continue;
+        }
+        match body.0 {
+            Section::Winter => {
+                let days = world.food_reserve_days();
+                let reserves = world.reserves();
+                let lines = crate::village_report::winter_lines(
+                    &world.winter_numbers(),
+                    world.population(),
+                    world.season(),
+                    (food_reserve_text(days), days == 0.0),
+                    (
+                        reserves.first().copied().unwrap_or(0),
+                        reserves.get(1).copied().unwrap_or(0),
+                    ),
+                );
+                let signature = format!("{lines:?}");
+                if *slot == signature {
+                    continue;
+                }
+                *slot = signature;
+                commands
+                    .entity(entity)
+                    .despawn_children()
+                    .with_children(|sheet| {
+                        for line in lines {
+                            sheet
+                                .spawn(Node {
+                                    flex_direction: FlexDirection::Column,
+                                    row_gap: Val::Px(2.0),
+                                    ..default()
+                                })
+                                .with_children(|row| {
+                                    row.spawn((
+                                        Text::new(line.title),
+                                        TextFont::from_font_size(15.0)
+                                            .with_font(fonts.roman.clone()),
+                                        TextColor(match line.tone {
+                                            crate::village_report::Tone::Good => GOOD,
+                                            crate::village_report::Tone::Bad => BAD,
+                                            crate::village_report::Tone::Plain => PAPER_INK,
+                                        }),
+                                    ));
+                                    row.spawn((
+                                        Text::new(line.text),
+                                        TextFont::from_font_size(13.0),
+                                        TextColor(INK_SOFT),
+                                    ));
+                                });
+                        }
+                    });
+            }
+            Section::Work => {
+                let totals = crate::village_report::Totals::parse(&world.staffing_totals());
+                let groups = crate::village_report::groups(&world.staffing_flat());
+                let ledger = world.ledger_flat();
+                let outputs: Vec<_> = groups
+                    .iter()
+                    .map(|group| crate::village_report::kind_outputs(&ledger, group.kind))
+                    .collect();
+                let signature = format!("{totals:?}{groups:?}{outputs:?}");
+                if *slot == signature {
+                    continue;
+                }
+                *slot = signature;
+                let names: Vec<String> = groups
+                    .iter()
+                    .map(|group| {
+                        menu.definitions
+                            .iter()
+                            .find(|definition| definition.id == group.kind)
+                            .map_or_else(|| "?".into(), |definition| definition.name.clone())
+                    })
+                    .collect();
+                let icons = atlas.0.clone();
+                commands
+                    .entity(entity)
+                    .despawn_children()
+                    .with_children(|sheet| {
+                        work_sheet(sheet, &fonts, &icons, totals, &groups, &names, &outputs);
+                    });
+            }
+        }
+    }
+}
+
+fn work_sheet(
+    sheet: &mut ChildSpawnerCommands,
+    fonts: &UiFonts,
+    icons: &Handle<Image>,
+    totals: crate::village_report::Totals,
+    groups: &[crate::village_report::Group],
+    names: &[String],
+    outputs: &[Vec<(usize, i32)>],
+) {
+    let efficiency = if totals.jobs > 0 {
+        format!("{}%", totals.efficiency)
+    } else {
+        "–".into()
+    };
+    let cells = [
+        (totals.adults.to_string(), "Adults"),
+        (totals.workers.to_string(), "Workers"),
+        (totals.jobs.to_string(), "Jobs"),
+        (totals.placed.to_string(), "At work"),
+        (totals.idle.to_string(), "Idle"),
+        (efficiency, "Efficiency"),
+    ];
+    sheet
+        .spawn((
+            Node {
+                flex_wrap: FlexWrap::Wrap,
+                border: UiRect::vertical(Val::Px(1.0)),
+                ..default()
+            },
+            BorderColor::all(PAPER_EDGE),
+        ))
+        .with_children(|row| {
+            for (value, label) in cells {
+                row.spawn(Node {
+                    width: Val::Percent(33.3),
+                    padding: UiRect::axes(Val::Px(2.0), Val::Px(5.0)),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|cell| {
+                    cell.spawn((
+                        Text::new(value),
+                        TextFont::from_font_size(18.0).with_font(fonts.roman.clone()),
+                        TextColor(PAPER_INK),
+                    ));
+                    cell.spawn((
+                        Text::new(label),
+                        TextFont::from_font_size(10.5),
+                        TextColor(INK_SOFT),
+                    ));
+                });
+            }
+        });
+    sheet.spawn((
+        Text::new(totals.note()),
+        TextFont::from_font_size(13.0),
+        TextColor(INK_SOFT),
+    ));
+    sheet
+        .spawn(Node {
+            column_gap: Val::Px(5.0),
+            ..default()
+        })
+        .with_children(|row| {
+            button(
+                row,
+                "Auto-assign all".into(),
+                Action::WorkAll {
+                    kind: None,
+                    pause: false,
+                },
+            )
+        });
+    if groups.is_empty() {
+        sheet.spawn((
+            Text::new("No workplaces yet."),
+            TextFont::from_font_size(13.0),
+            TextColor(INK_SOFT),
+        ));
+    }
+    for ((group, name), made) in groups.iter().zip(names).zip(outputs) {
+        sheet
+            .spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(4.0),
+                    padding: UiRect::top(Val::Px(6.0)),
+                    border: UiRect::top(Val::Px(1.0)),
+                    ..default()
+                },
+                BorderColor::all(PAPER_EDGE),
+            ))
+            .with_children(|block| {
+                block
+                    .spawn(Node {
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(6.0),
+                        flex_wrap: FlexWrap::Wrap,
+                        ..default()
+                    })
+                    .with_children(|title| {
+                        title.spawn(icon_node(icons, group.kind as usize, 18.0));
+                        title.spawn((
+                            Text::new(name.clone()),
+                            TextFont::from_font_size(15.5).with_font(fonts.roman.clone()),
+                            TextColor(PAPER_INK),
+                        ));
+                        title.spawn((
+                            Text::new(format!(
+                                "× {} · {}/{} workers{}",
+                                group.count,
+                                group.staff,
+                                group.max,
+                                if group.paused > 0 {
+                                    format!(" · {} paused", group.paused)
+                                } else {
+                                    String::new()
+                                }
+                            )),
+                            TextFont::from_font_size(13.0),
+                            TextColor(if group.staff < group.max && group.paused < group.count {
+                                BAD
+                            } else {
+                                INK_SOFT
+                            }),
+                        ));
+                        for &(resource, per_day) in made.iter().take(3) {
+                            title.spawn(icon_node(icons, BUILDING_ICONS + resource, 14.0));
+                            title.spawn((
+                                Text::new(format!("+{per_day}/day")),
+                                TextFont::from_font_size(13.0),
+                                TextColor(GOOD),
+                            ));
+                        }
+                    });
+                block
+                    .spawn(Node {
+                        column_gap: Val::Px(5.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        button(
+                            row,
+                            "Auto".into(),
+                            Action::WorkAll {
+                                kind: Some(group.kind),
+                                pause: false,
+                            },
+                        );
+                        if group.paused < group.count {
+                            button(
+                                row,
+                                "Pause all".into(),
+                                Action::WorkAll {
+                                    kind: Some(group.kind),
+                                    pause: true,
+                                },
+                            );
+                        }
+                    });
+            });
+    }
+    sheet.spawn((
+        Text::new("Click a building in the world to set its own workers."),
+        TextFont::from_font_size(12.5),
+        TextColor(INK_SOFT),
+    ));
 }
 
 #[cfg(test)]

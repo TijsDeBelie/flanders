@@ -957,6 +957,26 @@ impl Session {
         }
     }
 
+    /// Every workplace (or every one of a kind) back to automatic staffing, or paused.
+    pub(crate) fn work_all(&mut self, kind: Option<u8>, pause: bool) {
+        let to = if pause { 0 } else { -1 };
+        let staffing = self.world.staffing_flat();
+        let mut changed = 0;
+        for (index, row) in staffing.chunks_exact(5).enumerate() {
+            if row[1] <= 0 || kind.is_some_and(|kind| i32::from(kind) != row[0]) || row[2] == to {
+                continue;
+            }
+            if self.world.set_workers(index as u32, to) == 0 {
+                self.record(json!({"op":"workers","idx":index,"kind":to}));
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.building_notice = "Workers updated";
+            self.revision += 1;
+        }
+    }
+
     pub(crate) fn change_field_mode(&mut self, mode: u8) {
         let Some((index, _)) = self.inspect_building() else {
             return;

@@ -4,6 +4,8 @@ use bevy::{asset::AssetId, prelude::*};
 pub(crate) struct UiFonts {
     pub roman: Handle<Font>,
     pub display: Handle<Font>,
+    /// A few marks the text fonts lack (the ▸ ▾ of folding headers), from DejaVu Sans.
+    pub symbols: Handle<Font>,
 }
 
 pub struct UiFontsPlugin;
@@ -22,6 +24,11 @@ impl Plugin for UiFontsPlugin {
         let display = assets.add(load(include_bytes!(
             "../fonts/im-fell-english-sc-regular.ttf"
         )));
-        app.insert_resource(UiFonts { roman, display });
+        let symbols = assets.add(load(include_bytes!("../fonts/dejavu-sans-symbols.ttf")));
+        app.insert_resource(UiFonts {
+            roman,
+            display,
+            symbols,
+        });
     }
 }

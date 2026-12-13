@@ -41,6 +41,7 @@ mod texture_compression;
 mod together;
 mod ui_fonts;
 mod update;
+mod village_report;
 mod walls;
 mod water;
 
@@ -177,7 +178,7 @@ impl Options {
                     let name = args.next().ok_or("--panel needs a panel name")?;
                     options.panel =
                         Some(construction::StartPanel::parse(&name).ok_or(
-                            "--panel needs build, realm, army, neighbours, village, stock, settings, menu or together",
+                            "--panel needs build, realm, army, neighbours, village, stock, settings, winter, workers, menu or together",
                         )?);
                 }
                 "--zoom" => {
@@ -469,7 +470,7 @@ fn run() -> Result<(), String> {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              Without a world or view option, or with --play, play the local saved village.\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|menu|together, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|menu|together, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\

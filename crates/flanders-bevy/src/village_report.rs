@@ -1,0 +1,380 @@
+//! The words of the Village pane's steward line and its Winter and Workers sheets, worked out
+//! from the core's numbers (`steward_status`, `winter_numbers`, `staffing_flat`,
+//! `staffing_totals`). Kept free of Bevy so the wording is tested on its own, as the browser's
+//! steward.ts, winter.ts and workview.ts are.
+
+/// What each steward flag means, in the core's order of urgency.
+const RISKS: [&str; 7] = [
+    "The village needs orders in an active battle.",
+    "Scouts spotted raiders. Review your defences.",
+    "A fire needs your attention.",
+    "An outbreak needs your attention.",
+    "The larder is low. Check your food supply and workers.",
+    "The village needs firewood for winter.",
+    "A visitor or village event needs a decision.",
+];
+
+/// "263 meals in stores · 160 firewood · 0 ruins" from `steward_status`.
+pub(crate) fn stores_line(status: &[i32]) -> String {
+    let at = |index: usize| status.get(index).copied().unwrap_or(0);
+    let ruins = at(3);
+    format!(
+        "{} meals in stores · {} firewood · {ruins} {}",
+        at(1),
+        at(2),
+        if ruins == 1 { "ruin" } else { "ruins" }
+    )
+}
+
+/// The steward's warnings, most urgent first.
+pub(crate) fn risks(flags: i32) -> Vec<&'static str> {
+    RISKS
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| flags & (1 << index) != 0)
+        .map(|(_, text)| *text)
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tone {
+    Plain,
+    Good,
+    Bad,
+}
+
+/// One row of the Winter sheet.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Line {
+    pub title: String,
+    pub text: String,
+    pub tone: Tone,
+}
+
+fn days(tenths: i32) -> String {
+    if tenths < 0 {
+        return "no limit".into();
+    }
+    let days = f64::from(tenths) / 10.0;
+    if days >= 10.0 {
+        format!("{} days", (days).round())
+    } else {
+        format!("{days:.1} days")
+    }
+}
+
+/// The rows of the Winter sheet: what winter does here, with this village's numbers
+/// (`winter_numbers`, the headcount, the season 0..3, the food reserve text and the stock limits).
+pub(crate) fn winter_lines(
+    numbers: &[i32],
+    population: u32,
+    season: u8,
+    food: (String, bool),
+    reserves: (i32, i32),
+) -> Vec<Line> {
+    let at = |index: usize| numbers.get(index).copied().unwrap_or(0);
+    let (grain, grain_hay, per_day, left_tenths, cold_days, warm, grace, chance) =
+        (at(0), at(1), at(2), at(3), at(4), at(5) == 1, at(6), at(7));
+    let (to_winter, beds, sheds, hearth, wood, winter_left, shed_saves) =
+        (at(8), at(9), at(10), at(11), at(13), at(14), at(15));
+    let (heads, step, max, hospital_grace, sheds_per_log) =
+        (at(16), at(17), at(18), at(19), at(20));
+    let winter = season == 3;
+    let left = (left_tenths >= 0).then(|| f64::from(left_tenths) / 10.0);
+    let enough = left.is_none_or(|left| left >= if winter { f64::from(winter_left) } else { 10.0 });
+    let plain = |title: String, text: String| Line {
+        title,
+        text,
+        tone: Tone::Plain,
+    };
+    let sheds_text = if sheds > 0 {
+        format!(
+            "; your {sheds} woodshed{} save{}",
+            if sheds == 1 { "" } else { "s" },
+            if shed_saves > 0 {
+                format!(" {shed_saves} a day")
+            } else {
+                format!(
+                    " nothing yet (it takes {sheds_per_log} woodsheds to save one log per burn)"
+                )
+            }
+        )
+    } else {
+        format!("; each {sheds_per_log} woodsheds on houses save one log per burn")
+    };
+    let mut lines = vec![
+        plain(
+            format!("Farms make {grain}% of the usual grain"),
+            format!(
+                "Spring 100%, summer 125%, autumn 150%. With haystacks beside the field a farm makes {grain_hay}% in winter. Fish, game and smoked food are not touched by winter."
+            ),
+        ),
+        Line {
+            title: "Food reserves".into(),
+            text: food.0,
+            tone: if food.1 { Tone::Bad } else { Tone::Plain },
+        },
+        plain(
+            format!("Firewood: {per_day} a day for {population} villagers"),
+            format!(
+                "The villagers need wood to stay warm: about one log for each {heads} people every 10 ticks{sheds_text}. Sharing (the winter decision) halves it."
+            ),
+        ),
+        Line {
+            title: if left.is_none() {
+                "No firewood is burned right now".into()
+            } else {
+                format!("Firewood left: {}", days(left_tenths))
+            },
+            text: format!(
+                "{wood} in store{}. {}",
+                if winter {
+                    format!(" and {winter_left} winter days to go")
+                } else {
+                    format!(", winter is {to_winter} days away and lasts 10 days")
+                },
+                if enough {
+                    "That should do."
+                } else {
+                    "That will not last the winter: cut more wood or buy firewood when winter begins."
+                }
+            ),
+            tone: if enough { Tone::Good } else { Tone::Bad },
+        },
+        Line {
+            title: "If the village goes cold".into(),
+            text: format!(
+                "The town hall's hearth keeps the village warm as long as {hearth} log can still be burned: only an empty woodpile makes it cold. A cold village is unhappy at once (up to -12 happiness), and nobody dies for the first {grace} cold days{}. After that the cold takes one villager on a day with a chance that grows by {step}% each day, at most {max}%. Fires lit again end it at once.{}",
+                if beds > 0 {
+                    " (the hospital gives you extra days)".to_string()
+                } else {
+                    format!(" (a staffed hospital adds {hospital_grace} days)")
+                },
+                if warm {
+                    String::new()
+                } else {
+                    format!(" It has been cold for {cold_days} days: {chance}% chance today.")
+                }
+            ),
+            tone: if warm { Tone::Plain } else { Tone::Bad },
+        },
+        plain(
+            "What helps".into(),
+            "Haystacks beside the farms, woodsheds on the houses, a woodcutter or two, the firewood offer at the start of winter (60 gold for 80 wood), a staffed hospital, a well-stocked larder, and the town hall's small supply of wood.".into(),
+        ),
+    ];
+    let (grain_kept, wood_kept) = reserves;
+    if grain_kept > 0 || wood_kept > 0 {
+        lines.push(plain(
+            "Stock limits".into(),
+            format!("{grain_kept} grain and {wood_kept} wood protected from automatic spending."),
+        ));
+    }
+    lines
+}
+
+/// The workforce in numbers (`staffing_totals`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Totals {
+    pub adults: u32,
+    pub workers: u32,
+    pub children: u32,
+    pub elders: u32,
+    pub sick: u32,
+    pub jobs: u32,
+    pub placed: u32,
+    pub idle: u32,
+    pub efficiency: u32,
+    pub promised: u32,
+}
+
+impl Totals {
+    pub(crate) fn parse(flat: &[u32]) -> Self {
+        let at = |index: usize| flat.get(index).copied().unwrap_or(0);
+        Self {
+            adults: at(0),
+            workers: at(1),
+            children: at(2),
+            elders: at(3),
+            sick: at(4),
+            jobs: at(5),
+            placed: at(6),
+            idle: at(7),
+            efficiency: at(8),
+            promised: at(9),
+        }
+    }
+
+    /// "Not working: …" and what is going on with the hands.
+    pub(crate) fn note(&self) -> String {
+        let housekeeping = self.adults.saturating_sub(self.sick + self.workers);
+        let state = if self.jobs == 0 {
+            "There are no workplaces yet.".to_string()
+        } else if self.promised > self.workers {
+            format!(
+                "You asked for {} workers by hand but only {} are available: every building you set is scaled back, and the buildings left on auto get nothing.",
+                self.promised, self.workers
+            )
+        } else if self.workers < self.jobs {
+            format!(
+                "{} jobs have nobody to do them. Food and wood workplaces are staffed first.",
+                self.jobs - self.workers
+            )
+        } else if self.idle > 0 {
+            format!(
+                "{} workers have nothing to do: build more workplaces.",
+                self.idle
+            )
+        } else {
+            "Every job is filled.".into()
+        };
+        format!(
+            "Not working: {} children, {} elders, {} sick and {housekeeping} adults who keep house. {state}",
+            self.children, self.elders, self.sick
+        )
+    }
+}
+
+/// The workplaces of one kind.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Group {
+    pub kind: u8,
+    pub count: u32,
+    pub staff: u32,
+    pub max: u32,
+    pub paused: u32,
+    pub manual: u32,
+}
+
+/// Workplaces grouped by kind, in catalog order, from `staffing_flat` (five numbers a building:
+/// kind, most workers, wanted (-1 auto), assigned, scaled back). Buildings that employ nobody are
+/// left out.
+pub(crate) fn groups(staffing: &[i32]) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    for row in staffing.chunks_exact(5) {
+        let (kind, max, want, staff) = (row[0], row[1], row[2], row[3]);
+        if max <= 0 {
+            continue;
+        }
+        let at = match groups
+            .iter()
+            .position(|group| i32::from(group.kind) == kind)
+        {
+            Some(at) => at,
+            None => {
+                groups.push(Group {
+                    kind: kind as u8,
+                    ..Group::default()
+                });
+                groups.len() - 1
+            }
+        };
+        let group = &mut groups[at];
+        group.count += 1;
+        group.staff += staff.max(0) as u32;
+        group.max += max as u32;
+        group.paused += u32::from(want == 0);
+        group.manual += u32::from(want >= 0);
+    }
+    groups.sort_by_key(|group| group.kind);
+    groups
+}
+
+/// What a kind of building made per day lately, from the core's ledger: (resource, per day),
+/// most first. Empty until the ledger covers a little time.
+pub(crate) fn kind_outputs(ledger: &[i32], kind: u8) -> Vec<(usize, i32)> {
+    let Some(&covered) = ledger.first().filter(|&&covered| covered >= 30) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(usize, i32)> = ledger
+        .get(3..)
+        .unwrap_or_default()
+        .chunks_exact(4)
+        .filter(|line| line[0] == i32::from(kind) && line[2] > 0)
+        .map(|line| {
+            (
+                line[1] as usize,
+                (f64::from(line[2]) * game_core::DAY as f64 / f64::from(covered)).round() as i32,
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steward_names_stores_and_risks_in_order() {
+        assert_eq!(
+            stores_line(&[0, 263, 160, 1]),
+            "263 meals in stores · 160 firewood · 1 ruin"
+        );
+        assert_eq!(
+            stores_line(&[0, 2, 3, 0]),
+            "2 meals in stores · 3 firewood · 0 ruins"
+        );
+        assert_eq!(
+            risks(0b10100),
+            vec![
+                "A fire needs your attention.",
+                "The larder is low. Check your food supply and workers."
+            ]
+        );
+    }
+
+    #[test]
+    fn winter_sheet_warns_when_the_wood_will_not_last() {
+        let mut numbers = vec![0; 21];
+        numbers[0] = 25;
+        numbers[2] = 12;
+        numbers[3] = 40; // 4 days of wood
+        numbers[5] = 1;
+        numbers[8] = 7;
+        numbers[13] = 48;
+        numbers[20] = 4;
+        let lines = winter_lines(&numbers, 8, 1, ("Food".into(), false), (0, 0));
+        assert_eq!(lines[0].title, "Farms make 25% of the usual grain");
+        let wood = &lines[3];
+        assert_eq!(wood.title, "Firewood left: 4.0 days");
+        assert_eq!(wood.tone, Tone::Bad);
+        assert!(wood.text.starts_with("48 in store, winter is 7 days away"));
+        assert_eq!(lines.len(), 6);
+        assert_eq!(
+            winter_lines(&numbers, 8, 1, ("Food".into(), false), (10, 0)).len(),
+            7
+        );
+    }
+
+    #[test]
+    fn workplaces_group_by_kind_and_skip_homes() {
+        let staffing = [4, 2, -1, 2, 0, 1, 0, -1, 0, 0, 4, 2, 0, 0, 0, 2, 3, 2, 1, 1];
+        let groups = groups(&staffing);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            groups[0],
+            Group {
+                kind: 2,
+                count: 1,
+                staff: 1,
+                max: 3,
+                paused: 0,
+                manual: 1
+            }
+        );
+        assert_eq!(
+            (groups[1].count, groups[1].staff, groups[1].paused),
+            (2, 2, 1)
+        );
+        let totals = Totals::parse(&[10, 5, 2, 1, 1, 8, 5, 0, 62, 0]);
+        assert!(totals.note().ends_with(
+            "3 jobs have nobody to do them. Food and wood workplaces are staffed first."
+        ));
+        assert_eq!(
+            kind_outputs(&[120, 50, 0, 4, 0, 10, 0, 3, 0, 5, 0], 4),
+            vec![(0, 20)]
+        );
+    }
+}

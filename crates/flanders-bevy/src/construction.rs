@@ -124,6 +124,8 @@ pub(crate) struct ConstructionMenu {
     pane: Pane,
     /// The pane to go back to when the selection is cleared.
     before_selection: Option<Pane>,
+    /// Which sheets of the Village pane are open (`ledger::Section`).
+    sections: [bool; 2],
 }
 
 impl ConstructionMenu {
@@ -213,6 +215,8 @@ impl StartPanel {
             "village",
             "stock",
             "settings",
+            "winter",
+            "workers",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -250,6 +254,14 @@ fn open_start_panel(
         2 => Action::Pane(Pane::Military),
         6 => Action::Pane(Pane::Village),
         7 => Action::Pane(Pane::Stock),
+        9 => {
+            menu.sections[ledger::Section::Winter as usize] = true;
+            Action::Pane(Pane::Village)
+        }
+        10 => {
+            menu.sections[ledger::Section::Work as usize] = true;
+            Action::Pane(Pane::Village)
+        }
         _ => Action::Pane(Pane::Embassy),
     };
     menu.toggle(action, &mut session);
@@ -272,6 +284,7 @@ impl Plugin for ConstructionPlugin {
             shown: true,
             pane: Pane::Build,
             before_selection: None,
+            sections: [false; 2],
         })
         .init_resource::<StartPanel>()
         .insert_resource(village_choices::Definitions::load())
@@ -297,6 +310,7 @@ impl Plugin for ConstructionPlugin {
                 village_choices::update,
                 ledger::update_tabs,
                 ledger::update_panes,
+                ledger::update_sheets,
             ),
         );
     }
@@ -357,7 +371,10 @@ enum Action {
     Lesson(usize),
     Decree(Decree),
     SendTribute,
-    CrownResponse { demand: u8, option: u8 },
+    CrownResponse {
+        demand: u8,
+        option: u8,
+    },
     RealmSetting,
     ArmyToggle,
     Army(ArmyAction),
@@ -365,6 +382,13 @@ enum Action {
     Neighbour(NeighbourAction),
     Siege(SiegeOrder),
     Pane(Pane),
+    /// Fold a sheet of the Village pane (true: only open it, and show the pane).
+    Section(ledger::Section, bool),
+    /// Hand workplaces back to automatic staffing or pause them: every one, or one kind.
+    WorkAll {
+        kind: Option<u8>,
+        pause: bool,
+    },
     Settings,
     HideLedger,
     ShowLedger,
@@ -646,6 +670,7 @@ fn layout(
         )
         .expect("the browser HUD icon atlas is a PNG"),
     );
+    commands.insert_resource(ledger::IconAtlas(icons.clone()));
     commands
         .spawn((
             Node {
@@ -1175,6 +1200,14 @@ fn input(
             Some(Action::Repair) => session.repair_building(),
             Some(Action::ToggleGate) => session.toggle_gate(),
             Some(Action::Workers(order)) => session.adjust_workers(*order),
+            Some(Action::Section(section, open_only)) => {
+                let open = &mut menu.sections[*section as usize];
+                *open = *open_only || !*open;
+                if *open_only {
+                    menu.show(Pane::Village, session);
+                }
+            }
+            Some(Action::WorkAll { kind, pause }) => session.work_all(*kind, *pause),
             Some(Action::Field(mode)) => session.change_field_mode(*mode),
             Some(Action::Choose(option)) => {
                 if let Some(panel) = decision.as_mut()
@@ -1208,7 +1241,15 @@ fn update_palette(
     menu: Res<ConstructionMenu>,
     panel: Option<Single<&mut Node, With<PalettePanel>>>,
     mut entries: Query<(&Entry, &mut Node), Without<PalettePanel>>,
-    mut buttons: Query<(&Action, &Interaction, &mut BackgroundColor)>,
+    mut buttons: Query<
+        (
+            &Action,
+            &Interaction,
+            &mut BackgroundColor,
+            Has<ledger::PaperStyle>,
+        ),
+        Without<ledger::Tab>,
+    >,
     search: Option<Single<&mut Text, With<CatalogQuery>>>,
     session: Option<NonSend<Session>>,
     clock: Res<Time<Fixed>>,
@@ -1224,7 +1265,7 @@ fn update_palette(
             search.0 = if query.is_empty() && !menu.searching {
                 "Search buildings or tools…".into()
             } else if menu.searching {
-                format!("{}▏", menu.query)
+                format!("{}|", menu.query)
             } else {
                 menu.query.clone()
             };
@@ -1242,11 +1283,8 @@ fn update_palette(
             };
         }
     }
-    for (action, interaction, mut color) in &mut buttons {
-        if matches!(
-            action,
-            Action::Pane(_) | Action::HideLedger | Action::ShowLedger
-        ) {
+    for (action, interaction, mut color, paper_style) in &mut buttons {
+        if matches!(action, Action::HideLedger | Action::ShowLedger) {
             continue;
         }
         let selected = match action {
@@ -1275,14 +1313,22 @@ fn update_palette(
             } else {
                 Color::srgb_u8(243, 233, 205)
             }
-        } else if matches!(
-            action,
-            Action::Category(_)
-                | Action::Select(_)
-                | Action::Paint(_)
-                | Action::PlantTrees
-                | Action::LevelGround
-        ) {
+        } else if matches!(action, Action::Section(_, false)) {
+            if *interaction != Interaction::None {
+                Color::srgba_u8(160, 120, 60, 40)
+            } else {
+                Color::NONE
+            }
+        } else if paper_style
+            || matches!(
+                action,
+                Action::Category(_)
+                    | Action::Select(_)
+                    | Action::Paint(_)
+                    | Action::PlantTrees
+                    | Action::LevelGround
+            )
+        {
             if selected || *interaction != Interaction::None {
                 Color::srgb_u8(248, 240, 216)
             } else {

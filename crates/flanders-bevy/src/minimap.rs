@@ -188,7 +188,7 @@ fn layout(
                     caption.spawn((
                         MapChevron,
                         Text::new("▾"),
-                        TextFont::from_font_size(12.0),
+                        TextFont::from_font_size(12.0).with_font(fonts.symbols.clone()),
                         TextColor(gold),
                     ));
                 });
