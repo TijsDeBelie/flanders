@@ -684,7 +684,10 @@ fn places(session: &Session) -> Vec<Place> {
         name: "you".into(),
         at: me_at,
         radius: world.build_radius() as f32,
-        colour: MY_COLOUR,
+        // the village's flag colour, as its soldiers wear
+        colour: crate::flag::Flag::unpack(world.style()).map_or(MY_COLOUR, |flag| {
+            crate::flag::PALETTE[usize::from(flag.c1) % 16]
+        }),
         tick: world.tick(),
         journeys: mine,
     }];

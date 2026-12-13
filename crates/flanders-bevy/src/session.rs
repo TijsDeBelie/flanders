@@ -2456,11 +2456,61 @@ fn is_figure(kind: u8) -> bool {
     !matches!(kind, 4 | 5)
 }
 
+/// The colours of the two sides in a fight (army.ts `friend` and `foe`): the village's soldiers
+/// wear its flag's main colour; raiders are bandits in brown, a neighbour's soldiers its colour.
+#[derive(Clone, Copy)]
+struct SideColours {
+    friend: u32,
+    foe: u32,
+}
+
+impl SideColours {
+    const BANDITS: u32 = 0x4a3a2a;
+
+    fn of(world: &World) -> Self {
+        let friend = crate::flag::Flag::unpack(world.style()).map_or(0x2f5fa8, |flag| {
+            crate::flag::PALETTE[usize::from(flag.c1) % 16]
+        });
+        let wanted = if world.battle_tag() == 0 {
+            Self::BANDITS
+        } else {
+            0xb02a2a
+        };
+        Self {
+            friend,
+            foe: pick_foe(friend, wanted),
+        }
+    }
+}
+
+fn colour_distance(a: u32, b: u32) -> f32 {
+    let channel = |c: u32, shift: u32| ((c >> shift) & 255) as f32;
+    [16, 8, 0]
+        .iter()
+        .map(|&shift| (channel(a, shift) - channel(b, shift)).powi(2))
+        .sum::<f32>()
+        .sqrt()
+}
+
+/// fight.ts `pickFoe`: the attackers' colour, unless it is too close to the defenders' to tell apart.
+fn pick_foe(defenders: u32, wanted: u32) -> u32 {
+    [wanted, 0xb02a2a, 0xe0c030, 0x202020, 0xffffff]
+        .into_iter()
+        .find(|&c| colour_distance(c, defenders) > 90.0)
+        .unwrap_or(wanted)
+}
+
 /// How a soldier of `kind` on `side` (0 the village, 1 the attackers) looks, as the browser's
-/// ArmyView.look: the village's soldiers in gold, the attackers in red.
-fn soldier_look(side: u8, kind: u8, seed: f32) -> crate::figure::Look {
+/// ArmyView.look: the village's soldiers in its colour, bandits with hoods and axes.
+fn soldier_look(side: u8, kind: u8, seed: f32, colours: SideColours) -> crate::figure::Look {
     use crate::figure::{Look, hat, tool};
-    let colour = if side == 0 { 0xd4af37 } else { 0x8c2120 };
+    let colour = if side == 0 {
+        colours.friend
+    } else {
+        colours.foe
+    };
+    let bandit = side == 1 && colours.foe == SideColours::BANDITS;
+    let helm = |own: u8| Some(if bandit { hat::BANDIT } else { own });
     let mix = |a: u32, b: u32, t: f32| {
         let channel = |shift: u32| {
             let (x, y) = (((a >> shift) & 255) as f32, ((b >> shift) & 255) as f32);
@@ -2476,31 +2526,35 @@ fn soldier_look(side: u8, kind: u8, seed: f32) -> crate::figure::Look {
     match kind {
         0 => Look {
             body: colour,
-            hat: Some(hat::KETTLE),
+            hat: helm(hat::KETTLE),
             tool: tool::SPEAR,
-            shield: Some((0, colour)),
+            shield: Some((0, if bandit { 0x5a4a3a } else { colour })),
             legs: 0x3a3a3a,
             ..base
         },
         1 => Look {
-            body: mix(0x3f5a30, colour, 0.6),
-            hat: Some(hat::HOOD),
+            body: if bandit {
+                0x3a3a2a
+            } else {
+                mix(0x3f5a30, colour, 0.6)
+            },
+            hat: helm(hat::HOOD),
             tool: tool::BOW,
             legs: 0x3a3228,
             ..base
         },
         2 => Look {
             body: mix(0x8a9098, colour, 0.5),
-            hat: Some(hat::HELM),
-            tool: tool::SWORD,
-            shield: Some((1, colour)),
+            hat: helm(hat::HELM),
+            tool: if bandit { tool::AXE } else { tool::SWORD },
+            shield: Some((1, if bandit { 0x4a3a2a } else { colour })),
             legs: 0x4a4a52,
             armor: true,
             ..base
         },
         3 => Look {
             body: mix(0xb8bec6, colour, 0.5),
-            hat: Some(hat::GREAT),
+            hat: helm(hat::GREAT),
             tool: tool::SWORD,
             shield: Some((1, colour)),
             mounted: true,
@@ -2562,13 +2616,18 @@ fn draw_lineup(
     let across = toward.perp();
     let villagers = crate::villagers::variants();
     let mut soldiers = Vec::new();
+    let colours = SideColours::of(&session.world);
     for side in [0u8, 1] {
         for kind in [0u8, 1, 2, 7, 6, 3] {
-            soldiers.push((soldier_look(side, kind, kind as f32 + 0.3), Pose::Idle, 1.0));
+            soldiers.push((
+                soldier_look(side, kind, kind as f32 + 0.3, colours),
+                Pose::Idle,
+                1.0,
+            ));
         }
     }
-    soldiers.push((soldier_look(0, 0, 4.1), Pose::Walk, 1.0));
-    soldiers.push((soldier_look(1, 2, 2.7), Pose::Fight, 1.0));
+    soldiers.push((soldier_look(0, 0, 4.1, colours), Pose::Walk, 1.0));
+    soldiers.push((soldier_look(1, 2, 2.7, colours), Pose::Fight, 1.0));
     let t = time.elapsed_secs();
     for (row, depth) in [(villagers, 0.0f32), (soldiers, 4.0)] {
         draw_row(
@@ -2632,6 +2691,7 @@ fn draw_soldiers(
     let tick = clock.timestep().as_secs_f32().max(1e-3);
     let dt = time.delta_secs();
     let now = time.elapsed_secs();
+    let colours = SideColours::of(&session.world);
     for (transform, troop, mut soldier) in &mut soldiers {
         let speed = if session.running {
             troop
@@ -2647,7 +2707,7 @@ fn draw_soldiers(
         if walking {
             soldier.gait += std::f32::consts::PI * speed * dt / (0.55 + 0.13 * speed);
         }
-        let look = soldier_look(soldier.side, soldier.kind, soldier.seed);
+        let look = soldier_look(soldier.side, soldier.kind, soldier.seed, colours);
         let pose = if walking {
             Pose::Walk
         } else if battle {
