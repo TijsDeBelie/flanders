@@ -127,6 +127,12 @@ pub(super) struct SectionChevron(Section);
 /// The steward's warnings (red), one a line.
 #[derive(Component)]
 pub(super) struct Risks;
+/// The steward's report after an absence, and what happens while you are away.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub(super) enum WatchLine {
+    Report,
+    Policy,
+}
 /// The steward's "Resume village", shown while the village is paused.
 #[derive(Component)]
 pub(super) struct ResumeRow;
@@ -519,6 +525,17 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                 },
             ));
             pane.spawn((
+                WatchLine::Report,
+                Text::new(""),
+                TextFont::from_font_size(14.0),
+                TextColor(PAPER_INK),
+                Node {
+                    flex_shrink: 0.0,
+                    display: Display::None,
+                    ..default()
+                },
+            ));
+            pane.spawn((
                 ResumeRow,
                 Node {
                     flex_shrink: 0.0,
@@ -618,6 +635,30 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                 21.0,
             );
             muted(pane, Figure::Food, "");
+            pane.spawn((
+                WatchLine::Policy,
+                Text::new(""),
+                TextFont::from_font_size(13.0),
+                TextColor(INK_SOFT),
+                Node {
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+            ));
+            pane.spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(6.0),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|row| {
+                list_button(row, "While away: wait", Some(Action::StewardMode(false)));
+                list_button(
+                    row,
+                    "While away: the steward minds it",
+                    Some(Action::StewardMode(true)),
+                );
+            });
             sheet(pane, fonts, Section::Winter, "Winter");
             sheet(pane, fonts, Section::Work, "Workers");
             sheet(pane, fonts, Section::Villagers, "Villagers");
@@ -1050,6 +1091,18 @@ pub(super) fn update_sheets(
     roster: Res<crate::villagers::Roster>,
     mut images: ResMut<Assets<Image>>,
     mut resume: Query<&mut Node, (With<ResumeRow>, Without<SectionBody>, Without<Risks>)>,
+    (watch, mut watch_lines): (
+        Res<crate::steward::Watch>,
+        Query<
+            (&mut Text, &mut Node, &WatchLine),
+            (
+                Without<Risks>,
+                Without<SectionBody>,
+                Without<ResumeRow>,
+                Without<SectionChevron>,
+            ),
+        >,
+    ),
 ) {
     let (Some(session), Some(atlas)) = (session, atlas) else {
         return;
@@ -1063,6 +1116,23 @@ pub(super) fn update_sheets(
         let display = if paused { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
+        }
+    }
+    for (mut text, mut node, line) in &mut watch_lines {
+        let value = match line {
+            WatchLine::Report => watch.report_line().unwrap_or_default(),
+            WatchLine::Policy => watch.policy().to_string(),
+        };
+        let display = if value.is_empty() {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if text.0 != value {
+            text.0 = value;
         }
     }
     let world = session.world();

@@ -602,6 +602,8 @@ enum Action {
     Follow(Option<u32>),
     /// The population pill: the Village pane open at the Villagers sheet.
     Villagers,
+    /// While away: the village waits (false) or the steward minds it (true).
+    StewardMode(bool),
     /// A change in the flag designer (Village pane).
     Flag(crate::flag::Edit),
     Repair,
@@ -1420,11 +1422,12 @@ fn input(
     scene: Res<WorldScene>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut together: ResMut<crate::together::Together>,
-    (layers, mut confirm, intro, mut roster): (
+    (layers, mut confirm, intro, mut roster, mut watch): (
         Res<crate::map_layers::Layers>,
         ResMut<crate::confirm::Confirm>,
         Res<crate::intro::Intro>,
         ResMut<crate::villagers::Roster>,
+        ResMut<crate::steward::Watch>,
     ),
 ) {
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
@@ -1606,6 +1609,13 @@ fn input(
                     .map_or(1, |t| t.as_nanos() as u64);
                 let flag = edit.apply(session.flag(), seed);
                 session.set_flag(flag);
+            }
+            Some(Action::StewardMode(on)) => {
+                watch.mode = if *on {
+                    crate::steward::Mode::Steward
+                } else {
+                    crate::steward::Mode::Pause
+                };
             }
             Some(Action::Villagers) => {
                 menu.sections[ledger::Section::Villagers as usize] = true;

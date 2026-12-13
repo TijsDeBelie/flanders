@@ -47,6 +47,7 @@ mod settings;
 mod ships;
 mod showcase;
 mod sky;
+mod steward;
 mod storage;
 mod terrain;
 mod texture_compression;
@@ -654,6 +655,7 @@ fn run() -> Result<(), String> {
                 perf::PerfPlugin,
                 photo::PhotoPlugin,
                 flag::FlagPlugin,
+                steward::StewardPlugin,
             ),
             intro::IntroPlugin,
             pen::PenPlugin,
