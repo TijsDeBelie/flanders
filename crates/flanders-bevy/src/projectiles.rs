@@ -9,7 +9,8 @@ pub struct ProjectilePlugin;
 impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, prepare)
-            .add_systems(Update, (launch, animate).chain());
+            .init_resource::<Volley>()
+            .add_systems(Update, (launch, loose, animate).chain());
     }
 }
 
@@ -70,6 +71,36 @@ fn prepare(
         stone,
         flame,
     });
+}
+
+/// Arrows shot outside a battle (a hunter at game), from and to in scene coordinates.
+#[derive(Resource, Default)]
+pub(crate) struct Volley(pub Vec<(Vec3, Vec3)>);
+
+fn loose(mut commands: Commands, art: Option<Res<Artwork>>, mut volley: ResMut<Volley>) {
+    let Some(art) = art else {
+        volley.0.clear();
+        return;
+    };
+    for (a, b) in volley.0.drain(..) {
+        let distance = a.distance(b);
+        commands.spawn((
+            Flight {
+                a,
+                b,
+                arc: distance * 0.08,
+                age: 0.0,
+                duration: (distance / 30.0).max(0.3),
+                stone: false,
+                fire: false,
+                trail: 0.0,
+            },
+            Mesh3d(art.arrows.clone()),
+            MeshMaterial3d(art.timber.clone()),
+            Transform::from_translation(a),
+            NotShadowCaster,
+        ));
+    }
 }
 
 fn launch(

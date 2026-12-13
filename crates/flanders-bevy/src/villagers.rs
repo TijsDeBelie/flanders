@@ -221,6 +221,9 @@ enum Duty {
     Fire(u8),
     /// Builders' crew: 0 choosing a job, 1 walking there, 2 hammering.
     Crew(u8),
+    /// A hunter's shift (the browser's `hunt`): 0 looking for game, 1 stalking it, 2 aiming,
+    /// 3 walking to the kill, 4 carrying it back to the lodge.
+    Hunt(u8),
 }
 
 struct Agent {
@@ -244,6 +247,9 @@ struct Agent {
     duty: Duty,
     timer: f32,
     fire: Option<(Vec2, f32)>,
+    /// What is left of a hunter's shift, and the animal stalked.
+    shift: f32,
+    prey: Option<usize>,
 }
 
 impl Agent {
@@ -268,6 +274,8 @@ struct People {
     fires: Vec<(Vec2, f32)>,
     /// Buckets thrown this frame, from where to where (world coordinates), for the effects.
     throws: Vec<(Vec2, Vec2)>,
+    /// Arrows a hunter shot this frame, from where to where (world coordinates).
+    arrows: Vec<(Vec2, Vec2)>,
     /// Damaged buildings, ruins and roads being paved, for the builders: where and how far out.
     jobs: Vec<(Vec2, f32)>,
     routes: HashMap<(usize, usize), Option<Vec<Vec2>>>,
@@ -394,6 +402,8 @@ impl People {
                     duty: Duty::None,
                     timer: 0.0,
                     fire: None,
+                    shift: 0.0,
+                    prey: None,
                 });
             }
             let places = &self.places;
@@ -458,7 +468,13 @@ impl People {
         Some(route)
     }
 
-    fn update(&mut self, world: &World, dt: f32, speed: f32) {
+    fn update(
+        &mut self,
+        world: &World,
+        dt: f32,
+        speed: f32,
+        mut wild: Option<(&mut crate::wildlife::Wildlife, Vec2)>,
+    ) {
         self.clock += dt;
         let mut budget = 2u32;
         // who is on fire duty? up to eight villagers, but only if there is a well to draw from
@@ -508,18 +524,33 @@ impl People {
             match self.agents[i].duty {
                 Duty::Fire(stage) => self.fire_duty(i, stage, step),
                 Duty::Crew(stage) => self.crew_duty(i, stage, step),
+                Duty::Hunt(stage) => self.hunt_duty(
+                    i,
+                    stage,
+                    step * speed.max(1.0),
+                    wild.as_mut().map(|(w, o)| (&mut **w, *o)),
+                ),
                 Duty::None => {}
             }
             let level = self.road_level(self.agents[i].at);
+            let hunter = self
+                .places
+                .get(self.agents[i].work)
+                .is_some_and(|p| p.kind == HUNTER);
             let a = &mut self.agents[i];
             let busy = a.duty != Duty::None;
             let fighting = matches!(a.duty, Duty::Fire(_));
-            let carrying = a.haul.is_some() || matches!(a.duty, Duty::Fire(2 | 3));
+            let carrying = a.haul.is_some() || matches!(a.duty, Duty::Fire(2 | 3) | Duty::Hunt(4));
             let pace = a.base
                 * vs
                 * road_speed(level)
                 * if carrying { 0.85 } else { 1.0 }
-                * if fighting { 1.7 } else { 1.0 };
+                * if fighting { 1.7 } else { 1.0 }
+                * if matches!(a.duty, Duty::Hunt(1..)) {
+                    1.35
+                } else {
+                    1.0
+                };
             a.pace = 0.0;
             if a.walking() {
                 let w = a.route[a.next];
@@ -555,6 +586,11 @@ impl People {
                             }
                             _ => self.agents[i].dwell = 1.0,
                         }
+                    } else if !busy && a.going_to_work && hunter {
+                        // a hunter's shift at the lodge: out after game
+                        a.duty = Duty::Hunt(0);
+                        a.shift = 40.0 + a.rand(8.0) * 30.0;
+                        a.dwell = 0.5;
                     } else if !busy {
                         a.dwell = if a.going_to_work { 18.0 } else { 8.0 } * (0.6 + a.rand(4.0))
                             / speed.max(1.0);
@@ -610,6 +646,85 @@ impl People {
                     // no dry way there: they stay and try again later
                     None => a.dwell = 6.0 + a.rand(41.0) * 6.0,
                 }
+            }
+        }
+    }
+
+    /// A hunter's shift: find the nearest game within reach of the lodge, stalk to within
+    /// bowshot, aim, shoot, walk to the kill and carry it back; home when the shift is over.
+    fn hunt_duty(
+        &mut self,
+        i: usize,
+        stage: u8,
+        step: f32,
+        wild: Option<(&mut crate::wildlife::Wildlife, Vec2)>,
+    ) {
+        let lodge = self.places.get(self.agents[i].work).map(|p| p.at);
+        let spot = self.spot(self.agents[i].work, 3.0);
+        let a = &mut self.agents[i];
+        let (Some((wild, origin)), Some(lodge)) = (wild, lodge) else {
+            a.duty = Duty::None;
+            a.dwell = 5.0;
+            return;
+        };
+        a.shift -= step;
+        if a.walking() {
+            return;
+        }
+        a.dwell -= step;
+        if a.dwell > 0.0 {
+            return;
+        }
+        match stage {
+            0 => {
+                if a.shift <= 0.0 {
+                    // the shift is over: home (the walk home starts from the lodge)
+                    a.duty = Duty::None;
+                    a.dwell = 0.0;
+                    return;
+                }
+                let Some(prey) = wild.nearest_game(lodge - origin, 55.0) else {
+                    a.dwell = 4.0;
+                    return;
+                };
+                let target = wild.position(prey).unwrap_or(lodge - origin) + origin;
+                let to = target - a.at;
+                let d = to.length().max(1e-3);
+                a.prey = Some(prey);
+                a.route = vec![a.at, a.at + to / d * (d - 13.0).max(0.0)];
+                a.next = 1;
+                a.duty = Duty::Hunt(1);
+            }
+            1 => {
+                a.duty = Duty::Hunt(2);
+                a.dwell = 1.0;
+                if let Some(at) = a.prey.and_then(|p| wild.position(p)) {
+                    let to = at + origin - a.at;
+                    a.yaw = to.x.atan2(to.y);
+                }
+            }
+            2 => match a.prey.filter(|&p| wild.alive(p)) {
+                Some(prey) => {
+                    let target = wild.position(prey).unwrap_or_default() + origin;
+                    self.arrows.push((a.at, target));
+                    wild.kill(prey);
+                    a.route = vec![a.at, target];
+                    a.next = 1;
+                    a.duty = Duty::Hunt(3);
+                }
+                None => a.duty = Duty::Hunt(0),
+            },
+            3 => {
+                if let Some(prey) = a.prey.take() {
+                    wild.remove(prey);
+                }
+                a.route = vec![a.at, spot];
+                a.next = 1;
+                a.duty = Duty::Hunt(4);
+            }
+            _ => {
+                a.duty = Duty::Hunt(0);
+                a.dwell = 1.5;
             }
         }
     }
@@ -736,7 +851,7 @@ impl People {
             }
             let pose = if walking {
                 Pose::Walk
-            } else if a.duty == Duty::Fire(4) {
+            } else if matches!(a.duty, Duty::Fire(4) | Duty::Hunt(2)) {
                 Pose::Fight
             } else if a.duty == Duty::Crew(2) {
                 Pose::Work
@@ -940,6 +1055,10 @@ fn walk(
     mut crowd: ResMut<Crowd>,
     village: Option<ResMut<Village>>,
     mut effects: ResMut<crate::effects::Effects>,
+    (mut wildlife, mut volley): (
+        ResMut<crate::wildlife::Wildlife>,
+        ResMut<crate::projectiles::Volley>,
+    ),
 ) {
     let Some(session) = session else { return };
     let Some(mut village) = village else {
@@ -967,10 +1086,20 @@ fn walk(
     }
     if session.is_running() {
         let speed = (1.0 / clock.timestep().as_secs_f64() / TICKS_PER_SECOND) as f32;
-        people.update(world, dt, speed);
+        let origin = scene.ground().origin();
+        people.update(world, dt, speed, Some((&mut wildlife, origin)));
     }
     let ground = scene.ground();
     let origin = ground.origin();
+    for (from, to) in people.arrows.drain(..) {
+        let (from, to) = (from - origin, to - origin);
+        if let (Some(y0), Some(y1)) = (ground.height(from), ground.height(to)) {
+            volley.0.push((
+                Vec3::new(from.x, y0 + 1.4, from.y),
+                Vec3::new(to.x, y1 + 0.6, to.y),
+            ));
+        }
+    }
     for (from, to) in people.throws.drain(..) {
         let (from, to) = (from - origin, to - origin);
         if let (Some(y0), Some(y1)) = (ground.height(from), ground.height(to)) {
@@ -1154,6 +1283,8 @@ mod tests {
             duty: Duty::None,
             timer: 0.0,
             fire: None,
+            shift: 0.0,
+            prey: None,
         };
         dress(&mut agent, 4);
         assert_eq!(agent.look.tool, tool::AXE, "a woodcutter carries an axe");

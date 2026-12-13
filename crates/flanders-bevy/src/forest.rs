@@ -74,6 +74,17 @@ fn collect_forest(mut commands: Commands, pending: Option<ResMut<PendingForest>>
 }
 
 impl Forest {
+    /// Where the trees stand within `radius` of `centre` (scene coordinates), for the game
+    /// that lives in the woods.
+    pub(crate) fn trees_near(&self, centre: Vec2, radius: f32) -> Vec<Vec2> {
+        self.tiles
+            .values()
+            .flatten()
+            .map(|tree| tree.transform.translation.xz())
+            .filter(|at| at.distance_squared(centre) < radius * radius)
+            .collect()
+    }
+
     fn new(
         seed: u64,
         masks: Clearance,

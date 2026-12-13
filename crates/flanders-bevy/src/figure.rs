@@ -1273,8 +1273,44 @@ impl Geo {
         self
     }
 
+    /// An ellipsoid of these half-sizes, pitched about x, centred at `at` (the browser's
+    /// icosahedron `detail` 0, 1 or 2 as a coarser or finer sphere).
+    pub(crate) fn ellipsoid(size: Vec3, hex: u32, at: Vec3, pitch: f32, detail: u32) -> Self {
+        let (segments, rings) = match detail {
+            0 => (6, 4),
+            1 => (10, 6),
+            _ => (14, 9),
+        };
+        Self::sphere(1.0, segments, rings, hex)
+            .scaled(size)
+            .turned(Quat::from_rotation_x(pitch))
+            .moved(at)
+    }
+
+    /// A five-sided tapering limb from `from` (radius `foot`) to `to` (radius `tip`).
+    pub(crate) fn taper(from: Vec3, to: Vec3, foot: f32, tip: f32, hex: u32) -> Self {
+        let axis = to - from;
+        Self::cylinder(tip, foot, axis.length(), 5, hex)
+            .turned(Quat::from_rotation_arc(Vec3::Y, axis.normalize_or(Vec3::Y)))
+            .moved(from.lerp(to, 0.5))
+    }
+
+    /// Recolours the vertices between `base` and `mark` by `amount(position)`, with faint
+    /// flecks (the browser's animal `coat`).
+    pub(crate) fn coat(mut self, base: u32, mark: u32, amount: impl Fn(Vec3) -> f32) -> Self {
+        let (light, dark) = (Vec4::from(linear(base)), Vec4::from(linear(mark)));
+        for (p, c) in self.positions.iter().zip(&mut self.colours) {
+            let p = Vec3::from(*p);
+            let flecks =
+                0.94 + 0.06 * (39.0 * p.x + 57.0 * p.y).cos() * (38.0 * p.z - 17.0 * p.y).sin();
+            let mixed = light.lerp(dark, amount(p).clamp(0.0, 1.0)) * flecks;
+            *c = [mixed.x, mixed.y, mixed.z, 1.0];
+        }
+        self
+    }
+
     /// Darkens (or lightens) the vertex colours by `f(position)`, as the browser's shadeVertices.
-    fn shaded(mut self, f: impl Fn(Vec3) -> f32) -> Self {
+    pub(crate) fn shaded(mut self, f: impl Fn(Vec3) -> f32) -> Self {
         for (p, c) in self.positions.iter().zip(&mut self.colours) {
             let k = f(Vec3::from(*p));
             c[0] *= k;
@@ -1305,7 +1341,7 @@ impl Geo {
     }
 
     #[cfg(test)]
-    fn bounds(&self) -> (Vec3, Vec3) {
+    pub(crate) fn bounds(&self) -> (Vec3, Vec3) {
         self.positions.iter().fold(
             (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
             |(lo, hi), p| (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p))),

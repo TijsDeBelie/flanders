@@ -54,6 +54,7 @@ mod village_report;
 mod villagers;
 mod walls;
 mod water;
+mod wildlife;
 
 use std::{
     env, fs,
@@ -642,6 +643,7 @@ fn run() -> Result<(), String> {
             birds::BirdsPlugin,
             figure::FigurePlugin,
             villagers::VillagersPlugin,
+            wildlife::WildlifePlugin,
             intro::IntroPlugin,
             pen::PenPlugin,
         ))
