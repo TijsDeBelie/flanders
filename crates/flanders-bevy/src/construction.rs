@@ -301,7 +301,7 @@ fn open_start_panel(
         return;
     }
     if panel == 23 {
-        // The showcase village, with every villager and soldier lined up inside the gate.
+        // The showcase village, with every villager and soldier lined up before the gate.
         let origin = scene.ground().origin();
         if let Some((missing, hall)) = session.showcase_village(origin) {
             if !missing.is_empty() {

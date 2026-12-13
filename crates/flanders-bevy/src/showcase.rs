@@ -80,9 +80,9 @@ const FLAT_RADIUS: u32 = 108;
 const HALF: f32 = 66.0;
 const BASTION: f32 = 12.0;
 const MOAT_Y: f32 = 84.0;
-/// How far south of the hall the lineup of villagers and soldiers stands: on the high
-/// street, just inside the gate.
-pub(crate) const LINEUP: f32 = 52.0;
+/// How far south of the hall the lineup of villagers and soldiers stands: on the open strip
+/// between the south wall and the moat, the wall behind them.
+pub(crate) const LINEUP: f32 = 76.0;
 /// The most road points the core takes at once, and the longest gap between two of them.
 const ROAD_GAP: f32 = 9.0;
 
