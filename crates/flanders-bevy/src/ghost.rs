@@ -91,12 +91,15 @@ fn setup(
     commands.insert_resource(GhostMaterials { model });
     commands.spawn((
         GhostRings,
-        Mesh3d(meshes.add(ring_mesh(&[], &|_| None))),
+        // A placeholder ring (hidden until used): an empty mesh would warn every frame.
+        Mesh3d(meshes.add(ring_mesh(&[(Vec2::ZERO, 1.0, [0.0; 4])], &|_| None))),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::WHITE,
             unlit: true,
             alpha_mode: AlphaMode::Blend,
             depth_bias: 40.0,
+            double_sided: true,
+            cull_mode: None,
             ..default()
         })),
         NotShadowCaster,
@@ -130,7 +133,7 @@ fn ring_mesh(rings: &[Ring], height: &dyn Fn(Vec2) -> Option<f32>) -> Mesh {
     let mut colours = Vec::new();
     let mut indices = Vec::new();
     for &(centre, radius, colour) in rings {
-        let width = (radius * 0.06).clamp(0.18, 0.5);
+        let width = (radius * 0.1).clamp(0.3, 0.8);
         let fallback = height(centre).unwrap_or(0.0);
         let start = positions.len() as u32;
         for step in 0..=STEPS {
@@ -146,6 +149,22 @@ fn ring_mesh(rings: &[Ring], height: &dyn Fn(Vec2) -> Option<f32>) -> Mesh {
         for step in 0..STEPS as u32 {
             let a = start + step * 2;
             indices.extend([a, a + 2, a + 1, a + 1, a + 2, a + 3]);
+        }
+        // The footprint itself, filled faintly, so the spot reads from far off as in the browser.
+        if colour != OBSTACLE_RING && colour != BRUSH_RING {
+            let middle = positions.len() as u32;
+            positions.push([centre.x, fallback + 0.12, centre.y]);
+            colours.push([colour[0], colour[1], colour[2], 0.3]);
+            for step in 0..=STEPS {
+                let angle = step as f32 / STEPS as f32 * std::f32::consts::TAU;
+                let point = centre + Vec2::from_angle(angle) * (radius - width * 0.5);
+                let y = height(point).unwrap_or(fallback) + 0.12;
+                positions.push([point.x, y, point.y]);
+                colours.push([colour[0], colour[1], colour[2], 0.18]);
+            }
+            for step in 0..STEPS as u32 {
+                indices.extend([middle, middle + 2 + step, middle + 1 + step]);
+            }
         }
     }
     let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
