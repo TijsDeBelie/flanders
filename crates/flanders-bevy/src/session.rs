@@ -621,6 +621,13 @@ impl Session {
         true
     }
 
+    /// Clear the trees and groves round the hall (a start panel's open ground).
+    pub(crate) fn clear_for_preview(&mut self, radius: i32) {
+        self.world.demo(0, radius, 0, 0);
+        self.ground_changed_everywhere();
+        self.revision += 1;
+    }
+
     /// A line for the toasts and the chronicle.
     pub(crate) fn tell(&mut self, text: String, tone: crate::news::Tone) {
         self.notes.push((text, tone, self.world.tick()));

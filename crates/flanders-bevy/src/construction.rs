@@ -317,6 +317,7 @@ fn open_start_panel(
     if panel == 26 {
         // One procession of every kind walking past the hall: caravans, envoys, heralds,
         // the wedding party and the Crown's soldiers.
+        session.clear_for_preview(110);
         let world = session.world();
         let flat = world.buildings_flat();
         let hall = Vec2::new(flat[2], flat[3]);
