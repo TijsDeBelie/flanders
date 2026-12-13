@@ -265,6 +265,7 @@ impl StartPanel {
             "figures",
             "showcase",
             "fire",
+            "animals",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -299,6 +300,17 @@ fn open_start_panel(
     }
     if panel >= 100 {
         session.preview_building(panel - 100);
+        return;
+    }
+    if panel == 25 {
+        // Sheep, cows, pigs and hens about the farms, pasture and sty of the preview village.
+        if let Some(at) = session.preview_animals()
+            && let Some(camera) = camera
+        {
+            camera
+                .into_inner()
+                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+        }
         return;
     }
     if panel == 24 {

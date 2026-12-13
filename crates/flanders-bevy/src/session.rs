@@ -1074,6 +1074,33 @@ impl Session {
             .is_some_and(|(index, _)| self.test_cheat(5, index as i32, 0))
     }
 
+    /// The `animals` start panel: the preview village with a pasture and a pigsty beside it.
+    /// Gives where the pasture stands, in scene coordinates.
+    pub(crate) fn preview_animals(&mut self) -> Option<Vec2> {
+        self.preview_village()?;
+        self.world.cheat(3, 0, 0);
+        let mut pasture = None;
+        for (kind, dx, dy) in [(45u8, -14, 26), (46, 2, 30)] {
+            for nudge in [0, 5, -5, 10, -10] {
+                let index = self.world.place(kind, dx + nudge, dy, 0);
+                if index >= 0 {
+                    if kind == 45 {
+                        pasture = Some(index as usize);
+                    }
+                    break;
+                }
+            }
+        }
+        for _ in 0..200 {
+            self.step();
+        }
+        self.revision += 1;
+        let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+        let flat = self.world.buildings_flat();
+        let i = pasture.unwrap_or(0) * 10;
+        Some(Vec2::new(flat[i + 2], flat[i + 3]) - origin)
+    }
+
     /// The `fire` start panel: a house of the preview village set alight and burning for a
     /// few seconds. Gives where it stands, in scene coordinates.
     pub(crate) fn preview_fire(&mut self) -> Option<Vec2> {
