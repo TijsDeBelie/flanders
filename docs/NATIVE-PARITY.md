@@ -67,6 +67,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Ruins: charred rubble where buildings stood (merged per material, as the browser's), click to select, the ruin's page with Rebuild and its cost.
 - [x] Full details as `updateSelection`: category and tier eyebrow, tier name, description, condition bar (red when low or burning), garrison (+, −, Fill, Empty), gate doors, field soil and modes, smokehouse, workers (−, +, Auto, Pause, Same for all), status and production cycle bar, residents, road warning, Repair and Upgrade sections with costs (short resources in red), Demolish with the refund.
 - [~] Rally point (done: barracks and castle, set on the ground or back to the default). Still to do: manor, bishop, fief, supply, upgrade gains table, design options, crossbowmen on walls, wall tools, roads panel, embassy.
+- [x] The barracks' lord: "A lord to lead you" (150 coins), then the lord's name, level and experience.
 - [x] Town hall: the realm (decrees, title, charters, focus, pay), as in `realmHtml()` (manor and crown cards stay on the Realm pane).
 
 ## Dialogs and screens

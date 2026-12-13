@@ -1771,6 +1771,24 @@ impl Session {
         }
     }
 
+    /// Takes a lord into service (main.ts `hero`).
+    pub(crate) fn hire_lord(&mut self) {
+        use crate::news::Tone;
+        match self.world.hero_hire() {
+            0 => {
+                self.record(json!({"op":"hero"}));
+                self.revision += 1;
+                self.tell(
+                    format!("{} enters the village's service.", self.world.hero_name()),
+                    Tone::Good,
+                );
+            }
+            -6 => self.tell("Not enough coin (150).".to_string(), Tone::Bad),
+            -4 => self.tell("You already have a lord.".to_string(), Tone::Bad),
+            _ => self.tell("Cannot do that.".to_string(), Tone::Bad),
+        }
+    }
+
     /// The village's flag (its `style`), or the default when none was chosen.
     pub(crate) fn flag(&self) -> crate::flag::Flag {
         crate::flag::Flag::unpack(self.world.style()).unwrap_or(crate::flag::DEFAULT)

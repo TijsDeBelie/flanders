@@ -604,6 +604,8 @@ enum Action {
     Villagers,
     /// Choose the rally point of the barracks (0) or the castle (1) on the ground.
     Rally(u8),
+    /// Take a lord into the barracks' service (main.ts `hero`).
+    HireLord,
     /// Its rally point back to the default.
     RallyReset(u8),
     /// While away: the village waits (false) or the steward minds it (true).
@@ -1622,6 +1624,7 @@ fn input(
                 };
             }
             Some(Action::Rally(which)) => session.pick_rally(*which),
+            Some(Action::HireLord) => session.hire_lord(),
             Some(Action::RallyReset(which)) => session.reset_rally(*which),
             Some(Action::Villagers) => {
                 menu.sections[ledger::Section::Villagers as usize] = true;

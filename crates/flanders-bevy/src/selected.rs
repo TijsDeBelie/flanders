@@ -121,6 +121,8 @@ pub(super) struct Facts {
     rally: Option<(u8, i32, i32, bool)>,
     /// The Library's studies.
     library: Option<Vec<super::army_menu::LibraryRow>>,
+    /// The barracks' lord: none yet, or (name, `hero_flat`).
+    hero: Option<Option<(String, Vec<u32>)>>,
 }
 
 fn costs(flat: &[i32], stocks: &[i32]) -> Vec<(usize, i32, bool)> {
@@ -202,6 +204,10 @@ fn gather(
             (realm, focus)
         }),
         library: None,
+        hero: (kind == BARRACKS).then(|| {
+            let hero = world.hero_flat();
+            (hero.len() >= 4).then(|| (world.hero_name(), hero))
+        }),
         rally: match (kind, tier) {
             (BARRACKS, _) => Some(0),
             (TOWN_HALL, 3..) => Some(1),
@@ -472,6 +478,30 @@ pub(super) fn update_details(
         }
         if let Some((realm, focus)) = &facts.realm {
             realm_page(body, &fonts, realm, focus.as_ref());
+        }
+        if let Some(hero) = &facts.hero {
+            match hero {
+                Some((name, h)) => {
+                    heading(body, &fonts, name);
+                    let xp = if h[3] > 0 { format!("{} / {}", h[2], h[3]) } else { h[2].to_string() };
+                    muted(body, &format!("Level {} lord · {xp} experience", h[1]));
+                    muted(
+                        body,
+                        "Defenders hit harder and break less easily under a lord. He learns with every defence won, and may fall in a defeat.",
+                    );
+                }
+                None => {
+                    heading(body, &fonts, "A lord to lead you");
+                    muted(
+                        body,
+                        "A lord or lady in command makes every defender hit harder and keeps them from breaking. 150 coins.",
+                    );
+                    let afford = session_stocks.get(8).copied().unwrap_or(0) >= 150;
+                    button_row(body, |row| {
+                        act(row, "Take a lord into service", afford.then_some(Action::HireLord), true);
+                    });
+                }
+            }
         }
         if let Some((which, x, y, mine)) = facts.rally {
             heading(body, &fonts, "Rally point");
