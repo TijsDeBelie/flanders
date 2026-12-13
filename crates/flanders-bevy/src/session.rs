@@ -1135,6 +1135,21 @@ impl Session {
     }
 
     /// Selects the first building of a kind and gives where it stands, in scene coordinates.
+    /// Selects the best building of `kind` (the highest tier), as main.ts `openLibrary`.
+    pub(crate) fn select_best(&mut self, kind: u8) -> Option<Vec2> {
+        let key = self
+            .world
+            .buildings_flat()
+            .chunks_exact(10)
+            .filter(|b| b[0] as u8 == kind)
+            .max_by(|a, b| a[1].total_cmp(&b[1]))
+            .map(BuildingKey::of)?;
+        self.selected = Some(key);
+        self.ruin = None;
+        self.building_notice = "";
+        Some(key.at - Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32))
+    }
+
     pub(crate) fn select_first(&mut self, kind: u8) -> Option<Vec2> {
         let key = self
             .world

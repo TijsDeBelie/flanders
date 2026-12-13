@@ -569,6 +569,8 @@ enum Action {
     Garrison(selected::GarrisonOrder),
     /// The steward's "Find a ruin".
     FindRuin,
+    /// The Military pane's "Open the Library": select the best library and look at it.
+    OpenLibrary,
     Repair,
     ToggleGate,
     Workers(WorkerOrder),
@@ -1552,6 +1554,25 @@ fn input(
             Some(Action::Repair) => session.repair_building(),
             Some(Action::Rebuild) => session.rebuild_ruin(),
             Some(Action::Garrison(order)) => session.set_garrison(*order),
+            Some(Action::OpenLibrary) => {
+                let Some(at) = session.select_best(51) else {
+                    session.tell(
+                        "Build a Library first: every study is made there.".into(),
+                        crate::news::Tone::Info,
+                    );
+                    return;
+                };
+                if let Some(camera) = camera {
+                    let y = scene
+                        .ground()
+                        .height(at)
+                        .unwrap_or(scene.centre_height())
+                        .max(0.0);
+                    camera.into_inner().recenter(Vec3::new(at.x, y, at.y));
+                }
+                menu.show(Pane::Selected, session);
+                return;
+            }
             Some(Action::FindRuin) => {
                 if let Some(at) = session.select_recovery_ruin()
                     && let Some(camera) = camera

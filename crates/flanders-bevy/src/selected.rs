@@ -36,6 +36,7 @@ const KEEP: u8 = 26;
 const FIELD: u8 = 1;
 const GATE: u8 = 22;
 const TOWN_HALL: u8 = 15;
+const LIBRARY: u8 = 51;
 
 /// Tower and keep garrison orders, as the browser's `gar+`, `gar-`, `garfill`, `garempty`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -115,6 +116,8 @@ pub(super) struct Facts {
     notice: &'static str,
     /// The town hall's realm: `realm_flat`, and the focus in force (name, effect).
     realm: Option<(Vec<i32>, Option<(String, String)>)>,
+    /// The Library's studies.
+    library: Option<Vec<super::army_menu::LibraryRow>>,
 }
 
 fn costs(flat: &[i32], stocks: &[i32]) -> Vec<(usize, i32, bool)> {
@@ -195,6 +198,7 @@ fn gather(
                 .map(|(name, effect)| (name.to_string(), effect.to_string()));
             (realm, focus)
         }),
+        library: None,
     })
 }
 
@@ -273,9 +277,12 @@ pub(super) fn update_details(
     for mut bar in &mut cycle_bars {
         bar.width = Val::Percent(progress);
     }
-    let Some(facts) = gather(&session, &choices, index, tier, definition.max_tier) else {
+    let Some(mut facts) = gather(&session, &choices, index, tier, definition.max_tier) else {
         return;
     };
+    if facts.kind == LIBRARY {
+        facts.library = Some(menu.army.library_rows(session.world()));
+    }
     if seen.as_ref() == Some(&facts) && node.display == Display::Flex {
         return;
     }
@@ -285,6 +292,7 @@ pub(super) fn update_details(
     let description = definition.desc.clone();
     let (cycle, jobs, housing) = (definition.cycle, definition.jobs, definition.housing);
     let icons = atlas.0.clone();
+    let session_stocks = session.world().stocks();
     let page = facts.clone();
     *seen = Some(facts);
     commands.entity(entity).with_children(|body| {
@@ -453,6 +461,9 @@ pub(super) fn update_details(
         if let Some((realm, focus)) = &facts.realm {
             realm_page(body, &fonts, realm, focus.as_ref());
         }
+        if let Some(rows) = &facts.library {
+            library_page(body, &fonts, &icons, rows, &session_stocks);
+        }
         if cycle > 0 && !facts.road {
             body.spawn((
                 Text::new("No road to the castle: this workplace works at half pace. Lay a road from its ring to the castle."),
@@ -503,6 +514,62 @@ pub(super) fn update_details(
             muted(body, facts.notice);
         }
     });
+}
+
+/// The Library's page (main.ts `libraryHtml`): every study, the village's and the army's, with
+/// what it costs and what it still needs.
+fn library_page(
+    body: &mut ChildSpawnerCommands,
+    fonts: &UiFonts,
+    icons: &Handle<Image>,
+    rows: &[super::army_menu::LibraryRow],
+    stocks: &[i32],
+) {
+    muted(
+        body,
+        "Every study of the village is made here, the armoury's too. A better library opens deeper ones.",
+    );
+    for (title, army) in [("For the village", false), ("For the army", true)] {
+        let list: Vec<_> = rows.iter().filter(|row| row.army == army).collect();
+        if list.is_empty() {
+            continue;
+        }
+        heading(body, fonts, title);
+        for row in list {
+            body.spawn((
+                Text::new(if row.done {
+                    format!("{} · studied", row.name)
+                } else {
+                    row.name.clone()
+                }),
+                TextFont::from_font_size(15.5).with_font(fonts.roman.clone()),
+                TextColor(if row.done {
+                    ledger::INK_SOFT
+                } else {
+                    PAPER_INK
+                }),
+            ));
+            muted(body, &row.desc);
+            if row.done {
+                continue;
+            }
+            let cost: Vec<_> = row
+                .cost
+                .iter()
+                .map(|&(r, n)| (r, n, stocks.get(r).copied().unwrap_or(0) >= n))
+                .collect();
+            cost_row(body, icons, &cost);
+            let ready = row.lock.is_empty();
+            button_row(body, |line| {
+                act(
+                    line,
+                    if ready { "Study" } else { &row.lock },
+                    ready.then_some(Action::Army(super::army_menu::ArmyAction::Study(row.id))),
+                    ready,
+                );
+            });
+        }
+    }
 }
 
 const TITLES: [&str; 4] = ["Lord", "Baron", "Count", "Duke"];

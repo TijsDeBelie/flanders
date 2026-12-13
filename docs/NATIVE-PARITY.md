@@ -37,7 +37,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Stats row with veterans, troops in training and away; field armies listed with their troops (click to select), Tab selects the next army.
 - [x] Allow automatic bridge shortcuts (toggle).
 - [x] Muster box: per troop counts (−5 − + +5), Muster, Everyone (F).
-- [~] Army studies at the Library with their locks and costs (Study buttons in the Military pane). Missing: the Library's own Selected page with the village's studies, Open the Library button.
+- [x] Army studies at the Library with their locks and costs (Study buttons in the Military pane), the Library's own Selected page (village and army studies), Open the Library button.
 - [ ] Split the army dialog (by count, by pace: T), merge (J).
 - [x] Wild places: send an army in (native since f7c13ad).
 - [ ] Join-up orders (march to join another army).
@@ -66,7 +66,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Figure surfaces: a woven cloth texture on Low and Medium; on High and Ultra Poly Haven's linen, wool, leather and iron (`figure-*` sets of `web/tools/bevy-textures.mjs`) with normal and roughness maps.
 - [x] Ruins: charred rubble where buildings stood (merged per material, as the browser's), click to select, the ruin's page with Rebuild and its cost.
 - [x] Full details as `updateSelection`: category and tier eyebrow, tier name, description, condition bar (red when low or burning), garrison (+, −, Fill, Empty), gate doors, field soil and modes, smokehouse, workers (−, +, Auto, Pause, Same for all), status and production cycle bar, residents, road warning, Repair and Upgrade sections with costs (short resources in red), Demolish with the refund.
-- [ ] Rally point, research at the Library, manor, bishop, fief, supply, upgrade gains table, design options, crossbowmen on walls, wall tools, roads panel, embassy.
+- [ ] Rally point, manor, bishop, fief, supply, upgrade gains table, design options, crossbowmen on walls, wall tools, roads panel, embassy.
 - [x] Town hall: the realm (decrees, title, charters, focus, pay), as in `realmHtml()` (manor and crown cards stay on the Realm pane).
 
 ## Dialogs and screens

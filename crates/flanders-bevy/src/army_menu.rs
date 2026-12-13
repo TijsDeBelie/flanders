@@ -62,6 +62,19 @@ fn study_state(
     ("Ready to study at the Library".into(), true)
 }
 
+/// A line of the Library's page: a study, what it costs, and what it still needs.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct LibraryRow {
+    pub(super) id: u8,
+    pub(super) name: String,
+    pub(super) desc: String,
+    pub(super) cost: Vec<(usize, i32)>,
+    pub(super) done: bool,
+    /// '' when it can be made now, else what it needs (research.ts `studyLock`).
+    pub(super) lock: String,
+    pub(super) army: bool,
+}
+
 #[derive(Deserialize)]
 struct Unit {
     id: u8,
@@ -105,6 +118,34 @@ impl ArmyMenu {
             .find(|id| self.selected.is_none_or(|old| *id > old))
             .or_else(|| armies.first().copied());
         self.notice = "";
+    }
+
+    /// Every study of the village for the Library's page (main.ts `libraryHtml`).
+    pub(super) fn library_rows(&self, world: &game_core::World) -> Vec<LibraryRow> {
+        let library = world
+            .buildings_flat()
+            .chunks_exact(10)
+            .filter(|b| b[0] as u8 == LIBRARY)
+            .map(|b| b[1] as i32)
+            .max()
+            .unwrap_or(-1);
+        let (tech, stocks) = (world.military_tech(), world.stocks());
+        self.studies
+            .iter()
+            .map(|s| {
+                let done = tech & (1 << s.id) != 0;
+                let (line, ready) = study_state(s, &self.studies, tech, library, &stocks);
+                LibraryRow {
+                    id: s.id,
+                    name: s.name.clone(),
+                    desc: s.desc.clone(),
+                    cost: s.cost.clone(),
+                    done,
+                    lock: if ready || done { String::new() } else { line },
+                    army: s.id < 8 || ARMY_STUDIES.contains(&s.name.as_str()),
+                }
+            })
+            .collect()
     }
 
     pub(super) fn apply(&mut self, session: &mut Session, order: ArmyAction) {
@@ -383,6 +424,9 @@ pub(super) fn layout(
             });
             subheading(panel, fonts, "Army studies");
             muted(panel, "Armour, weapons and drill are studied at the Library.");
+            panel
+                .spawn(Node { flex_direction: FlexDirection::Column, ..default() })
+                .with_children(|row| button(row, "Open the Library".into(), Action::OpenLibrary));
             for study in army
                 .studies
                 .iter()
