@@ -21,6 +21,13 @@ pub(crate) struct BattleControls {
     screen: bool,
 }
 
+impl BattleControls {
+    /// Opens the command screen (the start panel `battle`, for captures).
+    pub(crate) fn open_screen(&mut self) {
+        self.screen = true;
+    }
+}
+
 impl Default for BattleControls {
     fn default() -> Self {
         Self {
@@ -413,16 +420,18 @@ fn command_screen(
     mut battle: ResMut<BattleControls>,
     screen: Option<Single<(Entity, &mut Node), With<CommandScreen>>>,
     time: Res<Time>,
-    mut seen: Local<(f32, Vec<i32>)>,
+    mut seen: Local<(f32, Vec<i32>, bool)>,
 ) {
     let (Some(session), Some(screen)) = (session, screen) else {
         return;
     };
     let (entity, mut node) = screen.into_inner();
+    // The view closes when the battle ends.
     let active = session.world().battle_active();
-    if !active && battle.screen {
+    if seen.2 && !active && battle.screen {
         battle.screen = false;
     }
+    seen.2 = active;
     let display = if battle.screen {
         Display::Flex
     } else {

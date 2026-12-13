@@ -269,6 +269,7 @@ impl StartPanel {
             "road",
             "photo",
             "villagers",
+            "battle",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -286,9 +287,10 @@ fn open_start_panel(
     mut layers: ResMut<crate::map_layers::Layers>,
     mut confirm: ResMut<crate::confirm::Confirm>,
     mut intro: ResMut<crate::intro::Intro>,
-    (mut travellers, mut photo): (
+    (mut travellers, mut photo, mut battle): (
         ResMut<crate::travellers::Travellers>,
         ResMut<crate::photo::Photo>,
+        ResMut<crate::battle_controls::BattleControls>,
     ),
     session: Option<NonSendMut<Session>>,
     (camera, scene): (Option<Single<&mut Orbit, With<Camera3d>>>, Res<WorldScene>),
@@ -307,6 +309,12 @@ fn open_start_panel(
     }
     if panel >= 100 {
         session.preview_building(panel - 100);
+        return;
+    }
+    if panel == 29 {
+        // A raid on the village and the command screen over it.
+        session.test_cheat(4, 200, 700);
+        battle.open_screen();
         return;
     }
     if panel == 27 {
