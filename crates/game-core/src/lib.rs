@@ -1266,6 +1266,7 @@ impl World {
     }
 
     /// Is a straight leg of a route over dry, ordinary ground (not water and not a drawbridge deck)?
+    #[cfg(test)]
     pub(crate) fn leg_is_dry(&self, a: (f32, f32), b: (f32, f32)) -> bool { self.leg_is_dry_in(&self.decks(), a, b) }
 
     /// `leg_is_dry` against decks already gathered with `decks()`: the road rebuild asks about thousands of legs, and must not walk the whole building list for every sample point.

@@ -265,7 +265,7 @@ impl FoeGrid {
         let c = Self::key(from.0, from.1);
         let reach = (c.0 - self.lo.0).abs().max((self.hi.0 - c.0).abs()).max((c.1 - self.lo.1).abs()).max((self.hi.1 - c.1).abs());
         let (lo, hi) = (self.lo, self.hi);
-        let mut look = |cell: (i32, i32), best: &mut usize, bd: &mut f32| {
+        let look = |cell: (i32, i32), best: &mut usize, bd: &mut f32| {
             if cell.0 < lo.0 || cell.0 > hi.0 || cell.1 < lo.1 || cell.1 > hi.1 { return; }   // (no one was ever put outside the box: nothing to look up)
             let Some(v) = self.bins.get(&cell) else { return };
             for &q in v {
@@ -1283,6 +1283,7 @@ impl World {
 
     /// Move an attacker one step. Walls, fences and gates stop it (it may only move away from them). A moat or river does not: raiders wade or float across on rafts and ladders laid
     /// over the water, but only at a crawl (see WADE_SPEED), unable to fight, and hit twice as hard. A bridge or lowered drawbridge is a dry way over. Returns what stopped it.
+    #[cfg(test)]
     pub(crate) fn attacker_step(b: &mut Battle, i: usize, mx: f32, my: f32, step: f32, bars: &[(usize, f32, f32, f32, u8)], wet: &[(f32, f32, f32)], seed: u64, felled: &mut Vec<[f32; 3]>) -> Option<Block> {
         Self::attacker_step_memo(b, i, mx, my, step, bars, wet, seed, felled, None)
     }

@@ -181,6 +181,7 @@ pub fn road_resurface_cost(from: u8, to: u8) -> Vec<Amount> {
 pub fn road_option_cost() -> Vec<Amount> { vec![(PL, 1), (ST, 1)] }
 
 /// Option bits 0-3 are open from the start of the game; bits 4-7 are the second tier, unlocked by the building's own tier (the `Opt` third field, 2 or 3).
+#[cfg(test)]
 pub const OPT_BITS: usize = 8;
 /// First bit of the second tier of options.
 pub const TIER2_BIT: u8 = 4;
