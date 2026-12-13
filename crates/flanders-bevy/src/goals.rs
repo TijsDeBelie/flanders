@@ -51,7 +51,7 @@ pub(crate) const GOALS: [Goal; 17] = [
         "Your people need grain: food first, then homes",
         |c| c.n(1) >= 1,
     ),
-    ("Build 2 houses", "Press B and choose a house", |c| {
+    ("Build 2 houses", "Press 1 and click the ground", |c| {
         c.n(0) >= 2
     }),
     (

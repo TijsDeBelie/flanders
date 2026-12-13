@@ -279,7 +279,7 @@ const KEYS: &[(&str, &str)] = &[
     ("B", "Build pane (again to fold the ledger)"),
     ("G", "Realm pane"),
     ("P", "Embassy: rivals, trade and war"),
-    ("1 2 3 4", "House, farm, storehouse, well"),
+    ("1 … 9", "The buildings in the order of the Build pane"),
     ("R", "Rotate the building (widen a road)"),
     ("[  ]", "Brush size"),
     ("PgUp / PgDn, Home", "Levelling height, automatic height"),

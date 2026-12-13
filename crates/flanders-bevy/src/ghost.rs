@@ -186,6 +186,8 @@ struct Shown {
     brush: Option<i32>,
     code: i32,
     revision: u64,
+    stroke: Option<Vec<i32>>,
+    shape: crate::pen::Shape,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -207,6 +209,7 @@ fn update_ghost(
         (&mut Text, &mut Node, &mut Visibility),
         (With<GhostNote>, Without<GhostRings>, Without<GhostModel>),
     >,
+    (pen, keys): (Res<crate::pen::Pen>, Res<ButtonInput<KeyCode>>),
     mut shown: Local<Option<Shown>>,
 ) {
     let (ring_mesh_handle, mut ring_visibility) = rings.into_inner();
@@ -241,12 +244,23 @@ fn update_ghost(
     let cell = (at + 0.5).floor().as_ivec2();
     let world = session.world();
     let code = placing.map_or(0, |(kind, _)| world.can_place(kind, cell.x, cell.y));
+    // A pen stroke under way: every piece it would lay.
+    let free = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    let pen_kind = placing.filter(|(kind, _)| crate::pen::spacing(*kind).is_some());
+    let stroke = pen_kind
+        .and_then(|(kind, rotation)| {
+            let (corners, closed) = pen.outline(at, free)?;
+            Some(crate::pen::pieces(kind, rotation, &corners, closed))
+        })
+        .filter(|pieces| !pieces.is_empty());
     let state = Shown {
         cell,
         kind: placing,
         brush,
         code,
         revision: session.revision(),
+        stroke: stroke.clone(),
+        shape: pen.shape,
     };
     node.left = Val::Px(cursor.x + 18.0);
     node.top = Val::Px(cursor.y + 16.0);
@@ -258,6 +272,32 @@ fn update_ghost(
     let centre = cell.as_vec2();
     let mut ring_list: Vec<Ring> = Vec::new();
     match placing {
+        Some((kind, _)) if let Some(pieces) = &stroke => {
+            for (entity, ..) in &models {
+                commands.entity(entity).despawn();
+            }
+            let codes = world.place_batch_check(pieces);
+            let radius = footprint_of(kind, 0).clamp(0.8, 3.0);
+            let mut good = 0;
+            for (piece, code) in pieces.chunks_exact(4).zip(&codes) {
+                good += usize::from(*code == 0);
+                ring_list.push((
+                    Vec2::new(piece[1] as f32, piece[2] as f32),
+                    radius,
+                    if *code == 0 { OK_RING } else { BAD_RING },
+                ));
+            }
+            let action = if pen.shape == crate::pen::Shape::Path {
+                "double-click or Enter to build"
+            } else {
+                "release to build"
+            };
+            text.0 = format!(
+                "{good} of {} pieces can be laid · {action} · Alt = any angle",
+                codes.len()
+            );
+            *note_visibility = Visibility::Inherited;
+        }
         Some((kind, rotation)) => {
             let ok = code >= 0;
             ring_list.push((
@@ -304,7 +344,9 @@ fn update_ghost(
                     &mut meshes,
                 );
             }
-            text.0 = if ok {
+            text.0 = if ok && pen_kind.is_some() {
+                format!("{}: {}", pen.shape.label(), pen.shape.hint())
+            } else if ok {
                 if matches!(kind, 24 | 38) {
                     "Click to build".into()
                 } else {

@@ -15,7 +15,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 
 | Browser | Native now | To do |
 |---|---|---|
-| Top bar: brand with day and season, feudal dues, treasury, vitals (villagers, soldiers, sick, happiness, workforce), speed, Home, battle bell, Online, Help, Settings | Brand, treasury, speed, Home | Vitals pills, feudal dues line, bell, Online (Play together), Help, Settings buttons |
+| Top bar: brand with day, season and clock, feudal dues, treasury, vitals (villagers, soldiers, sick, happiness, workforce), speed, Home, battle bell, Online, Help, Settings | Brand with day, season and clock; treasury; vitals with workforce; speed, Home, Play together, Settings; ? help | Feudal dues line, battle bell, player count on the Online button |
 | Right-hand ledger with tabs Build, Military, Village, Stock, Selected; H hides it | Done: one ledger, open beside the game, tabs Build, Military, Village, Stock, Realm, › folds it, ‹ brings it back; Embassy from the Village pane and P | Selected tab; H key (native H is a battle order) |
 | Minimap card "REALM", click to travel, N hides; Map / Reach / Deposits buttons | Done: REALM card, click the caption to fold it, Map / Reach / Deposits buttons | N |
 | Full-screen world map (M) | Done: the village map large, click to travel, Esc closes | Neighbouring islands on it |
@@ -28,6 +28,8 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 ### Build
 - [x] Categories, search, cards with costs, R rotates, Esc cancels, line strokes, levelling, planting.
 - [x] Placement ghost: see-through building, ground ring green or red, rings on what is in the way, reason beside the pointer; brush reach ring.
+- [x] The pen: Line, Path, Rectangle, Square, Circle, Ellipse, Triangle, Hexagon, Octagon for walls, fences, moats, rivers and rows of houses, farms and gardens, with every piece previewed green or red.
+- [x] Number keys 1 … 9 and their badges on the cards.
 - [ ] "/" focuses the search; result count; empty state with "Search all categories".
 
 ### Military (browser `pane-army`)
@@ -87,6 +89,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 | Zoom | + − | wheel |
 | Rotate building | R | R |
 | Search buildings | / | |
+| Choose a building | 1 … 9 (catalog order) | 1 … 9 (catalog order, badges on the cards) |
 | Pen finish / undo | Enter / Backspace | Enter / Backspace |
 | Cancel / pause | Esc / Space | Esc / Space (N steps one tick while paused) |
 | Deposits / coverage | V / C | V / C (V is fall back during a battle) |

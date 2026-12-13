@@ -1008,15 +1008,12 @@ impl Session {
         }
     }
 
-    fn place_stroke(
-        &mut self,
-        build: BuildSelection,
-        start: Vec2,
-        end: Vec2,
-        spacing: f64,
-        free: bool,
-    ) {
-        let pieces = build_line(build, start, end, spacing, free);
+    /// Lays a pen stroke (`pen::pieces`) as one batch.
+    fn place_pieces(&mut self, build: BuildSelection, points: &[Vec2], closed: bool) {
+        let pieces = crate::pen::pieces(build.kind, build.rotation, points, closed);
+        if pieces.is_empty() {
+            return;
+        }
         let results = self.world.place_batch(&pieces);
         self.placement_result = results.iter().copied().max();
         if self.placement_result.is_some_and(|result| result >= 0) {
@@ -1267,64 +1264,6 @@ struct BuildSelection {
     rotation: u8,
 }
 
-fn line_spacing(kind: u8) -> Option<f64> {
-    match kind {
-        2 => Some(6.0),
-        21 | 24 | 32 => Some(4.0),
-        _ => None,
-    }
-}
-
-fn build_line(build: BuildSelection, start: Vec2, end: Vec2, spacing: f64, free: bool) -> Vec<i32> {
-    let start = start.as_dvec2();
-    let delta = end.as_dvec2() - start;
-    let length = delta.length();
-    let angle = std::f64::consts::FRAC_PI_4;
-    let heading = delta.y.atan2(delta.x);
-    let round = |value: f64| (value + 0.5).floor();
-    let heading = if free {
-        heading
-    } else {
-        round(heading / angle) * angle
-    };
-    let rotation = if build.kind == 24 {
-        i32::from(build.rotation)
-    } else {
-        (round(-heading / angle) as i32).rem_euclid(8)
-    };
-    let direction = bevy::math::DVec2::from_angle(heading);
-    let count = ((length + 0.000001) / spacing).floor() as usize;
-    let mut pieces = Vec::new();
-    for i in 0..=count.min(399) {
-        let at = if i == count && length > 0.000001 && length - spacing * i as f64 <= spacing * 0.25
-        {
-            length
-        } else {
-            spacing * i as f64
-        };
-        let point = start + direction * at;
-        let piece = [
-            i32::from(build.kind),
-            round(point.x) as i32,
-            round(point.y) as i32,
-            rotation,
-        ];
-        if !pieces.ends_with(&piece) {
-            pieces.extend(piece);
-        }
-    }
-    if pieces.len() < 1600 && length - spacing * count as f64 > spacing * 0.25 {
-        let point = start + direction * length;
-        pieces.extend([
-            i32::from(build.kind),
-            round(point.x) as i32,
-            round(point.y) as i32,
-            rotation,
-        ]);
-    }
-    pieces
-}
-
 /// Why a building cannot go where it was tried (`World::can_place` and `place` codes below zero).
 pub(crate) fn refusal(kind: u8, code: i32) -> &'static str {
     match code {
@@ -1344,13 +1283,6 @@ pub(crate) fn refusal(kind: u8, code: i32) -> &'static str {
         -104 => "Building is paused during battle",
         _ => "Cannot build here",
     }
-}
-
-#[derive(Clone, Copy)]
-struct PendingStroke {
-    build: BuildSelection,
-    ground: Vec2,
-    cursor: Vec2,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1444,25 +1376,46 @@ fn build_controls(
     mut menu: ResMut<crate::construction::ConstructionMenu>,
     battle: Res<crate::battle_controls::BattleControls>,
     session: Option<NonSendMut<Session>>,
-    mut stroke: Local<Option<PendingStroke>>,
+    mut pen: ResMut<crate::pen::Pen>,
+    time: Res<Time<Real>>,
 ) {
     let Some(mut session) = session else { return };
     if help.captures_input() || menu.captures_input() || !session.is_village() {
-        *stroke = None;
+        pen.start = None;
         return;
     }
-    for (key, kind) in [
-        (KeyCode::Digit1, 0),
-        (KeyCode::Digit2, 1),
-        (KeyCode::Digit3, 25),
-        (KeyCode::Digit4, 16),
-    ] {
-        if keys.just_pressed(key) {
+    let drawing = session
+        .build
+        .filter(|build| crate::pen::spacing(build.kind).is_some());
+    if drawing.is_none() && (pen.start.is_some() || !pen.path.is_empty()) {
+        pen.reset();
+    }
+    // 1..9 choose the buildings in catalog order, as in the browser (the cards show the key).
+    for (n, key) in [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if keys.just_pressed(key)
+            && let Some(kind) = menu.hotkey_kind(n + 1)
+        {
             session.choose_building(kind);
         }
     }
-    if keys.just_pressed(KeyCode::Escape) {
-        *stroke = None;
+    // Esc first lets go of a path being drawn, then of the building.
+    if keys.just_pressed(KeyCode::Escape) && !pen.path.is_empty() {
+        pen.reset();
+    } else if keys.just_pressed(KeyCode::Escape) {
+        pen.reset();
         session.build = None;
         session.brush = None;
         session.placement_result = None;
@@ -1497,8 +1450,21 @@ fn build_controls(
         };
         brush.radius = (brush.radius + delta).clamp(minimum, maximum);
     }
+    let free = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    if let Some(build) = drawing
+        && pen.shape == crate::pen::Shape::Path
+    {
+        if keys.just_pressed(KeyCode::Enter) && pen.path.len() >= 2 {
+            let corners = std::mem::take(&mut pen.path);
+            session.place_pieces(build, &corners, false);
+            pen.reset();
+        }
+        if keys.just_pressed(KeyCode::Backspace) {
+            pen.path.pop();
+        }
+    }
     let released = if !mouse.pressed(MouseButton::Left) {
-        stroke.take()
+        pen.start.take()
     } else {
         None
     };
@@ -1511,41 +1477,65 @@ fn build_controls(
         let ray = camera.0.viewport_to_world(camera.1, cursor).ok()?;
         Some((cursor, scene.ground().pick(ray)?, ray))
     };
-    if let Some((cursor, at, ray)) = pick() {
-        if let Some(pending) = released
-            && session.build == Some(pending.build)
+    let Some((cursor, at, ray)) = pick() else {
+        return;
+    };
+    if let Some((start, start_cursor)) = released
+        && let Some(build) = drawing
+    {
+        // A drag lays the line or figure; a click lays one piece (a figure needs a drag).
+        if cursor.distance_squared(start_cursor) > 64.0 {
+            pen.start = Some((start, start_cursor));
+            if let Some((corners, closed)) = pen.outline(at, free) {
+                session.place_pieces(build, &corners, closed);
+            }
+            pen.start = None;
+        } else if !pen.shape.is_figure() {
+            session.place(start, build);
+        }
+        return;
+    }
+    if !pressed {
+        return;
+    }
+    if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        menu.order_march(&mut session, at + scene.ground().origin());
+    } else if let Some(build) = drawing {
+        if pen.shape != crate::pen::Shape::Path {
+            pen.start = Some((at, cursor));
+            return;
+        }
+        // A click adds a corner; a click on the first corner closes the path and builds it, and a
+        // quick second click on the last corner builds it open.
+        let now = time.elapsed_secs_f64();
+        if crate::pen::closes_path(&pen.path, at, crate::pen::CLOSE_WITHIN) {
+            let corners = std::mem::take(&mut pen.path);
+            session.place_pieces(build, &corners, true);
+            pen.reset();
+            return;
+        }
+        if let Some((when, last)) = pen.last_click
+            && now - when < 0.4
+            && last.distance(at) < 2.5
+            && pen.path.len() >= 2
         {
-            if cursor.distance_squared(pending.cursor) > 64.0
-                && let Some(spacing) = line_spacing(pending.build.kind)
-            {
-                let free = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-                session.place_stroke(pending.build, pending.ground, at, spacing, free);
-            } else {
-                session.place(at, pending.build);
-            }
+            let corners = std::mem::take(&mut pen.path);
+            session.place_pieces(build, &corners, false);
+            pen.reset();
             return;
         }
-        if !pressed {
-            return;
-        }
-        if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-            menu.order_march(&mut session, at + scene.ground().origin());
-        } else if let Some(build) = session.build {
-            // Placement orders are relative to the village, while building records are absolute.
-            if line_spacing(build.kind).is_some() && mouse.pressed(MouseButton::Left) {
-                *stroke = Some(PendingStroke {
-                    build,
-                    ground: at,
-                    cursor,
-                });
-            } else {
-                session.place(at, build);
-            }
-        } else if let Some(brush) = session.brush {
-            session.apply_brush(at, brush);
-        } else {
-            session.select_building(at + scene.ground().origin(), ray, scene.ground().origin());
-        }
+        let corner = match pen.path.last() {
+            Some(&last) if !free => crate::pen::snap45(last, at),
+            _ => at,
+        };
+        pen.path.push(corner);
+        pen.last_click = Some((now, at));
+    } else if let Some(build) = session.build {
+        session.place(at, build);
+    } else if let Some(brush) = session.brush {
+        session.apply_brush(at, brush);
+    } else {
+        session.select_building(at + scene.ground().origin(), ray, scene.ground().origin());
     }
 }
 
@@ -1724,8 +1714,8 @@ fn update_title(
             };
             let guide = if build.kind == 38 {
                 "Click near water to build"
-            } else if line_spacing(build.kind).is_some() {
-                "Click for one · Drag a line · Alt any angle"
+            } else if crate::pen::spacing(build.kind).is_some() {
+                "Draw with the pen below · Alt any angle"
             } else {
                 "Click to build"
             };
@@ -1813,23 +1803,17 @@ mod tests {
 
     #[test]
     fn straight_strokes_use_browser_spacing_angles_and_endpoints() {
-        let moat = BuildSelection {
-            kind: 24,
-            rotation: 2,
-        };
+        use crate::pen::{pieces, snap45};
         assert_eq!(
-            build_line(moat, Vec2::new(0.0, -0.5), Vec2::new(8.7, -0.5), 4.0, true),
+            pieces(24, 2, &[Vec2::new(0.0, -0.5), Vec2::new(8.7, -0.5)], false),
             [24, 0, 0, 2, 24, 4, 0, 2, 24, 9, 0, 2],
         );
-        let wall = BuildSelection {
-            kind: 2,
-            rotation: 0,
-        };
+        let end = snap45(Vec2::ZERO, Vec2::new(9.0, 8.0));
         assert_eq!(
-            build_line(wall, Vec2::ZERO, Vec2::new(9.0, 8.0), 6.0, false),
+            pieces(2, 0, &[Vec2::ZERO, end], false),
             [2, 0, 0, 7, 2, 4, 4, 7, 2, 9, 9, 7],
         );
-        let long = build_line(wall, Vec2::ZERO, Vec2::new(3000.0, 0.0), 6.0, true);
+        let long = pieces(2, 0, &[Vec2::ZERO, Vec2::new(3000.0, 0.0)], false);
         assert_eq!(long.len(), 1600);
         assert_eq!(&long[1596..], &[2, 2394, 0, 0]);
     }

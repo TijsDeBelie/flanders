@@ -193,6 +193,24 @@ impl ConstructionMenu {
     pub(crate) fn name(&self, kind: u8) -> &str {
         &self.definitions[usize::from(kind)].name
     }
+
+    /// The kind the number key `n` (1..9) chooses, as in the browser: the buildable kinds in
+    /// catalog order (category, then id).
+    pub(crate) fn hotkey_kind(&self, n: usize) -> Option<u8> {
+        let mut kinds: Vec<_> = self
+            .definitions
+            .iter()
+            .filter(|definition| definition.id != 15)
+            .map(|definition| (definition.cat, definition.id))
+            .collect();
+        kinds.sort_unstable();
+        let kind = kinds.get(n.checked_sub(1)?)?.1;
+        available(kind).then_some(kind)
+    }
+
+    fn hotkey_of(&self, kind: u8) -> Option<usize> {
+        (1..=9).find(|&n| self.hotkey_kind(n) == Some(kind))
+    }
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -340,6 +358,7 @@ enum StockStrip {
     Army,
     Happiness,
     Sick,
+    Workforce,
 }
 #[derive(Component)]
 struct Inspector;
@@ -401,6 +420,7 @@ enum Action {
         pause: bool,
     },
     Settings,
+    Together,
     HideLedger,
     ShowLedger,
 }
@@ -478,6 +498,7 @@ fn building_card(
     parent: &mut ChildSpawnerCommands,
     definition: &Definition,
     detail: String,
+    hotkey: Option<usize>,
     fonts: &UiFonts,
     icons: &Handle<Image>,
 ) {
@@ -517,16 +538,42 @@ fn building_card(
             });
             row.spawn((Node {
                 flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
                 row_gap: Val::Px(4.0),
                 min_width: Val::ZERO,
                 ..default()
             },))
                 .with_children(|words| {
-                    words.spawn((
-                        Text::new(definition.name.clone()),
-                        TextFont::from_font_size(17.0).with_font(fonts.roman.clone()),
-                        TextColor(PAPER_INK),
-                    ));
+                    words
+                        .spawn(Node {
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
+                        .with_children(|title| {
+                            title.spawn((
+                                Text::new(definition.name.clone()),
+                                TextFont::from_font_size(17.0).with_font(fonts.roman.clone()),
+                                TextColor(PAPER_INK),
+                            ));
+                            // The number key that chooses it (the browser's `.key`).
+                            if let Some(key) = hotkey {
+                                title.spawn((
+                                    Node {
+                                        padding: UiRect::axes(Val::Px(5.0), Val::Px(0.0)),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(2.0)),
+                                        ..default()
+                                    },
+                                    BorderColor::all(PAPER_EDGE),
+                                    children![(
+                                        Text::new(key.to_string()),
+                                        TextFont::from_font_size(11.0),
+                                        TextColor(Color::srgb_u8(110, 90, 67)),
+                                    )],
+                                ));
+                            }
+                        });
                     words.spawn((
                         Text::new(definition.desc.clone()),
                         TextFont::from_font_size(13.0),
@@ -628,6 +675,7 @@ fn stock_pill(
         StockStrip::Army => (HUD_ICONS + 1, "Army"),
         StockStrip::Sick => (HUD_ICONS + 2, "Sick villagers"),
         StockStrip::Happiness => (HUD_ICONS + 3, "Happiness"),
+        StockStrip::Workforce => (BUILDING_ICONS + 11, "Workforce: share of the jobs filled"),
         StockStrip::Date => return,
     };
     row.spawn((
@@ -758,6 +806,7 @@ fn layout(
                     StockStrip::Army,
                     StockStrip::Sick,
                     StockStrip::Happiness,
+                    StockStrip::Workforce,
                 ] {
                     stock_pill(controls, stock, &fonts, &icons);
                 }
@@ -800,6 +849,7 @@ fn layout(
                                 });
                         }
                         button(speed, "Home".into(), Action::Home);
+                        button(speed, "Play together".into(), Action::Together);
                         button(speed, "Settings".into(), Action::Settings);
                     });
             });
@@ -990,7 +1040,14 @@ fn layout(
                                 },
                             ))
                             .with_children(|row| {
-                                building_card(row, definition, detail, &fonts, &icons)
+                                building_card(
+                                    row,
+                                    definition,
+                                    detail,
+                                    menu.hotkey_of(definition.id),
+                                    &fonts,
+                                    &icons,
+                                )
                             });
                     }
                     for (kind, name) in PAINT_NAMES.iter().enumerate() {
@@ -1063,6 +1120,8 @@ fn input(
             With<crate::minimap::MapArea>,
             With<crate::minimap::MapCaption>,
             With<crate::map_layers::Layer>,
+            With<crate::pen::PenBar>,
+            With<crate::pen::Shape>,
         )>,
     >,
     mut session: Option<NonSendMut<Session>>,
@@ -1076,6 +1135,7 @@ fn input(
     camera: Option<Single<&mut Orbit, With<Camera3d>>>,
     scene: Res<WorldScene>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
+    mut together: ResMut<crate::together::Together>,
     layers: Res<crate::map_layers::Layers>,
 ) {
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
@@ -1164,6 +1224,7 @@ fn input(
         match action {
             Some(Action::Search) => menu.searching = true,
             Some(Action::Settings) => settings.show(),
+            Some(Action::Together) => together.show(),
             Some(Action::Playback(multiplier)) => session.set_speed(*multiplier, &mut clock),
             Some(Action::Home) => {
                 if let Some(camera) = camera {
@@ -1371,16 +1432,29 @@ fn update_stocks(
     let day = world.tick() / game_core::DAY;
     for (stock, mut text) in &mut labels {
         text.0 = match *stock {
-            StockStrip::Date => format!(
-                "Day {} · {}",
-                day + 1,
-                ["Spring", "Summer", "Autumn", "Winter"][world.season() as usize]
-            ),
+            StockStrip::Date => {
+                let minutes =
+                    (crate::atmosphere::day_phase(world.tick(), 0.0) * 24.0 * 60.0) as u32;
+                format!(
+                    "Day {} · {} · {:02}:{:02}",
+                    day + 1,
+                    ["Spring", "Summer", "Autumn", "Winter"][world.season() as usize],
+                    minutes / 60 % 24,
+                    minutes % 60
+                )
+            }
             StockStrip::Resource(index) => stocks[index].to_string(),
             StockStrip::Population => format!("{}/{}", world.population(), world.capacity()),
             StockStrip::Army => world.army().into_iter().sum::<u32>().to_string(),
             StockStrip::Happiness => world.happiness().to_string(),
             StockStrip::Sick => world.sick().to_string(),
+            StockStrip::Workforce => {
+                if world.jobs() > 0 {
+                    format!("{}%", world.efficiency())
+                } else {
+                    "–".into()
+                }
+            }
         };
     }
 }

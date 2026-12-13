@@ -27,6 +27,7 @@ mod news;
 mod orders;
 mod pbr_textures;
 mod peer;
+mod pen;
 mod projectiles;
 mod rain;
 mod roads;
@@ -624,6 +625,7 @@ fn run() -> Result<(), String> {
             ghost::GhostPlugin,
             settings::SettingsPlugin,
             map_layers::MapLayersPlugin,
+            pen::PenPlugin,
         ))
         .add_plugins((
             ground_material::GroundMaterialPlugin,
