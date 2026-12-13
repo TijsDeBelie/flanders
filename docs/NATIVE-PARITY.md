@@ -58,6 +58,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 ### Selected (browser `pane-sel`)
 - [~] Native building card: tier name as in the browser (Hut, Cottage, …), Upgrade, Repair, Demolish (asks first, says the refund) as paper sheet buttons, market stalls, workers, field mode, gate.
 - [x] Villagers: up to 260 articulated walkers from the residents and staff (`villagers.rs`, `figure.rs`), on the core's walking routes, faster on better roads; hand carts of goods to the storehouse, one or two workers at work at every staffed building, a bucket brigade to fires, indoors during battles, builders' crews at damaged buildings, ruins and the paving front of roads. Missing: hunters stalking game, the named villager roster.
+- [~] Effects (`effects.rs`, the browser's `fx.ts`): flames, a leaning column of smoke and sparks from every fire, flickering light from the nearest, dust where stones land, trails behind stones and fire arrows, water and steam from the bucket brigade. Missing: chimney smoke, collapse and slam dust, bolt sparks, blood specks.
 - [x] Soldiers: foot soldiers, archers, crossbowmen, militia and knights on horses are the same articulated figures (walking, striking in battle) in the village's gold or the attackers' red; catapults and rams keep their models.
 - [x] Figure surfaces: a woven cloth texture on Low and Medium; on High and Ultra Poly Haven's linen, wool, leather and iron (`figure-*` sets of `web/tools/bevy-textures.mjs`) with normal and roughness maps.
 - [x] Ruins: charred rubble where buildings stood (merged per material, as the browser's), click to select, the ruin's page with Rebuild and its cost.
@@ -77,7 +78,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
   - Controls: key table with rebinding, reset keys.
   - Data & network: backup export and import (native import exists), world and storage.
   - About: release notes, version, updates (native extra).
-  - [~] Testing tools: fill stores, villagers, plague, soldiers, the showcase village (`showcase.rs`, with every villager and soldier lined up before the gate; native extra: the figures lineup), level ground at height 5, fires, terrain, raids. Missing: the model village, the test hall of every building and tier, a height field for levelling, burn selected, full reset.
+  - [~] Testing tools: fill stores, villagers, plague, soldiers, the showcase village (`showcase.rs`, with every villager and soldier lined up before the gate; native extra: the figures lineup), level ground at height 5, fires, terrain, raids. Missing: the model village, the test hall of every building and tier, a height field for levelling, full reset.
 - [~] Help: native glossary exists; add "Your first five days" lessons and search as in the browser.
 - [~] Confirm dialog in the browser's style (Esc / Cancel / beside the sheet: no; Enter: yes): used for Demolish; to follow for the other destructive actions as they come over.
 - [x] Play together (native iroh panel replaces the browser's shared-world dialog: invite instead of link).

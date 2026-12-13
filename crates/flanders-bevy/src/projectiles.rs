@@ -32,6 +32,9 @@ struct Flight {
     age: f32,
     duration: f32,
     stone: bool,
+    fire: bool,
+    /// When the next puff of its trail is due.
+    trail: f32,
 }
 
 fn prepare(
@@ -123,6 +126,8 @@ fn launch(
                 age: 0.0,
                 duration: (distance / speed).max(minimum),
                 stone,
+                fire,
+                trail: 0.0,
             },
             Mesh3d(mesh.clone()),
             MeshMaterial3d(material.clone()),
@@ -135,17 +140,28 @@ fn launch(
 fn animate(
     mut commands: Commands,
     time: Res<Time>,
+    mut effects: ResMut<crate::effects::Effects>,
     mut flights: Query<(Entity, &mut Flight, &mut Transform)>,
 ) {
     for (entity, mut flight, mut transform) in &mut flights {
         flight.age += time.delta_secs();
         let fraction = flight.age / flight.duration;
         if fraction >= 1.0 {
+            // A stone lands in a burst of dust; a fire arrow in a lick of flame.
+            if flight.stone {
+                effects.burst(flight.b - Vec3::Y * 0.4, true);
+            } else if flight.fire {
+                effects.trail(flight.b, true);
+            }
             commands.entity(entity).despawn();
             continue;
         }
         let altitude = 4.0 * flight.arc * fraction * (1.0 - fraction);
         transform.translation = flight.a.lerp(flight.b, fraction) + Vec3::Y * altitude;
+        if (flight.stone || flight.fire) && flight.age >= flight.trail {
+            flight.trail = flight.age + 1.0 / 30.0;
+            effects.trail(transform.translation, flight.fire);
+        }
         if flight.stone {
             transform.rotation = Quat::from_rotation_x(flight.age * 8.0);
         } else {

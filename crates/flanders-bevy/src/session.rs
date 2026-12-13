@@ -1068,6 +1068,32 @@ impl Session {
         done
     }
 
+    /// Sets the selected building alight (a testing tool); false when none is selected.
+    pub(crate) fn burn_selected(&mut self) -> bool {
+        self.inspect_building()
+            .is_some_and(|(index, _)| self.test_cheat(5, index as i32, 0))
+    }
+
+    /// The `fire` start panel: a house of the preview village set alight and burning for a
+    /// few seconds. Gives where it stands, in scene coordinates.
+    pub(crate) fn preview_fire(&mut self) -> Option<Vec2> {
+        self.preview_village()?;
+        let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+        let (index, at) = self
+            .world
+            .buildings_flat()
+            .chunks_exact(10)
+            .enumerate()
+            .find(|(_, b)| b[0] == 0.0)
+            .map(|(i, b)| (i, Vec2::new(b[2], b[3]) - origin))?;
+        self.test_cheat(5, index as i32, 0);
+        for _ in 0..40 {
+            self.step();
+        }
+        self.revision += 1;
+        Some(at)
+    }
+
     /// The browser's showcase village (showcase.rs): every building at its best, walled, with
     /// a garrison, built by recorded orders. Gives the kinds it could not place and the hall's
     /// place in scene coordinates, or none during a battle.

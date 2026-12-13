@@ -264,6 +264,7 @@ impl StartPanel {
             "people",
             "figures",
             "showcase",
+            "fire",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -298,6 +299,17 @@ fn open_start_panel(
     }
     if panel >= 100 {
         session.preview_building(panel - 100);
+        return;
+    }
+    if panel == 24 {
+        // A burning house in the preview village: flames, smoke, firelight and the brigade.
+        if let Some(at) = session.preview_fire()
+            && let Some(camera) = camera
+        {
+            camera
+                .into_inner()
+                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+        }
         return;
     }
     if panel == 23 {

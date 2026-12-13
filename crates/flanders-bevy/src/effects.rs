@@ -1,0 +1,505 @@
+//! Flames, smoke and dust (the browser's `fx.ts` `Effects2`): burning buildings and grass
+//! throw flames and a leaning column of smoke, the nearest fire lights its surroundings, and
+//! stones land in a burst of dust. Each kind of particle is a pool drawn as one mesh of
+//! camera-facing quads, rebuilt every frame from the living particles only.
+
+use bevy::{
+    asset::RenderAssetUsages,
+    camera::visibility::NoFrustumCulling,
+    image::ImageSampler,
+    light::NotShadowCaster,
+    prelude::*,
+    render::render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat},
+};
+
+use crate::{scene::WorldScene, session::Session};
+
+/// The way the wind blows (the browser's `WIND`): smoke leans with it.
+const WIND: Vec2 = Vec2::new(0.925_7, 0.378_7);
+
+pub(crate) struct EffectsPlugin;
+
+impl Plugin for EffectsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Effects>()
+            .add_systems(Startup, prepare)
+            .add_systems(Update, (burn, draw).chain());
+    }
+}
+
+/// One pool of particles: where each is, how it moves, how long it lives, and how its size
+/// and colour run over its life.
+struct Pool {
+    capacity: usize,
+    gravity: f32,
+    drag: f32,
+    live: Vec<Particle>,
+    cursor: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Particle {
+    at: Vec3,
+    velocity: Vec3,
+    age: f32,
+    life: f32,
+    size: (f32, f32),
+    colour: [f32; 3],
+    alpha: f32,
+}
+
+impl Pool {
+    fn new(capacity: usize, gravity: f32, drag: f32) -> Self {
+        Self {
+            capacity,
+            gravity,
+            drag,
+            live: Vec::with_capacity(capacity),
+            cursor: 0,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit(
+        &mut self,
+        at: Vec3,
+        velocity: Vec3,
+        life: f32,
+        s0: f32,
+        s1: f32,
+        colour: [f32; 3],
+        alpha: f32,
+    ) {
+        let particle = Particle {
+            at,
+            velocity,
+            age: 0.0,
+            life,
+            size: (s0, s1),
+            colour,
+            alpha,
+        };
+        if self.live.len() < self.capacity {
+            self.live.push(particle);
+        } else {
+            let i = self.cursor % self.capacity;
+            self.live[i] = particle;
+            self.cursor += 1;
+        }
+    }
+
+    fn update(&mut self, dt: f32) {
+        let drag = 1.0 - self.drag * dt;
+        let gravity = self.gravity * dt;
+        self.live.retain_mut(|p| {
+            p.age += dt;
+            if p.age >= p.life {
+                return false;
+            }
+            p.velocity *= drag;
+            p.at += p.velocity * dt;
+            p.velocity.y += gravity;
+            true
+        });
+    }
+
+    /// Camera-facing quads for every living particle, fading in over the first 15% of its life
+    /// and out over the rest (as the browser's points do).
+    fn mesh(&self, right: Vec3, up: Vec3) -> Mesh {
+        let n = self.live.len();
+        let mut positions = Vec::with_capacity(n * 4);
+        let mut colours = Vec::with_capacity(n * 4);
+        let mut uvs = Vec::with_capacity(n * 4);
+        let mut indices = Vec::with_capacity(n * 6);
+        for (k, p) in self.live.iter().enumerate() {
+            let u = p.age / p.life;
+            let half = (p.size.0 + (p.size.1 - p.size.0) * u) * 0.5;
+            let fade = if u < 0.15 {
+                u / 0.15
+            } else {
+                1.0 - (u - 0.15) / 0.85
+            };
+            let (r, h) = (right * half, up * half);
+            positions.extend(
+                [p.at - r - h, p.at + r - h, p.at + r + h, p.at - r + h].map(|v| v.to_array()),
+            );
+            let colour = [p.colour[0], p.colour[1], p.colour[2], p.alpha * fade];
+            colours.extend([colour; 4]);
+            uvs.extend([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+            let b = (k * 4) as u32;
+            indices.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
+        }
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(bevy::mesh::Indices::U32(indices))
+    }
+}
+
+/// The three pools, a little randomness, and how many particles each fire owes.
+#[derive(Resource)]
+pub(crate) struct Effects {
+    flames: Pool,
+    smoke: Pool,
+    dust: Pool,
+    owed: Vec<f32>,
+    seed: u32,
+    time: f32,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            flames: Pool::new(2600, 3.0, 0.8),
+            smoke: Pool::new(1800, 0.8, 0.4),
+            dust: Pool::new(500, -3.0, 1.4),
+            owed: Vec::new(),
+            seed: 0x6669_7265,
+            time: 0.0,
+        }
+    }
+}
+
+impl Effects {
+    fn random(&mut self) -> f32 {
+        self.seed = self
+            .seed
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        (self.seed >> 8) as f32 / 16_777_216.0
+    }
+
+    /// A stone lands (or something heavy falls): dust thrown up and out, with a few flames
+    /// when `big`.
+    pub(crate) fn burst(&mut self, at: Vec3, big: bool) {
+        let at = at + Vec3::Y * 0.3;
+        for i in 0..if big { 40 } else { 8 } {
+            let a = self.random() * std::f32::consts::TAU;
+            let s = 1.0 + self.random() * 4.0;
+            let up = 2.0 + self.random() * 4.0;
+            let life = 1.2 + self.random() * 1.2;
+            self.dust.emit(
+                at,
+                Vec3::new(a.cos() * s, up, a.sin() * s),
+                life,
+                1.2,
+                3.2,
+                [0.45, 0.38, 0.3],
+                0.7,
+            );
+            if big && i % 3 == 0 {
+                let up = 2.0 + self.random() * 3.0;
+                self.flames.emit(
+                    at,
+                    Vec3::new(a.cos() * s * 0.5, up, a.sin() * s * 0.5),
+                    0.6,
+                    1.4,
+                    0.4,
+                    [1.0, 0.55, 0.15],
+                    0.9,
+                );
+            }
+        }
+    }
+
+    /// A trail puff behind a flying stone or fire arrow.
+    pub(crate) fn trail(&mut self, at: Vec3, fire: bool) {
+        if fire {
+            self.flames
+                .emit(at, Vec3::Y * 0.5, 0.35, 0.6, 0.1, [1.0, 0.55, 0.15], 0.9);
+            self.smoke
+                .emit(at, Vec3::Y * 0.4, 1.2, 0.5, 2.0, [0.2, 0.2, 0.2], 0.3);
+        } else {
+            self.smoke
+                .emit(at, Vec3::Y * 0.2, 0.8, 0.5, 1.4, [0.3, 0.28, 0.26], 0.4);
+        }
+    }
+
+    /// A bucket of water thrown onto a burning building: droplets in an arc and a puff of
+    /// steam where they land.
+    pub(crate) fn water(&mut self, from: Vec3, to: Vec3) {
+        let (t, g) = (0.75, 3.0);
+        for _ in 0..16 {
+            let jx = (self.random() - 0.5) * 1.4;
+            let jz = (self.random() - 0.5) * 1.4;
+            let lift = self.random() * 0.8;
+            self.dust.emit(
+                from,
+                Vec3::new(
+                    (to.x - from.x + jx) / t,
+                    (to.y - from.y) / t + 0.5 * g * t + lift,
+                    (to.z - from.z + jz) / t,
+                ),
+                t + 0.1,
+                0.45,
+                0.25,
+                [0.55, 0.75, 0.95],
+                0.85,
+            );
+        }
+        for _ in 0..9 {
+            let dx = (self.random() - 0.5) * 1.4;
+            let dz = (self.random() - 0.5) * 1.4;
+            let up = 1.2 + self.random();
+            self.smoke.emit(
+                to + Vec3::new(dx, 0.0, dz),
+                Vec3::new(0.0, up, 0.0),
+                1.6,
+                1.0,
+                3.6,
+                [0.9, 0.92, 0.95],
+                0.4,
+            );
+        }
+    }
+}
+
+#[derive(Component)]
+struct Layer(u8);
+
+#[derive(Component)]
+struct FireLight;
+
+fn sprite() -> Image {
+    const SIZE: u32 = 64;
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let d = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / SIZE as f32 * 2.0 - Vec2::ONE;
+            // the browser's point: solid in the middle, soft to the rim
+            let t = ((d.length() - 0.15) / 0.85).clamp(0.0, 1.0);
+            let a = 1.0 - t * t * (3.0 - 2.0 * t);
+            data.extend([255, 255, 255, (a * 255.0) as u8]);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::linear();
+    image
+}
+
+fn prepare(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if session.is_none() {
+        return;
+    }
+    let sprite = images.add(sprite());
+    for (layer, alpha_mode) in [
+        (0u8, AlphaMode::Blend),
+        (1, AlphaMode::Blend),
+        (2, AlphaMode::Add),
+    ] {
+        commands.spawn((
+            Layer(layer),
+            Mesh3d(meshes.add(Pool::new(0, 0.0, 0.0).mesh(Vec3::X, Vec3::Y))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color_texture: Some(sprite.clone()),
+                unlit: true,
+                alpha_mode,
+                double_sided: true,
+                cull_mode: None,
+                fog_enabled: true,
+                ..default()
+            })),
+            Transform::IDENTITY,
+            NoFrustumCulling,
+            NotShadowCaster,
+            bevy::light::NotShadowReceiver,
+        ));
+    }
+    commands.spawn((
+        FireLight,
+        PointLight {
+            color: Color::srgb_u8(255, 122, 42),
+            intensity: 0.0,
+            range: 34.0,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::IDENTITY,
+    ));
+}
+
+/// Every fire of the village (`World::fires_flat`: kind, x, y, radius) throws flames and
+/// smoke at a rate that falls off with distance; the nearest lights its surroundings.
+fn burn(
+    time: Res<Time>,
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    camera: Option<Single<&Transform, With<Camera3d>>>,
+    mut effects: ResMut<Effects>,
+    mut light: Option<
+        Single<(&mut PointLight, &mut Transform), (With<FireLight>, Without<Camera3d>)>,
+    >,
+) {
+    let (Some(session), Some(camera)) = (session, camera) else {
+        return;
+    };
+    let dt = time.delta_secs().min(0.1);
+    effects.time += dt;
+    let fires = session.world().fires_flat();
+    let ground = scene.ground();
+    let origin = ground.origin();
+    let eye = camera.translation;
+    let count = fires.len() / 4;
+    effects.owed.resize(count, 0.0);
+    let mut nearest: Option<(f32, Vec3, f32)> = None;
+    for (i, fire) in fires.chunks_exact(4).enumerate() {
+        let building = fire[0] == 0.0;
+        let at = Vec2::new(fire[1], fire[2]) - origin;
+        let radius = fire[3];
+        let Some(gy) = ground.height(at) else {
+            continue;
+        };
+        let centre = Vec3::new(at.x, gy, at.y);
+        let distance = centre.distance(eye).max(1.0);
+        if nearest.is_none_or(|(d, ..)| distance < d) {
+            nearest = Some((distance, centre, radius));
+        }
+        let rate = if building { 70.0 } else { 24.0 + radius * 8.0 } * (150.0 / distance).min(1.0);
+        effects.owed[i] += rate * dt;
+        while effects.owed[i] >= 1.0 {
+            effects.owed[i] -= 1.0;
+            let a = effects.random() * std::f32::consts::TAU;
+            let r = effects.random().sqrt() * if building { radius * 0.8 } else { radius };
+            let spot = at + Vec2::new(a.cos(), a.sin()) * r;
+            let y = if building {
+                gy + 1.2 + effects.random() * 3.6
+            } else {
+                ground.height(spot).unwrap_or(gy) + 0.3 + effects.random() * 1.2
+            };
+            let p = Vec3::new(spot.x, y, spot.y);
+            let hot = effects.random();
+            let (vx, vz) = (effects.random() - 0.5, effects.random() - 0.5);
+            let up = 1.4 + effects.random() * 2.4;
+            let life = 0.55 + effects.random() * 0.6;
+            effects.flames.emit(
+                p,
+                Vec3::new(vx * 0.7, up, vz * 0.7),
+                life,
+                if building { 3.4 } else { 4.2 },
+                0.6,
+                [1.0, 0.35 + hot * 0.5, 0.05 + hot * 0.12],
+                0.85,
+            );
+            if effects.random() < 0.55 {
+                let lean = 0.6 + effects.random() * 0.6;
+                let (jx, jz) = (effects.random() - 0.5, effects.random() - 0.5);
+                let up = 1.6 + effects.random() * 1.2;
+                let life = 3.0 + effects.random() * 2.5;
+                effects.smoke.emit(
+                    p + Vec3::Y * 1.4,
+                    Vec3::new(WIND.x * lean + jx * 0.3, up, WIND.y * lean + jz * 0.7),
+                    life,
+                    3.2,
+                    12.0,
+                    [0.16, 0.15, 0.15],
+                    0.55,
+                );
+            }
+            if effects.random() < 0.05 {
+                let (sx, sz) = (effects.random() - 0.5, effects.random() - 0.5);
+                let up = 3.0 + effects.random() * 3.0;
+                effects.flames.emit(
+                    p,
+                    Vec3::new(sx * 3.0, up, sz * 3.0),
+                    0.9,
+                    0.35,
+                    0.1,
+                    [1.0, 0.85, 0.3],
+                    1.0,
+                );
+            }
+        }
+    }
+    if let Some(light) = light.as_mut() {
+        let (light, transform) = &mut **light;
+        match nearest {
+            Some((_, centre, radius)) => {
+                let t = effects.time;
+                let flicker = 0.8 + (t * 17.0).sin() * 0.12 + (t * 31.0).sin() * 0.08;
+                // the browser's 90 + 25 per unit of radius (candela) in lumens
+                light.intensity =
+                    (90.0 + radius * 25.0) * 4.0 * std::f32::consts::PI * 300.0 * flicker;
+                transform.translation = centre + Vec3::Y * 3.5;
+            }
+            None => light.intensity = 0.0,
+        }
+    }
+    effects.flames.update(dt);
+    effects.smoke.update(dt);
+    effects.dust.update(dt);
+}
+
+fn draw(
+    effects: Res<Effects>,
+    camera: Option<Single<&Transform, With<Camera3d>>>,
+    layers: Query<(&Layer, &Mesh3d)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let Some(camera) = camera else { return };
+    let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
+    for (layer, mesh) in &layers {
+        let pool = match layer.0 {
+            0 => &effects.dust,
+            1 => &effects.smoke,
+            _ => &effects.flames,
+        };
+        if let Some(mut target) = meshes.get_mut(&mesh.0) {
+            *target = pool.mesh(right, up);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn particles_rise_fade_and_die() {
+        let mut pool = Pool::new(4, 0.0, 0.0);
+        pool.emit(Vec3::ZERO, Vec3::Y, 1.0, 1.0, 2.0, [1.0; 3], 1.0);
+        pool.update(0.5);
+        assert_eq!(pool.live.len(), 1);
+        assert!((pool.live[0].at.y - 0.5).abs() < 1e-4);
+        let mesh = pool.mesh(Vec3::X, Vec3::Y);
+        assert_eq!(mesh.count_vertices(), 4);
+        pool.update(0.6);
+        assert!(pool.live.is_empty(), "gone at the end of its life");
+    }
+
+    #[test]
+    fn a_full_pool_reuses_its_oldest_slots() {
+        let mut pool = Pool::new(2, 0.0, 0.0);
+        for k in 0..5 {
+            pool.emit(
+                Vec3::splat(k as f32),
+                Vec3::ZERO,
+                1.0,
+                1.0,
+                1.0,
+                [1.0; 3],
+                1.0,
+            );
+        }
+        assert_eq!(pool.live.len(), 2);
+    }
+}

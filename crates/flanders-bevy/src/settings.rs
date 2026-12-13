@@ -122,6 +122,7 @@ enum Choice {
     Level(u32),
     Showcase,
     Lineup,
+    BurnSelected,
 }
 
 /// The soldiers the testing tools add, ten at a time (the browser's first six kinds).
@@ -493,6 +494,7 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                         row(body, &fonts, "Fires and terrain", "Put out every fire, or undo earthworks, craters, scorch and ruins.", &[(Choice::Cheat(7, 0, 0), "Extinguish all fires"), (Choice::Cheat(8, 0, 0), "Reset terrain")]);
                         heading(body, &fonts, "Trouble");
                         row(body, &fonts, "Raids", "Bandits come for the village.", &[(Choice::Cheat(4, 90, 200), "Small raid"), (Choice::Cheat(4, 200, 700), "Big raid")]);
+                        row(body, &fonts, "Fire", "Sets the building selected on the map alight.", &[(Choice::BurnSelected, "Burn selected building")]);
                     });
                     sheet.spawn(section(Tab::About)).with_children(|body| {
                         heading(body, &fonts, "Flanders");
@@ -690,6 +692,17 @@ fn press(
                 return;
             }
             Choice::Lineup => lineup.0 = !lineup.0,
+            Choice::BurnSelected => {
+                let done = session
+                    .as_mut()
+                    .is_some_and(|session| session.burn_selected());
+                screen.notice = if done {
+                    "It is burning."
+                } else {
+                    "Select a building on the map first."
+                }
+                .into();
+            }
             Choice::Reset => {
                 let keep = (prefs.pause_in_background, prefs.mute_in_background);
                 let name = std::mem::take(&mut prefs.name);

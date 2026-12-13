@@ -266,6 +266,8 @@ struct People {
     stores: Vec<usize>,
     wells: Vec<Vec2>,
     fires: Vec<(Vec2, f32)>,
+    /// Buckets thrown this frame, from where to where (world coordinates), for the effects.
+    throws: Vec<(Vec2, Vec2)>,
     /// Damaged buildings, ruins and roads being paved, for the builders: where and how far out.
     jobs: Vec<(Vec2, f32)>,
     routes: HashMap<(usize, usize), Option<Vec<Vec2>>>,
@@ -707,6 +709,7 @@ impl People {
                 a.yaw = to.x.atan2(to.y);
                 a.duty = Duty::Fire(4);
                 a.timer = 0.7;
+                self.throws.push((a.at, centre));
             }
             _ => {
                 a.timer -= step;
@@ -936,6 +939,7 @@ fn walk(
     clock: Res<Time<Fixed>>,
     mut crowd: ResMut<Crowd>,
     village: Option<ResMut<Village>>,
+    mut effects: ResMut<crate::effects::Effects>,
 ) {
     let Some(session) = session else { return };
     let Some(mut village) = village else {
@@ -964,6 +968,17 @@ fn walk(
     if session.is_running() {
         let speed = (1.0 / clock.timestep().as_secs_f64() / TICKS_PER_SECOND) as f32;
         people.update(world, dt, speed);
+    }
+    let ground = scene.ground();
+    let origin = ground.origin();
+    for (from, to) in people.throws.drain(..) {
+        let (from, to) = (from - origin, to - origin);
+        if let (Some(y0), Some(y1)) = (ground.height(from), ground.height(to)) {
+            effects.water(
+                Vec3::new(from.x, y0 + 1.3, from.y),
+                Vec3::new(to.x, y1 + 1.5, to.y),
+            );
+        }
     }
     people.draws(world, scene.ground().origin(), &mut crowd.people);
 }
