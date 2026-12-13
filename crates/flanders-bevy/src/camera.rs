@@ -141,9 +141,13 @@ impl Orbit {
     }
 }
 
-/// The starting orbit distance, when given on the command line.
+/// The starting orbit distance and angles (radians), when given on the command line.
 #[derive(Resource)]
-pub struct StartZoom(pub Option<f32>);
+pub struct StartZoom {
+    pub distance: Option<f32>,
+    pub yaw: Option<f32>,
+    pub pitch: Option<f32>,
+}
 
 fn spawn_camera(
     mut commands: Commands,
@@ -153,9 +157,9 @@ fn spawn_camera(
 ) {
     let orbit = Orbit::new(
         Vec3::Y * scene.centre_height(),
-        -0.85,
-        0.65,
-        zoom.0
+        zoom.yaw.unwrap_or(-0.85),
+        zoom.pitch.unwrap_or(0.65),
+        zoom.distance
             .unwrap_or(if scene.is_royal() { 590.0 } else { 145.0 }),
     );
     commands.spawn((

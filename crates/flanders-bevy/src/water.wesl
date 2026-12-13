@@ -1,6 +1,6 @@
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
-    mesh_view_bindings::{view, view_transmission_texture, view_transmission_sampler},
+    mesh_view_bindings::view,
     mesh_functions,
     view_transformations::{position_world_to_clip, position_world_to_ndc, ndc_to_uv},
     pbr_fragment::pbr_input_from_standard_material,
@@ -19,7 +19,8 @@ var<storage, read> clock: vec4<f32>;
 
 // Screen-space reflection: march the reflected ray through the depth prepass and fetch the
 // opaque scene where it passes behind something. Returns the colour and how sure the hit is.
-@if(DEPTH_PREPASS)
+// (the opaque-scene copy is bound only while the camera has ScreenSpaceTransmission: High and Ultra)
+@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE)
 fn traced(origin: vec3<f32>, ray: vec3<f32>, distance: f32) -> vec4<f32> {
     let size = view.viewport.zw;
     var step = clamp(distance * 0.03, 0.25, 6.0);
@@ -54,7 +55,12 @@ fn traced(origin: vec3<f32>, ray: vec3<f32>, distance: f32) -> vec4<f32> {
                 - 1.0 / max(hit.z, 1e-7));
             let solid = 1.0 - smoothstep(0.0, 0.15, gap / max(1.0 / max(hit.z, 1e-7), 1.0));
             let edge = smoothstep(0.0, 0.08, min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y)));
-            let colour = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit_uv, 0.0).rgb;
+            let colour = textureSampleLevel(
+                bevy_pbr::render::mesh_view_bindings::view_transmission_texture,
+                bevy_pbr::render::mesh_view_bindings::view_transmission_sampler,
+                hit_uv,
+                0.0,
+            ).rgb;
             return vec4(colour, edge * solid);
         }
         previous = travelled;
@@ -64,7 +70,7 @@ fn traced(origin: vec3<f32>, ray: vec3<f32>, distance: f32) -> vec4<f32> {
     return vec4(0.0);
 }
 
-@if(!DEPTH_PREPASS)
+@if(!(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE))
 fn traced(origin: vec3<f32>, ray: vec3<f32>, distance: f32) -> vec4<f32> {
     return vec4(0.0);
 }

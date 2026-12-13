@@ -83,6 +83,8 @@ struct Options {
     quality: Option<graphics::Quality>,
     no_camera_smoothing: bool,
     zoom: Option<f32>,
+    yaw: Option<f32>,
+    pitch: Option<f32>,
     no_rivals: bool,
     mute: bool,
     panel: Option<construction::StartPanel>,
@@ -178,6 +180,28 @@ impl Options {
                             .ok()
                             .filter(|d| (18.0..=1150.0).contains(d))
                             .ok_or("--zoom needs a distance from 18 to 1150")?,
+                    );
+                }
+                "--yaw" => {
+                    let degrees = args.next().ok_or("--yaw needs an angle in degrees")?;
+                    options.yaw = Some(
+                        degrees
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|d| d.is_finite())
+                            .ok_or("--yaw needs an angle in degrees")?
+                            .to_radians(),
+                    );
+                }
+                "--pitch" => {
+                    let degrees = args.next().ok_or("--pitch needs an angle in degrees")?;
+                    options.pitch = Some(
+                        degrees
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|d| (2.0..=83.0).contains(d))
+                            .ok_or("--pitch needs an angle from 2 to 83 degrees")?
+                            .to_radians(),
                     );
                 }
                 "--advance" => {
@@ -437,7 +461,7 @@ fn run() -> Result<(), String> {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              Without a world or view option, or with --play, play the local saved village.\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --no-rivals, --mute, --panel build|realm|army|neighbours|menu|together, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --panel build|realm|army|neighbours|menu|together, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -538,7 +562,11 @@ fn run() -> Result<(), String> {
         })
         .insert_resource(options.quality.unwrap_or_else(graphics::load))
         .insert_resource(camera::CameraSmoothing(!options.no_camera_smoothing))
-        .insert_resource(camera::StartZoom(options.zoom))
+        .insert_resource(camera::StartZoom {
+            distance: options.zoom,
+            yaw: options.yaw,
+            pitch: options.pitch,
+        })
         .insert_resource(audio::StartMuted(options.mute))
         .insert_resource(pbr_textures::AssetDirectory(assets.clone()))
         .insert_resource(options.panel.unwrap_or_default())

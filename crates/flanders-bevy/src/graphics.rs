@@ -29,7 +29,8 @@ use bevy::{
     },
     pbr::{
         AtmosphereSettings, ContactShadows, ScreenSpaceAmbientOcclusion,
-        ScreenSpaceAmbientOcclusionQualityLevel,
+        ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceTransmission,
+        ScreenSpaceTransmissionQuality,
     },
     post_process::{
         bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
@@ -336,6 +337,11 @@ fn apply_quality(
                     },
                     ..default()
                 },
+                // The opaque scene copied before the water draws: its reflections are traced in it (water.wesl).
+                ScreenSpaceTransmission {
+                    steps: 1,
+                    quality: ScreenSpaceTransmissionQuality::Low,
+                },
                 ContactShadows {
                     linear_steps: 16,
                     thickness: 0.25,
@@ -357,6 +363,7 @@ fn apply_quality(
                 .remove::<(
                     Smaa,
                     ScreenSpaceAmbientOcclusion,
+                    ScreenSpaceTransmission,
                     ContactShadows,
                     Bloom,
                     DepthPrepass,
