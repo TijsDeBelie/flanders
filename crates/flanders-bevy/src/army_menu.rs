@@ -211,6 +211,12 @@ pub(crate) enum ArmyAction {
     Select,
     Recall,
     Halt,
+    /// Split the selected army in two halves.
+    Split,
+    /// Split the selected army by pace (T).
+    SplitPace,
+    /// Join the nearest other army (J).
+    Merge,
     March(Vec2),
 }
 
@@ -364,6 +370,9 @@ pub(super) fn layout(
                             ("Next army (Tab)", ArmyAction::Select),
                             ("Halt", ArmyAction::Halt),
                             ("Send home", ArmyAction::Recall),
+                            ("Split in two", ArmyAction::Split),
+                            ("Split by pace (T)", ArmyAction::SplitPace),
+                            ("Merge with nearest (J)", ArmyAction::Merge),
                         ] {
                             button(row, title.into(), Action::Army(order));
                         }

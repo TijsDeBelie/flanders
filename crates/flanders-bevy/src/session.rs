@@ -88,6 +88,8 @@ pub struct Session {
     notes: Vec<(String, crate::news::Tone, u64)>,
     /// Armies marching to a wild place (army → the place's map position), to go in when they stop beside it.
     visits: Vec<(u32, Vec2)>,
+    /// Armies marching over to join another (army → the army it joins, tries), as main.ts `joinUps`.
+    join_ups: Vec<(u32, u32, u8)>,
 }
 
 impl Session {
@@ -105,6 +107,7 @@ impl Session {
             campaign: None,
             notes: Vec::new(),
             visits,
+            join_ups: Vec::new(),
             kind: WorldKind::of(&world),
             frame: Some(live_troop_poses(&world)),
             world,
@@ -158,6 +161,7 @@ impl Session {
             }
         }
         self.check_visits();
+        self.check_join_ups();
         self.revision += 1;
         self.frame = Some(live_troop_poses(&self.world));
         let events = self.world.take_events();
@@ -283,7 +287,12 @@ impl Session {
         self.install_navigation();
         let current_army = if matches!(
             order,
-            ArmyAction::March(_) | ArmyAction::Recall | ArmyAction::Halt
+            ArmyAction::March(_)
+                | ArmyAction::Recall
+                | ArmyAction::Halt
+                | ArmyAction::Split
+                | ArmyAction::SplitPace
+                | ArmyAction::Merge
         ) {
             selected.filter(|id| {
                 self.world
@@ -409,6 +418,19 @@ impl Session {
                 } else {
                     "Armies build only where there is no other way"
                 }
+            }
+            ArmyAction::Split | ArmyAction::SplitPace => {
+                let Some(id) = current_army else {
+                    return ("Select an army first", None);
+                };
+                self.split_army(id, matches!(order, ArmyAction::SplitPace))
+            }
+            ArmyAction::Merge => {
+                let Some(id) = current_army else {
+                    return ("Select an army first", None);
+                };
+                self.visits.retain(|(army, _)| *army != id);
+                self.merge_army(id)
             }
             ArmyAction::Select | ArmyAction::Pick(_) | ArmyAction::MusterStep(..) => {
                 return ("", None);
@@ -847,6 +869,133 @@ impl Session {
             }
             -5 => "The water is too wide to cross",
             _ => "No route to that place",
+        }
+    }
+
+    /// An army's soldiers by kind: spearmen, archers, swordsmen, knights, catapults, rams.
+    fn army_units(&self, id: u32) -> Option<[u32; 6]> {
+        let armies = self.world.det_flat();
+        let army = armies.chunks_exact(17).find(|army| army[0] as u32 == id)?;
+        Some([
+            army[3] as u32,
+            army[4] as u32,
+            army[5] as u32,
+            army[6] as u32,
+            army[7] as u32,
+            army[16] as u32,
+        ])
+    }
+
+    /// Where an army stands and what it is doing (det_flat's x, y and state).
+    fn army_at(&self, id: u32) -> Option<(Vec2, u8)> {
+        let armies = self.world.det_flat();
+        let army = armies.chunks_exact(17).find(|army| army[0] as u32 == id)?;
+        Some((Vec2::new(army[1], army[2]), army[8] as u8))
+    }
+
+    /// Splits an army in two halves, or by pace (main.ts `detAction('split')` and `splitByPace`):
+    /// the riders and the siege engines go on as armies of their own. Gives the new army.
+    fn split_army(&mut self, id: u32, by_pace: bool) -> &'static str {
+        let Some(units) = self.army_units(id) else {
+            return "Select an army first";
+        };
+        let parts: Vec<[u32; 6]> = if by_pace {
+            let parts = pace_parts(units);
+            if parts.len() < 2 {
+                return "Everybody in this army marches at the same pace.";
+            }
+            parts[1..].to_vec()
+        } else {
+            if units.iter().sum::<u32>() < 2 {
+                return "This army is too small to split.";
+            }
+            vec![half_of(units)]
+        };
+        let mut made = false;
+        for take in parts {
+            let new = self.world.det_split(id, &take);
+            if new == 0 {
+                break;
+            }
+            self.record(json!({"op":"split","idx":id,"units":take}));
+            made = true;
+        }
+        if !made {
+            return "This army cannot be split like that.";
+        }
+        if by_pace {
+            "Split by pace: the faster and slower parts now march on their own, at their own speed."
+        } else {
+            "The army split in two. Select either half and give it its own orders."
+        }
+    }
+
+    /// The army joins the nearest other army of ours: at once when they stand together,
+    /// otherwise it marches over and merges when it gets there (main.ts `joinArmy`).
+    fn merge_army(&mut self, id: u32) -> &'static str {
+        let Some((at, _)) = self.army_at(id) else {
+            return "Select an army first";
+        };
+        let armies = self.world.det_flat();
+        let allies = self.world.det_ally_flat();
+        let best = armies
+            .chunks_exact(17)
+            .zip(allies)
+            .filter(|(army, ally)| *ally == 0 && army[0] as u32 != id && army[8] as u8 != 8)
+            .map(|(army, _)| (army[0] as u32, Vec2::new(army[1], army[2])))
+            .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
+        let Some((to, there)) = best else {
+            return "There is no other army to merge with.";
+        };
+        self.join_ups.retain(|&(army, ..)| army != id && army != to);
+        if there.distance(at) <= MERGE_REACH && self.world.det_merge(to, id) {
+            self.record(json!({"op":"merge","idx":to,"kind":id}));
+            return "The armies joined.";
+        }
+        if self.world.det_march(id, there.x, there.y, false, 0.0, 0.0) == 0 {
+            self.record(json!({"op":"march","idx":id,"x":there.x,"y":there.y}));
+            self.join_ups.push((id, to, 0));
+            "The army marches to join the other."
+        } else {
+            "No route to the other army."
+        }
+    }
+
+    /// Armies sent to join another merge with it once they are there; one that arrives after the
+    /// other moved on follows it, twice at most (main.ts `checkJoinUps`).
+    fn check_join_ups(&mut self) {
+        if self.join_ups.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.join_ups);
+        for (id, to, tries) in pending {
+            let (Some((a, state)), Some((b, theirs))) = (self.army_at(id), self.army_at(to)) else {
+                continue;
+            };
+            if state == 8 || theirs == 8 {
+                continue;
+            }
+            if a.distance(b) <= MERGE_REACH {
+                if self.world.det_merge(to, id) {
+                    self.record(json!({"op":"merge","idx":to,"kind":id}));
+                    self.tell(
+                        format!("Army {id} joined army {to}."),
+                        crate::news::Tone::Good,
+                    );
+                }
+            } else if matches!(state, 0 | 5 | 10) {
+                if tries >= 2 || !matches!(theirs, 0 | 10) {
+                    self.tell(
+                        format!("Army {id} could not catch up with army {to}."),
+                        crate::news::Tone::Info,
+                    );
+                } else if self.world.det_march(id, b.x, b.y, false, 0.0, 0.0) == 0 {
+                    self.record(json!({"op":"march","idx":id,"x":b.x,"y":b.y}));
+                    self.join_ups.push((id, to, tries + 1));
+                }
+            } else {
+                self.join_ups.push((id, to, tries));
+            }
         }
     }
 
@@ -2744,6 +2893,42 @@ mod tests {
     }
 
     #[test]
+    fn an_army_splits_in_two_and_joins_again() {
+        let mut world = World::new(24_718_116_680_949, 0, -300);
+        assert!(world.cheat(2, 0, 12));
+        let mut session = Session::new(world, None);
+        let army = session.world.det_form(&session.world.army());
+        let before = session.army_units(army).expect("formed");
+        let total: u32 = before.iter().sum();
+        assert!(total >= 2, "{before:?}");
+        session.split_army(army, false);
+        let ids: Vec<u32> = session
+            .world
+            .det_flat()
+            .chunks_exact(17)
+            .map(|a| a[0] as u32)
+            .collect();
+        assert_eq!(ids.len(), 2, "two armies after the split");
+        let split: u32 = ids
+            .iter()
+            .map(|&id| session.army_units(id).unwrap().iter().sum::<u32>())
+            .sum();
+        assert_eq!(split, total, "nobody lost");
+        session.merge_army(ids[1]);
+        assert_eq!(
+            session.world.det_flat().chunks_exact(17).count(),
+            1,
+            "joined again"
+        );
+        assert_eq!(
+            session.army_units(ids[0]).unwrap().iter().sum::<u32>(),
+            total
+        );
+        assert_eq!(half_of([1, 0, 0, 0, 0, 0]), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(pace_parts([3, 0, 1, 2, 0, 1]).len(), 3);
+    }
+
+    #[test]
     fn saved_visits_return_for_armies_still_in_the_field() {
         let mut world = World::new(24_718_116_680_949, 0, -300);
         assert!(world.cheat(2, 0, 12));
@@ -2897,3 +3082,29 @@ pub(crate) const CHARTERS: [(&str, &str); 5] = [
     ("Farming charter", "farms +10%"),
     ("Charter of piety", "happiness +4"),
 ];
+
+/// Within this distance two armies merge at once (the core's limit, `det_merge_inner`).
+const MERGE_REACH: f32 = 10.0;
+
+/// The parts of an army that march at different paces: the foot, the riders, the siege engines.
+fn pace_parts(u: [u32; 6]) -> Vec<[u32; 6]> {
+    [
+        [u[0], u[1], u[2], 0, 0, 0],
+        [0, 0, 0, u[3], 0, 0],
+        [0, 0, 0, 0, u[4], u[5]],
+    ]
+    .into_iter()
+    .filter(|part| part.iter().any(|&n| n > 0))
+    .collect()
+}
+
+/// Half of each kind for a split in two (at least one soldier goes).
+fn half_of(u: [u32; 6]) -> [u32; 6] {
+    let mut take = u.map(|n| n / 2);
+    if take.iter().all(|&n| n == 0)
+        && let Some(last) = (0..6).rev().find(|&k| u[k] > 0)
+    {
+        take[last] = 1;
+    }
+    take
+}

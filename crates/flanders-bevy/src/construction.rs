@@ -1456,6 +1456,8 @@ fn input(
         for (key, order) in [
             (KeyCode::Tab, army_menu::ArmyAction::Select),
             (KeyCode::KeyF, army_menu::ArmyAction::Form),
+            (KeyCode::KeyJ, army_menu::ArmyAction::Merge),
+            (KeyCode::KeyT, army_menu::ArmyAction::SplitPace),
         ] {
             if keys.just_pressed(key) {
                 menu.army.apply(session, order);
