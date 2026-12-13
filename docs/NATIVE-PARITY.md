@@ -1,0 +1,103 @@
+# Native game: parity with the browser
+
+The browser game (`web/`) is the reference. The native game (`crates/flanders-bevy`) must have the same screens, menus, options and keys,
+styled the same way. It may add things (graphics presets, updates, iroh multiplayer); it drops only what no longer applies to a desktop game.
+Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `[~]` partly there.
+
+## Look
+
+- [x] Fonts: IM Fell English (SC) for titles, Alegreya Sans for the interface (`ui_fonts.rs`).
+- [x] Colours: the browser's wood, paper, ink and gold (`style.css` `:root` → `construction.rs` constants).
+- [ ] One shared style module for both: panel, sheet (paper dialog), pill, tab, chip, card, primary and danger buttons, pressed state.
+- [ ] Vignette at the screen edges.
+
+## Layout
+
+| Browser | Native now | To do |
+|---|---|---|
+| Top bar: brand with day and season, feudal dues, treasury, vitals (villagers, soldiers, sick, happiness, workforce), speed, Home, battle bell, Online, Help, Settings | Brand, treasury, speed, Home | Vitals pills, feudal dues line, bell, Online (Play together), Help, Settings buttons |
+| Right-hand ledger with tabs Build, Military, Village, Stock, Selected; H hides it | Separate Build / Realm / Army / Neighbours panels opened from bottom-left buttons | One ledger with the browser's tabs; Realm moves to the town hall's Selected page, Neighbours to the Embassy as in the browser |
+| Minimap card "REALM", click to travel, N hides | "Local map" card | Caption, hide/show, N |
+| Full-screen world map (M) | none | World map overlay |
+| Goals card, collapsible | Goals card (O hides) | Collapse on its header as in the browser |
+| Toasts and chronicle | News lines and chronicle | Same |
+| Right-click context menu | none | Context menu on buildings, armies and places |
+
+## Panels
+
+### Build
+- [x] Categories, search, cards with costs, R rotates, Esc cancels, line strokes, levelling, planting.
+- [ ] "/" focuses the search; result count; empty state with "Search all categories".
+
+### Military (browser `pane-army`)
+- [~] Training (native Army panel trains, forms, marches, halts, recalls).
+- [ ] Stats row (five), field armies list with banners, Tab selects the next army.
+- [ ] Allow automatic bridge shortcuts (checkbox).
+- [ ] Muster box: per troop counts, Muster, Everyone (F).
+- [ ] Army studies (Library), Open the Library / Embassy buttons.
+- [ ] Split the army dialog (by count, by pace: T), merge (J).
+- [x] Wild places: send an army in (native since f7c13ad).
+- [ ] Join-up orders (march to join another army).
+
+### Village (browser `pane-village`) — missing natively
+- [ ] Steward status: report, stores, risks, recovery buttons (food, winter supplies, workers, market, ruins), Resume village.
+- [ ] Stats: villagers, housing, sick, workforce, buildings, border radius.
+- [ ] Winter sheet, Workers sheet (assign villagers per workplace), Villagers list with search.
+- [ ] Health and death care, housing and storage bars.
+- [ ] Your flag, Neighbours, Chronicle.
+
+### Stock (browser `pane-stock`) — missing natively
+- [ ] Where it comes from, where it goes (flows per resource).
+- [ ] Stock reserves (grain, firewood).
+- [ ] Resource table, production chains.
+- [ ] Market (buy with gold).
+
+### Selected (browser `pane-sel`)
+- [~] Native building card: name, Upgrade, Repair, workers, field mode, gate.
+- [ ] Full details, Demolish with refund, Rebuild ruins, garrison (fill, empty, ±), rally point, research at the Library, manor, bishop, fief, supply.
+- [ ] Town hall: the realm (decrees, title, charters, focus, pay), as in `realmHtml()`.
+
+## Dialogs and screens
+
+- [x] Start screen: new village, continue, single player and together (native start panel).
+- [ ] Flag designer on the start screen and in the Village tab.
+- [ ] Settings with tabs Display, Sound, Gameplay, Controls, Data & network, About, Testing tools:
+  - Display: full screen, interface size, graphics preset (native extra), the browser's display options (`settingsui.ts`).
+  - Sound: master volume slider, sound on/off, mute in the background.
+  - Gameplay: when you step away (pause or let the steward work).
+  - Controls: key table with rebinding, reset keys.
+  - Data & network: backup export and import (native import exists), world and storage.
+  - About: release notes, version, updates (native extra).
+  - Testing tools (local only).
+- [~] Help: native glossary exists; add "Your first five days" lessons and search as in the browser.
+- [ ] Confirm dialog in the browser's style for every destructive action.
+- [x] Play together (native iroh panel replaces the browser's shared-world dialog: invite instead of link).
+- [ ] Restart dialog (the browser's restart choices).
+- [ ] Command screen during a battle (K) and company orders (L, O, U).
+- [ ] Photo mode (F9) and performance monitor (F3).
+
+## Keys (browser defaults; native must match)
+
+| Action | Browser | Native now |
+|---|---|---|
+| Pan | W A S D, Z Q, arrows; Shift faster | W A S D, arrows |
+| Turn | X, E, Home, End | mouse only |
+| Tilt | Page Up/Down | Page Up/Down |
+| Zoom | + − | wheel |
+| Rotate building | R | R |
+| Search buildings | / | |
+| Pen finish / undo | Enter / Backspace | Enter / Backspace |
+| Cancel / pause | Esc / Space | Esc / Space (N steps one tick while paused) |
+| Deposits / coverage | V / C | C opens the chronicle |
+| Help | F1 | F1 (glossary) |
+| Goals | (click) | O |
+| Next army / halt / home / merge / split by pace / muster all | Tab / G / B / J / T / F | B Build, G Realm, M Army, P Neighbours |
+| Battle companies: hold / hold fire / double rank | L / O / U | H hold, J focus, V fall back, L flank, F7/F8 stance, F9 clear, F2–F6 groups |
+| Hide ledger / full map / minimap | H / M / N | |
+| Full screen / photo / performance | F11 / F9 / F3 | F11 mutes sound, F10 graphics preset |
+
+The native keys clash with the browser's in many places (B, G, M, P, H, J, V, L, C, F9, F11). The native game adopts the browser's key map and its rebinding table; native extras (F10 graphics, Ctrl+S save) keep keys the browser does not use.
+
+## Native additions to keep
+
+Graphics presets (F10), the iroh Play together panel, signed updates, the Esc game menu (save, new village, quit), `--room`/`--join`.
