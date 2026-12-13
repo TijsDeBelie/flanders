@@ -573,6 +573,8 @@ enum Action {
     ToggleGate,
     Workers(WorkerOrder),
     Field(u8),
+    /// A town hall decree or charter: `realm_act(act, value)`.
+    Realm(u8, i8),
     Choose(u8),
     RealmToggle,
     Lesson(usize),
@@ -1587,6 +1589,7 @@ fn input(
             }
             Some(Action::Reserve { wood, delta }) => session.change_reserve(*wood, *delta),
             Some(Action::Field(mode)) => session.change_field_mode(*mode),
+            Some(Action::Realm(act, value)) => session.realm_order(*act, i32::from(*value)),
             Some(Action::Choose(option)) => {
                 if let Some(panel) = decision.as_mut()
                     && let Some(kind) = panel.kind

@@ -113,6 +113,8 @@ pub(super) struct Facts {
     battle: bool,
     refund: String,
     notice: &'static str,
+    /// The town hall's realm: `realm_flat`, and the focus in force (name, effect).
+    realm: Option<(Vec<i32>, Option<(String, String)>)>,
 }
 
 fn costs(flat: &[i32], stocks: &[i32]) -> Vec<(usize, i32, bool)> {
@@ -128,7 +130,13 @@ fn costs(flat: &[i32], stocks: &[i32]) -> Vec<(usize, i32, bool)> {
         .collect()
 }
 
-fn gather(session: &Session, index: u32, tier: u8, max_tier: u8) -> Option<Facts> {
+fn gather(
+    session: &Session,
+    choices: &super::village_choices::Definitions,
+    index: u32,
+    tier: u8,
+    max_tier: u8,
+) -> Option<Facts> {
     let world = session.world();
     let buildings = world.buildings_flat();
     let row = buildings.get(index as usize * 10..index as usize * 10 + 10)?;
@@ -178,6 +186,15 @@ fn gather(session: &Session, index: u32, tier: u8, max_tier: u8) -> Option<Facts
         battle,
         refund: session.demolition_tip().unwrap_or_default(),
         notice: session.building_notice(),
+        realm: (kind == TOWN_HALL).then(|| {
+            let realm = world.realm_flat();
+            let focus = realm
+                .get(8)
+                .filter(|&&focus| focus > 0)
+                .and_then(|&focus| choices.focus(focus as usize))
+                .map(|(name, effect)| (name.to_string(), effect.to_string()));
+            (realm, focus)
+        }),
     })
 }
 
@@ -188,6 +205,7 @@ pub(super) fn update_details(
     session: Option<NonSend<Session>>,
     fonts: Res<UiFonts>,
     atlas: Option<Res<ledger::IconAtlas>>,
+    choices: Res<super::village_choices::Definitions>,
     details: Option<
         Single<(Entity, &mut Node), (With<Details>, Without<HealthFill>, Without<CycleFill>)>,
     >,
@@ -255,7 +273,7 @@ pub(super) fn update_details(
     for mut bar in &mut cycle_bars {
         bar.width = Val::Percent(progress);
     }
-    let Some(facts) = gather(&session, index, tier, definition.max_tier) else {
+    let Some(facts) = gather(&session, &choices, index, tier, definition.max_tier) else {
         return;
     };
     if seen.as_ref() == Some(&facts) && node.display == Display::Flex {
@@ -432,6 +450,9 @@ pub(super) fn update_details(
                 ),
             );
         }
+        if let Some((realm, focus)) = &facts.realm {
+            realm_page(body, &fonts, realm, focus.as_ref());
+        }
         if cycle > 0 && !facts.road {
             body.spawn((
                 Text::new("No road to the castle: this workplace works at half pace. Lay a road from its ring to the castle."),
@@ -482,6 +503,121 @@ pub(super) fn update_details(
             muted(body, facts.notice);
         }
     });
+}
+
+const TITLES: [&str; 4] = ["Lord", "Baron", "Count", "Duke"];
+
+/// The town hall's realm (main.ts `realmHtml`): the decrees, the title and its charters, the
+/// focus in force and the soldiers' pay.
+fn realm_page(
+    body: &mut ChildSpawnerCommands,
+    fonts: &UiFonts,
+    realm: &[i32],
+    focus: Option<&(String, String)>,
+) {
+    let at = |i: usize| realm.get(i).copied().unwrap_or(0);
+    let pick = |body: &mut ChildSpawnerCommands, order: u8, current: i32, names: &[&str]| {
+        button_row(body, |row| {
+            for (value, name) in names.iter().enumerate() {
+                let on = value as i32 == current;
+                act(row, name, Some(Action::Realm(order, value as i8)), on);
+            }
+        });
+    };
+    heading(body, fonts, "Decrees");
+    let decrees: [(u8, &str, &str, &[&str]); 4] = [
+        (
+            1,
+            "Taxes",
+            "low: half the gold, +6 happiness · high: half again, −8",
+            &["Normal", "Low", "High"],
+        ),
+        (
+            2,
+            "Rations",
+            "lean: 80% food, −6, no births · generous: 120%, +4",
+            &["Normal", "Lean", "Generous"],
+        ),
+        (
+            3,
+            "Long hours",
+            "workplaces +15%, −6 happiness",
+            &["Off", "On"],
+        ),
+        (
+            4,
+            "Muster",
+            "twice the militia in a raid, workplaces −10%",
+            &["Off", "On"],
+        ),
+    ];
+    for (act, name, note, names) in decrees {
+        paragraph(body, name);
+        muted(body, note);
+        pick(body, act, at(usize::from(act) - 1), names);
+    }
+    let title = at(4).clamp(0, 3) as usize;
+    let (renown, next, left) = (at(5), at(6), at(7));
+    heading(body, fonts, TITLES[title]);
+    let rise = if next > 0 {
+        format!(" · {} at {next}", TITLES[(title + 1).min(3)])
+    } else {
+        String::new()
+    };
+    paragraph(
+        body,
+        &format!(
+            "Renown {renown}{rise}. Renown comes from your people, your hall, camps and lairs cleared, mineshafts held and years survived. Bandits raid a titled village harder."
+        ),
+    );
+    let granted: Vec<usize> = realm.iter().skip(13).map(|&c| c.max(0) as usize).collect();
+    if !granted.is_empty() {
+        let list = granted
+            .iter()
+            .filter_map(|&c| crate::session::CHARTERS.get(c))
+            .map(|(name, effect)| format!("{name} ({effect})"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        paragraph(body, &list);
+    }
+    if left > 0 {
+        paragraph(
+            body,
+            &format!(
+                "You may grant {left} charter{}:",
+                if left > 1 { "s" } else { "" }
+            ),
+        );
+        button_row(body, |row| {
+            for (index, (name, _)) in crate::session::CHARTERS.iter().enumerate() {
+                if !granted.contains(&index) {
+                    act(row, name, Some(Action::Realm(5, index as i8)), false);
+                }
+            }
+        });
+    }
+    heading(body, fonts, "Focus");
+    let days = at(9);
+    paragraph(
+        body,
+        &match focus {
+            Some((name, effect)) => format!(
+                "{name} for {days} more day{}: {effect}.",
+                if days == 1 { "" } else { "s" }
+            ),
+            None => "None now. Every twelve days your reeve proposes a few.".to_string(),
+        },
+    );
+    heading(body, fonts, "Soldiers' pay");
+    paragraph(
+        body,
+        &format!(
+            "{} gold a day for {} at home and {} out (a coin a day for each soldier at home, two for each one out). When the chest cannot pay, a soldier deserts for every two coins owed (at most a tenth of the army a day).",
+            at(12),
+            at(10),
+            at(11)
+        ),
+    );
 }
 
 fn set_text(texts: &mut Query<&mut Text, With<Eyebrow>>, value: String) {

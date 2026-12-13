@@ -1561,6 +1561,31 @@ impl Session {
         }
     }
 
+    /// A decree or a charter from the town hall (main.ts `realm:` action): taxes, rations, long
+    /// hours, muster, or a charter granted.
+    pub(crate) fn realm_order(&mut self, act: u8, value: i32) {
+        use crate::news::Tone;
+        let code = self.world.realm_act(act, value);
+        if code == 0 {
+            self.record(json!({"op":"realm","kind":act,"idx":value}));
+            self.revision += 1;
+            if act == 5
+                && let Some((name, effect)) = CHARTERS.get(value as usize)
+            {
+                self.tell(format!("{name} granted: {effect}."), Tone::Good);
+            }
+        } else {
+            let why = match code {
+                -2 => "Rise to a higher title to grant another charter.",
+                -3 => "Build a Courthouse: the manor court frees villeins.",
+                -4 => "The manor court frees villeins once a week.",
+                -5 => "There are no villeins left to free.",
+                _ => "That cannot be decreed.",
+            };
+            self.tell(why.to_string(), Tone::Bad);
+        }
+    }
+
     pub(crate) fn change_field_mode(&mut self, mode: u8) {
         let Some((index, _)) = self.inspect_building() else {
             return;
@@ -2848,3 +2873,12 @@ fn army_position(world: &World, id: u32) -> Option<Vec2> {
         .find(|army| army[0] as u32 == id)
         .map(|army| Vec2::new(army[1], army[2]))
 }
+
+/// The charters a titled lord may grant (data.ts `CHARTERS`): name and effect.
+pub(crate) const CHARTERS: [(&str, &str); 5] = [
+    ("Market charter", "taxes +10%"),
+    ("Mining charter", "mines, quarries and clay pits +15%"),
+    ("Military charter", "training +25%, wages −25%"),
+    ("Farming charter", "farms +10%"),
+    ("Charter of piety", "happiness +4"),
+];

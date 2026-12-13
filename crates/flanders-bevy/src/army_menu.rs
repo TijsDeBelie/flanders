@@ -717,9 +717,18 @@ mod study_tests {
         let mail = all.iter().find(|s| s.name.starts_with("Mail")).unwrap();
         let rich = [10_000; 20];
         assert_eq!(study_state(mail, &all, 0, -1, &rich).0, "Needs a Library");
-        assert_eq!(study_state(mail, &all, 0, 0, &rich).0, "Needs a Great Library");
-        assert_eq!(study_state(mail, &all, 0, 2, &rich).0, "Study Padded armor first");
-        assert_eq!(study_state(mail, &all, 1, 2, &[0; 20]).0, "Not enough supplies");
+        assert_eq!(
+            study_state(mail, &all, 0, 0, &rich).0,
+            "Needs a Great Library"
+        );
+        assert_eq!(
+            study_state(mail, &all, 0, 2, &rich).0,
+            "Study Padded armor first"
+        );
+        assert_eq!(
+            study_state(mail, &all, 1, 2, &[0; 20]).0,
+            "Not enough supplies"
+        );
         assert!(study_state(mail, &all, 1, 2, &rich).1);
         assert_eq!(study_state(mail, &all, 1 | 2, 2, &rich).0, "Studied");
     }

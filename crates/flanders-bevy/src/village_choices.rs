@@ -40,6 +40,13 @@ struct Focus {
 }
 
 impl Definitions {
+    /// A focus area's name and what it does (data.ts `FOCI`).
+    pub(super) fn focus(&self, id: usize) -> Option<(&str, &str)> {
+        self.foci
+            .get(id)
+            .map(|focus| (focus.name.as_str(), focus.effect.as_str()))
+    }
+
     pub(super) fn load() -> Self {
         serde_json::from_str(include_str!("../../../web/src/village-decisions.json"))
             .expect("valid shared village decisions")
