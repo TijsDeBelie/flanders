@@ -9,6 +9,7 @@ mod camera;
 mod campaign;
 mod castle_editor;
 mod colour_grade;
+mod companies;
 mod confirm;
 mod construction;
 mod deposits;
@@ -672,7 +673,10 @@ fn run() -> Result<(), String> {
             colour_grade::ColourGradePlugin,
             minimap::MinimapPlugin,
             session::SessionPlugin,
-            battle_controls::BattleControlsPlugin,
+            (
+                battle_controls::BattleControlsPlugin,
+                companies::CompaniesPlugin,
+            ),
             projectiles::ProjectilePlugin,
             help::HelpPlugin,
             construction::ConstructionPlugin,

@@ -61,7 +61,7 @@ impl Plugin for BattleControlsPlugin {
 }
 
 #[derive(Component)]
-struct OrdersHud;
+pub(crate) struct OrdersHud;
 
 /// The command screen's panel (commandscreen.ts `CommandScreen`).
 #[derive(Component)]
@@ -179,7 +179,7 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
     ));
 }
 
-fn input(
+pub(crate) fn input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window>,
@@ -190,6 +190,7 @@ fn input(
     hud: Option<Single<&Interaction, With<OrdersHud>>>,
     session: Option<NonSendMut<Session>>,
     mut battle: ResMut<BattleControls>,
+    companies: Res<crate::companies::CompanyControl>,
 ) {
     if battle.consumed_click {
         battle.consumed_click = false;
@@ -237,7 +238,8 @@ fn input(
         (KeyCode::KeyV, 3, "Fall back"),
         (KeyCode::KeyL, 4, "Flank"),
     ] {
-        if keys.just_pressed(key) {
+        // with companies selected, L holds their line (companies.rs)
+        if keys.just_pressed(key) && !(key == KeyCode::KeyL && companies.wants_right()) {
             battle.point = Some((mode, label));
             battle.notice = "";
         }
@@ -423,6 +425,7 @@ fn command_screen(
     screen: Option<Single<(Entity, &mut Node), With<CommandScreen>>>,
     time: Res<Time>,
     mut seen: Local<(f32, Vec<i32>, bool)>,
+    companies: Res<crate::companies::CompanyControl>,
 ) {
     let (Some(session), Some(screen)) = (session, screen) else {
         return;
@@ -452,7 +455,18 @@ fn command_screen(
     }
     seen.0 = 0.25;
     let flat = session.world().battle_roster();
-    let key: Vec<i32> = flat.iter().map(|v| (v * 100.0) as i32).collect();
+    let cos = companies.rows();
+    let mut key: Vec<i32> = flat.iter().map(|v| (v * 100.0) as i32).collect();
+    for (id, _, alive, hp, morale, order) in &cos {
+        key.extend([
+            i32::from(*id),
+            *alive as i32,
+            (hp * 20.0) as i32,
+            (morale * 20.0) as i32,
+            order.len() as i32,
+            i32::from(companies.selected.contains(id)),
+        ]);
+    }
     if key == seen.1 {
         return;
     }
@@ -507,9 +521,44 @@ fn command_screen(
                     roster(columns, "Your troops", &mine);
                     roster(columns, "The enemy", &theirs);
                 });
+            if !cos.is_empty() {
+                label(panel, "Companies".into(), 15.0, CREAM);
+                for (id, kind, alive, hp, morale, order) in &cos {
+                    let selected = companies.selected.contains(id);
+                    panel
+                        .spawn((
+                            crate::companies::CoButton::Company(*id),
+                            Interaction::None,
+                            FocusPolicy::Block,
+                            crate::audio::ClickSound,
+                            BackgroundColor(if selected {
+                                Color::srgba_u8(217, 181, 106, 60)
+                            } else {
+                                Color::NONE
+                            }),
+                            Node {
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(8.0),
+                                padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|row| {
+                            label(
+                                row,
+                                format!("{alive} {}", KIND_NAMES[usize::from(*kind).min(7)]),
+                                13.5,
+                                CREAM,
+                            );
+                            meter(row, *hp);
+                            meter(row, *morale);
+                            label(row, order.clone(), 12.0, SOFT);
+                        });
+                }
+            }
             label(
                 panel,
-                "Health and morale bars: green is good, red is breaking. K closes this view; orders are still given on the field.".into(),
+                "Health and morale bars: green is good, red is breaking. Click a company to select it (Shift adds). K closes this view; orders are still given on the field.".into(),
                 12.0,
                 SOFT,
             );

@@ -223,6 +223,7 @@ fn orbit(
     smoothing: Res<CameraSmoothing>,
     prefs: Res<crate::settings::Prefs>,
     mut cameras: Query<(&mut Orbit, &mut Transform)>,
+    companies: Option<Res<crate::companies::CompanyControl>>,
 ) {
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;
@@ -233,7 +234,9 @@ fn orbit(
     if !(help.captures_input() || menu.captures_input()) {
         let goal = &mut orbit.goal;
         let delta = motion.delta;
-        if buttons.pressed(MouseButton::Right) {
+        // with companies selected in a battle, a right-drag forms them up instead
+        let drawing = companies.as_ref().is_some_and(|c| c.wants_right());
+        if buttons.pressed(MouseButton::Right) && !drawing {
             goal.yaw -= delta.x * 0.004;
             goal.pitch = (goal.pitch + delta.y * 0.004).clamp(0.03, 1.45);
         }

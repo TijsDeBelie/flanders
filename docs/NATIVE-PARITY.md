@@ -88,7 +88,8 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [~] Confirm dialog in the browser's style (Esc / Cancel / beside the sheet: no; Enter: yes): used for Demolish; to follow for the other destructive actions as they come over.
 - [x] Play together (native iroh panel replaces the browser's shared-world dialog: invite instead of link).
 - [x] Restart dialog (Settings > Data & updates > Start again): blockers, what is lost and what stays, `World::restart` on the same ground, the old village kept once and brought back. (No typed confirmation phrase: the paper confirm sheet asks instead.)
-- [~] Command screen during a battle (K): both sides' strength, each troop type's men, health and morale, fleeing and rallied. Missing: the company list and company orders (L, O, U).
+- [x] Command screen during a battle (K): both sides' strength, each troop type's men, health and morale, fleeing and rallied, and our companies (click to select, Shift adds).
+- [x] Companies (`companies.rs`, the browser's companyui.ts): select by clicking a soldier, a plate, a kind in the bar or a command-screen row; right-click marches (or attacks the enemy company clicked), right-drag forms a line with the places shown; the bar's Hold (L), Attack, Fall back, Hold fire (O), Double rank (U), Aggressive, Defensive, Clear; a plate over every company, goal labels and routes for the selected. Missing: box selection with a dragged rectangle.
 - [~] Performance monitor (F3, `perf.rs`): frame-time graph, fps and 1% low, percentiles, scene counts, a saved report; the corner counter coloured as in the browser. Missing: the automatic cost profiler.
 - [x] Photo mode (F9, `photo.rs`): the interface hidden, a bar with the light of any hour, the miniature blur, Save picture (to Pictures) and Back to the game.
 

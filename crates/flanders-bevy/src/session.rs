@@ -650,6 +650,34 @@ impl Session {
         true
     }
 
+    /// Orders for companies (main.ts `sendCoOrders`): applied to our copy of the battle and, in
+    /// our own village, written into its history.
+    pub(crate) fn order_companies(&mut self, orders: &[crate::companies::CoOrder]) -> bool {
+        let tag = if self.is_village() {
+            0
+        } else {
+            self.world.battle_tag()
+        };
+        let mut any = false;
+        for o in orders {
+            let files = o.files.min(30) as u8;
+            if self
+                .world
+                .co_order(tag, o.id, o.mode, o.at.x, o.at.y, o.angle, files, o.flags)
+            {
+                any = true;
+                if self.journal.is_some() {
+                    let rot = u16::from(files) | (u16::from(o.flags) << 8);
+                    self.record(json!({"op":"coorder","tag":tag,"idx":o.id,"kind":o.mode,"x":o.at.x,"y":o.at.y,"angle":o.angle,"rot":rot}));
+                }
+            }
+        }
+        if any {
+            self.revision += 1;
+        }
+        any
+    }
+
     pub(crate) fn record_to(&mut self, journal: Journal) {
         self.journal = Some(journal);
     }
