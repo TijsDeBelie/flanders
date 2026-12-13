@@ -424,11 +424,7 @@ fn listen(
 }
 
 fn clean_name(name: &str) -> String {
-    let name: String = name
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(40)
-        .collect();
+    let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
     let name = name.trim();
     if name.is_empty() {
         "A lord".into()
@@ -506,7 +502,15 @@ fn update(
     time: Res<Time<Real>>,
     panel: Option<Single<&mut Node, With<TogetherPanel>>>,
     mut text: Query<&mut Text, With<TogetherText>>,
-    mut buttons: Query<(&TogetherButton, &Interaction, &mut BackgroundColor, &mut Node), Without<TogetherPanel>>,
+    mut buttons: Query<
+        (
+            &TogetherButton,
+            &Interaction,
+            &mut BackgroundColor,
+            &mut Node,
+        ),
+        Without<TogetherPanel>,
+    >,
 ) {
     let Some(mut panel) = panel else { return };
     let display = if together.open {

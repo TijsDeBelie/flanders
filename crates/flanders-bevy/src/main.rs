@@ -37,8 +37,8 @@ mod storage;
 mod terrain;
 mod texture_compression;
 mod together;
-mod update;
 mod ui_fonts;
+mod update;
 mod walls;
 mod water;
 
@@ -167,10 +167,10 @@ impl Options {
                 }
                 "--panel" => {
                     let name = args.next().ok_or("--panel needs a panel name")?;
-                    options.panel = Some(
-                        construction::StartPanel::parse(&name)
-                            .ok_or("--panel needs build, realm, army, neighbours, menu or together")?,
-                    );
+                    options.panel =
+                        Some(construction::StartPanel::parse(&name).ok_or(
+                            "--panel needs build, realm, army, neighbours, menu or together",
+                        )?);
                 }
                 "--zoom" => {
                     let distance = args.next().ok_or("--zoom needs a camera distance")?;

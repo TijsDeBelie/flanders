@@ -44,7 +44,15 @@ struct Upload<'a> {
 impl Upload<'_> {
     /// Gives `image` (processed and mipmapped) its GPU form: the compressed copy if one was
     /// made before, else the image itself while a background thread makes that copy.
-    fn finish(&self, mut image: Image, folder: &str, map: &str, size: u32, key: u64, target: Target) -> Image {
+    fn finish(
+        &self,
+        mut image: Image,
+        folder: &str,
+        map: &str,
+        size: u32,
+        key: u64,
+        target: Target,
+    ) -> Image {
         image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         let Some(directory) = self.directory.filter(|_| self.compressed) else {
             return image;
@@ -80,9 +88,9 @@ fn source_key(directory: Option<&Path>, folder: &str, map: &str, gain: Vec3) -> 
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (folder, map, gain.to_array().map(f32::to_bits)).hash(&mut hasher);
-    if let Some(meta) = directory
-        .and_then(|d| std::fs::metadata(d.join("textures").join(folder).join(format!("{map}.jpg"))).ok())
-    {
+    if let Some(meta) = directory.and_then(|d| {
+        std::fs::metadata(d.join("textures").join(folder).join(format!("{map}.jpg"))).ok()
+    }) {
         meta.len().hash(&mut hasher);
     }
     hasher.finish()
@@ -496,11 +504,7 @@ fn ground_arrays(
     size: u32,
     upload: &Upload,
 ) -> Option<[Handle<Image>; 3]> {
-    let kinds = [
-        Kind::Colour,
-        Kind::Normal,
-        Kind::Data,
-    ];
+    let kinds = [Kind::Colour, Kind::Normal, Kind::Data];
     let mut arrays = Vec::new();
     for (map, kind) in kinds.into_iter().enumerate() {
         let mut stacked: Option<Image> = None;
@@ -624,11 +628,20 @@ fn process(sets: &mut PhotoSets, images: &mut Assets<Image>, size: u32, upload: 
             continue;
         }
         let name = SETS[set].name;
-        let [albedo, normal, arm] = [(albedo, 0, Target::Bc7), (normal, 1, Target::Bc5), (arm, 2, Target::Bc7)]
-            .map(|(image, map, target)| {
-                let key = source_key(upload.directory, name, MAPS[map], if map == 0 { gain } else { Vec3::ONE });
-                images.add(upload.finish(image, name, MAPS[map], size, key, target))
-            });
+        let [albedo, normal, arm] = [
+            (albedo, 0, Target::Bc7),
+            (normal, 1, Target::Bc5),
+            (arm, 2, Target::Bc7),
+        ]
+        .map(|(image, map, target)| {
+            let key = source_key(
+                upload.directory,
+                name,
+                MAPS[map],
+                if map == 0 { gain } else { Vec3::ONE },
+            );
+            images.add(upload.finish(image, name, MAPS[map], size, key, target))
+        });
         sets.ready.insert((set, size), [albedo, normal, arm]);
     }
 }

@@ -84,17 +84,25 @@ pub struct Session {
     /// The computer-run neighbours of a solo game, and what they said this tick.
     campaign: Option<crate::campaign::Campaign>,
     notes: Vec<(String, crate::news::Tone, u64)>,
+    /// Armies marching to a wild place (army → the place's map position), to go in when they stop beside it.
+    visits: Vec<(u32, Vec2)>,
 }
 
 impl Session {
     pub fn new(mut world: World, save: Option<PathBuf>) -> Self {
         world.take_terrain_box();
         let loaded_events = world.take_events();
+        let visits = save
+            .as_deref()
+            .and_then(|path| std::fs::read(orders_path(path)).ok())
+            .map(|bytes| read_visits(&bytes, &world))
+            .unwrap_or_default();
         Self {
             events: Vec::new(),
             loaded_events,
             campaign: None,
             notes: Vec::new(),
+            visits,
             kind: WorldKind::of(&world),
             frame: Some(live_troop_poses(&world)),
             world,
@@ -146,6 +154,7 @@ impl Session {
                 self.mark_ground_dirty(Vec2::ZERO, Vec2::splat(crate::terrain::RADIUS + 3.0));
             }
         }
+        self.check_visits();
         self.revision += 1;
         self.frame = Some(live_troop_poses(&self.world));
         let events = self.world.take_events();
@@ -288,7 +297,8 @@ impl Session {
                 (ArmyAction::Train(kind), _) => Some(json!({"op":"train","kind":kind,"x":1})),
                 (ArmyAction::Cancel(kind), _) => Some(json!({"op":"untrain","kind":kind,"x":1})),
                 (ArmyAction::Form, _) => Some(json!({"op":"form","units":self.world.army()})),
-                (ArmyAction::March(at), Some(id)) => {
+                // (a march on a wild place is recorded by `send_to_place`, to the place's edge)
+                (ArmyAction::March(at), Some(id)) if wild_place_near(&self.world, at).is_none() => {
                     Some(json!({"op":"march","idx":id,"x":at.x,"y":at.y}))
                 }
                 (ArmyAction::Recall, Some(id)) => Some(json!({"op":"recall","idx":id})),
@@ -329,6 +339,10 @@ impl Session {
                 let Some(id) = current_army else {
                     return ("Select an army first", None);
                 };
+                self.visits.retain(|(army, _)| *army != id);
+                if let Some(place) = wild_place_near(&self.world, at) {
+                    return (self.send_to_place(id, place), None);
+                }
                 match self.world.det_march(id, at.x, at.y, false, 0.0, 0.0) {
                     0 => "Army marching",
                     -3 => "Siege engines need infantry to clear a way",
@@ -340,6 +354,7 @@ impl Session {
                 let Some(id) = current_army else {
                     return ("Select an army first", None);
                 };
+                self.visits.retain(|(army, _)| *army != id);
                 if self.world.det_recall(id) == 0 {
                     "Army recalled"
                 } else {
@@ -350,6 +365,7 @@ impl Session {
                 let Some(id) = current_army else {
                     return ("Select an army first", None);
                 };
+                self.visits.retain(|(army, _)| *army != id);
                 self.world.det_halt(id);
                 "Halt order issued"
             }
@@ -593,6 +609,140 @@ impl Session {
 
     pub(crate) fn save_on_close(&mut self) {
         self.save_at_exit = true;
+    }
+
+    /// Orders the core does not keep (the wild places armies are bound for) go beside the save, as in
+    /// the browser (armyorders.ts): without them a reload left the army standing at the place's edge.
+    fn save_orders(&self) {
+        let Some(path) = self.save.as_deref() else {
+            return;
+        };
+        let mut bytes = Vec::with_capacity(4 + self.visits.len() * 12);
+        bytes.extend((self.visits.len() as u32).to_le_bytes());
+        for (army, place) in &self.visits {
+            bytes.extend(army.to_le_bytes());
+            bytes.extend(place.x.to_le_bytes());
+            bytes.extend(place.y.to_le_bytes());
+        }
+        if let Err(error) = crate::storage::replace_snapshot(&orders_path(path), &bytes) {
+            error!("Could not save the armies' orders: {error}");
+        }
+    }
+
+    /// Sends an army into a wild place (main.ts `sendToPlace`): at once when it stands beside it, otherwise
+    /// it marches to the place's edge and goes in when it stops there (`check_visits`).
+    fn send_to_place(&mut self, id: u32, place: WildPlace) -> &'static str {
+        if place.done {
+            return if place.kind == 5 {
+                "You already hold this mineshaft"
+            } else {
+                "This place has already been used"
+            };
+        }
+        let Some(army) = army_position(&self.world, id) else {
+            return "Select an army first";
+        };
+        if army.distance(place.at) < VISIT_REACH {
+            self.visit(id);
+            return "";
+        }
+        let side = (army - place.at).normalize_or(Vec2::X);
+        let edge = place.at + side * 11.0;
+        self.record(json!({"op":"march","idx":id,"x":edge.x,"y":edge.y}));
+        match self.world.det_march(id, edge.x, edge.y, false, 0.0, 0.0) {
+            0 => {
+                self.visits.push((id, place.at));
+                match place.kind {
+                    0 => "The army marches on the abbey and will go in when it arrives",
+                    1 => "The army marches on the ruined castle and will go in when it arrives",
+                    2 => "The army marches on the bandit camp and will go in when it arrives",
+                    3 => "The army marches on the lair and will go in when it arrives",
+                    4 => {
+                        "The army marches on the Plague Doctor's camp and will go in when it arrives"
+                    }
+                    _ => "The army marches on the mineshaft and will go in when it arrives",
+                }
+            }
+            -5 => "The water is too wide to cross",
+            _ => "No route to that place",
+        }
+    }
+
+    /// Armies sent to a wild place go in once they have stopped beside it; one stopped elsewhere forgets the errand.
+    fn check_visits(&mut self) {
+        if self.visits.is_empty() {
+            return;
+        }
+        let armies = self.world.det_flat();
+        let mut arrived = Vec::new();
+        self.visits.retain(|&(id, place)| {
+            let Some(army) = armies.chunks_exact(17).find(|army| army[0] as u32 == id) else {
+                return false;
+            };
+            let state = army[8] as u8;
+            if state != 0 && state != 5 {
+                return true; // still on the way
+            }
+            if Vec2::new(army[1], army[2]).distance(place) < VISIT_REACH {
+                arrived.push((id, state == 5));
+            }
+            false
+        });
+        for (id, moving) in arrived {
+            if moving {
+                self.record(json!({"op":"halt","idx":id}));
+                self.world.det_halt(id);
+            }
+            self.visit(id);
+        }
+    }
+
+    /// An army goes into the wild place beside it (main.ts `visitPlace`); what happens goes to the news.
+    fn visit(&mut self, id: u32) {
+        use crate::news::Tone;
+        let code = self.world.visit_neutral(id);
+        let (text, tone) = match code {
+            -2 => (
+                "There is no place here to enter. March the army right up to an abbey, a ruin, a camp or a lair.",
+                Tone::Info,
+            ),
+            -3 => ("This place has already been used.", Tone::Info),
+            -4 => ("A fight is already on: finish it first.", Tone::Info),
+            -5 => (
+                "An army needs at least 3 foot soldiers to leave a garrison at a mineshaft.",
+                Tone::Info,
+            ),
+            -7 => (
+                "Outlaws have sacked this abbey: the monks have nothing to give for now.",
+                Tone::Info,
+            ),
+            ..0 => return,
+            0 => ("The monks heal your sick.", Tone::Good),
+            1 => ("The ruin gives up its hoard.", Tone::Good),
+            2 => (
+                "The bandit camp is cleared and its coin is yours (stronger camps and bigger villages pay more).",
+                Tone::Good,
+            ),
+            3 => ("Your army falls on the lair: the battle is on.", Tone::Info),
+            4 => (
+                "Your army storms the Plague Doctor's camp: kill the doctor to end the plague.",
+                Tone::Info,
+            ),
+            5 => (
+                "The mineshaft is yours: a garrison stays to hold it and ore comes home every day.",
+                Tone::Good,
+            ),
+            _ => (
+                "The camp was too strong: half your army fell. Try again with more men.",
+                Tone::Bad,
+            ),
+        };
+        if code >= 0 {
+            self.record(json!({"op":"visit","idx":id}));
+            self.revision += 1;
+            self.frame = Some(live_troop_poses(&self.world));
+        }
+        self.notes.push((text.into(), tone, self.world.tick()));
     }
 
     fn record(&mut self, order: Value) {
@@ -911,6 +1061,7 @@ impl Session {
         {
             error!("Could not flush native orders: {error}");
         }
+        self.save_orders();
         if self.save.is_some() {
             self.saved_revision = Some(self.revision);
             self.queued_save = Some(self.checkpoint());
@@ -1037,6 +1188,9 @@ impl Drop for Session {
             && let Err(error) = write_all(path, &bytes, rivals.as_deref())
         {
             error!("Could not save final checkpoint: {error}");
+        }
+        if self.save_at_exit {
+            self.save_orders();
         }
     }
 }
@@ -1636,6 +1790,55 @@ mod tests {
     }
 
     #[test]
+    fn a_click_beside_a_wild_place_means_that_place() {
+        // [kind, x, y, done]: an abbey, a used ruin, the plague camp (never "done") and a manor site.
+        let places = [
+            0.0, 100.0, 0.0, 0.0, //
+            1.0, 120.0, 0.0, 1.0, //
+            4.0, -50.0, 40.0, 1.0, //
+            6.0, 0.0, 200.0, 0.0,
+        ];
+        let abbey = wild_place_in(&places, Vec2::new(108.0, 3.0)).expect("the abbey");
+        assert_eq!((abbey.kind, abbey.done), (0, false));
+        let ruin = wild_place_in(&places, Vec2::new(116.0, 0.0)).expect("the nearer ruin");
+        assert_eq!((ruin.kind, ruin.done), (1, true));
+        let camp = wild_place_in(&places, Vec2::new(-45.0, 40.0)).expect("the plague camp");
+        assert_eq!((camp.kind, camp.done), (4, false));
+        assert!(
+            wild_place_in(&places, Vec2::new(0.0, 200.0)).is_none(),
+            "manor sites are not entered"
+        );
+        assert!(
+            wild_place_in(&places, Vec2::new(60.0, 0.0)).is_none(),
+            "an ordinary march"
+        );
+    }
+
+    #[test]
+    fn saved_visits_return_for_armies_still_in_the_field() {
+        let mut world = World::new(24_718_116_680_949, 0, -300);
+        assert!(world.cheat(2, 0, 12));
+        let army = world.det_form(&world.army());
+        assert!(army > 0, "an army formed");
+        let mut bytes = 3u32.to_le_bytes().to_vec();
+        for (id, x, y) in [
+            (army, 40.0f32, -12.5f32),
+            (999, 1.0, 2.0),
+            (army, f32::NAN, 0.0),
+        ] {
+            bytes.extend(id.to_le_bytes());
+            bytes.extend(x.to_le_bytes());
+            bytes.extend(y.to_le_bytes());
+        }
+        assert_eq!(
+            read_visits(&bytes, &world),
+            [(army, Vec2::new(40.0, -12.5))]
+        );
+        assert_eq!(read_visits(&bytes[..10], &world), [], "a cut-off file");
+        assert_eq!(read_visits(&[], &world), []);
+    }
+
+    #[test]
     fn a_burned_building_refreshes_terrain_near_its_foundation() {
         let mut world = World::new(24_718_116_680_949, 0, -300);
         world.cheat(3, 0, 0);
@@ -1656,4 +1859,72 @@ mod tests {
         assert!(house.cmpge(low).all() && house.cmple(high).all());
         assert!((high - low).max_element() < 80.0);
     }
+}
+
+fn orders_path(checkpoint: &std::path::Path) -> PathBuf {
+    let mut name = checkpoint.as_os_str().to_owned();
+    name.push(".orders");
+    PathBuf::from(name)
+}
+
+/// The visits saved by `save_orders`, for the armies still in the field. A damaged file loses only its orders.
+fn read_visits(bytes: &[u8], world: &World) -> Vec<(u32, Vec2)> {
+    let word = |at: usize| bytes.get(at..at + 4).map(|b| [b[0], b[1], b[2], b[3]]);
+    let Some(count) = word(0).map(u32::from_le_bytes) else {
+        return Vec::new();
+    };
+    let armies = world.det_flat();
+    (0..count.min(500) as usize)
+        .map_while(|i| {
+            let at = 4 + i * 12;
+            Some((
+                u32::from_le_bytes(word(at)?),
+                Vec2::new(
+                    f32::from_le_bytes(word(at + 4)?),
+                    f32::from_le_bytes(word(at + 8)?),
+                ),
+            ))
+        })
+        .filter(|(army, place)| {
+            place.is_finite() && armies.chunks_exact(17).any(|a| a[0] as u32 == *army)
+        })
+        .collect()
+}
+
+/// How close an army must stand to a wild place to go in (lib.rs `visit_neutral`).
+const VISIT_REACH: f32 = 14.0;
+
+/// A wild place as the core lists it (`neutrals_flat`): kind 0 abbey, 1 ruined castle, 2 bandit camp,
+/// 3 lair, 4 the Plague Doctor's camp, 5 an abandoned mineshaft (6, a manor site, is not entered).
+#[derive(Clone, Copy)]
+struct WildPlace {
+    kind: u8,
+    at: Vec2,
+    done: bool,
+}
+
+/// The wild place a click at `at` (map coordinates) means, if any: the nearest one within reach of the click.
+fn wild_place_near(world: &World, at: Vec2) -> Option<WildPlace> {
+    wild_place_in(&world.neutrals_flat(), at)
+}
+
+fn wild_place_in(places: &[f32], at: Vec2) -> Option<WildPlace> {
+    places
+        .chunks_exact(4)
+        .filter(|place| place[0] < 5.5)
+        .map(|place| WildPlace {
+            kind: place[0] as u8,
+            at: Vec2::new(place[1], place[2]),
+            done: place[3] > 0.5 && place[0] != 4.0,
+        })
+        .filter(|place| place.at.distance(at) < 16.0)
+        .min_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at)))
+}
+
+fn army_position(world: &World, id: u32) -> Option<Vec2> {
+    world
+        .det_flat()
+        .chunks_exact(17)
+        .find(|army| army[0] as u32 == id)
+        .map(|army| Vec2::new(army[1], army[2]))
 }

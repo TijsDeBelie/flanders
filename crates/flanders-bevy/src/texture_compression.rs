@@ -198,7 +198,10 @@ fn with_blocks(template: &Image, format: TextureFormat, blocks: Vec<u8>) -> Imag
 pub(crate) fn save(path: &Path, image: &Image) -> std::io::Result<()> {
     let descriptor = &image.texture_descriptor;
     let code = format_code(descriptor.format).ok_or(std::io::ErrorKind::InvalidInput)?;
-    let data = image.data.as_ref().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let data = image
+        .data
+        .as_ref()
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -229,7 +232,11 @@ pub(crate) fn load(path: &Path, template: &Image, target: Target) -> Option<Imag
         return None;
     }
     let field = |index: usize| {
-        u32::from_le_bytes(header[8 + index * 4..12 + index * 4].try_into().expect("4 bytes"))
+        u32::from_le_bytes(
+            header[8 + index * 4..12 + index * 4]
+                .try_into()
+                .expect("4 bytes"),
+        )
     };
     let descriptor = &template.texture_descriptor;
     let srgb = descriptor.format == TextureFormat::Rgba8UnormSrgb;
@@ -256,7 +263,7 @@ pub(crate) fn load(path: &Path, template: &Image, target: Target) -> Option<Imag
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::render::render_resource::{TextureDimension, TextureDescriptor, TextureUsages};
+    use bevy::render::render_resource::{TextureDescriptor, TextureDimension, TextureUsages};
 
     fn test_image(srgb: bool) -> Image {
         // 8x8 with mips 4x4, 2x2, 1x1.
@@ -269,11 +276,19 @@ mod tests {
         let mut image = Image::default();
         image.texture_descriptor = TextureDescriptor {
             label: None,
-            size: Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+            size: Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 4,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm },
+            format: if srgb {
+                TextureFormat::Rgba8UnormSrgb
+            } else {
+                TextureFormat::Rgba8Unorm
+            },
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
         };
@@ -285,7 +300,10 @@ mod tests {
     fn compressed_maps_round_trip_through_the_cache() {
         let image = test_image(true);
         let compressed = compress(&image, Target::Bc7).unwrap();
-        assert_eq!(compressed.texture_descriptor.format, TextureFormat::Bc7RgbaUnormSrgb);
+        assert_eq!(
+            compressed.texture_descriptor.format,
+            TextureFormat::Bc7RgbaUnormSrgb
+        );
         // 8x8 = 4 blocks, 4x4 = 1, 2x2 = 1, 1x1 = 1, 16 bytes each.
         assert_eq!(compressed.data.as_ref().unwrap().len(), 7 * 16);
         let normal = compress(&test_image(false), Target::Bc5).unwrap();

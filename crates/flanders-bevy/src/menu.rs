@@ -264,7 +264,9 @@ fn press(
                             Ok(()) => {
                                 exit.write(AppExit::Success);
                             }
-                            Err(error) => menu.notice = format!("Start the game again to update ({error})."),
+                            Err(error) => {
+                                menu.notice = format!("Start the game again to update ({error}).")
+                            }
                         }
                     }
                     status => {

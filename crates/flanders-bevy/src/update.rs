@@ -88,7 +88,11 @@ pub(crate) fn newer(candidate: &str, current: &str) -> bool {
 }
 
 /// Checks the signature and reads the manifest.
-pub(crate) fn verify_manifest(key: &[u8], bytes: &[u8], signature: &str) -> Result<Manifest, String> {
+pub(crate) fn verify_manifest(
+    key: &[u8],
+    bytes: &[u8],
+    signature: &str,
+) -> Result<Manifest, String> {
     let signature = URL_SAFE_NO_PAD
         .decode(signature.trim().trim_end_matches('='))
         .map_err(|_| "The update signature is damaged.")?;
@@ -153,7 +157,10 @@ pub(crate) fn install_staged() -> bool {
     let mut moved = Vec::new();
     let result = swap_in(&staged, &staged, &directory, &old, &mut moved);
     if let Err(error) = result {
-        eprintln!("The update to {} could not be installed: {error}", ready.version);
+        eprintln!(
+            "The update to {} could not be installed: {error}",
+            ready.version
+        );
         // Put back what was moved, newest first.
         for (target, backup) in moved.into_iter().rev() {
             let _ = fs::remove_file(&target);
@@ -182,7 +189,13 @@ pub(crate) fn install_staged() -> bool {
 
 type Moved = Vec<(PathBuf, Option<PathBuf>)>;
 
-fn swap_in(root: &Path, from: &Path, directory: &Path, old: &Path, moved: &mut Moved) -> std::io::Result<()> {
+fn swap_in(
+    root: &Path,
+    from: &Path,
+    directory: &Path,
+    old: &Path,
+    moved: &mut Moved,
+) -> std::io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let path = entry.path();
@@ -266,7 +279,10 @@ impl Updates {
     pub(crate) fn check(&mut self) {
         if matches!(
             self.status,
-            Status::Unavailable(_) | Status::Checking | Status::Downloading { .. } | Status::Ready(_)
+            Status::Unavailable(_)
+                | Status::Checking
+                | Status::Downloading { .. }
+                | Status::Ready(_)
         ) {
             return;
         }
@@ -339,7 +355,11 @@ fn client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|error| format!("No network for updates: {error}"))
 }
 
-fn download(client: &reqwest::blocking::Client, url: &str, limit: u64) -> Result<reqwest::blocking::Response, String> {
+fn download(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    limit: u64,
+) -> Result<reqwest::blocking::Response, String> {
     let response = client
         .get(url)
         .send()
@@ -348,10 +368,16 @@ fn download(client: &reqwest::blocking::Client, url: &str, limit: u64) -> Result
         return Err(if response.status().as_u16() == 404 {
             "No release has been published yet.".into()
         } else {
-            format!("GitHub answered {} when checking for updates.", response.status())
+            format!(
+                "GitHub answered {} when checking for updates.",
+                response.status()
+            )
         });
     }
-    if response.content_length().is_some_and(|length| length > limit) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
         return Err("The update is larger than expected: ignored.".into());
     }
     Ok(response)
@@ -369,7 +395,11 @@ fn read_small(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
-fn fetch(directory: &Path, platform: &str, progress: &mpsc::Sender<Status>) -> Result<Status, String> {
+fn fetch(
+    directory: &Path,
+    platform: &str,
+    progress: &mpsc::Sender<Status>,
+) -> Result<Status, String> {
     let key = public_key().ok_or("This build has no update key.")?;
     let client = client()?;
     let base = format!("https://github.com/{REPOSITORY}/releases/latest/download");
@@ -382,7 +412,12 @@ fn fetch(directory: &Path, platform: &str, progress: &mpsc::Sender<Status>) -> R
     let package = manifest
         .packages
         .get(platform)
-        .ok_or_else(|| format!("Version {} has no package for {platform} yet.", manifest.version))?
+        .ok_or_else(|| {
+            format!(
+                "Version {} has no package for {platform} yet.",
+                manifest.version
+            )
+        })?
         .clone();
     if package.size > MAX_PACKAGE
         || package.file.contains(['/', '\\'])
@@ -417,7 +452,8 @@ fn fetch(directory: &Path, platform: &str, progress: &mpsc::Sender<Status>) -> R
             return Err("The update is larger than its manifest says: ignored.".into());
         }
         digest.update(&buffer[..count]);
-        file.write_all(&buffer[..count]).map_err(|error| error.to_string())?;
+        file.write_all(&buffer[..count])
+            .map_err(|error| error.to_string())?;
         let percent = (received * 100 / package.size.max(1)) as u8;
         if percent != shown {
             shown = percent;
@@ -453,9 +489,15 @@ fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
     let file = fs::File::open(archive).map_err(|error| error.to_string())?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
     fs::create_dir_all(into).map_err(|error| error.to_string())?;
-    for entry in tar.entries().map_err(|_| "The update package is damaged.")? {
+    for entry in tar
+        .entries()
+        .map_err(|_| "The update package is damaged.")?
+    {
         let mut entry = entry.map_err(|_| "The update package is damaged.")?;
-        let path = entry.path().map_err(|_| "The update package is damaged.")?.into_owned();
+        let path = entry
+            .path()
+            .map_err(|_| "The update package is damaged.")?
+            .into_owned();
         let Ok(relative) = path.strip_prefix("Flanders") else {
             continue;
         };
@@ -535,7 +577,10 @@ fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::{rand::SystemRandom, signature::{Ed25519KeyPair, KeyPair}};
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair},
+    };
 
     #[test]
     fn versions_compare_by_number() {
@@ -554,7 +599,11 @@ mod tests {
             version: "0.2.0".into(),
             packages: BTreeMap::from([(
                 "windows-x86_64".into(),
-                Package { file: "flanders-windows-x86_64.tar.gz".into(), sha256: "0".repeat(64), size: 9 },
+                Package {
+                    file: "flanders-windows-x86_64.tar.gz".into(),
+                    sha256: "0".repeat(64),
+                    size: 9,
+                },
             )]),
         };
         let bytes = serde_json::to_vec(&manifest).unwrap();
@@ -567,7 +616,9 @@ mod tests {
         tampered[12] ^= 1;
         assert!(verify_manifest(key, &tampered, &signature).is_err());
         let other = Ed25519KeyPair::from_pkcs8(
-            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref(),
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .unwrap()
+                .as_ref(),
         )
         .unwrap();
         assert!(verify_manifest(other.public_key().as_ref(), &bytes, &signature).is_err());
@@ -576,7 +627,9 @@ mod tests {
     /// A manifest signed by web/tools/bevy-release-manifest.mjs with a throwaway key.
     #[test]
     fn manifests_signed_by_the_release_script_verify() {
-        let key = URL_SAFE_NO_PAD.decode("wCql0298jZN_pDsU9ZmHby-EXw7DA2nSqS7nIYHiSkw").unwrap();
+        let key = URL_SAFE_NO_PAD
+            .decode("wCql0298jZN_pDsU9ZmHby-EXw7DA2nSqS7nIYHiSkw")
+            .unwrap();
         let manifest = "{\n  \"version\": \"0.2.0\",\n  \"packages\": {\n    \"linux-x86_64\": {\n      \"file\": \"flanders-linux-x86_64.tar.gz\",\n      \"sha256\": \"5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03\",\n      \"size\": 6\n    }\n  }\n}\n";
         let parsed = verify_manifest(&key, manifest.as_bytes(), "rq0VPH5ggOkr2FvVYDgmjwodD6RySllvOHPhZSQeUbY90INy_K6mbFjV6Oym-YuRncn7l2tyi5qxgIcZD-zhAA").unwrap();
         assert_eq!(parsed.version, "0.2.0");
@@ -591,8 +644,15 @@ mod tests {
         let archive = dir.join("p.tar.gz");
         {
             let file = fs::File::create(&archive).unwrap();
-            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(file, flate2::Compression::fast()));
-            for (path, body) in [("Flanders/assets/a.txt", "a"), ("Flanders/flanders-bevy", "exe"), ("Other/b.txt", "b")] {
+            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+                file,
+                flate2::Compression::fast(),
+            ));
+            for (path, body) in [
+                ("Flanders/assets/a.txt", "a"),
+                ("Flanders/flanders-bevy", "exe"),
+                ("Other/b.txt", "b"),
+            ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(body.len() as u64);
                 header.set_mode(0o755);
@@ -603,7 +663,10 @@ mod tests {
         }
         let staged = dir.join("staged");
         unpack(&archive, &staged).unwrap();
-        assert_eq!(fs::read_to_string(staged.join("assets/a.txt")).unwrap(), "a");
+        assert_eq!(
+            fs::read_to_string(staged.join("assets/a.txt")).unwrap(),
+            "a"
+        );
         assert!(staged.join("flanders-bevy").is_file());
         assert!(!staged.join("b.txt").exists());
 
@@ -614,7 +677,10 @@ mod tests {
         let mut moved = Vec::new();
         swap_in(&staged, &staged, &game, &dir.join("old"), &mut moved).unwrap();
         assert_eq!(fs::read_to_string(game.join("assets/a.txt")).unwrap(), "a");
-        assert_eq!(fs::read_to_string(dir.join("old/assets/a.txt")).unwrap(), "old");
+        assert_eq!(
+            fs::read_to_string(dir.join("old/assets/a.txt")).unwrap(),
+            "old"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }

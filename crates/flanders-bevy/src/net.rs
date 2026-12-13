@@ -45,7 +45,10 @@ pub(crate) const MAX_MESSAGE: usize = 60 * 1024;
 /// What the game asks of the network.
 pub(crate) enum Request {
     /// Join the room of `world`, through the members named in `invites`.
-    Join { world: String, invites: Vec<Invite> },
+    Join {
+        world: String,
+        invites: Vec<Invite>,
+    },
     /// Send a message to everybody in the room.
     Broadcast(Vec<u8>),
     Leave,
@@ -55,15 +58,27 @@ pub(crate) enum Request {
 #[derive(Debug)]
 pub(crate) enum Notice {
     /// The endpoint is up: our id, and whether a relay is reachable.
-    Online { id: String, relayed: bool },
+    Online {
+        id: String,
+        relayed: bool,
+    },
     /// An invite others can use to join the room we are in. It changes as our addresses do.
     Invite(String),
     /// A member's connection came up or went down.
-    Neighbour { id: String, up: bool },
+    Neighbour {
+        id: String,
+        up: bool,
+    },
     /// How a member's connection goes: straight between the two machines, or through a relay.
-    Route { id: String, direct: bool },
+    Route {
+        id: String,
+        direct: bool,
+    },
     /// A signed message from a member.
-    Message { from: String, body: Vec<u8> },
+    Message {
+        from: String,
+        body: Vec<u8>,
+    },
     Error(String),
 }
 
@@ -422,8 +437,7 @@ mod tests {
             world: "Gent".into(),
             invites: Vec::new(),
         });
-        let Some(Notice::Invite(code)) = wait_for(&host, |n| matches!(n, Notice::Invite(_)))
-        else {
+        let Some(Notice::Invite(code)) = wait_for(&host, |n| matches!(n, Notice::Invite(_))) else {
             panic!("the host never made an invite");
         };
         let invite = Invite::decode(&code).unwrap();

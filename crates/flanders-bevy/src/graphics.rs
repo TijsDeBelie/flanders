@@ -21,7 +21,6 @@ use bevy::{
         taa::TemporalAntiAliasing,
     },
     camera::Exposure,
-    render::camera::{MipBias, TemporalJitter},
     core_pipeline::{
         prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
         tonemapping::{DebandDither, Tonemapping},
@@ -42,6 +41,7 @@ use bevy::{
         dof::{DepthOfField, DepthOfFieldMode},
     },
     prelude::*,
+    render::camera::{MipBias, TemporalJitter},
 };
 use serde::{Deserialize, Serialize};
 
@@ -339,8 +339,18 @@ fn apply_quality(
                 ));
             } else {
                 camera
-                    .remove::<(TemporalAntiAliasing, TemporalJitter, MipBias, MotionVectorPrepass)>()
-                    .insert((Smaa { preset: SmaaPreset::High }, ShadowFilteringMethod::Gaussian));
+                    .remove::<(
+                        TemporalAntiAliasing,
+                        TemporalJitter,
+                        MipBias,
+                        MotionVectorPrepass,
+                    )>()
+                    .insert((
+                        Smaa {
+                            preset: SmaaPreset::High,
+                        },
+                        ShadowFilteringMethod::Gaussian,
+                    ));
             }
             camera.insert((
                 Msaa::Off,
