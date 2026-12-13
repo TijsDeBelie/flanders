@@ -263,6 +263,10 @@ pub(super) struct ArmyRow(u8);
 #[derive(Component)]
 pub(super) struct SplitCount(u8);
 
+/// The split box: shown only while an army is selected.
+#[derive(Component)]
+pub(super) struct SplitBox;
+
 /// The muster box's count of a kind.
 #[derive(Component)]
 pub(super) struct MusterCount(u8);
@@ -413,42 +417,54 @@ pub(super) fn layout(
                     .with_children(|row| {
                         button_marked(row, String::new(), Action::Army(ArmyAction::Bridges), BridgeToggle);
                     });
-                subheading(field, fonts, "Split the selected army");
-                muted(field, "Choose how many of each kind leave the selected army as an army of their own.");
-                for (kind, name) in ["Spearmen", "Archers", "Swordsmen", "Knights", "Catapults", "Rams"].iter().enumerate() {
-                    field
-                        .spawn(Node {
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(4.0),
-                            ..default()
-                        })
-                        .with_children(|row| {
-                            row.spawn(icon_node(icons, UNIT_ICONS + kind, 22.0));
-                            row.spawn((
-                                Text::new(*name),
-                                TextFont::from_font_size(13.0),
-                                TextColor(PAPER_INK),
-                                Node { flex_grow: 1.0, ..default() },
-                            ));
-                            for (words, step) in [("−5", -5), ("−", -1)] {
-                                button(row, words.into(), Action::Army(ArmyAction::SplitStep(kind as u8, step)));
-                            }
-                            row.spawn((
-                                SplitCount(kind as u8),
-                                Text::new("0"),
-                                TextFont::from_font_size(14.0),
-                                TextColor(PAPER_INK),
-                                Node { min_width: Val::Px(34.0), justify_content: JustifyContent::Center, ..default() },
-                            ));
-                            for (words, step) in [("+", 1), ("+5", 5)] {
-                                button(row, words.into(), Action::Army(ArmyAction::SplitStep(kind as u8, step)));
-                            }
-                        });
-                }
                 field
-                    .spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(5.0), ..default() })
-                    .with_children(|row| {
-                        button(row, "Split off".into(), Action::Army(ArmyAction::SplitOff([0; 6])));
+                    .spawn((
+                        SplitBox,
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(6.0),
+                            display: Display::None,
+                            ..default()
+                        },
+                    ))
+                    .with_children(|split| {
+                    subheading(split, fonts, "Split the selected army");
+                    muted(split, "Choose how many of each kind leave the selected army as an army of their own.");
+                    for (kind, name) in ["Spearmen", "Archers", "Swordsmen", "Knights", "Catapults", "Rams"].iter().enumerate() {
+                        split
+                            .spawn(Node {
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(4.0),
+                                ..default()
+                            })
+                            .with_children(|row| {
+                                row.spawn(icon_node(icons, UNIT_ICONS + kind, 22.0));
+                                row.spawn((
+                                    Text::new(*name),
+                                    TextFont::from_font_size(13.0),
+                                    TextColor(PAPER_INK),
+                                    Node { flex_grow: 1.0, ..default() },
+                                ));
+                                for (words, step) in [("−5", -5), ("−", -1)] {
+                                    button(row, words.into(), Action::Army(ArmyAction::SplitStep(kind as u8, step)));
+                                }
+                                row.spawn((
+                                    SplitCount(kind as u8),
+                                    Text::new("0"),
+                                    TextFont::from_font_size(14.0),
+                                    TextColor(PAPER_INK),
+                                    Node { min_width: Val::Px(34.0), justify_content: JustifyContent::Center, ..default() },
+                                ));
+                                for (words, step) in [("+", 1), ("+5", 5)] {
+                                    button(row, words.into(), Action::Army(ArmyAction::SplitStep(kind as u8, step)));
+                                }
+                            });
+                    }
+                    split
+                        .spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(5.0), ..default() })
+                        .with_children(|row| {
+                            button(row, "Split off".into(), Action::Army(ArmyAction::SplitOff([0; 6])));
+                        });
                     });
                 subheading(field, fonts, "Muster a new army");
                 muted(field, "Take soldiers out of the barracks into a field army.");
@@ -699,6 +715,7 @@ pub(super) fn update_details(
         ),
     >,
     mut rows: Query<(&ArmyRow, &Children, &mut Node)>,
+    mut split_box: Query<&mut Node, (With<SplitBox>, Without<ArmyRow>)>,
     bridge: Query<&Children, With<BridgeToggle>>,
     mut studies: Query<(&StudyState, &mut Text), (Without<UnitExtra>, Without<MusterCount>)>,
     mut words: Query<
@@ -753,6 +770,16 @@ pub(super) fn update_details(
         .selected
         .and_then(|id| session.army_units(id))
         .unwrap_or_default();
+    for mut node in &mut split_box {
+        let display = if army.selected.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
     for (count, mut text) in &mut splits {
         let k = usize::from(count.0).min(5);
         set(&mut text, format!("{} / {}", army.split[k], in_army[k]));
