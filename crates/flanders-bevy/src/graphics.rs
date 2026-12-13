@@ -16,16 +16,21 @@
 use std::{fs, path::PathBuf};
 
 use bevy::{
-    anti_alias::smaa::{Smaa, SmaaPreset},
+    anti_alias::{
+        smaa::{Smaa, SmaaPreset},
+        taa::TemporalAntiAliasing,
+    },
     camera::Exposure,
+    render::camera::{MipBias, TemporalJitter},
     core_pipeline::{
-        prepass::{DepthPrepass, NormalPrepass},
+        prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
         tonemapping::{DebandDither, Tonemapping},
     },
     light::{
         Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfig, CascadeShadowConfigBuilder,
         DirectionalLightShadowMap, EnvironmentMapLight, FogVolume, GeneratedEnvironmentMapLight,
-        SunDisk, VolumetricFog, VolumetricLight, atmosphere::ScatteringMedium,
+        ShadowFilteringMethod, SunDisk, VolumetricFog, VolumetricLight,
+        atmosphere::ScatteringMedium,
     },
     pbr::{
         AtmosphereSettings, ContactShadows, ScreenSpaceAmbientOcclusion,
@@ -48,6 +53,8 @@ pub(crate) struct PhysicalSky(pub bool);
 
 /// Camera exposure (EV100) by day and by night under the physical sky.
 pub(crate) const DAY_EV100: f32 = 13.0;
+/// The sun's size for Ultra's soft shadows (PCSS), in shadow-map terms: larger is softer.
+const SUN_SOFTNESS: f32 = 3.0;
 pub(crate) const NIGHT_EV100: f32 = 8.6;
 
 /// The ground haze that the light shafts of Ultra shine through.
@@ -262,6 +269,9 @@ fn apply_quality(
     for (entity, mut light) in &mut lights {
         light.shadow_maps_enabled = shadows > 0;
         light.contact_shadows_enabled = quality.enhanced();
+        // Ultra: soft sun shadows (PCSS) whose edges widen with the distance to what casts them.
+        // Their noise is averaged out by TAA (see below).
+        light.soft_shadow_size = (quality == Quality::Ultra).then_some(SUN_SOFTNESS);
         let mut entity = commands.entity(entity);
         if sky {
             entity.insert(SunDisk::EARTH);
@@ -320,15 +330,20 @@ fn apply_quality(
             camera.remove::<VolumetricFog>();
         }
         if quality.enhanced() {
+            if quality == Quality::Ultra {
+                // Temporal anti-aliasing: steady forest edges and thin lines at a distance, and smooth
+                // soft shadows. Only the grass sways, and it stays out of the motion-vector prepass.
+                camera.remove::<Smaa>().insert((
+                    TemporalAntiAliasing::default(),
+                    ShadowFilteringMethod::Temporal,
+                ));
+            } else {
+                camera
+                    .remove::<(TemporalAntiAliasing, TemporalJitter, MipBias, MotionVectorPrepass)>()
+                    .insert((Smaa { preset: SmaaPreset::High }, ShadowFilteringMethod::Gaussian));
+            }
             camera.insert((
                 Msaa::Off,
-                Smaa {
-                    preset: if quality == Quality::Ultra {
-                        SmaaPreset::Ultra
-                    } else {
-                        SmaaPreset::High
-                    },
-                },
                 ScreenSpaceAmbientOcclusion {
                     quality_level: if quality == Quality::Ultra {
                         ScreenSpaceAmbientOcclusionQualityLevel::High
@@ -362,6 +377,10 @@ fn apply_quality(
             camera
                 .remove::<(
                     Smaa,
+                    TemporalAntiAliasing,
+                    TemporalJitter,
+                    MipBias,
+                    MotionVectorPrepass,
                     ScreenSpaceAmbientOcclusion,
                     ScreenSpaceTransmission,
                     ContactShadows,
