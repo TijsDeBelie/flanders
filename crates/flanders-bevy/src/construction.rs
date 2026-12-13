@@ -174,7 +174,6 @@ impl ConstructionMenu {
         let pane = match action {
             Action::Toggle => Pane::Build,
             Action::RealmToggle => Pane::Realm,
-            Action::ArmyToggle => Pane::Military,
             Action::NeighboursToggle => Pane::Embassy,
             Action::Pane(pane) => pane,
             Action::ShowLedger => self.pane,
@@ -217,6 +216,9 @@ impl StartPanel {
             "settings",
             "winter",
             "workers",
+            "map",
+            "reach",
+            "deposits",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -230,12 +232,22 @@ fn open_start_panel(
     mut game_menu: ResMut<crate::menu::GameMenu>,
     mut together: ResMut<crate::together::Together>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
+    mut layers: ResMut<crate::map_layers::Layers>,
     session: Option<NonSendMut<Session>>,
 ) {
     let (Some(panel), Some(mut session)) = (start.0, session) else {
         return;
     };
     start.0 = None;
+    match panel {
+        11 => layers.map = true,
+        12 => layers.reach = true,
+        13 => layers.deposits = true,
+        _ => {}
+    }
+    if (11..=13).contains(&panel) {
+        return;
+    }
     if panel == 4 {
         game_menu.show();
         return;
@@ -376,7 +388,6 @@ enum Action {
         option: u8,
     },
     RealmSetting,
-    ArmyToggle,
     Army(ArmyAction),
     NeighboursToggle,
     Neighbour(NeighbourAction),
@@ -1051,6 +1062,7 @@ fn input(
             With<crate::goals::GoalsCard>,
             With<crate::minimap::MapArea>,
             With<crate::minimap::MapCaption>,
+            With<crate::map_layers::Layer>,
         )>,
     >,
     mut session: Option<NonSendMut<Session>>,
@@ -1064,12 +1076,14 @@ fn input(
     camera: Option<Single<&mut Orbit, With<Camera3d>>>,
     scene: Res<WorldScene>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
+    layers: Res<crate::map_layers::Layers>,
 ) {
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
         return;
     };
-    // An open Settings sheet covers the world: nothing under it reacts to the pointer.
+    // An open Settings sheet or full map covers the world: nothing under it reacts to the pointer.
     let pointer_over = settings.is_open()
+        || layers.map
         || areas
             .iter()
             .any(|(interaction, _)| *interaction != Interaction::None);
@@ -1115,7 +1129,6 @@ fn input(
     for (key, action) in [
         (KeyCode::KeyB, Action::Toggle),
         (KeyCode::KeyG, Action::RealmToggle),
-        (KeyCode::KeyM, Action::ArmyToggle),
         (KeyCode::KeyP, Action::NeighboursToggle),
     ] {
         if !menu.searching && keys.just_pressed(key) {
@@ -1163,7 +1176,6 @@ fn input(
             Some(
                 action @ (Action::Toggle
                 | Action::RealmToggle
-                | Action::ArmyToggle
                 | Action::NeighboursToggle
                 | Action::Pane(_)
                 | Action::HideLedger
@@ -1299,7 +1311,6 @@ fn update_palette(
                 }
             }),
             Action::Category(category) => menu.category == *category,
-            Action::ArmyToggle => menu.army.open,
             Action::NeighboursToggle => menu.neighbours.open,
             _ => realm_guide::selected(&menu.guide, *action).is_some(),
         };

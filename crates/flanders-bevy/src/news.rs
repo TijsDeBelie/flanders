@@ -769,6 +769,16 @@ impl News {
         self.push(text.into(), tone, tick, true);
     }
 
+    /// Shows a passing notice without writing it in the chronicle (the answer to a toggle).
+    pub fn notice(&mut self, text: impl Into<String>, tone: Tone) {
+        self.fresh.push(Entry {
+            text: text.into(),
+            tone,
+            day: 0,
+        });
+        self.revision += 1;
+    }
+
     fn push(&mut self, text: String, tone: Tone, tick: u64, announce: bool) {
         let entry = Entry {
             text,
@@ -790,9 +800,8 @@ pub struct NewsPlugin;
 impl Plugin for NewsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<News>()
-            .init_resource::<ChronicleOpen>()
             .add_systems(Startup, layout)
-            .add_systems(Update, (show_notices, fade_notices, chronicle).chain());
+            .add_systems(Update, (show_notices, fade_notices).chain());
     }
 }
 
@@ -802,19 +811,10 @@ struct NoticeStack;
 #[derive(Component)]
 struct Notice(Timer);
 
-#[derive(Component)]
-struct ChroniclePanel;
-
-#[derive(Component)]
-struct ChronicleText;
-
-#[derive(Resource, Default)]
-struct ChronicleOpen(bool);
-
 const PANEL: Color = Color::srgba(0.13, 0.1, 0.07, 0.86);
 const MAX_NOTICES: usize = 4;
 
-fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
+fn layout(mut commands: Commands) {
     commands.spawn((
         NoticeStack,
         Node {
@@ -830,38 +830,6 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
         },
         GlobalZIndex(40),
     ));
-    commands
-        .spawn((
-            ChroniclePanel,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(12.0),
-                bottom: Val::Px(12.0),
-                width: Val::Px(440.0),
-                max_height: Val::Percent(60.0),
-                padding: UiRect::all(Val::Px(12.0)),
-                flex_direction: FlexDirection::Column,
-                overflow: Overflow::clip_y(),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
-                ..default()
-            },
-            BackgroundColor(PANEL),
-            Visibility::Hidden,
-            GlobalZIndex(45),
-        ))
-        .with_children(|panel| {
-            panel.spawn((
-                Text::new("Chronicle  (C)"),
-                TextFont::from_font_size(20.0).with_font(fonts.display.clone()),
-                TextColor(Color::srgb_u8(217, 181, 106)),
-            ));
-            panel.spawn((
-                ChronicleText,
-                Text::new(""),
-                TextFont::from_font_size(14.0).with_font(fonts.roman.clone()),
-                TextColor(Tone::Info.color()),
-            ));
-        });
 }
 
 fn show_notices(
@@ -922,44 +890,6 @@ fn fade_notices(
             background.0 = PANEL.with_alpha(0.86 * left / 0.6);
         }
     }
-}
-
-fn chronicle(
-    keys: Res<ButtonInput<KeyCode>>,
-    help: Res<crate::help::HelpState>,
-    menu: Res<crate::construction::ConstructionMenu>,
-    news: Res<News>,
-    mut open: ResMut<ChronicleOpen>,
-    mut panel: Single<&mut Visibility, With<ChroniclePanel>>,
-    mut text: Single<&mut Text, With<ChronicleText>>,
-    mut shown: Local<u64>,
-) {
-    if keys.just_pressed(KeyCode::KeyC) && !help.captures_input() && !menu.captures_input() {
-        open.0 = !open.0;
-        **panel = if open.0 {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        *shown = u64::MAX;
-    }
-    if !open.0 || *shown == news.revision {
-        return;
-    }
-    *shown = news.revision;
-    let mut lines = String::new();
-    for entry in news.chronicle.iter().take(40) {
-        let mark = match entry.tone {
-            Tone::Good => "+",
-            Tone::Bad => "!",
-            Tone::Info => "·",
-        };
-        lines.push_str(&format!("Day {}  {mark} {}\n", entry.day, entry.text));
-    }
-    if lines.is_empty() {
-        lines.push_str("Nothing has happened yet.");
-    }
-    text.0 = lines;
 }
 
 #[cfg(test)]

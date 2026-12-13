@@ -17,9 +17,9 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 |---|---|---|
 | Top bar: brand with day and season, feudal dues, treasury, vitals (villagers, soldiers, sick, happiness, workforce), speed, Home, battle bell, Online, Help, Settings | Brand, treasury, speed, Home | Vitals pills, feudal dues line, bell, Online (Play together), Help, Settings buttons |
 | Right-hand ledger with tabs Build, Military, Village, Stock, Selected; H hides it | Done: one ledger, open beside the game, tabs Build, Military, Village, Stock, Realm, › folds it, ‹ brings it back; Embassy from the Village pane and P | Selected tab; H key (native H is a battle order) |
-| Minimap card "REALM", click to travel, N hides | "Local map" card | Caption, hide/show, N |
-| Full-screen world map (M) | none | World map overlay |
-| Goals card, collapsible | Goals card (O hides) | Collapse on its header as in the browser |
+| Minimap card "REALM", click to travel, N hides; Map / Reach / Deposits buttons | Done: REALM card, click the caption to fold it, Map / Reach / Deposits buttons | N |
+| Full-screen world map (M) | Done: the village map large, click to travel, Esc closes | Neighbouring islands on it |
+| Goals card, collapsible | Done: header folds it, O too | |
 | Toasts and chronicle | News lines and chronicle | Same |
 | Right-click context menu | none | Context menu on buildings, armies and places |
 
@@ -41,9 +41,9 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [ ] Join-up orders (march to join another army).
 
 ### Village (browser `pane-village`) — missing natively
-- [ ] Steward status: report, stores, risks, recovery buttons (food, winter supplies, workers, market, ruins), Resume village.
+- [~] Steward status: stores and risks, Food supply / Winter supplies / Workers buttons. Missing: away report, market and ruin buttons, Resume village.
 - [x] Stats: villagers, housing, sick, workforce, buildings, border radius.
-- [ ] Winter sheet, Workers sheet (assign villagers per workplace), Villagers list with search.
+- [~] Winter sheet; Workers sheet with totals and Auto / Pause all per kind (per building in the Selected pane). Missing: filters and sorting, per-row sliders, Villagers list with search (needs walking villagers).
 - [x] Health and death care, housing and storage bars.
 - [~] Your flag, Neighbours, Chronicle (chronicle and Embassy link done; flag to do).
 
@@ -89,12 +89,12 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 | Search buildings | / | |
 | Pen finish / undo | Enter / Backspace | Enter / Backspace |
 | Cancel / pause | Esc / Space | Esc / Space (N steps one tick while paused) |
-| Deposits / coverage | V / C | C opens the chronicle |
+| Deposits / coverage | V / C | V / C (V is fall back during a battle) |
 | Help | F1 | F1 (glossary) |
 | Goals | (click) | O |
-| Next army / halt / home / merge / split by pace / muster all | Tab / G / B / J / T / F | B Build, G Realm, M Army, P Neighbours |
+| Next army / halt / home / merge / split by pace / muster all | Tab / G / B / J / T / F | B Build, G Realm, P Neighbours |
 | Battle companies: hold / hold fire / double rank | L / O / U | H hold, J focus, V fall back, L flank, F7/F8 stance, F9 clear, F2–F6 groups |
-| Hide ledger / full map / minimap | H / M / N | |
+| Hide ledger / full map / minimap | H / M / N | M |
 | Full screen / photo / performance | F11 / F9 / F3 | F11 mutes sound, F10 graphics preset |
 
 The native keys clash with the browser's in many places (B, G, M, P, H, J, V, L, C, F9, F11). The native game adopts the browser's key map and its rebinding table; native extras (F10 graphics, Ctrl+S save) keep keys the browser does not use.

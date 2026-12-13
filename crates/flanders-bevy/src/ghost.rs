@@ -123,11 +123,12 @@ fn setup(
     ));
 }
 
-/// One ring on the ground: centre and radius (village coordinates) and its colour.
-type Ring = (Vec2, f32, [f32; 4]);
+/// One ring on the ground: centre and radius (village coordinates) and its colour. A ring of
+/// full strength (alpha 0.95 or more) also fills its disc faintly; fainter rings are outlines.
+pub(crate) type Ring = (Vec2, f32, [f32; 4]);
 
 /// A flat ribbon for each ring, lifted a little off the ground at every step so it hugs slopes.
-fn ring_mesh(rings: &[Ring], height: &dyn Fn(Vec2) -> Option<f32>) -> Mesh {
+pub(crate) fn ring_mesh(rings: &[Ring], height: &dyn Fn(Vec2) -> Option<f32>) -> Mesh {
     const STEPS: usize = 72;
     let mut positions = Vec::new();
     let mut colours = Vec::new();
@@ -151,7 +152,7 @@ fn ring_mesh(rings: &[Ring], height: &dyn Fn(Vec2) -> Option<f32>) -> Mesh {
             indices.extend([a, a + 2, a + 1, a + 1, a + 2, a + 3]);
         }
         // The footprint itself, filled faintly, so the spot reads from far off as in the browser.
-        if colour != OBSTACLE_RING && colour != BRUSH_RING {
+        if colour[3] >= 0.95 {
             let middle = positions.len() as u32;
             positions.push([centre.x, fallback + 0.12, centre.y]);
             colours.push([colour[0], colour[1], colour[2], 0.3]);

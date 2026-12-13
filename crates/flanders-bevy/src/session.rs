@@ -454,7 +454,7 @@ impl Session {
                 .zip(self.world.det_ally_flat())
                 .any(|(a, ally)| ally == 0 && a[0] as u32 == *id)
         }) else {
-            return Err("Form and select an army in the Army panel (M) first.".into());
+            return Err("Form and select an army in the Military pane first.".into());
         };
         let result = campaign.royal.march(&mut self.world, army, confirmed);
         self.revision += 1;
@@ -508,7 +508,7 @@ impl Session {
                 .zip(self.world.det_ally_flat())
                 .any(|(a, ally)| ally == 0 && a[0] as u32 == *id)
         }) else {
-            return Err("Form and select an army in the Army panel (M) first.".into());
+            return Err("Form and select an army in the Military pane first.".into());
         };
         let result = campaign.attack(&mut self.world, army, index);
         self.revision += 1;

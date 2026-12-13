@@ -59,6 +59,14 @@ fn fold(
     caption: Query<&Interaction, (Changed<Interaction>, With<MapCaption>)>,
     mut map: Query<&mut Node, (With<MapArea>, Without<MapHint>)>,
     mut hint: Query<&mut Node, (With<MapHint>, Without<MapArea>)>,
+    mut row: Query<
+        &mut Node,
+        (
+            With<crate::map_layers::LayerRow>,
+            Without<MapArea>,
+            Without<MapHint>,
+        ),
+    >,
     mut chevron: Query<&mut Text, With<MapChevron>>,
 ) {
     if !caption
@@ -77,6 +85,9 @@ fn fold(
         for mut hint in &mut hint {
             hint.display = if open { Display::Flex } else { Display::None };
         }
+        for mut row in &mut row {
+            row.display = if open { Display::Flex } else { Display::None };
+        }
         for mut text in &mut chevron {
             text.0 = if open { "▾" } else { "▸" }.into();
         }
@@ -84,8 +95,8 @@ fn fold(
 }
 
 #[derive(Resource)]
-struct MapPixels {
-    image: Handle<Image>,
+pub(crate) struct MapPixels {
+    pub(crate) image: Handle<Image>,
     base: Vec<u8>,
     revision: Option<u64>,
 }
@@ -219,6 +230,7 @@ fn layout(
                         },
                     ));
                 });
+            crate::map_layers::buttons(panel);
         });
 }
 
@@ -239,6 +251,11 @@ fn recenter(
     else {
         return;
     };
+    travel_to(point, &scene, &mut orbit);
+}
+
+/// Moves the camera to a point of the map (0..1 across, from its top left corner).
+pub(crate) fn travel_to(point: Vec2, scene: &WorldScene, orbit: &mut Orbit) {
     let at = (point * DIAMETER).clamp(Vec2::splat(-RADIUS + 3.0), Vec2::splat(RADIUS - 3.0));
     let y = scene
         .ground()
