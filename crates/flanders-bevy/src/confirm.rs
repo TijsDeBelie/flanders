@@ -33,6 +33,11 @@ pub(crate) struct Question {
     pub then: Then,
 }
 
+/// The keys of whatever is modal (this question, the start screen) are read first: nothing
+/// behind them sees a key they took.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ModalInput;
+
 #[derive(Resource, Default)]
 pub(crate) struct Confirm {
     open: Option<Question>,
@@ -74,10 +79,14 @@ impl Plugin for ConfirmPlugin {
         app.init_resource::<Confirm>()
             .add_systems(Startup, layout)
             // Before everything else reads the keys, so Esc and Enter answer only the question.
-            .add_systems(
+            .configure_sets(
                 PreUpdate,
-                (keys, show).chain().after(bevy::input::InputSystems),
+                ModalInput
+                    .after(bevy::input::InputSystems)
+                    .before(crate::help::HelpInput)
+                    .before(crate::construction::ConstructionInput),
             )
+            .add_systems(PreUpdate, (keys, show).chain().in_set(ModalInput))
             .add_systems(Update, buttons);
     }
 }

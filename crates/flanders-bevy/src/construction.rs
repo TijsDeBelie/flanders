@@ -247,6 +247,7 @@ impl StartPanel {
             "search",
             "market",
             "ruin",
+            "intro",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -262,6 +263,7 @@ fn open_start_panel(
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut layers: ResMut<crate::map_layers::Layers>,
     mut confirm: ResMut<crate::confirm::Confirm>,
+    mut intro: ResMut<crate::intro::Intro>,
     session: Option<NonSendMut<Session>>,
     (camera, scene): (Option<Single<&mut Orbit, With<Camera3d>>>, Res<WorldScene>),
 ) {
@@ -275,6 +277,10 @@ fn open_start_panel(
         if let Some(question) = session.demolition_question() {
             confirm.ask(question);
         }
+        return;
+    }
+    if panel == 20 {
+        intro.show();
         return;
     }
     if panel == 19 {
@@ -591,7 +597,7 @@ fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
 const BUILDING_ICONS: usize = 52;
 const HUD_ICONS: usize = BUILDING_ICONS + RESOURCES.len();
 
-fn icon_node(icons: &Handle<Image>, index: usize, size: f32) -> (ImageNode, Node) {
+pub(crate) fn icon_node(icons: &Handle<Image>, index: usize, size: f32) -> (ImageNode, Node) {
     let at = Vec2::new((index % 12) as f32, (index / 12) as f32) * 32.0;
     (
         ImageNode {
@@ -1287,9 +1293,10 @@ fn input(
     scene: Res<WorldScene>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut together: ResMut<crate::together::Together>,
-    (layers, mut confirm): (
+    (layers, mut confirm, intro): (
         Res<crate::map_layers::Layers>,
         ResMut<crate::confirm::Confirm>,
+        Res<crate::intro::Intro>,
     ),
 ) {
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
@@ -1298,6 +1305,7 @@ fn input(
     // An open Settings sheet or full map covers the world: nothing under it reacts to the pointer.
     let pointer_over = settings.is_open()
         || confirm.is_open()
+        || intro.is_open()
         || layers.map
         || areas
             .iter()
@@ -1305,7 +1313,7 @@ fn input(
     if menu.pointer_over != pointer_over {
         menu.pointer_over = pointer_over;
     }
-    if help.captures_input() || confirm.is_open() {
+    if help.captures_input() || confirm.is_open() || intro.is_open() {
         keyboard.clear();
         return;
     }

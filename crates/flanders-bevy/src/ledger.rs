@@ -1006,7 +1006,7 @@ pub(super) fn update_panes(
 
 /// The icon atlas, for the parts of the ledger that are rebuilt as the village changes.
 #[derive(Resource)]
-pub(super) struct IconAtlas(pub(super) Handle<Image>);
+pub(crate) struct IconAtlas(pub(crate) Handle<Image>);
 
 /// Opens and closes the Village pane's sheets and fills the open ones, the steward's warnings
 /// too. A sheet is rebuilt only when what it says changed, so its buttons keep their hover.

@@ -32,6 +32,8 @@ pub(crate) struct Prefs {
     pub camera_speed: f32,
     pub mute_in_background: bool,
     pub pause_in_background: bool,
+    /// Your name, over your town hall and to other players (the browser's "Your name").
+    pub name: String,
 }
 
 impl Default for Prefs {
@@ -44,6 +46,7 @@ impl Default for Prefs {
             camera_speed: 1.0,
             mute_in_background: true,
             pause_in_background: false,
+            name: "Traveller".into(),
         }
     }
 }
@@ -61,7 +64,7 @@ impl Prefs {
             .unwrap_or_default()
     }
 
-    fn save(&self) {
+    pub(crate) fn save(&self) {
         let Some(path) = prefs_path() else { return };
         let Ok(bytes) = serde_json::to_vec_pretty(self) else {
             return;
@@ -620,8 +623,10 @@ fn press(
             }
             Choice::Reset => {
                 let keep = (prefs.pause_in_background, prefs.mute_in_background);
+                let name = std::mem::take(&mut prefs.name);
                 *prefs = Prefs::default();
                 (prefs.pause_in_background, prefs.mute_in_background) = keep;
+                prefs.name = name;
             }
         }
     }

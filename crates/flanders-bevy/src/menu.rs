@@ -61,6 +61,7 @@ impl Plugin for MenuPlugin {
             .add_systems(
                 PreUpdate,
                 escape
+                    .after(crate::confirm::ModalInput)
                     .before(ConstructionInput)
                     .before(HelpInput)
                     .after(bevy::input::InputSystems),

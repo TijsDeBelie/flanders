@@ -3,7 +3,6 @@
 //! and towers reach (C) and the ore and stone deposits with what is left in them (V).
 
 use bevy::{
-    input::InputSystems,
     light::NotShadowCaster,
     prelude::*,
     ui::{FocusPolicy, RelativeCursorPosition},
@@ -42,7 +41,7 @@ impl Plugin for MapLayersPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Layers>()
             .add_systems(Startup, setup)
-            .add_systems(PreUpdate, keys.after(InputSystems))
+            .add_systems(PreUpdate, keys.after(crate::confirm::ModalInput))
             .add_systems(
                 Update,
                 (press, look, full_map, travel, reach, deposit_labels),

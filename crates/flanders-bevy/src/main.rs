@@ -19,6 +19,7 @@ mod grass;
 mod ground_material;
 mod harbor;
 mod help;
+mod intro;
 mod journal;
 mod map_layers;
 mod menu;
@@ -585,6 +586,9 @@ fn run() -> Result<(), String> {
         .insert_resource(options.panel.unwrap_or_default())
         .insert_resource(ghost::GhostPreview(options.ghost))
         .insert_resource(options.room)
+        .insert_resource(intro::ShowIntro(
+            options.play && options.benchmark_frames.is_none(),
+        ))
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .insert_resource(atmosphere::noon_ambient())
         .add_plugins(
@@ -629,6 +633,7 @@ fn run() -> Result<(), String> {
             map_layers::MapLayersPlugin,
             confirm::ConfirmPlugin,
             ruins::RuinsPlugin,
+            intro::IntroPlugin,
             pen::PenPlugin,
         ))
         .add_plugins((

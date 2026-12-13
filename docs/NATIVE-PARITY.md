@@ -63,7 +63,8 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 
 ## Dialogs and screens
 
-- [x] Start screen: new village, continue, single player and together (native start panel).
+- [x] Start screen as the browser's intro sheet: title, Your name (kept in the native settings, shown over your town hall), Single player, Play together, Settings and controls, version. The World list is not relevant natively (a game is its save; a new village comes from the game menu, friends join by invitation).
+- [x] Title over the town hall: your name and the hall's tier name, once the camera draws back.
 - [ ] Flag designer on the start screen and in the Village tab.
 - [~] Settings with tabs Display, Sound, Gameplay, Controls, Data & network, About, Testing tools (native screen with Display, Sound, Gameplay, Controls, Data & updates, About; key rebinding, backups and testing tools to do):
   - Display: full screen, interface size, graphics preset (native extra), the browser's display options (`settingsui.ts`).
