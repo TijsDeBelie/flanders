@@ -57,7 +57,32 @@ pub struct WaterPlugin;
 impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "water.wesl");
-        app.add_plugins(MaterialPlugin::<WaterMaterial>::default());
+        app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
+            .add_systems(Update, reflections);
+    }
+}
+
+/// Under the physical sky (High and Ultra) the water reflects the scene: it reads the opaque
+/// scene that Bevy copies for transmissive materials, and traces its reflections through the
+/// depth prepass. Low and Medium keep the browser's painted reflection.
+fn reflections(
+    physical: Res<crate::graphics::PhysicalSky>,
+    mut materials: ResMut<Assets<WaterMaterial>>,
+    mut added: MessageReader<AssetEvent<WaterMaterial>>,
+) {
+    let new = added
+        .read()
+        .any(|event| matches!(event, AssetEvent::Added { .. }));
+    if !physical.is_changed() && !new {
+        return;
+    }
+    let on = physical.0;
+    for (_, material) in materials.iter_mut() {
+        if (material.extension.origin.z > 0.5) != on {
+            material.extension.origin.z = if on { 1.0 } else { 0.0 };
+            // Any transmission puts the water in Bevy's transmissive pass, after the scene copy.
+            material.base.specular_transmission = if on { 0.0001 } else { 0.0 };
+        }
     }
 }
 

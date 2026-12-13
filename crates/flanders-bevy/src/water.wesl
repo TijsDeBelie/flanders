@@ -1,11 +1,12 @@
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
-    mesh_view_bindings::view,
+    mesh_view_bindings::{view, view_transmission_texture, view_transmission_sampler},
     mesh_functions,
-    view_transformations::position_world_to_clip,
+    view_transformations::{position_world_to_clip, position_world_to_ndc, ndc_to_uv},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+import bevy_pbr::prepass::utils as prepass_utils;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> map_origin: vec4<f32>;
@@ -15,6 +16,58 @@ var ripples: texture_2d<f32>;
 var ripple_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103)
 var<storage, read> clock: vec4<f32>;
+
+// Screen-space reflection: march the reflected ray through the depth prepass and fetch the
+// opaque scene where it passes behind something. Returns the colour and how sure the hit is.
+@if(DEPTH_PREPASS)
+fn traced(origin: vec3<f32>, ray: vec3<f32>, distance: f32) -> vec4<f32> {
+    let size = view.viewport.zw;
+    var step = clamp(distance * 0.03, 0.25, 6.0);
+    var travelled = step;
+    var previous = 0.0;
+    for (var i = 0; i < 40; i += 1) {
+        let at = origin + ray * travelled;
+        let ndc = position_world_to_ndc(at);
+        if any(abs(ndc.xy) > vec2(1.0)) || ndc.z <= 0.0 {
+            return vec4(0.0);
+        }
+        let uv = ndc_to_uv(ndc.xy);
+        let scene = prepass_utils::prepass_depth(vec4(uv * size, 0.0, 1.0), 0u);
+        // Reverse Z: the ray point is behind the scene when its depth is smaller.
+        if scene > ndc.z && scene > 0.0 {
+            // Refine between the last two points.
+            var low = previous;
+            var high = travelled;
+            for (var j = 0; j < 5; j += 1) {
+                let middle = 0.5 * (low + high);
+                let p = position_world_to_ndc(origin + ray * middle);
+                if prepass_utils::prepass_depth(vec4(ndc_to_uv(p.xy) * size, 0.0, 1.0), 0u) > p.z {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            let hit = position_world_to_ndc(origin + ray * high);
+            let hit_uv = ndc_to_uv(hit.xy);
+            // A hit far behind the surface it went under is a gap, not a reflection.
+            let gap = abs(1.0 / max(prepass_utils::prepass_depth(vec4(hit_uv * size, 0.0, 1.0), 0u), 1e-7)
+                - 1.0 / max(hit.z, 1e-7));
+            let solid = 1.0 - smoothstep(0.0, 0.15, gap / max(1.0 / max(hit.z, 1e-7), 1.0));
+            let edge = smoothstep(0.0, 0.08, min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y)));
+            let colour = textureSampleLevel(view_transmission_texture, view_transmission_sampler, hit_uv, 0.0).rgb;
+            return vec4(colour, edge * solid);
+        }
+        previous = travelled;
+        step *= 1.12;
+        travelled += step;
+    }
+    return vec4(0.0);
+}
+
+@if(!DEPTH_PREPASS)
+fn traced(origin: vec3<f32>, ray: vec3<f32>, distance: f32) -> vec4<f32> {
+    return vec4(0.0);
+}
 
 @vertex
 fn vertex(input: Vertex) -> VertexOutput {
@@ -70,7 +123,10 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     }
     let toward_view = normalize(view.world_position - pos.xyz);
     let reflection = pow(1.0 - clamp(toward_view.y, 0.0, 1.0), 4.0);
-    color = mix(color, vec3(0.6, 0.72, 0.84), reflection * 0.45);
+    let traced_reflections = map_origin.z > 0.5;
+    if !traced_reflections {
+        color = mix(color, vec3(0.6, 0.72, 0.84), reflection * 0.45);
+    }
     var alpha = mix(0.985, 0.42, shallow) * smoothstep(0.0, 0.1, depth + 0.05);
     if sea {
         let ripple = 0.045 * sin(time * 1.4 + world.x * 0.7 + world.y * 0.5);
@@ -89,7 +145,18 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     var pbr = pbr_input_from_standard_material(vertex, front);
     pbr.material.base_color = vec4(color, select(alpha * coverage, 1.0, channel));
     pbr.N = normalize(vec3(slope.x, wave.z, slope.y));
+    var lit = apply_pbr_lighting(pbr);
+    if traced_reflections && !channel {
+        // Ripples bend the mirror a little; the sky stays with the environment light.
+        let bent = normalize(mix(vec3(0.0, 1.0, 0.0), pbr.N, 0.18));
+        let ray = reflect(-toward_view, bent);
+        let hit = traced(pos.xyz + bent * 0.02, ray, length(view.world_position - pos.xyz));
+        let facing = clamp(dot(bent, toward_view), 0.0, 1.0);
+        let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+        let amount = clamp(fresnel * 1.6 + 0.12, 0.0, 0.85) * hit.a * coverage;
+        lit = vec4(mix(lit.rgb, hit.rgb, amount), max(lit.a, amount));
+    }
     var output: FragmentOutput;
-    output.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+    output.color = main_pass_post_lighting_processing(pbr, lit);
     return output;
 }

@@ -26,6 +26,7 @@ struct SkyLight {
     sun: vec4<f32>,
     moon: vec4<f32>,
     overcast: vec4<f32>,
+    clouds: vec4<f32>,
     pixel_scale: f32,
     exposure: f32,
 }
@@ -155,6 +156,49 @@ fn sky(direction: vec3<f32>) -> vec3<f32> {
     return color;
 }
 
+// Optical depth of the air toward a direction (the same fit as the backdrop above).
+fn air_transmission(height: f32) -> vec3<f32> {
+    let rayleigh = vec3(5.804543e-6, 1.3562912e-5, 3.0265903e-5) * 1.7;
+    let mie = vec3(1.8399919e14, 2.7798024e14, 4.079048e14) * (0.434 * 0.9e-17 * 0.004);
+    let elevation = max(height, 0.0);
+    let zenith = degrees(acos(elevation));
+    let air_mass = 1.0 / (elevation + 0.15 * pow(93.885 - zenith, -1.253));
+    return exp(-(rayleigh * 8400.0 + mie * 1250.0) * air_mass);
+}
+
+// The clouds alone, in physical units, to lay over Bevy's atmosphere (High and Ultra).
+fn physical_clouds(direction: vec3<f32>) -> vec4<f32> {
+    if direction.y <= 0.0 {
+        return vec4(0.0);
+    }
+    let sun = light.sun.xyz;
+    let toward_light = select(light.moon.xyz, sun, sun.y > -0.07);
+    let drift = globals.time * 0.00002;
+    let cloud_uv = direction.xz * (0.0002 / (max(0.001, direction.y) * 0.55)) + vec2(drift);
+    let noise = clamp(cloud_field(cloud_uv * 1000.0, drift * 300.0) * 0.7 + 0.5, 0.0, 1.0);
+    let cover = light.overcast.w;
+    // Rain spreads the cloud: a lower threshold covers more of the sky.
+    let threshold = 0.6 - cloud_noise(cloud_uv * 300.0) * 0.222 - 0.45 * cover;
+    let depth = max(0.0, noise - threshold);
+    let fade = smoothstep(0.0, 0.06, direction.y);
+    let alpha = (1.0 - exp(-4.8 * depth)) * fade;
+    let mask = smoothstep(threshold, threshold + 0.3, noise) * fade;
+    let beer = exp(-4.0 * depth);
+    let shade = mix(0.45, 1.0, clamp(beer * (1.0 - beer * beer) * 2.6, 0.0, 1.0));
+    let angle = clamp(dot(direction, toward_light), -1.0, 1.0);
+    let silver = min(3.0, 0.51 / pow(1.49 - 1.4 * angle, 1.5));
+    // Light reaching the cloud is reddened by the air it crossed; the cloud scatters it back
+    // like a white diffuse surface, with a silver lining toward the sun.
+    let incoming = light.clouds.rgb * air_transmission(toward_light.y + 0.02);
+    let direct = incoming * (shade + silver * mask * (1.0 - mask) * 2.4) * (0.9 / 3.14159);
+    // Skylight on the shaded undersides, and grey rain cloud.
+    let ambient = light.clouds.rgb * vec3(0.10, 0.12, 0.15) * (1.0 - 0.5 * cover);
+    let colour = mix(direct + ambient, (direct + ambient) * 0.35, cover);
+    // Far clouds sink into the haze at the horizon.
+    let haze = 1.0 - smoothstep(0.0, 0.25, direction.y);
+    return vec4(colour, alpha * (1.0 - 0.6 * haze));
+}
+
 fn starlight(input: Fragment) -> vec3<f32> {
     let factor = light.moon.w * (1.0 - light.overcast.w);
     let distance = length(input.corner);
@@ -178,6 +222,9 @@ fn starlight(input: Fragment) -> vec3<f32> {
 @fragment
 fn fragment(input: Fragment) -> @location(0) vec4<f32> {
     if input.star.x == 0.0 {
+        if light.clouds.w > 0.5 {
+            return physical_clouds(normalize(input.direction));
+        }
         return vec4(sky(normalize(input.direction)), 1.0);
     }
     // Bevy uses premultiplied blending for additive materials, so preserve the destination with zero alpha.

@@ -32,7 +32,7 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, PublicKey, RelayMode, SecretKey, Signature,
     address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router,
 };
-use iroh_gossip::{Gossip, TopicId, api::Event};
+use iroh_gossip::{Event, Gossip, GossipReceiver, GossipSender, TopicId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc as async_mpsc;
 
@@ -236,8 +236,8 @@ async fn run(
         relayed,
     });
 
-    let mut room: Option<(String, TopicId, iroh_gossip::api::GossipSender)> = None;
-    let mut receiver: Option<iroh_gossip::api::GossipReceiver> = None;
+    let mut room: Option<(String, TopicId, GossipSender)> = None;
+    let mut receiver: Option<GossipReceiver> = None;
     let mut announced: Option<String> = None;
     let mut neighbours: std::collections::HashMap<EndpointId, Option<bool>> = Default::default();
     let mut addresses = tokio::time::interval(Duration::from_secs(3));

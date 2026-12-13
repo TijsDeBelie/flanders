@@ -245,7 +245,13 @@ fn weather(
             0.65 * rain,
         );
     let moon = if physical.0 { -sky_sun } else { ray };
-    *backdrop = crate::sky::SkyLight::new(sky_sun, moon, night, haze, rain);
+    let backdrop_light = crate::sky::SkyLight::new(sky_sun, moon, night, haze, rain);
+    *backdrop = if physical.0 {
+        backdrop_light
+            .with_physical_clouds(light.0.color.to_linear().to_vec3() * light.0.illuminance)
+    } else {
+        backdrop_light
+    };
     fog.color = color(haze);
     // The physical sky adds its own aerial perspective, so its haze is lighter.
     let haze_scale = if physical.0 { 0.55 } else { 1.0 };

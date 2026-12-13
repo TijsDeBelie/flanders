@@ -29,6 +29,8 @@ struct SkyUniform {
     sun: Vec4,
     moon: Vec4,
     overcast: Vec4,
+    /// Under the physical sky: the light falling on the clouds in lux (sun or moon), and 1 in w.
+    clouds: Vec4,
     pixel_scale: f32,
     exposure: f32,
 }
@@ -44,6 +46,12 @@ impl Default for SkyLight {
 }
 
 impl SkyLight {
+    /// Draw only the clouds, lit by `light` (lux and colour), over Bevy's atmosphere.
+    pub(crate) fn with_physical_clouds(mut self, light: Vec3) -> Self {
+        self.0.clouds = light.extend(1.0);
+        self
+    }
+
     pub(crate) fn new(direction: Vec3, moon: Vec3, night: f32, haze: Vec3, rain: f32) -> Self {
         let cutoff = 1.611_073_1;
         let angle = direction.y.clamp(-1.0, 1.0).acos();
@@ -52,6 +60,7 @@ impl SkyLight {
             sun: direction.extend(energy),
             moon: moon.extend(crate::atmosphere::smooth(0.35, 0.9, night)),
             overcast: haze.extend(0.85 * rain),
+            clouds: Vec4::ZERO,
             pixel_scale: 1.0,
             exposure: crate::colour_grade::SceneExposure::from_night(night).multiplier,
         })
@@ -139,11 +148,12 @@ fn sync_sky(
         let Some(material) = materials.get(handle.id()) else {
             continue;
         };
-        // Under the physical sky Bevy's atmosphere draws the sky and the moon disc; the stars stay.
+        // Under the physical sky Bevy's atmosphere draws the sky; this layer keeps only the
+        // clouds over it, and the stars and moon stay.
         let shown = if material.stars {
             settings.moon.w > 0.001
         } else {
-            !physical.0
+            !physical.0 || settings.clouds.w > 0.5
         };
         visibility.set_if_neq(if shown {
             Visibility::Visible
