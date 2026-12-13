@@ -351,6 +351,7 @@ enum Action {
     Neighbour(NeighbourAction),
     Siege(SiegeOrder),
     Pane(Pane),
+    Settings,
     HideLedger,
     ShowLedger,
 }
@@ -607,9 +608,13 @@ fn layout(
                         column_gap: Val::Px(2.0),
                         row_gap: Val::Px(2.0),
                         min_width: Val::ZERO,
+                        padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb_u8(42, 32, 23)),
+                    BackgroundColor(Color::srgba_u8(42, 32, 23, 230)),
+                    BorderColor::all(Color::srgb_u8(77, 61, 41)),
                 ))
                 .with_children(|treasury| {
                     for index in 0..RESOURCES.len() {
@@ -672,6 +677,7 @@ fn layout(
                                 });
                         }
                         button(speed, "Home".into(), Action::Home);
+                        button(speed, "Settings".into(), Action::Settings);
                     });
             });
         });
@@ -939,7 +945,6 @@ fn input(
             With<DecisionPanel>,
             With<LedgerArea>,
             With<crate::goals::GoalsCard>,
-            With<crate::settings::OpenSettings>,
             With<crate::minimap::MapArea>,
         )>,
     >,
@@ -953,13 +958,16 @@ fn input(
     mut clock: ResMut<Time<Fixed>>,
     camera: Option<Single<&mut Orbit, With<Camera3d>>>,
     scene: Res<WorldScene>,
+    mut settings: ResMut<crate::settings::SettingsScreen>,
 ) {
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
         return;
     };
-    let pointer_over = areas
-        .iter()
-        .any(|(interaction, _)| *interaction != Interaction::None);
+    // An open Settings sheet covers the world: nothing under it reacts to the pointer.
+    let pointer_over = settings.is_open()
+        || areas
+            .iter()
+            .any(|(interaction, _)| *interaction != Interaction::None);
     if menu.pointer_over != pointer_over {
         menu.pointer_over = pointer_over;
     }
@@ -1037,6 +1045,7 @@ fn input(
         }
         match action {
             Some(Action::Search) => menu.searching = true,
+            Some(Action::Settings) => settings.show(),
             Some(Action::Playback(multiplier)) => session.set_speed(*multiplier, &mut clock),
             Some(Action::Home) => {
                 if let Some(camera) = camera {

@@ -151,8 +151,6 @@ struct Done;
 #[derive(Component)]
 struct Notice;
 #[derive(Component)]
-pub(crate) struct OpenSettings;
-#[derive(Component)]
 struct FrameRate;
 
 pub struct SettingsPlugin;
@@ -493,33 +491,6 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                         });
                 });
         });
-    // The gear beside the help button in the top bar, as in the browser.
-    commands.spawn((
-        OpenSettings,
-        crate::audio::ClickSound,
-        Interaction::None,
-        FocusPolicy::Block,
-        BackgroundColor(Color::srgb_u8(46, 37, 26)),
-        BorderColor::all(Color::srgb_u8(107, 85, 54)),
-        GlobalZIndex(3),
-        Node {
-            position_type: PositionType::Absolute,
-            right: Val::Px(54.0),
-            top: Val::Px(52.0),
-            height: Val::Px(34.0),
-            padding: UiRect::horizontal(Val::Px(10.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(3.0)),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        children![(
-            Text::new("Settings"),
-            TextFont::from_font_size(15.0),
-            TextColor(Color::srgb_u8(238, 224, 193)),
-        )],
-    ));
     commands.spawn((
         FrameRate,
         Text::new(""),
@@ -548,18 +519,10 @@ fn press(
     sound: Option<ResMut<crate::audio::Sound>>,
     updates: Option<ResMut<crate::update::Updates>>,
     session: Option<NonSendMut<Session>>,
-    opener: Query<&Interaction, (Changed<Interaction>, With<OpenSettings>)>,
     done: Query<&Interaction, (Changed<Interaction>, With<Done>)>,
     tabs: Query<(&TabButton, &Interaction), Changed<Interaction>>,
     choices: Query<(&ChoiceButton, &Interaction), Changed<Interaction>>,
 ) {
-    if opener.iter().any(|i| *i == Interaction::Pressed) {
-        if screen.open {
-            screen.close();
-        } else {
-            screen.show();
-        }
-    }
     if !screen.open {
         return;
     }
