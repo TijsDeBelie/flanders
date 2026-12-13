@@ -1,5 +1,7 @@
 # Native visuals plan (Bevy 0.20)
 
+> Superseded by [VISUAL-QUALITY-PLAN.md](VISUAL-QUALITY-PLAN.md). Note: Poly Haven and ambientCG are now reachable from the cloud environment.
+
 This is what Bevy 0.20 offers for a sharper, more realistic look, where the native client stands now, and the order to adopt it in.
 
 ## Where we stand
