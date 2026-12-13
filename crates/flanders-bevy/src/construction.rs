@@ -676,7 +676,7 @@ fn layout(
             });
         });
     realm_guide::layout(&mut commands, &menu.guide);
-    army_menu::layout(&mut commands, &menu.army);
+    army_menu::layout(&mut commands, &menu.army, &fonts, &icons);
     neighbours_menu::layout(&mut commands);
     ledger::layout(&mut commands, &fonts, &icons);
     village_choices::layout(&mut commands, &fonts);

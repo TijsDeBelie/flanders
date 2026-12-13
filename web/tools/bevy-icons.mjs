@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { icon, KIND_ICON_NAMES } from '../src/ui/icons.ts';
+import { icon, KIND_ICON_NAMES, UNIT_ICON_NAMES } from '../src/ui/icons.ts';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const resources = [
@@ -20,11 +20,13 @@ const browser = await chromium.launch({
 });
 try {
   const page = await browser.newPage({
-    viewport: { width: size * columns, height: size * Math.ceil((names.length + playback.length) / columns) },
+    viewport: { width: size * columns, height: size * Math.ceil((names.length + playback.length + UNIT_ICON_NAMES.length) / columns) },
   });
   const cells = [
     ...names.map(name => `<span>${icon(name, 28)}</span>`),
     ...playback.map(path => `<span><svg viewBox="0 0 16 16" width="25" height="25" fill="#efe4c8">${path}</svg></span>`),
+    // After the playback glyphs, so the cells before them keep their places in the native atlas.
+    ...UNIT_ICON_NAMES.map(name => `<span>${icon(name, 28)}</span>`),
   ].join('');
   await page.setContent(`<!doctype html><style>
     body { margin: 0; display: grid; grid-template-columns: repeat(${columns}, ${size}px); }
