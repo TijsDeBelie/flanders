@@ -43,7 +43,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Join-up orders: an army sent to merge from afar marches over and joins when it gets there (follows twice at most).
 
 ### Village (browser `pane-village`) — missing natively
-- [~] Steward status: stores and risks, Food supply / Winter supplies / Workers / Visit market / Find a ruin buttons. Missing: away report, Resume village.
+- [~] Steward status: stores and risks, Food supply / Winter supplies / Workers / Visit market / Find a ruin buttons. Resume village while paused. Missing: the away report (the steward minding the village while the window is in the background).
 - [x] Stats: villagers, housing, sick, workforce, buildings, border radius.
 - [~] Winter sheet; Workers sheet with totals and Auto / Pause all per kind (per building in the Selected pane). Missing: filters and sorting, per-row sliders; the Villagers list has no search yet.
 - [x] Health and death care, housing and storage bars.

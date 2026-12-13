@@ -127,6 +127,9 @@ pub(super) struct SectionChevron(Section);
 /// The steward's warnings (red), one a line.
 #[derive(Component)]
 pub(super) struct Risks;
+/// The steward's "Resume village", shown while the village is paused.
+#[derive(Component)]
+pub(super) struct ResumeRow;
 
 /// The pane slot under the tabs, on paper like the browser's ledger.
 pub(super) fn slot() -> Node {
@@ -515,6 +518,23 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                     ..default()
                 },
             ));
+            pane.spawn((
+                ResumeRow,
+                Node {
+                    flex_shrink: 0.0,
+                    display: Display::None,
+                    ..default()
+                },
+            ))
+            .with_children(|row| {
+                steward_button(
+                    row,
+                    icons,
+                    super::HUD_ICONS + 5,
+                    "Resume village",
+                    Action::Playback(1),
+                );
+            });
             pane.spawn(Node {
                 flex_wrap: FlexWrap::Wrap,
                 column_gap: Val::Px(6.0),
@@ -1029,6 +1049,7 @@ pub(super) fn update_sheets(
     mut seen: Local<[String; 7]>,
     roster: Res<crate::villagers::Roster>,
     mut images: ResMut<Assets<Image>>,
+    mut resume: Query<&mut Node, (With<ResumeRow>, Without<SectionBody>, Without<Risks>)>,
 ) {
     let (Some(session), Some(atlas)) = (session, atlas) else {
         return;
@@ -1036,6 +1057,13 @@ pub(super) fn update_sheets(
     if !menu.shown || !matches!(menu.pane, Pane::Village | Pane::Stock) {
         *seen = Default::default();
         return;
+    }
+    let paused = !session.is_running() && !session.world().battle_active();
+    for mut node in &mut resume {
+        let display = if paused { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
     }
     let world = session.world();
     let status = world.steward_status();
