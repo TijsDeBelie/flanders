@@ -8,6 +8,9 @@
 //! to the average colour of the painted texture it replaces, so the village
 //! keeps its palette and gains the detail of real stone, brick and thatch.
 //! Low and Medium keep the painted textures, as the browser draws them.
+//!
+//! The sources stay in main memory only; what reaches the GPU is the processed set,
+//! block-compressed (texture_compression.rs) once a compressed copy exists on disk.
 
 use std::{
     collections::HashMap,
@@ -17,13 +20,73 @@ use std::{
 };
 
 use bevy::{
-    asset::{AssetEvent, LoadState},
-    image::{ImageLoaderSettings, ImageSampler},
+    asset::{AssetEvent, LoadState, RenderAssetUsages},
+    image::{CompressedImageFormats, ImageLoaderSettings, ImageSampler},
     math::Affine2,
     prelude::*,
 };
 
-use crate::{building_surfaces::BuildingMaterial, graphics::Quality, scene::Graphics};
+use crate::{
+    building_surfaces::BuildingMaterial,
+    building_textures::Kind,
+    graphics::Quality,
+    scene::Graphics,
+    texture_compression::{self, Target},
+};
+
+/// How processed maps reach the GPU: block-compressed copies from `directory` when the GPU
+/// reads BC formats, otherwise RGBA8.
+struct Upload<'a> {
+    directory: Option<&'a Path>,
+    compressed: bool,
+}
+
+impl Upload<'_> {
+    /// Gives `image` (processed and mipmapped) its GPU form: the compressed copy if one was
+    /// made before, else the image itself while a background thread makes that copy.
+    fn finish(&self, mut image: Image, folder: &str, map: &str, size: u32, key: u64, target: Target) -> Image {
+        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        let Some(directory) = self.directory.filter(|_| self.compressed) else {
+            return image;
+        };
+        let path = texture_compression::cache_path(
+            &directory.join("textures").join(folder),
+            map,
+            size,
+            (key, target),
+        );
+        if let Some(compressed) = texture_compression::load(&path, &image, target) {
+            return compressed;
+        }
+        let source = image.clone();
+        bevy::tasks::AsyncComputeTaskPool::get()
+            .spawn(async move {
+                match texture_compression::compress(&source, target) {
+                    Ok(compressed) => {
+                        if let Err(error) = texture_compression::save(&path, &compressed) {
+                            warn!("Could not keep the compressed {}: {error}", path.display());
+                        }
+                    }
+                    Err(error) => warn!("Could not compress {}: {error}", path.display()),
+                }
+            })
+            .detach();
+        image
+    }
+}
+
+/// A stable key for what goes into a processed map: the source file and the recolouring.
+fn source_key(directory: Option<&Path>, folder: &str, map: &str, gain: Vec3) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (folder, map, gain.to_array().map(f32::to_bits)).hash(&mut hasher);
+    if let Some(meta) = directory
+        .and_then(|d| std::fs::metadata(d.join("textures").join(folder).join(format!("{map}.jpg"))).ok())
+    {
+        meta.len().hash(&mut hasher);
+    }
+    hasher.finish()
+}
 
 /// A painted texture with a photo replacement: its name in the model library, the
 /// set's folder, how many times the photo repeats over one painted tile, and whether
@@ -158,6 +221,8 @@ fn load_sets(
                 .load_builder()
                 .with_settings(move |settings: &mut ImageLoaderSettings| {
                     settings.is_srgb = srgb;
+                    // Only the processed copies are drawn: the full-size sources stay off the GPU.
+                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
                 })
                 .load(format!("textures/{name}/{map}.jpg"))
         }))
@@ -272,6 +337,8 @@ fn apply(
     mut materials: ResMut<Assets<BuildingMaterial>>,
     mut added: MessageReader<AssetEvent<BuildingMaterial>>,
     mut pending: Local<bool>,
+    directory: Option<Res<AssetDirectory>>,
+    formats: Option<Res<bevy::image::CompressedImageFormatSupport>>,
 ) {
     let new_materials = added
         .read()
@@ -295,7 +362,11 @@ fn apply(
     }
     *pending = false;
     if let Some(size) = wanted {
-        process(&mut sets, &mut images, size);
+        let upload = Upload {
+            directory: directory.as_ref().map(|d| d.0.as_path()),
+            compressed: formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC)),
+        };
+        process(&mut sets, &mut images, size, &upload);
     }
     let sets = &mut *sets;
     for (id, material) in materials.iter_mut() {
@@ -372,6 +443,8 @@ fn apply_ground(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<crate::ground_material::GroundMaterial>>,
     mut added: MessageReader<AssetEvent<crate::ground_material::GroundMaterial>>,
+    directory: Option<Res<AssetDirectory>>,
+    formats: Option<Res<bevy::image::CompressedImageFormatSupport>>,
 ) {
     let new = added
         .read()
@@ -389,7 +462,11 @@ fn apply_ground(
     let photos = match wanted {
         Some(size) => {
             if !sets.ground_ready.contains_key(&size) {
-                match ground_arrays(&layers, &mut images, size) {
+                let upload = Upload {
+                    directory: directory.as_ref().map(|d| d.0.as_path()),
+                    compressed: formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC)),
+                };
+                match ground_arrays(&layers, &mut images, size, &upload) {
                     Some(arrays) => {
                         sets.ground_ready.insert(size, arrays);
                     }
@@ -417,21 +494,31 @@ fn ground_arrays(
     layers: &[[Handle<Image>; 3]; 3],
     images: &mut Assets<Image>,
     size: u32,
+    upload: &Upload,
 ) -> Option<[Handle<Image>; 3]> {
     let kinds = [
-        crate::building_textures::Kind::Colour,
-        crate::building_textures::Kind::Normal,
-        crate::building_textures::Kind::Data,
+        Kind::Colour,
+        Kind::Normal,
+        Kind::Data,
     ];
     let mut arrays = Vec::new();
     for (map, kind) in kinds.into_iter().enumerate() {
         let mut stacked: Option<Image> = None;
-        for layer in layers {
+        let mut key = Vec::new();
+        for (layer_index, layer) in layers.iter().enumerate() {
             let mut image = images.get(&layer[map])?.clone();
+            let mut gain = Vec3::ONE;
             if map == 0 {
                 let mean = mean_linear(&image)?;
-                recolour(&mut image, Vec3::splat(0.214) / mean.max(Vec3::splat(1e-4)));
+                gain = Vec3::splat(0.214) / mean.max(Vec3::splat(1e-4));
+                recolour(&mut image, gain);
             }
+            key.push(source_key(
+                upload.directory,
+                crate::ground_material::PHOTO_LAYERS[layer_index],
+                MAPS[map],
+                gain,
+            ));
             if !crate::building_textures::mipmapped_at(&mut image, kind, size) {
                 return None;
             }
@@ -467,13 +554,27 @@ fn ground_arrays(
         };
         sampler.set_anisotropic_filter(16);
         array.sampler = ImageSampler::Descriptor(sampler);
+        // The ground shader reads all three normal channels, so its normals stay four-channel.
+        let array = upload.finish(
+            array,
+            crate::ground_material::PHOTO_LAYERS[0],
+            &format!("ground-{}", MAPS[map]),
+            size,
+            {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                key.hash(&mut hasher);
+                hasher.finish()
+            },
+            Target::Bc7,
+        );
         arrays.push(images.add(array));
     }
     arrays.try_into().ok()
 }
 
 /// Recolours, scales and mipmaps each loaded set for one edge length.
-fn process(sets: &mut PhotoSets, images: &mut Assets<Image>, size: u32) {
+fn process(sets: &mut PhotoSets, images: &mut Assets<Image>, size: u32, upload: &Upload) {
     let painted_means: HashMap<usize, Vec3> = sets
         .painted
         .iter()
@@ -494,14 +595,16 @@ fn process(sets: &mut PhotoSets, images: &mut Assets<Image>, size: u32) {
         };
         let [mut albedo, mut normal, mut arm]: [Image; 3] =
             sources.try_into().expect("three maps per set");
+        let mut gain = Vec3::ONE;
         if let (Some(target), Some(photo)) = (painted_means.get(&set), mean_linear(&albedo)) {
-            recolour(&mut albedo, *target / photo.max(Vec3::splat(1e-4)));
+            gain = *target / photo.max(Vec3::splat(1e-4));
+            recolour(&mut albedo, gain);
         }
         let mut ok = true;
         for (image, kind) in [
-            (&mut albedo, crate::building_textures::Kind::Colour),
-            (&mut normal, crate::building_textures::Kind::Normal),
-            (&mut arm, crate::building_textures::Kind::Data),
+            (&mut albedo, Kind::Colour),
+            (&mut normal, Kind::Normal),
+            (&mut arm, Kind::Data),
         ] {
             ok &= crate::building_textures::mipmapped_at(image, kind, size);
             image.sampler = ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
@@ -520,10 +623,13 @@ fn process(sets: &mut PhotoSets, images: &mut Assets<Image>, size: u32) {
             );
             continue;
         }
-        sets.ready.insert(
-            (set, size),
-            [images.add(albedo), images.add(normal), images.add(arm)],
-        );
+        let name = SETS[set].name;
+        let [albedo, normal, arm] = [(albedo, 0, Target::Bc7), (normal, 1, Target::Bc5), (arm, 2, Target::Bc7)]
+            .map(|(image, map, target)| {
+                let key = source_key(upload.directory, name, MAPS[map], if map == 0 { gain } else { Vec3::ONE });
+                images.add(upload.finish(image, name, MAPS[map], size, key, target))
+            });
+        sets.ready.insert((set, size), [albedo, normal, arm]);
     }
 }
 

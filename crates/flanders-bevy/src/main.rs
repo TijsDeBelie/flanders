@@ -35,6 +35,7 @@ mod ships;
 mod sky;
 mod storage;
 mod terrain;
+mod texture_compression;
 mod together;
 mod update;
 mod ui_fonts;
