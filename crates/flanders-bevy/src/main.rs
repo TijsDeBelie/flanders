@@ -90,6 +90,7 @@ struct Options {
     no_rivals: bool,
     mute: bool,
     panel: Option<construction::StartPanel>,
+    ghost: Option<u8>,
     room: together::StartRoom,
 }
 
@@ -166,6 +167,11 @@ impl Options {
                     options.room = together::StartRoom::Join(
                         args.next().ok_or("--join needs an invite code")?,
                     );
+                }
+                "--ghost" => {
+                    let kind = args.next().ok_or("--ghost needs a building kind")?;
+                    options.ghost =
+                        Some(kind.parse().map_err(|_| "--ghost needs a building kind")?);
                 }
                 "--panel" => {
                     let name = args.next().ok_or("--panel needs a panel name")?;
@@ -463,7 +469,7 @@ fn run() -> Result<(), String> {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              Without a world or view option, or with --play, play the local saved village.\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --panel build|realm|army|neighbours|village|stock|settings|menu|together, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|menu|together, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -572,6 +578,7 @@ fn run() -> Result<(), String> {
         .insert_resource(audio::StartMuted(options.mute))
         .insert_resource(pbr_textures::AssetDirectory(assets.clone()))
         .insert_resource(options.panel.unwrap_or_default())
+        .insert_resource(ghost::GhostPreview(options.ghost))
         .insert_resource(options.room)
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .insert_resource(atmosphere::noon_ambient())

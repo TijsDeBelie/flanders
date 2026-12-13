@@ -30,7 +30,33 @@ pub struct GhostPlugin;
 impl Plugin for GhostPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup)
-            .add_systems(Update, (update_ghost, paint_ghost_parts).chain());
+            .init_resource::<GhostPreview>()
+            .add_systems(Update, (preview, update_ghost, paint_ghost_parts).chain());
+    }
+}
+
+/// `--ghost KIND`: chooses that building at the start and holds the pointer at the middle of
+/// the window, so a headless capture shows the ghost.
+#[derive(Resource, Default)]
+pub(crate) struct GhostPreview(pub Option<u8>);
+
+fn preview(
+    preview: Res<GhostPreview>,
+    session: Option<NonSendMut<Session>>,
+    mut window: Single<&mut Window>,
+) {
+    let (Some(kind), Some(mut session)) = (preview.0, session) else {
+        return;
+    };
+    if !session.is_village() {
+        return;
+    }
+    if session.placing().is_none() {
+        session.choose_building(kind);
+    }
+    let centre = Vec2::new(window.width() * 0.4, window.height() * 0.55);
+    if window.cursor_position() != Some(centre) {
+        window.set_cursor_position(Some(centre));
     }
 }
 
