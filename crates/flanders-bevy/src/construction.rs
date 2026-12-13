@@ -267,6 +267,7 @@ impl StartPanel {
             "fire",
             "animals",
             "road",
+            "photo",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -284,7 +285,10 @@ fn open_start_panel(
     mut layers: ResMut<crate::map_layers::Layers>,
     mut confirm: ResMut<crate::confirm::Confirm>,
     mut intro: ResMut<crate::intro::Intro>,
-    mut travellers: ResMut<crate::travellers::Travellers>,
+    (mut travellers, mut photo): (
+        ResMut<crate::travellers::Travellers>,
+        ResMut<crate::photo::Photo>,
+    ),
     session: Option<NonSendMut<Session>>,
     (camera, scene): (Option<Single<&mut Orbit, With<Camera3d>>>, Res<WorldScene>),
 ) {
@@ -302,6 +306,12 @@ fn open_start_panel(
     }
     if panel >= 100 {
         session.preview_building(panel - 100);
+        return;
+    }
+    if panel == 27 {
+        // Photo mode, the interface gone but for its bar, the light held at dusk.
+        photo.on = true;
+        crate::atmosphere::set_photo_phase(Some(0.74));
         return;
     }
     if panel == 26 {

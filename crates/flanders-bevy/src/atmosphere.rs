@@ -269,8 +269,26 @@ fn weather(
     clear.0 = fog.color;
 }
 
+/// The hour photo mode holds the light at (photo.rs), as f32 bits; NaN when the game's clock
+/// rules.
+static PHOTO_PHASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7fc0_0000);
+
+pub(crate) fn set_photo_phase(phase: Option<f32>) {
+    PHOTO_PHASE.store(
+        phase.unwrap_or(f32::NAN).to_bits(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+pub(crate) fn photo_phase() -> Option<f32> {
+    let p = f32::from_bits(PHOTO_PHASE.load(std::sync::atomic::Ordering::Relaxed));
+    (!p.is_nan()).then_some(p)
+}
+
+/// The time of day (0..1, 0.5 noon), or the hour photo mode holds.
 pub(crate) fn day_phase(tick: u64, fraction: f32) -> f32 {
-    ((tick % DAY) as f32 / DAY as f32 + fraction / DAY as f32 + 0.3).fract()
+    photo_phase()
+        .unwrap_or_else(|| ((tick % DAY) as f32 / DAY as f32 + fraction / DAY as f32 + 0.3).fract())
 }
 
 pub(crate) struct Sun {

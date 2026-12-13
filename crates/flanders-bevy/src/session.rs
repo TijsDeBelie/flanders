@@ -2716,12 +2716,19 @@ mod tests {
         let before = (world.building_count(), world.tick());
         let mut session = Session::new(world, Some(save));
         assert!(session.restart_losses()[0].contains(&before.0.to_string()));
-        session.restart_village().expect("nothing blocks a quiet village");
+        session
+            .restart_village()
+            .expect("nothing blocks a quiet village");
         assert_eq!(session.world.tick(), 0);
         assert!(session.world.building_count() < before.0);
         assert_eq!(session.restart_archive_facts().map(|f| f.1), Some(before.0));
-        session.restore_restart_archive().expect("the old village comes back");
-        assert_eq!((session.world.building_count(), session.world.tick()), before);
+        session
+            .restore_restart_archive()
+            .expect("the old village comes back");
+        assert_eq!(
+            (session.world.building_count(), session.world.tick()),
+            before
+        );
         assert!(session.restart_archive_facts().is_none(), "only once");
         let _ = std::fs::remove_dir_all(&dir);
     }

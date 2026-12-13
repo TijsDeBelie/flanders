@@ -85,9 +85,10 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [~] Help: native glossary exists; add "Your first five days" lessons and search as in the browser.
 - [~] Confirm dialog in the browser's style (Esc / Cancel / beside the sheet: no; Enter: yes): used for Demolish; to follow for the other destructive actions as they come over.
 - [x] Play together (native iroh panel replaces the browser's shared-world dialog: invite instead of link).
-- [ ] Restart dialog (the browser's restart choices).
+- [x] Restart dialog (Settings > Data & updates > Start again): blockers, what is lost and what stays, `World::restart` on the same ground, the old village kept once and brought back. (No typed confirmation phrase: the paper confirm sheet asks instead.)
 - [ ] Command screen during a battle (K) and company orders (L, O, U).
-- [~] Performance monitor (F3, `perf.rs`): frame-time graph, fps and 1% low, percentiles, scene counts, a saved report; the corner counter coloured as in the browser. Missing: photo mode (F9), the automatic cost profiler.
+- [~] Performance monitor (F3, `perf.rs`): frame-time graph, fps and 1% low, percentiles, scene counts, a saved report; the corner counter coloured as in the browser. Missing: the automatic cost profiler.
+- [x] Photo mode (F9, `photo.rs`): the interface hidden, a bar with the light of any hour, the miniature blur, Save picture (to Pictures) and Back to the game.
 
 ## Keys (browser defaults; native must match)
 
