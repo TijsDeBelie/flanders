@@ -47,7 +47,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Stats: villagers, housing, sick, workforce, buildings, border radius.
 - [~] Winter sheet; Workers sheet with totals and Auto / Pause all per kind (per building in the Selected pane). Missing: filters and sorting, per-row sliders; the Villagers list has no search yet.
 - [x] Health and death care, housing and storage bars.
-- [~] Your flag, Neighbours, Chronicle (chronicle and Embassy link done; flag to do).
+- [x] Your flag (designer, flown on the buildings), Neighbours, Chronicle.
 
 ### Stock (browser `pane-stock`) — missing natively
 - [x] Where it comes from, where it goes (flows per resource): folding sheet in the Stock pane; click a resource row to pick it.
@@ -73,7 +73,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 
 - [x] Start screen as the browser's intro sheet: title, Your name (kept in the native settings, shown over your town hall), Single player, Play together, Settings and controls, version. The World list is not relevant natively (a game is its save; a new village comes from the game menu, friends join by invitation).
 - [x] Title over the town hall: your name and the hall's tier name, once the camera draws back.
-- [ ] Flag designer on the start screen and in the Village tab.
+- [~] Flag designer in the Village tab ("Your flag": pattern, emblem, three colours, roof tiles, random), recorded as the village's style and flown on the buildings' flag poles. Missing: on the start screen, the roof tile tint, rivals' flags.
 - [~] Settings with tabs Display, Sound, Gameplay, Controls, Data & network, About, Testing tools (native screen with Display, Sound, Gameplay, Controls, Data & updates, Testing tools, About; key rebinding and backups to do):
   - Display: full screen, interface size, graphics preset (native extra), the browser's display options (`settingsui.ts`).
   - Sound: master volume slider, sound on/off, mute in the background.

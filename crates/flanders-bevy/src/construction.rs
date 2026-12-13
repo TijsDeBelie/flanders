@@ -130,7 +130,7 @@ pub(crate) struct ConstructionMenu {
     /// The pane to go back to when the selection is cleared.
     before_selection: Option<Pane>,
     /// Which sheets of the Village pane are open (`ledger::Section`).
-    sections: [bool; 5],
+    sections: [bool; 6],
     /// The resource the Stock pane's breakdown shows.
     flow_resource: usize,
 }
@@ -270,6 +270,7 @@ impl StartPanel {
             "photo",
             "villagers",
             "battle",
+            "flag",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -461,6 +462,19 @@ fn open_start_panel(
             menu.sections[ledger::Section::Villagers as usize] = true;
             Action::Pane(Pane::Village)
         }
+        30 => {
+            // A flag of a cross and a crown, flown over the hall, and its designer open.
+            session.set_flag(crate::flag::Flag {
+                pattern: 3,
+                c1: 0,
+                c2: 9,
+                c3: 2,
+                emblem: 5,
+                roof: 1,
+            });
+            menu.sections[ledger::Section::Flag as usize] = true;
+            Action::Pane(Pane::Village)
+        }
         14 | 15 => {
             let section = if panel == 14 {
                 ledger::Section::Flow
@@ -492,7 +506,7 @@ impl Plugin for ConstructionPlugin {
             shown: true,
             pane: Pane::Build,
             before_selection: None,
-            sections: [false; 5],
+            sections: [false; 6],
             flow_resource: 10,
         })
         .init_resource::<StartPanel>()
@@ -588,6 +602,8 @@ enum Action {
     Follow(Option<u32>),
     /// The population pill: the Village pane open at the Villagers sheet.
     Villagers,
+    /// A change in the flag designer (Village pane).
+    Flag(crate::flag::Edit),
     Repair,
     ToggleGate,
     Workers(WorkerOrder),
@@ -1584,6 +1600,13 @@ fn input(
             Some(Action::Rebuild) => session.rebuild_ruin(),
             Some(Action::Garrison(order)) => session.set_garrison(*order),
             Some(Action::Follow(id)) => roster.follow = *id,
+            Some(Action::Flag(edit)) => {
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |t| t.as_nanos() as u64);
+                let flag = edit.apply(session.flag(), seed);
+                session.set_flag(flag);
+            }
             Some(Action::Villagers) => {
                 menu.sections[ledger::Section::Villagers as usize] = true;
                 menu.show(Pane::Village, session);

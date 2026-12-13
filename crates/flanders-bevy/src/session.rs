@@ -1750,6 +1750,20 @@ impl Session {
         }
     }
 
+    /// The village's flag (its `style`), or the default when none was chosen.
+    pub(crate) fn flag(&self) -> crate::flag::Flag {
+        crate::flag::Flag::unpack(self.world.style()).unwrap_or(crate::flag::DEFAULT)
+    }
+
+    /// Flies this flag from now on (main.ts `applyFlag`): part of the village's state.
+    pub(crate) fn set_flag(&mut self, flag: crate::flag::Flag) {
+        let n = flag.pack();
+        if self.world.style() != n && self.world.set_style(n) {
+            self.record(json!({"op":"style","kind":n}));
+            self.revision += 1;
+        }
+    }
+
     pub(crate) fn change_field_mode(&mut self, mode: u8) {
         let Some((index, _)) = self.inspect_building() else {
             return;

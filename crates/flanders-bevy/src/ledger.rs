@@ -117,6 +117,8 @@ pub(crate) enum Section {
     Reserves = 3,
     /// The villagers by name, to follow one (Village pane).
     Villagers = 4,
+    /// The village's flag and its designer (Village pane).
+    Flag = 5,
 }
 #[derive(Component)]
 pub(super) struct SectionBody(Section);
@@ -599,6 +601,7 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
             sheet(pane, fonts, Section::Winter, "Winter");
             sheet(pane, fonts, Section::Work, "Workers");
             sheet(pane, fonts, Section::Villagers, "Villagers");
+            sheet(pane, fonts, Section::Flag, "Your flag");
             subheading(pane, fonts, "Health & death care");
             stats(
                 pane,
@@ -1023,8 +1026,9 @@ pub(super) fn update_sheets(
     mut bodies: Query<(Entity, &SectionBody, &mut Node), Without<Risks>>,
     mut chevrons: Query<(&SectionChevron, &mut Text), Without<Risks>>,
     mut risks: Query<(&mut Text, &mut Node), With<Risks>>,
-    mut seen: Local<[String; 6]>,
+    mut seen: Local<[String; 7]>,
     roster: Res<crate::villagers::Roster>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let (Some(session), Some(atlas)) = (session, atlas) else {
         return;
@@ -1036,7 +1040,7 @@ pub(super) fn update_sheets(
     let world = session.world();
     let status = world.steward_status();
     let warnings = crate::village_report::risks(status.first().copied().unwrap_or(0)).join("\n");
-    if seen[5] != warnings {
+    if seen[6] != warnings {
         for (mut text, mut node) in &mut risks {
             node.display = if warnings.is_empty() {
                 Display::None
@@ -1045,7 +1049,7 @@ pub(super) fn update_sheets(
             };
             text.0 = warnings.clone();
         }
-        seen[5] = warnings;
+        seen[6] = warnings;
     }
     for (chevron, mut text) in &mut chevrons {
         let mark = if menu.sections[chevron.0 as usize] {
@@ -1271,6 +1275,19 @@ pub(super) fn update_sheets(
                         villager_sheet(sheet, &fonts, &rows, sheltering, following.as_deref());
                     });
             }
+            Section::Flag => {
+                let flag = session.flag();
+                let signature = format!("{flag:?}");
+                if *slot == signature {
+                    continue;
+                }
+                *slot = signature;
+                let picture = images.add(crate::flag::image(flag, 168, 108));
+                commands
+                    .entity(entity)
+                    .despawn_children()
+                    .with_children(|sheet| flag_sheet(sheet, flag, picture));
+            }
             Section::Work => {
                 let totals = crate::village_report::Totals::parse(&world.staffing_totals());
                 let groups = crate::village_report::groups(&world.staffing_flat());
@@ -1303,6 +1320,139 @@ pub(super) fn update_sheets(
             }
         }
     }
+}
+
+/// The flag designer (flagdesigner.ts): the flag, its pattern and emblem, three colours, the
+/// roof tiles, and a random flag.
+fn flag_sheet(sheet: &mut ChildSpawnerCommands, flag: crate::flag::Flag, picture: Handle<Image>) {
+    use crate::flag::{EMBLEMS, Edit, PALETTE, PATTERNS, ROOFS, rgb};
+    sheet.spawn((
+        Text::new("It flies over your town hall, your towers and your banners."),
+        TextFont::from_font_size(13.0),
+        TextColor(INK_SOFT),
+    ));
+    sheet.spawn((
+        ImageNode::new(picture),
+        Node {
+            width: Val::Px(168.0),
+            height: Val::Px(108.0),
+            border: UiRect::all(Val::Px(1.0)),
+            align_self: AlignSelf::Center,
+            ..default()
+        },
+        BorderColor::all(PAPER_INK),
+    ));
+    let stepper =
+        |sheet: &mut ChildSpawnerCommands, title: &str, name: &str, back: Edit, on: Edit| {
+            sheet
+                .spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(6.0),
+                    ..default()
+                })
+                .with_children(|line| {
+                    line.spawn((
+                        Text::new(title),
+                        TextFont::from_font_size(13.5),
+                        TextColor(INK_SOFT),
+                        Node {
+                            width: Val::Px(96.0),
+                            ..default()
+                        },
+                    ));
+                    list_button(line, "‹", Some(Action::Flag(back)));
+                    line.spawn((
+                        Text::new(name),
+                        TextFont::from_font_size(14.5),
+                        TextColor(PAPER_INK),
+                        Node {
+                            flex_grow: 1.0,
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                    ));
+                    list_button(line, "›", Some(Action::Flag(on)));
+                });
+        };
+    stepper(
+        sheet,
+        "Pattern",
+        PATTERNS[usize::from(flag.pattern) % PATTERNS.len()],
+        Edit::Pattern(-1),
+        Edit::Pattern(1),
+    );
+    stepper(
+        sheet,
+        "Emblem",
+        EMBLEMS[usize::from(flag.emblem) % EMBLEMS.len()],
+        Edit::Emblem(-1),
+        Edit::Emblem(1),
+    );
+    let swatches = |sheet: &mut ChildSpawnerCommands,
+                    title: &str,
+                    colours: Vec<[u8; 3]>,
+                    chosen: u8,
+                    edit: &dyn Fn(u8) -> Edit| {
+        sheet.spawn((
+            Text::new(title),
+            TextFont::from_font_size(13.5),
+            TextColor(INK_SOFT),
+        ));
+        sheet
+            .spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(4.0),
+                row_gap: Val::Px(4.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for (i, c) in colours.iter().enumerate() {
+                    let on = i as u8 == chosen;
+                    row.spawn((
+                        Node {
+                            width: Val::Px(20.0),
+                            height: Val::Px(20.0),
+                            border: UiRect::all(Val::Px(if on { 3.0 } else { 1.0 })),
+                            border_radius: BorderRadius::all(Val::Px(3.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb_u8(c[0], c[1], c[2])),
+                        BorderColor::all(if on {
+                            PAPER_INK
+                        } else {
+                            Color::srgba_u8(56, 40, 26, 90)
+                        }),
+                        Interaction::None,
+                        FocusPolicy::Block,
+                        Action::Flag(edit(i as u8)),
+                        crate::audio::ClickSound,
+                    ));
+                }
+            });
+    };
+    let palette: Vec<[u8; 3]> = PALETTE.iter().map(|&c| rgb(c)).collect();
+    swatches(sheet, "Main colour", palette.clone(), flag.c1, &|i| {
+        Edit::Colour(0, i)
+    });
+    swatches(sheet, "Second colour", palette.clone(), flag.c2, &|i| {
+        Edit::Colour(1, i)
+    });
+    swatches(sheet, "Emblem colour", palette, flag.c3, &|i| {
+        Edit::Colour(2, i)
+    });
+    swatches(
+        sheet,
+        &format!("Roof tiles · {}", ROOFS[usize::from(flag.roof) % 8].0),
+        ROOFS.iter().map(|r| r.1).collect(),
+        flag.roof,
+        &Edit::Roof,
+    );
+    sheet
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            ..default()
+        })
+        .with_children(|row| list_button(row, "Random flag", Some(Action::Flag(Edit::Random))));
 }
 
 /// The villagers by name and trade, each with Follow (ui.ts `renderVillagers`).
