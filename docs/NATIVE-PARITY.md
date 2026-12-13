@@ -38,7 +38,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Allow automatic bridge shortcuts (toggle).
 - [x] Muster box: per troop counts (−5 − + +5), Muster, Everyone (F).
 - [x] Army studies at the Library with their locks and costs (Study buttons in the Military pane), the Library's own Selected page (village and army studies), Open the Library button.
-- [~] Split in two, split by pace (T), merge with the nearest (J; marches over and joins when far). Missing: the split dialog that picks counts per kind.
+- [x] Split in two, split off chosen counts per kind (the split box in the Military pane), split by pace (T), merge with the nearest (J; marches over and joins when far).
 - [x] Wild places: send an army in (native since f7c13ad).
 - [x] Join-up orders: an army sent to merge from afar marches over and joins when it gets there (follows twice at most).
 

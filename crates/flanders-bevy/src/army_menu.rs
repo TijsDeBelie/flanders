@@ -91,6 +91,8 @@ pub(super) struct ArmyMenu {
     pub(super) notice: &'static str,
     /// The muster box's counts per kind.
     pub(super) muster: [u32; 8],
+    /// The split box's counts per kind (spearmen, archers, swordsmen, knights, catapults, rams).
+    pub(super) split: [u32; 6],
 }
 
 impl ArmyMenu {
@@ -107,6 +109,7 @@ impl ArmyMenu {
             selected: None,
             notice: "",
             muster: [0; 8],
+            split: [0; 6],
         }
     }
 
@@ -118,6 +121,7 @@ impl ArmyMenu {
             .find(|id| self.selected.is_none_or(|old| *id > old))
             .or_else(|| armies.first().copied());
         self.notice = "";
+        self.split = [0; 6];
     }
 
     /// Every study of the village for the Library's page (main.ts `libraryHtml`).
@@ -157,6 +161,18 @@ impl ArmyMenu {
             ArmyAction::Pick(row) => {
                 self.selected = home_armies(session.world()).get(usize::from(row)).copied();
                 self.notice = "";
+                self.split = [0; 6];
+                return;
+            }
+            ArmyAction::SplitStep(kind, delta) => {
+                let k = usize::from(kind).min(5);
+                let most = self
+                    .selected
+                    .and_then(|id| session.army_units(id))
+                    .map_or(0, |units| units[k]);
+                self.split[k] =
+                    (i64::from(self.split[k]) + i64::from(delta)).clamp(0, i64::from(most)) as u32;
+                self.notice = "";
                 return;
             }
             ArmyAction::MusterStep(kind, delta) => {
@@ -170,11 +186,14 @@ impl ArmyMenu {
             }
             _ => {}
         }
-        let order = if matches!(order, ArmyAction::Muster(_)) {
-            ArmyAction::Muster(self.muster)
-        } else {
-            order
+        let order = match order {
+            ArmyAction::Muster(_) => ArmyAction::Muster(self.muster),
+            ArmyAction::SplitOff(_) => ArmyAction::SplitOff(self.split),
+            order => order,
         };
+        if matches!(order, ArmyAction::SplitOff(_)) {
+            self.split = [0; 6];
+        }
         let (notice, formed) = session.apply_army_order(order, self.selected);
         self.notice = notice;
         if formed.is_some() {
@@ -217,6 +236,10 @@ pub(crate) enum ArmyAction {
     SplitPace,
     /// Join the nearest other army (J).
     Merge,
+    /// Change the split box's count of a kind.
+    SplitStep(u8, i8),
+    /// Split these many of each kind off the selected army (the split box).
+    SplitOff([u32; 6]),
     March(Vec2),
 }
 
@@ -236,6 +259,10 @@ pub(super) struct UnitExtra(u8);
 /// A row of the field-army list.
 #[derive(Component)]
 pub(super) struct ArmyRow(u8);
+/// The split box's count of a kind.
+#[derive(Component)]
+pub(super) struct SplitCount(u8);
+
 /// The muster box's count of a kind.
 #[derive(Component)]
 pub(super) struct MusterCount(u8);
@@ -385,6 +412,43 @@ pub(super) fn layout(
                     .spawn(Node { flex_direction: FlexDirection::Column, ..default() })
                     .with_children(|row| {
                         button_marked(row, String::new(), Action::Army(ArmyAction::Bridges), BridgeToggle);
+                    });
+                subheading(field, fonts, "Split the selected army");
+                muted(field, "Choose how many of each kind leave the selected army as an army of their own.");
+                for (kind, name) in ["Spearmen", "Archers", "Swordsmen", "Knights", "Catapults", "Rams"].iter().enumerate() {
+                    field
+                        .spawn(Node {
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(4.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            row.spawn(icon_node(icons, UNIT_ICONS + kind, 22.0));
+                            row.spawn((
+                                Text::new(*name),
+                                TextFont::from_font_size(13.0),
+                                TextColor(PAPER_INK),
+                                Node { flex_grow: 1.0, ..default() },
+                            ));
+                            for (words, step) in [("−5", -5), ("−", -1)] {
+                                button(row, words.into(), Action::Army(ArmyAction::SplitStep(kind as u8, step)));
+                            }
+                            row.spawn((
+                                SplitCount(kind as u8),
+                                Text::new("0"),
+                                TextFont::from_font_size(14.0),
+                                TextColor(PAPER_INK),
+                                Node { min_width: Val::Px(34.0), justify_content: JustifyContent::Center, ..default() },
+                            ));
+                            for (words, step) in [("+", 1), ("+5", 5)] {
+                                button(row, words.into(), Action::Army(ArmyAction::SplitStep(kind as u8, step)));
+                            }
+                        });
+                }
+                field
+                    .spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(5.0), ..default() })
+                    .with_children(|row| {
+                        button(row, "Split off".into(), Action::Army(ArmyAction::SplitOff([0; 6])));
                     });
                 subheading(field, fonts, "Muster a new army");
                 muted(field, "Take soldiers out of the barracks into a field army.");
@@ -626,6 +690,14 @@ pub(super) fn update_details(
     menu: Res<super::ConstructionMenu>,
     mut extras: Query<(&UnitExtra, &mut Text), Without<MusterCount>>,
     mut musters: Query<(&MusterCount, &mut Text), Without<UnitExtra>>,
+    mut splits: Query<
+        (&SplitCount, &mut Text),
+        (
+            Without<UnitExtra>,
+            Without<MusterCount>,
+            Without<StudyState>,
+        ),
+    >,
     mut rows: Query<(&ArmyRow, &Children, &mut Node)>,
     bridge: Query<&Children, With<BridgeToggle>>,
     mut studies: Query<(&StudyState, &mut Text), (Without<UnitExtra>, Without<MusterCount>)>,
@@ -635,16 +707,17 @@ pub(super) fn update_details(
             Without<UnitExtra>,
             Without<MusterCount>,
             Without<StudyState>,
+            Without<SplitCount>,
         ),
     >,
-    mut previous: Local<Option<(u64, Option<u32>, [u32; 8])>>,
+    mut previous: Local<Option<(u64, Option<u32>, [u32; 8], [u32; 6])>>,
 ) {
     let Some(session) = session else { return };
     let army = &menu.army;
     if !army.open {
         return;
     }
-    let state = (session.revision(), army.selected, army.muster);
+    let state = (session.revision(), army.selected, army.muster, army.split);
     if *previous == Some(state) {
         return;
     }
@@ -675,6 +748,14 @@ pub(super) fn update_details(
             parts.push(format!("{} away", at(&away, k)));
         }
         set(&mut text, parts.join(" · "));
+    }
+    let in_army = army
+        .selected
+        .and_then(|id| session.army_units(id))
+        .unwrap_or_default();
+    for (count, mut text) in &mut splits {
+        let k = usize::from(count.0).min(5);
+        set(&mut text, format!("{} / {}", army.split[k], in_army[k]));
     }
     for (count, mut text) in &mut musters {
         let k = usize::from(count.0).min(7);

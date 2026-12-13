@@ -292,6 +292,7 @@ impl Session {
                 | ArmyAction::Halt
                 | ArmyAction::Split
                 | ArmyAction::SplitPace
+                | ArmyAction::SplitOff(_)
                 | ArmyAction::Merge
         ) {
             selected.filter(|id| {
@@ -425,6 +426,20 @@ impl Session {
                 };
                 self.split_army(id, matches!(order, ArmyAction::SplitPace))
             }
+            ArmyAction::SplitOff(take) => {
+                let Some(id) = current_army else {
+                    return ("Select an army first", None);
+                };
+                if take.iter().all(|&n| n == 0) {
+                    return ("Choose how many soldiers to split off", None);
+                }
+                if self.world.det_split(id, &take) == 0 {
+                    "This army cannot be split like that."
+                } else {
+                    self.record(json!({"op":"split","idx":id,"units":take}));
+                    "The army split in two. Select either half and give it its own orders."
+                }
+            }
             ArmyAction::Merge => {
                 let Some(id) = current_army else {
                     return ("Select an army first", None);
@@ -432,7 +447,10 @@ impl Session {
                 self.visits.retain(|(army, _)| *army != id);
                 self.merge_army(id)
             }
-            ArmyAction::Select | ArmyAction::Pick(_) | ArmyAction::MusterStep(..) => {
+            ArmyAction::Select
+            | ArmyAction::Pick(_)
+            | ArmyAction::MusterStep(..)
+            | ArmyAction::SplitStep(..) => {
                 return ("", None);
             }
         };
@@ -873,7 +891,7 @@ impl Session {
     }
 
     /// An army's soldiers by kind: spearmen, archers, swordsmen, knights, catapults, rams.
-    fn army_units(&self, id: u32) -> Option<[u32; 6]> {
+    pub(crate) fn army_units(&self, id: u32) -> Option<[u32; 6]> {
         let armies = self.world.det_flat();
         let army = armies.chunks_exact(17).find(|army| army[0] as u32 == id)?;
         Some([
@@ -2938,6 +2956,12 @@ mod tests {
             session.army_units(ids[0]).unwrap().iter().sum::<u32>(),
             total
         );
+        let kind = (0..6).find(|&k| before[k] > 0).unwrap();
+        let mut take = [0u32; 6];
+        take[kind] = 1;
+        let (said, _) = session.apply_army_order(ArmyAction::SplitOff(take), Some(ids[0]));
+        assert!(said.starts_with("The army split"), "{said}");
+        assert_eq!(session.world.det_flat().chunks_exact(17).count(), 2);
         assert_eq!(half_of([1, 0, 0, 0, 0, 0]), [1, 0, 0, 0, 0, 0]);
         assert_eq!(pace_parts([3, 0, 1, 2, 0, 1]).len(), 3);
     }
