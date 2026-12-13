@@ -1399,20 +1399,36 @@ pub(super) fn update_sheets(
             }
             Section::Work => {
                 let totals = crate::village_report::Totals::parse(&world.staffing_totals());
-                let groups = crate::village_report::groups(&world.staffing_flat());
+                let rows = crate::village_report::work_rows(
+                    &world.staffing_flat(),
+                    &world.buildings_flat(),
+                );
+                let produces = |kind: u8| {
+                    menu.definitions
+                        .iter()
+                        .find(|definition| definition.id == kind)
+                        .is_some_and(|definition| definition.cycle > 0)
+                };
+                let (filter, sort) = (menu.work_filter, menu.work_sort);
+                let groups = crate::village_report::work_groups(&rows, filter, sort, produces);
                 let ledger = world.ledger_flat();
                 let outputs: Vec<_> = groups
                     .iter()
-                    .map(|group| crate::village_report::kind_outputs(&ledger, group.kind))
+                    .map(|(group, _)| crate::village_report::kind_outputs(&ledger, group.kind))
                     .collect();
-                let signature = format!("{totals:?}{groups:?}{outputs:?}");
+                let signature = format!("{totals:?}{groups:?}{outputs:?}{filter}{sort}");
                 if *slot == signature {
                     continue;
                 }
                 *slot = signature;
+                let producing: Vec<bool> = groups
+                    .iter()
+                    .map(|(group, _)| produces(group.kind))
+                    .collect();
+                let any = !rows.is_empty();
                 let names: Vec<String> = groups
                     .iter()
-                    .map(|group| {
+                    .map(|(group, _)| {
                         menu.definitions
                             .iter()
                             .find(|definition| definition.id == group.kind)
@@ -1424,7 +1440,16 @@ pub(super) fn update_sheets(
                     .entity(entity)
                     .despawn_children()
                     .with_children(|sheet| {
-                        work_sheet(sheet, &fonts, &icons, totals, &groups, &names, &outputs);
+                        work_sheet(
+                            sheet,
+                            &fonts,
+                            &icons,
+                            totals,
+                            &groups,
+                            &names,
+                            &outputs,
+                            (filter, sort, any, &producing),
+                        );
                     });
             }
         }
@@ -1852,9 +1877,13 @@ fn work_sheet(
     fonts: &UiFonts,
     icons: &Handle<Image>,
     totals: crate::village_report::Totals,
-    groups: &[crate::village_report::Group],
+    groups: &[(
+        crate::village_report::Group,
+        Vec<crate::village_report::WorkRow>,
+    )],
     names: &[String],
     outputs: &[Vec<(usize, i32)>],
+    (filter, sort, any, producing): (u8, u8, bool, &[bool]),
 ) {
     let efficiency = if totals.jobs > 0 {
         format!("{}%", totals.efficiency)
@@ -1921,14 +1950,51 @@ fn work_sheet(
                 },
             )
         });
+    for (labels, filters) in [
+        (&crate::village_report::WORK_FILTERS[..], true),
+        (&crate::village_report::WORK_SORTS[..], false),
+    ] {
+        sheet
+            .spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(4.0),
+                row_gap: Val::Px(4.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for (i, label) in labels.iter().enumerate() {
+                    let on = if filters { filter } else { sort } == i as u8;
+                    let action = if filters {
+                        Action::WorkFilter(i as u8)
+                    } else {
+                        Action::WorkSort(i as u8)
+                    };
+                    list_button(
+                        row,
+                        &if on {
+                            format!("● {label}")
+                        } else {
+                            (*label).to_string()
+                        },
+                        Some(action),
+                    );
+                }
+            });
+    }
     if groups.is_empty() {
         sheet.spawn((
-            Text::new("No workplaces yet."),
+            Text::new(if any {
+                "Nothing matches that filter."
+            } else {
+                "No workplaces yet."
+            }),
             TextFont::from_font_size(13.0),
             TextColor(INK_SOFT),
         ));
     }
-    for ((group, name), made) in groups.iter().zip(names).zip(outputs) {
+    for ((((group, rows), name), made), &produces) in
+        groups.iter().zip(names).zip(outputs).zip(producing)
+    {
         sheet
             .spawn((
                 Node {
@@ -2008,13 +2074,96 @@ fn work_sheet(
                             );
                         }
                     });
+                for row in rows {
+                    work_row(block, row, produces);
+                }
             });
     }
     sheet.spawn((
-        Text::new("Click a building in the world to set its own workers."),
+        Text::new("Click a building's name to look at it on the map."),
         TextFont::from_font_size(12.5),
         TextColor(INK_SOFT),
     ));
+}
+
+/// One workplace of the work overview: its name (click to look at it), fewer / more / Auto,
+/// who works there of how many, and what it is doing.
+fn work_row(
+    block: &mut ChildSpawnerCommands,
+    row: &crate::village_report::WorkRow,
+    produces: bool,
+) {
+    use crate::construction::WorkerOrder;
+    let wanted = row.wanted();
+    let verdict = row.verdict(produces);
+    block
+        .spawn((
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(5.0),
+                flex_wrap: FlexWrap::Wrap,
+                padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
+                ..default()
+            },
+            BackgroundColor(if row.understaffed() {
+                Color::srgba_u8(176, 50, 40, 22)
+            } else {
+                Color::NONE
+            }),
+        ))
+        .with_children(|line| {
+            list_button(
+                line,
+                crate::village_report::tier_name(row.kind, row.tier),
+                Some(Action::WorkGo(row.idx)),
+            );
+            line.spawn(Node {
+                flex_grow: 1.0,
+                ..default()
+            });
+            list_button(
+                line,
+                "−",
+                (wanted > 0).then_some(Action::WorkRow(row.idx, WorkerOrder::Change(-1))),
+            );
+            list_button(
+                line,
+                "+",
+                (wanted < row.max).then_some(Action::WorkRow(row.idx, WorkerOrder::Change(1))),
+            );
+            list_button(
+                line,
+                if row.want < 0 { "● Auto" } else { "Auto" },
+                (row.want >= 0).then_some(Action::WorkRow(row.idx, WorkerOrder::Automatic)),
+            );
+            line.spawn((
+                Text::new(format!(
+                    "{} / {wanted}{}{}",
+                    row.staff,
+                    if row.want < 0 {
+                        String::new()
+                    } else {
+                        format!(" of {}", row.max)
+                    },
+                    if row.scaled { " ▾" } else { "" }
+                )),
+                TextFont::from_font_size(13.0),
+                TextColor(PAPER_INK),
+                Node {
+                    min_width: Val::Px(54.0),
+                    ..default()
+                },
+            ));
+            line.spawn((
+                Text::new(verdict),
+                TextFont::from_font_size(12.5),
+                TextColor(if verdict == "working" { GOOD } else { BAD }),
+                Node {
+                    min_width: Val::Px(70.0),
+                    ..default()
+                },
+            ));
+        });
 }
 
 #[cfg(test)]

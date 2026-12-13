@@ -1320,6 +1320,18 @@ impl Session {
         Some(key.at - Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32))
     }
 
+    /// Selects the building at `index` of `buildings_flat` and gives where it stands.
+    pub(crate) fn select_index(&mut self, index: u32) -> Option<Vec2> {
+        let flat = self.world.buildings_flat();
+        let key = flat
+            .get(index as usize * 10..index as usize * 10 + 10)
+            .map(BuildingKey::of)?;
+        self.selected = Some(key);
+        self.ruin = None;
+        self.building_notice = "";
+        Some(key.at - Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32))
+    }
+
     pub(crate) fn select_first(&mut self, kind: u8) -> Option<Vec2> {
         let key = self
             .world
@@ -1681,10 +1693,19 @@ impl Session {
     }
 
     pub(crate) fn adjust_workers(&mut self, order: crate::construction::WorkerOrder) {
-        use crate::construction::WorkerOrder;
         let Some((index, _)) = self.inspect_building() else {
             return;
         };
+        self.adjust_workers_at(index, order);
+    }
+
+    /// The same for any building (the Workers sheet's rows).
+    pub(crate) fn adjust_workers_at(
+        &mut self,
+        index: u32,
+        order: crate::construction::WorkerOrder,
+    ) {
+        use crate::construction::WorkerOrder;
         let Some([_, max, requested, staff, _]) = self.workforce(index) else {
             return;
         };

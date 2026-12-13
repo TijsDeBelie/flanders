@@ -246,37 +246,141 @@ pub(crate) struct Group {
     pub manual: u32,
 }
 
-/// Workplaces grouped by kind, in catalog order, from `staffing_flat` (five numbers a building:
-/// kind, most workers, wanted (-1 auto), assigned, scaled back). Buildings that employ nobody are
-/// left out.
-pub(crate) fn groups(staffing: &[i32]) -> Vec<Group> {
-    let mut groups: Vec<Group> = Vec::new();
-    for row in staffing.chunks_exact(5) {
-        let (kind, max, want, staff) = (row[0], row[1], row[2], row[3]);
-        if max <= 0 {
-            continue;
+/// One workplace (workview.ts `WorkRow`): `want` is -1 for automatic.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WorkRow {
+    pub idx: u32,
+    pub kind: u8,
+    pub tier: u8,
+    pub max: i32,
+    pub want: i32,
+    pub staff: i32,
+    pub scaled: bool,
+    pub status: u8,
+}
+
+impl WorkRow {
+    /// The workers it should have: all of them on auto, else what was asked for.
+    pub(crate) fn wanted(&self) -> i32 {
+        if self.want < 0 {
+            self.max
+        } else {
+            self.want.min(self.max)
         }
-        let at = match groups
-            .iter()
-            .position(|group| i32::from(group.kind) == kind)
-        {
+    }
+
+    /// Fewer hands than it could use (a paused one is on purpose, not short).
+    pub(crate) fn understaffed(&self) -> bool {
+        self.want != 0 && self.staff < self.wanted()
+    }
+
+    /// What it is doing, in a word (workview.ts `verdict`).
+    pub(crate) fn verdict(&self, produces: bool) -> &'static str {
+        if self.want == 0 {
+            return "paused";
+        }
+        if self.staff == 0 {
+            return "unstaffed";
+        }
+        if !produces {
+            return "working";
+        }
+        match self.status {
+            1 => "no input",
+            2 => "no deposit",
+            3 => "store full",
+            7 => "dormant",
+            8 => "stock reserved",
+            4 => "idle",
+            _ => "working",
+        }
+    }
+
+    fn kept(&self, filter: u8, produces: bool) -> bool {
+        match filter {
+            1 => {
+                self.understaffed()
+                    || matches!(
+                        self.verdict(produces),
+                        "no input" | "store full" | "no deposit" | "unstaffed" | "stock reserved"
+                    )
+            }
+            2 => self.understaffed(),
+            3 => self.want == 0,
+            4 => self.want >= 0,
+            _ => true,
+        }
+    }
+}
+
+/// The work overview's filters and orders (workview.ts `FILTERS`, `SORTS`).
+pub(crate) const WORK_FILTERS: [&str; 5] =
+    ["All", "Problems", "Understaffed", "Paused", "Set by hand"];
+pub(crate) const WORK_SORTS: [&str; 3] = ["By kind", "Most short", "Most workers"];
+
+/// Every workplace from `staffing_flat` and `buildings_flat` (stride 10, tier at 1, status at 6).
+pub(crate) fn work_rows(staffing: &[i32], buildings: &[f32]) -> Vec<WorkRow> {
+    staffing
+        .chunks_exact(5)
+        .enumerate()
+        .filter(|(_, row)| row[1] > 0)
+        .map(|(i, row)| {
+            let b = buildings.get(i * 10..i * 10 + 10);
+            WorkRow {
+                idx: i as u32,
+                kind: row[0] as u8,
+                tier: b.map_or(0, |b| b[1] as u8),
+                max: row[1],
+                want: row[2],
+                staff: row[3].max(0),
+                scaled: row[4] == 1,
+                status: b.map_or(0, |b| b[6] as u8),
+            }
+        })
+        .collect()
+}
+
+/// The rows kept by `filter`, grouped by kind and ordered by `sort` (workview.ts `group`); rows in
+/// a group keep the order they were built in.
+pub(crate) fn work_groups(
+    rows: &[WorkRow],
+    filter: u8,
+    sort: u8,
+    produces: impl Fn(u8) -> bool,
+) -> Vec<(Group, Vec<WorkRow>)> {
+    let mut groups: Vec<(Group, Vec<WorkRow>)> = Vec::new();
+    for row in rows
+        .iter()
+        .filter(|row| row.kept(filter, produces(row.kind)))
+    {
+        let at = match groups.iter().position(|(group, _)| group.kind == row.kind) {
             Some(at) => at,
             None => {
-                groups.push(Group {
-                    kind: kind as u8,
-                    ..Group::default()
-                });
+                groups.push((
+                    Group {
+                        kind: row.kind,
+                        ..Group::default()
+                    },
+                    Vec::new(),
+                ));
                 groups.len() - 1
             }
         };
-        let group = &mut groups[at];
+        let (group, list) = &mut groups[at];
         group.count += 1;
-        group.staff += staff.max(0) as u32;
-        group.max += max as u32;
-        group.paused += u32::from(want == 0);
-        group.manual += u32::from(want >= 0);
+        group.staff += row.staff as u32;
+        group.max += row.max as u32;
+        group.paused += u32::from(row.want == 0);
+        group.manual += u32::from(row.want >= 0);
+        list.push(*row);
     }
-    groups.sort_by_key(|group| group.kind);
+    let short =
+        |list: &[WorkRow]| -> i32 { list.iter().map(|r| (r.wanted() - r.staff).max(0)).sum() };
+    groups.sort_by(|(a, la), (b, lb)| match sort {
+        1 => short(lb).cmp(&short(la)).then(a.kind.cmp(&b.kind)),
+        2 => b.staff.cmp(&a.staff).then(a.kind.cmp(&b.kind)),
+        _ => a.kind.cmp(&b.kind),
+    });
     groups
 }
 
@@ -557,7 +661,11 @@ mod tests {
     #[test]
     fn workplaces_group_by_kind_and_skip_homes() {
         let staffing = [4, 2, -1, 2, 0, 1, 0, -1, 0, 0, 4, 2, 0, 0, 0, 2, 3, 2, 1, 1];
-        let groups = groups(&staffing);
+        let rows = work_rows(&staffing, &[]);
+        let groups: Vec<Group> = work_groups(&rows, 0, 0, |_| true)
+            .into_iter()
+            .map(|(g, _)| g)
+            .collect();
         assert_eq!(groups.len(), 2);
         assert_eq!(
             groups[0],
@@ -574,6 +682,13 @@ mod tests {
             (groups[1].count, groups[1].staff, groups[1].paused),
             (2, 2, 1)
         );
+        // the paused one alone under "Paused"; by most workers the smiths' kind (4) comes first
+        let paused = work_groups(&rows, 3, 0, |_| true);
+        assert_eq!((paused.len(), paused[0].1[0].idx), (1, 2));
+        assert_eq!(work_groups(&rows, 0, 2, |_| true)[0].0.kind, 4);
+        // "Problems": understaffed or unstaffed, not the paused one
+        let problems = work_groups(&rows, 1, 0, |_| true);
+        assert!(problems.iter().flat_map(|(_, r)| r).all(|r| r.want != 0));
         let totals = Totals::parse(&[10, 5, 2, 1, 1, 8, 5, 0, 62, 0]);
         assert!(totals.note().ends_with(
             "3 jobs have nobody to do them. Food and wood workplaces are staffed first."

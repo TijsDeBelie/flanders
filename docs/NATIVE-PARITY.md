@@ -45,7 +45,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 ### Village (browser `pane-village`) — missing natively
 - [x] Steward status: stores and risks, Food supply / Winter supplies / Workers / Visit market / Find a ruin buttons. Resume village while paused. While away (window in the background, or two minutes untouched) the village waits or the steward minds it for up to a day, stopping for trouble; a report on return, the clock held until resumed.
 - [x] Stats: villagers, housing, sick, workforce, buildings, border radius.
-- [~] Winter sheet; Workers sheet with totals and Auto / Pause all per kind (per building in the Selected pane). Missing: filters and sorting, per-row sliders.
+- [x] Winter sheet; Workers sheet with totals, Auto-assign all, the filters (All, Problems, Understaffed, Paused, Set by hand) and orders (By kind, Most short, Most workers), Auto / Pause all per kind, and every workplace with −, +, Auto, its workers and what it is doing; its name looks at it on the map. Missing: per-row sliders (− and + instead).
 - [x] Health and death care, housing and storage bars.
 - [x] Your flag (designer, flown on the buildings), Neighbours, Chronicle.
 

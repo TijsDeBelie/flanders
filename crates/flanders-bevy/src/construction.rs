@@ -139,6 +139,9 @@ pub(crate) struct ConstructionMenu {
     /// The Villagers sheet's search (main.ts `#villager-search`), and whether it takes the keys.
     villager_query: String,
     villager_typing: bool,
+    /// The Workers sheet's filter and order (`village_report::WORK_FILTERS`, `WORK_SORTS`).
+    work_filter: u8,
+    work_sort: u8,
     guide: Guide,
     army: ArmyMenu,
     neighbours: NeighboursMenu,
@@ -523,6 +526,8 @@ impl Plugin for ConstructionPlugin {
             searching: false,
             villager_query: String::new(),
             villager_typing: false,
+            work_filter: 0,
+            work_sort: 0,
             guide: Guide::load(),
             army: ArmyMenu::load(),
             neighbours: NeighboursMenu::new(),
@@ -629,6 +634,11 @@ enum Action {
     Rally(u8),
     /// Type in the Villagers sheet's search.
     SearchVillagers,
+    /// The Workers sheet: a filter, an order, one building's workers, and looking at it.
+    WorkFilter(u8),
+    WorkSort(u8),
+    WorkRow(u32, WorkerOrder),
+    WorkGo(u32),
     /// Take a lord into the barracks' service (main.ts `hero`).
     HireLord,
     /// Its rally point back to the default.
@@ -1734,6 +1744,23 @@ fn input(
             }
             Some(Action::ToggleGate) => session.toggle_gate(),
             Some(Action::Workers(order)) => session.adjust_workers(*order),
+            Some(Action::WorkFilter(filter)) => menu.work_filter = *filter,
+            Some(Action::WorkSort(sort)) => menu.work_sort = *sort,
+            Some(Action::WorkRow(index, order)) => session.adjust_workers_at(*index, *order),
+            Some(Action::WorkGo(index)) => {
+                if let Some(at) = session.select_index(*index) {
+                    if let Some(camera) = camera {
+                        let y = scene
+                            .ground()
+                            .height(at)
+                            .unwrap_or(scene.centre_height())
+                            .max(0.0);
+                        camera.into_inner().recenter(Vec3::new(at.x, y, at.y));
+                    }
+                    menu.show(Pane::Selected, session);
+                }
+                return;
+            }
             Some(Action::Section(section, open_only)) => {
                 let open = &mut menu.sections[*section as usize];
                 *open = *open_only || !*open;
@@ -1879,6 +1906,8 @@ fn update_palette(
                 }
             }),
             Action::Category(category) => menu.category == *category,
+            Action::WorkFilter(filter) => menu.work_filter == *filter,
+            Action::WorkSort(sort) => menu.work_sort == *sort,
             Action::NeighboursToggle => menu.neighbours.open,
             _ => realm_guide::selected(&menu.guide, *action).is_some(),
         };
