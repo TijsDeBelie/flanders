@@ -1045,10 +1045,14 @@ impl Session {
     /// A testing tool from the settings (the browser's `cheat`): applied and, when it did
     /// something, recorded like any order. Other players never accept these.
     pub(crate) fn test_cheat(&mut self, action: u8, a: i32, b: i32) -> bool {
+        let terrain = self.world.terrain_version();
         let done = self.world.cheat(action, a, b);
         if done {
             self.record(json!({"op":"cheat","kind":action,"x":a,"y":b}));
             self.revision += 1;
+            if self.world.terrain_version() != terrain {
+                self.ground_changed_everywhere();
+            }
         }
         done
     }
@@ -1059,6 +1063,7 @@ impl Session {
         if done {
             self.record(json!({"op":"flatten","x":radius,"y":(height * 10.0).round() as i32}));
             self.revision += 1;
+            self.ground_changed_everywhere();
         }
         done
     }
@@ -1074,6 +1079,7 @@ impl Session {
             }
         }
         self.revision += 1;
+        self.ground_changed_everywhere();
         let flat = self.world.buildings_flat();
         Some((missing, Vec2::new(flat[2], flat[3]) - origin))
     }
@@ -1384,6 +1390,13 @@ impl Session {
     fn changed_foundation(&mut self, kind: u8, tier: u8, position: Vec2) {
         let margin = Vec2::splat(footprint_of(kind, tier) * 1.8 + 10.0);
         self.mark_ground_dirty(position, margin);
+    }
+
+    /// After a testing tool or the showcase reshaped the ground anywhere: the whole ground is
+    /// drawn again.
+    fn ground_changed_everywhere(&mut self) {
+        self.world.take_terrain_box();
+        self.mark_ground_dirty(Vec2::ZERO, Vec2::splat(crate::terrain::RADIUS + 3.0));
     }
 
     fn mark_ground_dirty(&mut self, position: Vec2, margin: Vec2) {
