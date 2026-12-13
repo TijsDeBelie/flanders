@@ -97,6 +97,16 @@ struct Definition {
     cost: Vec<(usize, i32)>,
     #[serde(rename = "maxTier")]
     max_tier: u8,
+    #[serde(default)]
+    inputs: Vec<(usize, i32)>,
+    #[serde(default)]
+    outputs: Vec<(usize, i32)>,
+    #[serde(default)]
+    cycle: u32,
+    #[serde(default)]
+    jobs: u32,
+    #[serde(default)]
+    housing: u32,
 }
 
 #[derive(Resource)]
@@ -466,30 +476,103 @@ fn building_card(
             .with_children(|badge| {
                 badge.spawn(icon_node(icons, definition.id as usize, 26.0));
             });
-            row.spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
-                    min_width: Val::ZERO,
-                    ..default()
-                },
-                children![
-                    (
+            row.spawn((Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                min_width: Val::ZERO,
+                ..default()
+            },))
+                .with_children(|words| {
+                    words.spawn((
                         Text::new(definition.name.clone()),
                         TextFont::from_font_size(17.0).with_font(fonts.roman.clone()),
-                        TextColor(PAPER_INK)
-                    ),
-                    (
+                        TextColor(PAPER_INK),
+                    ));
+                    words.spawn((
                         Text::new(definition.desc.clone()),
                         TextFont::from_font_size(13.0),
-                        TextColor(Color::srgb_u8(110, 90, 67))
-                    ),
-                    (
-                        Text::new(detail),
-                        TextFont::from_font_size(13.0),
-                        TextColor(PAPER_INK)
-                    ),
-                ],
+                        TextColor(Color::srgb_u8(110, 90, 67)),
+                    ));
+                    // The cost as the browser shows it: each resource's icon and the amount.
+                    if definition.id == 38 || definition.cost.is_empty() {
+                        words.spawn((
+                            Text::new(detail),
+                            TextFont::from_font_size(13.0),
+                            TextColor(PAPER_INK),
+                        ));
+                    } else {
+                        words
+                            .spawn(Node {
+                                column_gap: Val::Px(10.0),
+                                align_items: AlignItems::Center,
+                                flex_wrap: FlexWrap::Wrap,
+                                ..default()
+                            })
+                            .with_children(|cost| {
+                                for (resource, count) in &definition.cost {
+                                    amount(cost, icons, *resource, *count);
+                                }
+                            });
+                    }
+                    // What it makes (ui.ts `io`): inputs › outputs, how often and with how many.
+                    if definition.cycle > 0 {
+                        words
+                            .spawn(Node {
+                                column_gap: Val::Px(5.0),
+                                align_items: AlignItems::Center,
+                                flex_wrap: FlexWrap::Wrap,
+                                ..default()
+                            })
+                            .with_children(|io| {
+                                for (resource, count) in &definition.inputs {
+                                    amount(io, icons, *resource, *count);
+                                }
+                                if !definition.inputs.is_empty() {
+                                    io.spawn((
+                                        Text::new("›"),
+                                        TextFont::from_font_size(13.0),
+                                        TextColor(SOFT_INK),
+                                    ));
+                                }
+                                for (resource, count) in &definition.outputs {
+                                    amount(io, icons, *resource, *count);
+                                }
+                                io.spawn((
+                                    Text::new(format!(
+                                        "every {}s · {} workers",
+                                        definition.cycle, definition.jobs
+                                    )),
+                                    TextFont::from_font_size(12.5),
+                                    TextColor(SOFT_INK),
+                                ));
+                            });
+                    } else if definition.housing > 0 {
+                        words.spawn((
+                            Text::new(format!("Houses {} villagers", definition.housing)),
+                            TextFont::from_font_size(12.5),
+                            TextColor(SOFT_INK),
+                        ));
+                    }
+                });
+        });
+}
+
+const SOFT_INK: Color = Color::srgb_u8(110, 90, 67);
+
+/// A resource icon and an amount, as the browser writes costs and recipes.
+fn amount(parent: &mut ChildSpawnerCommands, icons: &Handle<Image>, resource: usize, count: i32) {
+    parent
+        .spawn(Node {
+            column_gap: Val::Px(3.0),
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|pair| {
+            pair.spawn(icon_node(icons, BUILDING_ICONS + resource, 15.0));
+            pair.spawn((
+                Text::new(count.to_string()),
+                TextFont::from_font_size(13.5),
+                TextColor(PAPER_INK),
             ));
         });
 }
