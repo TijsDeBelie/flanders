@@ -201,6 +201,7 @@ impl StartPanel {
             "together",
             "village",
             "stock",
+            "settings",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -213,6 +214,7 @@ fn open_start_panel(
     mut menu: ResMut<ConstructionMenu>,
     mut game_menu: ResMut<crate::menu::GameMenu>,
     mut together: ResMut<crate::together::Together>,
+    mut settings: ResMut<crate::settings::SettingsScreen>,
     session: Option<NonSendMut<Session>>,
 ) {
     let (Some(panel), Some(mut session)) = (start.0, session) else {
@@ -225,6 +227,10 @@ fn open_start_panel(
     }
     if panel == 5 {
         together.show();
+        return;
+    }
+    if panel == 8 {
+        settings.show();
         return;
     }
     let action = match panel {

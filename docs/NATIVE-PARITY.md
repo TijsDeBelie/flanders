@@ -16,7 +16,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 | Browser | Native now | To do |
 |---|---|---|
 | Top bar: brand with day and season, feudal dues, treasury, vitals (villagers, soldiers, sick, happiness, workforce), speed, Home, battle bell, Online, Help, Settings | Brand, treasury, speed, Home | Vitals pills, feudal dues line, bell, Online (Play together), Help, Settings buttons |
-| Right-hand ledger with tabs Build, Military, Village, Stock, Selected; H hides it | Separate Build / Realm / Army / Neighbours panels opened from bottom-left buttons | One ledger with the browser's tabs; Realm moves to the town hall's Selected page, Neighbours to the Embassy as in the browser |
+| Right-hand ledger with tabs Build, Military, Village, Stock, Selected; H hides it | Done: one ledger, open beside the game, tabs Build, Military, Village, Stock, Realm, › folds it, ‹ brings it back; Embassy from the Village pane and P | Selected tab; H key (native H is a battle order) |
 | Minimap card "REALM", click to travel, N hides | "Local map" card | Caption, hide/show, N |
 | Full-screen world map (M) | none | World map overlay |
 | Goals card, collapsible | Goals card (O hides) | Collapse on its header as in the browser |
@@ -27,6 +27,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 
 ### Build
 - [x] Categories, search, cards with costs, R rotates, Esc cancels, line strokes, levelling, planting.
+- [x] Placement ghost: see-through building, ground ring green or red, rings on what is in the way, reason beside the pointer; brush reach ring.
 - [ ] "/" focuses the search; result count; empty state with "Search all categories".
 
 ### Military (browser `pane-army`)
@@ -41,15 +42,15 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 
 ### Village (browser `pane-village`) — missing natively
 - [ ] Steward status: report, stores, risks, recovery buttons (food, winter supplies, workers, market, ruins), Resume village.
-- [ ] Stats: villagers, housing, sick, workforce, buildings, border radius.
+- [x] Stats: villagers, housing, sick, workforce, buildings, border radius.
 - [ ] Winter sheet, Workers sheet (assign villagers per workplace), Villagers list with search.
-- [ ] Health and death care, housing and storage bars.
-- [ ] Your flag, Neighbours, Chronicle.
+- [x] Health and death care, housing and storage bars.
+- [~] Your flag, Neighbours, Chronicle (chronicle and Embassy link done; flag to do).
 
 ### Stock (browser `pane-stock`) — missing natively
 - [ ] Where it comes from, where it goes (flows per resource).
 - [ ] Stock reserves (grain, firewood).
-- [ ] Resource table, production chains.
+- [x] Resource table with steady per-day rates, production chains.
 - [ ] Market (buy with gold).
 
 ### Selected (browser `pane-sel`)
@@ -61,7 +62,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 
 - [x] Start screen: new village, continue, single player and together (native start panel).
 - [ ] Flag designer on the start screen and in the Village tab.
-- [ ] Settings with tabs Display, Sound, Gameplay, Controls, Data & network, About, Testing tools:
+- [~] Settings with tabs Display, Sound, Gameplay, Controls, Data & network, About, Testing tools (native screen with Display, Sound, Gameplay, Controls, Data & updates, About; key rebinding, backups and testing tools to do):
   - Display: full screen, interface size, graphics preset (native extra), the browser's display options (`settingsui.ts`).
   - Sound: master volume slider, sound on/off, mute in the background.
   - Gameplay: when you step away (pause or let the steward work).

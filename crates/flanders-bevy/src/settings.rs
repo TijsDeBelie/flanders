@@ -1,0 +1,856 @@
+#![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
+//! The Settings screen, laid out as the browser's: Display, Sound, Gameplay, Controls, Data and
+//! About tabs on a paper sheet. Each option is a row with its name, a line about it, and a button
+//! that steps through its values. The choices are kept in `native-settings.json` beside the other
+//! native settings and are applied at once.
+
+use bevy::{
+    prelude::*,
+    ui::FocusPolicy,
+    window::{MonitorSelection, PresentMode, WindowFocused, WindowMode},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{graphics::Quality, scene::Graphics, session::Session, ui_fonts::UiFonts};
+
+const PAPER: Color = Color::srgb_u8(239, 228, 200);
+const PAPER_EDGE: Color = Color::srgb_u8(205, 185, 141);
+const PAPER_INK: Color = Color::srgb_u8(56, 40, 26);
+const INK_SOFT: Color = Color::srgb_u8(110, 90, 67);
+const WOOD_2: Color = Color::srgb_u8(47, 37, 27);
+const WOOD_3: Color = Color::srgb_u8(61, 48, 34);
+const GOLD: Color = Color::srgb_u8(217, 181, 106);
+const TAB_INK: Color = Color::srgb_u8(205, 187, 149);
+const BUTTON: Color = Color::srgb_u8(228, 213, 176);
+const BUTTON_HOVER: Color = Color::srgb_u8(248, 240, 216);
+
+/// What the player chose; kept between runs.
+#[derive(Resource, Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub(crate) struct Prefs {
+    pub fullscreen: bool,
+    /// Draw as fast as the card can instead of at the screen's rate.
+    pub unlimited_frames: bool,
+    pub ui_scale: f32,
+    pub show_fps: bool,
+    pub camera_speed: f32,
+    pub mute_in_background: bool,
+    pub pause_in_background: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            fullscreen: false,
+            unlimited_frames: false,
+            ui_scale: 1.0,
+            show_fps: false,
+            camera_speed: 1.0,
+            mute_in_background: true,
+            pause_in_background: false,
+        }
+    }
+}
+
+fn prefs_path() -> Option<std::path::PathBuf> {
+    crate::construction::realm_guide::settings_directory()
+        .map(|dir| dir.join("native-settings.json"))
+}
+
+impl Prefs {
+    fn load() -> Self {
+        prefs_path()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let Some(path) = prefs_path() else { return };
+        let Ok(bytes) = serde_json::to_vec_pretty(self) else {
+            return;
+        };
+        if let Err(error) = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| crate::storage::replace_snapshot(&path, &bytes))
+        {
+            warn!("Could not save the settings: {error}");
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tab {
+    Display,
+    Sound,
+    Gameplay,
+    Controls,
+    Data,
+    About,
+}
+
+const TABS: [(Tab, &str); 6] = [
+    (Tab::Display, "Display"),
+    (Tab::Sound, "Sound"),
+    (Tab::Gameplay, "Gameplay"),
+    (Tab::Controls, "Controls"),
+    (Tab::Data, "Data & updates"),
+    (Tab::About, "About"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Choice {
+    Quality,
+    Fullscreen,
+    Frames,
+    UiScale(i8),
+    ShowFps,
+    Volume(i8),
+    Sound,
+    MuteBackground,
+    PauseBackground,
+    CameraSpeed(i8),
+    SaveNow,
+    CheckUpdates,
+    AutoUpdate,
+    Reset,
+}
+
+/// The screen's state: shown or not, and on which tab.
+#[derive(Resource)]
+pub(crate) struct SettingsScreen {
+    open: bool,
+    tab: Tab,
+    notice: String,
+}
+
+impl SettingsScreen {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(crate) fn show(&mut self) {
+        self.open = true;
+        self.notice.clear();
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+    }
+}
+
+#[derive(Component)]
+struct Screen;
+#[derive(Component)]
+struct TabButton(Tab);
+#[derive(Component)]
+struct Section(Tab);
+#[derive(Component)]
+struct ChoiceButton(Choice);
+#[derive(Component)]
+struct ChoiceValue(Choice);
+#[derive(Component)]
+struct Done;
+#[derive(Component)]
+struct Notice;
+#[derive(Component)]
+struct OpenSettings;
+#[derive(Component)]
+struct FrameRate;
+
+pub struct SettingsPlugin;
+
+impl Plugin for SettingsPlugin {
+    fn build(&self, app: &mut App) {
+        let prefs = Prefs::load();
+        app.insert_resource(UiScale(prefs.ui_scale))
+            .insert_resource(prefs)
+            .insert_resource(SettingsScreen {
+                open: false,
+                tab: Tab::Display,
+                notice: String::new(),
+            })
+            .add_systems(Startup, (layout, apply_window_at_start))
+            .add_systems(
+                Update,
+                (press, refresh, apply, background, frame_rate).chain(),
+            );
+    }
+}
+
+fn row(
+    parent: &mut ChildSpawnerCommands,
+    fonts: &UiFonts,
+    title: &str,
+    hint: &str,
+    controls: &[(Choice, &str)],
+) {
+    parent
+        .spawn((
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(12.0),
+                padding: UiRect::vertical(Val::Px(7.0)),
+                border: UiRect::bottom(Val::Px(1.0)),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BorderColor::all(PAPER_EDGE),
+        ))
+        .with_children(|line| {
+            line.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                flex_basis: Val::ZERO,
+                min_width: Val::ZERO,
+                ..default()
+            })
+            .with_children(|words| {
+                words.spawn((
+                    Text::new(title),
+                    TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
+                    TextColor(PAPER_INK),
+                ));
+                words.spawn((
+                    Text::new(hint),
+                    TextFont::from_font_size(13.0),
+                    TextColor(INK_SOFT),
+                ));
+            });
+            for (choice, label) in controls {
+                control(line, *choice, label);
+            }
+        });
+}
+
+fn control(parent: &mut ChildSpawnerCommands, choice: Choice, label: &str) {
+    parent.spawn((
+        ChoiceButton(choice),
+        crate::audio::ClickSound,
+        Interaction::None,
+        FocusPolicy::Block,
+        BackgroundColor(BUTTON),
+        BorderColor::all(PAPER_EDGE),
+        Node {
+            min_width: Val::Px(if label.is_empty() { 132.0 } else { 34.0 }),
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            justify_content: JustifyContent::Center,
+            flex_shrink: 0.0,
+            ..default()
+        },
+        children![(
+            ChoiceValue(choice),
+            Text::new(label),
+            TextFont::from_font_size(15.0),
+            TextColor(PAPER_INK),
+        )],
+    ));
+}
+
+fn heading(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, title: &str) {
+    parent.spawn((
+        Text::new(title),
+        TextFont::from_font_size(17.0).with_font(fonts.display.clone()),
+        TextColor(PAPER_INK),
+        Node {
+            margin: UiRect::top(Val::Px(10.0)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    ));
+}
+
+fn muted(parent: &mut ChildSpawnerCommands, text: &str) {
+    parent.spawn((
+        Text::new(text),
+        TextFont::from_font_size(14.0),
+        TextColor(INK_SOFT),
+        Node {
+            flex_shrink: 0.0,
+            ..default()
+        },
+    ));
+}
+
+const KEYS: &[(&str, &str)] = &[
+    ("W A S D", "Move the camera"),
+    ("Right drag", "Turn and tilt the camera"),
+    ("Middle drag", "Slide the camera"),
+    ("Wheel", "Zoom"),
+    ("Space", "Pause or resume"),
+    ("N", "Step one tick while paused"),
+    ("B", "Build pane (again to fold the ledger)"),
+    ("M", "Military pane"),
+    ("G", "Realm pane"),
+    ("P", "Embassy: rivals, trade and war"),
+    ("1 2 3 4", "House, farm, storehouse, well"),
+    ("R", "Rotate the building (widen a road)"),
+    ("[  ]", "Brush size"),
+    ("PgUp / PgDn, Home", "Levelling height, automatic height"),
+    ("Alt + drag", "Lay walls and roads at any angle"),
+    ("Shift + click", "March the army there"),
+    ("H J V L", "Battle orders: hold, focus, fall back, flank"),
+    ("C", "Chronicle"),
+    ("O", "Goals"),
+    ("F1", "Help"),
+    ("F10", "Graphics quality"),
+    ("F11", "Sound off or on"),
+    ("Alt + [  ]", "Volume"),
+    ("Ctrl + S", "Save now"),
+    ("Esc", "Cancel, close, or open the game menu"),
+];
+
+fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
+    commands
+        .spawn((
+            Screen,
+            Interaction::None,
+            FocusPolicy::Block,
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
+            GlobalZIndex(45),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::ZERO,
+                right: Val::ZERO,
+                top: Val::ZERO,
+                bottom: Val::ZERO,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|screen| {
+            screen
+                .spawn((
+                    BackgroundColor(PAPER),
+                    BorderColor::all(Color::srgba_u8(0, 0, 0, 64)),
+                    Node {
+                        width: Val::Px(660.0),
+                        max_width: Val::Percent(94.0),
+                        max_height: Val::Percent(90.0),
+                        padding: UiRect::all(Val::Px(20.0)),
+                        row_gap: Val::Px(10.0),
+                        flex_direction: FlexDirection::Column,
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        ..default()
+                    },
+                ))
+                .with_children(|sheet| {
+                    sheet.spawn((
+                        Text::new("Settings"),
+                        TextFont::from_font_size(26.0).with_font(fonts.display.clone()),
+                        TextColor(PAPER_INK),
+                    ));
+                    sheet
+                        .spawn((
+                            Node {
+                                border: UiRect::bottom(Val::Px(2.0)),
+                                border_radius: BorderRadius::top(Val::Px(3.0)),
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                            BackgroundColor(WOOD_2),
+                            BorderColor::all(Color::srgb_u8(162, 116, 42)),
+                        ))
+                        .with_children(|tabs| {
+                            for (tab, label) in TABS {
+                                tabs.spawn((
+                                    TabButton(tab),
+                                    crate::audio::ClickSound,
+                                    Interaction::None,
+                                    FocusPolicy::Block,
+                                    BackgroundColor(Color::NONE),
+                                    Node {
+                                        flex_grow: 1.0,
+                                        padding: UiRect::axes(Val::Px(4.0), Val::Px(8.0)),
+                                        justify_content: JustifyContent::Center,
+                                        ..default()
+                                    },
+                                    children![(
+                                        Text::new(label),
+                                        TextFont::from_font_size(14.0)
+                                            .with_font(fonts.display.clone()),
+                                        TextColor(TAB_INK),
+                                    )],
+                                ));
+                            }
+                        });
+                    let section = |tab| {
+                        (
+                            Section(tab),
+                            Node {
+                                flex_direction: FlexDirection::Column,
+                                overflow: Overflow::scroll_y(),
+                                min_height: Val::Px(320.0),
+                                max_height: Val::Px(470.0),
+                                display: Display::None,
+                                ..default()
+                            },
+                        )
+                    };
+                    sheet.spawn(section(Tab::Display)).with_children(|body| {
+                        heading(body, &fonts, "Performance");
+                        row(body, &fonts, "Quality preset", "Low and Medium look like the browser game; High and Ultra add Bevy's lighting, water and anti-aliasing (F10).", &[(Choice::Quality, "")]);
+                        row(body, &fonts, "Frame rate limit", "The screen's rate saves battery and keeps a laptop cool.", &[(Choice::Frames, "")]);
+                        heading(body, &fonts, "Window");
+                        row(body, &fonts, "Full screen", "Fills the whole screen.", &[(Choice::Fullscreen, "")]);
+                        heading(body, &fonts, "Interface");
+                        row(body, &fonts, "Interface size", "Makes the panels, buttons and text bigger or smaller. The map is not affected.", &[(Choice::UiScale(-1), "−"), (Choice::UiScale(0), ""), (Choice::UiScale(1), "+")]);
+                        heading(body, &fonts, "Overlays");
+                        row(body, &fonts, "Show frame rate", "A small counter in the corner.", &[(Choice::ShowFps, "")]);
+                        row(body, &fonts, "Back to defaults", "Display, sound and camera choices on this screen.", &[(Choice::Reset, "Reset")]);
+                    });
+                    sheet.spawn(section(Tab::Sound)).with_children(|body| {
+                        heading(body, &fonts, "Volume");
+                        row(body, &fonts, "Master volume", "Building, wind, fire and battle sounds (Alt+[ and Alt+]).", &[(Choice::Volume(-1), "−"), (Choice::Volume(0), ""), (Choice::Volume(1), "+")]);
+                        row(body, &fonts, "Sound", "Switch all sound off or on (F11).", &[(Choice::Sound, "")]);
+                        row(body, &fonts, "Mute in the background", "Silence the game while its window is not in front.", &[(Choice::MuteBackground, "")]);
+                    });
+                    sheet.spawn(section(Tab::Gameplay)).with_children(|body| {
+                        heading(body, &fonts, "When you step away");
+                        row(body, &fonts, "Pause village", "Pause while the game's window is not in front, and carry on when you come back.", &[(Choice::PauseBackground, "")]);
+                        heading(body, &fonts, "Tutorial");
+                        muted(body, "The feudal chapters (all five at once or one by one as the days pass) are set in the Realm pane of the ledger.");
+                    });
+                    sheet.spawn(section(Tab::Controls)).with_children(|body| {
+                        heading(body, &fonts, "Camera");
+                        row(body, &fonts, "Camera speed", "How fast the keys move the camera.", &[(Choice::CameraSpeed(-1), "−"), (Choice::CameraSpeed(0), ""), (Choice::CameraSpeed(1), "+")]);
+                        heading(body, &fonts, "Controls and keys");
+                        for (keys, what) in KEYS {
+                            body.spawn((
+                                Node {
+                                    padding: UiRect::vertical(Val::Px(3.0)),
+                                    border: UiRect::bottom(Val::Px(1.0)),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                BorderColor::all(PAPER_EDGE),
+                            ))
+                            .with_children(|line| {
+                                line.spawn((
+                                    Text::new(*keys),
+                                    TextFont::from_font_size(14.0),
+                                    TextColor(PAPER_INK),
+                                    Node { width: Val::Px(170.0), flex_shrink: 0.0, ..default() },
+                                ));
+                                line.spawn((
+                                    Text::new(*what),
+                                    TextFont::from_font_size(14.0),
+                                    TextColor(INK_SOFT),
+                                ));
+                            });
+                        }
+                    });
+                    sheet.spawn(section(Tab::Data)).with_children(|body| {
+                        heading(body, &fonts, "Your village");
+                        row(body, &fonts, "Save now", "The village is also saved as you play and when you quit (Ctrl+S).", &[(Choice::SaveNow, "Save")]);
+                        heading(body, &fonts, "Updates");
+                        row(body, &fonts, "Check for updates", "Looks for a newer signed release of the native game.", &[(Choice::CheckUpdates, "")]);
+                        row(body, &fonts, "Update automatically", "Downloads and verifies new releases by itself; they apply at the next start.", &[(Choice::AutoUpdate, "")]);
+                    });
+                    sheet.spawn(section(Tab::About)).with_children(|body| {
+                        heading(body, &fonts, "Flanders");
+                        muted(body, &format!("Native version {}. Built with Bevy; the game rules are the same Rust core as the browser game, so villages and replays agree between the two.", crate::update::version()));
+                        muted(body, "Settings are kept on this computer beside the save.");
+                    });
+                    sheet.spawn((
+                        Notice,
+                        Text::new(""),
+                        TextFont::from_font_size(14.0),
+                        TextColor(INK_SOFT),
+                    ));
+                    sheet
+                        .spawn(Node {
+                            justify_content: JustifyContent::FlexEnd,
+                            ..default()
+                        })
+                        .with_children(|bottom| {
+                            bottom.spawn((
+                                Done,
+                                crate::audio::ClickSound,
+                                Interaction::None,
+                                FocusPolicy::Block,
+                                BackgroundColor(Color::srgb_u8(162, 116, 42)),
+                                Node {
+                                    padding: UiRect::axes(Val::Px(18.0), Val::Px(7.0)),
+                                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                                    ..default()
+                                },
+                                children![(
+                                    Text::new("Done"),
+                                    TextFont::from_font_size(16.0),
+                                    TextColor(PAPER),
+                                )],
+                            ));
+                        });
+                });
+        });
+    // The gear beside the help button in the top bar, as in the browser.
+    commands.spawn((
+        OpenSettings,
+        crate::audio::ClickSound,
+        Interaction::None,
+        FocusPolicy::Block,
+        BackgroundColor(Color::srgb_u8(46, 37, 26)),
+        BorderColor::all(Color::srgb_u8(107, 85, 54)),
+        GlobalZIndex(3),
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::Px(54.0),
+            top: Val::Px(52.0),
+            height: Val::Px(34.0),
+            padding: UiRect::horizontal(Val::Px(10.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        children![(
+            Text::new("Settings"),
+            TextFont::from_font_size(15.0),
+            TextColor(Color::srgb_u8(238, 224, 193)),
+        )],
+    ));
+    commands.spawn((
+        FrameRate,
+        Text::new(""),
+        TextFont::from_font_size(13.0),
+        TextColor(Color::srgb_u8(238, 224, 193)),
+        BackgroundColor(Color::srgba_u8(29, 22, 15, 200)),
+        GlobalZIndex(3),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(50.0),
+            bottom: Val::Px(4.0),
+            padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
+            display: Display::None,
+            ..default()
+        },
+    ));
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn press(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut screen: ResMut<SettingsScreen>,
+    mut prefs: ResMut<Prefs>,
+    mut quality: ResMut<Quality>,
+    graphics: Res<Graphics>,
+    sound: Option<ResMut<crate::audio::Sound>>,
+    updates: Option<ResMut<crate::update::Updates>>,
+    session: Option<NonSendMut<Session>>,
+    opener: Query<&Interaction, (Changed<Interaction>, With<OpenSettings>)>,
+    done: Query<&Interaction, (Changed<Interaction>, With<Done>)>,
+    tabs: Query<(&TabButton, &Interaction), Changed<Interaction>>,
+    choices: Query<(&ChoiceButton, &Interaction), Changed<Interaction>>,
+) {
+    if opener.iter().any(|i| *i == Interaction::Pressed) {
+        if screen.open {
+            screen.close();
+        } else {
+            screen.show();
+        }
+    }
+    if !screen.open {
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) || done.iter().any(|i| *i == Interaction::Pressed) {
+        screen.close();
+        return;
+    }
+    for (tab, interaction) in &tabs {
+        if *interaction == Interaction::Pressed {
+            screen.tab = tab.0;
+        }
+    }
+    let mut sound = sound;
+    let mut updates = updates;
+    let mut session = session;
+    for (choice, interaction) in &choices {
+        if *interaction != Interaction::Pressed {
+            continue;
+        }
+        let step = |value: f32, delta: i8, low: f32, high: f32, by: f32| {
+            { ((value + f32::from(delta) * by) / by).round() * by }.clamp(low, high)
+        };
+        match choice.0 {
+            Choice::Quality => {
+                if graphics.software {
+                    screen.notice = "Software rendering stays on Low.".into();
+                } else {
+                    *quality = quality.next();
+                    crate::graphics::save(*quality);
+                }
+            }
+            Choice::Fullscreen => prefs.fullscreen = !prefs.fullscreen,
+            Choice::Frames => prefs.unlimited_frames = !prefs.unlimited_frames,
+            Choice::UiScale(delta) => {
+                prefs.ui_scale = step(
+                    prefs.ui_scale,
+                    if delta == 0 { 1 } else { delta },
+                    0.8,
+                    1.3,
+                    0.05,
+                );
+                if delta == 0 && prefs.ui_scale >= 1.3 - 1e-3 {
+                    prefs.ui_scale = 0.8;
+                }
+            }
+            Choice::ShowFps => prefs.show_fps = !prefs.show_fps,
+            Choice::Volume(delta) => {
+                if let Some(sound) = sound.as_mut() {
+                    let volume = sound.volume();
+                    sound.set_volume(step(volume, delta, 0.0, 1.0, 0.05));
+                    if delta > 0 && sound.muted() {
+                        sound.set_muted(false);
+                    }
+                }
+            }
+            Choice::Sound => {
+                if let Some(sound) = sound.as_mut() {
+                    let muted = !sound.muted();
+                    sound.set_muted(muted);
+                }
+            }
+            Choice::MuteBackground => prefs.mute_in_background = !prefs.mute_in_background,
+            Choice::PauseBackground => prefs.pause_in_background = !prefs.pause_in_background,
+            Choice::CameraSpeed(delta) => {
+                prefs.camera_speed = step(
+                    prefs.camera_speed,
+                    if delta == 0 { 1 } else { delta },
+                    0.5,
+                    2.0,
+                    0.1,
+                );
+            }
+            Choice::SaveNow => {
+                screen.notice = match session.as_mut().map(|session| session.save_now()) {
+                    Some(true) => "Saved.".into(),
+                    Some(false) => {
+                        "This village is not saved (it was started without a save file).".into()
+                    }
+                    None => String::new(),
+                };
+            }
+            Choice::CheckUpdates => {
+                if let Some(updates) = updates.as_mut() {
+                    updates.check();
+                }
+            }
+            Choice::AutoUpdate => {
+                if let Some(updates) = updates.as_mut() {
+                    let automatic = !updates.automatic;
+                    updates.set_automatic(automatic);
+                }
+            }
+            Choice::Reset => {
+                let keep = (prefs.pause_in_background, prefs.mute_in_background);
+                *prefs = Prefs::default();
+                (prefs.pause_in_background, prefs.mute_in_background) = keep;
+            }
+        }
+    }
+    if prefs.is_changed() {
+        prefs.save();
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn refresh(
+    screen: Res<SettingsScreen>,
+    prefs: Res<Prefs>,
+    quality: Res<Quality>,
+    sound: Option<Res<crate::audio::Sound>>,
+    updates: Option<Res<crate::update::Updates>>,
+    mut root: Query<&mut Node, (With<Screen>, Without<Section>)>,
+    mut sections: Query<(&Section, &mut Node), Without<Screen>>,
+    mut tabs: Query<
+        (&TabButton, &Interaction, &mut BackgroundColor, &Children),
+        Without<ChoiceButton>,
+    >,
+    mut tab_text: Query<&mut TextColor, (Without<ChoiceValue>, Without<Notice>)>,
+    mut values: Query<(&ChoiceValue, &mut Text), Without<Notice>>,
+    mut buttons: Query<
+        (&Interaction, &mut BackgroundColor),
+        (With<ChoiceButton>, Without<TabButton>),
+    >,
+    mut notice: Query<&mut Text, (With<Notice>, Without<ChoiceValue>)>,
+) {
+    for mut node in &mut root {
+        let display = if screen.open {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    if !screen.open {
+        return;
+    }
+    for (section, mut node) in &mut sections {
+        let display = if section.0 == screen.tab {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    for (tab, interaction, mut background, children) in &mut tabs {
+        let on = tab.0 == screen.tab;
+        background.0 = if on || *interaction != Interaction::None {
+            WOOD_3
+        } else {
+            Color::NONE
+        };
+        for child in children {
+            if let Ok(mut colour) = tab_text.get_mut(*child) {
+                colour.0 = if on { GOLD } else { TAB_INK };
+            }
+        }
+    }
+    for (interaction, mut background) in &mut buttons {
+        background.0 = if *interaction == Interaction::None {
+            BUTTON
+        } else {
+            BUTTON_HOVER
+        };
+    }
+    let on_off = |on: bool| if on { "On" } else { "Off" }.to_string();
+    for (value, mut text) in &mut values {
+        let next = match value.0 {
+            Choice::Quality => quality.name().to_string(),
+            Choice::Fullscreen => on_off(prefs.fullscreen),
+            Choice::Frames => if prefs.unlimited_frames {
+                "Unlimited"
+            } else {
+                "Screen rate"
+            }
+            .into(),
+            Choice::UiScale(0) => format!("{:.0}%", prefs.ui_scale * 100.0),
+            Choice::ShowFps => on_off(prefs.show_fps),
+            Choice::Volume(0) => sound.as_ref().map_or("–".into(), |sound| {
+                format!("{:.0}%", sound.volume() * 100.0)
+            }),
+            Choice::Sound => sound
+                .as_ref()
+                .map_or("–".into(), |sound| on_off(!sound.muted())),
+            Choice::MuteBackground => on_off(prefs.mute_in_background),
+            Choice::PauseBackground => on_off(prefs.pause_in_background),
+            Choice::CameraSpeed(0) => format!("{:.1}×", prefs.camera_speed),
+            Choice::CheckUpdates => updates
+                .as_ref()
+                .map_or("Unavailable".into(), |updates| updates.status.label()),
+            Choice::AutoUpdate => updates
+                .as_ref()
+                .map_or("–".into(), |updates| on_off(updates.automatic)),
+            _ => continue,
+        };
+        if text.0 != next {
+            text.0 = next;
+        }
+    }
+    for mut text in &mut notice {
+        if text.0 != screen.notice {
+            text.0.clone_from(&screen.notice);
+        }
+    }
+}
+
+fn apply_window_at_start(prefs: Res<Prefs>, mut window: Single<&mut Window>) {
+    if prefs.fullscreen {
+        window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
+    }
+    if prefs.unlimited_frames {
+        window.present_mode = PresentMode::AutoNoVsync;
+    }
+}
+
+fn apply(
+    prefs: Res<Prefs>,
+    mut window: Single<&mut Window>,
+    mut scale: ResMut<UiScale>,
+    benchmark: Option<Res<crate::camera::Benchmark>>,
+) {
+    if !prefs.is_changed() || prefs.is_added() {
+        return;
+    }
+    window.mode = if prefs.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    if benchmark.is_none() {
+        window.present_mode = if prefs.unlimited_frames {
+            PresentMode::AutoNoVsync
+        } else {
+            PresentMode::AutoVsync
+        };
+    }
+    if (scale.0 - prefs.ui_scale).abs() > 1e-4 {
+        scale.0 = prefs.ui_scale;
+    }
+}
+
+/// Pauses and silences the game while its window is behind others, when the settings ask.
+fn background(
+    prefs: Res<Prefs>,
+    mut focus: MessageReader<WindowFocused>,
+    sound: Option<ResMut<crate::audio::Sound>>,
+    session: Option<NonSendMut<Session>>,
+    mut paused_by_us: Local<bool>,
+) {
+    let Some(focused) = focus.read().last().map(|event| event.focused) else {
+        return;
+    };
+    if let Some(mut sound) = sound {
+        sound.set_backgrounded(!focused && prefs.mute_in_background);
+    }
+    let Some(mut session) = session else { return };
+    if !focused && prefs.pause_in_background && session.is_running() {
+        session.set_running(false);
+        *paused_by_us = true;
+    } else if focused && *paused_by_us {
+        session.set_running(true);
+        *paused_by_us = false;
+    }
+}
+
+fn frame_rate(
+    prefs: Res<Prefs>,
+    time: Res<Time>,
+    mut counter: Single<(&mut Text, &mut Node), With<FrameRate>>,
+    mut smooth: Local<f32>,
+) {
+    let (text, node) = &mut *counter;
+    let display = if prefs.show_fps {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if node.display != display {
+        node.display = display;
+    }
+    if !prefs.show_fps {
+        return;
+    }
+    let dt = time.delta_secs().max(1e-4);
+    *smooth = if *smooth == 0.0 {
+        dt
+    } else {
+        *smooth * 0.92 + dt * 0.08
+    };
+    let label = format!("{:.0} fps · {:.1} ms", 1.0 / *smooth, *smooth * 1000.0);
+    if text.0 != label {
+        text.0 = label;
+    }
+}

@@ -20,6 +20,7 @@ enum MenuAction {
     Together,
     Update,
     AutoUpdate,
+    Settings,
     Graphics,
     Sound,
     Quit,
@@ -117,6 +118,7 @@ fn layout(mut commands: Commands) {
                         MenuAction::Save,
                         MenuAction::NewVillage,
                         MenuAction::Together,
+                        MenuAction::Settings,
                         MenuAction::Graphics,
                         MenuAction::Sound,
                         MenuAction::Update,
@@ -163,8 +165,9 @@ fn escape(
     help: Option<Res<HelpState>>,
     session: Option<NonSend<Session>>,
     together: Option<ResMut<crate::together::Together>>,
+    settings: Res<crate::settings::SettingsScreen>,
 ) {
-    if !keys.just_pressed(KeyCode::Escape) {
+    if !keys.just_pressed(KeyCode::Escape) || settings.is_open() {
         return;
     }
     if let Some(mut together) = together
@@ -198,6 +201,7 @@ fn press(
     mut exit: MessageWriter<AppExit>,
     together: Option<ResMut<crate::together::Together>>,
     updates: Option<ResMut<crate::update::Updates>>,
+    mut settings: ResMut<crate::settings::SettingsScreen>,
 ) {
     let Some(action) = buttons
         .iter()
@@ -283,6 +287,10 @@ fn press(
                 updates.set_automatic(automatic);
             }
         }
+        MenuAction::Settings => {
+            menu.open = false;
+            settings.show();
+        }
         MenuAction::Graphics => {
             if graphics.software {
                 menu.notice = "Software rendering stays on Low.".into();
@@ -352,6 +360,7 @@ fn update(
                 }
             }
             MenuAction::Together => "Play together…".into(),
+            MenuAction::Settings => "Settings…".into(),
             MenuAction::Update => updates
                 .as_ref()
                 .map_or_else(String::new, |u| u.status.label()),

@@ -208,6 +208,7 @@ fn orbit(
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     smoothing: Res<CameraSmoothing>,
+    prefs: Res<crate::settings::Prefs>,
     mut cameras: Query<(&mut Orbit, &mut Transform)>,
 ) {
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
@@ -230,7 +231,7 @@ fn orbit(
         goal.distance = (goal.distance * (-zoom).exp()).clamp(18.0, 1150.0);
         let forward = Vec3::new(-goal.yaw.sin(), 0.0, -goal.yaw.cos());
         let right = forward.cross(Vec3::Y);
-        let speed = goal.distance * 0.62 * time.delta_secs();
+        let speed = goal.distance * 0.62 * prefs.camera_speed * time.delta_secs();
         let along = keys.pressed(KeyCode::KeyW) as i32 - keys.pressed(KeyCode::KeyS) as i32;
         let across = keys.pressed(KeyCode::KeyD) as i32 - keys.pressed(KeyCode::KeyA) as i32;
         goal.centre += (forward * along as f32 + right * across as f32) * speed;

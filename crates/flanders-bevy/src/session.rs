@@ -520,6 +520,11 @@ impl Session {
         self.running
     }
 
+    /// Pauses or resumes at the speed chosen before.
+    pub(crate) fn set_running(&mut self, running: bool) {
+        self.running = running;
+    }
+
     pub(crate) fn set_speed(&mut self, multiplier: u8, clock: &mut Time<Fixed>) {
         self.running = multiplier > 0;
         if self.running {

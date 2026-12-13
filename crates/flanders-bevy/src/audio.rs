@@ -533,6 +533,7 @@ pub(crate) struct Sound {
     effects: Vec<(Sfx, Vec<Handle<AudioSource>>)>,
     places: Vec<Handle<AudioSource>>,
     muted: bool,
+    backgrounded: bool,
     volume: f32,
     path: Option<PathBuf>,
     pick: Random,
@@ -569,8 +570,26 @@ impl Sound {
         self.save();
     }
 
+    pub(crate) fn volume(&self) -> f32 {
+        self.volume
+    }
+
+    pub(crate) fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.0);
+        self.save();
+    }
+
+    /// Silences the game while its window is in the background (the Sound setting asks for it).
+    pub(crate) fn set_backgrounded(&mut self, backgrounded: bool) {
+        self.backgrounded = backgrounded;
+    }
+
     fn level(&self) -> f32 {
-        if self.muted { 0.0 } else { self.volume * 0.5 }
+        if self.muted || self.backgrounded {
+            0.0
+        } else {
+            self.volume * 0.5
+        }
     }
 
     fn save(&self) {
@@ -689,6 +708,7 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
         effects,
         places,
         muted: settings.muted || start.0,
+        backgrounded: false,
         volume: settings.volume.unwrap_or(0.7).clamp(0.0, 1.0),
         path,
         pick: Random(0x5EED_0F_50_u64),
