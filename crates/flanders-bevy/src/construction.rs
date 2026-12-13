@@ -578,6 +578,8 @@ enum Action {
     OpenLibrary,
     /// Follow a villager with the camera (None: stop following).
     Follow(Option<u32>),
+    /// The population pill: the Village pane open at the Villagers sheet.
+    Villagers,
     Repair,
     ToggleGate,
     Workers(WorkerOrder),
@@ -948,6 +950,15 @@ fn stock_pill(
         BorderColor::all(Color::srgb_u8(77, 61, 41)),
         AccessibleLabel(label.into()),
     ))
+    .insert_if(
+        (
+            Interaction::None,
+            FocusPolicy::Block,
+            Action::Villagers,
+            crate::audio::ClickSound,
+        ),
+        || matches!(stock, StockStrip::Population),
+    )
     .with_children(|pill| {
         pill.spawn(icon_node(icons, index, 16.0));
         pill.spawn((
@@ -1565,6 +1576,10 @@ fn input(
             Some(Action::Rebuild) => session.rebuild_ruin(),
             Some(Action::Garrison(order)) => session.set_garrison(*order),
             Some(Action::Follow(id)) => roster.follow = *id,
+            Some(Action::Villagers) => {
+                menu.sections[ledger::Section::Villagers as usize] = true;
+                menu.show(Pane::Village, session);
+            }
             Some(Action::OpenLibrary) => {
                 let Some(at) = session.select_best(51) else {
                     session.tell(
@@ -1731,7 +1746,10 @@ fn update_palette(
         }
     }
     for (action, interaction, mut color, paper_style, gold) in &mut buttons {
-        if matches!(action, Action::HideLedger | Action::ShowLedger) {
+        if matches!(
+            action,
+            Action::HideLedger | Action::ShowLedger | Action::Villagers
+        ) {
             continue;
         }
         let selected = match action {
