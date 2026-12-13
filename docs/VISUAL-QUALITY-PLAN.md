@@ -262,7 +262,7 @@ formula on the upgrade cost). That needs one new list in the world (`upgrading: 
 demolished, so it comes as a second step after new buildings.
 
 **Keeping old games and tests whole.**
-- A world-level `build_time` flag. It is off by default, so `game-core`'s 2,000+ tests, saved games and recorded replays behave exactly as
+- A world-level `build_time` flag. It is off by default, so `game-core`'s 622 tests, saved games and recorded replays behave exactly as
   before. New native games turn it on.
 - It is saved in a new snapshot layout block (`FLWORLDO`), the way layouts G–N were added, and mixed into the state hash so peers that
   disagree on it are caught.
