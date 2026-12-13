@@ -33,6 +33,7 @@ mod projectiles;
 mod rain;
 mod roads;
 mod royal_siege;
+mod ruins;
 mod scene;
 mod session;
 mod settings;
@@ -627,6 +628,7 @@ fn run() -> Result<(), String> {
             settings::SettingsPlugin,
             map_layers::MapLayersPlugin,
             confirm::ConfirmPlugin,
+            ruins::RuinsPlugin,
             pen::PenPlugin,
         ))
         .add_plugins((

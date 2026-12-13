@@ -27,6 +27,11 @@ pub(super) struct MarketSheet;
 #[derive(Component)]
 pub(super) struct VisitButton;
 
+/// The Village pane's "Find a ruin" button, shown while the village has ruins (kept here with
+/// the market's: both steward buttons come and go with what the village has).
+#[derive(Component)]
+pub(super) struct RuinButton;
+
 pub(super) fn layout(panel: &mut ChildSpawnerCommands) {
     panel.spawn((
         MarketSheet,
@@ -97,8 +102,10 @@ pub(super) fn update_market(
     session: Option<NonSend<Session>>,
     fonts: Res<UiFonts>,
     atlas: Option<Res<ledger::IconAtlas>>,
-    sheet: Option<Single<(Entity, &mut Node), (With<MarketSheet>, Without<VisitButton>)>>,
-    mut visit: Query<&mut Node, (With<VisitButton>, Without<MarketSheet>)>,
+    sheet: Option<
+        Single<(Entity, &mut Node), (With<MarketSheet>, Without<VisitButton>, Without<RuinButton>)>,
+    >,
+    mut visit: Query<(&mut Node, Has<RuinButton>), Or<(With<VisitButton>, With<RuinButton>)>>,
     mut seen: Local<Vec<i32>>,
 ) {
     let (Some(session), Some(atlas), Some(sheet)) = (session, atlas, sheet) else {
@@ -108,8 +115,9 @@ pub(super) fn update_market(
     let world = session.world();
     let goods = world.market_goods();
     let has_market = !goods.is_empty();
-    for mut button in &mut visit {
-        let display = if has_market {
+    let has_ruins = !world.ruins_flat().is_empty();
+    for (mut button, ruin) in &mut visit {
+        let display = if (ruin && has_ruins) || (!ruin && has_market) {
             Display::Flex
         } else {
             Display::None

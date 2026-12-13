@@ -556,6 +556,22 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                         Action::VisitMarket,
                     );
                 });
+                row.spawn((
+                    super::market::RuinButton,
+                    Node {
+                        display: Display::None,
+                        ..default()
+                    },
+                ))
+                .with_children(|find| {
+                    steward_button(
+                        find,
+                        icons,
+                        BUILDING_ICONS + 11,
+                        "Find a ruin",
+                        Action::FindRuin,
+                    );
+                });
             });
             stats(
                 pane,

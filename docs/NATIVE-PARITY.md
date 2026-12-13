@@ -43,7 +43,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [ ] Join-up orders (march to join another army).
 
 ### Village (browser `pane-village`) — missing natively
-- [~] Steward status: stores and risks, Food supply / Winter supplies / Workers / Visit market buttons. Missing: away report, ruin button, Resume village.
+- [~] Steward status: stores and risks, Food supply / Winter supplies / Workers / Visit market / Find a ruin buttons. Missing: away report, Resume village.
 - [x] Stats: villagers, housing, sick, workforce, buildings, border radius.
 - [~] Winter sheet; Workers sheet with totals and Auto / Pause all per kind (per building in the Selected pane). Missing: filters and sorting, per-row sliders, Villagers list with search (needs walking villagers).
 - [x] Health and death care, housing and storage bars.
@@ -57,7 +57,8 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 
 ### Selected (browser `pane-sel`)
 - [~] Native building card: tier name as in the browser (Hut, Cottage, …), Upgrade, Repair, Demolish (asks first, says the refund) as paper sheet buttons, market stalls, workers, field mode, gate.
-- [ ] Full details, Rebuild ruins, garrison (fill, empty, ±), rally point, research at the Library, manor, bishop, fief, supply.
+- [x] Ruins: charred rubble where buildings stood (merged per material, as the browser's), click to select, the ruin's page with Rebuild and its cost.
+- [ ] Full details, garrison (fill, empty, ±), rally point, research at the Library, manor, bishop, fief, supply.
 - [ ] Town hall: the realm (decrees, title, charters, focus, pay), as in `realmHtml()`.
 
 ## Dialogs and screens

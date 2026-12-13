@@ -62,6 +62,8 @@ pub struct Session {
     brush: Option<Brush>,
     placement_result: Option<i32>,
     selected: Option<BuildingKey>,
+    /// A ruin clicked in the world (selected in place of a building).
+    ruin: Option<RuinKey>,
     building_notice: &'static str,
     foundation: Option<(Vec2, Vec2)>,
     kind: WorldKind,
@@ -111,6 +113,7 @@ impl Session {
             brush: None,
             placement_result: None,
             selected: None,
+            ruin: None,
             building_notice: "",
             foundation: None,
             running: false,
@@ -764,6 +767,7 @@ impl Session {
         self.brush = None;
         self.placement_result = None;
         self.selected = None;
+        self.ruin = None;
         self.building_notice = "";
     }
 
@@ -783,6 +787,7 @@ impl Session {
         self.brush = Some(Brush { kind, radius });
         self.build = None;
         self.selected = None;
+        self.ruin = None;
         self.placement_result = None;
         self.building_notice = "";
     }
@@ -840,6 +845,18 @@ impl Session {
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(key, _)| key)
         });
+        // Nothing standing there: a ruin, as the browser's pick on its rubble.
+        self.ruin = if self.selected.is_none() {
+            self.world
+                .ruins_flat()
+                .chunks_exact(6)
+                .map(|ruin| (RuinKey::of(ruin), ruin[2]))
+                .filter(|(key, radius)| at.distance(key.at) <= radius + 0.8)
+                .min_by(|a, b| at.distance(a.0.at).total_cmp(&at.distance(b.0.at)))
+                .map(|(key, _)| key)
+        } else {
+            None
+        };
         self.building_notice = "";
     }
 
@@ -868,6 +885,69 @@ impl Session {
         }
     }
 
+    pub(crate) fn selected_ruin(&self) -> Option<RuinKey> {
+        self.ruin
+    }
+
+    /// The selected ruin's index in `World::ruins_flat`, if it is still there.
+    fn ruin_index(&self) -> Option<u32> {
+        let key = self.ruin?;
+        self.world
+            .ruins_flat()
+            .chunks_exact(6)
+            .position(|ruin| RuinKey::of(ruin) == key)
+            .map(|index| index as u32)
+    }
+
+    /// What raising the selected ruin again costs, as (resource, count) pairs.
+    pub(crate) fn ruin_cost(&self) -> Vec<i32> {
+        self.ruin_index()
+            .map(|index| self.world.rebuild_cost_of(index))
+            .unwrap_or_default()
+    }
+
+    /// Raises the selected ruin again, as it was; the new building is selected.
+    pub(crate) fn rebuild_ruin(&mut self) {
+        let (Some(key), Some(index)) = (self.ruin, self.ruin_index()) else {
+            return;
+        };
+        let code = self.world.rebuild(index);
+        self.building_notice = match code {
+            0 => "",
+            -3 => "Something stands in the way",
+            -6 => "Not enough resources",
+            -104 => "Available after the battle",
+            _ => "Cannot be rebuilt",
+        };
+        if code == 0 {
+            if self.journal.is_some() {
+                self.record(json!({"op":"rebuild","idx":index}));
+            }
+            self.revision += 1;
+            self.ruin = None;
+            self.selected = self
+                .world
+                .buildings_flat()
+                .chunks_exact(10)
+                .last()
+                .map(BuildingKey::of);
+            let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+            self.changed_foundation(key.kind, key.tier, key.at - origin);
+        }
+    }
+
+    /// The steward's "Find a ruin": selects the ruin worth raising first and gives where it
+    /// lies, in scene coordinates.
+    pub(crate) fn select_recovery_ruin(&mut self) -> Option<Vec2> {
+        let index = usize::try_from(self.world.recovery_ruin()).ok()?;
+        let ruins = self.world.ruins_flat();
+        let key = RuinKey::of(ruins.get(index * 6..index * 6 + 6)?);
+        self.selected = None;
+        self.ruin = Some(key);
+        self.building_notice = "";
+        Some(key.at - Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32))
+    }
+
     /// Buys from the market's stalls; the answer is `World::buy`'s code (0 bought).
     pub(crate) fn buy(&mut self, resource: u8, count: i32) -> i32 {
         let code = self.world.buy(resource, count);
@@ -889,6 +969,7 @@ impl Session {
             .map(BuildingKey::of)
             .find(|key| key.kind == kind)?;
         self.selected = Some(key);
+        self.ruin = None;
         self.building_notice = "";
         Some(key.at - Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32))
     }
@@ -918,6 +999,23 @@ impl Session {
             }
         }
         self.select_first(kind)
+    }
+
+    /// A ruin for the `ruin` start panel: a preview hut burns down, then the steward's
+    /// "Find a ruin" selects it. Gives where it lies, in scene coordinates.
+    pub(crate) fn preview_ruin(&mut self) -> Option<Vec2> {
+        if self.world.ruins_flat().is_empty() {
+            self.preview_building(0)?;
+            let index = self.inspect_building()?.0;
+            self.world.set_fire(index);
+            for _ in 0..2000 {
+                if !self.world.ruins_flat().is_empty() {
+                    break;
+                }
+                self.step();
+            }
+        }
+        self.select_recovery_ruin()
     }
 
     /// The question the browser asks before a building is pulled down, or `None` for the
@@ -973,6 +1071,7 @@ impl Session {
             }
             if self.selected == Some(key) {
                 self.selected = None;
+                self.ruin = None;
             }
             self.building_notice = "";
             self.revision += 1;
@@ -1376,6 +1475,24 @@ enum SaveStatus {
     Failed,
 }
 
+/// A ruin, known by what stood there and where (its index moves as others are rebuilt).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct RuinKey {
+    pub(crate) kind: u8,
+    pub(crate) tier: u8,
+    at: Vec2,
+}
+
+impl RuinKey {
+    fn of(ruin: &[f32]) -> Self {
+        Self {
+            kind: ruin[3] as u8,
+            tier: ruin[4] as u8,
+            at: Vec2::new(ruin[0], ruin[1]),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct BuildingKey {
     pub(crate) kind: u8,
@@ -1553,6 +1670,7 @@ fn build_controls(
         session.brush = None;
         session.placement_result = None;
         session.selected = None;
+        session.ruin = None;
         session.building_notice = "";
     }
     if let Some(build) = session.build.as_mut()

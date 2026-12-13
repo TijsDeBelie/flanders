@@ -246,6 +246,7 @@ impl StartPanel {
             "demolish",
             "search",
             "market",
+            "ruin",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -262,6 +263,7 @@ fn open_start_panel(
     mut layers: ResMut<crate::map_layers::Layers>,
     mut confirm: ResMut<crate::confirm::Confirm>,
     session: Option<NonSendMut<Session>>,
+    (camera, scene): (Option<Single<&mut Orbit, With<Camera3d>>>, Res<WorldScene>),
 ) {
     let (Some(panel), Some(mut session)) = (start.0, session) else {
         return;
@@ -272,6 +274,17 @@ fn open_start_panel(
         session.preview_building(0);
         if let Some(question) = session.demolition_question() {
             confirm.ask(question);
+        }
+        return;
+    }
+    if panel == 19 {
+        // A ruin's page, with the rubble in view.
+        if let Some(at) = session.preview_ruin()
+            && let Some(camera) = camera
+        {
+            camera
+                .into_inner()
+                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
         }
         return;
     }
@@ -407,8 +420,12 @@ struct Inspector;
 struct InspectionText;
 #[derive(Component)]
 struct InspectionTitle;
-#[derive(Component)]
+#[derive(Component, Clone, Copy, PartialEq)]
 enum InspectorTools {
+    /// Upgrade, Repair and Demolish: a standing building's.
+    Building,
+    /// Rebuild: a ruin's.
+    Ruin,
     Gate,
     Workers,
     Field,
@@ -436,6 +453,10 @@ enum Action {
     Upgrade,
     /// Asks first, as the browser does, then pulls the selected building down.
     Demolish,
+    /// Raises the selected ruin again.
+    Rebuild,
+    /// The steward's "Find a ruin".
+    FindRuin,
     Repair,
     ToggleGate,
     Workers(WorkerOrder),
@@ -527,6 +548,7 @@ fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
         Action::Upgrade
             | Action::Repair
             | Action::Demolish
+            | Action::Rebuild
             | Action::ToggleGate
             | Action::Workers(_)
             | Action::Field(_)
@@ -973,18 +995,16 @@ fn layout(
                 TextFont::from_font_size(15.0),
                 TextColor(PAPER_INK),
             ));
-            panel
-                .spawn(Node {
-                    column_gap: Val::Px(5.0),
-                    ..default()
-                })
-                .with_children(|actions| {
-                    button(actions, "Upgrade".into(), Action::Upgrade);
-                    button(actions, "Repair".into(), Action::Repair);
-                    button(actions, "Demolish".into(), Action::Demolish);
-                });
-            market::layout(panel);
             for (tools, actions) in [
+                (
+                    InspectorTools::Building,
+                    &[
+                        ("Upgrade", Action::Upgrade),
+                        ("Repair", Action::Repair),
+                        ("Demolish", Action::Demolish),
+                    ][..],
+                ),
+                (InspectorTools::Ruin, &[("Rebuild", Action::Rebuild)][..]),
                 (
                     InspectorTools::Gate,
                     &[("Open or close gate", Action::ToggleGate)][..],
@@ -1031,6 +1051,7 @@ fn layout(
                         }
                     });
             }
+            market::layout(panel);
         });
     commands
         .spawn((
@@ -1426,6 +1447,20 @@ fn input(
             }
             Some(Action::Upgrade) => session.upgrade_building(),
             Some(Action::Repair) => session.repair_building(),
+            Some(Action::Rebuild) => session.rebuild_ruin(),
+            Some(Action::FindRuin) => {
+                if let Some(at) = session.select_recovery_ruin()
+                    && let Some(camera) = camera
+                {
+                    let y = scene
+                        .ground()
+                        .height(at)
+                        .unwrap_or(scene.centre_height())
+                        .max(0.0);
+                    camera.into_inner().recenter(Vec3::new(at.x, y, at.y));
+                }
+                return;
+            }
             Some(Action::Demolish) => {
                 if let Some(question) = session.demolition_question() {
                     confirm.ask(question);
@@ -1661,7 +1696,13 @@ fn update_stocks(
     }
 }
 
-type InspectionState = (u64, Option<crate::session::BuildingKey>, &'static str, bool);
+type InspectionState = (
+    u64,
+    Option<crate::session::BuildingKey>,
+    Option<crate::session::RuinKey>,
+    &'static str,
+    bool,
+);
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_inspector(
@@ -1672,7 +1713,10 @@ fn update_inspector(
     text: Option<Single<&mut Text, (With<InspectionText>, Without<InspectionTitle>)>>,
     title: Option<Single<&mut Text, (With<InspectionTitle>, Without<InspectionText>)>>,
     mut previous: Local<Option<InspectionState>>,
-    mut last_selected: Local<Option<crate::session::BuildingKey>>,
+    mut last_selected: Local<(
+        Option<crate::session::BuildingKey>,
+        Option<crate::session::RuinKey>,
+    )>,
 ) {
     let (Some(session), Some(mut panel), Some(mut text), Some(mut title)) =
         (session, panel, text, title)
@@ -1681,22 +1725,24 @@ fn update_inspector(
     };
     // A new selection opens the Selected page; clearing it goes back to the pane before.
     let selected = session.selected();
-    if selected != *last_selected {
-        *last_selected = selected;
-        if selected.is_some() && menu.pane != Pane::Selected {
+    let ruin = session.selected_ruin();
+    if (selected, ruin) != *last_selected {
+        *last_selected = (selected, ruin);
+        if (selected.is_some() || ruin.is_some()) && menu.pane != Pane::Selected {
             menu.before_selection = Some(menu.pane);
             menu.pane = Pane::Selected;
             menu.shown = true;
             menu.sync();
         }
     }
-    if selected.is_none() && menu.pane == Pane::Selected {
+    if selected.is_none() && ruin.is_none() && menu.pane == Pane::Selected {
         menu.pane = menu.before_selection.take().unwrap_or(Pane::Build);
         menu.sync();
     }
     let state = (
         session.revision(),
         selected,
+        ruin,
         session.building_notice(),
         !(menu.shown && menu.pane == Pane::Selected),
     );
@@ -1705,7 +1751,35 @@ fn update_inspector(
     }
     *previous = Some(state);
     panel.display = Display::None;
-    if state.3 {
+    if state.4 {
+        return;
+    }
+    if let Some(ruin) = ruin {
+        // A ruin's page, as the browser's: what stood there, and raising it again.
+        panel.display = Display::Flex;
+        let definition = &menu.definitions[usize::from(ruin.kind)];
+        title.0 = crate::village_report::tier_name(ruin.kind, ruin.tier).into();
+        let mut label = format!(
+            "Ruins\n{}: burnt or smashed down\nRebuild it as it was, for less than a new one.",
+            definition.name
+        );
+        add_cost(&mut label, "Rebuild cost", &session.ruin_cost());
+        label.push_str(
+            "\nA Builders' Yard will rebuild ruins and mend damaged buildings on its own while \
+             you have the materials.",
+        );
+        if !state.3.is_empty() {
+            label.push('\n');
+            label.push_str(state.3);
+        }
+        text.0 = label;
+        for (tools, mut row) in &mut tools {
+            row.display = if *tools == InspectorTools::Ruin {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
         return;
     }
     let (Some(key), Some((index, tier))) = (state.1, session.inspect_building()) else {
@@ -1774,13 +1848,15 @@ fn update_inspector(
             "\nGate open"
         });
     }
-    if !state.2.is_empty() {
+    if !state.3.is_empty() {
         label.push('\n');
-        label.push_str(state.2);
+        label.push_str(state.3);
     }
     text.0 = label;
     for (tools, mut row) in &mut tools {
         let show = match tools {
+            InspectorTools::Building => true,
+            InspectorTools::Ruin => false,
             InspectorTools::Gate => stone_gate,
             InspectorTools::Workers => workforce.is_some(),
             InspectorTools::Field => !field.is_empty(),
