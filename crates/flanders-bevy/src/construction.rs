@@ -1029,6 +1029,7 @@ fn input(
             With<LedgerArea>,
             With<crate::goals::GoalsCard>,
             With<crate::minimap::MapArea>,
+            With<crate::minimap::MapCaption>,
         )>,
     >,
     mut session: Option<NonSendMut<Session>>,

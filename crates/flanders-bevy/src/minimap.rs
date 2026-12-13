@@ -34,7 +34,7 @@ impl Plugin for MinimapPlugin {
                     .after(UiSystems::Focus)
                     .after(ConstructionInput),
             )
-            .add_systems(Update, (update_map, update_marker));
+            .add_systems(Update, (update_map, update_marker, fold));
     }
 }
 
@@ -46,6 +46,42 @@ struct MapPanel;
 
 #[derive(Component)]
 struct CameraMarker;
+#[derive(Component)]
+pub(crate) struct MapCaption;
+#[derive(Component)]
+struct MapHint;
+#[derive(Component)]
+struct MapChevron;
+
+/// A click on the caption folds the map away to its caption, as in the browser.
+#[allow(clippy::type_complexity)]
+fn fold(
+    caption: Query<&Interaction, (Changed<Interaction>, With<MapCaption>)>,
+    mut map: Query<&mut Node, (With<MapArea>, Without<MapHint>)>,
+    mut hint: Query<&mut Node, (With<MapHint>, Without<MapArea>)>,
+    mut chevron: Query<&mut Text, With<MapChevron>>,
+) {
+    if !caption
+        .iter()
+        .any(|interaction| *interaction == Interaction::Pressed)
+    {
+        return;
+    }
+    for mut node in &mut map {
+        node.display = if node.display == Display::None {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        let open = node.display != Display::None;
+        for mut hint in &mut hint {
+            hint.display = if open { Display::Flex } else { Display::None };
+        }
+        for mut text in &mut chevron {
+            text.0 = if open { "▾" } else { "▸" }.into();
+        }
+    }
+}
 
 #[derive(Resource)]
 struct MapPixels {
@@ -59,6 +95,7 @@ fn layout(
     scene: Res<WorldScene>,
     session: Option<NonSend<Session>>,
     mut images: ResMut<Assets<Image>>,
+    fonts: Res<crate::ui_fonts::UiFonts>,
 ) {
     if !session.is_some_and(|session| session.is_village()) {
         return;
@@ -101,23 +138,60 @@ fn layout(
         .spawn((
             MapPanel,
             ZIndex(1),
-            BackgroundColor(Color::srgb_u8(46, 37, 26)),
+            // The browser's minimap card (style.css `#minimap-card`).
+            BackgroundColor(Color::srgb_u8(47, 37, 27)),
+            BorderColor::all(Color::srgb_u8(107, 85, 54)),
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(14.0),
                 bottom: Val::Px(14.0),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::all(Val::Px(5.0)),
+                padding: UiRect::all(Val::Px(6.0)),
                 row_gap: Val::Px(4.0),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
                 ..default()
             },
         ))
         .with_children(|panel| {
-            panel.spawn((
-                Text::new("Local map"),
-                TextFont::from_font_size(13.0),
-                TextColor(Color::srgb_u8(238, 224, 193)),
-            ));
+            let gold = Color::srgb_u8(217, 181, 106);
+            panel
+                .spawn((
+                    MapCaption,
+                    Interaction::None,
+                    FocusPolicy::Block,
+                    crate::audio::ClickSound,
+                    Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Baseline,
+                        column_gap: Val::Px(8.0),
+                        padding: UiRect::new(Val::Px(2.0), Val::Px(2.0), Val::ZERO, Val::Px(2.0)),
+                        ..default()
+                    },
+                ))
+                .with_children(|caption| {
+                    caption.spawn((
+                        Text::new("REALM"),
+                        TextFont::from_font_size(12.0).with_font(fonts.display.clone()),
+                        TextColor(gold),
+                    ));
+                    caption.spawn((
+                        MapHint,
+                        Text::new("click to travel"),
+                        TextFont::from_font_size(11.0).with_font(fonts.display.clone()),
+                        TextColor(gold),
+                        Node {
+                            flex_grow: 1.0,
+                            ..default()
+                        },
+                    ));
+                    caption.spawn((
+                        MapChevron,
+                        Text::new("▾"),
+                        TextFont::from_font_size(12.0),
+                        TextColor(gold),
+                    ));
+                });
             panel
                 .spawn((
                     MapArea,
