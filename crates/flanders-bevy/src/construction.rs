@@ -266,6 +266,7 @@ impl StartPanel {
             "showcase",
             "fire",
             "animals",
+            "road",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -283,6 +284,7 @@ fn open_start_panel(
     mut layers: ResMut<crate::map_layers::Layers>,
     mut confirm: ResMut<crate::confirm::Confirm>,
     mut intro: ResMut<crate::intro::Intro>,
+    mut travellers: ResMut<crate::travellers::Travellers>,
     session: Option<NonSendMut<Session>>,
     (camera, scene): (Option<Single<&mut Orbit, With<Camera3d>>>, Res<WorldScene>),
 ) {
@@ -300,6 +302,22 @@ fn open_start_panel(
     }
     if panel >= 100 {
         session.preview_building(panel - 100);
+        return;
+    }
+    if panel == 26 {
+        // One procession of every kind walking past the hall: caravans, envoys, heralds,
+        // the wedding party and the Crown's soldiers.
+        let world = session.world();
+        let flat = world.buildings_flat();
+        let hall = Vec2::new(flat[2], flat[3]);
+        travellers.preview = Some(hall);
+        let origin = scene.ground().origin();
+        if let Some(camera) = camera {
+            let at = hall - origin + Vec2::new(0.0, 60.0);
+            camera
+                .into_inner()
+                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+        }
         return;
     }
     if panel == 25 {

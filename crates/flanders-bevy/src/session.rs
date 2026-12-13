@@ -380,6 +380,16 @@ impl Session {
     }
 
     /// The computer neighbours, for the Neighbours panel: name, road length, buildings, people and standing.
+    /// The computer-run neighbours of a solo game (none in a shared world).
+    pub(crate) fn rivals(&self) -> &[crate::campaign::Rival] {
+        self.campaign.as_ref().map_or(&[], |c| c.rivals.as_slice())
+    }
+
+    /// This player's tag among the villages (treaties and journeys name villages by it).
+    pub(crate) fn my_tag(&self) -> i32 {
+        crate::campaign::Campaign::local_tag()
+    }
+
     pub(crate) fn neighbours(&self) -> Vec<crate::campaign::NeighbourView> {
         self.campaign
             .as_ref()

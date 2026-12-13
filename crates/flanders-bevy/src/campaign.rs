@@ -1441,7 +1441,7 @@ impl Campaign {
     }
 }
 
-const RESOURCE_NAMES: [&str; RESOURCES] = [
+pub(crate) const RESOURCE_NAMES: [&str; RESOURCES] = [
     "wood",
     "planks",
     "stone",

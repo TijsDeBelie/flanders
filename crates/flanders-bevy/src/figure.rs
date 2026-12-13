@@ -136,6 +136,10 @@ pub(crate) struct Look {
     pub shield: Option<(u8, u32)>,
     /// Riding a horse.
     pub mounted: bool,
+    /// Only the horse (with `mounted`): a pack or cart horse led by nobody on its back.
+    pub riderless: bool,
+    /// The horse's coat, or 0 for the usual bay.
+    pub coat: u32,
 }
 
 /// The people to draw this frame, filled by whoever moves them (villagers.rs and the soldiers
@@ -1031,7 +1035,15 @@ fn dress_figure(
     let shield = look
         .shield
         .map(|(_, colour)| parts.material(materials, colour, Surface::Leather));
-    let coat = parts.material(materials, HORSE_COAT, Surface::Leather);
+    let coat = parts.material(
+        materials,
+        if look.coat == 0 {
+            HORSE_COAT
+        } else {
+            look.coat
+        },
+        Surface::Leather,
+    );
     let mut paint = |e: Entity, material: &Handle<StandardMaterial>| {
         if let Ok((_, mut m)) = meshes.get_mut(e)
             && m.0 != *material
@@ -1068,7 +1080,10 @@ fn dress_figure(
             });
         }
     };
-    show(figure.dress, look.dress);
+    let rider = !(look.mounted && look.riderless);
+    show(figure.pelvis, rider);
+    show(figure.torso, rider);
+    show(figure.dress, look.dress && rider);
     show(figure.hat, look.hat.is_some());
     show(figure.tool, look.tool > 0);
     show(figure.shield, look.shield.is_some());
@@ -1321,6 +1336,12 @@ impl Geo {
     }
 
     /// The mesh, with tangents for the normal maps.
+    /// The raw vertices, normals and triangles (for meshes rebuilt every frame from many
+    /// copies of one part, as travellers.rs does).
+    pub(crate) fn raw(&self) -> (&[[f32; 3]], &[[f32; 3]], &[[f32; 4]], &[u32]) {
+        (&self.positions, &self.normals, &self.colours, &self.indices)
+    }
+
     pub(crate) fn mesh(self) -> Mesh {
         let mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
