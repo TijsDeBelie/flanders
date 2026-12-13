@@ -1640,6 +1640,7 @@ impl Plugin for SessionPlugin {
                     poll_background_jobs,
                     update_units,
                     interpolate_units,
+                    draw_soldiers.in_set(crate::figure::FillCrowd),
                     update_title,
                 )
                     .chain(),
@@ -1876,6 +1877,156 @@ struct MovingTroop {
     from: Transform,
     to: Transform,
     model: Option<AssetId<WorldAsset>>,
+    /// Drawn as an articulated figure (see `draw_soldiers`).
+    figure: bool,
+}
+
+/// A soldier drawn as an articulated figure: its side, kind and the gait it has walked.
+#[derive(Component)]
+struct Soldier {
+    side: u8,
+    kind: u8,
+    gait: f32,
+    seed: f32,
+}
+
+/// The kinds drawn as figures: every kind but the catapult (4) and the ram (5).
+fn is_figure(kind: u8) -> bool {
+    !matches!(kind, 4 | 5)
+}
+
+/// How a soldier of `kind` on `side` (0 the village, 1 the attackers) looks, as the browser's
+/// ArmyView.look: the village's soldiers in gold, the attackers in red.
+fn soldier_look(side: u8, kind: u8, seed: f32) -> crate::figure::Look {
+    use crate::figure::{Look, hat, tool};
+    let colour = if side == 0 { 0xd4af37 } else { 0x8c2120 };
+    let mix = |a: u32, b: u32, t: f32| {
+        let channel = |shift: u32| {
+            let (x, y) = (((a >> shift) & 255) as f32, ((b >> shift) & 255) as f32);
+            ((x + (y - x) * t).round() as u32) << shift
+        };
+        channel(16) | channel(8) | channel(0)
+    };
+    let skin = [0xe8c4a0, 0xd9a877, 0xc68e63, 0xf0d2b4, 0xb98055][(seed.abs() * 7.0) as usize % 5];
+    let base = Look {
+        skin,
+        ..Default::default()
+    };
+    match kind {
+        0 => Look {
+            body: colour,
+            hat: Some(hat::KETTLE),
+            tool: tool::SPEAR,
+            shield: Some((0, colour)),
+            legs: 0x3a3a3a,
+            ..base
+        },
+        1 => Look {
+            body: mix(0x3f5a30, colour, 0.6),
+            hat: Some(hat::HOOD),
+            tool: tool::BOW,
+            legs: 0x3a3228,
+            ..base
+        },
+        2 => Look {
+            body: mix(0x8a9098, colour, 0.5),
+            hat: Some(hat::HELM),
+            tool: tool::SWORD,
+            shield: Some((1, colour)),
+            legs: 0x4a4a52,
+            armor: true,
+            ..base
+        },
+        3 => Look {
+            body: mix(0xb8bec6, colour, 0.5),
+            hat: Some(hat::GREAT),
+            tool: tool::SWORD,
+            shield: Some((1, colour)),
+            mounted: true,
+            legs: 0x5a5a62,
+            armor: true,
+            ..base
+        },
+        7 => Look {
+            body: mix(0x7a6a4a, colour, 0.45),
+            hat: Some(hat::KETTLE),
+            tool: tool::CROSSBOW,
+            legs: 0x4a4038,
+            armor: true,
+            ..base
+        },
+        // militia: villagers with pitchforks
+        _ => Look {
+            body: [0x8c3b2f, 0x3b5f8c, 0x5f7a3b, 0x8c7a3b, 0x6b4a7a, 0x7a5a3b]
+                [(seed.sin().abs() * 6.0) as usize % 6],
+            hat: Some(if seed % 2.0 > 1.0 {
+                hat::CAP
+            } else {
+                hat::STRAW
+            }),
+            tool: tool::FORK,
+            legs: 0x4a3a2a,
+            ..base
+        },
+    }
+}
+
+/// Every soldier drawn as a figure joins the crowd at its place this frame: walking while it
+/// moves (at the speed it covers ground), squaring up and striking in a battle, at ease
+/// otherwise.
+fn draw_soldiers(
+    session: Option<NonSend<Session>>,
+    time: Res<Time>,
+    clock: Res<Time<Fixed>>,
+    mut crowd: ResMut<crate::figure::Crowd>,
+    mut soldiers: Query<(&Transform, &MovingTroop, &mut Soldier)>,
+) {
+    use crate::figure::{Draw, Pose};
+    let Some(session) = session else { return };
+    let battle = session.world.battle_active();
+    let tick = clock.timestep().as_secs_f32().max(1e-3);
+    let dt = time.delta_secs();
+    let now = time.elapsed_secs();
+    for (transform, troop, mut soldier) in &mut soldiers {
+        let speed = if session.running {
+            troop
+                .from
+                .translation
+                .xz()
+                .distance(troop.to.translation.xz())
+                / tick
+        } else {
+            0.0
+        };
+        let walking = speed > 0.3;
+        if walking {
+            soldier.gait += std::f32::consts::PI * speed * dt / (0.55 + 0.13 * speed);
+        }
+        let look = soldier_look(soldier.side, soldier.kind, soldier.seed);
+        let pose = if walking {
+            Pose::Walk
+        } else if battle {
+            Pose::Fight
+        } else {
+            Pose::Idle
+        };
+        // a blow every second or so, each soldier in his own time
+        let beat = (now / 1.2 + soldier.seed).fract();
+        crowd.people.push(Draw {
+            at: transform.translation,
+            yaw: transform.rotation.to_euler(EulerRot::YXZ).0,
+            pose,
+            phase: if walking {
+                soldier.gait
+            } else {
+                now + soldier.seed * 3.0
+            },
+            speed: if walking { speed } else { 0.0 },
+            look,
+            scale: 1.0,
+            swing: (pose == Pose::Fight).then(|| (1.0 - beat * 3.0).max(0.0)),
+        });
+    }
 }
 
 fn update_units(
@@ -1920,10 +2071,12 @@ fn update_units(
             let key = format!("unit-{}-{}", pose.side, pose.kind);
             models.named_scenes.get(key.as_str())
         });
+        let figure = is_figure(pose.kind);
+        let art = art.filter(|_| !figure);
         let model = art.map(Handle::id);
         let mut to = Transform::from_translation(pose.position - origin)
             .with_rotation(Quat::from_rotation_y(pose.yaw));
-        if art.is_some() {
+        if art.is_some() || figure {
             to.translation.y -= TROOP_SIZE.y * 0.5;
         } else {
             to.scale = TROOP_SIZE;
@@ -1932,7 +2085,7 @@ fn update_units(
         if let Some(id) = *entity
             && let Ok((transform, mut troop, current_material)) = units.get_mut(id)
         {
-            if troop.model == model {
+            if troop.model == model && troop.figure == figure {
                 troop.from = *transform;
                 troop.to = to;
                 if let Some(mut current_material) = current_material
@@ -1950,9 +2103,21 @@ fn update_units(
                 from: to,
                 to,
                 model,
+                figure,
             },
         ));
-        if let Some(art) = art {
+        if figure {
+            let seed = (pose.position.x * 7.3 + pose.position.z * 13.1).sin() * 3.7;
+            unit.insert((
+                Soldier {
+                    side: pose.side,
+                    kind: pose.kind,
+                    gait: seed.abs(),
+                    seed,
+                },
+                Visibility::default(),
+            ));
+        } else if let Some(art) = art {
             unit.insert(WorldAssetRoot(art.clone()));
         } else {
             unit.insert((

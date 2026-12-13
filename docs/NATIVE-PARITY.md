@@ -57,6 +57,9 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 
 ### Selected (browser `pane-sel`)
 - [~] Native building card: tier name as in the browser (Hut, Cottage, …), Upgrade, Repair, Demolish (asks first, says the refund) as paper sheet buttons, market stalls, workers, field mode, gate.
+- [x] Villagers: up to 260 articulated walkers from the residents and staff (`villagers.rs`, `figure.rs`), on the core's walking routes, faster on better roads; hand carts of goods to the storehouse, one or two workers at work at every staffed building, a bucket brigade to fires, indoors during battles. Missing: hunters stalking game, builders' repair crews, the named villager roster.
+- [x] Soldiers: foot soldiers, archers, crossbowmen, militia and knights on horses are the same articulated figures (walking, striking in battle) in the village's gold or the attackers' red; catapults and rams keep their models.
+- [x] Figure surfaces: a woven cloth texture on Low and Medium; on High and Ultra Poly Haven's linen, wool, leather and iron (`figure-*` sets of `web/tools/bevy-textures.mjs`) with normal and roughness maps.
 - [x] Ruins: charred rubble where buildings stood (merged per material, as the browser's), click to select, the ruin's page with Rebuild and its cost.
 - [x] Full details as `updateSelection`: category and tier eyebrow, tier name, description, condition bar (red when low or burning), garrison (+, −, Fill, Empty), gate doors, field soil and modes, smokehouse, workers (−, +, Auto, Pause, Same for all), status and production cycle bar, residents, road warning, Repair and Upgrade sections with costs (short resources in red), Demolish with the refund.
 - [ ] Rally point, research at the Library, manor, bishop, fief, supply, upgrade gains table, design options, crossbowmen on walls, wall tools, roads panel, embassy.

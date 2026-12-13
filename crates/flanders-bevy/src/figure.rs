@@ -1,17 +1,35 @@
 //! Articulated people, as the browser's `Crowd` (render/crowd.ts): a figure is a root entity with
 //! a joint hierarchy under it (pelvis and thighs, shins; torso, head and hat; upper arms,
-//! forearms and the tool in the right hand). Every frame the caller hands the plugin a list of
-//! [`Draw`]s; each is shown by one pooled figure, whose joints are turned by the same gait and
-//! poses as the browser's, so feet never slide and fast walkers take longer strides. Bevy
-//! batches the parts that share a mesh and a colour into one draw.
+//! forearms, the tool in the right hand and a shield on the left; a horse under a rider). Every
+//! frame the villagers and the soldiers hand the plugin a list of [`Draw`]s; each is shown by
+//! one pooled figure, whose joints are turned by the same gait and poses as the browser's, so feet
+//! never slide and fast walkers take longer strides. Bevy batches the parts that share a mesh and
+//! a material into one draw.
+//!
+//! Clothes, hose, leather and iron have their own surfaces. Low and Medium weave a small cloth
+//! texture into the clothes, as the browser's 'linen'. High and Ultra use Poly Haven's CC0
+//! photo-scanned linen, wool, leather and metal (`web/tools/bevy-textures.mjs` puts them in
+//! `assets/textures/figure-*`): albedo, normal and occlusion/roughness/metal maps. Each albedo is
+//! turned to a neutral grey on average first, so it adds the weave and wear while each person
+//! keeps the colours they wear.
 
 use std::collections::HashMap;
 
 use bevy::{
     asset::RenderAssetUsages,
+    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
+    math::Affine2,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
+
+use crate::{
+    building_textures::{Kind, mipmapped_at},
+    graphics::Quality,
+    pbr_textures::{AssetDirectory, mean_linear, recolour},
+    scene::Graphics,
 };
 
 /// The storybook proportions of the browser's figures: a big head on a slightly rounder body.
@@ -21,6 +39,19 @@ const TORSO_ROUND: f32 = 1.12;
 const WOOD: u32 = 0x6b4a2e;
 const IRON: u32 = 0xaab0b8;
 const DARK: u32 = 0x3a3a40;
+const LEATHER: u32 = 0x5a3b22;
+const HORSE_COAT: u32 = 0x896044;
+const HORSE_HIP: f32 = 0.83;
+/// Where a horse's legs hang from its body (x, z), and each gait's phase per leg.
+const HORSE_LEGS: [(f32, f32); 4] = [(0.16, 0.45), (-0.16, 0.45), (0.16, -0.45), (-0.16, -0.45)];
+const GALLOP: [f32; 4] = [0.0, 0.25, 2.3, 2.55];
+const TROT: [f32; 4] = [0.0, std::f32::consts::PI, std::f32::consts::PI, 0.0];
+const WALK: [f32; 4] = [
+    0.0,
+    std::f32::consts::PI,
+    std::f32::consts::FRAC_PI_2,
+    std::f32::consts::PI * 1.5,
+];
 
 pub(crate) mod hat {
     pub const STRAW: u8 = 0;
@@ -28,6 +59,7 @@ pub(crate) mod hat {
     pub const CAP: u8 = 2;
     pub const HELM: u8 = 3;
     pub const KETTLE: u8 = 4;
+    pub const GREAT: u8 = 5;
     pub const COIF: u8 = 6;
     pub const BANDIT: u8 = 7;
 }
@@ -37,14 +69,31 @@ pub(crate) mod tool {
     pub const PICK: u8 = 2;
     pub const HAMMER: u8 = 3;
     pub const FORK: u8 = 4;
+    pub const SPEAR: u8 = 5;
+    pub const BOW: u8 = 6;
+    pub const SWORD: u8 = 7;
     pub const STAFF: u8 = 8;
     pub const BUCKET: u8 = 10;
+    pub const CLUB: u8 = 11;
     pub const HOE: u8 = 12;
-    pub const BOW: u8 = 6;
+    pub const CROSSBOW: u8 = 13;
 }
 
-const TOOL_ROT: [f32; 13] = [
-    0.0, -0.2, -0.2, -0.3, -0.1, -0.15, 0.0, -0.9, -0.1, -0.2, 0.0, -0.3, 0.0,
+const TOOL_ROT: [f32; 14] = [
+    0.0, -0.2, -0.2, -0.3, -0.1, -0.15, 0.0, -0.9, -0.1, -0.2, 0.0, -0.3, 0.0, 0.0,
+];
+
+/// What each hat is made of (straw, hood, feathered cap, helmet, kettle hat, great helm, coif,
+/// skullcap).
+const HAT_SURFACES: [Surface; 8] = [
+    Surface::Plain,
+    Surface::Wool,
+    Surface::Wool,
+    Surface::Iron,
+    Surface::Iron,
+    Surface::Iron,
+    Surface::Linen,
+    Surface::Wool,
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,7 +116,7 @@ pub(crate) struct Draw {
     pub speed: f32,
     pub look: Look,
     pub scale: f32,
-    /// 0..1 of a swing still to come (a bucket thrown), or none.
+    /// 0..1 of a swing still to come (a blow struck, a bucket thrown), or none.
     pub swing: Option<f32>,
 }
 
@@ -81,23 +130,331 @@ pub(crate) struct Look {
     /// 0 for empty hands.
     pub tool: u8,
     pub dress: bool,
+    /// Mail or plate: the body and arms are iron.
+    pub armor: bool,
+    /// A shield on the left arm: round (0) or kite (1), and its colour.
+    pub shield: Option<(u8, u32)>,
+    /// Riding a horse.
+    pub mounted: bool,
 }
 
-/// The people to draw this frame, filled by whoever moves them (see villagers.rs).
+/// The people to draw this frame, filled by whoever moves them (villagers.rs and the soldiers
+/// in session.rs).
 #[derive(Resource, Default)]
 pub(crate) struct Crowd {
     pub people: Vec<Draw>,
 }
+
+/// The systems that fill the crowd each frame run in this set; the figures are posed after it.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FillCrowd;
 
 pub(crate) struct FigurePlugin;
 
 impl Plugin for FigurePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Crowd>()
-            .add_systems(Startup, prepare)
-            .add_systems(PostUpdate, pose.before(TransformSystems::Propagate));
+            .init_resource::<FigureTextures>()
+            .add_systems(Startup, (prepare, load_photos))
+            .add_systems(First, |mut crowd: ResMut<Crowd>| crowd.people.clear())
+            .add_systems(
+                PostUpdate,
+                (texture_figures, pose)
+                    .chain()
+                    .before(TransformSystems::Propagate),
+            );
     }
 }
+
+// ---- surfaces ---------------------------------------------------------------------------------
+
+/// What a part is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Surface {
+    /// Skin, straw and wood: vertex colours only.
+    Plain,
+    Linen,
+    Wool,
+    Leather,
+    Iron,
+}
+
+impl Surface {
+    /// Its photo set (High and Ultra), in the order of `PHOTO_SETS`.
+    fn photo(self) -> Option<usize> {
+        match self {
+            Surface::Plain => None,
+            Surface::Linen => Some(0),
+            Surface::Wool => Some(1),
+            Surface::Leather => Some(2),
+            Surface::Iron => Some(3),
+        }
+    }
+    /// How many times its texture repeats over a metre of the figure.
+    fn repeats(self) -> f32 {
+        match self {
+            Surface::Plain => 1.0,
+            Surface::Linen => 2.2,
+            Surface::Wool => 1.6,
+            Surface::Leather => 1.2,
+            Surface::Iron => 1.0,
+        }
+    }
+}
+
+pub(crate) const PHOTO_SETS: [&str; 4] = [
+    "figure-linen",
+    "figure-wool",
+    "figure-leather",
+    "figure-iron",
+];
+
+/// The average brightness (linear) the textures are brought to; the colours are raised by as
+/// much, so a textured part keeps its colour on average.
+const MEAN: f32 = 0.6;
+
+#[derive(Resource, Default)]
+struct FigureTextures {
+    /// A small woven texture for the clothes on Low and Medium.
+    weave: Option<Handle<Image>>,
+    /// The photo sets as loaded (albedo, normal, arm), if they are on disk.
+    sources: Option<Vec<[Handle<Image>; 3]>>,
+    /// The processed photo sets by edge length.
+    ready: HashMap<u32, Vec<[Handle<Image>; 3]>>,
+    /// What the materials use now: the edge length of the photo sets, or none for the weave.
+    applied: Option<Option<u32>>,
+}
+
+fn load_photos(
+    server: Res<AssetServer>,
+    directory: Option<Res<AssetDirectory>>,
+    graphics: Res<Graphics>,
+    mut textures: ResMut<FigureTextures>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    textures.weave = Some(images.add(weave()));
+    let Some(directory) = directory else { return };
+    if graphics.software {
+        return;
+    }
+    let maps = ["albedo", "normal", "arm"];
+    let found = PHOTO_SETS.iter().all(|set| {
+        maps.iter().all(|map| {
+            directory
+                .0
+                .join("textures")
+                .join(set)
+                .join(format!("{map}.jpg"))
+                .is_file()
+        })
+    });
+    if !found {
+        return;
+    }
+    textures.sources = Some(
+        PHOTO_SETS
+            .iter()
+            .map(|set| {
+                maps.map(|map| {
+                    let srgb = map == "albedo";
+                    server
+                        .load_builder()
+                        .with_settings(move |settings: &mut ImageLoaderSettings| {
+                            settings.is_srgb = srgb;
+                            settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                        })
+                        .load(format!("textures/{set}/{map}.jpg"))
+                })
+            })
+            .collect(),
+    );
+}
+
+fn repeating(image: &mut Image) {
+    let mut sampler = ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    };
+    sampler.set_anisotropic_filter(16);
+    image.sampler = ImageSampler::Descriptor(sampler);
+}
+
+/// A plain weave of coarse thread, 64 pixels square (eight threads each way), its brightness
+/// `MEAN` on average.
+fn weave() -> Image {
+    const SIZE: usize = 64;
+    let mut values = vec![0.0f32; SIZE * SIZE];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (cx, cy) = (x / 8, y / 8);
+            let (fx, fy) = ((x % 8) as f32 + 0.5, (y % 8) as f32 + 0.5);
+            // which thread is on top here: warp and weft take turns
+            let warp = (cx + cy) % 2 == 0;
+            let across = if warp { fx } else { fy } / 8.0;
+            let along = if warp { fy } else { fx } / 8.0;
+            let thread = (std::f32::consts::PI * across).sin();
+            let dip = 0.82 + 0.18 * (std::f32::consts::PI * along).sin();
+            let noise = ((x as f32 * 12.9898 + y as f32 * 78.233).sin() * 43758.547).fract() * 0.08;
+            values[y * SIZE + x] = 0.35 + 0.55 * thread * dip + noise;
+        }
+    }
+    let mean = values.iter().sum::<f32>() / values.len() as f32;
+    let data: Vec<u8> = values
+        .iter()
+        .flat_map(|v| {
+            let c = Color::LinearRgba(LinearRgba::gray((v * MEAN / mean).min(1.0))).to_srgba();
+            let g = (c.red * 255.0).round() as u8;
+            [g, g, g, 255]
+        })
+        .collect();
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE as u32,
+            height: SIZE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mipmapped_at(&mut image, Kind::Colour, SIZE as u32);
+    repeating(&mut image);
+    image
+}
+
+/// The edge length of the photo sets for a preset, or none for the woven look.
+fn photo_size(quality: Quality, graphics: &Graphics) -> Option<u32> {
+    match quality {
+        _ if graphics.software => None,
+        Quality::High => Some(512),
+        Quality::Ultra => Some(1024),
+        Quality::Low | Quality::Medium => None,
+    }
+}
+
+/// The textures a material is made with now.
+#[derive(Clone, Default)]
+struct InUse {
+    weave: Option<Handle<Image>>,
+    photos: Option<Vec<[Handle<Image>; 3]>>,
+}
+
+fn material(hex: u32, surface: Surface, textures: &InUse) -> StandardMaterial {
+    let colour = rgb(hex).to_linear();
+    let mut m = StandardMaterial {
+        base_color: Color::LinearRgba(colour),
+        perceptual_roughness: 0.85,
+        metallic: 0.05,
+        reflectance: 0.3,
+        uv_transform: Affine2::from_scale(Vec2::splat(surface.repeats())),
+        ..default()
+    };
+    if surface == Surface::Iron {
+        m.metallic = 0.6;
+        m.perceptual_roughness = 0.45;
+        m.reflectance = 0.5;
+    }
+    if surface == Surface::Leather {
+        m.perceptual_roughness = 0.7;
+    }
+    let raised = |c: LinearRgba| {
+        Color::LinearRgba(LinearRgba::rgb(c.red / MEAN, c.green / MEAN, c.blue / MEAN))
+    };
+    if let (Some(set), Some(photos)) = (surface.photo(), textures.photos.as_ref()) {
+        let [albedo, normal, arm] = photos[set].clone();
+        m.base_color = raised(colour);
+        m.base_color_texture = Some(albedo);
+        m.normal_map_texture = Some(normal);
+        m.metallic_roughness_texture = Some(arm.clone());
+        m.occlusion_texture = Some(arm);
+        m.perceptual_roughness = 1.0;
+        m.metallic = if surface == Surface::Iron { 1.0 } else { 0.0 };
+    } else if matches!(surface, Surface::Linen | Surface::Wool)
+        && let Some(weave) = &textures.weave
+    {
+        m.base_color = raised(colour);
+        m.base_color_texture = Some(weave.clone());
+        if surface == Surface::Wool {
+            m.uv_transform = Affine2::from_scale(Vec2::splat(surface.repeats() * 2.5));
+        } else {
+            m.uv_transform = Affine2::from_scale(Vec2::splat(surface.repeats() * 3.0));
+        }
+    }
+    m
+}
+
+/// Brings the photo sets to the preset's size when they are loaded, and gives every figure
+/// material the textures of the preset.
+fn texture_figures(
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    mut textures: ResMut<FigureTextures>,
+    parts: Option<ResMut<Parts>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(mut parts) = parts else { return };
+    let size = photo_size(*quality, &graphics);
+    if let (Some(size), Some(sources)) = (size, textures.sources.clone())
+        && !textures.ready.contains_key(&size)
+    {
+        let loaded: Option<Vec<[Image; 3]>> = sources
+            .iter()
+            .map(|set| {
+                Some([
+                    images.get(&set[0])?.clone(),
+                    images.get(&set[1])?.clone(),
+                    images.get(&set[2])?.clone(),
+                ])
+            })
+            .collect();
+        if let Some(loaded) = loaded {
+            let mut processed = Vec::new();
+            for [mut albedo, mut normal, mut arm] in loaded {
+                if let Some(mean) = mean_linear(&albedo) {
+                    recolour(&mut albedo, Vec3::splat(MEAN) / mean.max(Vec3::splat(1e-4)));
+                }
+                let mut ok = true;
+                for (image, kind) in [
+                    (&mut albedo, Kind::Colour),
+                    (&mut normal, Kind::Normal),
+                    (&mut arm, Kind::Data),
+                ] {
+                    ok &= mipmapped_at(image, kind, size);
+                    repeating(image);
+                    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                }
+                if !ok {
+                    warn!("Could not prepare the figures' photo textures");
+                    textures.sources = None;
+                    return;
+                }
+                processed.push([images.add(albedo), images.add(normal), images.add(arm)]);
+            }
+            info!("Prepared the figures' photo textures at {size} pixels");
+            textures.ready.insert(size, processed);
+        }
+    }
+    let using = size.filter(|s| textures.ready.contains_key(s));
+    if textures.applied == Some(using) && parts.using.weave.is_some() {
+        return;
+    }
+    textures.applied = Some(using);
+    parts.using = InUse {
+        weave: textures.weave.clone(),
+        photos: using.and_then(|s| textures.ready.get(&s).cloned()),
+    };
+    let using = parts.using.clone();
+    for (&(hex, surface), handle) in &parts.materials {
+        if let Some(mut m) = materials.get_mut(handle) {
+            *m = material(hex, surface, &using);
+        }
+    }
+}
+
+// ---- the parts --------------------------------------------------------------------------------
 
 #[derive(Resource)]
 struct Parts {
@@ -108,32 +465,27 @@ struct Parts {
     upper_arm: Handle<Mesh>,
     fore: Handle<Mesh>,
     dress: Handle<Mesh>,
+    horse: Handle<Mesh>,
+    horse_leg: Handle<Mesh>,
     hats: Vec<Handle<Mesh>>,
     tools: Vec<Handle<Mesh>>,
-    plain: Handle<StandardMaterial>,
-    tinted: HashMap<u32, Handle<StandardMaterial>>,
+    shields: Vec<Handle<Mesh>>,
+    materials: HashMap<(u32, Surface), Handle<StandardMaterial>>,
+    using: InUse,
 }
 
 impl Parts {
-    fn tint(
+    fn material(
         &mut self,
         materials: &mut Assets<StandardMaterial>,
         hex: u32,
+        surface: Surface,
     ) -> Handle<StandardMaterial> {
-        self.tinted
-            .entry(hex)
-            .or_insert_with(|| materials.add(cloth(hex)))
+        let using = &self.using;
+        self.materials
+            .entry((hex, surface))
+            .or_insert_with(|| materials.add(material(hex, surface, using)))
             .clone()
-    }
-}
-
-fn cloth(hex: u32) -> StandardMaterial {
-    StandardMaterial {
-        base_color: rgb(hex),
-        perceptual_roughness: 0.85,
-        metallic: 0.05,
-        reflectance: 0.3,
-        ..default()
     }
 }
 
@@ -155,44 +507,55 @@ struct Figure {
     arm: [Entity; 2],
     fore: [Entity; 2],
     tool: Entity,
+    shield: Entity,
+    horse: Entity,
+    horse_legs: [Entity; 4],
 }
 
-fn prepare(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
+fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
     let head_frame = |g: Geo| g.scaled(Vec3::splat(HEAD_SCALE)).moved(Vec3::Y * HEAD_LIFT);
-    let hats = hats()
-        .into_iter()
-        .map(|g| meshes.add(head_frame(g).mesh()))
-        .collect();
-    let tools = tools().into_iter().map(|g| meshes.add(g.mesh())).collect();
+    let mut add = |g: Geo| meshes.add(g.mesh());
+    let hats = hats().into_iter().map(|g| add(head_frame(g))).collect();
+    let tools = tools().into_iter().map(&mut add).collect();
+    let shields = shields().into_iter().map(&mut add).collect();
     commands.insert_resource(Parts {
-        torso: meshes.add(torso().mesh()),
-        head: meshes.add(head().mesh()),
-        thigh: meshes.add(Geo::boxed(Vec3::new(0.17, 0.4, 0.19), 0xffffff, Vec3::Y * -0.2).mesh()),
-        shin: meshes.add(
-            Geo::boxed(Vec3::new(0.15, 0.38, 0.17), 0xffffff, Vec3::Y * -0.19)
-                .with(Geo::boxed(
-                    Vec3::new(0.14, 0.09, 0.27),
-                    0x2a2018,
-                    Vec3::new(0.0, -0.36, 0.05),
-                ))
-                .mesh(),
+        torso: add(torso()),
+        head: add(head()),
+        thigh: add(Geo::boxed(
+            Vec3::new(0.17, 0.4, 0.19),
+            0xffffff,
+            Vec3::Y * -0.2,
+        )),
+        shin: add(
+            Geo::boxed(Vec3::new(0.15, 0.38, 0.17), 0xffffff, Vec3::Y * -0.19).with(Geo::boxed(
+                Vec3::new(0.14, 0.09, 0.27),
+                0x2a2018,
+                Vec3::new(0.0, -0.36, 0.05),
+            )),
         ),
-        upper_arm: meshes
-            .add(Geo::boxed(Vec3::new(0.12, 0.29, 0.13), 0xffffff, Vec3::Y * -0.145).mesh()),
-        fore: meshes.add(
+        upper_arm: add(Geo::boxed(
+            Vec3::new(0.12, 0.29, 0.13),
+            0xffffff,
+            Vec3::Y * -0.145,
+        )),
+        fore: add(
             Geo::boxed(Vec3::new(0.105, 0.28, 0.115), 0xffffff, Vec3::Y * -0.14)
-                .with(Geo::sphere(0.06, 6, 5, 0xffffff).moved(Vec3::Y * -0.3))
-                .mesh(),
+                .with(Geo::sphere(0.06, 6, 5, 0xffffff).moved(Vec3::Y * -0.3)),
         ),
-        dress: meshes.add(dress().mesh()),
+        dress: add(dress()),
+        horse: add(horse()),
+        horse_leg: add(Geo::cylinder(0.069, 0.038, HORSE_HIP, 6, 0xe8d9c0)
+            .moved(Vec3::Y * (-HORSE_HIP / 2.0))
+            .with(Geo::boxed(
+                Vec3::new(0.116, 0.09, 0.16),
+                0x4a4037,
+                Vec3::new(0.0, -HORSE_HIP + 0.045, 0.026),
+            ))),
         hats,
         tools,
-        plain: materials.add(cloth(0xffffff)),
-        tinted: HashMap::new(),
+        shields,
+        materials: HashMap::new(),
+        using: InUse::default(),
     });
 }
 
@@ -219,9 +582,13 @@ struct Rig {
     arm: [Transform; 2],
     fore: [Transform; 2],
     tool: Transform,
+    shield: Transform,
+    horse: Transform,
+    horse_legs: [Transform; 4],
 }
 
 fn rig(d: &Draw) -> Rig {
+    use std::f32::consts::{FRAC_PI_2, PI};
     let (phase, speed) = (d.phase, d.speed);
     let walk = d.pose == Pose::Walk;
     let fast = (speed / 4.0).clamp(0.0, 1.3);
@@ -249,10 +616,69 @@ fn rig(d: &Draw) -> Rig {
     } else {
         0.0
     };
+    let mounted = d.look.mounted;
+    let lift = if mounted { 0.6 } else { 0.0 };
 
-    let root = Transform::from_translation(d.at)
+    let root = Transform::from_translation(d.at + Vec3::Y * lift * d.scale)
         .with_rotation(Quat::from_rotation_y(d.yaw))
         .with_scale(Vec3::splat(d.scale));
+    // the horse under a rider: it bobs and pitches with its gait
+    let (gallop, trot) = (speed > 5.0, speed > 2.2);
+    let horse_bob = if walk {
+        (phase * if gallop { 1.0 } else { 2.0 }).sin().abs()
+            * if gallop {
+                0.14
+            } else if trot {
+                0.06
+            } else {
+                0.03
+            }
+    } else {
+        0.0
+    };
+    let horse = joint(
+        0.0,
+        -lift + horse_bob,
+        0.0,
+        if walk {
+            phase.sin() * if gallop { 0.07 } else { 0.03 }
+        } else {
+            0.0
+        },
+        0.0,
+        0.0,
+    )
+    .with_scale(Vec3::splat(1.05));
+    let offsets = if gallop {
+        GALLOP
+    } else if trot {
+        TROT
+    } else {
+        WALK
+    };
+    let amplitude = if walk {
+        if gallop {
+            0.95
+        } else if trot {
+            0.6
+        } else {
+            0.42
+        }
+    } else {
+        0.0
+    };
+    let horse_legs = std::array::from_fn(|k| {
+        let (x, z) = HORSE_LEGS[k];
+        joint(
+            x,
+            HORSE_HIP,
+            z,
+            -(amplitude * (phase + offsets[k]).sin()),
+            0.0,
+            0.0,
+        )
+    });
+
     let hip = 0.8;
     let pelvis = joint(0.0, hip + bob, 0.0, 0.0, 0.0, -twist * 0.6);
     let torso = joint(0.0, hip + bob + idle * 0.012, 0.0, lean, twist, 0.0);
@@ -275,7 +701,9 @@ fn rig(d: &Draw) -> Rig {
 
     // legs: the thigh swings at the hip, the shin folds at the knee
     let knee = (0.45 + 0.22 * speed).clamp(0.4, 1.5);
-    let (fl, fr, kl, kr) = if walk {
+    let (fl, fr, kl, kr) = if mounted {
+        (1.15, 1.15, 1.25, 1.25)
+    } else if walk {
         (
             stride * s,
             -stride * s,
@@ -288,7 +716,13 @@ fn rig(d: &Draw) -> Rig {
         let w = (phase * 0.35).sin() * 0.05;
         (w, -w, 0.04, 0.04 + positive((phase * 0.35).sin()) * 0.06)
     };
-    let spread = if d.pose == Pose::Fight { 0.08 } else { 0.0 };
+    let spread = if mounted {
+        0.25
+    } else if d.pose == Pose::Fight {
+        0.08
+    } else {
+        0.0
+    };
     let thigh = [
         joint(0.11, 0.0, 0.0, -fl, 0.0, spread),
         joint(-0.11, 0.0, 0.0, -fr, 0.0, -spread),
@@ -300,6 +734,11 @@ fn rig(d: &Draw) -> Rig {
 
     // arms swing opposite to the leg on the same side; elbows flex
     let t = d.look.tool;
+    let swing = if d.pose == Pose::Fight {
+        d.swing.unwrap_or(0.0)
+    } else {
+        0.0
+    };
     let mut ur = stride * 0.85 * s;
     let mut ul = -stride * 0.85 * s;
     let mut er = -(0.2 + 0.1 * speed + 0.3 * positive(ur));
@@ -319,9 +758,11 @@ fn rig(d: &Draw) -> Rig {
             el = -0.6;
         }
         Pose::Fight => {
-            let sw = d.swing.unwrap_or(0.0);
-            if sw > 0.0 {
-                let k = ((1.0 - sw) * std::f32::consts::FRAC_PI_2).sin();
+            if t == tool::SPEAR {
+                ur = 0.68 + 0.60 * (swing * PI).sin();
+                er = -0.48;
+            } else if swing > 0.0 {
+                let k = ((1.0 - swing) * FRAC_PI_2).sin();
                 ur = 2.4 - 2.3 * k;
                 er = -0.9 * (1.0 - k);
             } else {
@@ -333,7 +774,7 @@ fn rig(d: &Draw) -> Rig {
         }
         Pose::Walk => {}
     }
-    if (t == tool::FORK || t == tool::STAFF) && d.pose != Pose::Fight {
+    if (t == tool::SPEAR || t == tool::FORK || t == tool::STAFF) && d.pose != Pose::Fight {
         ur = 0.25;
         er = -0.9;
     }
@@ -343,27 +784,56 @@ fn rig(d: &Draw) -> Rig {
         er = -0.1;
         el = -0.1;
     }
+    if t == tool::CROSSBOW {
+        if walk {
+            // shouldered on the march
+            (ur, er, ul, el) = (0.5, -1.0, 0.35, -0.9);
+        } else {
+            // levelled
+            (ur, er, ul, el) = (1.3, -0.15, 1.25, -0.4);
+        }
+    }
     if t == tool::BUCKET && d.pose != Pose::Fight {
         ur = 0.75;
         er = -0.85;
         ul = 0.35;
         el = -0.5;
     }
-    let wrist = if t == tool::HOE {
-        ur - er
-            + if d.pose == Pose::Work {
-                2.3 + 0.26 * (phase * 6.0).sin()
-            } else {
-                0.28
-            }
-    } else {
-        TOOL_ROT[usize::from(t)]
-            + match t {
-                tool::AXE => -0.6,
-                tool::FORK => -0.9,
-                tool::BOW => -1.2,
-                _ => 0.0,
-            }
+    let wrist = match t {
+        tool::SPEAR => {
+            ur - er
+                + if d.pose == Pose::Fight {
+                    1.25 + 0.30 * (swing * PI).sin()
+                } else {
+                    0.18
+                }
+        }
+        tool::SWORD => {
+            ur - er
+                + if swing > 0.0 {
+                    1.85 - 2.5 * swing
+                } else {
+                    0.32
+                }
+        }
+        tool::HOE => {
+            ur - er
+                + if d.pose == Pose::Work {
+                    2.3 + 0.26 * (phase * 6.0).sin()
+                } else {
+                    0.28
+                }
+        }
+        tool::CROSSBOW => ur - er + if walk { 0.25 } else { 1.57 },
+        _ => {
+            TOOL_ROT[usize::from(t).min(TOOL_ROT.len() - 1)]
+                + match t {
+                    tool::AXE | tool::CLUB => -0.6,
+                    tool::FORK => -0.9,
+                    tool::BOW => -1.2,
+                    _ => 0.0,
+                }
+        }
     };
     let arm_y = 0.56;
     Rig {
@@ -382,19 +852,22 @@ fn rig(d: &Draw) -> Rig {
             joint(0.0, -0.29, 0.0, el, 0.0, 0.0),
         ],
         tool: joint(0.0, -0.3, 0.04, wrist, 0.0, 0.0),
+        shield: Transform::from_xyz(-0.08, -0.12, 0.2),
+        horse,
+        horse_legs,
     }
 }
 
 // ---- the pool ---------------------------------------------------------------------------------
 
-#[derive(Component)]
-struct Joint;
-
 fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
     let mut part = |mesh: Option<&Handle<Mesh>>, shadow: bool| {
-        let mut e = commands.spawn((Joint, Transform::default(), Visibility::Inherited));
+        let mut e = commands.spawn((Transform::default(), Visibility::Inherited));
         if let Some(mesh) = mesh {
-            e.insert((Mesh3d(mesh.clone()), MeshMaterial3d(parts.plain.clone())));
+            e.insert((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d::<StandardMaterial>::default(),
+            ));
         }
         if !shadow {
             e.insert(NotShadowCaster);
@@ -423,15 +896,19 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
         part(Some(&parts.fore), false),
     ];
     let tool = part(Some(&parts.tools[0]), false);
-    commands.entity(hat).insert(Transform::IDENTITY);
+    let shield = part(Some(&parts.shields[0]), true);
+    let horse = part(Some(&parts.horse), true);
+    let horse_legs = std::array::from_fn(|_| part(Some(&parts.horse_leg), false));
     commands.entity(head).add_child(hat);
     commands.entity(torso).add_children(&[head, arm[0], arm[1]]);
     commands.entity(arm[0]).add_child(fore[0]);
     commands.entity(arm[1]).add_child(fore[1]);
     commands.entity(fore[0]).add_child(tool);
+    commands.entity(fore[1]).add_child(shield);
     commands.entity(thigh[0]).add_child(shin[0]);
     commands.entity(thigh[1]).add_child(shin[1]);
     commands.entity(pelvis).add_children(&thigh);
+    commands.entity(horse).add_children(&horse_legs);
     commands
         .spawn((
             Name::new("Person"),
@@ -449,9 +926,12 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
                 arm,
                 fore,
                 tool,
+                shield,
+                horse,
+                horse_legs,
             },
         ))
-        .add_children(&[pelvis, torso, dress])
+        .add_children(&[pelvis, torso, dress, horse])
         .id()
 }
 
@@ -461,7 +941,7 @@ fn pose(
     crowd: Res<Crowd>,
     parts: Option<ResMut<Parts>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut figures: Query<(Entity, &mut Figure)>,
+    mut figures: Query<&mut Figure>,
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     mut looks: Query<(&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
@@ -476,7 +956,7 @@ fn pose(
         pool.push(figure);
     }
     for (index, &entity) in pool.iter().enumerate() {
-        let Ok((_, mut figure)) = figures.get_mut(entity) else {
+        let Ok(mut figure) = figures.get_mut(entity) else {
             continue;
         };
         let Some(draw) = crowd.people.get(index) else {
@@ -510,11 +990,18 @@ fn pose(
         set(figure.torso, rig.torso);
         set(figure.head, rig.head);
         set(figure.tool, rig.tool);
+        set(figure.shield, rig.shield);
         for side in 0..2 {
             set(figure.thigh[side], rig.thigh[side]);
             set(figure.shin[side], rig.shin[side]);
             set(figure.arm[side], rig.arm[side]);
             set(figure.fore[side], rig.fore[side]);
+        }
+        if draw.look.mounted {
+            set(figure.horse, rig.horse);
+            for k in 0..4 {
+                set(figure.horse_legs[k], rig.horse_legs[k]);
+            }
         }
     }
 }
@@ -527,17 +1014,45 @@ fn dress_figure(
     meshes: &mut Query<(&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
     visibility: &mut Query<&mut Visibility>,
 ) {
-    let body = parts.tint(materials, look.body);
-    let legs = parts.tint(materials, look.legs);
-    let skin = parts.tint(materials, look.skin);
+    let clothes = if look.armor {
+        Surface::Iron
+    } else {
+        Surface::Linen
+    };
+    let body = parts.material(materials, look.body, clothes);
+    let skirt = parts.material(materials, look.body, Surface::Linen);
+    let legs = parts.material(materials, look.legs, Surface::Wool);
+    let skin = parts.material(materials, look.skin, Surface::Plain);
+    let hat = look.hat.map(|h| {
+        let surface = HAT_SURFACES[usize::from(h).min(HAT_SURFACES.len() - 1)];
+        parts.material(materials, 0xffffff, surface)
+    });
+    let wood = parts.material(materials, 0xffffff, Surface::Plain);
+    let shield = look
+        .shield
+        .map(|(_, colour)| parts.material(materials, colour, Surface::Leather));
+    let coat = parts.material(materials, HORSE_COAT, Surface::Leather);
     let mut paint = |e: Entity, material: &Handle<StandardMaterial>| {
-        if let Ok((_, mut m)) = meshes.get_mut(e) {
+        if let Ok((_, mut m)) = meshes.get_mut(e)
+            && m.0 != *material
+        {
             m.0 = material.clone();
         }
     };
     paint(figure.torso, &body);
-    paint(figure.dress, &body);
+    paint(figure.dress, &skirt);
     paint(figure.head, &skin);
+    paint(figure.tool, &wood);
+    if let Some(hat) = &hat {
+        paint(figure.hat, hat);
+    }
+    if let Some(shield) = &shield {
+        paint(figure.shield, shield);
+    }
+    paint(figure.horse, &coat);
+    for leg in figure.horse_legs {
+        paint(leg, &coat);
+    }
     for side in 0..2 {
         paint(figure.thigh[side], &legs);
         paint(figure.shin[side], &legs);
@@ -556,26 +1071,45 @@ fn dress_figure(
     show(figure.dress, look.dress);
     show(figure.hat, look.hat.is_some());
     show(figure.tool, look.tool > 0);
-    if let Some(h) = look.hat
-        && let Ok((mut mesh, _)) = meshes.get_mut(figure.hat)
-    {
-        mesh.0 = parts.hats[usize::from(h).min(parts.hats.len() - 1)].clone();
+    show(figure.shield, look.shield.is_some());
+    show(figure.horse, look.mounted);
+    let mut mesh = |e: Entity, handle: &Handle<Mesh>| {
+        if let Ok((mut m, _)) = meshes.get_mut(e)
+            && m.0 != *handle
+        {
+            m.0 = handle.clone();
+        }
+    };
+    if let Some(h) = look.hat {
+        mesh(
+            figure.hat,
+            &parts.hats[usize::from(h).min(parts.hats.len() - 1)],
+        );
     }
-    if look.tool > 0
-        && let Ok((mut mesh, _)) = meshes.get_mut(figure.tool)
-    {
-        mesh.0 = parts.tools[usize::from(look.tool - 1).min(parts.tools.len() - 1)].clone();
+    if look.tool > 0 {
+        mesh(
+            figure.tool,
+            &parts.tools[usize::from(look.tool - 1).min(parts.tools.len() - 1)],
+        );
+    }
+    if let Some((kind, _)) = look.shield {
+        mesh(
+            figure.shield,
+            &parts.shields[usize::from(kind).min(parts.shields.len() - 1)],
+        );
     }
 }
 
 // ---- geometry ---------------------------------------------------------------------------------
 
-/// A small mesh with vertex colours, built from boxes and lathed shapes as the browser builds its
-/// parts (the colour of a part multiplies the person's colour).
+/// A small mesh with vertex colours and texture coordinates in metres, built from boxes and
+/// lathed shapes as the browser builds its parts (the colour of a part multiplies the person's
+/// colour).
 #[derive(Default, Clone)]
 pub(crate) struct Geo {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
     colours: Vec<[f32; 4]>,
     indices: Vec<u32>,
 }
@@ -591,18 +1125,19 @@ impl Geo {
         let h = size * 0.5;
         let c = linear(hex);
         for (normal, u, v) in [
-            (Vec3::X, Vec3::Y, Vec3::Z),
+            (Vec3::X, Vec3::Z, Vec3::Y),
             (Vec3::NEG_X, Vec3::Z, Vec3::Y),
-            (Vec3::Y, Vec3::Z, Vec3::X),
+            (Vec3::Y, Vec3::X, Vec3::Z),
             (Vec3::NEG_Y, Vec3::X, Vec3::Z),
             (Vec3::Z, Vec3::X, Vec3::Y),
-            (Vec3::NEG_Z, Vec3::Y, Vec3::X),
+            (Vec3::NEG_Z, Vec3::X, Vec3::Y),
         ] {
             let base = g.positions.len() as u32;
             for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 let p = (normal + u * a + v * b) * h + at;
                 g.positions.push(p.to_array());
                 g.normals.push(normal.to_array());
+                g.uvs.push([p.dot(u), -p.dot(v)]);
                 g.colours.push(c);
             }
             g.quad(base, base + 1, base + 2, base + 3, normal);
@@ -611,13 +1146,20 @@ impl Geo {
     }
 
     /// Turns a profile of (radius, height) polylines round the y axis. Each polyline gets its own
-    /// smooth normals, so a cylinder's caps keep a sharp edge.
+    /// smooth normals, so a cylinder's caps keep a sharp edge. The texture wraps round at the
+    /// profile's mean radius and runs up with the height (out from the axis on a flat cap).
     fn lathe(profiles: &[&[(f32, f32)]], segments: u32, hex: u32) -> Self {
         let mut g = Geo::default();
         let c = linear(hex);
+        let all: Vec<f32> = profiles
+            .iter()
+            .flat_map(|p| p.iter().map(|q| q.0))
+            .collect();
+        let around = (all.iter().sum::<f32>() / all.len().max(1) as f32).max(0.02);
         for profile in profiles {
             let base = g.positions.len() as u32;
             let n = profile.len();
+            let flat = profile.iter().all(|q| (q.1 - profile[0].1).abs() < 1e-5);
             for s in 0..=segments {
                 let a = s as f32 / segments as f32 * std::f32::consts::TAU;
                 let (sin, cos) = a.sin_cos();
@@ -630,6 +1172,7 @@ impl Geo {
                     g.positions.push([r * sin, y, r * cos]);
                     g.normals
                         .push(Vec3::new(along.x * sin, along.y, along.x * cos).to_array());
+                    g.uvs.push([a * around, if flat { r } else { -y }]);
                     g.colours.push(c);
                 }
             }
@@ -700,6 +1243,7 @@ impl Geo {
         let base = self.positions.len() as u32;
         self.positions.extend(other.positions);
         self.normals.extend(other.normals);
+        self.uvs.extend(other.uvs);
         self.colours.extend(other.colours);
         self.indices
             .extend(other.indices.into_iter().map(|i| i + base));
@@ -740,17 +1284,24 @@ impl Geo {
         self
     }
 
+    /// The mesh, with tangents for the normal maps.
     pub(crate) fn mesh(self) -> Mesh {
-        let count = self.positions.len();
-        Mesh::new(
+        let mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
+            RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; count])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colours)
-        .with_inserted_indices(Indices::U32(self.indices))
+        .with_inserted_indices(Indices::U32(self.indices));
+        match mesh.clone().with_generated_tangents() {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                warn!("Could not work out a figure part's tangents: {error}");
+                mesh
+            }
+        }
     }
 
     #[cfg(test)]
@@ -840,6 +1391,50 @@ fn dress() -> Geo {
         .shaded(|p| if p.y < 0.15 { 0.54 } else { cloth_folds(p) })
 }
 
+/// A horse (origin on the ground under its middle, facing +z), as crowd.ts horseGeo.
+fn horse() -> Geo {
+    let mut g = Geo::sphere(0.5, 12, 8, 0xffffff)
+        .scaled(Vec3::new(0.59, 0.61, 1.48))
+        .moved(Vec3::Y * 0.94)
+        .shaded(|p| 0.65 + 0.3 * ((p.y - 0.61) * 1.6).clamp(0.0, 1.0) + 0.05 * (p.z * 20.0).cos())
+        .with(
+            Geo::cylinder(0.13, 0.22, 0.65, 7, 0xf5e8d6)
+                .turned(Quat::from_rotation_x(0.47))
+                .moved(Vec3::new(0.0, 1.19, 0.56)),
+        )
+        .with(
+            Geo::sphere(0.21, 8, 6, 0xffffff)
+                .scaled(Vec3::new(0.61, 0.69, 1.24))
+                .turned(Quat::from_rotation_x(0.25))
+                .moved(Vec3::new(0.0, 1.44, 0.85)),
+        )
+        .with(Geo::boxed(
+            Vec3::new(0.12, 0.55, 0.1),
+            0x5e5247,
+            Vec3::new(0.0, 0.88, -0.69),
+        ))
+        .with(Geo::boxed(
+            Vec3::new(0.09, 0.38, 0.16),
+            0x766759,
+            Vec3::new(0.0, 1.39, 0.48),
+        ))
+        .with(Geo::boxed(
+            Vec3::new(0.15, 0.14, 0.11),
+            0xb0a094,
+            Vec3::new(0.0, 1.38, 1.06),
+        ));
+    for side in [-1.0, 1.0] {
+        g = g
+            .with(Geo::cone(0.055, 0.22, 5, 0xdecbbb).moved(Vec3::new(side * 0.08, 1.65, 0.67)))
+            .with(Geo::boxed(
+                Vec3::new(0.028, 0.035, 0.05),
+                0x372c24,
+                Vec3::new(side * 0.109, 1.49, 0.87),
+            ));
+    }
+    g
+}
+
 fn hats() -> Vec<Geo> {
     let cyl = |t, b, h, hex, y| Geo::cylinder(t, b, h, 12, hex).moved(Vec3::Y * y);
     let cone = |r, h, hex, y, z| Geo::cone(r, h, 10, hex).moved(Vec3::new(0.0, y, z));
@@ -885,12 +1480,13 @@ fn tools() -> Vec<Geo> {
     let shaft = |r: f32, h: f32, y: f32| Geo::cylinder(r, r, h, 6, WOOD).moved(Vec3::Y * y);
     let b = |w, h, d, hex, x, y, z| Geo::boxed(Vec3::new(w, h, d), hex, Vec3::new(x, y, z));
     let point = |r, h, x, y| Geo::cone(r, h, 4, IRON).moved(Vec3::new(x, y, 0.0));
+    // a bent stave and its string
     let bow = (0..7).fold(b(0.01, 0.9, 0.01, 0xd8d0b8, 0.0, 0.0, 0.0), |g, k| {
-        let a = (k as f32 / 6.0 - 0.5) * std::f32::consts::PI;
+        let a = (k as f32 / 6.0 - 0.5) * std::f32::consts::PI * 0.9;
         g.with(
-            b(0.04, 0.24, 0.04, WOOD, 0.0, 0.0, 0.0)
-                .turned(Quat::from_rotation_x(a))
-                .moved(Vec3::new(0.0, a.sin() * 0.46, a.cos() * 0.46 - 0.0)),
+            b(0.04, 0.2, 0.04, WOOD, 0.0, 0.0, 0.0)
+                .turned(Quat::from_rotation_x(-a))
+                .moved(Vec3::new(0.0, a.sin() * 0.46, a.cos() * 0.2)),
         )
     });
     vec![
@@ -918,7 +1514,9 @@ fn tools() -> Vec<Geo> {
         // 7 sword
         b(0.073, 0.71, 0.025, 0xd6dae0, 0.0, 0.48, 0.0)
             .with(Geo::cone(0.043, 0.17, 4, 0xd6dae0).moved(Vec3::Y * 0.91))
-            .with(b(0.26, 0.04, 0.055, 0xb49a59, 0.0, 0.1, 0.0)),
+            .with(b(0.26, 0.04, 0.055, 0xb49a59, 0.0, 0.1, 0.0))
+            .with(Geo::cylinder(0.026, 0.026, 0.18, 6, LEATHER))
+            .with(Geo::cylinder(0.042, 0.038, 0.05, 8, IRON).moved(Vec3::Y * -0.12)),
         // 8 staff
         shaft(0.025, 1.7, 0.5).with(Geo::sphere(0.07, 6, 5, 0xc8b070).moved(Vec3::Y * 1.38)),
         // 9 torch
@@ -938,6 +1536,29 @@ fn tools() -> Vec<Geo> {
             .moved(Vec3::Y * 0.5)
             .with(b(0.26, 0.065, 0.24, IRON, 0.0, 1.2, 0.105))
             .with(b(0.07, 0.12, 0.08, DARK, 0.0, 1.17, 0.0)),
+        // 13 crossbow: the stock along the arm, a steel prod across its head, string and bolt
+        b(0.07, 0.82, 0.08, WOOD, 0.0, 0.24, 0.0)
+            .with(b(0.09, 0.2, 0.11, LEATHER, 0.0, -0.1, 0.0))
+            .with(b(0.6, 0.035, 0.035, IRON, 0.0, 0.45, 0.02))
+            .with(b(0.6, 0.012, 0.012, 0xd8d0b8, 0.0, 0.42, 0.0))
+            .with(b(0.025, 0.5, 0.025, 0x6a4a2e, 0.0, 0.5, 0.05))
+            .with(b(0.16, 0.035, 0.035, IRON, 0.0, 0.7, 0.0)),
+    ]
+}
+
+fn shields() -> Vec<Geo> {
+    vec![
+        // 0 round, with an iron boss
+        Geo::cylinder(0.32, 0.32, 0.05, 14, 0xffffff)
+            .turned(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))
+            .with(Geo::sphere(0.07, 6, 5, IRON).moved(Vec3::Z * 0.05)),
+        // 1 kite: a tall board tapering to a point
+        Geo::boxed(Vec3::new(0.52, 0.35, 0.05), 0xffffff, Vec3::Y * 0.125).with(
+            Geo::cone(0.3, 0.45, 4, 0xffffff)
+                .turned(Quat::from_rotation_x(std::f32::consts::PI))
+                .scaled(Vec3::new(1.0, 1.0, 0.12))
+                .moved(Vec3::Y * -0.2),
+        ),
     ]
 }
 
@@ -965,6 +1586,30 @@ mod tests {
     }
 
     #[test]
+    fn a_rider_sits_on_a_horse_standing_on_the_ground() {
+        let mut d = Draw {
+            scale: 1.0,
+            ..default()
+        };
+        d.look.mounted = true;
+        let rig = rig(&d);
+        let horse = rig.root.to_matrix() * rig.horse.to_matrix();
+        let hoof = (horse * rig.horse_legs[0].to_matrix()).transform_point3(Vec3::Y * -HORSE_HIP);
+        assert!(hoof.y.abs() < 0.08, "hooves on the ground: {hoof}");
+        let back = horse.transform_point3(Vec3::Y * horse_geo_top());
+        let seat = (rig.root.to_matrix() * rig.pelvis.to_matrix()).transform_point3(Vec3::ZERO);
+        assert!(
+            (seat.y - back.y).abs() < 0.35,
+            "sits on its back: {seat} {back}"
+        );
+    }
+
+    fn horse_geo_top() -> f32 {
+        // the top of the body (not the head)
+        0.94 + 0.5 * 0.61
+    }
+
+    #[test]
     fn walkers_swing_their_legs_in_turn() {
         let at = |phase: f32| {
             rig(&Draw {
@@ -985,12 +1630,13 @@ mod tests {
     }
 
     #[test]
-    fn shapes_face_outward() {
+    fn shapes_face_outward_and_take_textures() {
         for g in [
             Geo::boxed(Vec3::ONE, 0xffffff, Vec3::ZERO),
             Geo::cylinder(0.5, 0.5, 1.0, 8, 0xffffff),
             Geo::sphere(0.5, 8, 6, 0xffffff),
         ] {
+            assert_eq!(g.uvs.len(), g.positions.len());
             for tri in g.indices.chunks(3) {
                 let p = |i: u32| Vec3::from(g.positions[i as usize]);
                 let n = (p(tri[1]) - p(tri[0])).cross(p(tri[2]) - p(tri[0]));
@@ -1000,5 +1646,25 @@ mod tests {
                 }
             }
         }
+        for g in [torso(), head(), dress(), horse()]
+            .into_iter()
+            .chain(hats())
+            .chain(tools())
+            .chain(shields())
+        {
+            let mesh = g.mesh();
+            assert!(
+                mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(),
+                "every part has tangents for its normal map"
+            );
+        }
+    }
+
+    #[test]
+    fn the_weave_is_a_neutral_grey_of_the_given_brightness() {
+        let image = weave();
+        let mean = mean_linear(&image).expect("an RGBA8 image");
+        assert!((mean.x - MEAN).abs() < 0.05, "{mean}");
+        assert!((mean.x - mean.y).abs() < 1e-3 && (mean.y - mean.z).abs() < 1e-3);
     }
 }

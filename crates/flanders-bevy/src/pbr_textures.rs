@@ -666,7 +666,7 @@ fn linear_to_srgb(value: f32) -> u8 {
 }
 
 /// Average linear colour of the base level of an RGBA8 sRGB image.
-fn mean_linear(image: &Image) -> Option<Vec3> {
+pub(crate) fn mean_linear(image: &Image) -> Option<Vec3> {
     let size = image.texture_descriptor.size;
     let texels = (size.width * size.height) as usize;
     let data = image.data.as_ref()?.get(..texels * 4)?;
@@ -685,7 +685,7 @@ fn mean_linear(image: &Image) -> Option<Vec3> {
 }
 
 /// Multiplies an sRGB image's linear colour by `gain`.
-fn recolour(image: &mut Image, gain: Vec3) {
+pub(crate) fn recolour(image: &mut Image, gain: Vec3) {
     let gain = gain.clamp(Vec3::splat(0.2), Vec3::splat(5.0));
     let tables: [[u8; 256]; 3] = std::array::from_fn(|channel| {
         std::array::from_fn(|code| linear_to_srgb(srgb_to_linear(code as u8) * gain[channel]))

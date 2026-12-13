@@ -1,5 +1,6 @@
 // Downloads the CC0 photo-scanned PBR texture sets that the native game's High
-// and Ultra presets lay over the painted building textures and the ground.
+// and Ultra presets lay over the painted building textures and the ground, and
+// use for the villagers' and soldiers' clothes, leather and iron.
 //
 // Usage: node web/tools/bevy-textures.mjs ASSET_DIRECTORY [1k|2k|4k]
 //
@@ -28,6 +29,11 @@ export const TEXTURE_SETS = {
   'ground-grass': 'sparse_grass',
   'ground-earth': 'brown_mud_02',
   'ground-rock': 'rock_ground',
+  // Villagers and soldiers (figure.rs): their clothes, hose, leather and iron.
+  'figure-linen': 'rough_linen',
+  'figure-wool': 'caban',
+  'figure-leather': 'brown_leather',
+  'figure-iron': 'metal_plate',
 };
 
 const MAPS = { albedo: 'Diffuse', normal: 'nor_gl', arm: 'arm' };

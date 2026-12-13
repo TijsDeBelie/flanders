@@ -109,8 +109,10 @@ pub(crate) struct VillagersPlugin;
 
 impl Plugin for VillagersPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, cart_parts)
-            .add_systems(Update, (walk, draw_carts).chain());
+        app.add_systems(Startup, cart_parts).add_systems(
+            Update,
+            (walk.in_set(crate::figure::FillCrowd), draw_carts).chain(),
+        );
     }
 }
 
@@ -633,6 +635,7 @@ impl People {
                         hat: look.and_then(|l| l.0),
                         tool: look.map_or(0, |l| l.1),
                         dress: woman,
+                        ..Default::default()
                     },
                     scale: 1.0 + (r(4.0) - 0.5) * 0.1,
                     swing: None,
@@ -683,6 +686,7 @@ fn dress(a: &mut Agent, kind: u8) {
             hat,
             tool,
             dress: false,
+            ..Default::default()
         };
         a.scale = 1.0 + (r(9.0) - 0.5) * 0.1;
     } else {
@@ -710,6 +714,7 @@ fn dress(a: &mut Agent, kind: u8) {
             hat,
             tool: 0,
             dress,
+            ..Default::default()
         };
         a.scale = if child {
             0.68
@@ -735,7 +740,6 @@ fn walk(
     mut crowd: ResMut<Crowd>,
     village: Option<ResMut<Village>>,
 ) {
-    crowd.people.clear();
     let Some(session) = session else { return };
     let Some(mut village) = village else {
         commands.insert_resource(Village::default());
