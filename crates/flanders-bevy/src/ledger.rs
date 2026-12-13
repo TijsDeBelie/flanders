@@ -115,6 +115,8 @@ pub(crate) enum Section {
     Flow = 2,
     /// The grain and firewood kept back from automatic spending (Stock pane).
     Reserves = 3,
+    /// The villagers by name, to follow one (Village pane).
+    Villagers = 4,
 }
 #[derive(Component)]
 pub(super) struct SectionBody(Section);
@@ -596,6 +598,7 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
             muted(pane, Figure::Food, "");
             sheet(pane, fonts, Section::Winter, "Winter");
             sheet(pane, fonts, Section::Work, "Workers");
+            sheet(pane, fonts, Section::Villagers, "Villagers");
             subheading(pane, fonts, "Health & death care");
             stats(
                 pane,
@@ -1020,7 +1023,8 @@ pub(super) fn update_sheets(
     mut bodies: Query<(Entity, &SectionBody, &mut Node), Without<Risks>>,
     mut chevrons: Query<(&SectionChevron, &mut Text), Without<Risks>>,
     mut risks: Query<(&mut Text, &mut Node), With<Risks>>,
-    mut seen: Local<[String; 5]>,
+    mut seen: Local<[String; 6]>,
+    roster: Res<crate::villagers::Roster>,
 ) {
     let (Some(session), Some(atlas)) = (session, atlas) else {
         return;
@@ -1032,7 +1036,7 @@ pub(super) fn update_sheets(
     let world = session.world();
     let status = world.steward_status();
     let warnings = crate::village_report::risks(status.first().copied().unwrap_or(0)).join("\n");
-    if seen[4] != warnings {
+    if seen[5] != warnings {
         for (mut text, mut node) in &mut risks {
             node.display = if warnings.is_empty() {
                 Display::None
@@ -1041,7 +1045,7 @@ pub(super) fn update_sheets(
             };
             text.0 = warnings.clone();
         }
-        seen[4] = warnings;
+        seen[5] = warnings;
     }
     for (chevron, mut text) in &mut chevrons {
         let mark = if menu.sections[chevron.0 as usize] {
@@ -1235,6 +1239,38 @@ pub(super) fn update_sheets(
                     ));
                 });
             }
+            Section::Villagers => {
+                let following = roster.following().map(str::to_string);
+                let signature = format!("{:?}{}{following:?}", roster.rows, roster.sheltering);
+                if *slot == signature {
+                    continue;
+                }
+                *slot = signature;
+                let rows: Vec<(u32, String, String)> = roster
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        let work = row.job.map(str::to_string).unwrap_or_else(|| {
+                            if row.kind == 15 {
+                                "Village resident".into()
+                            } else {
+                                menu.definitions
+                                    .iter()
+                                    .find(|definition| definition.id == row.kind)
+                                    .map_or_else(|| "Village resident".into(), |d| d.name.clone())
+                            }
+                        });
+                        (row.id, row.name.clone(), work)
+                    })
+                    .collect();
+                let sheltering = roster.sheltering;
+                commands
+                    .entity(entity)
+                    .despawn_children()
+                    .with_children(|sheet| {
+                        villager_sheet(sheet, &fonts, &rows, sheltering, following.as_deref());
+                    });
+            }
             Section::Work => {
                 let totals = crate::village_report::Totals::parse(&world.staffing_totals());
                 let groups = crate::village_report::groups(&world.staffing_flat());
@@ -1266,6 +1302,120 @@ pub(super) fn update_sheets(
                     });
             }
         }
+    }
+}
+
+/// The villagers by name and trade, each with Follow (ui.ts `renderVillagers`).
+fn villager_sheet(
+    sheet: &mut ChildSpawnerCommands,
+    fonts: &UiFonts,
+    rows: &[(u32, String, String)],
+    sheltering: bool,
+    following: Option<&str>,
+) {
+    if let Some(name) = following {
+        sheet
+            .spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|line| {
+                line.spawn((
+                    Text::new(format!("Following {name}")),
+                    TextFont::from_font_size(14.0),
+                    TextColor(PAPER_INK),
+                    Node {
+                        flex_grow: 1.0,
+                        ..default()
+                    },
+                ));
+                list_button(line, "Stop", Some(Action::Follow(None)));
+            });
+    }
+    let note = if sheltering {
+        "Villagers are sheltering indoors."
+    } else if rows.is_empty() {
+        "No villagers yet."
+    } else {
+        "Follow one with the camera; move the camera to stop."
+    };
+    sheet.spawn((
+        Text::new(note),
+        TextFont::from_font_size(13.0),
+        TextColor(INK_SOFT),
+    ));
+    for (id, name, work) in rows {
+        sheet
+            .spawn((
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(8.0),
+                    padding: UiRect::vertical(Val::Px(3.0)),
+                    border: UiRect::bottom(Val::Px(1.0)),
+                    ..default()
+                },
+                BorderColor::all(Color::srgba_u8(110, 85, 50, 60)),
+            ))
+            .with_children(|line| {
+                line.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    flex_grow: 1.0,
+                    min_width: Val::ZERO,
+                    ..default()
+                })
+                .with_children(|who| {
+                    who.spawn((
+                        Text::new(name.clone()),
+                        TextFont::from_font_size(15.0).with_font(fonts.roman.clone()),
+                        TextColor(PAPER_INK),
+                    ));
+                    who.spawn((
+                        Text::new(work.clone()),
+                        TextFont::from_font_size(12.5),
+                        TextColor(INK_SOFT),
+                    ));
+                });
+                list_button(
+                    line,
+                    "Follow",
+                    (!sheltering).then_some(Action::Follow(Some(*id))),
+                );
+            });
+    }
+}
+
+/// A small paper button in a list; without an action it is faded and does nothing.
+fn list_button(parent: &mut ChildSpawnerCommands, label: &str, action: Option<Action>) {
+    let ink = if action.is_some() {
+        PAPER_INK
+    } else {
+        Color::srgba_u8(56, 40, 26, 110)
+    };
+    let mut button = parent.spawn((
+        Node {
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(PAPER_2),
+        BorderColor::all(ink),
+        children![(
+            Text::new(label),
+            TextFont::from_font_size(13.5),
+            TextColor(ink)
+        )],
+    ));
+    if let Some(action) = action {
+        button.insert((
+            Interaction::None,
+            FocusPolicy::Block,
+            action,
+            PaperStyle,
+            crate::audio::ClickSound,
+        ));
     }
 }
 

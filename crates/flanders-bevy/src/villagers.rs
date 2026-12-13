@@ -199,10 +199,12 @@ pub(crate) struct VillagersPlugin;
 
 impl Plugin for VillagersPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, cart_parts).add_systems(
-            Update,
-            (walk.in_set(crate::figure::FillCrowd), draw_carts).chain(),
-        );
+        app.init_resource::<Roster>()
+            .add_systems(Startup, cart_parts)
+            .add_systems(
+                Update,
+                (walk.in_set(crate::figure::FillCrowd), draw_carts, follow).chain(),
+            );
     }
 }
 
@@ -227,6 +229,9 @@ enum Duty {
 }
 
 struct Agent {
+    /// Who this is (villager_names): the named specialists first, then new ids as people come.
+    id: u32,
+    name: String,
     at: Vec2,
     yaw: f32,
     home: usize,
@@ -283,6 +288,7 @@ struct People {
     bridges: Vec<f32>,
     clock: f32,
     synced: f32,
+    next_id: u32,
 }
 
 impl People {
@@ -365,13 +371,14 @@ impl People {
             }
         }
         let total = MAX.min(world.population() as usize).min(homes.len());
+        let kinds: Vec<u8> = self
+            .layout
+            .chunks_exact(STRIDE)
+            .map(|b| b[0] as u8)
+            .collect();
+        let works = crate::villager_names::workplaces(&works, &kinds, total);
         let roster: Vec<(usize, usize)> = (0..total)
-            .map(|i| {
-                (
-                    homes[(i * 7) % homes.len()],
-                    works.get(i).copied().unwrap_or(0),
-                )
-            })
+            .map(|i| (homes[(i * 7) % homes.len()], works[i]))
             .collect();
         if !layout_changed && roster == self.roster {
             return;
@@ -382,7 +389,18 @@ impl People {
             if i == self.agents.len() {
                 let seed = i as f32 * 1.7 + 3.0;
                 let start = self.spot(home, 1.0);
+                let named = crate::villager_names::NAMED.len() as u32;
+                self.next_id = self.next_id.max(named);
+                let id = if (i as u32) < named {
+                    i as u32
+                } else {
+                    self.next_id += 1;
+                    self.next_id - 1
+                };
+                let hall = self.layout.get(2..4).unwrap_or(&[0.0, 0.0]);
                 self.agents.push(Agent {
+                    id,
+                    name: crate::villager_names::name(id, hall[0], hall[1]),
                     at: start,
                     yaw: 0.0,
                     home,
@@ -1045,6 +1063,38 @@ fn dress(a: &mut Agent, kind: u8) {
 #[derive(Resource, Default)]
 struct Village(People);
 
+/// A villager in the Village pane's list (main.ts `villagers`).
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct RosterRow {
+    pub(crate) id: u32,
+    pub(crate) name: String,
+    /// The workplace's kind (15, the hall, for those without one).
+    pub(crate) kind: u8,
+    pub(crate) job: Option<&'static str>,
+}
+
+/// The villagers by name, and the one the camera follows (main.ts `followVillager`).
+#[derive(Resource, Default)]
+pub(crate) struct Roster {
+    pub(crate) rows: Vec<RosterRow>,
+    pub(crate) sheltering: bool,
+    pub(crate) follow: Option<u32>,
+    /// Where the followed villager stands now (scene coordinates).
+    at: Option<Vec3>,
+    /// Where the camera was last sent: when it is moved elsewhere, the following stops.
+    sent: Option<Vec3>,
+}
+
+impl Roster {
+    pub(crate) fn following(&self) -> Option<&str> {
+        let id = self.follow?;
+        self.rows
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.name.as_str())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk(
     mut commands: Commands,
@@ -1055,6 +1105,7 @@ fn walk(
     mut crowd: ResMut<Crowd>,
     village: Option<ResMut<Village>>,
     mut effects: ResMut<crate::effects::Effects>,
+    mut roster: ResMut<Roster>,
     (mut wildlife, mut volley): (
         ResMut<crate::wildlife::Wildlife>,
         ResMut<crate::projectiles::Volley>,
@@ -1079,9 +1130,30 @@ fn walk(
             .map(|f| (Vec2::new(f[1], f[2]), f[3]))
             .collect();
         people.jobs = jobs(world, &people.places);
+        let rows: Vec<RosterRow> = people
+            .agents
+            .iter()
+            .map(|a| {
+                let kind = people.places.get(a.work).map_or(TOWN_HALL, |p| p.kind);
+                RosterRow {
+                    id: a.id,
+                    name: a.name.clone(),
+                    kind,
+                    job: crate::villager_names::job(a.id, kind),
+                }
+            })
+            .collect();
+        if roster.rows != rows {
+            roster.rows = rows;
+        }
     }
     // villagers shelter indoors during a battle
-    if world.battle_active() {
+    let sheltering = world.battle_active();
+    if roster.sheltering != sheltering {
+        roster.sheltering = sheltering;
+    }
+    if sheltering {
+        roster.at = None;
         return;
     }
     if session.is_running() {
@@ -1110,6 +1182,39 @@ fn walk(
         }
     }
     people.draws(world, scene.ground().origin(), &mut crowd.people);
+    roster.at = roster.follow.and_then(|id| {
+        let a = people.agents.iter().find(|a| a.id == id)?;
+        let at = a.at - origin;
+        Some(Vec3::new(at.x, ground.height(at)?, at.y))
+    });
+}
+
+/// The camera goes along with the followed villager; moving it yourself stops the following.
+fn follow(mut roster: ResMut<Roster>, orbit: Option<Single<&mut crate::camera::Orbit>>) {
+    let Some(mut orbit) = orbit else { return };
+    if roster.follow.is_none() {
+        roster.sent = None;
+        return;
+    }
+    if let Some(sent) = roster.sent
+        && orbit.goal_centre().distance(sent) > 0.5
+    {
+        roster.follow = None;
+        roster.sent = None;
+        return;
+    }
+    match roster.at {
+        Some(at) => {
+            orbit.recenter(at);
+            roster.sent = Some(at);
+        }
+        // gone (moved away, or indoors in a battle): stop
+        None if roster.sent.is_some() => {
+            roster.follow = None;
+            roster.sent = None;
+        }
+        None => {}
+    }
 }
 
 // ---- hand carts -------------------------------------------------------------------------------
@@ -1264,6 +1369,8 @@ mod tests {
             door: None,
         }];
         let mut agent = Agent {
+            id: 0,
+            name: String::new(),
             at: Vec2::ZERO,
             yaw: 0.0,
             home: 0,

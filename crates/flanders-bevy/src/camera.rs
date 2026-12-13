@@ -84,6 +84,11 @@ impl Orbit {
     }
 
     /// Glides the view to a new centre.
+    /// Where the camera is heading.
+    pub(crate) fn goal_centre(&self) -> Vec3 {
+        self.goal.centre
+    }
+
     pub(crate) fn recenter(&mut self, centre: Vec3) {
         self.goal.centre = centre;
     }

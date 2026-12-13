@@ -130,7 +130,7 @@ pub(crate) struct ConstructionMenu {
     /// The pane to go back to when the selection is cleared.
     before_selection: Option<Pane>,
     /// Which sheets of the Village pane are open (`ledger::Section`).
-    sections: [bool; 4],
+    sections: [bool; 5],
     /// The resource the Stock pane's breakdown shows.
     flow_resource: usize,
 }
@@ -268,6 +268,7 @@ impl StartPanel {
             "animals",
             "road",
             "photo",
+            "villagers",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -448,6 +449,10 @@ fn open_start_panel(
             menu.sections[ledger::Section::Work as usize] = true;
             Action::Pane(Pane::Village)
         }
+        28 => {
+            menu.sections[ledger::Section::Villagers as usize] = true;
+            Action::Pane(Pane::Village)
+        }
         14 | 15 => {
             let section = if panel == 14 {
                 ledger::Section::Flow
@@ -479,7 +484,7 @@ impl Plugin for ConstructionPlugin {
             shown: true,
             pane: Pane::Build,
             before_selection: None,
-            sections: [false; 4],
+            sections: [false; 5],
             flow_resource: 10,
         })
         .init_resource::<StartPanel>()
@@ -571,6 +576,8 @@ enum Action {
     FindRuin,
     /// The Military pane's "Open the Library": select the best library and look at it.
     OpenLibrary,
+    /// Follow a villager with the camera (None: stop following).
+    Follow(Option<u32>),
     Repair,
     ToggleGate,
     Workers(WorkerOrder),
@@ -1378,10 +1385,11 @@ fn input(
     scene: Res<WorldScene>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut together: ResMut<crate::together::Together>,
-    (layers, mut confirm, intro): (
+    (layers, mut confirm, intro, mut roster): (
         Res<crate::map_layers::Layers>,
         ResMut<crate::confirm::Confirm>,
         Res<crate::intro::Intro>,
+        ResMut<crate::villagers::Roster>,
     ),
 ) {
     let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
@@ -1556,6 +1564,7 @@ fn input(
             Some(Action::Repair) => session.repair_building(),
             Some(Action::Rebuild) => session.rebuild_ruin(),
             Some(Action::Garrison(order)) => session.set_garrison(*order),
+            Some(Action::Follow(id)) => roster.follow = *id,
             Some(Action::OpenLibrary) => {
                 let Some(at) = session.select_best(51) else {
                     session.tell(
