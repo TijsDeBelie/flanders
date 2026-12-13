@@ -23,7 +23,7 @@ impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Effects>()
             .add_systems(Startup, prepare)
-            .add_systems(Update, (burn, draw).chain());
+            .add_systems(Update, (tag_chimneys, chimneys, burn, draw).chain());
     }
 }
 
@@ -260,6 +260,77 @@ impl Effects {
 
 #[derive(Component)]
 struct Layer(u8);
+
+/// The mouth of a chimney in a building model (an empty node the model export names `smoke`).
+#[derive(Component)]
+struct Chimney;
+
+fn tag_chimneys(mut commands: Commands, named: Query<(Entity, &Name), Added<Name>>) {
+    for (entity, name) in &named {
+        if name.as_str() == "smoke" {
+            commands.entity(entity).insert(Chimney);
+        }
+    }
+}
+
+/// Working buildings near the camera puff smoke from their chimneys a few times a second, a
+/// light grey that leans with the wind (the browser's `Buildings.update`).
+fn chimneys(
+    time: Res<Time>,
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    camera: Option<Single<&Transform, With<Camera3d>>>,
+    chimneys: Query<(&GlobalTransform, &InheritedVisibility), With<Chimney>>,
+    mut effects: ResMut<Effects>,
+    mut since: Local<f32>,
+) {
+    let (Some(session), Some(camera)) = (session, camera) else {
+        return;
+    };
+    *since += time.delta_secs();
+    if *since < 0.28 || chimneys.is_empty() {
+        return;
+    }
+    *since %= 0.28;
+    let origin = scene.ground().origin();
+    let working: Vec<(Vec2, bool)> = session
+        .world()
+        .buildings_flat()
+        .chunks_exact(10)
+        .map(|b| (Vec2::new(b[2], b[3]) - origin, b[6] == 0.0))
+        .collect();
+    let eye = camera.translation.xz();
+    for (at, shown) in &chimneys {
+        let at = at.translation();
+        if !shown.get() || at.xz().distance_squared(eye) > 260.0 * 260.0 {
+            continue;
+        }
+        // the building the chimney belongs to: the nearest centre
+        let works = working
+            .iter()
+            .min_by(|a, b| {
+                a.0.distance_squared(at.xz())
+                    .total_cmp(&b.0.distance_squared(at.xz()))
+            })
+            .is_some_and(|&(centre, on)| on && centre.distance(at.xz()) < 14.0);
+        if !works {
+            continue;
+        }
+        let lean = 0.3 + effects.random() * 0.3;
+        let (jx, jz) = (effects.random() - 0.5, effects.random() - 0.5);
+        let (ox, oz) = (effects.random() - 0.5, effects.random() - 0.5);
+        let up = 0.9 + effects.random() * 0.5;
+        effects.smoke.emit(
+            at + Vec3::new(ox * 0.2, 0.0, oz * 0.2),
+            Vec3::new(WIND.x * lean + jx * 0.15, up, WIND.y * lean + jz * 0.15),
+            5.0,
+            0.8,
+            5.3,
+            [0.62, 0.6, 0.58],
+            0.5,
+        );
+    }
+}
 
 #[derive(Component)]
 struct FireLight;

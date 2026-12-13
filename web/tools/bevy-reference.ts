@@ -28,6 +28,17 @@ function buildingKey(kind: number, tier: number, opts: number, variant: number, 
   return `building-${kind}-${tier}-${opts}-${variant}-${Number(damaged)}${joined ? '-wall' : ''}`;
 }
 
+/** Each chimney's mouth as an empty node named `smoke` (the game keeps them in `userData`, which
+ *  the export clears): the native game puffs smoke from them while the building works. */
+function markChimneys(model: THREE.Object3D) {
+  for (const at of (model.userData.smoke ?? []) as THREE.Vector3[]) {
+    const marker = new THREE.Object3D();
+    marker.name = 'smoke';
+    marker.position.copy(at);
+    model.add(marker);
+  }
+}
+
 function isDamaged(health: Float32Array, index: number) {
   const [hp, max, burning] = health.subarray(index * 3, index * 3 + 3);
   return burning > 0 || (max > 0 && hp < max * 0.4);
@@ -202,6 +213,7 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
     if (!template) {
       template = buildModel(kind, tier, 0xd4af37, variant, options[i], undefined, true, [], 0, inWall);
       if (damaged) setCharred(template, true, variant);
+      markChimneys(template);
       // The game's model objects contain circular animation references outside glTF.
       template.traverse(node => { node.userData = {}; });
       templates.set(key, template);
@@ -248,6 +260,7 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
     scene.name = key;
     const model = buildModel(kind, tier, 0xd4af37, variant, opts, undefined, true, [], 0, joined);
     if (damaged) setCharred(model, true, variant);
+    markChimneys(model);
     model.traverse(node => { node.userData = {}; });
     scene.add(model);
     contents.set(key, scene);
