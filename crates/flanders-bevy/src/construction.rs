@@ -111,6 +111,21 @@ struct Definition {
     jobs: u32,
     #[serde(default)]
     housing: u32,
+    /// The smokehouse's meat recipe.
+    #[serde(default, rename = "alternateRecipe")]
+    alternate_recipe: Option<Recipe>,
+    /// The pasture's winter feed.
+    #[serde(default, rename = "winterRecipe")]
+    winter_recipe: Option<Recipe>,
+}
+
+/// A building's inputs and outputs per cycle.
+#[derive(Deserialize, Clone, Default)]
+struct Recipe {
+    #[serde(default)]
+    inputs: Vec<(usize, i32)>,
+    #[serde(default)]
+    outputs: Vec<(usize, i32)>,
 }
 
 #[derive(Resource)]

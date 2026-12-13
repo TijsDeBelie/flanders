@@ -108,6 +108,9 @@ pub(super) struct Facts {
     garrison: Option<(u32, u32, u32)>,
     field: Option<(i32, i32, bool)>,
     smoke: i32,
+    /// `work_pace`: upgrades, road and crew in percent.
+    pace: Vec<u32>,
+    winter: bool,
     gate: Option<bool>,
     road: bool,
     repair: Option<Vec<(usize, i32, bool)>>,
@@ -182,6 +185,8 @@ fn gather(
         field: (kind == FIELD && field.len() == 3)
             .then(|| (field[0] / 100, field[1], field[2] == 1)),
         smoke: world.smoke_mode(index),
+        pace: world.work_pace(index),
+        winter: world.season() == 3,
         gate: (kind == GATE).then(|| tier >= 2 && world.gates_shut_flat().contains(&index)),
         road: world
             .road_access_flat()
@@ -309,6 +314,14 @@ pub(super) fn update_details(
     let name = definition.name.clone();
     let description = definition.desc.clone();
     let (cycle, jobs, housing) = (definition.cycle, definition.jobs, definition.housing);
+    let recipe = match (&definition.alternate_recipe, &definition.winter_recipe) {
+        (Some(alternate), _) if facts.smoke == 1 => alternate.clone(),
+        (_, Some(winter)) if facts.winter => winter.clone(),
+        _ => super::Recipe {
+            inputs: definition.inputs.clone(),
+            outputs: definition.outputs.clone(),
+        },
+    };
     let icons = atlas.0.clone();
     let session_stocks = session.world().stocks();
     let page = facts.clone();
@@ -460,6 +473,7 @@ pub(super) fn update_details(
             );
             eyebrow_line(body, "PRODUCTION CYCLE");
             bar(body, CycleFill, progress / 100.0, GOLD);
+            per_day_block(body, &icons, cycle, facts, &recipe);
         } else if housing > 0 {
             stat_row(
                 body,
@@ -550,6 +564,7 @@ pub(super) fn update_details(
                 &format!("Upgrade to {}", village_report::tier_name(facts.kind, facts.tier + 1)),
             );
             cost_row(body, &icons, upgrade);
+            gains_table(body, facts, &name, cycle, jobs, housing, &recipe);
             let ok = upgrade.iter().all(|(_, _, have)| *have);
             button_row(body, |row| {
                 act(row, if ok { "Upgrade" } else { "Not enough resources" }, ok.then_some(Action::Upgrade), true);
@@ -891,6 +906,296 @@ fn cost_row(parent: &mut ChildSpawnerCommands, icons: &Handle<Image>, cost: &[(u
                         TextColor(if have { PAPER_INK } else { BAD }),
                     ));
                 });
+            }
+        });
+}
+
+/// Amounts per day at full staffing (main.ts `perDay`): a cycle is `cycle` ticks, a day 240, and
+/// a better building runs the same recipe faster (`tier_pace_of`); `speed` is the work pace in percent.
+fn per_day(cycle: u32, amounts: &[(usize, i32)], tier: u8, speed: u32) -> Vec<(usize, i32)> {
+    let pace = f64::from(game_core::tier_pace_of(tier));
+    amounts
+        .iter()
+        .map(|&(r, n)| {
+            let day = game_core::DAY as f64;
+            (
+                r,
+                (f64::from(n) * day / f64::from(cycle.max(1)) * f64::from(speed) / 100.0 * pace
+                    / 100.0)
+                    .round() as i32,
+            )
+        })
+        .collect()
+}
+
+fn amounts_text(list: &[(usize, i32)], sign: &str) -> String {
+    list.iter()
+        .map(|&(r, n)| {
+            format!(
+                "{sign}{n} {}",
+                super::RESOURCES.get(r).copied().unwrap_or("")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a producer makes and uses per day now and at the next tier (main.ts `perDayHtml`).
+fn per_day_block(
+    parent: &mut ChildSpawnerCommands,
+    icons: &Handle<Image>,
+    cycle: u32,
+    facts: &Facts,
+    recipe: &super::Recipe,
+) {
+    if recipe.outputs.is_empty() {
+        return;
+    }
+    let pace = [0, 1, 2].map(|i| facts.pace.get(i).copied().unwrap_or(100));
+    let speed = (u64::from(pace[0]) * u64::from(pace[1]) * u64::from(pace[2]) / 10_000) as u32;
+    if speed != 100 {
+        let why: Vec<String> = [
+            (pace[0] > 100).then(|| format!("upgrades +{}%", pace[0] - 100)),
+            (pace[1] < 100).then(|| "no road to the castle: half pace".to_string()),
+            (pace[2] < 100).then(|| format!("crew {}% staffed", pace[2])),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        muted(
+            parent,
+            &format!("Work pace {speed}% ({}). Included below.", why.join(", ")),
+        );
+    }
+    let up = facts.tier < facts.max_tier;
+    for (label, list, sign) in [
+        ("MAKES PER DAY", &recipe.outputs, "+"),
+        ("USES PER DAY", &recipe.inputs, "−"),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        eyebrow_line(parent, label);
+        let now: Vec<(usize, i32, bool)> = per_day(cycle, list, facts.tier, speed)
+            .into_iter()
+            .map(|(r, n)| (r, n, true))
+            .collect();
+        cost_row(parent, icons, &now);
+        if up {
+            muted(
+                parent,
+                &format!(
+                    "Next tier: {}",
+                    amounts_text(&per_day(cycle, list, facts.tier + 1, speed), sign)
+                ),
+            );
+        }
+    }
+}
+
+/// What pressing Upgrade would change (main.ts `upgradeGainsHtml`): each row "what: now → after".
+#[allow(clippy::too_many_arguments)]
+fn gains_table(
+    parent: &mut ChildSpawnerCommands,
+    facts: &Facts,
+    name: &str,
+    cycle: u32,
+    jobs: u32,
+    housing: u32,
+    recipe: &super::Recipe,
+) {
+    let (kind, tier) = (facts.kind, facts.tier);
+    let t1 = tier + 1;
+    let (n0, n1) = (u32::from(tier), u32::from(t1));
+    let speed = {
+        let p = [0, 1, 2].map(|i| facts.pace.get(i).copied().unwrap_or(100));
+        (u64::from(p[0]) * u64::from(p[1]) * u64::from(p[2]) / 10_000) as u32
+    };
+    let mut rows: Vec<(&str, String, String)> = Vec::new();
+    let hp = facts.health.1 as f32;
+    let hp1 = hp * (1.0 + 0.8 * f32::from(t1)) / (1.0 + 0.8 * f32::from(tier));
+    rows.push((
+        "Health",
+        format!("{}", hp.round()),
+        format!("{}", hp1.round()),
+    ));
+    if cycle > 0 && !recipe.outputs.is_empty() {
+        rows.push((
+            "Makes per day",
+            amounts_text(&per_day(cycle, &recipe.outputs, tier, speed), ""),
+            amounts_text(&per_day(cycle, &recipe.outputs, t1, speed), ""),
+        ));
+        if !recipe.inputs.is_empty() {
+            rows.push((
+                "Uses per day",
+                amounts_text(&per_day(cycle, &recipe.inputs, tier, speed), ""),
+                amounts_text(&per_day(cycle, &recipe.inputs, t1, speed), ""),
+            ));
+        }
+    }
+    if jobs > 0 {
+        rows.push((
+            "Workers",
+            (jobs * (n0 + 1)).to_string(),
+            (jobs * (n1 + 1)).to_string(),
+        ));
+    }
+    if cycle > 0 && jobs > 0 {
+        let each = |t: u8| {
+            format!(
+                "{}%",
+                (game_core::tier_pace_of(t) as f32 / f32::from(t + 1)).round()
+            )
+        };
+        rows.push(("Work done per worker", each(tier), each(t1)));
+    }
+    if housing > 0 {
+        rows.push((
+            "Housing",
+            format!("{} people", game_core::beds_of(kind, tier)),
+            format!("{} people", game_core::beds_of(kind, t1)),
+        ));
+    }
+    let amenities = game_core::amenities_flat();
+    if let Some(serves) = amenities
+        .chunks(3)
+        .find(|a| a[0] == i32::from(kind))
+        .map(|a| a[1])
+    {
+        rows.push((
+            "Serves",
+            format!("{} villagers", serves * (i32::from(tier) + 1)),
+            format!("{} villagers", serves * (i32::from(t1) + 1)),
+        ));
+    }
+    match name {
+        "Fire Station" => {
+            let (a, b) = (game_core::station_of(tier), game_core::station_of(t1));
+            rows.push(("Firefighters", format!("{}", a[0]), format!("{}", b[0])));
+            rows.push(("Reach", format!("{}", a[1]), format!("{}", b[1])));
+        }
+        "Forester" => {
+            rows.push((
+                "Planting zone",
+                format!("{} wide", game_core::forester_zone_of(tier)),
+                format!("{} wide", game_core::forester_zone_of(t1)),
+            ));
+            let cycles = |t: u8| {
+                format!(
+                    "{}",
+                    (240.0 / cycle.max(1) as f32 * game_core::tier_pace_of(t) as f32 / 100.0)
+                        .round()
+                )
+            };
+            rows.push(("Cycles per day", cycles(tier), cycles(t1)));
+        }
+        "Storehouse" => rows.push((
+            "Storage per resource",
+            format!("+{}", 250 * (n0 + 1)),
+            format!("+{}", 250 * (n1 + 1)),
+        )),
+        "Chapel" => rows.push((
+            "Burial plots",
+            (6 * (n0 + 1)).to_string(),
+            (6 * (n1 + 1)).to_string(),
+        )),
+        "Graveyard" => rows.push((
+            "Burial plots",
+            (20 * (n0 + 1)).to_string(),
+            (20 * (n1 + 1)).to_string(),
+        )),
+        "Infirmary" => rows.push((
+            "Beds",
+            (4 * (n0 + 1)).to_string(),
+            (4 * (n1 + 1)).to_string(),
+        )),
+        "Gate" if tier == 1 => {
+            rows.push(("Gate", "open".into(), "can be shut against raiders".into()))
+        }
+        _ => {}
+    }
+    match kind {
+        TOWN_HALL => {
+            rows.push((
+                "Storage per resource",
+                (600 + 200 * n0).to_string(),
+                (600 + 200 * n1).to_string(),
+            ));
+            rows.push((
+                "Guards",
+                (2 * (n0 + 1)).to_string(),
+                (2 * (n1 + 1)).to_string(),
+            ));
+        }
+        3 => rows.push((
+            "Garrison",
+            (2 * (n0 + 1) + 2).to_string(),
+            (2 * (n1 + 1) + 2).to_string(),
+        )),
+        26 => rows.push((
+            "Garrison",
+            (4 * (n0 + 1) + 4).to_string(),
+            (4 * (n1 + 1) + 4).to_string(),
+        )),
+        BARRACKS => {
+            let now = [
+                "spearmen, archers",
+                "+ swordsmen",
+                "+ knights",
+                "+ catapults",
+            ];
+            let next = ["+ swordsmen", "+ knights", "+ catapults", ""];
+            let t = usize::from(tier).min(3);
+            rows.push(("Trains", now[t].into(), next[t].into()));
+        }
+        _ => {}
+    }
+    let (fp0, fp1) = (
+        game_core::footprint(kind, tier),
+        game_core::footprint(kind, t1),
+    );
+    if fp1 > fp0 + 0.05 {
+        rows.push(("Room it takes", format!("{fp0:.1}"), format!("{fp1:.1}")));
+    }
+    let (fl0, fl1) = (
+        game_core::flammability_of(kind, tier),
+        game_core::flammability_of(kind, t1),
+    );
+    if fl1 < fl0 - 0.005 {
+        rows.push((
+            "Fire risk",
+            format!("{}%", (fl0 * 100.0).round()),
+            format!("{}%", (fl1 * 100.0).round()),
+        ));
+    }
+    eyebrow_line(parent, "AFTER THE UPGRADE");
+    parent
+        .spawn(Node {
+            display: Display::Grid,
+            grid_template_columns: vec![
+                GridTrack::auto(),
+                GridTrack::flex(1.0),
+                GridTrack::auto(),
+                GridTrack::flex(1.0),
+            ],
+            column_gap: Val::Px(6.0),
+            row_gap: Val::Px(2.0),
+            ..default()
+        })
+        .with_children(|grid| {
+            for (label, now, after) in rows {
+                for (text, colour, size) in [
+                    (label.to_string(), ledger::INK_SOFT, 12.5),
+                    (now, PAPER_INK, 13.0),
+                    ("→".to_string(), ledger::INK_SOFT, 13.0),
+                    (after, PAPER_INK, 13.5),
+                ] {
+                    grid.spawn((
+                        Text::new(text),
+                        TextFont::from_font_size(size),
+                        TextColor(colour),
+                    ));
+                }
             }
         });
 }

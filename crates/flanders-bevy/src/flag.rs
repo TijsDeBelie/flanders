@@ -423,6 +423,9 @@ struct Dressed(u32);
 struct FlagLook {
     style: u32,
     material: Option<Handle<StandardMaterial>>,
+    /// The same with the buildings' weather (snow, rain), for cloths already converted by
+    /// `building_surfaces`.
+    weathered: Option<Handle<crate::building_surfaces::BuildingMaterial>>,
 }
 
 /// The flag as a picture (w × h), for a texture or the interface.
@@ -457,8 +460,16 @@ fn dress_flags(
     mut look: ResMut<FlagLook>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    (mut weathered, motion): (
+        ResMut<Assets<crate::building_surfaces::BuildingMaterial>>,
+        Res<crate::atmosphere::SceneMotion>,
+    ),
     flags: Query<(Entity, &GlobalTransform, &Children, Option<&Dressed>), With<VillageFlag>>,
     mut cloths: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut weathered_cloths: Query<
+        &mut MeshMaterial3d<crate::building_surfaces::BuildingMaterial>,
+        Without<MeshMaterial3d<StandardMaterial>>,
+    >,
 ) {
     let Some(session) = session else { return };
     let world = session.world();
@@ -466,16 +477,24 @@ fn dress_flags(
     if look.material.is_none() || look.style != style {
         let flag = Flag::unpack(style).unwrap_or(DEFAULT);
         let texture = images.add(image(flag, 96, 64));
-        look.material = Some(materials.add(StandardMaterial {
+        let cloth = StandardMaterial {
             base_color_texture: Some(texture),
             perceptual_roughness: 0.8,
             double_sided: true,
             cull_mode: None,
             ..default()
-        }));
+        };
+        look.weathered = Some(weathered.add(crate::building_surfaces::material(
+            cloth.clone(),
+            scene.ground().origin(),
+            &motion,
+        )));
+        look.material = Some(materials.add(cloth));
         look.style = style;
     }
-    let Some(material) = look.material.clone() else {
+    let (Some(material), Some(weathered_material)) =
+        (look.material.clone(), look.weathered.clone())
+    else {
         return;
     };
     let buildings = world.buildings_flat();
@@ -496,6 +515,9 @@ fn dress_flags(
         for part in std::iter::once(entity).chain(children.iter()) {
             if let Ok(mut cloth) = cloths.get_mut(part) {
                 cloth.0 = material.clone();
+            }
+            if let Ok(mut cloth) = weathered_cloths.get_mut(part) {
+                cloth.0 = weathered_material.clone();
             }
         }
         commands.entity(entity).insert(Dressed(style));
