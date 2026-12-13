@@ -61,6 +61,7 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    #[cfg(test)]
     fn away(&self) -> bool {
         self.shift.is_some()
     }
