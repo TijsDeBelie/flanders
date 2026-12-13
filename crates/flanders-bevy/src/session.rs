@@ -868,25 +868,56 @@ impl Session {
         }
     }
 
-    /// Selects the newest building other than the town hall, for the `demolish` start panel
-    /// (a capture of the question). A new village has none, so a hut goes up beside the hall
-    /// first; the start panels are for screenshots, not for play.
-    pub(crate) fn select_newest_building(&mut self) {
-        if self.world.buildings_flat().len() <= 10 {
-            let placed = [(18, 0), (-18, 0), (0, 18), (0, -18), (24, 24), (-24, -24)]
+    /// Buys from the market's stalls; the answer is `World::buy`'s code (0 bought).
+    pub(crate) fn buy(&mut self, resource: u8, count: i32) -> i32 {
+        let code = self.world.buy(resource, count);
+        if code == 0 {
+            if self.journal.is_some() {
+                self.record(json!({"op":"buy","kind":resource,"idx":count}));
+            }
+            self.revision += 1;
+        }
+        code
+    }
+
+    /// Selects the first building of a kind and gives where it stands, in scene coordinates.
+    pub(crate) fn select_first(&mut self, kind: u8) -> Option<Vec2> {
+        let key = self
+            .world
+            .buildings_flat()
+            .chunks_exact(10)
+            .map(BuildingKey::of)
+            .find(|key| key.kind == kind)?;
+        self.selected = Some(key);
+        self.building_notice = "";
+        Some(key.at - Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32))
+    }
+
+    /// Selects a building of `kind` for the start panels (captures of a pane): a preview
+    /// village has none, so one goes up beside the hall first, paid for by the preview.
+    /// The start panels are for screenshots, not for play.
+    pub(crate) fn preview_building(&mut self, kind: u8) -> Option<Vec2> {
+        if !self
+            .world
+            .buildings_flat()
+            .chunks_exact(10)
+            .any(|building| building[0] as u8 == kind)
+        {
+            let before = self.world.stocks();
+            self.world.cheat(3, 0, 0);
+            let placed = [(22, 0), (-22, 0), (0, 22), (0, -22), (30, 30), (-30, -30)]
                 .iter()
-                .any(|&(dx, dy)| self.world.place(0, dx, dy, 0) >= 0);
+                .any(|&(dx, dy)| self.world.place(kind, dx, dy, 0) >= 0);
+            // The stores go back to what they held, with some gold to spend.
+            for (resource, (now, was)) in self.world.stocks().into_iter().zip(before).enumerate() {
+                self.world.cheat(0, resource as i32, was - now);
+            }
+            self.world.cheat(0, 8, 200);
             if placed {
                 self.revision += 1;
             }
         }
-        self.selected = self
-            .world
-            .buildings_flat()
-            .chunks_exact(10)
-            .rev()
-            .map(BuildingKey::of)
-            .find(|key| key.kind != 15);
+        self.select_first(kind)
     }
 
     /// The question the browser asks before a building is pulled down, or `None` for the

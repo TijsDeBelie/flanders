@@ -25,6 +25,8 @@ use neighbours_menu::{NeighbourAction, NeighboursMenu};
 #[path = "ledger.rs"]
 pub(crate) mod ledger;
 use ledger::{LedgerArea, LedgerScroll, Pane};
+#[path = "market.rs"]
+mod market;
 #[path = "village_choices.rs"]
 mod village_choices;
 use village_choices::DecisionPanel;
@@ -243,6 +245,7 @@ impl StartPanel {
             "reserves",
             "demolish",
             "search",
+            "market",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -266,10 +269,15 @@ fn open_start_panel(
     start.0 = None;
     if panel == 16 {
         // The question before a building comes down, over its Selected page.
-        session.select_newest_building();
+        session.preview_building(0);
         if let Some(question) = session.demolition_question() {
             confirm.ask(question);
         }
+        return;
+    }
+    if panel == 18 {
+        // A market's stalls in the Selected pane (stores filled, so the buttons are live).
+        session.preview_building(28);
         return;
     }
     if panel == 17 {
@@ -372,6 +380,8 @@ impl Plugin for ConstructionPlugin {
                 ledger::update_tabs,
                 ledger::update_panes,
                 ledger::update_sheets,
+                market::update_market,
+                market::market_clicks,
             ),
         );
     }
@@ -461,6 +471,13 @@ enum Action {
     },
     Settings,
     Together,
+    /// Buys from the market's stalls (market.rs).
+    Buy {
+        resource: u8,
+        count: i32,
+    },
+    /// The steward's "Visit market": select the market and go to it.
+    VisitMarket,
     /// Widens a search with no matches to every category, keeping the words typed.
     SearchAll,
     HideLedger,
@@ -504,7 +521,17 @@ fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
             | Action::Search
             | Action::SearchAll
     );
-    parent.spawn((
+    // The Selected pane's actions are the browser's sheet buttons: paper with an ink edge.
+    let sheet = matches!(
+        action,
+        Action::Upgrade
+            | Action::Repair
+            | Action::Demolish
+            | Action::ToggleGate
+            | Action::Workers(_)
+            | Action::Field(_)
+    );
+    let mut button = parent.spawn((
         Node {
             padding: UiRect::axes(Val::Px(9.0), Val::Px(6.0)),
             border: UiRect::all(Val::Px(1.0)),
@@ -518,20 +545,25 @@ fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
         },
         Interaction::None,
         FocusPolicy::Block,
-        BorderColor::all(if paper {
+        BorderColor::all(if sheet {
+            PAPER_INK
+        } else if paper {
             PAPER_EDGE
         } else {
             Color::srgb_u8(107, 85, 54)
         }),
-        BackgroundColor(if paper { PAPER } else { BUTTON }),
+        BackgroundColor(if paper || sheet { PAPER } else { BUTTON }),
         action,
         crate::audio::ClickSound,
         children![(
             Text::new(text),
             TextFont::from_font_size(15.0),
-            TextColor(if paper { PAPER_INK } else { INK })
+            TextColor(if paper || sheet { PAPER_INK } else { INK })
         )],
     ));
+    if sheet {
+        button.insert(ledger::PaperStyle);
+    }
 }
 
 const BUILDING_ICONS: usize = 52;
@@ -951,6 +983,7 @@ fn layout(
                     button(actions, "Repair".into(), Action::Repair);
                     button(actions, "Demolish".into(), Action::Demolish);
                 });
+            market::layout(panel);
             for (tools, actions) in [
                 (
                     InspectorTools::Gate,
@@ -1440,7 +1473,8 @@ fn input(
                 let army = menu.army.selected;
                 menu.neighbours.apply(session, *order, army)
             }
-            None => (),
+            // market.rs answers these.
+            Some(Action::Buy { .. } | Action::VisitMarket) | None => (),
         }
     }
 }

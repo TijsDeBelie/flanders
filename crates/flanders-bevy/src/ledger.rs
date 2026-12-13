@@ -540,6 +540,22 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                     "Workers",
                     Action::Section(Section::Work, true),
                 );
+                row.spawn((
+                    super::market::VisitButton,
+                    Node {
+                        display: Display::None,
+                        ..default()
+                    },
+                ))
+                .with_children(|visit| {
+                    steward_button(
+                        visit,
+                        icons,
+                        BUILDING_ICONS + 8,
+                        "Visit market",
+                        Action::VisitMarket,
+                    );
+                });
             });
             stats(
                 pane,
