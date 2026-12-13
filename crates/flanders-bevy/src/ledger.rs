@@ -1343,7 +1343,10 @@ pub(super) fn update_sheets(
             }
             Section::Villagers => {
                 let following = roster.following().map(str::to_string);
-                let signature = format!("{:?}{}{following:?}", roster.rows, roster.sheltering);
+                let signature = format!(
+                    "{:?}{}{following:?}{}{}",
+                    roster.rows, roster.sheltering, menu.villager_query, menu.villager_typing
+                );
                 if *slot == signature {
                     continue;
                 }
@@ -1366,11 +1369,19 @@ pub(super) fn update_sheets(
                     })
                     .collect();
                 let sheltering = roster.sheltering;
+                let search = (menu.villager_query.clone(), menu.villager_typing);
                 commands
                     .entity(entity)
                     .despawn_children()
                     .with_children(|sheet| {
-                        villager_sheet(sheet, &fonts, &rows, sheltering, following.as_deref());
+                        villager_sheet(
+                            sheet,
+                            &fonts,
+                            &rows,
+                            sheltering,
+                            following.as_deref(),
+                            &search,
+                        );
                     });
             }
             Section::Flag => {
@@ -1560,7 +1571,63 @@ fn villager_sheet(
     rows: &[(u32, String, String)],
     sheltering: bool,
     following: Option<&str>,
+    (query, typing): &(String, bool),
 ) {
+    sheet.spawn((
+        Text::new("Search by name or workplace"),
+        TextFont::from_font_size(12.5),
+        TextColor(INK_SOFT),
+    ));
+    sheet.spawn((
+        Node {
+            padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            ..default()
+        },
+        Interaction::None,
+        Action::SearchVillagers,
+        BorderColor::all(if *typing {
+            Color::srgb_u8(168, 128, 60)
+        } else {
+            PAPER_EDGE
+        }),
+        BackgroundColor(Color::srgb_u8(248, 240, 216)),
+        children![(
+            Text::new(if *typing {
+                format!("{query}|")
+            } else {
+                query.clone()
+            }),
+            TextFont::from_font_size(14.0),
+            TextColor(PAPER_INK),
+            Node {
+                min_height: Val::Px(17.0),
+                ..default()
+            },
+        )],
+    ));
+    let needle = query.trim().to_lowercase();
+    let all = rows.len();
+    let rows: Vec<&(u32, String, String)> = rows
+        .iter()
+        .filter(|(_, name, work)| {
+            needle.is_empty()
+                || name.to_lowercase().contains(&needle)
+                || work.to_lowercase().contains(&needle)
+        })
+        .collect();
+    if !needle.is_empty() {
+        sheet.spawn((
+            Text::new(if rows.is_empty() {
+                format!("Nobody by that name or workplace among {all} villagers.")
+            } else {
+                format!("{} of {all} villagers.", rows.len())
+            }),
+            TextFont::from_font_size(13.0),
+            TextColor(INK_SOFT),
+        ));
+    }
     if let Some(name) = following {
         sheet
             .spawn(Node {
@@ -1583,7 +1650,7 @@ fn villager_sheet(
     }
     let note = if sheltering {
         "Villagers are sheltering indoors."
-    } else if rows.is_empty() {
+    } else if all == 0 {
         "No villagers yet."
     } else {
         "Follow one with the camera; move the camera to stop."

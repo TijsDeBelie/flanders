@@ -136,6 +136,9 @@ pub(crate) struct ConstructionMenu {
     category: u8,
     query: String,
     searching: bool,
+    /// The Villagers sheet's search (main.ts `#villager-search`), and whether it takes the keys.
+    villager_query: String,
+    villager_typing: bool,
     guide: Guide,
     army: ArmyMenu,
     neighbours: NeighboursMenu,
@@ -154,7 +157,7 @@ impl ConstructionMenu {
     /// Whether the ledger takes the keyboard (typing a search). The ledger itself stays open
     /// beside the game, as in the browser, and only the pointer over it is kept from the world.
     pub(crate) fn is_open(&self) -> bool {
-        self.searching
+        self.searching || self.villager_typing
     }
 
     pub(crate) fn captures_input(&self) -> bool {
@@ -178,6 +181,9 @@ impl ConstructionMenu {
         self.neighbours.open = self.shown && self.pane == Pane::Embassy;
         if !self.open {
             self.searching = false;
+        }
+        if !(self.shown && self.pane == Pane::Village) {
+            self.villager_typing = false;
         }
     }
 
@@ -515,6 +521,8 @@ impl Plugin for ConstructionPlugin {
             category: ALL_CATEGORIES,
             query: String::new(),
             searching: false,
+            villager_query: String::new(),
+            villager_typing: false,
             guide: Guide::load(),
             army: ArmyMenu::load(),
             neighbours: NeighboursMenu::new(),
@@ -619,6 +627,8 @@ enum Action {
     Villagers,
     /// Choose the rally point of the barracks (0) or the castle (1) on the ground.
     Rally(u8),
+    /// Type in the Villagers sheet's search.
+    SearchVillagers,
     /// Take a lord into the barracks' service (main.ts `hero`).
     HireLord,
     /// Its rally point back to the default.
@@ -1498,18 +1508,47 @@ fn input(
         if keys.just_pressed(KeyCode::Escape) {
             return;
         }
+    } else if menu.villager_typing {
+        for event in keyboard
+            .read()
+            .filter(|event| event.state == ButtonState::Pressed)
+        {
+            match event.key_code {
+                KeyCode::Escape => {
+                    menu.villager_query.clear();
+                    menu.villager_typing = false;
+                }
+                KeyCode::Enter => menu.villager_typing = false,
+                KeyCode::Backspace => {
+                    menu.villager_query.pop();
+                }
+                _ => {
+                    if let Some(text) = &event.text {
+                        let left = 40usize.saturating_sub(menu.villager_query.chars().count());
+                        menu.villager_query.extend(
+                            text.chars()
+                                .filter(|character| !character.is_control())
+                                .take(left),
+                        );
+                    }
+                }
+            }
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            return;
+        }
     } else {
         keyboard.clear();
     }
     // "/" opens the Build pane and starts a fresh search, as in the browser.
-    if !menu.searching && keys.just_pressed(KeyCode::Slash) && !help.captures_input() {
+    if !menu.is_open() && keys.just_pressed(KeyCode::Slash) && !help.captures_input() {
         menu.show(Pane::Build, session);
         menu.query.clear();
         menu.searching = true;
         return;
     }
     // H folds the ledger away or brings it back, as in the browser (in a battle H holds the line).
-    if !menu.searching && keys.just_pressed(KeyCode::KeyH) && !session.world().battle_active() {
+    if !menu.is_open() && keys.just_pressed(KeyCode::KeyH) && !session.world().battle_active() {
         let action = if menu.shown {
             Action::HideLedger
         } else {
@@ -1519,7 +1558,7 @@ fn input(
         return;
     }
     // Tab selects the next field army, F musters everyone in the barracks (the browser's keys).
-    if !menu.searching && !session.world().battle_active() {
+    if !menu.is_open() && !session.world().battle_active() {
         for (key, order) in [
             (KeyCode::Tab, army_menu::ArmyAction::Select),
             (KeyCode::KeyF, army_menu::ArmyAction::Form),
@@ -1537,7 +1576,7 @@ fn input(
         (KeyCode::KeyG, Action::RealmToggle),
         (KeyCode::KeyP, Action::NeighboursToggle),
     ] {
-        if !menu.searching && keys.just_pressed(key) {
+        if !menu.is_open() && keys.just_pressed(key) {
             menu.toggle(action, session);
             return;
         }
@@ -1567,8 +1606,19 @@ fn input(
         if !interaction.is_changed() || *interaction != Interaction::Pressed {
             continue;
         }
+        // a click anywhere else ends typing in the villagers' search
+        if menu.villager_typing && !matches!(action, Some(Action::SearchVillagers)) {
+            menu.villager_typing = false;
+        }
         match action {
-            Some(Action::Search) => menu.searching = true,
+            Some(Action::Search) => {
+                menu.searching = true;
+                menu.villager_typing = false;
+            }
+            Some(Action::SearchVillagers) => {
+                menu.villager_typing = true;
+                menu.searching = false;
+            }
             Some(Action::SearchAll) => {
                 menu.category = ALL_CATEGORIES;
                 menu.searching = true;
@@ -1841,7 +1891,7 @@ fn update_palette(
             }
         } else if matches!(action, Action::Choose(_)) {
             village_choices::button_color(*interaction)
-        } else if matches!(action, Action::Search) {
+        } else if matches!(action, Action::Search | Action::SearchVillagers) {
             Color::srgb_u8(248, 240, 216)
         } else if matches!(action, Action::Select(_)) {
             if *interaction != Interaction::None {
