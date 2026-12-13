@@ -17,6 +17,7 @@ mod march;
 mod members;
 mod military;
 mod tactics;
+pub use tactics::military_upgrades;
 mod raid_objective;
 #[cfg(test)]
 mod army_tests;

@@ -34,10 +34,10 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 
 ### Military (browser `pane-army`)
 - [~] Training (native Army panel trains, forms, marches, halts, recalls).
-- [ ] Stats row (five), field armies list with banners, Tab selects the next army.
-- [ ] Allow automatic bridge shortcuts (checkbox).
-- [ ] Muster box: per troop counts, Muster, Everyone (F).
-- [ ] Army studies (Library), Open the Library / Embassy buttons.
+- [x] Stats row with veterans, troops in training and away; field armies listed with their troops (click to select), Tab selects the next army.
+- [x] Allow automatic bridge shortcuts (toggle).
+- [x] Muster box: per troop counts (−5 − + +5), Muster, Everyone (F).
+- [~] Army studies at the Library with their locks and costs (Study buttons in the Military pane). Missing: the Library's own Selected page with the village's studies, Open the Library button.
 - [ ] Split the army dialog (by count, by pace: T), merge (J).
 - [x] Wild places: send an army in (native since f7c13ad).
 - [ ] Join-up orders (march to join another army).

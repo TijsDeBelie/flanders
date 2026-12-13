@@ -7,6 +7,61 @@ use super::{
 };
 use crate::session::Session;
 
+/// A study made at the Library (tactics.rs `military_upgrades`).
+#[derive(Deserialize)]
+struct Study {
+    id: u8,
+    name: String,
+    desc: String,
+    tier: u8,
+    prereq: u16,
+    cost: Vec<(usize, i32)>,
+}
+
+/// The army's studies among the Library's (research.ts: the armoury's eight and these).
+const ARMY_STUDIES: [&str; 3] = ["Drill manuals", "Yew longbows", "Ballistics"];
+const LIBRARY: u8 = 51;
+const LIBRARY_TIERS: [&str; 4] = ["Scriptorium", "Library", "Great Library", "University"];
+
+/// What a study's line says: "Studied", what it still needs, or "Ready to study at the Library"
+/// (research.ts `studyLock`). The bool says whether it can be made now.
+fn study_state(
+    s: &Study,
+    all: &[Study],
+    tech: u16,
+    library: i32,
+    stocks: &[i32],
+) -> (String, bool) {
+    if tech & (1 << s.id) != 0 {
+        return ("Studied".into(), false);
+    }
+    if library < 0 {
+        return ("Needs a Library".into(), false);
+    }
+    if library < i32::from(s.tier) {
+        return (
+            format!("Needs a {}", LIBRARY_TIERS[usize::from(s.tier).min(3)]),
+            false,
+        );
+    }
+    if tech & s.prereq != s.prereq {
+        let missing = all
+            .iter()
+            .filter(|o| s.prereq & (1 << o.id) != 0 && tech & (1 << o.id) == 0)
+            .map(|o| o.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" and ");
+        return (format!("Study {missing} first"), false);
+    }
+    if s.cost
+        .iter()
+        .any(|&(r, n)| stocks.get(r).copied().unwrap_or(0) < n)
+    {
+        return ("Not enough supplies".into(), false);
+    }
+    ("Ready to study at the Library".into(), true)
+}
+
 #[derive(Deserialize)]
 struct Unit {
     id: u8,
@@ -17,6 +72,7 @@ struct Unit {
 
 pub(super) struct ArmyMenu {
     units: Vec<Unit>,
+    studies: Vec<Study>,
     pub(super) open: bool,
     pub(super) selected: Option<u32>,
     pub(super) notice: &'static str,
@@ -29,8 +85,11 @@ impl ArmyMenu {
         let mut units: Vec<Unit> =
             serde_json::from_str(&game_core::units()).expect("valid unit catalog");
         units.retain(|unit| unit.time > 0);
+        let studies: Vec<Study> =
+            serde_json::from_str(&game_core::military_upgrades()).expect("valid study catalog");
         Self {
             units,
+            studies,
             open: false,
             selected: None,
             notice: "",
@@ -106,6 +165,8 @@ pub(crate) enum ArmyAction {
     Pick(u8),
     /// Allow or forbid automatic bridge shortcuts.
     Bridges,
+    /// Make a study at the Library.
+    Study(u8),
     Select,
     Recall,
     Halt,
@@ -134,6 +195,9 @@ pub(super) struct MusterCount(u8);
 /// The bridge-shortcut toggle's words.
 #[derive(Component)]
 pub(super) struct BridgeToggle;
+/// A study's state line.
+#[derive(Component)]
+pub(super) struct StudyState(u8);
 
 /// Rows in the field-army list.
 const ARMY_ROWS: u8 = 8;
@@ -317,6 +381,44 @@ pub(super) fn layout(
                         button(row, "Open the Embassy".into(), Action::Pane(super::Pane::Embassy))
                     });
             });
+            subheading(panel, fonts, "Army studies");
+            muted(panel, "Armour, weapons and drill are studied at the Library.");
+            for study in army
+                .studies
+                .iter()
+                .filter(|s| s.id < 8 || ARMY_STUDIES.contains(&s.name.as_str()))
+            {
+                card(panel).with_children(|entry| {
+                    entry.spawn((
+                        Text::new(study.name.clone()),
+                        TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
+                        TextColor(PAPER_INK),
+                    ));
+                    muted(entry, &study.desc);
+                    let cost = study
+                        .cost
+                        .iter()
+                        .map(|(r, n)| format!("{n} {}", RESOURCES[*r]))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    muted(entry, &cost);
+                    entry
+                        .spawn(Node {
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(8.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            button(row, "Study".into(), Action::Army(ArmyAction::Study(study.id)));
+                            row.spawn((
+                                StudyState(study.id),
+                                Text::new(""),
+                                TextFont::from_font_size(12.5),
+                                TextColor(INK_SOFT),
+                            ));
+                        });
+                });
+            }
             subheading(panel, fonts, "Train soldiers");
             for unit in &army.units {
                 card(panel).with_children(|entry| {
@@ -473,7 +575,15 @@ pub(super) fn update_details(
     mut musters: Query<(&MusterCount, &mut Text), Without<UnitExtra>>,
     mut rows: Query<(&ArmyRow, &Children, &mut Node)>,
     bridge: Query<&Children, With<BridgeToggle>>,
-    mut words: Query<&mut Text, (Without<UnitExtra>, Without<MusterCount>)>,
+    mut studies: Query<(&StudyState, &mut Text), (Without<UnitExtra>, Without<MusterCount>)>,
+    mut words: Query<
+        &mut Text,
+        (
+            Without<UnitExtra>,
+            Without<MusterCount>,
+            Without<StudyState>,
+        ),
+    >,
     mut previous: Local<Option<(u64, Option<u32>, [u32; 8])>>,
 ) {
     let Some(session) = session else { return };
@@ -569,6 +679,20 @@ pub(super) fn update_details(
             }
         }
     }
+    let library = world
+        .buildings_flat()
+        .chunks_exact(10)
+        .filter(|b| b[0] as u8 == LIBRARY)
+        .map(|b| b[1] as i32)
+        .max()
+        .unwrap_or(-1);
+    let (tech, stocks) = (world.military_tech(), world.stocks());
+    for (state, mut text) in &mut studies {
+        if let Some(study) = army.studies.iter().find(|s| s.id == state.0) {
+            let (line, _) = study_state(study, &army.studies, tech, library, &stocks);
+            set(&mut text, line);
+        }
+    }
     let label = if world.army_bridge_shortcuts() {
         "☑ Allow automatic bridge shortcuts"
     } else {
@@ -580,5 +704,23 @@ pub(super) fn update_details(
                 set(&mut text, label.into());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod study_tests {
+    use super::*;
+
+    #[test]
+    fn studies_say_what_they_need() {
+        let all: Vec<Study> = serde_json::from_str(&game_core::military_upgrades()).unwrap();
+        let mail = all.iter().find(|s| s.name.starts_with("Mail")).unwrap();
+        let rich = [10_000; 20];
+        assert_eq!(study_state(mail, &all, 0, -1, &rich).0, "Needs a Library");
+        assert_eq!(study_state(mail, &all, 0, 0, &rich).0, "Needs a Great Library");
+        assert_eq!(study_state(mail, &all, 0, 2, &rich).0, "Study Padded armor first");
+        assert_eq!(study_state(mail, &all, 1, 2, &[0; 20]).0, "Not enough supplies");
+        assert!(study_state(mail, &all, 1, 2, &rich).1);
+        assert_eq!(study_state(mail, &all, 1 | 2, 2, &rich).0, "Studied");
     }
 }

@@ -304,6 +304,7 @@ impl Session {
                     let n = self.world.army().len().min(8);
                     Some(json!({"op":"form","units":counts[..n].to_vec()}))
                 }
+                (ArmyAction::Study(id), _) => Some(json!({"op":"research","kind":id})),
                 (ArmyAction::Bridges, _) => Some(
                     json!({"op":"armybridge","kind":u8::from(!self.world.army_bridge_shortcuts())}),
                 ),
@@ -392,6 +393,14 @@ impl Session {
                     "Army formed"
                 }
             }
+            ArmyAction::Study(id) => match self.world.military_research(id) {
+                0 => "Study complete",
+                -1 => "Already studied",
+                -3 => "Study what it needs first",
+                -6 => "Insufficient resources",
+                -35 => "Build a Library good enough first",
+                _ => "This cannot be studied now",
+            },
             ArmyAction::Bridges => {
                 let on = !self.world.army_bridge_shortcuts();
                 self.world.army_set_bridge_shortcuts(on);
