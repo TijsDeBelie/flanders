@@ -57,6 +57,9 @@ struct MapChevron;
 #[allow(clippy::type_complexity)]
 fn fold(
     caption: Query<&Interaction, (Changed<Interaction>, With<MapCaption>)>,
+    keys: Res<ButtonInput<KeyCode>>,
+    menu: Res<ConstructionMenu>,
+    help: Res<HelpState>,
     mut map: Query<&mut Node, (With<MapArea>, Without<MapHint>)>,
     mut hint: Query<&mut Node, (With<MapHint>, Without<MapArea>)>,
     mut row: Query<
@@ -69,9 +72,11 @@ fn fold(
     >,
     mut chevron: Query<&mut Text, With<MapChevron>>,
 ) {
-    if !caption
-        .iter()
-        .any(|interaction| *interaction == Interaction::Pressed)
+    let key = keys.just_pressed(KeyCode::KeyN) && !menu.is_open() && !help.captures_input();
+    if !key
+        && !caption
+            .iter()
+            .any(|interaction| *interaction == Interaction::Pressed)
     {
         return;
     }

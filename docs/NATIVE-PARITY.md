@@ -16,8 +16,8 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 | Browser | Native now | To do |
 |---|---|---|
 | Top bar: brand with day, season and clock, feudal dues, treasury, vitals (villagers, soldiers, sick, happiness, workforce), speed, Home, battle bell, Online, Help, Settings | Brand with day, season and clock; treasury; vitals with workforce; speed, Home, Play together, Settings; ? help | Feudal dues line, battle bell, player count on the Online button |
-| Right-hand ledger with tabs Build, Military, Village, Stock, Selected; H hides it | Done: one ledger, open beside the game, tabs Build, Military, Village, Stock, Realm, › folds it, ‹ brings it back; Embassy from the Village pane and P | Selected tab; H key (native H is a battle order) |
-| Minimap card "REALM", click to travel, N hides; Map / Reach / Deposits buttons | Done: REALM card, click the caption to fold it, Map / Reach / Deposits buttons | N |
+| Right-hand ledger with tabs Build, Military, Village, Stock, Selected; H hides it | Done: one ledger, open beside the game, tabs Build, Military, Village, Stock, Realm, › folds it, ‹ brings it back; Embassy from the Village pane and P | Selected tab |
+| Minimap card "REALM", click to travel, N hides; Map / Reach / Deposits buttons | Done: REALM card, click the caption to fold it, Map / Reach / Deposits buttons; N folds it | — |
 | Full-screen world map (M) | Done: the village map large, click to travel, Esc closes | Neighbouring islands on it |
 | Goals card, collapsible | Done: header folds it, O too | |
 | Toasts and chronicle | News lines and chronicle | Same |
@@ -50,8 +50,8 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [~] Your flag, Neighbours, Chronicle (chronicle and Embassy link done; flag to do).
 
 ### Stock (browser `pane-stock`) — missing natively
-- [ ] Where it comes from, where it goes (flows per resource).
-- [ ] Stock reserves (grain, firewood).
+- [x] Where it comes from, where it goes (flows per resource): folding sheet in the Stock pane; click a resource row to pick it.
+- [x] Stock reserves (grain, firewood): folding sheet with −50/−10/+10/+50.
 - [x] Resource table with steady per-day rates, production chains.
 - [ ] Market (buy with gold).
 
@@ -91,13 +91,13 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 | Search buildings | / | |
 | Choose a building | 1 … 9 (catalog order) | 1 … 9 (catalog order, badges on the cards) |
 | Pen finish / undo | Enter / Backspace | Enter / Backspace |
-| Cancel / pause | Esc / Space | Esc / Space (N steps one tick while paused) |
+| Cancel / pause | Esc / Space | Esc / Space (full stop steps one tick while paused) |
 | Deposits / coverage | V / C | V / C (V is fall back during a battle) |
 | Help | F1 | F1 (glossary) |
 | Goals | (click) | O |
 | Next army / halt / home / merge / split by pace / muster all | Tab / G / B / J / T / F | B Build, G Realm, P Neighbours |
 | Battle companies: hold / hold fire / double rank | L / O / U | H hold, J focus, V fall back, L flank, F7/F8 stance, F9 clear, F2–F6 groups |
-| Hide ledger / full map / minimap | H / M / N | M |
+| Hide ledger / full map / minimap | H / M / N | H (outside battles) / M / N |
 | Full screen / photo / performance | F11 / F9 / F3 | F11 mutes sound, F10 graphics preset |
 
 The native keys clash with the browser's in many places (B, G, M, P, H, J, V, L, C, F9, F11). The native game adopts the browser's key map and its rebinding table; native extras (F10 graphics, Ctrl+S save) keep keys the browser does not use.

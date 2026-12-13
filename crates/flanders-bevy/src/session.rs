@@ -957,6 +957,20 @@ impl Session {
         }
     }
 
+    /// Raises or lowers the grain or firewood kept back from automatic spending.
+    pub(crate) fn change_reserve(&mut self, wood: bool, delta: i32) {
+        let reserves = self.world.reserves();
+        let (mut grain, mut firewood) = (reserves[0], reserves[1]);
+        let changed = if wood { &mut firewood } else { &mut grain };
+        *changed = (*changed + delta).clamp(0, game_core::World::reserve_max());
+        if (grain, firewood) != (reserves[0], reserves[1])
+            && self.world.set_reserves(grain, firewood)
+        {
+            self.record(json!({"op":"reserve","x":grain,"y":firewood}));
+            self.revision += 1;
+        }
+    }
+
     /// Every workplace (or every one of a kind) back to automatic staffing, or paused.
     pub(crate) fn work_all(&mut self, kind: Option<u8>, pause: bool) {
         let to = if pause { 0 } else { -1 };
@@ -1356,7 +1370,7 @@ fn controls(
     if keys.just_pressed(KeyCode::Space) {
         session.running = !session.running;
     }
-    if !session.running && keys.just_pressed(KeyCode::KeyN) {
+    if !session.running && keys.just_pressed(KeyCode::Period) {
         session.step();
     }
     if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])

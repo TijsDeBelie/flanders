@@ -125,7 +125,9 @@ pub(crate) struct ConstructionMenu {
     /// The pane to go back to when the selection is cleared.
     before_selection: Option<Pane>,
     /// Which sheets of the Village pane are open (`ledger::Section`).
-    sections: [bool; 2],
+    sections: [bool; 4],
+    /// The resource the Stock pane's breakdown shows.
+    flow_resource: usize,
 }
 
 impl ConstructionMenu {
@@ -237,6 +239,8 @@ impl StartPanel {
             "map",
             "reach",
             "deposits",
+            "flow",
+            "reserves",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -292,6 +296,15 @@ fn open_start_panel(
             menu.sections[ledger::Section::Work as usize] = true;
             Action::Pane(Pane::Village)
         }
+        14 | 15 => {
+            let section = if panel == 14 {
+                ledger::Section::Flow
+            } else {
+                ledger::Section::Reserves
+            };
+            menu.sections[section as usize] = true;
+            Action::Pane(Pane::Stock)
+        }
         _ => Action::Pane(Pane::Embassy),
     };
     menu.toggle(action, &mut session);
@@ -314,7 +327,8 @@ impl Plugin for ConstructionPlugin {
             shown: true,
             pane: Pane::Build,
             before_selection: None,
-            sections: [false; 2],
+            sections: [false; 4],
+            flow_resource: 10,
         })
         .init_resource::<StartPanel>()
         .insert_resource(village_choices::Definitions::load())
@@ -418,6 +432,13 @@ enum Action {
     WorkAll {
         kind: Option<u8>,
         pause: bool,
+    },
+    /// Show what makes and uses a resource (a row of the Stock pane).
+    Flow(usize),
+    /// Change the grain or firewood reserve by so much.
+    Reserve {
+        wood: bool,
+        delta: i32,
     },
     Settings,
     Together,
@@ -1186,6 +1207,16 @@ fn input(
     } else {
         keyboard.clear();
     }
+    // H folds the ledger away or brings it back, as in the browser (in a battle H holds the line).
+    if !menu.searching && keys.just_pressed(KeyCode::KeyH) && !session.world().battle_active() {
+        let action = if menu.shown {
+            Action::HideLedger
+        } else {
+            Action::ShowLedger
+        };
+        menu.toggle(action, session);
+        return;
+    }
     for (key, action) in [
         (KeyCode::KeyB, Action::Toggle),
         (KeyCode::KeyG, Action::RealmToggle),
@@ -1281,6 +1312,14 @@ fn input(
                 }
             }
             Some(Action::WorkAll { kind, pause }) => session.work_all(*kind, *pause),
+            Some(Action::Flow(resource)) => {
+                menu.flow_resource = *resource;
+                menu.sections[ledger::Section::Flow as usize] = true;
+                for (mut position, ..) in &mut scrolls {
+                    position.0.y = 0.0;
+                }
+            }
+            Some(Action::Reserve { wood, delta }) => session.change_reserve(*wood, *delta),
             Some(Action::Field(mode)) => session.change_field_mode(*mode),
             Some(Action::Choose(option)) => {
                 if let Some(panel) = decision.as_mut()
@@ -1385,7 +1424,7 @@ fn update_palette(
             } else {
                 Color::srgb_u8(243, 233, 205)
             }
-        } else if matches!(action, Action::Section(_, false)) {
+        } else if matches!(action, Action::Section(_, false) | Action::Flow(_)) {
             if *interaction != Interaction::None {
                 Color::srgba_u8(160, 120, 60, 40)
             } else {

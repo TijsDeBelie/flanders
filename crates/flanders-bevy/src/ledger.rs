@@ -111,6 +111,10 @@ pub(super) struct PaperStyle;
 pub(crate) enum Section {
     Winter = 0,
     Work = 1,
+    /// Where the chosen resource comes from and where it goes (Stock pane).
+    Flow = 2,
+    /// The grain and firewood kept back from automatic spending (Stock pane).
+    Reserves = 3,
 }
 #[derive(Component)]
 pub(super) struct SectionBody(Section);
@@ -616,6 +620,9 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
         .spawn((PaneRoot(Pane::Stock), pane_bundle()))
         .with_children(|pane| {
             heading(pane, fonts, "Warehouse", "Stock & Industry");
+            sheet(pane, fonts, Section::Flow, "Where it comes from, where it goes");
+            sheet(pane, fonts, Section::Reserves, "Stock reserves");
+            muted(pane, (), "Click a resource to see what makes and uses it.");
             pane.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, ..default() })
                 .with_children(|table| {
                     for (index, name) in RESOURCES.iter().enumerate() {
@@ -629,6 +636,11 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                                     ..default()
                                 },
                                 BorderColor::all(PAPER_EDGE),
+                                Interaction::None,
+                                FocusPolicy::Block,
+                                Action::Flow(index),
+                                crate::audio::ClickSound,
+                                BackgroundColor(Color::NONE),
                             ))
                             .with_children(|row| {
                                 row.spawn(icon_node(icons, BUILDING_ICONS + index, 18.0));
@@ -976,19 +988,19 @@ pub(super) fn update_sheets(
     mut bodies: Query<(Entity, &SectionBody, &mut Node), Without<Risks>>,
     mut chevrons: Query<(&SectionChevron, &mut Text), Without<Risks>>,
     mut risks: Query<(&mut Text, &mut Node), With<Risks>>,
-    mut seen: Local<[String; 3]>,
+    mut seen: Local<[String; 5]>,
 ) {
     let (Some(session), Some(atlas)) = (session, atlas) else {
         return;
     };
-    if !menu.shown || menu.pane != Pane::Village {
+    if !menu.shown || !matches!(menu.pane, Pane::Village | Pane::Stock) {
         *seen = Default::default();
         return;
     }
     let world = session.world();
     let status = world.steward_status();
     let warnings = crate::village_report::risks(status.first().copied().unwrap_or(0)).join("\n");
-    if seen[2] != warnings {
+    if seen[4] != warnings {
         for (mut text, mut node) in &mut risks {
             node.display = if warnings.is_empty() {
                 Display::None
@@ -997,7 +1009,7 @@ pub(super) fn update_sheets(
             };
             text.0 = warnings.clone();
         }
-        seen[2] = warnings;
+        seen[4] = warnings;
     }
     for (chevron, mut text) in &mut chevrons {
         let mark = if menu.sections[chevron.0 as usize] {
@@ -1070,6 +1082,127 @@ pub(super) fn update_sheets(
                         }
                     });
             }
+            Section::Flow => {
+                let resource = menu.flow_resource;
+                let flow = crate::village_report::flow(&world.ledger_flat(), resource);
+                let stored = world.stocks().get(resource).copied().unwrap_or(0);
+                let storage = world.storage();
+                let names = game_core::ledger_extra_names();
+                let extras: Vec<&str> = names.split(',').collect();
+                let steady = steady_rates(&world.ledger_flat(), &extras, RESOURCES.len())
+                    .get(resource)
+                    .copied()
+                    .unwrap_or(0);
+                let flat = world.buildings_flat();
+                let label = |category: i32| -> String {
+                    if category < flow.kinds {
+                        let count = flat
+                            .chunks_exact(10)
+                            .filter(|building| building[0] as i32 == category)
+                            .count();
+                        let name = menu
+                            .definitions
+                            .get(category as usize)
+                            .map_or("?", |definition| definition.name.as_str());
+                        if count > 1 {
+                            format!("{name} × {count}")
+                        } else {
+                            name.to_string()
+                        }
+                    } else {
+                        let key = extras
+                            .get((category - flow.kinds) as usize)
+                            .copied()
+                            .unwrap_or("other");
+                        crate::village_report::extra_label(key).to_string()
+                    }
+                };
+                let sources: Vec<(String, i32)> =
+                    flow.sources.iter().map(|&(c, n)| (label(c), n)).collect();
+                let sinks: Vec<(String, i32)> =
+                    flow.sinks.iter().map(|&(c, n)| (label(c), n)).collect();
+                let signature = format!("{resource}{stored}{storage}{steady}{flow:?}{sources:?}");
+                if *slot == signature {
+                    continue;
+                }
+                *slot = signature;
+                let icons = atlas.0.clone();
+                commands
+                    .entity(entity)
+                    .despawn_children()
+                    .with_children(|sheet| {
+                        flow_sheet(
+                            sheet, &fonts, &icons, resource, stored, storage, steady, &flow,
+                            &sources, &sinks,
+                        );
+                    });
+            }
+            Section::Reserves => {
+                let reserves = world.reserves();
+                let stocks = world.stocks();
+                let (grain, wood) = (
+                    reserves.first().copied().unwrap_or(0),
+                    reserves.get(1).copied().unwrap_or(0),
+                );
+                let (grain_stock, wood_stock) = (
+                    stocks.get(10).copied().unwrap_or(0),
+                    stocks.first().copied().unwrap_or(0),
+                );
+                let signature = format!("{grain} {wood} {grain_stock} {wood_stock}");
+                if *slot == signature {
+                    continue;
+                }
+                *slot = signature;
+                let icons = atlas.0.clone();
+                commands.entity(entity).despawn_children().with_children(|sheet| {
+                    sheet.spawn((
+                        Text::new("Workplaces, ports and automatic repairs spend only the surplus. Villagers can still eat the grain and burn the wood for heat. You can spend either with a direct order."),
+                        TextFont::from_font_size(13.0),
+                        TextColor(INK_SOFT),
+                    ));
+                    for (resource, name, kept, wood_row) in
+                        [(10, "Grain", grain, false), (0, "Firewood", wood, true)]
+                    {
+                        sheet
+                            .spawn(Node {
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(5.0),
+                                ..default()
+                            })
+                            .with_children(|row| {
+                                row.spawn(icon_node(&icons, BUILDING_ICONS + resource, 18.0));
+                                row.spawn((
+                                    Text::new(format!("{name} kept: {kept}")),
+                                    TextFont::from_font_size(15.0).with_font(fonts.roman.clone()),
+                                    TextColor(PAPER_INK),
+                                    Node {
+                                        flex_grow: 1.0,
+                                        ..default()
+                                    },
+                                ));
+                                for (label, delta) in
+                                    [("−50", -50), ("−10", -10), ("+10", 10), ("+50", 50)]
+                                {
+                                    button(
+                                        row,
+                                        label.into(),
+                                        Action::Reserve {
+                                            wood: wood_row,
+                                            delta,
+                                        },
+                                    );
+                                }
+                            });
+                    }
+                    sheet.spawn((
+                        Text::new(format!(
+                            "In store now · {grain_stock} grain · {wood_stock} wood. Set a reserve to zero to turn off its limit."
+                        )),
+                        TextFont::from_font_size(13.0),
+                        TextColor(INK_SOFT),
+                    ));
+                });
+            }
             Section::Work => {
                 let totals = crate::village_report::Totals::parse(&world.staffing_totals());
                 let groups = crate::village_report::groups(&world.staffing_flat());
@@ -1102,6 +1235,119 @@ pub(super) fn update_sheets(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flow_sheet(
+    sheet: &mut ChildSpawnerCommands,
+    fonts: &UiFonts,
+    icons: &Handle<Image>,
+    resource: usize,
+    stored: i32,
+    storage: i32,
+    steady: i32,
+    flow: &crate::village_report::Flow,
+    sources: &[(String, i32)],
+    sinks: &[(String, i32)],
+) {
+    sheet
+        .spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(6.0),
+            ..default()
+        })
+        .with_children(|title| {
+            title.spawn(icon_node(icons, BUILDING_ICONS + resource, 22.0));
+            title.spawn((
+                Text::new(RESOURCES[resource]),
+                TextFont::from_font_size(19.0).with_font(fonts.roman.clone()),
+                TextColor(PAPER_INK),
+            ));
+        });
+    let measuring = flow.covered < 30;
+    let rate = if measuring {
+        "still measuring".to_string()
+    } else if steady >= 0 {
+        format!("+{steady}/day")
+    } else {
+        format!("−{}/day", -steady)
+    };
+    let runs_out = (steady < 0 && !measuring && stored > 0)
+        .then(|| f64::from(stored) / f64::from(-steady))
+        .map(|days| {
+            if days < 1.0 {
+                " · runs out within a day".to_string()
+            } else {
+                format!(" · runs out in {} days", days.round())
+            }
+        })
+        .unwrap_or_default();
+    sheet.spawn((
+        Text::new(format!(
+            "{stored} / {storage} stored · steady rate {rate}{runs_out}"
+        )),
+        TextFont::from_font_size(13.5),
+        TextColor(if steady < 0 && !measuring {
+            BAD
+        } else {
+            PAPER_INK
+        }),
+    ));
+    for (heading_text, rows, sign, colour) in [
+        ("Comes in", sources, "+", GOOD),
+        ("Goes out", sinks, "−", BAD),
+    ] {
+        sheet.spawn((
+            Text::new(heading_text),
+            TextFont::from_font_size(15.0).with_font(fonts.display.clone()),
+            TextColor(PAPER_INK),
+        ));
+        if rows.is_empty() {
+            sheet.spawn((
+                Text::new("Nothing"),
+                TextFont::from_font_size(13.0),
+                TextColor(INK_SOFT),
+            ));
+        }
+        for (label, per_day) in rows {
+            sheet
+                .spawn((
+                    Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        padding: UiRect::axes(Val::Px(2.0), Val::Px(2.0)),
+                        border: UiRect::bottom(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BorderColor::all(PAPER_EDGE),
+                ))
+                .with_children(|row| {
+                    row.spawn((
+                        Text::new(label.clone()),
+                        TextFont::from_font_size(14.0),
+                        TextColor(PAPER_INK),
+                    ));
+                    row.spawn((
+                        Text::new(format!("{sign}{per_day}/day")),
+                        TextFont::from_font_size(14.0),
+                        TextColor(colour),
+                    ));
+                });
+        }
+    }
+    sheet.spawn((
+        Text::new(format!(
+            "All figures are per day ({} ticks), taken over the last {:.1} days of play. The steady rate leaves out your own orders and one-off events, so a raid or a new building does not make it jump.{}",
+            game_core::DAY,
+            f64::from(flow.covered) / game_core::DAY as f64,
+            if flow.net != steady && !measuring {
+                format!(" Counting everything the stock changed by {:+}/day.", flow.net)
+            } else {
+                String::new()
+            }
+        )),
+        TextFont::from_font_size(12.5),
+        TextColor(INK_SOFT),
+    ));
 }
 
 fn work_sheet(

@@ -302,6 +302,72 @@ pub(crate) fn kind_outputs(ledger: &[i32], kind: u8) -> Vec<(usize, i32)> {
     out
 }
 
+/// Labels of the ledger's categories that are not building kinds (`EXTRA_INFO` in flowrate.ts).
+pub(crate) fn extra_label(key: &str) -> &str {
+    match key {
+        "villagers" => "Villagers eating",
+        "soldiers" => "Soldiers eating",
+        "winter" => "Winter firewood",
+        "backup" => "Town hall reserve",
+        "doves" => "Dovecotes",
+        "tax" => "Taxes",
+        "tithe" => "Church tithe",
+        "toll" => "Toll posts",
+        "port" => "Port trade",
+        "harvest" => "Bountiful harvests",
+        "merchants" => "Passing merchants",
+        "orders" => "Your orders",
+        "other" => "Raids, events and other",
+        other => other,
+    }
+}
+
+/// Where a resource came from and where it went over the ledger's span, per day: (category,
+/// per day) most first, then the net change per day. A category below `kinds` is a building kind.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Flow {
+    pub covered: i32,
+    pub kinds: i32,
+    pub sources: Vec<(i32, i32)>,
+    pub sinks: Vec<(i32, i32)>,
+    pub net: i32,
+}
+
+pub(crate) fn flow(ledger: &[i32], resource: usize) -> Flow {
+    let (Some(&covered), Some(&kinds)) = (ledger.first(), ledger.get(1)) else {
+        return Flow::default();
+    };
+    let per_day = |amount: i64| {
+        if covered <= 0 {
+            0
+        } else {
+            (amount as f64 * game_core::DAY as f64 / f64::from(covered)).round() as i32
+        }
+    };
+    let mut out = Flow {
+        covered,
+        kinds,
+        ..Flow::default()
+    };
+    let mut net = 0i64;
+    for line in ledger.get(3..).unwrap_or_default().chunks_exact(4) {
+        if line[1] as usize != resource {
+            continue;
+        }
+        if line[2] > 0 {
+            out.sources.push((line[0], per_day(i64::from(line[2]))));
+        }
+        if line[3] > 0 {
+            out.sinks.push((line[0], per_day(i64::from(line[3]))));
+        }
+        net += i64::from(line[2]) - i64::from(line[3]);
+    }
+    out.sources.sort_by(|a, b| b.1.cmp(&a.1));
+    out.sinks.sort_by(|a, b| b.1.cmp(&a.1));
+    out.net = per_day(net);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
