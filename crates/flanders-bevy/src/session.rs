@@ -1205,8 +1205,9 @@ fn controls(
     session: Option<NonSendMut<Session>>,
     help: Res<crate::help::HelpState>,
     menu: Res<crate::construction::ConstructionMenu>,
+    game_menu: Option<Res<crate::menu::GameMenu>>,
 ) {
-    if help.is_open() || menu.is_open() {
+    if help.is_open() || menu.is_open() || game_menu.is_some_and(|m| m.is_open()) {
         return;
     }
     let Some(mut session) = session else { return };
