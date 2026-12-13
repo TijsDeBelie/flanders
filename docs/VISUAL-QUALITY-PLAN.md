@@ -5,11 +5,15 @@ photo-scanned textures and BC7 compression. This plan goes further. It reviews e
 exists in code today, and sets out how to make the game look as detailed as Bevy allows. Each step scales from Low, which costs the least, up to
 Ultra, which uses everything.
 
+**Decisions (2026-12-13).** The native game now goes its own way: the browser game will be deleted once every feature has moved to the native
+game, so nothing here needs to be mirrored in the browser. Medium becomes Low plus the cheap native improvements. Buildings take real time to
+build (section 9). Large textures and models ship as a release download. Characters and the building kit are built from scratch in Blender.
+
 Four rules hold throughout:
 
 1. **The simulation stays the referee.** `game-core` is deterministic and shared by multiplayer and replays. Everything in this plan is
-   presentation. Physics, debris, ragdolls and construction stages are drawn from the game state and never feed back into it. The one
-   exception is section 9, and it needs a decision from you.
+   presentation, except build time (section 9), which is a rule of the game. Physics, debris, ragdolls and the look of construction are
+   drawn from the game state and never feed back into it.
 2. **Each preset is a budget, not a switch.** Low runs on integrated graphics and old laptops. Medium is a mainstream GPU at 1080p. High is a
    good GPU at 1440p. Ultra has no budget: it takes every feature at its highest setting. Each feature below states what it does at each preset.
 3. **Assets are CC0 or our own.** Poly Haven (textures *and* 3D models) and ambientCG are reachable from this environment. Blender runs here
@@ -63,9 +67,9 @@ This is the matrix every section below fills in. A cell left blank means the fea
 | Physics debris | canned animation | 30 bodies | 150 bodies | 500 bodies, ragdolls |
 | Post effects | | | bloom | bloom, motion blur (option), DoF only in photo mode |
 
-**A decision for you: Medium.** Until now Low and Medium have matched the browser's presets so the two clients could be compared side by side.
-The ladder above lets Medium go further. I suggest Low stays the browser match and Medium becomes "Low plus the cheap native wins". If you want
-Medium to keep matching the browser, the ladder shifts up by one and Low gets fewer features than the browser.
+**Medium (decided).** Low stays roughly where the browser was. Medium is Low plus the cheap native improvements in the table: 1K photo sets,
+1K shadows, the detailed kit at its lower LODs, foam and flow on water, denser grass, skinned people at low detail and CAS sharpening. It no
+longer has to match the browser.
 
 ## 3. Buildings: geometry, materials, states
 
@@ -114,10 +118,9 @@ Medium bakes the common ones into the textures; High and Ultra place them live.
 
 **3.4 Partial states.** All of these are visual only, driven from the state the core already has (`born`, `hp`, `burning`, `tier`, ruins):
 
-- **Construction.** For a short time after `born` (10–40 s by size) the building rises in stages: marked ground, then foundation, then
-  scaffolding and frame, then walls, then the roof going on, then the scaffolding coming down. Builders hammer at the frame and stacks of
-  planks and stone shrink as it goes up. The kit makes this cheap: each stage is a subset of the parts. Low skips straight to the finished
-  building with a dust puff.
+- **Construction** follows the real progress of the site (section 9): marked ground, then foundation, then scaffolding and frame, then walls,
+  then the roof going on, then the scaffolding coming down. Builders hammer at the frame, and stacks of planks and stone shrink as it goes up.
+  The kit makes this cheap: each stage is a subset of the parts. Low shows fewer stages (ground, frame, finished).
 - **Upgrades.** Scaffolding goes up around the old building and it is rebuilt into the new tier in stages.
 - **Damage**, in four stages by health: 100–75% intact; 75–50% cracks and a few missing tiles; 50–25% holes in the roof, broken shutters, a
   leaning beam; below 25% a partial collapse. Fire chars the timber and roof progressively (an emissive ember layer while burning, black
@@ -213,13 +216,62 @@ lands.
 - **Crowds.** GPU skinning is batched per mesh and material. Beyond 80 m use pre-baked vertex animation textures, so that 1,000 soldiers stay
   cheap.
 
-## 9. Construction time in the game itself: a decision for you
+## 9. Construction time in the game itself (decided: real build time)
 
-The construction stages in section 3.4 are drawn over a building that the core treats as finished from the first tick. That keeps
-multiplayer, replays and balance untouched, but it means a house "under construction" already houses people.
+Buildings take real time to build. This is a change to the rules in `game-core`, not only to the picture. It was looked into against the code
+(no code is changed yet); this is the design.
 
-If you would rather building take real time (the browser's game would need the same change), that is a core and gameplay change: building
-progress in `game-core`, builders assigned to it, and the browser client updated to match. I have not planned for it. Tell me if you want it.
+**A site is a building of its own kind.**
+- A new kind `SITE` (52) in the catalogue: no jobs, no beds, no production, no service, and a category no menu shows.
+- What it will become is kept in the building's `mode`, and the work done so far in its `progress`. Both fields exist already, so a site
+  needs no new per-building data.
+- The whole of `game-core` decides by `kind` what a building does: housing, work, storage, defence, the services and the happiness they
+  give. A site is therefore ignored by all of it without touching those systems, and a house under construction houses nobody.
+- Its index in `buildings` is the one the finished building keeps. Selection, the player's orders and the multiplayer and replay records
+  (which name buildings by index) keep working.
+- What depends on size must read the planned kind:
+  - placement blocking and the obstruction marks
+  - the levelled pad under it
+  - the march and member obstacles
+  - the forest and royal-city checks
+  - ruin and scorch sizes
+
+  That is about 25 places, all of the form `footprint(b.kind, b.tier)` or `DEFS[b.kind].r`. They move to one helper, `Building::size_kind()`
+  / `foot()`.
+
+**What builds slowly.** Houses, farms, workshops, mines, services, towers and the big halls. Roads, bridges, drawbridges, the earthworks
+(moat, river, raise, lower), walls, fences, gates and plazas stay instant at first. Walls taking time is a good siege rule, but it changes the
+defence balance; it is left for later.
+
+**Work and builders.**
+- Each kind needs `build work` = 8 × the sum of its cost + 20 builder-seconds. A house is about 40 s with three builders, a chapel about
+  2 min, the embassy about 1.5 days.
+- Builders are villagers taken from the workforce in `staffing`, before ordinary jobs. Sites are served oldest first, up to 4 builders each.
+  At most 40% of the workers build at once (at least 2), so a burst of building slows the village without starving it.
+- A staffed Builders' Yard adds its own masons to the nearest site, which makes yards worth building early.
+- The player sees the progress, the builders and the time left. They can cancel a site for a full refund, and later move it up the queue.
+
+**Finishing.**
+- The site becomes its planned kind with tier 0. It gets its working status and full health, and `born` is set to that tick, so roads grow
+  in from then.
+- The ground under it is fitted again and an event says it is built.
+- A site that is destroyed leaves no ruin to rebuild: it is simply lost, along with what was spent.
+
+**Upgrades** keep the building working at its old tier while scaffolding goes up. The new tier counts once the work is done (the same work
+formula on the upgrade cost). That needs one new list in the world (`upgrading: Vec<(index, work)>`), kept up to date when buildings are
+demolished, so it comes as a second step after new buildings.
+
+**Keeping old games and tests whole.**
+- A world-level `build_time` flag. It is off by default, so `game-core`'s 2,000+ tests, saved games and recorded replays behave exactly as
+  before. New native games turn it on.
+- It is saved in a new snapshot layout block (`FLWORLDO`), the way layouts G–N were added, and mixed into the state hash so peers that
+  disagree on it are caught.
+- The rival villages (`ai.rs`) get the same flag as the player's world, so they play by the same rules.
+
+**In the native game.**
+- The site is drawn as its planned building in construction stages (section 3.4), with builders walking to it and working there.
+- The Selected page shows progress, builders, the time left and the cancel button.
+- The placement ghost and the build menu say how long a building takes.
 
 ## 10. Cameras: first person and close up
 
@@ -310,8 +362,9 @@ progress in `game-core`, builders assigned to it, and the browser client updated
 | Recorded sounds for the 3D soundscape | Freesound CC0 | No: on your machine |
 | DLSS SDK (NVIDIA) | developer.nvidia.com | No, and it needs your acceptance of NVIDIA's licence |
 
-Large assets (4K sets and models) should not bloat the git history. Ship them as a release asset fetched by `bevy-assets.mjs`, the way the 4K
-texture sets are handled today, or use Git LFS. Which one is your call; I'd suggest the release asset, since the pipeline for it exists.
+Large assets (4K sets and models) should not bloat the git history. **Decided:** they ship as a release download, fetched at install and
+update time the way the photo texture sets are fetched today. Characters, animals and the building kit are **built from scratch** in Blender
+here, so the Quaternius and Kenney row above is not needed.
 
 ## 15. Order of work
 
@@ -330,19 +383,21 @@ Each phase ends with lookdev captures at all four presets and a frame-time check
    - The Blender pipeline, then the kinds in order of how often they are seen: houses, farms, the town hall, walls and towers, the castle,
      then the rest.
    - Parallax, decals and per-instance variation come with it.
-5. **Building states.** Construction stages, damage stages, fire and char, life at the building, snow on roofs.
+5. **Build time and building states.** Real build time in `game-core` (section 9: new buildings first, then upgrades), then construction
+   stages, damage stages, fire and char, life at the building, snow on roofs.
 6. **People.** Skinned characters, the animation graph, carried goods, work animations, horses and livestock.
 7. **Physics.** Avian, collapsing buildings, falling trees, siege debris, cloth, then ragdolls.
 8. **Night, weather and effects.** Point lights and light textures, light probes, storms, snowfall, GPU particles.
 9. **Cameras.** First person, ride-along, cinematic photo mode, door and interior details.
 10. **Ultra extras.** Meshlets, the optional path-traced preset, DLSS.
 
-## 16. Decisions I need from you
+## 16. Decisions made
 
-1. **Medium.** Should it keep matching the browser, or become "Low plus the cheap native wins"? (Section 2.)
-2. **Construction time.** Visual only, or real build time in the game? (Section 9.)
-3. **Asset storage.** Release asset or Git LFS for the large textures and models? (Section 14.)
-4. **A head start on characters.** Should I build the characters from scratch in Blender, or will you download a CC0 pack (Quaternius or
-   Kenney) to start from? (Section 14.)
-5. **The browser game.** Should it follow any of this (for example the construction stages or the new building kit at its own lower
-   detail), or does the native game now lead on its own?
+Answered on 2026-12-13:
+
+1. **Medium** is Low plus the cheap native improvements (section 2).
+2. **Construction** takes real time in the game (section 9).
+3. **Large assets** ship as a release download (section 14).
+4. **Characters** are built from scratch in Blender (section 14).
+5. **The browser game** is not followed. The native game goes its own way, and the browser game will be deleted once every feature has
+   moved over.
