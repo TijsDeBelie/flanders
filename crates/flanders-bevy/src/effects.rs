@@ -23,7 +23,7 @@ impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Effects>()
             .add_systems(Startup, prepare)
-            .add_systems(Update, (tag_chimneys, chimneys, burn, draw).chain());
+            .add_systems(Update, (tag_chimneys, chimneys, burn, wounds, draw).chain());
     }
 }
 
@@ -203,6 +203,156 @@ impl Effects {
                     0.9,
                 );
             }
+        }
+    }
+
+    /// A boss's slam (`ground` is the ground where he struck): a ring of dust and small stones
+    /// thrown outward.
+    pub(crate) fn slam(&mut self, ground: Vec3, reach: f32) {
+        let at = ground + Vec3::Y * 0.3;
+        for i in 0..44 {
+            let a = i as f32 / 44.0 * std::f32::consts::TAU + self.random() * 0.1;
+            let s = reach * (1.2 + self.random() * 0.8);
+            let (up, life) = (0.6 + self.random() * 1.4, 0.7 + self.random() * 0.5);
+            let v = Vec3::new(a.cos() * s, up, a.sin() * s);
+            self.dust
+                .emit(at, v, life, 0.8, 2.6, [0.5, 0.42, 0.33], 0.8);
+        }
+        for _ in 0..8 {
+            let (a, s) = (
+                self.random() * std::f32::consts::TAU,
+                2.0 + self.random() * 3.0,
+            );
+            let v = Vec3::new(a.cos() * s, 3.0 + self.random() * 3.0, a.sin() * s);
+            self.dust
+                .emit(at, v, 0.6, 0.3, 0.15, [0.4, 0.37, 0.33], 1.0);
+        }
+    }
+
+    /// A wall section or siege tower comes down: a column of dust, chunks thrown out, and a
+    /// pall of smoke over the rubble.
+    pub(crate) fn collapse(&mut self, ground: Vec3, reach: f32) {
+        let at = ground + Vec3::Y * 0.4;
+        for _ in 0..36 {
+            let (a, s) = (
+                self.random() * std::f32::consts::TAU,
+                reach * (0.3 + self.random() * 0.9),
+            );
+            let from = at + Vec3::new(a.cos() * 0.8, 0.0, a.sin() * 0.8);
+            let v = Vec3::new(
+                a.cos() * s * 0.5,
+                3.0 + self.random() * 4.5,
+                a.sin() * s * 0.5,
+            );
+            let life = 1.6 + self.random() * 1.4;
+            self.dust
+                .emit(from, v, life, 0.9, 3.4, [0.5, 0.45, 0.38], 0.75);
+        }
+        for _ in 0..14 {
+            let (a, s) = (
+                self.random() * std::f32::consts::TAU,
+                2.5 + self.random() * 4.0,
+            );
+            let v = Vec3::new(a.cos() * s, 4.0 + self.random() * 4.0, a.sin() * s);
+            let life = 0.9 + self.random() * 0.5;
+            self.dust.emit(
+                at + Vec3::Y * 0.6,
+                v,
+                life,
+                0.35,
+                0.2,
+                [0.42, 0.38, 0.33],
+                1.0,
+            );
+        }
+        for _ in 0..12 {
+            let from = at
+                + Vec3::new(
+                    (self.random() - 0.5) * 3.0,
+                    0.5,
+                    (self.random() - 0.5) * 3.0,
+                );
+            let v = Vec3::new(
+                (self.random() - 0.5) * 0.8,
+                1.2 + self.random() * 1.4,
+                (self.random() - 0.5) * 0.8,
+            );
+            let life = 3.2 + self.random() * 1.6;
+            self.smoke
+                .emit(from, v, life, 1.4, 4.2, [0.36, 0.34, 0.32], 0.5);
+        }
+    }
+
+    /// A warlord's horn: a ring of gold light spreading out over the field.
+    pub(crate) fn horn(&mut self, ground: Vec3, reach: f32) {
+        let at = ground + Vec3::Y * 1.6;
+        let life = 1.1;
+        for i in 0..70 {
+            let a = i as f32 / 70.0 * std::f32::consts::TAU;
+            let s = reach / life * 0.9;
+            let v = Vec3::new(a.cos() * s, 0.2, a.sin() * s);
+            self.flames
+                .emit(at, v, life, 1.5, 0.7, [1.0, 0.78, 0.28], 0.55);
+        }
+    }
+
+    /// A crossbow bolt strikes home: bright sparks off mail thrown back the way it came, and a
+    /// puff of grit.
+    pub(crate) fn bolt_hit(&mut self, at: Vec3, from: Vec3) {
+        let back = (from - at).xz().normalize_or(Vec2::X);
+        for _ in 0..6 {
+            let s = 2.0 + self.random() * 3.0;
+            let side = (self.random() - 0.5) * 2.4;
+            let v = Vec3::new(
+                (back.x - back.y * side) * s,
+                1.0 + self.random() * 2.0,
+                (back.y + back.x * side) * s,
+            );
+            let life = 0.12 + self.random() * 0.1;
+            self.flames
+                .emit(at, v, life, 0.18, 0.05, [1.0, 0.85, 0.45], 1.0);
+        }
+        let v = Vec3::new(back.x * 0.6, 0.5, back.y * 0.6);
+        self.dust
+            .emit(at - Vec3::Y * 0.3, v, 0.5, 0.5, 1.2, [0.45, 0.4, 0.34], 0.6);
+    }
+
+    /// Embers rising off an enraged boss (a few times a second).
+    pub(crate) fn rage(&mut self, at: Vec3) {
+        for _ in 0..3 {
+            let from = at
+                + Vec3::new(
+                    (self.random() - 0.5) * 1.6,
+                    self.random() * 1.8,
+                    (self.random() - 0.5) * 1.6,
+                );
+            let v = Vec3::new(
+                (self.random() - 0.5) * 0.6,
+                1.2 + self.random() * 1.2,
+                (self.random() - 0.5) * 0.6,
+            );
+            let red = 0.18 + self.random() * 0.2;
+            self.flames
+                .emit(from, v, 0.7, 0.9, 0.2, [1.0, red, 0.05], 0.8);
+        }
+    }
+
+    /// A blow landing on a soldier: a few specks of blood and dust at chest height (more when
+    /// it kills).
+    pub(crate) fn hit(&mut self, at: Vec3, killed: bool) {
+        for i in 0..if killed { 14 } else { 6 } {
+            let (a, s) = (
+                self.random() * std::f32::consts::TAU,
+                0.6 + self.random() * 1.6,
+            );
+            let v = Vec3::new(a.cos() * s, 0.8 + self.random() * 1.6, a.sin() * s);
+            let life = 0.5 + self.random() * 0.4;
+            let colour = if i % 3 == 0 {
+                [0.5, 0.4, 0.3]
+            } else {
+                [0.6, 0.08, 0.06]
+            };
+            self.dust.emit(at, v, life, 0.22, 0.5, colour, 0.85);
         }
     }
 
@@ -518,6 +668,64 @@ fn burn(
     effects.flames.update(dt);
     effects.smoke.update(dt);
     effects.dust.update(dt);
+}
+
+/// Soldiers struck in battle: blood and dust where a blow lands, more when it kills, and embers
+/// off an enraged boss (army.ts `onHit`, fx.ts `rageSpark`).
+fn wounds(
+    time: Res<Time>,
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    mut effects: ResMut<Effects>,
+    mut last: Local<(u64, Vec<(f32, bool)>, f32)>,
+) {
+    let Some(session) = session else { return };
+    let world = session.world();
+    let (tick, before, ember) = &mut *last;
+    *ember -= time.delta_secs();
+    let fresh = world.tick() != *tick;
+    if !fresh && *ember > 0.0 {
+        return;
+    }
+    let jumped = world.tick() > *tick + 8 || world.tick() < *tick;
+    *tick = world.tick();
+    let units = if world.battle_active() {
+        world.battle_units_flat()
+    } else {
+        Vec::new()
+    };
+    let origin = scene.ground().origin();
+    let at = |u: &[f32]| {
+        let p = Vec2::new(u[2], u[3]);
+        let y = crate::scene::walk_ground(world, &[], p) + u[9];
+        Vec3::new(p.x - origin.x, y, p.y - origin.y)
+    };
+    if *ember <= 0.0 {
+        *ember = 0.25;
+        for u in units.chunks_exact(14) {
+            if u[6] != 0.0 && u[10] > 0.0 && u[11] == 1.0 {
+                effects.rage(at(u));
+            }
+        }
+    }
+    if !fresh {
+        return;
+    }
+    let now: Vec<(f32, bool)> = units
+        .chunks_exact(14)
+        .map(|u| (u[4], u[6] != 0.0))
+        .collect();
+    if !jumped && now.len() == before.len() {
+        for (u, (&(hp, alive), &(was_hp, was_alive))) in
+            units.chunks_exact(14).zip(now.iter().zip(before.iter()))
+        {
+            let died = was_alive && !alive;
+            if died || (alive && hp < was_hp - 0.01) {
+                effects.hit(at(u) + Vec3::Y * 1.1, died);
+            }
+        }
+    }
+    *before = now;
 }
 
 fn draw(

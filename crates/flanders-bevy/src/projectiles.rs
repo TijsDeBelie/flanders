@@ -34,6 +34,8 @@ struct Flight {
     duration: f32,
     stone: bool,
     fire: bool,
+    /// A crossbow bolt: sparks where it strikes.
+    bolt: bool,
     /// When the next puff of its trail is due.
     trail: f32,
 }
@@ -93,6 +95,7 @@ fn loose(mut commands: Commands, art: Option<Res<Artwork>>, mut volley: ResMut<V
                 duration: (distance / 30.0).max(0.3),
                 stone: false,
                 fire: false,
+                bolt: false,
                 trail: 0.0,
             },
             Mesh3d(art.arrows.clone()),
@@ -109,6 +112,7 @@ fn launch(
     art: Option<Res<Artwork>>,
     scene: Res<WorldScene>,
     inflight: Query<&Flight>,
+    mut effects: ResMut<crate::effects::Effects>,
 ) {
     let (Some(mut session), Some(art)) = (session, art) else {
         return;
@@ -120,6 +124,17 @@ fn launch(
     let open = CAPACITY.saturating_sub(inflight.iter().count());
     let ground = scene.ground();
     let origin = ground.origin();
+    // A boss's slam (2), a warlord's horn (3), a wall or siege tower coming down (4).
+    for s in shots.chunks_exact(7).filter(|s| matches!(s[0], 2.0..=4.0)) {
+        let at = Vec2::new(s[1], s[2]) - origin;
+        let Some(y) = ground.height(at) else { continue };
+        let at = Vec3::new(at.x, y, at.y);
+        match s[0] as u8 {
+            2 => effects.slam(at, 3.5),
+            3 => effects.horn(at, 32.0),
+            _ => effects.collapse(at, 5.0),
+        }
+    }
     for s in shots
         .chunks_exact(7)
         .filter(|s| matches!(s[0], 0.0 | 1.0))
@@ -158,6 +173,7 @@ fn launch(
                 duration: (distance / speed).max(minimum),
                 stone,
                 fire,
+                bolt,
                 trail: 0.0,
             },
             Mesh3d(mesh.clone()),
@@ -183,6 +199,8 @@ fn animate(
                 effects.burst(flight.b - Vec3::Y * 0.4, true);
             } else if flight.fire {
                 effects.trail(flight.b, true);
+            } else if flight.bolt {
+                effects.bolt_hit(flight.b, flight.a);
             }
             commands.entity(entity).despawn();
             continue;
