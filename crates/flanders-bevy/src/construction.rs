@@ -30,6 +30,7 @@ mod market;
 #[path = "selected.rs"]
 mod selected;
 pub(crate) use selected::GarrisonOrder;
+pub(crate) use selected::option_block;
 #[path = "village_choices.rs"]
 mod village_choices;
 use village_choices::DecisionPanel;
@@ -111,12 +112,22 @@ struct Definition {
     jobs: u32,
     #[serde(default)]
     housing: u32,
+    /// Design options (main.ts `opts`): name, what it does, the tier it needs.
+    #[serde(default)]
+    opts: Vec<DesignOption>,
     /// The smokehouse's meat recipe.
     #[serde(default, rename = "alternateRecipe")]
     alternate_recipe: Option<Recipe>,
     /// The pasture's winter feed.
     #[serde(default, rename = "winterRecipe")]
     winter_recipe: Option<Recipe>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+struct DesignOption {
+    n: String,
+    d: String,
+    t: u8,
 }
 
 /// A building's inputs and outputs per cycle.
@@ -639,6 +650,8 @@ enum Action {
     WorkSort(u8),
     WorkRow(u32, WorkerOrder),
     WorkGo(u32),
+    /// Add (true) or remove a design option of the selected building (main.ts `opt:`).
+    DesignOption(u8, bool),
     /// Take a lord into the barracks' service (main.ts `hero`).
     HireLord,
     /// Its rally point back to the default.
@@ -1700,6 +1713,14 @@ fn input(
             }
             Some(Action::Rally(which)) => session.pick_rally(*which),
             Some(Action::HireLord) => session.hire_lord(),
+            Some(Action::DesignOption(bit, on)) => {
+                let name = session
+                    .inspect_building()
+                    .and_then(|(_, kind)| menu.definitions.iter().find(|d| d.id == kind))
+                    .and_then(|d| d.opts.get(usize::from(*bit)))
+                    .map_or_else(|| "That".to_string(), |o| o.n.clone());
+                session.set_design_option(*bit, *on, &name);
+            }
             Some(Action::RallyReset(which)) => session.reset_rally(*which),
             Some(Action::Villagers) => {
                 menu.sections[ledger::Section::Villagers as usize] = true;

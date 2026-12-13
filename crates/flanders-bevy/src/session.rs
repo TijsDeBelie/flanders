@@ -1792,6 +1792,32 @@ impl Session {
         }
     }
 
+    /// Adds or removes a design option of the selected building (main.ts `opt:`).
+    pub(crate) fn set_design_option(&mut self, bit: u8, on: bool, name: &str) {
+        use crate::news::Tone;
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        match self.world.set_option(index, bit, on) {
+            0 => {
+                self.record(json!({"op":"option","idx":index,"kind":bit,"x":i32::from(on)}));
+                self.revision += 1;
+            }
+            code @ (-11 | -12 | -33 | -34) => {
+                self.tell(
+                    format!("{name}: {}.", crate::construction::option_block(code, name)),
+                    Tone::Bad,
+                );
+            }
+            -6 => self.tell("Not enough resources.".to_string(), Tone::Bad),
+            -10 => self.tell(
+                "This building needs a better tier first.".to_string(),
+                Tone::Bad,
+            ),
+            _ => self.tell("Cannot do that.".to_string(), Tone::Bad),
+        }
+    }
+
     /// Takes a lord into service (main.ts `hero`).
     pub(crate) fn hire_lord(&mut self) {
         use crate::news::Tone;

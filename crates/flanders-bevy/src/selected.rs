@@ -36,6 +36,7 @@ const KEEP: u8 = 26;
 const FIELD: u8 = 1;
 const GATE: u8 = 22;
 const TOWN_HALL: u8 = 15;
+const ROAD: u8 = 37;
 const LIBRARY: u8 = 51;
 const BARRACKS: u8 = 19;
 
@@ -124,6 +125,8 @@ pub(super) struct Facts {
     rally: Option<(u8, i32, i32, bool)>,
     /// The Library's studies.
     library: Option<Vec<super::army_menu::LibraryRow>>,
+    /// Design options: built, the tier it needs reached, what blocks it (`option_blocker`), price.
+    options: Vec<(bool, bool, i32, Vec<(usize, i32, bool)>)>,
     /// The barracks' lord: none yet, or (name, `hero_flat`).
     hero: Option<Option<(String, Vec<u32>)>>,
 }
@@ -209,6 +212,7 @@ fn gather(
             (realm, focus)
         }),
         library: None,
+        options: Vec::new(),
         hero: (kind == BARRACKS).then(|| {
             let hero = world.hero_flat();
             (hero.len() >= 4).then(|| (world.hero_name(), hero))
@@ -306,6 +310,40 @@ pub(super) fn update_details(
     if facts.kind == LIBRARY {
         facts.library = Some(menu.army.library_rows(session.world()));
     }
+    if facts.kind != ROAD {
+        let world = session.world();
+        let have = world
+            .options_flat()
+            .get(index as usize)
+            .copied()
+            .unwrap_or(0);
+        let stocks = world.stocks();
+        facts.options = definition
+            .opts
+            .iter()
+            .enumerate()
+            .map(|(bit, option)| {
+                let on = have & (1 << bit) != 0;
+                let reached = facts.tier >= option.t;
+                let blocker = if on || !reached {
+                    0
+                } else {
+                    world.option_blocker(index, bit as u8)
+                };
+                let cost = game_core::World::option_cost_for_flat(facts.kind, bit as u8)
+                    .chunks_exact(2)
+                    .map(|c| {
+                        (
+                            c[0] as usize,
+                            c[1],
+                            stocks.get(c[0] as usize).copied().unwrap_or(0) >= c[1],
+                        )
+                    })
+                    .collect();
+                (on, reached, blocker, cost)
+            })
+            .collect();
+    }
     if seen.as_ref() == Some(&facts) && node.display == Display::Flex {
         return;
     }
@@ -323,6 +361,17 @@ pub(super) fn update_details(
         },
     };
     let icons = atlas.0.clone();
+    let options: Vec<OptionLine> = definition
+        .opts
+        .iter()
+        .enumerate()
+        .map(|(bit, o)| OptionLine {
+            bit: bit as u8,
+            n: o.n.clone(),
+            d: o.d.clone(),
+            t: o.t,
+        })
+        .collect();
     let session_stocks = session.world().stocks();
     let page = facts.clone();
     *seen = Some(facts);
@@ -492,6 +541,33 @@ pub(super) fn update_details(
         }
         if let Some((realm, focus)) = &facts.realm {
             realm_page(body, &fonts, realm, focus.as_ref());
+        }
+        if !facts.options.is_empty() {
+            heading(body, &fonts, if matches!(facts.kind, 47 | 49) { "Upgrades" } else { "Design options" });
+            for ((on, reached, blocker, cost), option) in facts.options.iter().zip(&options) {
+                let afford = cost.iter().all(|(_, _, have)| *have);
+                let ok = *on || (*reached && *blocker == 0 && afford);
+                button_row(body, |row| {
+                    act(
+                        row,
+                        &format!("{} {}", if *on { "✓" } else { "✗" }, option.n),
+                        ok.then_some(Action::DesignOption(option.bit, !*on)),
+                        false,
+                    );
+                });
+                if !*reached {
+                    muted(body, &format!("needs {}", village_report::tier_name(facts.kind, option.t)));
+                } else if *blocker != 0 {
+                    muted(body, option_block(*blocker, &option.n));
+                } else if *on {
+                    muted(body, "built — click to remove");
+                } else {
+                    cost_row(body, &icons, cost);
+                }
+                if matches!(facts.kind, 47 | 49) {
+                    muted(body, &option.d);
+                }
+            }
         }
         if let Some(hero) = &facts.hero {
             match hero {
@@ -1252,5 +1328,26 @@ fn act(parent: &mut ChildSpawnerCommands, label: &str, action: Option<Action>, p
         } else {
             button.insert(ledger::PaperStyle);
         }
+    }
+}
+
+/// A design option's words, for the page.
+struct OptionLine {
+    bit: u8,
+    n: String,
+    d: String,
+    t: u8,
+}
+
+/// Why an option cannot be added (main.ts `optionBlockText`).
+pub(crate) fn option_block(code: i32, name: &str) -> &'static str {
+    let gun = name.to_lowercase().contains("gun");
+    match code {
+        -11 => "needs a Barracks",
+        -12 if gun => "needs a Barracks that builds catapults",
+        -12 => "needs a Barracks that trains knights",
+        -33 => "one weapon here: remove the other first",
+        -34 => "needs the Rampart first",
+        _ => "not now",
     }
 }
