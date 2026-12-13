@@ -140,7 +140,9 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
         CommandScreen,
         Interaction::None,
         FocusPolicy::Block,
-        BackgroundColor(Color::srgba_u8(32, 25, 18, 235)),
+        // over the goals card and the minimap: this view stands in for the village interface
+        GlobalZIndex(5),
+        BackgroundColor(Color::srgba_u8(32, 25, 18, 250)),
         BorderColor::all(Color::srgb_u8(110, 85, 50)),
         Node {
             position_type: PositionType::Absolute,
