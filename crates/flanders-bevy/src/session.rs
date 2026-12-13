@@ -1018,13 +1018,9 @@ impl Session {
         self.select_recovery_ruin()
     }
 
-    /// The question the browser asks before a building is pulled down, or `None` for the
-    /// town hall (which cannot be demolished) and for no selection.
-    pub(crate) fn demolition_question(&self) -> Option<crate::confirm::Question> {
-        let (key, (index, tier)) = (self.selected?, self.inspect_building()?);
-        if key.kind == 15 {
-            return None;
-        }
+    /// What pulling the selected building down gives back, as the browser's `demolitionTip`.
+    pub(crate) fn demolition_tip(&self) -> Option<String> {
+        let (index, _) = self.inspect_building()?;
         let refund = self.world.demolition_refund_flat(index);
         let materials: Vec<String> = refund
             .chunks_exact(2)
@@ -1036,11 +1032,54 @@ impl Session {
                 format!("{} {}", pair[1], name.to_lowercase())
             })
             .collect();
-        let tip = if materials.is_empty() {
+        Some(if materials.is_empty() {
             "0 materials recovered.".to_string()
         } else {
             format!("Returns {} to your stock.", materials.join(", "))
+        })
+    }
+
+    /// Archers into or out of the selected tower or keep, as the browser's garrison buttons.
+    pub(crate) fn set_garrison(&mut self, order: crate::construction::GarrisonOrder) {
+        use crate::construction::GarrisonOrder;
+        let Some((index, _)) = self.inspect_building() else {
+            return;
         };
+        let current = self
+            .world
+            .garrison_flat()
+            .get(index as usize)
+            .copied()
+            .unwrap_or(0);
+        let cap = self.world.garrison_cap(index);
+        let free = self.world.army().get(1).copied().unwrap_or(0);
+        let want = match order {
+            GarrisonOrder::More => current + 1,
+            GarrisonOrder::Fewer => current.saturating_sub(1),
+            GarrisonOrder::Empty => 0,
+            GarrisonOrder::Fill => cap.min(current + free),
+        };
+        self.building_notice = match self.world.garrison_set(index, want) {
+            0 => {
+                self.record(json!({"op":"garrison","idx":index,"kind":want}));
+                self.revision += 1;
+                ""
+            }
+            -2 => "No archers free in the barracks: train some first",
+            -3 => "The tower holds no more",
+            -4 => "Available after the battle",
+            _ => "Cannot do that",
+        };
+    }
+
+    /// The question the browser asks before a building is pulled down, or `None` for the
+    /// town hall (which cannot be demolished) and for no selection.
+    pub(crate) fn demolition_question(&self) -> Option<crate::confirm::Question> {
+        let (key, (_, tier)) = (self.selected?, self.inspect_building()?);
+        if key.kind == 15 {
+            return None;
+        }
+        let tip = self.demolition_tip()?;
         Some(crate::confirm::Question {
             title: format!(
                 "Demolish the {}?",

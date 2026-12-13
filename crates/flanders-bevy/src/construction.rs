@@ -27,6 +27,9 @@ pub(crate) mod ledger;
 use ledger::{LedgerArea, LedgerScroll, Pane};
 #[path = "market.rs"]
 mod market;
+#[path = "selected.rs"]
+mod selected;
+pub(crate) use selected::GarrisonOrder;
 #[path = "village_choices.rs"]
 mod village_choices;
 use village_choices::DecisionPanel;
@@ -226,6 +229,11 @@ pub(crate) struct StartPanel(Option<u8>);
 
 impl StartPanel {
     pub(crate) fn parse(name: &str) -> Option<Self> {
+        // select:KIND: a building of that kind goes up beside the hall and its page opens.
+        if let Some(kind) = name.strip_prefix("select:") {
+            let kind: u8 = kind.parse().ok()?;
+            return (kind < 100).then_some(Self(Some(100 + kind)));
+        }
         let index = [
             "build",
             "realm",
@@ -277,6 +285,10 @@ fn open_start_panel(
         if let Some(question) = session.demolition_question() {
             confirm.ask(question);
         }
+        return;
+    }
+    if panel >= 100 {
+        session.preview_building(panel - 100);
         return;
     }
     if panel == 20 {
@@ -391,6 +403,7 @@ impl Plugin for ConstructionPlugin {
                 update_palette,
                 update_stocks,
                 update_inspector,
+                selected::update_details.after(update_inspector),
                 realm_guide::update,
                 open_start_panel,
                 army_menu::update,
@@ -428,14 +441,8 @@ struct InspectionText;
 struct InspectionTitle;
 #[derive(Component, Clone, Copy, PartialEq)]
 enum InspectorTools {
-    /// Upgrade, Repair and Demolish: a standing building's.
-    Building,
     /// Rebuild: a ruin's.
     Ruin,
-    Gate,
-    Workers,
-    Field,
-    Smokehouse,
 }
 
 #[derive(Clone, Copy)]
@@ -461,6 +468,8 @@ enum Action {
     Demolish,
     /// Raises the selected ruin again.
     Rebuild,
+    /// Archers into or out of the selected tower or keep.
+    Garrison(selected::GarrisonOrder),
     /// The steward's "Find a ruin".
     FindRuin,
     Repair,
@@ -989,6 +998,7 @@ fn layout(
             ledger::pane_bundle(),
         ))
         .with_children(|panel| {
+            selected::eyebrow(panel);
             panel.spawn((
                 InspectionTitle,
                 Text::new(""),
@@ -1001,45 +1011,8 @@ fn layout(
                 TextFont::from_font_size(15.0),
                 TextColor(PAPER_INK),
             ));
-            for (tools, actions) in [
-                (
-                    InspectorTools::Building,
-                    &[
-                        ("Upgrade", Action::Upgrade),
-                        ("Repair", Action::Repair),
-                        ("Demolish", Action::Demolish),
-                    ][..],
-                ),
-                (InspectorTools::Ruin, &[("Rebuild", Action::Rebuild)][..]),
-                (
-                    InspectorTools::Gate,
-                    &[("Open or close gate", Action::ToggleGate)][..],
-                ),
-                (
-                    InspectorTools::Workers,
-                    &[
-                        ("Fewer workers", Action::Workers(WorkerOrder::Change(-1))),
-                        ("More workers", Action::Workers(WorkerOrder::Change(1))),
-                        ("Auto", Action::Workers(WorkerOrder::Automatic)),
-                        ("Pause work", Action::Workers(WorkerOrder::Pause)),
-                    ],
-                ),
-                (
-                    InspectorTools::Field,
-                    &[
-                        ("Sow", Action::Field(0)),
-                        ("Fallow", Action::Field(1)),
-                        ("Rotate crops", Action::Field(2)),
-                    ],
-                ),
-                (
-                    InspectorTools::Smokehouse,
-                    &[
-                        ("Smoke fish", Action::Field(0)),
-                        ("Smoke meat", Action::Field(1)),
-                    ],
-                ),
-            ] {
+            selected::layout(panel);
+            for (tools, actions) in [(InspectorTools::Ruin, &[("Rebuild", Action::Rebuild)][..])] {
                 panel
                     .spawn((
                         tools,
@@ -1456,6 +1429,7 @@ fn input(
             Some(Action::Upgrade) => session.upgrade_building(),
             Some(Action::Repair) => session.repair_building(),
             Some(Action::Rebuild) => session.rebuild_ruin(),
+            Some(Action::Garrison(order)) => session.set_garrison(*order),
             Some(Action::FindRuin) => {
                 if let Some(at) = session.select_recovery_ruin()
                     && let Some(camera) = camera
@@ -1532,6 +1506,7 @@ fn update_palette(
             &Interaction,
             &mut BackgroundColor,
             Has<ledger::PaperStyle>,
+            Has<selected::GoldStyle>,
         ),
         Without<ledger::Tab>,
     >,
@@ -1600,7 +1575,7 @@ fn update_palette(
             };
         }
     }
-    for (action, interaction, mut color, paper_style) in &mut buttons {
+    for (action, interaction, mut color, paper_style, gold) in &mut buttons {
         if matches!(action, Action::HideLedger | Action::ShowLedger) {
             continue;
         }
@@ -1619,7 +1594,14 @@ fn update_palette(
             Action::NeighboursToggle => menu.neighbours.open,
             _ => realm_guide::selected(&menu.guide, *action).is_some(),
         };
-        let next = if matches!(action, Action::Choose(_)) {
+        let next = if gold {
+            // The browser's `.primary`: gold, a little brighter under the pointer.
+            if *interaction != Interaction::None {
+                Color::srgb_u8(236, 200, 122)
+            } else {
+                GOLD
+            }
+        } else if matches!(action, Action::Choose(_)) {
             village_choices::button_color(*interaction)
         } else if matches!(action, Action::Search) {
             Color::srgb_u8(248, 240, 216)
@@ -1720,6 +1702,14 @@ fn update_inspector(
     mut tools: Query<(&InspectorTools, &mut Node), Without<Inspector>>,
     text: Option<Single<&mut Text, (With<InspectionText>, Without<InspectionTitle>)>>,
     title: Option<Single<&mut Text, (With<InspectionTitle>, Without<InspectionText>)>>,
+    mut text_node: Query<
+        &mut Node,
+        (
+            With<InspectionText>,
+            Without<Inspector>,
+            Without<InspectorTools>,
+        ),
+    >,
     mut previous: Local<Option<InspectionState>>,
     mut last_selected: Local<(
         Option<crate::session::BuildingKey>,
@@ -1768,7 +1758,7 @@ fn update_inspector(
         let definition = &menu.definitions[usize::from(ruin.kind)];
         title.0 = crate::village_report::tier_name(ruin.kind, ruin.tier).into();
         let mut label = format!(
-            "Ruins\n{}: burnt or smashed down\nRebuild it as it was, for less than a new one.",
+            "{}: burnt or smashed down\nRebuild it as it was, for less than a new one.",
             definition.name
         );
         add_cost(&mut label, "Rebuild cost", &session.ruin_cost());
@@ -1781,6 +1771,9 @@ fn update_inspector(
             label.push_str(state.3);
         }
         text.0 = label;
+        for mut node in &mut text_node {
+            node.display = Display::Flex;
+        }
         for (tools, mut row) in &mut tools {
             row.display = if *tools == InspectorTools::Ruin {
                 Display::Flex
@@ -1794,83 +1787,15 @@ fn update_inspector(
         return;
     };
     panel.display = Display::Flex;
-    let definition = &menu.definitions[usize::from(key.kind)];
+    // The rest of a building's page is selected.rs's.
     title.0 = crate::village_report::tier_name(key.kind, tier).into();
-    let health = session.world().building_health();
-    let at = index as usize * 3;
-    let mut label = format!(
-        "{}\nTier {} of {}\nCondition {:.0}/{:.0}",
-        definition.name,
-        tier + 1,
-        definition.max_tier + 1,
-        health[at],
-        health[at + 1],
-    );
-    if tier < definition.max_tier {
-        let cost = game_core::upgrade_cost_flat(key.kind, tier + 1);
-        add_cost(&mut label, "Upgrade", &cost);
+    text.0.clear();
+    let _ = index;
+    for (_, mut row) in &mut tools {
+        row.display = Display::None;
     }
-    if health[at] < health[at + 1] - 0.5 {
-        let repair = session.world().repair_cost(index);
-        add_cost(&mut label, "Repair", &repair);
-    }
-    let workforce = session.workforce(index);
-    if let Some([_, max, want, staff, scaled]) = workforce {
-        let target = match want {
-            -1 => "automatic".into(),
-            0 => "paused".into(),
-            value => format!("{value} requested"),
-        };
-        label.push_str(&format!("\nWorkers {staff}/{max} ({target})"));
-        if scaled != 0 {
-            label.push_str("\nToo few workers in the village");
-        }
-    }
-    let world = session.world();
-    let field = world.field_info(index);
-    if let [fertility, mode, resting] = field.as_slice() {
-        let rotation = match (*mode, *resting) {
-            (0, _) => "Sowing",
-            (1, _) => "Fallow",
-            (_, 0) => "Rotating (sowing)",
-            _ => "Rotating (resting)",
-        };
-        label.push_str(&format!(
-            "\nSoil {:.0}% | {rotation}",
-            *fertility as f32 * 0.01
-        ));
-    }
-    let smoke = world.smoke_mode(index);
-    if smoke >= 0 {
-        label.push_str(if smoke == 0 {
-            "\nSmoking fish"
-        } else {
-            "\nSmoking meat"
-        });
-    }
-    let stone_gate = key.kind == 22 && tier >= 2;
-    if stone_gate {
-        label.push_str(if world.gates_shut_flat().contains(&index) {
-            "\nGate closed"
-        } else {
-            "\nGate open"
-        });
-    }
-    if !state.3.is_empty() {
-        label.push('\n');
-        label.push_str(state.3);
-    }
-    text.0 = label;
-    for (tools, mut row) in &mut tools {
-        let show = match tools {
-            InspectorTools::Building => true,
-            InspectorTools::Ruin => false,
-            InspectorTools::Gate => stone_gate,
-            InspectorTools::Workers => workforce.is_some(),
-            InspectorTools::Field => !field.is_empty(),
-            InspectorTools::Smokehouse => smoke >= 0,
-        };
-        row.display = if show { Display::Flex } else { Display::None };
+    for mut node in &mut text_node {
+        node.display = Display::None;
     }
 }
 
