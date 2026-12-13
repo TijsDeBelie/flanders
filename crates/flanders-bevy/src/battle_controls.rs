@@ -17,6 +17,8 @@ pub(crate) struct BattleControls {
     point: Option<(u8, &'static str)>,
     notice: &'static str,
     pub(crate) consumed_click: bool,
+    /// The command screen (K): both sides' strength and every troop type's health and morale.
+    screen: bool,
 }
 
 impl Default for BattleControls {
@@ -26,6 +28,7 @@ impl Default for BattleControls {
             point: None,
             notice: "",
             consumed_click: false,
+            screen: false,
         }
     }
 }
@@ -46,17 +49,106 @@ impl Plugin for BattleControlsPlugin {
                     .after(ConstructionInput)
                     .after(InputSystems),
             )
-            .add_systems(Update, draw);
+            .add_systems(Update, (draw, command_screen));
     }
 }
 
 #[derive(Component)]
 struct OrdersHud;
 
+/// The command screen's panel (commandscreen.ts `CommandScreen`).
+#[derive(Component)]
+struct CommandScreen;
+
+/// commandscreen.ts `ROSTER_STRIDE`, `ROSTER_KINDS`, `KIND_NAMES`.
+const ROSTER_STRIDE: usize = 7;
+const ROSTER_KINDS: usize = 8;
+const KIND_NAMES: [&str; 8] = [
+    "Spearmen",
+    "Archers",
+    "Swordsmen",
+    "Knights",
+    "Catapults",
+    "Rams",
+    "Militia",
+    "Crossbowmen",
+];
+
+/// One troop type of one side in the field (commandscreen.ts `RosterRow`).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct RosterRow {
+    kind: usize,
+    alive: u32,
+    hp: f32,
+    max_hp: f32,
+    running: u32,
+    steady: u32,
+    veterans: u32,
+    morale: f32,
+}
+
+/// One side's troop types with men in the field, and the side's totals (morale averaged over its men).
+fn side_summary(flat: &[f32], side: usize) -> (Vec<RosterRow>, RosterRow) {
+    let mut rows = Vec::new();
+    let mut total = RosterRow::default();
+    let mut morale = 0.0;
+    for kind in 0..ROSTER_KINDS {
+        let o = (side * ROSTER_KINDS + kind) * ROSTER_STRIDE;
+        let Some(r) = flat.get(o..o + ROSTER_STRIDE) else {
+            continue;
+        };
+        if r[0] <= 0.0 {
+            continue;
+        }
+        let row = RosterRow {
+            kind,
+            alive: r[0] as u32,
+            hp: r[1],
+            max_hp: r[2],
+            running: r[3] as u32,
+            steady: r[4] as u32,
+            veterans: r[5] as u32,
+            morale: r[6],
+        };
+        total.alive += row.alive;
+        total.hp += row.hp;
+        total.max_hp += row.max_hp;
+        total.running += row.running;
+        morale += row.morale * row.alive as f32;
+        rows.push(row);
+    }
+    total.morale = if total.alive > 0 {
+        morale / total.alive as f32
+    } else {
+        0.0
+    };
+    (rows, total)
+}
+
 fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
     if session.is_none() {
         return;
     }
+    commands.spawn((
+        CommandScreen,
+        Interaction::None,
+        FocusPolicy::Block,
+        BackgroundColor(Color::srgba_u8(32, 25, 18, 235)),
+        BorderColor::all(Color::srgb_u8(110, 85, 50)),
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(108.0),
+            left: Val::Px(14.0),
+            width: Val::Px(560.0),
+            padding: UiRect::all(Val::Px(14.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(4.0)),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(8.0),
+            display: Display::None,
+            ..default()
+        },
+    ));
     commands.spawn((
         OrdersHud,
         Interaction::None,
@@ -108,6 +200,9 @@ fn input(
     {
         battle.consumed_click = true;
         return;
+    }
+    if keys.just_pressed(KeyCode::KeyK) {
+        battle.screen = !battle.screen;
     }
     for (group, key) in [
         KeyCode::F3,
@@ -201,4 +296,232 @@ fn draw(
         "Battle orders | {}\nF2 all | F3 infantry | F4 archers\nF5 cavalry | F6 engines\nH hold | J focus | V fall back | L flank\nF7 aggressive | F8 defensive | F9 clear\n{status}",
         GROUPS[usize::from(battle.group)],
     );
+}
+
+const CREAM: Color = Color::srgb_u8(238, 224, 193);
+const SOFT: Color = Color::srgb_u8(186, 168, 136);
+
+/// The browser's `.cs-bar`: green above 60%, amber above 30%, red below.
+fn meter(parent: &mut ChildSpawnerCommands, share: f32) {
+    let share = share.clamp(0.0, 1.0);
+    let colour = if share > 0.6 {
+        Color::srgb_u8(110, 160, 80)
+    } else if share > 0.3 {
+        Color::srgb_u8(214, 160, 60)
+    } else {
+        Color::srgb_u8(186, 64, 48)
+    };
+    parent
+        .spawn((
+            Node {
+                width: Val::Px(70.0),
+                height: Val::Px(7.0),
+                border_radius: BorderRadius::all(Val::Px(2.0)),
+                overflow: Overflow::clip(),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BackgroundColor(Color::srgba_u8(0, 0, 0, 120)),
+        ))
+        .with_child((
+            Node {
+                width: Val::Percent(share * 100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            BackgroundColor(colour),
+        ));
+}
+
+fn label(parent: &mut ChildSpawnerCommands, text: String, size: f32, colour: Color) {
+    parent.spawn((
+        Text::new(text),
+        TextFont::from_font_size(size),
+        TextColor(colour),
+    ));
+}
+
+fn share(row: &RosterRow) -> f32 {
+    if row.max_hp > 0.0 {
+        row.hp / row.max_hp
+    } else {
+        0.0
+    }
+}
+
+/// One side's troops (commandscreen.ts `rosterHtml`).
+fn roster(parent: &mut ChildSpawnerCommands, title: &str, rows: &[RosterRow]) {
+    parent
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            flex_basis: Val::ZERO,
+            row_gap: Val::Px(5.0),
+            ..default()
+        })
+        .with_children(|column| {
+            label(column, title.into(), 16.0, CREAM);
+            if rows.is_empty() {
+                label(column, "No soldiers in the field.".into(), 13.0, SOFT);
+            }
+            for row in rows {
+                column
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(2.0),
+                        ..default()
+                    })
+                    .with_children(|line| {
+                        let stars = if row.veterans > 0 {
+                            format!(" ★{}", row.veterans)
+                        } else {
+                            String::new()
+                        };
+                        label(
+                            line,
+                            format!("{} {}{stars}", row.alive, KIND_NAMES[row.kind]),
+                            14.0,
+                            CREAM,
+                        );
+                        line.spawn(Node {
+                            column_gap: Val::Px(6.0),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
+                        .with_children(|meters| {
+                            meter(meters, share(row));
+                            meter(meters, row.morale);
+                            let flags = if row.running > 0 {
+                                format!("{} fleeing", row.running)
+                            } else if row.steady > 0 {
+                                format!("{} rallied", row.steady)
+                            } else {
+                                String::new()
+                            };
+                            label(meters, flags, 12.0, SOFT);
+                        });
+                    });
+            }
+        });
+}
+
+/// The command screen during a battle (K): the strength of both sides, then each troop type
+/// with its health and morale. It refreshes a few times a second.
+fn command_screen(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    mut battle: ResMut<BattleControls>,
+    screen: Option<Single<(Entity, &mut Node), With<CommandScreen>>>,
+    time: Res<Time>,
+    mut seen: Local<(f32, Vec<i32>)>,
+) {
+    let (Some(session), Some(screen)) = (session, screen) else {
+        return;
+    };
+    let (entity, mut node) = screen.into_inner();
+    let active = session.world().battle_active();
+    if !active && battle.screen {
+        battle.screen = false;
+    }
+    let display = if battle.screen {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if node.display != display {
+        node.display = display;
+        seen.1.clear();
+    }
+    if !battle.screen {
+        return;
+    }
+    seen.0 -= time.delta_secs();
+    if seen.0 > 0.0 {
+        return;
+    }
+    seen.0 = 0.25;
+    let flat = session.world().battle_roster();
+    let key: Vec<i32> = flat.iter().map(|v| (v * 100.0) as i32).collect();
+    if key == seen.1 {
+        return;
+    }
+    seen.1 = key;
+    let (mine, my_total) = side_summary(&flat, 0);
+    let (theirs, their_total) = side_summary(&flat, 1);
+    commands
+        .entity(entity)
+        .despawn_children()
+        .with_children(|panel| {
+            panel
+                .spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(12.0),
+                    ..default()
+                })
+                .with_children(|top| {
+                    for (name, total) in [("Defenders", &my_total), ("Attackers", &their_total)] {
+                        top.spawn(Node {
+                            flex_direction: FlexDirection::Column,
+                            flex_grow: 1.0,
+                            row_gap: Val::Px(3.0),
+                            ..default()
+                        })
+                        .with_children(|side| {
+                            let fleeing = if total.running > 0 {
+                                format!(" · {} fleeing", total.running)
+                            } else {
+                                String::new()
+                            };
+                            label(side, format!("{name} · {} men{fleeing}", total.alive), 15.0, CREAM);
+                            side.spawn(Node {
+                                column_gap: Val::Px(6.0),
+                                ..default()
+                            })
+                            .with_children(|meters| {
+                                meter(meters, share(total));
+                                meter(meters, total.morale);
+                            });
+                        });
+                        if name == "Defenders" {
+                            label(top, "vs".into(), 14.0, SOFT);
+                        }
+                    }
+                });
+            panel
+                .spawn(Node {
+                    column_gap: Val::Px(16.0),
+                    ..default()
+                })
+                .with_children(|columns| {
+                    roster(columns, "Your troops", &mine);
+                    roster(columns, "The enemy", &theirs);
+                });
+            label(
+                panel,
+                "Health and morale bars: green is good, red is breaking. K closes this view; orders are still given on the field.".into(),
+                12.0,
+                SOFT,
+            );
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_side_sums_its_troops() {
+        let mut flat = vec![0.0f32; 2 * ROSTER_KINDS * ROSTER_STRIDE];
+        // side 0: 10 spearmen at half health, morale 0.8; 5 archers, morale 0.2, 2 fleeing
+        flat[..7].copy_from_slice(&[10.0, 50.0, 100.0, 0.0, 0.0, 3.0, 0.8]);
+        flat[7..14].copy_from_slice(&[5.0, 40.0, 40.0, 2.0, 0.0, 0.0, 0.2]);
+        let (rows, total) = side_summary(&flat, 0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(total.alive, 15);
+        assert_eq!(total.running, 2);
+        assert!((total.morale - 0.6).abs() < 1e-5);
+        assert!((share(&total) - 90.0 / 140.0).abs() < 1e-5);
+        assert!(side_summary(&flat, 1).0.is_empty());
+        assert!(side_summary(&[], 0).0.is_empty());
+    }
 }

@@ -40,12 +40,12 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [x] Army studies at the Library with their locks and costs (Study buttons in the Military pane), the Library's own Selected page (village and army studies), Open the Library button.
 - [~] Split in two, split by pace (T), merge with the nearest (J; marches over and joins when far). Missing: the split dialog that picks counts per kind.
 - [x] Wild places: send an army in (native since f7c13ad).
-- [ ] Join-up orders (march to join another army).
+- [x] Join-up orders: an army sent to merge from afar marches over and joins when it gets there (follows twice at most).
 
 ### Village (browser `pane-village`) — missing natively
 - [~] Steward status: stores and risks, Food supply / Winter supplies / Workers / Visit market / Find a ruin buttons. Missing: away report, Resume village.
 - [x] Stats: villagers, housing, sick, workforce, buildings, border radius.
-- [~] Winter sheet; Workers sheet with totals and Auto / Pause all per kind (per building in the Selected pane). Missing: filters and sorting, per-row sliders, Villagers list with search (needs walking villagers).
+- [~] Winter sheet; Workers sheet with totals and Auto / Pause all per kind (per building in the Selected pane). Missing: filters and sorting, per-row sliders; the Villagers list has no search yet.
 - [x] Health and death care, housing and storage bars.
 - [~] Your flag, Neighbours, Chronicle (chronicle and Embassy link done; flag to do).
 
@@ -86,7 +86,7 @@ Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `
 - [~] Confirm dialog in the browser's style (Esc / Cancel / beside the sheet: no; Enter: yes): used for Demolish; to follow for the other destructive actions as they come over.
 - [x] Play together (native iroh panel replaces the browser's shared-world dialog: invite instead of link).
 - [x] Restart dialog (Settings > Data & updates > Start again): blockers, what is lost and what stays, `World::restart` on the same ground, the old village kept once and brought back. (No typed confirmation phrase: the paper confirm sheet asks instead.)
-- [ ] Command screen during a battle (K) and company orders (L, O, U).
+- [~] Command screen during a battle (K): both sides' strength, each troop type's men, health and morale, fleeing and rallied. Missing: the company list and company orders (L, O, U).
 - [~] Performance monitor (F3, `perf.rs`): frame-time graph, fps and 1% low, percentiles, scene counts, a saved report; the corner counter coloured as in the browser. Missing: the automatic cost profiler.
 - [x] Photo mode (F9, `photo.rs`): the interface hidden, a bar with the light of any hour, the miniature blur, Save picture (to Pictures) and Back to the game.
 
