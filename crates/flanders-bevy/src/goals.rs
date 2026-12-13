@@ -1,9 +1,10 @@
+#![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
 //! Gentle guidance for new players (web/src/goals.ts): a checklist that ticks itself off from what the village has. The next few goals show at
-//! the top right; O hides or shows them.
+//! the top left; O or a click on the header folds them.
 
-use bevy::prelude::*;
+use bevy::{prelude::*, ui::FocusPolicy};
 
-use crate::session::Session;
+use crate::{session::Session, ui_fonts::UiFonts};
 
 /// What the village has, for the goals.
 pub(crate) struct Counts {
@@ -94,11 +95,20 @@ pub(crate) const GOALS: [Goal; 17] = [
     ("Raise your castle", "", |c| c.hall >= 3),
 ];
 
+/// Whether the goal list is folded up under its header (O, or a click on the header).
 #[derive(Resource)]
 struct GoalsShown(bool);
 
 #[derive(Component)]
-struct GoalsText;
+pub(crate) struct GoalsCard;
+#[derive(Component)]
+struct GoalsHeader;
+#[derive(Component)]
+struct GoalsCount;
+#[derive(Component)]
+struct GoalsChevron;
+#[derive(Component)]
+struct GoalsList;
 
 pub struct GoalsPlugin;
 
@@ -110,71 +120,177 @@ impl Plugin for GoalsPlugin {
     }
 }
 
-fn layout(mut commands: Commands) {
-    commands.spawn((
-        GoalsText,
-        Text::new(""),
-        TextFont::from_font_size(14.0),
-        TextColor(Color::srgb_u8(243, 233, 205)),
-        BackgroundColor(Color::srgba(0.16, 0.12, 0.08, 0.72)),
-        ZIndex(1),
-        Node {
-            position_type: PositionType::Absolute,
-            // Top left under the bar, as in the browser; the ledger has the right side.
-            left: Val::Px(14.0),
-            top: Val::Px(108.0),
-            max_width: Val::Px(262.0),
-            padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
-            display: Display::None,
-            ..default()
-        },
-    ));
+const GOLD_SOFT: Color = Color::srgb_u8(217, 181, 106);
+const PAPER: Color = Color::srgb_u8(239, 228, 200);
+const MUTED: Color = Color::srgb_u8(185, 169, 130);
+
+/// The browser's goals card (style.css `#goals`): a dark card at the top left with a header that
+/// folds it, and the next goals each with a box and a line of advice.
+fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
+    commands
+        .spawn((
+            GoalsCard,
+            Interaction::None,
+            FocusPolicy::Block,
+            BackgroundColor(Color::srgba_u8(29, 22, 15, 224)),
+            BorderColor::all(Color::srgb_u8(107, 85, 54)),
+            ZIndex(1),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(14.0),
+                top: Val::Px(108.0),
+                width: Val::Px(262.0),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                flex_direction: FlexDirection::Column,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|card| {
+            card.spawn((
+                GoalsHeader,
+                Interaction::None,
+                crate::audio::ClickSound,
+                Node {
+                    align_items: AlignItems::Baseline,
+                    column_gap: Val::Px(8.0),
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                    ..default()
+                },
+            ))
+            .with_children(|header| {
+                header.spawn((
+                    Text::new("Goals"),
+                    TextFont::from_font_size(15.0).with_font(fonts.display.clone()),
+                    TextColor(GOLD_SOFT),
+                ));
+                header.spawn((
+                    GoalsCount,
+                    Text::new(""),
+                    TextFont::from_font_size(12.0),
+                    TextColor(MUTED),
+                    Node {
+                        flex_grow: 1.0,
+                        ..default()
+                    },
+                ));
+                header.spawn((
+                    GoalsChevron,
+                    Text::new("▾"),
+                    TextFont::from_font_size(14.0),
+                    TextColor(GOLD_SOFT),
+                ));
+            });
+            card.spawn((
+                GoalsList,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(7.0),
+                    padding: UiRect::new(Val::Px(10.0), Val::Px(10.0), Val::Px(2.0), Val::Px(10.0)),
+                    ..default()
+                },
+            ));
+        });
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update(
+    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     mut shown: ResMut<GoalsShown>,
     session: Option<NonSend<Session>>,
-    text: Option<Single<(&mut Text, &mut Node), With<GoalsText>>>,
+    header: Query<&Interaction, (Changed<Interaction>, With<GoalsHeader>)>,
+    mut card: Query<&mut Node, (With<GoalsCard>, Without<GoalsList>)>,
+    mut list: Query<(Entity, &mut Node), (With<GoalsList>, Without<GoalsCard>)>,
+    mut count: Query<&mut Text, (With<GoalsCount>, Without<GoalsChevron>)>,
+    mut chevron: Query<&mut Text, (With<GoalsChevron>, Without<GoalsCount>)>,
     mut previous: Local<Option<(u64, bool)>>,
 ) {
-    if keys.just_pressed(KeyCode::KeyO) {
+    if keys.just_pressed(KeyCode::KeyO) || header.iter().any(|i| *i == Interaction::Pressed) {
         shown.0 = !shown.0;
     }
-    let (Some(session), Some(text)) = (session, text) else {
-        return;
-    };
+    let Some(session) = session else { return };
     let state = (session.revision(), shown.0);
     if *previous == Some(state) {
         return;
     }
     *previous = Some(state);
-    let (mut text, mut node) = text.into_inner();
     let counts = Counts::of(session.world());
     let done = GOALS.iter().filter(|(_, _, ok)| ok(&counts)).count();
-    let next: Vec<String> = GOALS
+    let next: Vec<_> = GOALS
         .iter()
         .filter(|(_, _, ok)| !ok(&counts))
         .take(3)
-        .map(|(goal, detail, _)| {
-            if detail.is_empty() {
-                format!("- {goal}")
-            } else {
-                format!("- {goal}\n   {detail}")
-            }
-        })
         .collect();
-    if !shown.0 || next.is_empty() || !matches!(session.kind(), crate::session::WorldKind::Village)
-    {
-        node.display = Display::None;
+    let visible = !next.is_empty() && matches!(session.kind(), crate::session::WorldKind::Village);
+    for mut node in &mut card {
+        node.display = if visible {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if !visible {
         return;
     }
-    node.display = Display::Flex;
-    text.0 = format!(
-        "Goals {done}/{} (O hides)\n{}",
-        GOALS.len(),
-        next.join("\n")
-    );
+    for mut text in &mut count {
+        text.0 = format!("{done}/{}", GOALS.len());
+    }
+    for mut text in &mut chevron {
+        text.0 = if shown.0 { "▾" } else { "▸" }.into();
+    }
+    let Ok((list, mut node)) = list.single_mut() else {
+        return;
+    };
+    node.display = if shown.0 {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    commands
+        .entity(list)
+        .despawn_children()
+        .with_children(|list| {
+            for (goal, detail, _) in next {
+                list.spawn(Node {
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn((
+                        Node {
+                            width: Val::Px(13.0),
+                            height: Val::Px(13.0),
+                            margin: UiRect::top(Val::Px(3.0)),
+                            flex_shrink: 0.0,
+                            border: UiRect::all(Val::Px(1.5)),
+                            border_radius: BorderRadius::all(Val::Px(2.0)),
+                            ..default()
+                        },
+                        BorderColor::all(GOLD_SOFT),
+                    ));
+                    row.spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    })
+                    .with_children(|words| {
+                        words.spawn((
+                            Text::new(*goal),
+                            TextFont::from_font_size(14.0),
+                            TextColor(PAPER),
+                        ));
+                        if !detail.is_empty() {
+                            words.spawn((
+                                Text::new(*detail),
+                                TextFont::from_font_size(12.0),
+                                TextColor(MUTED),
+                            ));
+                        }
+                    });
+                });
+            }
+        });
 }
 
 #[cfg(test)]

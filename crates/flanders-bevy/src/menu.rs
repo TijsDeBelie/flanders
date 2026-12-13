@@ -69,12 +69,14 @@ impl Plugin for MenuPlugin {
     }
 }
 
-const PANEL: Color = Color::srgba(0.16, 0.12, 0.08, 0.94);
-const BUTTON: Color = Color::srgb(0.33, 0.26, 0.17);
-const HOVER: Color = Color::srgb(0.45, 0.35, 0.22);
-const INK: Color = Color::srgb(0.95, 0.91, 0.8);
+// The browser's paper sheet: paper, its edge and ink, buttons a shade darker than the paper.
+const PANEL: Color = Color::srgb_u8(239, 228, 200);
+const BUTTON: Color = Color::srgb_u8(228, 213, 176);
+const HOVER: Color = Color::srgb_u8(248, 240, 216);
+const INK: Color = Color::srgb_u8(56, 40, 26);
+const EDGE: Color = Color::srgb_u8(205, 185, 141);
 
-fn layout(mut commands: Commands) {
+fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
     commands
         .spawn((
             MenuPanel,
@@ -98,19 +100,21 @@ fn layout(mut commands: Commands) {
             screen
                 .spawn((
                     BackgroundColor(PANEL),
+                    BorderColor::all(Color::srgba_u8(0, 0, 0, 64)),
                     Node {
                         width: Val::Px(360.0),
-                        padding: UiRect::all(Val::Px(18.0)),
+                        padding: UiRect::all(Val::Px(20.0)),
                         row_gap: Val::Px(8.0),
                         flex_direction: FlexDirection::Column,
-                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
                         ..default()
                     },
                 ))
                 .with_children(|panel| {
                     panel.spawn((
                         Text::new("Flanders"),
-                        TextFont::from_font_size(28.0),
+                        TextFont::from_font_size(28.0).with_font(fonts.display.clone()),
                         TextColor(INK),
                     ));
                     for action in [
@@ -132,9 +136,11 @@ fn layout(mut commands: Commands) {
                                 Interaction::None,
                                 FocusPolicy::Block,
                                 BackgroundColor(BUTTON),
+                                BorderColor::all(EDGE),
                                 Node {
                                     padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
-                                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(3.0)),
                                     ..default()
                                 },
                             ))

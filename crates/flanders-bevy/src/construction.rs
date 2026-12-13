@@ -938,6 +938,8 @@ fn input(
             With<ArmyPanel>,
             With<DecisionPanel>,
             With<LedgerArea>,
+            With<crate::goals::GoalsCard>,
+            With<crate::settings::OpenSettings>,
             With<crate::minimap::MapArea>,
         )>,
     >,

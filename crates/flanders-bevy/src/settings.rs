@@ -17,10 +17,6 @@ const PAPER: Color = Color::srgb_u8(239, 228, 200);
 const PAPER_EDGE: Color = Color::srgb_u8(205, 185, 141);
 const PAPER_INK: Color = Color::srgb_u8(56, 40, 26);
 const INK_SOFT: Color = Color::srgb_u8(110, 90, 67);
-const WOOD_2: Color = Color::srgb_u8(47, 37, 27);
-const WOOD_3: Color = Color::srgb_u8(61, 48, 34);
-const GOLD: Color = Color::srgb_u8(217, 181, 106);
-const TAB_INK: Color = Color::srgb_u8(205, 187, 149);
 const BUTTON: Color = Color::srgb_u8(228, 213, 176);
 const BUTTON_HOVER: Color = Color::srgb_u8(248, 240, 216);
 
@@ -155,7 +151,7 @@ struct Done;
 #[derive(Component)]
 struct Notice;
 #[derive(Component)]
-struct OpenSettings;
+pub(crate) struct OpenSettings;
 #[derive(Component)]
 struct FrameRate;
 
@@ -208,8 +204,8 @@ fn row(
             })
             .with_children(|words| {
                 words.spawn((
-                    Text::new(title),
-                    TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
+                    Text::new(title.to_uppercase()),
+                    TextFont::from_font_size(13.0).with_font(fonts.display.clone()),
                     TextColor(PAPER_INK),
                 ));
                 words.spawn((
@@ -348,14 +344,17 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                     ));
                     sheet
                         .spawn((
+                            // Paper tabs over a rule, as the browser's settings sheet.
                             Node {
-                                border: UiRect::bottom(Val::Px(2.0)),
-                                border_radius: BorderRadius::top(Val::Px(3.0)),
+                                border: UiRect::bottom(Val::Px(1.0)),
+                                padding: UiRect::bottom(Val::Px(6.0)),
+                                flex_wrap: FlexWrap::Wrap,
+                                column_gap: Val::Px(4.0),
+                                row_gap: Val::Px(4.0),
                                 flex_shrink: 0.0,
                                 ..default()
                             },
-                            BackgroundColor(WOOD_2),
-                            BorderColor::all(Color::srgb_u8(162, 116, 42)),
+                            BorderColor::all(PAPER_EDGE),
                         ))
                         .with_children(|tabs| {
                             for (tab, label) in TABS {
@@ -365,17 +364,19 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                                     Interaction::None,
                                     FocusPolicy::Block,
                                     BackgroundColor(Color::NONE),
+                                    BorderColor::all(Color::NONE),
                                     Node {
-                                        flex_grow: 1.0,
-                                        padding: UiRect::axes(Val::Px(4.0), Val::Px(8.0)),
+                                        padding: UiRect::axes(Val::Px(12.0), Val::Px(5.0)),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(3.0)),
                                         justify_content: JustifyContent::Center,
                                         ..default()
                                     },
                                     children![(
                                         Text::new(label),
-                                        TextFont::from_font_size(14.0)
+                                        TextFont::from_font_size(15.0)
                                             .with_font(fonts.display.clone()),
-                                        TextColor(TAB_INK),
+                                        TextColor(PAPER_INK),
                                     )],
                                 ));
                             }
@@ -466,7 +467,7 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                     ));
                     sheet
                         .spawn(Node {
-                            justify_content: JustifyContent::FlexEnd,
+                            flex_shrink: 0.0,
                             ..default()
                         })
                         .with_children(|bottom| {
@@ -477,13 +478,15 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                                 FocusPolicy::Block,
                                 BackgroundColor(Color::srgb_u8(162, 116, 42)),
                                 Node {
-                                    padding: UiRect::axes(Val::Px(18.0), Val::Px(7.0)),
+                                    flex_grow: 1.0,
+                                    justify_content: JustifyContent::Center,
+                                    padding: UiRect::axes(Val::Px(18.0), Val::Px(8.0)),
                                     border_radius: BorderRadius::all(Val::Px(3.0)),
                                     ..default()
                                 },
                                 children![(
                                     Text::new("Done"),
-                                    TextFont::from_font_size(16.0),
+                                    TextFont::from_font_size(18.0).with_font(fonts.display.clone()),
                                     TextColor(PAPER),
                                 )],
                             ));
@@ -671,10 +674,14 @@ fn refresh(
     mut root: Query<&mut Node, (With<Screen>, Without<Section>)>,
     mut sections: Query<(&Section, &mut Node), Without<Screen>>,
     mut tabs: Query<
-        (&TabButton, &Interaction, &mut BackgroundColor, &Children),
+        (
+            &TabButton,
+            &Interaction,
+            &mut BackgroundColor,
+            &mut BorderColor,
+        ),
         Without<ChoiceButton>,
     >,
-    mut tab_text: Query<&mut TextColor, (Without<ChoiceValue>, Without<Notice>)>,
     mut values: Query<(&ChoiceValue, &mut Text), Without<Notice>>,
     mut buttons: Query<
         (&Interaction, &mut BackgroundColor),
@@ -705,17 +712,22 @@ fn refresh(
             node.display = display;
         }
     }
-    for (tab, interaction, mut background, children) in &mut tabs {
+    for (tab, interaction, mut background, mut border) in &mut tabs {
         let on = tab.0 == screen.tab;
-        background.0 = if on || *interaction != Interaction::None {
-            WOOD_3
+        background.0 = if on {
+            BUTTON
+        } else if *interaction != Interaction::None {
+            BUTTON_HOVER
         } else {
             Color::NONE
         };
-        for child in children {
-            if let Ok(mut colour) = tab_text.get_mut(*child) {
-                colour.0 = if on { GOLD } else { TAB_INK };
-            }
+        let edge = if on {
+            Color::srgb_u8(110, 85, 50)
+        } else {
+            Color::NONE
+        };
+        if border.top != edge {
+            *border = BorderColor::all(edge);
         }
     }
     for (interaction, mut background) in &mut buttons {
