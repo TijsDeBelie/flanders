@@ -331,6 +331,7 @@ class B {
   sphere(r: number, mat: THREE.Material, x = 0, y = 0, z = 0) { return this.add(new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), mat), x, y, z); }
   window(x: number, y: number, z: number, ry = 0, w = 0.5, h = 0.65) {
     const m = this.add(new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.12), M().glass), x, y, z); m.rotation.y = ry;
+    if (this.nativeParts) m.name = 'native-window';
     this.nativeParts?.window(m, w, h, M().darkwood);
     const f = this.add(new THREE.Mesh(new THREE.BoxGeometry(w + 0.16, h + 0.16, 0.08), M().darkwood), x, y, z); f.rotation.y = ry;
     f.translateZ(-0.02);
@@ -1627,7 +1628,9 @@ const MODELS: Model[] = [house, farm, wall, tower, woodcutter, sawmill, quarry, 
  *  windmill sails) stay separate. */
 function bake(g: THREE.Group, animated: Set<THREE.Object3D>) {
   g.updateMatrixWorld(true);
-  const per = new Map<THREE.Material, { structure: THREE.BufferGeometry[]; details: THREE.BufferGeometry[]; base: THREE.Material | undefined }>(), old: THREE.Mesh[] = [];
+  type Batch = { structure: THREE.BufferGeometry[]; details: THREE.BufferGeometry[]; base: THREE.Material | undefined };
+  const surfaces = new Map<THREE.Material, Batch>(), windows = new Map<THREE.Material, Batch>();
+  const old: THREE.Mesh[] = [];
   const size = new THREE.Vector3();
   g.traverse(o => {
     const m = o as THREE.Mesh;
@@ -1640,15 +1643,17 @@ function bake(g: THREE.Group, animated: Set<THREE.Object3D>) {
     if (!geo.attributes.color) geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
     geo.applyMatrix4(m.matrixWorld);
     geo.computeBoundingBox(); geo.boundingBox!.getSize(size);
-    let e = per.get(m.material); if (!e) { e = { structure: [], details: [], base: m.userData.base }; per.set(m.material, e); }
+    const batches = m.name === 'native-window' ? windows : surfaces;
+    let e = batches.get(m.material); if (!e) { e = { structure: [], details: [], base: m.userData.base }; batches.set(m.material, e); }
     (size.lengthSq() <= 1.8 ? e.details : e.structure).push(geo);
     old.push(m);
   });
   old.forEach(m => { m.parent?.remove(m); m.geometry.dispose(); });
-  for (const [mat, e] of per) for (const [parts, detail] of [[e.structure, false], [e.details, true]] as const) {
+  for (const batch of [surfaces, windows]) for (const [mat, e] of batch) for (const [parts, detail] of [[e.structure, false], [e.details, true]] as const) {
     if (!parts.length) continue;
     const merged = mergeGeometries(parts); parts.forEach(x => x.dispose()); if (!merged) continue;
     const mesh = new THREE.Mesh(merged, mat); mesh.castShadow = !detail; mesh.receiveShadow = true;
+    if (batch === windows) mesh.name = 'native-window';
     mesh.userData.baked = true; mesh.userData.base = e.base; mesh.userData.detail = detail;
     g.add(mesh);
   }

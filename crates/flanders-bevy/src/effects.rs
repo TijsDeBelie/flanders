@@ -13,6 +13,7 @@ use bevy::{
 };
 
 use crate::{
+    gpu_effects::{Burst, Kind},
     graphics::Quality,
     scene::{Graphics, WorldScene},
     session::Session,
@@ -36,8 +37,8 @@ impl Plugin for EffectsPlugin {
                 (
                     apply_budget.run_if(resource_changed::<Quality>),
                     tag_chimneys,
-                    chimneys,
-                    falling_leaves,
+                    chimneys.run_if(|graphics: Res<Graphics>| graphics.software),
+                    falling_leaves.run_if(|graphics: Res<Graphics>| graphics.software),
                     burn,
                     wounds,
                     draw,
@@ -230,6 +231,9 @@ pub(crate) struct Effects {
     seed: u32,
     time: f32,
     density: f32,
+    blood: Vec<Vec3>,
+    gpu: bool,
+    bursts: Vec<Burst>,
 }
 
 impl Default for Effects {
@@ -242,11 +246,21 @@ impl Default for Effects {
             seed: 0x6669_7265,
             time: 0.0,
             density: 1.0,
+            blood: Vec::new(),
+            gpu: false,
+            bursts: Vec::new(),
         }
     }
 }
 
-fn apply_budget(quality: Res<Quality>, graphics: Res<Graphics>, mut effects: ResMut<Effects>) {
+fn apply_budget(
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    gpu: Res<crate::gpu_effects::GpuParticles>,
+    mut effects: ResMut<Effects>,
+) {
+    effects.gpu = gpu.0;
+
     let density = quality.for_renderer(&graphics).particle_density();
     effects.density = density;
     effects
@@ -273,10 +287,44 @@ impl Effects {
         (self.seed >> 8) as f32 / 16_777_216.0
     }
 
+    pub(crate) fn take_gpu_bursts(&mut self) -> Vec<Burst> {
+        std::mem::take(&mut self.bursts)
+    }
+
+    fn gpu(&mut self, kind: Kind, at: Vec3, count: u32, kick: Vec3) -> bool {
+        if !self.gpu {
+            return false;
+        }
+        if self.bursts.len() < 96 {
+            self.bursts.push(Burst {
+                kind,
+                at,
+                count,
+                kick,
+            });
+        }
+        true
+    }
+
+    pub(crate) fn wheel_spray(&mut self, at: Vec3, kick: Vec3, wetness: f32) {
+        let kind = if wetness > 0.25 {
+            Kind::Mud
+        } else {
+            Kind::Dust
+        };
+        self.gpu(kind, at, 4, kick);
+    }
+
     /// A stone lands (or something heavy falls): dust thrown up and out, with a few flames
     /// when `big`.
     pub(crate) fn burst(&mut self, at: Vec3, big: bool) {
         let at = at + Vec3::Y * 0.3;
+        if self.gpu(Kind::Dust, at, if big { 35 } else { 8 }, Vec3::Y * 2.2) {
+            if big {
+                self.gpu(Kind::Embers, at, 9, Vec3::Y * 1.1);
+            }
+            return;
+        }
         for i in 0..self.count(if big { 40 } else { 8 }) {
             let a = self.random() * std::f32::consts::TAU;
             let s = 1.0 + self.random() * 4.0;
@@ -334,6 +382,10 @@ impl Effects {
     /// pall of smoke over the rubble.
     pub(crate) fn collapse(&mut self, ground: Vec3, reach: f32) {
         let at = ground + Vec3::Y * 0.4;
+        if self.gpu(Kind::Dust, at, 48, Vec3::Y * 3.2) {
+            self.gpu(Kind::Smoke, at, 18, Vec3::Y * 0.6);
+            return;
+        }
         for _ in 0..self.count(36) {
             let (a, s) = (
                 self.random() * std::f32::consts::TAU,
@@ -402,6 +454,14 @@ impl Effects {
     /// puff of grit.
     pub(crate) fn bolt_hit(&mut self, at: Vec3, from: Vec3) {
         let back = (from - at).xz().normalize_or(Vec2::X);
+        if self.gpu(
+            Kind::Embers,
+            at,
+            6,
+            Vec3::new(back.x * 2.8, 0.2, back.y * 2.8),
+        ) {
+            return;
+        }
         for _ in 0..self.count(6) {
             let s = 2.0 + self.random() * 3.0;
             let side = (self.random() - 0.5) * 2.4;
@@ -421,6 +481,9 @@ impl Effects {
 
     /// Embers rising off an enraged boss (a few times a second).
     pub(crate) fn rage(&mut self, at: Vec3) {
+        if self.gpu(Kind::Embers, at, 3, Vec3::Y * 0.7) {
+            return;
+        }
         for _ in 0..self.count(3) {
             let from = at
                 + Vec3::new(
@@ -441,7 +504,17 @@ impl Effects {
 
     /// A blow landing on a soldier: a few specks of blood and dust at chest height (more when
     /// it kills).
+    pub(crate) fn take_blood(&mut self) -> Vec<Vec3> {
+        std::mem::take(&mut self.blood)
+    }
+
     pub(crate) fn hit(&mut self, at: Vec3, killed: bool) {
+        if self.blood.len() < 80 {
+            self.blood.push(at);
+        }
+        if self.gpu(Kind::Blood, at, if killed { 14 } else { 6 }, Vec3::ZERO) {
+            return;
+        }
         for i in 0..self.count(if killed { 14 } else { 6 }) {
             let (a, s) = (
                 self.random() * std::f32::consts::TAU,
@@ -460,6 +533,12 @@ impl Effects {
 
     /// A trail puff behind a flying stone or fire arrow.
     pub(crate) fn trail(&mut self, at: Vec3, fire: bool) {
+        if self.gpu(Kind::Trail, at, 2, Vec3::ZERO) {
+            if fire {
+                self.gpu(Kind::Embers, at, 2, Vec3::ZERO);
+            }
+            return;
+        }
         if fire {
             self.flames
                 .emit(at, Vec3::Y * 0.5, 0.35, 0.6, 0.1, [1.0, 0.55, 0.15], 0.9);
@@ -515,7 +594,7 @@ struct Layer(u8);
 
 /// The mouth of a chimney in a building model (an empty node the model export names `smoke`).
 #[derive(Component)]
-struct Chimney;
+pub(crate) struct Chimney;
 
 fn tag_chimneys(mut commands: Commands, named: Query<(Entity, &Name), Added<Name>>) {
     for (entity, name) in &named {
@@ -666,6 +745,7 @@ fn prepare(
 /// smoke at a rate that falls off with distance; the nearest lights its surroundings.
 fn burn(
     time: Res<Time>,
+    graphics: Res<Graphics>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     camera: Option<Single<&Transform, With<Camera3d>>>,
@@ -697,6 +777,9 @@ fn burn(
         let distance = centre.distance(eye).max(1.0);
         if nearest.is_none_or(|(d, ..)| distance < d) {
             nearest = Some((distance, centre, radius));
+        }
+        if !graphics.software {
+            continue;
         }
         let rate = if building { 70.0 } else { 24.0 + radius * 8.0 } * (150.0 / distance).min(1.0);
         effects.owed[i] += rate * dt * effects.density;

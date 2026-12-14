@@ -23,6 +23,7 @@ mod flag;
 mod forest;
 mod ghost;
 mod goals;
+mod gpu_effects;
 mod graphics;
 mod grass;
 mod ground_material;
@@ -35,6 +36,7 @@ mod menu;
 mod minimap;
 mod net;
 mod news;
+mod night;
 mod orders;
 mod pbr_textures;
 mod peer;
@@ -58,6 +60,7 @@ mod showcase;
 mod sky;
 mod steward;
 mod storage;
+mod storm;
 mod terrain;
 mod texture_compression;
 mod together;
@@ -703,7 +706,12 @@ fn run() -> Result<(), String> {
         ))
         .add_plugins((
             ground_material::GroundMaterialPlugin,
-            atmosphere::AtmospherePlugin,
+            (
+                atmosphere::AtmospherePlugin,
+                night::NightPlugin,
+                storm::StormPlugin,
+                gpu_effects::GpuWeatherPlugin,
+            ),
             grass::GrassPlugin,
             (forest::ForestPlugin, scatter::ScatterPlugin),
             rain::RainPlugin,

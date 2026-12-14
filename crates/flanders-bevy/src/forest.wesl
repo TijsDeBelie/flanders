@@ -95,7 +95,10 @@ fn vertex(input: Vertex) -> VertexOutput {
         let strength = pow(smoothstep(0.05, 7.0, height), 1.8);
         let gust = 0.45 + 0.55 * sin(time * 0.8 - dot(position.xz, wind) * 0.11);
         let near = 1.0 - smoothstep(25.0, 115.0, distance(view.world_position, position));
-        let trunk = wind * strength * gust * (0.18 + climate[1].z * 0.3);
+        let rain = climate[1].z;
+        let storm = smoothstep(0.55, 0.92, rain);
+        let squall = 0.68 + 0.32 * sin(time * 1.65 + position.x * 0.037);
+        let trunk = wind * strength * gust * (0.18 + rain * 0.3 + storm * squall * 0.43);
         let flutter = vec2(sin(time * 4.2 + seed + height * 2.4), cos(time * 3.6 + seed - height))
             * near * strength * leaf * 0.045;
         position += vec3(trunk.x + flutter.x, flutter.y * 0.25, trunk.y + flutter.y);

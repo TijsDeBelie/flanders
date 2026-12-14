@@ -48,11 +48,28 @@ impl Plugin for AtmospherePlugin {
 pub(crate) struct SceneMotion {
     pub buffer: Handle<ShaderBuffer>,
     elapsed: f32,
+    snowfall: f32,
     conditions: [f32; 5],
     wakes: Vec<[f32; 4]>,
 }
 
 impl SceneMotion {
+    pub(crate) fn snow_cover(&self) -> f32 {
+        self.conditions[1]
+    }
+    pub(crate) fn snowfall(&self) -> f32 {
+        self.snowfall
+    }
+    pub(crate) fn autumn_leaves(&self) -> f32 {
+        self.conditions[0]
+    }
+    pub(crate) fn wetness(&self) -> f32 {
+        self.conditions[2]
+    }
+    pub(crate) fn night(&self) -> f32 {
+        1.0 - self.conditions[3]
+    }
+
     pub(crate) fn rain(&self) -> f32 {
         self.conditions[4]
     }
@@ -69,7 +86,8 @@ fn setup_scene_motion(mut commands: Commands, mut buffers: ResMut<Assets<ShaderB
     commands.insert_resource(SceneMotion {
         buffer,
         elapsed: 0.0,
-        conditions: [0.0; 5],
+        snowfall: 0.0,
+        conditions: [0.0, 0.0, 0.0, 1.0, 0.0],
         wakes: Vec::new(),
     });
 }
@@ -133,6 +151,7 @@ fn animate_scene(
         return;
     }
     motion.elapsed = elapsed;
+    motion.snowfall = weather.snowfall;
     motion.conditions = conditions;
     motion.wakes = wakes;
     if let Some(mut buffer) = buffers.get_mut(&motion.buffer) {
@@ -186,6 +205,7 @@ pub(crate) fn rain(tick: u64) -> f32 {
 struct WeatherState {
     phase: Option<f32>,
     snow: f32,
+    snowfall: f32,
     autumn: f32,
     rain: f32,
     wetness: f32,
@@ -203,7 +223,7 @@ fn weather(
     mut fog: Single<&mut DistanceFog>,
     mut grade: Query<&mut SceneExposure>,
     mut exposure: Query<&mut Exposure>,
-    mut haze: Query<&mut FogVolume>,
+    mut haze: Query<&mut FogVolume, With<crate::graphics::GroundHaze>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut clear: ResMut<ClearColor>,
     mut backdrop: ResMut<crate::sky::SkyLight>,
@@ -218,6 +238,10 @@ fn weather(
     let phase = day_phase(tick, fraction);
     let rain = rain(tick);
     state.snow = snow(tick);
+    let snowfall_time = (tick % (DAY * 3)) as f32 / DAY as f32;
+    state.snowfall = state.snow
+        * (smooth(0.13, 0.41, snowfall_time) * (1.0 - smooth(0.8, 1.15, snowfall_time))
+            + 0.66 * smooth(1.63, 1.86, snowfall_time) * (1.0 - smooth(2.08, 2.45, snowfall_time)));
     state.autumn = autumn(tick);
     let wet_rate = if rain > state.wetness { 0.35 } else { 0.02 };
     state.wetness += (rain - state.wetness) * (time.delta_secs() * wet_rate).clamp(0.0, 1.0);

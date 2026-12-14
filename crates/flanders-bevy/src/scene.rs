@@ -100,6 +100,7 @@ struct BuildingArt {
     burning: bool,
     charred: bool,
     age: u8,
+    occupied: bool,
     stores: u8,
     work: Option<crate::building_work::WorkArt>,
     simple_scaffold: bool,
@@ -255,6 +256,7 @@ impl BuildingArt {
                 burning: burning > 0.0,
                 charred: burning > 0.0,
                 age: ((world.tick().saturating_sub(u64::from(births[index]))) / 1200).min(3) as u8,
+                occupied: b[8] + b[9] > 0.0,
                 stores: if matches!(kind, 15 | 25 | 28 | 35) {
                     ((stocks[0] + stocks[1]) / 28).clamp(0, 4) as u8
                 } else {
@@ -340,12 +342,9 @@ impl BuildingArt {
             _ => 2.4 + f32::from(self.tier) * 0.9,
         };
         let width = footprint_of(self.kind, self.tier) * 1.45;
-        let shell = crate::building_surfaces::BuildingShell::at(self.position.xz()).condition(
-            self.damage_stage,
-            self.burning,
-            self.charred,
-            self.age,
-        );
+        let shell = crate::building_surfaces::BuildingShell::at(self.position.xz())
+            .condition(self.damage_stage, self.burning, self.charred, self.age)
+            .occupied(self.occupied);
         let build_parts = |parts: &mut ChildSpawnerCommands| {
             if let Some(work) = self.work {
                 work.draw(parts, palette, width, height.max(2.1), self.simple_scaffold);

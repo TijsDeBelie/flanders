@@ -58,7 +58,7 @@ pub(crate) const NIGHT_EV100: f32 = 8.6;
 
 /// The ground haze that the light shafts of Ultra shine through.
 #[derive(Component)]
-struct GroundHaze;
+pub(crate) struct GroundHaze;
 
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

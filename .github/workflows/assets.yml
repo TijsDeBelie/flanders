@@ -62,6 +62,8 @@ jobs:
         run: node web/tools/bevy-vegetation.mjs release-assets
       - name: Bake skinned people and livestock
         run: blender --background --factory-startup --python-exit-code 1 --python web/tools/bake-people.py -- release-assets/people/people.glb
+      - name: Bake the smoke flipbook
+        run: blender --background --factory-startup --threads 2 --python-exit-code 1 --python web/tools/bake-smoke.py -- release-assets/fx/smoke.png
       - uses: actions/upload-artifact@v5
         with: { name: assets, path: release-assets, retention-days: 3 }
 

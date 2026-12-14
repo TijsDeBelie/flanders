@@ -15,6 +15,8 @@ var<uniform> map_origin: vec4<f32>;
 var<storage, read> climate: array<vec4<f32>, 2>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102)
 var<uniform> condition: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103)
+var<uniform> window_light: f32;
 
 @fragment
 fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
@@ -28,6 +30,12 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let up = pbr.N.y;
     let ground = vertex.world_position.xz + map_origin.xy;
     var rgb = pbr.material.base_color.rgb;
+    if window_light > 0.0 {
+        let night = 1.0 - climate[1].y;
+        let seed = dot(floor(ground * 2.0), vec2(0.71, 0.39));
+        let flicker = 0.85 + 0.10 * sin(globals.time * 14.0 + seed) + 0.05 * sin(globals.time * 25.0 - seed);
+        pbr.material.emissive += vec4(vec3(2.3, 0.96, 0.31) * flicker * window_light * night, 0.0);
+    }
     if map_origin.w > 0.0 {
         let stain = smoothstep(0.25, 0.74, snow_noise(ground * 1.35 + vertex.world_position.y * 0.35));
         rgb *= vec3(1.0 + map_origin.z, 1.0, 1.0 - map_origin.z) * (1.0 - stain * map_origin.w);

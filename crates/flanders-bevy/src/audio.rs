@@ -249,6 +249,7 @@ pub(crate) enum Sfx {
     Gurgle,
     Drip,
     Crackle,
+    Thunder,
 }
 
 const VARIANTS: usize = 5;
@@ -420,6 +421,11 @@ fn render(sfx: Sfx, seed: u64) -> AudioSource {
         Sfx::Drip => {
             let f = 2500.0 + s.rand() * 3000.0;
             s.burst(0.02, f, 4.0, 0.05, 0.0, Filter::Band);
+        }
+        Sfx::Thunder => {
+            s.burst(0.28, 220.0, 0.7, 0.48, 0.0, Filter::Low);
+            s.burst(1.65, 92.0, 1.1, 0.72, 0.16, Filter::Low);
+            s.burst(1.4, 51.0, 1.0, 0.38, 0.64, Filter::Low);
         }
         Sfx::Crackle => {
             let f = 2500.0 + s.rand() * 2500.0;
@@ -651,6 +657,7 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
         Sfx::Gurgle,
         Sfx::Drip,
         Sfx::Crackle,
+        Sfx::Thunder,
     ];
     let effects = all
         .into_iter()

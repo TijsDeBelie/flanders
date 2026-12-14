@@ -147,6 +147,7 @@ pub(crate) struct BuildingShell {
     age: u8,
     burning: bool,
     charred: bool,
+    occupied: bool,
 }
 
 impl BuildingShell {
@@ -159,7 +160,13 @@ impl BuildingShell {
             age: 0,
             burning: false,
             charred: false,
+            occupied: false,
         }
+    }
+
+    pub(crate) fn occupied(mut self, occupied: bool) -> Self {
+        self.occupied = occupied;
+        self
     }
 
     pub(crate) fn condition(mut self, damage: u8, burning: bool, charred: bool, age: u8) -> Self {
@@ -179,6 +186,8 @@ pub(crate) struct BuildingWeather {
     clock: Handle<ShaderBuffer>,
     #[uniform(102)]
     condition: Vec4,
+    #[uniform(103)]
+    window: f32,
 }
 
 impl MaterialExtension for BuildingWeather {
@@ -225,6 +234,7 @@ pub(crate) fn material(
             origin: origin.extend(0.0).extend(0.0),
             clock: motion.buffer.clone(),
             condition: Vec4::ZERO,
+            window: 0.0,
         },
     }
 }
@@ -243,7 +253,7 @@ fn weather_imported_buildings(
     mut cards: ResMut<Assets<ImpostorMaterial>>,
     mut impostors: Local<BTreeMap<AssetId<StandardMaterial>, Handle<ImpostorMaterial>>>,
     mut converted: Local<
-        BTreeMap<(AssetId<StandardMaterial>, BuildingShell), Handle<BuildingMaterial>>,
+        BTreeMap<(AssetId<StandardMaterial>, BuildingShell, bool), Handle<BuildingMaterial>>,
     >,
     motion: Res<SceneMotion>,
     scene: Res<WorldScene>,
@@ -287,18 +297,33 @@ fn weather_imported_buildings(
                 ));
             continue;
         }
-        let handle = converted.entry((source.0.id(), *shell)).or_insert_with(|| {
-            let mut building = material(base.clone(), scene.ground().origin(), &motion);
-            building.extension.origin.z = (f32::from(shell.variation % 4) - 1.5) * 0.036;
-            building.extension.origin.w = (f32::from(shell.variation / 4) + 1.0) * 0.027;
-            building.extension.condition = Vec4::new(
-                f32::from(shell.damage),
-                shell.burning as u8 as f32,
-                shell.charred as u8 as f32,
-                f32::from(shell.age) / 3.0,
-            );
-            weathered.add(building)
-        });
+        let window = names
+            .get(entity)
+            .is_ok_and(|name| name.as_str().starts_with("native-window"))
+            || parents.get(entity).ok().is_some_and(|parent| {
+                names
+                    .get(parent.parent())
+                    .is_ok_and(|name| name.as_str().starts_with("native-window"))
+            });
+        let handle = converted
+            .entry((source.0.id(), *shell, window))
+            .or_insert_with(|| {
+                let mut building = material(base.clone(), scene.ground().origin(), &motion);
+                building.extension.origin.z = (f32::from(shell.variation % 4) - 1.5) * 0.036;
+                building.extension.origin.w = (f32::from(shell.variation / 4) + 1.0) * 0.027;
+                building.extension.condition = Vec4::new(
+                    f32::from(shell.damage),
+                    shell.burning as u8 as f32,
+                    shell.charred as u8 as f32,
+                    f32::from(shell.age) / 3.0,
+                );
+                building.extension.window = if window {
+                    if shell.occupied { 1.0 } else { 0.14 }
+                } else {
+                    0.0
+                };
+                weathered.add(building)
+            });
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()

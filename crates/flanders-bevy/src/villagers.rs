@@ -1359,6 +1359,9 @@ fn cart_parts(
 fn draw_carts(
     mut commands: Commands,
     time: Res<Time>,
+    mut effects: ResMut<crate::effects::Effects>,
+    climate: Res<crate::atmosphere::SceneMotion>,
+    mut dust_at: Local<f32>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     village: Option<ResMut<Village>>,
@@ -1376,6 +1379,10 @@ fn draw_carts(
     let people = &mut village.0;
     let hidden = world.battle_active();
     let mut shown = 0;
+    let emit = time.elapsed_secs() >= *dust_at;
+    if emit {
+        *dust_at = time.elapsed_secs() + 0.14;
+    }
     for a in people.agents.iter_mut() {
         if hidden
             || a.haul.is_none()
@@ -1431,6 +1438,14 @@ fn draw_carts(
         let bump = (time.elapsed_secs() * 16.0 + at.dot(Vec2::new(0.9, 0.7))).sin() * 0.015;
         *transform = Transform::from_translation((at - origin).extend(ground(at) + bump).xzy())
             .with_rotation(Quat::from_euler(EulerRot::YXZ, a.cart_yaw, pitch, roll));
+        if emit {
+            let kick = Vec3::new(back.x * -0.65, 0.22, back.y * -0.65);
+            effects.wheel_spray(
+                transform.translation + Vec3::Y * 0.10,
+                kick,
+                climate.wetness(),
+            );
+        }
         visibility.set_if_neq(Visibility::Inherited);
         let material = parts
             .loads
