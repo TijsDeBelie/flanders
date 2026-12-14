@@ -37,6 +37,7 @@ impl Plugin for EffectsPlugin {
                     apply_budget.run_if(resource_changed::<Quality>),
                     tag_chimneys,
                     chimneys,
+                    falling_leaves,
                     burn,
                     wounds,
                     draw,
@@ -44,6 +45,60 @@ impl Plugin for EffectsPlugin {
                     .chain(),
             );
     }
+}
+
+fn falling_leaves(
+    time: Res<Time>,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    session: Option<NonSend<Session>>,
+    camera: Option<Single<&Transform, With<Camera3d>>>,
+    forest: Option<Res<crate::forest::Forest>>,
+    scene: Res<WorldScene>,
+    mut effects: ResMut<Effects>,
+    mut cooldown: Local<f32>,
+) {
+    let (Some(session), Some(camera), Some(forest)) = (session, camera, forest) else {
+        return;
+    };
+    if quality.for_renderer(&graphics) != Quality::Ultra || !session.is_running() {
+        return;
+    }
+    let autumn = crate::atmosphere::autumn(session.world().tick());
+    if autumn < 0.1 {
+        return;
+    }
+    *cooldown -= time.delta_secs();
+    if *cooldown > 0.0 {
+        return;
+    }
+    *cooldown = 0.22 / autumn;
+    let trees = forest.trees_near(camera.translation.xz(), 36.0);
+    if trees.is_empty() {
+        return;
+    }
+    let index = (effects.random() * trees.len() as f32) as usize;
+    let Some(&tree) = trees.get(index) else {
+        return;
+    };
+    let Some(ground) = scene.ground().height(tree) else {
+        return;
+    };
+    let leaf = effects.random();
+    let at = Vec3::new(
+        tree.x + (leaf - 0.5) * 2.0,
+        ground + 3.2 + leaf * 2.8,
+        tree.y,
+    );
+    effects.dust.emit(
+        at,
+        Vec3::new(WIND.x * 2.1, -0.3, WIND.y * 2.1),
+        2.3,
+        0.24,
+        0.12,
+        [0.55 + leaf * 0.27, 0.15 + leaf * 0.27, 0.035],
+        0.88,
+    );
 }
 
 /// One pool of particles: where each is, how it moves, how long it lives, and how its size

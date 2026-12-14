@@ -45,6 +45,8 @@ Medium through Ultra subdivide nearby terrain to 1.25, 0.625 and roughly 0.31 m 
 
 The portable package includes Poly Haven ground scenery. To install it into a local asset directory, run `node web/tools/bevy-scatter.mjs ASSET_DIRECTORY` from the repository root. Older asset packs continue to use simple native scatter meshes.
 
+Medium through Ultra use the native tree pack when installed. It contains scan-derived fir and pine plus original oak, beech, birch and willow, with three mesh detail levels, bare winter broadleaves and baked octahedral impostors. Run `node web/tools/bevy-vegetation.mjs ASSET_DIRECTORY` with Blender on the path to rebuild the pack. Re-export the reusable building library to get native farm and garden beds that follow the seasons.
+
 The local minimap shows explored ground, buildings, neutral sites, field armies and the camera target. Click a spot on the map to move the camera there.
 
 Run `cargo run -p flanders-bevy --release -- --edit-castle royal_castle_layout.json` to open the native Crown castle editor. A missing file starts from the shipped layout. The preview uses the same Rust generator as the game, and **Save layout** writes the draft in the browser editor's format. Use `--layout PATH` to inspect the draft in 3D or follow the publishing steps to use it in new games. [Publishing a Crown layout](../../docs/CROWN-EDITOR.md#publishing-a-layout)

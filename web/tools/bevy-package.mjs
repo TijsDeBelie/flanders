@@ -57,7 +57,7 @@ try {
       await writeFile(join(payload, 'install.json'), JSON.stringify({ version, platform }) + '\n');
     }
     // The photo texture sets from bevy-textures.mjs, when they sit beside the model library.
-    for (const folder of ['textures', 'scenery']) {
+    for (const folder of ['textures', 'scenery', 'vegetation']) {
       const source = join(dirname(resolve(models)), folder);
       if (await stat(source).then(entry => entry.isDirectory(), () => false)) {
         await cp(source, join(payload, 'assets', folder), {

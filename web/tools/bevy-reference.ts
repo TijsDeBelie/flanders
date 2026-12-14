@@ -258,7 +258,12 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
     if (contents.has(key)) return;
     const scene = new THREE.Scene();
     scene.name = key;
-    const model = buildModel(kind, tier, 0xd4af37, variant, opts, undefined, true, [], 0, joined);
+    const model = buildModel(kind, tier, 0xd4af37, variant, opts, undefined, true, [], 0, joined, true);
+    if (kind === 1 && tier === 0 && variant === 0 && opts === 0 && !damaged) {
+      const marker = new THREE.Object3D();
+      marker.name = 'native-crop-beds';
+      model.add(marker);
+    }
     if (damaged) setCharred(model, true, variant);
     markChimneys(model);
     model.traverse(node => { node.userData = {}; });

@@ -499,7 +499,7 @@ fn rgb(hex: u32) -> Color {
 
 /// The entities of one pooled figure.
 #[derive(Component)]
-struct Figure {
+pub(crate) struct Figure {
     look: Option<Look>,
     pelvis: Entity,
     torso: Entity,

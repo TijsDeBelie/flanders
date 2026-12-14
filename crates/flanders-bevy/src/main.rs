@@ -12,6 +12,7 @@ mod colour_grade;
 mod companies;
 mod confirm;
 mod construction;
+mod crops;
 mod deposits;
 mod effects;
 mod figure;

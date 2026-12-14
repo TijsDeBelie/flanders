@@ -11,6 +11,12 @@ import bevy_pbr::render::{
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<storage, read> climate: array<vec4<f32>, 2>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101)
+var<storage, read> trail_grid: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102)
+var trail: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103)
+var trail_sampler: sampler;
 
 @vertex
 fn vertex(input: Vertex) -> VertexOutput {
@@ -26,8 +32,17 @@ fn vertex(input: Vertex) -> VertexOutput {
         (0.06 + 0.10 * gust) * cos(time * 1.7 + root.y * 0.6),
     ) * (tip * tip * v.color.a);
     let axis = vec2(cos(angle), sin(angle));
-    let offset = vec2(dot(axis, sway), dot(vec2(-axis.y, axis.x), sway));
-    let local = v.position + vec3(offset.x, 0.0, offset.y);
+    var offset = vec2(dot(axis, sway), dot(vec2(-axis.y, axis.x), sway));
+    var flattened = 0.0;
+    if trail_grid.w > 0.5 {
+        let trail_uv = (v.position.xz - trail_grid.xy) / trail_grid.z;
+        if all(trail_uv > vec2(0.0)) && all(trail_uv < vec2(1.0)) {
+            let pressure = textureSampleLevel(trail, trail_sampler, trail_uv, 0.0).r;
+            flattened = tip * pressure * 0.58;
+            offset += axis * flattened * 0.52;
+        }
+    }
+    let local = v.position + vec3(offset.x, -flattened, offset.y);
     var out: VertexOutput;
     out.world_position = mesh_functions::mesh_position_local_to_world(world, vec4(local, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);

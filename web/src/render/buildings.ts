@@ -159,6 +159,7 @@ function uvBox(g: THREE.BoxGeometry, w: number, h: number, d: number) {
 }
 
 class B {
+  nativeCropRows = false;
   g = new THREE.Group();
   smoke: THREE.Vector3[] = [];
   spin: THREE.Object3D[] = [];
@@ -450,8 +451,8 @@ const farm: Model = b => {
   // (painted crops: ripe wheat, leafy greens, ploughed earth; each with a raised row of its own colour every 1.2 units)
   const extra: [number, number, number, number, THREE.Material, number][] = [[5.0, 8.4, 7.9, 1.4, m.wheat, 0xd2ad4c], [10.4, 4.6, 0, 8.0, m.greens, 0x4d7f33], [5.0, 4.6, 7.9, 8.0, m.furrows, 0x6b4a28]];
   for (let i = 0; i < Math.min(3, t); i++) {
-    const [w, d, x, z, mat, row] = extra[i]; b.box(w, 0.1, d, mat, x, 0.02, z);
-    for (let k = 0; k < Math.floor(d / 1.2); k++) b.box(w - 0.4, 0.06, 0.18, cropRow(row), x, 0.1, z - d / 2 + 0.7 + k * 1.2);   // crop rows
+    const [w, d, x, z, mat, row] = extra[i]; b.box(w, 0.1, d, b.nativeCropRows ? m.field : mat, x, 0.02, z);
+    if (!b.nativeCropRows) for (let k = 0; k < Math.floor(d / 1.2); k++) b.box(w - 0.4, 0.06, 0.18, cropRow(row), x, 0.1, z - d / 2 + 0.7 + k * 1.2);   // crop rows
   }
 };
 
@@ -1158,7 +1159,7 @@ const garden: Model = b => {
   for (const [x, z, w, d] of [[0, -R, R * 2, 0.12], [0, R, R * 2, 0.12], [-R, 0, 0.12, R * 2], [R, 0, 0.12, R * 2]] as const) b.box(w, 0.7, d, m.wood, x, 0, z);
   for (let r = 0; r < 4; r++) for (let c = 0; c < 2; c++) {
     const x = -2.6 + r * 1.75, z = -2.3 + c * 3.4; b.box(1.3, 0.25, 2.6, m.earth, x, 0, z);
-    for (let k = 0; k < 5; k++) b.sphere(0.24 + (k % 2) * 0.04, veg[(r + c + k) % 5], x, 0.45, z - 1.0 + k * 0.5);
+    if (!b.nativeCropRows) for (let k = 0; k < 5; k++) b.sphere(0.24 + (k % 2) * 0.04, veg[(r + c + k) % 5], x, 0.45, z - 1.0 + k * 0.5);
   }
   b.box(0.08, 1.6, 0.08, m.darkwood, 0, 0, 0); b.box(1.0, 0.08, 0.08, m.darkwood, 0, 1.1, 0); b.sphere(0.2, m.hay, 0, 1.7, 0);
   b.box(1.6, 1.4, 1.3, m.wood, R - 1.2, 0, R - 1.0); b.gable(1.6, 1.3, 0.7, m.thatch, R - 1.2, 1.4, R - 1.0, 0.3);
@@ -1638,8 +1639,9 @@ export class BuildingModel {
   private opts = 0;
   private variant: number;
 
-  constructor(readonly kind: number, readonly tier: number, private banner = 0x2f5fa8, readonly seed = 0, private flag?: Flag, private baked = true, private foreign: Flag[] = [], private roof = 0, readonly inWall = false) {
+  constructor(readonly kind: number, readonly tier: number, private banner = 0x2f5fa8, readonly seed = 0, private flag?: Flag, private baked = true, private foreign: Flag[] = [], private roof = 0, readonly inWall = false, nativeCropRows = false) {
     const b = new B(tier, banner, flag, roof); b.foreign = foreign; b.inWall = inWall;
+    b.nativeCropRows = nativeCropRows;
     MODELS[kind](b);
     b.g.updateMatrixWorld(true);
     const solid: THREE.Box3[] = [], all = new THREE.Box3();
@@ -1750,8 +1752,8 @@ export class BuildingModel {
   dispose() { for (const slot of this.detached) this.slots.get(slot)?.traverse(o => { (o as THREE.Mesh).geometry?.dispose(); }); this.detached.clear(); }
 }
 
-export function buildModel(kind: number, tier: number, banner = 0x2f5fa8, seed = 0, opts = 0, flag?: Flag, baked = true, foreign: Flag[] = [], roof = 0, inWall = false) {
-  const m = new BuildingModel(kind, tier, banner, seed, flag, baked, foreign, roof, inWall);
+export function buildModel(kind: number, tier: number, banner = 0x2f5fa8, seed = 0, opts = 0, flag?: Flag, baked = true, foreign: Flag[] = [], roof = 0, inWall = false, nativeCropRows = false) {
+  const m = new BuildingModel(kind, tier, banner, seed, flag, baked, foreign, roof, inWall, nativeCropRows);
   m.setOptions(opts);
   return m.group;
 }

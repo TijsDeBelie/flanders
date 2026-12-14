@@ -125,9 +125,14 @@ fn cell(point: Vec2) -> (i32, i32) {
 pub struct GrassPlugin;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-struct GrassWind {
+pub(crate) struct GrassWind {
     #[storage(100, read_only)]
     clock: Handle<ShaderBuffer>,
+    #[storage(101, read_only)]
+    trail_grid: Handle<ShaderBuffer>,
+    #[texture(102)]
+    #[sampler(103)]
+    trail: Handle<Image>,
 }
 
 impl MaterialExtension for GrassWind {
@@ -144,15 +149,17 @@ impl MaterialExtension for GrassWind {
     }
 }
 
-type GrassMaterial = ExtendedMaterial<StandardMaterial, GrassWind>;
+pub(crate) type GrassMaterial = ExtendedMaterial<StandardMaterial, GrassWind>;
 
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "grass.wesl");
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
+            .add_systems(Startup, prepare_trails)
             .add_systems(
                 Update,
-                draw_grass.after(crate::terrain::refresh_foundations),
+                (draw_grass, update_trails, crate::crops::draw_crops)
+                    .after(crate::terrain::refresh_foundations),
             );
     }
 }
@@ -177,6 +184,7 @@ fn draw_grass(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GrassMaterial>>,
     motion: Res<atmosphere::SceneMotion>,
+    trails: Res<GrassTrails>,
 ) {
     if graphics.software {
         return;
@@ -228,17 +236,7 @@ fn draw_grass(
     if let Some(entity) = patch.entity {
         commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
     } else {
-        let material = materials.add(GrassMaterial {
-            base: StandardMaterial {
-                cull_mode: None,
-                perceptual_roughness: 1.0,
-                opaque_render_method: OpaqueRendererMethod::Forward,
-                ..default()
-            },
-            extension: GrassWind {
-                clock: motion.buffer.clone(),
-            },
-        });
+        let material = materials.add(trails.material(&motion));
         patch.entity = Some(
             commands
                 .spawn((
@@ -272,7 +270,10 @@ fn grass_mesh(
     let mut colors = Vec::new();
     let mut anchors = Vec::new();
     let mut wind = Vec::new();
-    let blades = clump();
+    let blades = clump(matches!(
+        quality,
+        crate::graphics::Quality::High | crate::graphics::Quality::Ultra
+    ));
     let mut tufts = Vec::new();
     for z in low.y..=high.y {
         for x in low.x..=high.x {
@@ -340,13 +341,13 @@ fn hash(x: i32, z: i32, salt: i32) -> f32 {
     (value - value.floor()) as f32
 }
 
-fn clump() -> Vec<(Vec3, Vec3)> {
+fn clump(curved: bool) -> Vec<(Vec3, Vec3)> {
     let mut seed = 7u64;
     let mut random = || {
         seed = (seed * 16_807) % 2_147_483_647;
         seed as f32 / 2_147_483_647.0
     };
-    let mut blade = Vec::with_capacity(27);
+    let mut blade = Vec::with_capacity(if curved { 81 } else { 27 });
     for i in 0..9 {
         let angle = i as f32 / 9.0 * std::f32::consts::TAU + random() * 0.6;
         let r = 0.05 + random() * 0.12;
@@ -357,14 +358,152 @@ fn clump() -> Vec<(Vec3, Vec3)> {
         let across = Vec3::new((angle + 1.57).cos(), 0.0, (angle + 1.57).sin());
         let centre = r * axis;
         let tip = 0.85 + random() * 0.2;
-        blade.extend([
-            (centre - w * across, Vec3::splat(0.45)),
-            (centre + w * across, Vec3::splat(0.45)),
-            (
-                centre + lean * axis + Vec3::Y * h,
-                Vec3::new(1.06, 1.03, 0.84) * tip,
-            ),
-        ]);
+        let left = (centre - w * across, Vec3::splat(0.45));
+        let right = (centre + w * across, Vec3::splat(0.45));
+        let apex = (
+            centre + lean * axis + Vec3::Y * h,
+            Vec3::new(1.06, 1.03, 0.84) * tip,
+        );
+        if curved {
+            let middle = centre + lean * 0.32 * axis + Vec3::Y * h * 0.58;
+            let mid_left = (middle - w * 0.62 * across, Vec3::splat(0.77));
+            let mid_right = (middle + w * 0.62 * across, Vec3::splat(0.82));
+            blade.extend([
+                left, right, mid_left, mid_left, right, mid_right, mid_left, mid_right, apex,
+            ]);
+        } else {
+            blade.extend([left, right, apex]);
+        }
     }
     blade
+}
+
+const TRAIL_SIZE: usize = 96;
+const TRAIL_STEP: f32 = 0.42;
+const TRAIL_EDGE: f32 = TRAIL_SIZE as f32 * TRAIL_STEP;
+
+#[derive(Resource)]
+pub(crate) struct GrassTrails {
+    texture: Handle<Image>,
+    grid: Handle<ShaderBuffer>,
+    origin: Option<Vec2>,
+    positions: BTreeMap<Entity, Vec2>,
+    update_in: f32,
+}
+
+impl GrassTrails {
+    pub(crate) fn material(&self, motion: &atmosphere::SceneMotion) -> GrassMaterial {
+        GrassMaterial {
+            base: StandardMaterial {
+                cull_mode: None,
+                perceptual_roughness: 1.0,
+                opaque_render_method: OpaqueRendererMethod::Forward,
+                ..default()
+            },
+            extension: GrassWind {
+                clock: motion.buffer.clone(),
+                trail_grid: self.grid.clone(),
+                trail: self.texture.clone(),
+            },
+        }
+    }
+}
+
+fn prepare_trails(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let mut image = Image::new(
+        bevy::render::render_resource::Extent3d {
+            width: TRAIL_SIZE as u32,
+            height: TRAIL_SIZE as u32,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        vec![0; TRAIL_SIZE * TRAIL_SIZE],
+        bevy::render::render_resource::TextureFormat::R8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = bevy::image::ImageSampler::linear();
+    commands.insert_resource(GrassTrails {
+        texture: images.add(image),
+        grid: buffers.add(ShaderBuffer::from(vec![[0.0_f32; 4]])),
+        origin: None,
+        positions: BTreeMap::new(),
+        update_in: 0.0,
+    });
+}
+
+fn update_trails(
+    quality: Res<crate::graphics::Quality>,
+    graphics: Res<Graphics>,
+    time: Res<Time>,
+    camera: Single<&Orbit>,
+    figures: Query<(Entity, &Transform, &Visibility), With<crate::figure::Figure>>,
+    mut trails: ResMut<GrassTrails>,
+    mut images: ResMut<Assets<Image>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    if quality.for_renderer(&graphics) != crate::graphics::Quality::Ultra {
+        if trails.origin.take().is_some()
+            && let Some(mut grid) = buffers.get_mut(&trails.grid)
+        {
+            grid.clear();
+            grid.extend([[0.0_f32; 4]]);
+        }
+        trails.positions.clear();
+        return;
+    }
+    trails.update_in -= time.delta_secs();
+    if trails.update_in > 0.0 {
+        return;
+    }
+    trails.update_in = 0.085;
+    let centre = camera.centre().xz();
+    let origin = (centre / 10.0).floor() * 10.0 - Vec2::splat(TRAIL_EDGE * 0.5);
+    let Some(mut image) = images.get_mut(&trails.texture) else {
+        return;
+    };
+    let Some(data) = image.data.as_mut() else {
+        return;
+    };
+    if trails.origin != Some(origin) {
+        data.fill(0);
+        trails.origin = Some(origin);
+        if let Some(mut grid) = buffers.get_mut(&trails.grid) {
+            grid.clear();
+            grid.extend([[origin.x, origin.y, TRAIL_EDGE, 1.0]]);
+        }
+    }
+    for pixel in data.iter_mut() {
+        *pixel = pixel.saturating_sub(20);
+    }
+    let mut next = BTreeMap::new();
+    for (entity, transform, visibility) in &figures {
+        if *visibility == Visibility::Hidden {
+            continue;
+        }
+        let at = transform.translation.xz();
+        let pixel = ((at - origin) / TRAIL_STEP).floor().as_ivec2();
+        if pixel.min_element() < 1 || pixel.max_element() >= TRAIL_SIZE as i32 - 1 {
+            continue;
+        }
+        next.insert(entity, at);
+        if trails
+            .positions
+            .get(&entity)
+            .is_none_or(|old| old.distance_squared(at) < 0.0025)
+        {
+            continue;
+        }
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let i = (pixel.y + dy) as usize * TRAIL_SIZE + (pixel.x + dx) as usize;
+                let pressure = if dx == 0 && dy == 0 { 255 } else { 135 };
+                data[i] = data[i].max(pressure);
+            }
+        }
+    }
+    trails.positions = next;
 }

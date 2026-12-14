@@ -63,6 +63,11 @@ jobs:
         run: node web/tools/bevy-textures.mjs release-assets 2k
       - name: Ground scenery (Poly Haven, CC0)
         run: node web/tools/bevy-scatter.mjs release-assets
+      - name: Bake native vegetation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+          node web/tools/bevy-vegetation.mjs release-assets
       - uses: actions/upload-artifact@v5
         with: { name: assets, path: release-assets, retention-days: 3 }
 

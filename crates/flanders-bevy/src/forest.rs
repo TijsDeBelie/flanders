@@ -165,6 +165,10 @@ struct TreeSeasons {
 }
 
 impl MaterialExtension for TreeSeasons {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://flanders_bevy/forest.wesl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://flanders_bevy/forest.wesl".into()
     }
@@ -176,6 +180,7 @@ impl Plugin for ForestPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "forest.wesl");
         app.add_plugins(MaterialPlugin::<TreeMaterial>::default())
+            .add_systems(Startup, load_tree_art)
             .add_systems(
                 Update,
                 (collect_forest, draw_forest)
@@ -186,10 +191,26 @@ impl Plugin for ForestPlugin {
     }
 }
 
+#[derive(Resource)]
+struct TreeArtwork(Option<Handle<Gltf>>);
+
+fn load_tree_art(
+    mut commands: Commands,
+    directory: Res<crate::pbr_textures::AssetDirectory>,
+    server: Res<AssetServer>,
+) {
+    let path = "vegetation/trees.glb";
+    commands.insert_resource(TreeArtwork(
+        directory.0.join(path).is_file().then(|| server.load(path)),
+    ));
+}
+
 #[derive(Default)]
 struct ForestViews {
     checked_library: bool,
     prototypes: Option<[[Prototype; 3]; 3]>,
+    native: BTreeMap<(usize, usize, bool), Prototype>,
+    checked_native: bool,
     tiles: BTreeMap<(i32, i32, usize), TileView>,
     camera: Option<Vec3>,
     seasons: Option<Vec2>,
@@ -197,7 +218,7 @@ struct ForestViews {
     clearance_versions: Option<(u32, u32, u32)>,
     live_clearance: Option<Clearance>,
     planted: PlantedView,
-    physical: Option<bool>,
+    style: Option<(bool, bool, bool)>,
 }
 
 struct Prototype {
@@ -285,12 +306,14 @@ impl PlantedView {
                 }
             })
             .collect();
-        let Some(mesh) = batch_mesh(source, trees.iter()) else {
+        let Some(mesh) = batch_mesh(source, trees.iter(), false) else {
             return;
         };
         let mesh = Mesh3d(meshes.add(mesh));
         if let Some(entity) = self.entity {
-            commands.entity(entity).insert(mesh);
+            commands
+                .entity(entity)
+                .insert((mesh, MeshMaterial3d(model.material.clone())));
         } else {
             self.entity = Some(
                 commands
@@ -329,7 +352,12 @@ fn draw_forest(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TreeMaterial>>,
     mut views: Local<ForestViews>,
-    (motion, physical): (Res<SceneMotion>, Res<crate::graphics::PhysicalSky>),
+    (motion, physical, artwork, server): (
+        Res<SceneMotion>,
+        Res<crate::graphics::PhysicalSky>,
+        Res<TreeArtwork>,
+        Res<AssetServer>,
+    ),
 ) {
     let Some(library) = library else { return };
     let Some(forest) = forest else { return };
@@ -393,11 +421,92 @@ fn draw_forest(
         }
         views.prototypes = prototypes.try_into().ok();
     }
-    if views.physical != Some(physical.0) {
+    if !views.checked_native
+        && let Some(handle) = artwork.0.as_ref()
+        && server.is_loaded_with_dependencies(handle)
+        && let Some(asset) = gltf.get(handle)
+    {
+        views.checked_native = true;
+        for kind in 0..6 {
+            for level in 0..4 {
+                for winter in [false, true] {
+                    if winter && kind < 2 {
+                        continue;
+                    }
+                    let suffix = if winter { "-winter" } else { "" };
+                    let name = format!("native-tree-{kind}-{level}{suffix}");
+                    let source = asset
+                        .named_nodes
+                        .get(name.as_str())
+                        .and_then(|node| gltf_nodes.get(node))
+                        .and_then(|node| node.mesh.as_ref())
+                        .and_then(|mesh| gltf_meshes.get(mesh))
+                        .and_then(|mesh| mesh.primitives.first());
+                    let Some(source) = source else { continue };
+                    let card = level == 3;
+                    let texture = source.material.as_ref().and_then(|material| {
+                        gltf_materials.get(material)?.base_color_texture.clone()
+                    });
+                    if card && texture.is_none() {
+                        continue;
+                    }
+                    let handle = source.mesh.clone();
+                    let material = materials.add(TreeMaterial {
+                        base: StandardMaterial {
+                            base_color_texture: texture,
+                            alpha_mode: if card {
+                                AlphaMode::Mask(0.35)
+                            } else {
+                                AlphaMode::Opaque
+                            },
+                            cull_mode: None,
+                            perceptual_roughness: 0.88,
+                            reflectance: 0.16,
+                            ..default()
+                        },
+                        extension: TreeSeasons {
+                            factors: Vec4::new(0.0, 0.0, (kind >= 2) as u8 as f32, 0.0),
+                            sun: Vec4::ZERO,
+                            daylight: Vec4::ZERO,
+                            sky: Vec4::ZERO,
+                            origin: Vec4::new(
+                                forest.origin.x,
+                                forest.origin.y,
+                                0.0,
+                                if card { 2.0 } else { 1.0 },
+                            ),
+                            climate: motion.buffer.clone(),
+                        },
+                    });
+                    views.native.insert(
+                        (kind, level, winter),
+                        Prototype {
+                            mesh: handle.clone(),
+                            soft: handle,
+                            material,
+                            level,
+                        },
+                    );
+                }
+            }
+        }
+        info!(
+            "Loaded {} native tree and impostor templates",
+            views.native.len()
+        );
+        views.lighting = None;
+    }
+    let quality_now = quality.for_renderer(&graphics);
+    let native = quality_now != crate::graphics::Quality::Low && !views.native.is_empty();
+    let winter = session
+        .as_ref()
+        .is_some_and(|session| session.world().season() == 3);
+    let style = (physical.0, native, native && winter);
+    if views.style != Some(style) {
         // High and Ultra light every tree with Bevy's lights, let leaves pass light and let
         // nearer trees cast shadows; the tiles are drawn again with the matching meshes.
         if let Some(prototypes) = views.prototypes.as_ref() {
-            for prototype in prototypes.iter().flatten() {
+            for prototype in prototypes.iter().flatten().chain(views.native.values()) {
                 if let Some(mut material) = materials.get_mut(&prototype.material) {
                     material.extension.factors.w =
                         (prototype.level != 0 && !physical.0) as u8 as f32;
@@ -410,7 +519,8 @@ fn draw_forest(
             commands.entity(view.entity).despawn();
         }
         views.camera = None;
-        views.physical = Some(physical.0);
+        views.planted.versions = None;
+        views.style = Some(style);
     }
     let seasons = session.as_ref().map_or(Vec2::ZERO, |session| {
         let tick = session.world().tick();
@@ -447,11 +557,16 @@ fn draw_forest(
             .sky
             .lerp(Vec3::new(ground.red, ground.green, ground.blue), 0.25)
             * (0.42_f32.lerp(0.24, sun.night) * (1.0 - 0.15 * rain) / pi);
-        for prototype in prototypes.iter().flatten() {
+        let spring = session.as_ref().map_or(0.0, |session| {
+            let day = (session.world().tick() % 9600) as f32 / 240.0;
+            crate::atmosphere::smooth(0.1, 2.0, day)
+                * (1.0 - crate::atmosphere::smooth(3.0, 6.0, day))
+        });
+        for prototype in prototypes.iter().flatten().chain(views.native.values()) {
             if let Some(mut material) = materials.get_mut(&prototype.material) {
                 material.extension.factors.x = seasons.x;
                 material.extension.factors.y = seasons.y;
-                material.extension.sun = sun.ray.extend(0.0);
+                material.extension.sun = sun.ray.extend(spring);
                 material.extension.daylight = daylight.extend(0.0);
                 material.extension.sky = sky.extend(0.0);
             }
@@ -472,10 +587,15 @@ fn draw_forest(
     }
     let views = &mut *views;
     if let Some(session) = session.as_ref() {
-        let model = &views
+        let original = &views
             .prototypes
             .as_ref()
             .expect("three species were loaded")[1][1];
+        let model = if native {
+            views.native.get(&(3, 1, winter)).unwrap_or(original)
+        } else {
+            original
+        };
         views.planted.refresh(
             session.world(),
             scene.ground(),
@@ -505,6 +625,8 @@ fn draw_forest(
     let detail = quality.for_renderer(&graphics).forest_detail();
     for (key, trees) in &forest.tiles {
         let (x, z, kind) = *key;
+        let species = native_species(x, z, kind);
+        let bare = species >= 2 && winter;
         let centre = (Vec2::new(x as f32, z as f32) + Vec2::splat(0.5)) * TILE;
         let distance = at.distance(Vec3::new(
             centre.x,
@@ -518,7 +640,23 @@ fn draw_forest(
             continue;
         }
         let old = views.tiles.get(key).map(|view| view.level.0);
-        let level = if graphics.software {
+        let level = if native {
+            // Batches duplicate vertices for every tree on a tile. Reserve the full
+            // meshes for street views, and use cards across the large strategy view.
+            if distance < detail * if old == Some(0) { 58.0 } else { 43.0 }
+                && quality_now != crate::graphics::Quality::Medium
+            {
+                0
+            } else if distance < detail * if old == Some(1) { 111.0 } else { 92.0 } {
+                1
+            } else if distance < detail * if old == Some(2) { 225.0 } else { 195.0 }
+                || !views.native.contains_key(&(species, 3, bare))
+            {
+                2
+            } else {
+                3
+            }
+        } else if graphics.software {
             if distance < 70.0 { 1 } else { 2 }
         } else if distance < detail * if old == Some(0) { 112.0 } else { 82.0 } {
             0
@@ -550,16 +688,27 @@ fn draw_forest(
         if same_level && existing.is_some_and(|view| view.drawn == drawn) {
             continue;
         }
-        let prototype = &prototypes[kind][level];
+        let original = &prototypes[kind][level.min(2)];
+        let prototype = if native {
+            views
+                .native
+                .get(&(species, level, bare))
+                .unwrap_or(original)
+        } else {
+            original
+        };
         let source = if physical.0 {
             &prototype.soft
         } else {
             &prototype.mesh
         };
-        let Some(mesh) = meshes
-            .get(source)
-            .and_then(|mesh| batch_mesh(mesh, drawn.iter().map(|&id| &trees[id])))
-        else {
+        let Some(mesh) = meshes.get(source).and_then(|mesh| {
+            batch_mesh(
+                mesh,
+                drawn.iter().map(|&id| &trees[id]),
+                prototype.level == 3,
+            )
+        }) else {
             continue;
         };
         let bundle = (
@@ -591,6 +740,15 @@ fn draw_forest(
         } else {
             commands.entity(entity).insert(bevy::light::NotShadowCaster);
         }
+    }
+}
+
+fn native_species(x: i32, z: i32, kind: usize) -> usize {
+    let seed = tree_seed(Vec2::new(x as f32 + 13.0, z as f32 - 51.0));
+    if kind == 0 {
+        (seed > 0.5) as usize
+    } else {
+        2 + (seed * 4.0) as usize
     }
 }
 
@@ -670,7 +828,11 @@ fn rounded_crowns(source: &Mesh) -> Option<Mesh> {
     Some(mesh)
 }
 
-fn batch_mesh<'a>(source: &Mesh, trees: impl Iterator<Item = &'a Tree>) -> Option<Mesh> {
+fn batch_mesh<'a>(
+    source: &Mesh,
+    trees: impl Iterator<Item = &'a Tree>,
+    impostor: bool,
+) -> Option<Mesh> {
     let Some(VertexAttributeValues::Float32x3(positions)) =
         source.attribute(Mesh::ATTRIBUTE_POSITION)
     else {
@@ -680,9 +842,10 @@ fn batch_mesh<'a>(source: &Mesh, trees: impl Iterator<Item = &'a Tree>) -> Optio
     else {
         return None;
     };
-    let Some(VertexAttributeValues::Float32x4(colors)) = source.attribute(Mesh::ATTRIBUTE_COLOR)
-    else {
-        return None;
+    let colors = match source.attribute(Mesh::ATTRIBUTE_COLOR) {
+        Some(VertexAttributeValues::Float32x4(colors)) => Some(colors.as_slice()),
+        _ if impostor => None,
+        _ => return None,
     };
     let uv = match source.attribute(Mesh::ATTRIBUTE_UV_0) {
         Some(VertexAttributeValues::Float32x2(uv)) => Some(uv),
@@ -693,7 +856,18 @@ fn batch_mesh<'a>(source: &Mesh, trees: impl Iterator<Item = &'a Tree>) -> Optio
     let mut batch_normals = Vec::new();
     let mut batch_colors = Vec::new();
     let mut batch_uv: Vec<[f32; 2]> = Vec::new();
+    let mut batch_wind: Vec<[f32; 2]> = Vec::new();
     let mut batch_indices = Vec::new();
+    let vertical_centre = if impostor {
+        let min = positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let max = positions
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        (min + max) * 0.5
+    } else {
+        0.0
+    };
     for tree in trees {
         let offset = batch.len() as u32;
         let t = tree.transform;
@@ -707,25 +881,48 @@ fn batch_mesh<'a>(source: &Mesh, trees: impl Iterator<Item = &'a Tree>) -> Optio
                 .normalize()
                 .to_array()
         }));
-        batch_colors.extend(colors.iter().map(|color| {
-            let tint = Vec4::from_array(*color).truncate() * tree.tint;
-            tint.extend(tree.seasonal_seed).to_array()
+        batch_colors.extend(positions.iter().enumerate().map(|(index, _)| {
+            let color = colors.map_or(Vec3::ONE, |colors| {
+                Vec4::from_array(colors[index]).truncate()
+            });
+            let tint = color * tree.tint;
+            let extra = if impostor {
+                t.translation.y + vertical_centre * t.scale.y
+            } else {
+                tree.seasonal_seed
+            };
+            tint.extend(extra).to_array()
         }));
-        if let Some(uv) = uv {
-            batch_uv.extend(uv);
+        if impostor {
+            batch_wind.extend(std::iter::repeat_n(
+                t.translation.xz().to_array(),
+                positions.len(),
+            ));
+        } else if let Some(colors) = colors {
+            batch_wind.extend(positions.iter().zip(colors).map(|(position, color)| {
+                [
+                    position[1].max(0.0) * t.scale.y,
+                    (color[1] > color[0] * 1.12) as u8 as f32,
+                ]
+            }));
+        }
+        // Bevy's PBR shaders expect the first set when a mesh supplies a second.
+        match uv {
+            Some(uv) => batch_uv.extend(uv),
+            None => batch_uv.extend(std::iter::repeat_n([0.0; 2], positions.len())),
         }
         batch_indices.extend(indices.iter().map(|index| offset + index as u32));
     }
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
+    Some(
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, batch)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, batch_normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, batch_colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, batch_uv)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, batch_wind)
+        .with_inserted_indices(Indices::U32(batch_indices)),
     )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, batch)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, batch_normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, batch_colors)
-    .with_inserted_indices(Indices::U32(batch_indices));
-    if uv.is_some() {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, batch_uv);
-    }
-    Some(mesh)
 }
