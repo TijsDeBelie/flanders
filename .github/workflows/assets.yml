@@ -1,0 +1,95 @@
+name: Assets
+# Bakes everything the native game loads from its assets folder: the shared model library,
+# the native building kit, photo textures, scenery, vegetation and skinned people.
+# Run by hand (or on a push that changes the art tools) to refresh the rolling `assets`
+# release, which games without a packaged assets folder download on first start
+# (crates/flanders-bevy/src/asset_pack.rs). The native release calls it to package the same
+# files.
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [master, main]
+    paths:
+      - 'web/tools/bevy-*.mjs'
+      - 'web/tools/bake-*.py'
+      - 'web/tools/polyhaven-model.mjs'
+      - 'web/tools/native-building-kit.ts'
+      - 'web/src/render/**'
+      - '.github/workflows/assets.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: assets-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bake:
+    name: Model library and photo textures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: wasm32-unknown-unknown }
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - uses: taiki-e/install-action@wasm-pack
+      - run: npm ci
+        working-directory: web
+      - run: wasm-pack build ../crates/game-core --target web --release --out-dir ../../web/src/wasm
+        working-directory: web
+      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+        working-directory: web
+      - run: sudo apt-get update && sudo apt-get install -y blender
+      - name: Bake the building kit and export the shared model library
+        working-directory: web
+        run: |
+          npx vite --port 5173 --strictPort > vite.log 2>&1 &
+          for i in $(seq 60); do curl -sf http://127.0.0.1:5173/ >/dev/null && break; sleep 2; done
+          export PLAYWRIGHT_MODULE="$PWD/node_modules/playwright"
+          node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/
+          blender --background --factory-startup --python-exit-code 1 --python tools/bake-building-kit.py -- "$RUNNER_TEMP/flanders-building-parts.glb"
+          node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/ --kit "$RUNNER_TEMP/flanders-building-parts.glb"
+      - name: Photo textures (Poly Haven, CC0)
+        run: node web/tools/bevy-textures.mjs release-assets 2k 4k
+      - name: Ground scenery (Poly Haven, CC0)
+        run: node web/tools/bevy-scatter.mjs release-assets
+      - name: Bake native vegetation
+        run: node web/tools/bevy-vegetation.mjs release-assets
+      - name: Bake skinned people and livestock
+        run: blender --background --factory-startup --python-exit-code 1 --python web/tools/bake-people.py -- release-assets/people/people.glb
+      - uses: actions/upload-artifact@v5
+        with: { name: assets, path: release-assets, retention-days: 3 }
+
+  publish:
+    name: Publish the asset pack
+    # A tagged native release only packages the files; the rolling release follows the branches.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/'))
+    needs: bake
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with: { name: assets, path: pack/assets }
+      - name: Archive
+        run: |
+          find pack/assets -name '*.part' -delete
+          tar -C pack -czf flanders-assets.tar.gz assets
+          sha256sum flanders-assets.tar.gz | cut -d' ' -f1 > flanders-assets.tar.gz.sha256
+          ls -l flanders-assets.tar.gz
+      - name: Upload to the rolling assets release
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+        run: |
+          notes="Assets baked from ${GITHUB_SHA::7}. The native game downloads these on first start."
+          if gh release view assets >/dev/null 2>&1; then
+            gh release edit assets --notes "$notes"
+          else
+            gh release create assets --prerelease --target "$GITHUB_SHA" --title "Game assets" --notes "$notes"
+          fi
+          # The digest goes up last, so a game never sees a new digest beside an old archive for long.
+          gh release upload assets flanders-assets.tar.gz --clobber
+          gh release upload assets flanders-assets.tar.gz.sha256 --clobber

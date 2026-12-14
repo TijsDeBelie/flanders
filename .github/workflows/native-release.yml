@@ -37,42 +37,10 @@ jobs:
           echo "public-key=$key" >> "$GITHUB_OUTPUT"
 
   assets:
-    name: Model library and photo textures
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: wasm32-unknown-unknown }
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
-        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
-      - uses: taiki-e/install-action@wasm-pack
-      - run: npm ci
-        working-directory: web
-      - run: wasm-pack build ../crates/game-core --target web --release --out-dir ../../web/src/wasm
-        working-directory: web
-      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
-        working-directory: web
-      - run: sudo apt-get update && sudo apt-get install -y blender
-      - name: Bake the building kit and export the shared model library
-        working-directory: web
-        run: |
-          npx vite --port 5173 --strictPort > vite.log 2>&1 &
-          for i in $(seq 60); do curl -sf http://127.0.0.1:5173/ >/dev/null && break; sleep 2; done
-          export PLAYWRIGHT_MODULE="$PWD/node_modules/playwright"
-          node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/
-          blender --background --factory-startup --python-exit-code 1 --python tools/bake-building-kit.py -- "$RUNNER_TEMP/flanders-building-parts.glb"
-          node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/ --kit "$RUNNER_TEMP/flanders-building-parts.glb"
-      - name: Photo textures (Poly Haven, CC0)
-        run: node web/tools/bevy-textures.mjs release-assets 2k 4k
-      - name: Ground scenery (Poly Haven, CC0)
-        run: node web/tools/bevy-scatter.mjs release-assets
-      - name: Bake native vegetation
-        run: node web/tools/bevy-vegetation.mjs release-assets
-      - name: Bake skinned people and livestock
-        run: blender --background --factory-startup --python-exit-code 1 --python web/tools/bake-people.py -- release-assets/people/people.glb
-      - uses: actions/upload-artifact@v5
-        with: { name: assets, path: release-assets, retention-days: 3 }
+    # The same bake that feeds the rolling asset pack (assets.yml); a tag only packages it.
+    uses: ./.github/workflows/assets.yml
+    permissions:
+      contents: write
 
   build:
     name: Build ${{ matrix.platform }}

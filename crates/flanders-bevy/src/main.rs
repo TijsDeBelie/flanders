@@ -1,3 +1,4 @@
+mod asset_pack;
 mod atmosphere;
 mod audio;
 mod backup;
@@ -562,11 +563,19 @@ fn run() -> Result<(), String> {
         }
         println!("reference={path}");
     }
+    let needs_models = options.live && !options.inspect && !options.placeholder_art;
+    let mut fetch_error = None;
+    if needs_models && let Err(error) = asset_pack::ensure(&assets) {
+        fetch_error = Some(error);
+    }
     let use_models = assets.join(scene::MODEL_LIBRARY).is_file();
-    if options.live && !options.inspect && !use_models && !options.placeholder_art {
+    if needs_models && !use_models {
         return Err(format!(
-            "The original building and tree library is missing at {}. Install the packaged assets, or set FLANDERS_ASSETS to the directory containing {}. Use --placeholder-art for geometry debugging.",
+            "The original building and tree library is missing at {}.{} Install the packaged assets, or set FLANDERS_ASSETS to the directory containing {}. Use --placeholder-art for geometry debugging.",
             assets.join(scene::MODEL_LIBRARY).display(),
+            fetch_error
+                .map(|error| format!(" Downloading it failed: {error}"))
+                .unwrap_or_default(),
             scene::MODEL_LIBRARY,
         ));
     }

@@ -28,7 +28,7 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 
 /// The repository whose releases this build follows.
-const REPOSITORY: &str = match option_env!("FLANDERS_UPDATE_REPOSITORY") {
+pub(crate) const REPOSITORY: &str = match option_env!("FLANDERS_UPDATE_REPOSITORY") {
     Some(repository) => repository,
     None => "TijsDeBelie/flanders",
 };
@@ -343,7 +343,7 @@ impl Default for Updates {
     }
 }
 
-fn client() -> Result<reqwest::blocking::Client, String> {
+pub(crate) fn client() -> Result<reqwest::blocking::Client, String> {
     // Plain TLS to GitHub; iroh brings ring, so no second crypto library is linked.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();

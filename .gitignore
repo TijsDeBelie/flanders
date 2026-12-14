@@ -19,3 +19,5 @@ graphify-out/*
 
 **/graphify-out/
 .vite/
+/assets/
+.flanders-assets-download/
