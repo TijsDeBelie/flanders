@@ -42,6 +42,7 @@ mod rain;
 mod roads;
 mod royal_siege;
 mod ruins;
+mod scatter;
 mod scene;
 mod session;
 mod settings;
@@ -685,7 +686,7 @@ fn run() -> Result<(), String> {
             ground_material::GroundMaterialPlugin,
             atmosphere::AtmospherePlugin,
             grass::GrassPlugin,
-            forest::ForestPlugin,
+            (forest::ForestPlugin, scatter::ScatterPlugin),
             rain::RainPlugin,
             water::WaterPlugin,
             scene::ScenePlugin,

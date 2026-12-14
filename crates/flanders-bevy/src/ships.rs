@@ -157,6 +157,7 @@ fn launch_ships(
             let at = point - origin;
             world.spawn((
                 WorldAssetRoot(template.clone()),
+                crate::water::Wake,
                 Transform::from_xyz(at.x, tide(0.0) + 0.12, at.y)
                     .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2)),
                 SailingShip {

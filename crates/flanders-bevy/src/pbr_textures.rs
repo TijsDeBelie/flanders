@@ -171,7 +171,7 @@ pub(crate) struct AssetDirectory(pub PathBuf);
 
 /// The loaded photo sets and the material changes made with them.
 #[derive(Resource, Default)]
-struct PhotoSets {
+pub(crate) struct PhotoSets {
     loading: Vec<(usize, [Handle<Image>; 3])>,
     /// Painted base-colour texture → set index, once the model library is known.
     painted: HashMap<AssetId<Image>, usize>,
@@ -181,10 +181,21 @@ struct PhotoSets {
     originals: HashMap<AssetId<BuildingMaterial>, Original>,
     applied: Option<u32>,
     /// The ground's grass, earth and rock layers, each as albedo, normal and arm.
-    ground: Option<[[Handle<Image>; 3]; 3]>,
+    ground: Option<[[Handle<Image>; 3]; crate::ground_material::GROUND_LAYERS]>,
+    ground_heights: [Option<Handle<Image>>; crate::ground_material::GROUND_LAYERS],
     /// The ground layers stacked into arrays, by edge length.
     ground_ready: HashMap<u32, [Handle<Image>; 3]>,
     ground_applied: Option<Option<u32>>,
+}
+
+impl PhotoSets {
+    pub(crate) fn relief_images<'a>(&self, images: &'a Assets<Image>) -> Option<[&'a Image; 3]> {
+        Some([
+            images.get(self.ground_heights[0].as_ref()?)?,
+            images.get(self.ground_heights[1].as_ref()?)?,
+            images.get(self.ground_heights[2].as_ref()?)?,
+        ])
+    }
 }
 
 #[derive(Clone)]
@@ -241,8 +252,25 @@ fn load_sets(
         }
     }
     let ground = crate::ground_material::PHOTO_LAYERS.map(load);
-    if ground.iter().all(Option::is_some) {
-        sets.ground = Some(ground.map(|layer| layer.expect("checked above")));
+    if ground[..3].iter().all(Option::is_some) {
+        let fallback = [0, 1, 2, 1, 1, 2, 1];
+        sets.ground = Some(std::array::from_fn(|i| {
+            ground[i]
+                .clone()
+                .unwrap_or_else(|| ground[fallback[i]].clone().expect("core ground set"))
+        }));
+        sets.ground_heights = crate::ground_material::PHOTO_LAYERS.map(|layer| {
+            let path = format!("textures/{layer}/height.jpg");
+            directory.0.join(&path).is_file().then(|| {
+                server
+                    .load_builder()
+                    .with_settings(|settings: &mut ImageLoaderSettings| {
+                        settings.is_srgb = false;
+                        settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                    })
+                    .load(path)
+            })
+        });
     }
     if !sets.loading.is_empty() {
         info!("Loading {} photo texture sets", sets.loading.len());
@@ -461,10 +489,18 @@ fn apply_ground(
         return;
     };
     let wanted = resolution(*quality, &graphics);
-    if !new && sets.ground_applied == Some(wanted) {
+    if !new && !quality.is_changed() && sets.ground_applied == Some(wanted) {
         return;
     }
-    if wanted.is_some() && !loaded(&server, layers.as_flattened()) {
+    if wanted.is_some()
+        && (!loaded(&server, layers.as_flattened())
+            || sets.ground_heights.iter().flatten().any(|handle| {
+                matches!(
+                    server.load_state(handle),
+                    LoadState::NotLoaded | LoadState::Loading
+                )
+            }))
+    {
         return;
     }
     let photos = match wanted {
@@ -474,7 +510,7 @@ fn apply_ground(
                     directory: directory.as_ref().map(|d| d.0.as_path()),
                     compressed: formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC)),
                 };
-                match ground_arrays(&layers, &mut images, size, &upload) {
+                match ground_arrays(&layers, &sets.ground_heights, &mut images, size, &upload) {
                     Some(arrays) => {
                         sets.ground_ready.insert(size, arrays);
                     }
@@ -490,7 +526,11 @@ fn apply_ground(
         None => None,
     };
     for (_, material) in materials.iter_mut() {
-        material.extension.set_photos(photos.clone(), &blank);
+        material.extension.set_photos(
+            photos.clone(),
+            &blank,
+            matches!(*quality, Quality::High | Quality::Ultra),
+        );
     }
     sets.ground_applied = Some(wanted);
 }
@@ -499,7 +539,8 @@ fn apply_ground(
 /// The albedo is recoloured to a neutral mid grey on average, so the photos add
 /// detail without changing the colours the map gives each patch of ground.
 fn ground_arrays(
-    layers: &[[Handle<Image>; 3]; 3],
+    layers: &[[Handle<Image>; 3]; crate::ground_material::GROUND_LAYERS],
+    heights: &[Option<Handle<Image>>; crate::ground_material::GROUND_LAYERS],
     images: &mut Assets<Image>,
     size: u32,
     upload: &Upload,
@@ -516,6 +557,16 @@ fn ground_arrays(
                 let mean = mean_linear(&image)?;
                 gain = Vec3::splat(0.214) / mean.max(Vec3::splat(1e-4));
                 recolour(&mut image, gain);
+            }
+            if map == 2 {
+                let effect = heights[layer_index].as_ref().and_then(|id| images.get(id));
+                pack_height(&mut image, effect);
+                key.push(source_key(
+                    upload.directory,
+                    crate::ground_material::PHOTO_LAYERS[layer_index],
+                    "height",
+                    Vec3::ONE,
+                ));
             }
             key.push(source_key(
                 upload.directory,
@@ -575,6 +626,22 @@ fn ground_arrays(
         arrays.push(images.add(array));
     }
     arrays.try_into().ok()
+}
+
+/// Height travels in the otherwise unused alpha channel of the ground ORM array.
+/// Older texture packs get a neutral height and still render normally.
+fn pack_height(arm: &mut Image, height: Option<&Image>) {
+    let height = height
+        .filter(|height| height.texture_descriptor.size == arm.texture_descriptor.size)
+        .and_then(|height| height.data.as_deref());
+    if let Some(data) = arm.data.as_mut() {
+        for (index, texel) in data.chunks_exact_mut(4).enumerate() {
+            texel[3] = height
+                .and_then(|height| height.get(index * 4))
+                .copied()
+                .unwrap_or(128);
+        }
+    }
 }
 
 /// Recolours, scales and mipmaps each loaded set for one edge length.

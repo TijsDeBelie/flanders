@@ -127,6 +127,7 @@ impl Ground {
                 &self.heights,
                 x..x + TILE,
                 z..z + TILE,
+                None,
             ) {
                 commands.spawn((
                     Mesh3d(meshes.add(mesh)),
@@ -307,6 +308,8 @@ impl Ground {
                     centre,
                     current: 0,
                     levels: [Some(mesh), None, None],
+                    detail: None,
+                    showing_detail: false,
                 },
             ));
         }
@@ -314,6 +317,106 @@ impl Ground {
 
     fn tile(&self, (x0, z0): (usize, usize), stride: usize) -> Mesh {
         self.tile_mesh((x0, z0), stride, None)
+    }
+
+    fn near_tile(
+        &self,
+        (x0, z0): (usize, usize),
+        subdivisions: usize,
+        height_maps: Option<[&Image; 3]>,
+    ) -> (Mesh, Vec<[f32; 2]>) {
+        let edge = TILE * subdivisions;
+        let side = edge + 1;
+        let mut positions = Vec::with_capacity(side * side);
+        let mut normals = Vec::with_capacity(side * side);
+        let mut colors = Vec::with_capacity(side * side);
+        let mut relief = Vec::with_capacity(side * side);
+        let mut indices = Vec::with_capacity(edge * edge * 6);
+        for z in 0..side {
+            for x in 0..side {
+                let cx = (x / subdivisions).min(TILE - 1);
+                let cz = (z / subdivisions).min(TILE - 1);
+                let (gx, gz) = (x0 + cx, z0 + cz);
+                let delta = Vec2::new(
+                    (x - cx * subdivisions) as f32,
+                    (z - cz * subdivisions) as f32,
+                ) / subdivisions as f32;
+                let northwest = gz * GRID + gx;
+                let corners = [
+                    northwest,
+                    northwest + GRID,
+                    northwest + 1,
+                    northwest + GRID + 1,
+                ];
+                let heights = corners.map(|index| self.heights[index]);
+                let weights = triangle_weights(heights, delta);
+                let height = Vec4::from_array(heights).dot(weights);
+                let color = corners
+                    .into_iter()
+                    .zip(weights.to_array())
+                    .map(|(index, weight)| Vec4::from_array(self.colors[index]) * weight)
+                    .sum::<Vec4>();
+                let normal = Vec3::new(
+                    heights[0].lerp(heights[1], delta.y) - heights[2].lerp(heights[3], delta.y),
+                    STEP,
+                    heights[0].lerp(heights[2], delta.x) - heights[1].lerp(heights[3], delta.x),
+                )
+                .normalize();
+                let local = self.corner - self.origin
+                    + Vec2::new(gx as f32 + delta.x, gz as f32 + delta.y) * STEP;
+                let world = local + self.origin;
+                let seam = x.min(edge - x).min(z.min(edge - z)) as f32 / subdivisions as f32;
+                let grain =
+                    (world.x * 17.1 + world.y * 6.7).sin() * (world.x * 8.3 - world.y * 19.9).sin();
+                let grass = color.y > color.x.max(color.z) + 0.015;
+                let layer = if normal.y < 0.78 {
+                    2
+                } else if grass {
+                    0
+                } else {
+                    1
+                };
+                let amplitude = if grass { 0.055 } else { 0.16 };
+                let displacement = height_maps
+                    .and_then(|maps| sample_relief(maps[layer], world))
+                    .unwrap_or(grain * 0.35)
+                    * amplitude
+                    * crate::atmosphere::smooth(0.0, 1.0, seam);
+                positions.push([local.x, height, local.y]);
+                normals.push(normal.to_array());
+                colors.push(color.to_array());
+                relief.push([height, displacement]);
+            }
+        }
+        for z in 0..edge {
+            for x in 0..edge {
+                let i = (z * side + x) as u32;
+                let down = i + side as u32;
+                let grid_x = x0 + x / subdivisions;
+                let grid_z = z0 + z / subdivisions;
+                let nw = grid_z * GRID + grid_x;
+                let falling = follows_falling_diagonal(
+                    self.heights[nw],
+                    self.heights[nw + GRID],
+                    self.heights[nw + 1],
+                    self.heights[nw + GRID + 1],
+                );
+                if falling {
+                    indices.extend([i, down, down + 1, i, down + 1, i + 1]);
+                } else {
+                    indices.extend([i, down, i + 1, i + 1, down, down + 1]);
+                }
+            }
+        }
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_indices(Indices::U32(indices));
+        (mesh, relief)
     }
 
     fn tile_mesh(&self, (x0, z0): (usize, usize), stride: usize, inner: Option<&Ground>) -> Mesh {
@@ -462,6 +565,20 @@ pub(crate) fn follows_falling_diagonal(nw: f32, sw: f32, ne: f32, se: f32) -> bo
     (nw - se).abs() + 1e-4 < (sw - ne).abs()
 }
 
+fn triangle_weights([nw, sw, ne, se]: [f32; 4], at: Vec2) -> Vec4 {
+    if follows_falling_diagonal(nw, sw, ne, se) {
+        if at.x >= at.y {
+            Vec4::new(1.0 - at.x, 0.0, at.x - at.y, at.y)
+        } else {
+            Vec4::new(1.0 - at.y, at.y - at.x, 0.0, at.x)
+        }
+    } else if at.x + at.y <= 1.0 {
+        Vec4::new(1.0 - at.x - at.y, at.y, at.x, 0.0)
+    } else {
+        Vec4::new(0.0, 1.0 - at.x, 1.0 - at.y, at.x + at.y - 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,11 +714,25 @@ mod tests {
 }
 
 impl WaterTiles {
+    pub(crate) fn shore_field(&self, ground: &Ground) -> (Vec<u8>, Vec4) {
+        let data = self
+            .surface
+            .shore_distances(&self.basins, &ground.heights, STEP);
+        let first = ground.corner - ground.origin - Vec2::splat(STEP * 0.5);
+        (
+            data,
+            Vec4::new(first.x, first.y, GRID as f32 * STEP, GRID as f32),
+        )
+    }
+
     pub(crate) fn level_at(&self, ground: &Ground, local: Vec2, tide: f32) -> f32 {
         let grid = (local + ground.origin - ground.corner) / ground.step;
-        self.surface
-            .level(grid, tide, &ground.heights)
-            .max(self.basins.level(grid, GRID, &ground.heights))
+        let channel = self.basins.level(grid, GRID, &ground.heights);
+        if channel.is_finite() {
+            channel
+        } else {
+            self.surface.level(grid, tide, &ground.heights)
+        }
     }
 
     fn refresh_channels(
@@ -631,6 +762,7 @@ impl WaterTiles {
             &ground.heights,
             x..x + TILE,
             z..z + TILE,
+            Some(&self.basins),
         );
         if let Some(entity) = Self::replace(
             self.entities.get(&at).copied(),
@@ -709,6 +841,10 @@ pub(crate) fn refresh_foundations(
     if channels_changed {
         water.basins = ChannelSurface::new(&channels, ground.corner, STEP, GRID);
         water.channels = channels;
+        // The channel may claim or release cells on either side of the edit box.
+        for tile in Ground::positions() {
+            water.refresh(tile, ground, &mut commands, &mut meshes);
+        }
     }
     if channels_changed
         || updated
@@ -729,8 +865,10 @@ pub(crate) fn refresh_foundations(
         let updated = meshes.add(ground.tile(tile.at, 1 << current));
         tile.levels = [None, None, None];
         tile.levels[current] = Some(updated.clone());
+        tile.detail = None;
+        tile.showing_detail = false;
         mesh.0 = updated;
-        if height_changed {
+        if height_changed && !channels_changed {
             water.refresh(tile.at, ground, &mut commands, &mut meshes);
         }
     }
@@ -742,6 +880,27 @@ pub(crate) struct TileLod {
     centre: Vec2,
     current: usize,
     levels: [Option<Handle<Mesh>>; 3],
+    detail: Option<NearTile>,
+    showing_detail: bool,
+}
+
+struct NearTile {
+    subdivisions: usize,
+    handle: Handle<Mesh>,
+    relief: Vec<[f32; 2]>,
+    strength: f32,
+    scanned: bool,
+}
+
+fn sample_relief(image: &Image, position: Vec2) -> Option<f32> {
+    let size = image.texture_descriptor.size;
+    let uv =
+        (position * 0.32).rem_euclid(Vec2::ONE) * Vec2::new(size.width as f32, size.height as f32);
+    let data = image.data.as_ref()?;
+    let x = uv.x as usize % size.width as usize;
+    let z = uv.y as usize % size.height as usize;
+    data.get((z * size.width as usize + x) * 4)
+        .map(|height| f32::from(*height) / 255.0 - 0.5)
 }
 
 pub(crate) fn update_lod(
@@ -749,18 +908,73 @@ pub(crate) fn update_lod(
     graphics: Res<Graphics>,
     quality: Res<crate::graphics::Quality>,
     water: Option<Res<WaterTiles>>,
+    photos: Res<crate::pbr_textures::PhotoSets>,
+    images: Res<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     cameras: Query<&Transform, With<Camera3d>>,
     mut tiles: Query<(&mut Mesh3d, &mut TileLod)>,
 ) {
     let Ok(camera) = cameras.single() else { return };
     let at = camera.translation.xz();
+    let quality = quality.for_renderer(&graphics);
     let detail = if graphics.software {
         1.0 / 3.0
     } else {
         quality.terrain_detail()
     };
+    let (subdivisions, reach) = match quality {
+        crate::graphics::Quality::Low => (1, 0.0),
+        crate::graphics::Quality::Medium => (2, 22.0),
+        crate::graphics::Quality::High => (4, 32.0),
+        crate::graphics::Quality::Ultra => (8, 40.0),
+    };
+    let ground = scene.ground();
+    let height_maps = if subdivisions >= 4 {
+        photos.relief_images(&images)
+    } else {
+        None
+    };
+    let altitude = camera.translation.y - ground.height(at).unwrap_or(0.0);
     for (mut mesh, mut tile) in &mut tiles {
+        let tile_edge = ((at - tile.centre).abs() - TILE as f32 * STEP * 0.5).max(Vec2::ZERO);
+        let local_distance = Vec2::new(tile_edge.length(), altitude.max(0.0)).length();
+        if subdivisions > 1 && local_distance < reach {
+            let key = tile.at;
+            if tile.detail.as_ref().is_none_or(|near| {
+                near.subdivisions != subdivisions || near.scanned != height_maps.is_some()
+            }) {
+                let (dense, relief) = ground.near_tile(key, subdivisions, height_maps);
+                tile.detail = Some(NearTile {
+                    subdivisions,
+                    handle: meshes.add(dense),
+                    relief,
+                    strength: 0.0,
+                    scanned: height_maps.is_some(),
+                });
+            }
+            let near = tile.detail.as_mut().expect("near mesh created");
+            let strength = 1.0 - crate::atmosphere::smooth(reach * 0.52, reach, local_distance);
+            if (strength - near.strength).abs() >= 0.04
+                && let Some(mut target) = meshes.get_mut(&near.handle)
+                && let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+                    target.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+            {
+                for (vertex, &[base, offset]) in positions.iter_mut().zip(&near.relief) {
+                    vertex[1] = base + offset * strength;
+                }
+                near.strength = strength;
+            }
+            if mesh.0 != near.handle {
+                mesh.0 = near.handle.clone();
+            }
+            tile.showing_detail = true;
+            continue;
+        }
+        let replacing_detail = std::mem::take(&mut tile.showing_detail);
+        if replacing_detail {
+            // Only near tiles retain their dense mesh data.
+            tile.detail = None;
+        }
         let distance = at.distance(tile.centre);
         let scaled = distance / detail;
         // Keep near shores on the same triangles as the water's interpolated bed.
@@ -782,8 +996,11 @@ pub(crate) fn update_lod(
         } else {
             2
         };
-        if level == tile.current
-            || (level < tile.current && !near_water && scaled > [0.0, 350.0, 760.0][tile.current])
+        if !replacing_detail
+            && (level == tile.current
+                || (level < tile.current
+                    && !near_water
+                    && scaled > [0.0, 350.0, 760.0][tile.current]))
         {
             continue;
         }

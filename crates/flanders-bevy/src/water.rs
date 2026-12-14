@@ -28,6 +28,10 @@ const MEAN_TIDE: f32 = -0.25;
 pub(crate) const LOW_TIDE: f32 = -0.51;
 const HIGH_TIDE: f32 = MEAN_TIDE + 0.19 + 0.07;
 
+/// Marks moving vessels in the presentation scene as sources of wake foam.
+#[derive(Component)]
+pub(crate) struct Wake;
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct Water {
     #[uniform(100)]
@@ -37,8 +41,19 @@ pub struct Water {
     normal: Handle<Image>,
     #[storage(103, read_only)]
     clock: Handle<ShaderBuffer>,
+    #[texture(104)]
+    #[sampler(105)]
+    shore: Handle<Image>,
+    #[uniform(106)]
+    shore_grid: Vec4,
 }
 
+impl Water {
+    pub(crate) fn set_shore(&mut self, field: Handle<Image>, grid: Vec4) {
+        self.shore = field;
+        self.shore_grid = grid;
+    }
+}
 impl MaterialExtension for Water {
     fn vertex_shader() -> ShaderRef {
         "embedded://flanders_bevy/water.wesl".into()
@@ -82,11 +97,16 @@ fn reflections(
     }
     let quality = quality.for_renderer(&graphics);
     let steps = quality.reflection_steps() as f32;
-    let extra_ripples = if quality == Quality::Low { 0.0 } else { 1.0 };
+    let detail = match quality {
+        Quality::Low => 0.0,
+        Quality::Medium => 1.0,
+        Quality::High => 2.0,
+        Quality::Ultra => 3.0,
+    };
     for (_, material) in materials.iter_mut() {
-        if material.extension.origin.z != steps || material.extension.origin.w != extra_ripples {
+        if material.extension.origin.z != steps || material.extension.origin.w != detail {
             material.extension.origin.z = steps;
-            material.extension.origin.w = extra_ripples;
+            material.extension.origin.w = detail;
             // Any transmission puts the water in Bevy's transmissive pass, after the scene copy.
             material.base.specular_transmission = if steps > 0.0 { 0.0001 } else { 0.0 };
         }
@@ -108,8 +128,10 @@ pub fn material(origin: Vec2, normal: Handle<Image>, clock: Handle<ShaderBuffer>
         },
         extension: Water {
             origin: origin.extend(0.0).extend(0.0),
+            shore: normal.clone(),
             normal,
             clock,
+            shore_grid: Vec4::ZERO,
         },
     }
 }
@@ -213,6 +235,81 @@ impl Surface {
         triangle_level(levels, fraction, water_diagonal(x, z, self.size, ground))
     }
 
+    pub(crate) fn shore_distances(
+        &self,
+        basins: &ChannelSurface,
+        ground: &[f32],
+        step: f32,
+    ) -> Vec<u8> {
+        let size = self.size;
+        let mut depth: Vec<_> = self
+            .stages
+            .iter()
+            .zip(ground)
+            .map(|(&stage, &land)| river_level(stage, MEAN_TIDE) - land)
+            .collect();
+        let mut channel_depth = vec![f32::NEG_INFINITY; depth.len()];
+        for basin in &basins.basins {
+            for &[x, z] in basin.vertices.keys() {
+                let i = z * size + x;
+                channel_depth[i] = channel_depth[i].max(basin.level([x, z]) - ground[i]);
+            }
+        }
+        for (depth, channel) in depth.iter_mut().zip(channel_depth) {
+            if channel.is_finite() {
+                *depth = channel;
+            }
+        }
+        let mut distances = vec![6.0_f32; depth.len()];
+        for z in 0..size {
+            for x in 0..size {
+                let i = z * size + x;
+                let height = depth[i];
+                for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    if let Some(other) = grid_index(size, x as i32 + dx, z as i32 + dz) {
+                        let other_height = depth[other];
+                        if height.is_sign_negative() != other_height.is_sign_negative() {
+                            let distance =
+                                step * height.abs() / (height.abs() + other_height.abs());
+                            distances[i] = distances[i].min(distance);
+                        }
+                    }
+                }
+            }
+        }
+        for reverse in [false, true] {
+            let sign = if reverse { 1 } else { -1 };
+            for position in 0..depth.len() {
+                let i = if reverse {
+                    depth.len() - 1 - position
+                } else {
+                    position
+                };
+                let (x, z) = ((i % size) as i32, (i / size) as i32);
+                for (dx, dz, cost) in [
+                    (sign, 0, step),
+                    (0, sign, step),
+                    (-1, sign, step * std::f32::consts::SQRT_2),
+                    (1, sign, step * std::f32::consts::SQRT_2),
+                ] {
+                    if let Some(other) = grid_index(size, x + dx, z + dz)
+                        && depth[i].is_sign_negative() == depth[other].is_sign_negative()
+                    {
+                        distances[i] = distances[i].min(distances[other] + cost);
+                    }
+                }
+            }
+        }
+        depth
+            .into_iter()
+            .zip(distances)
+            .map(|(depth, distance)| {
+                let signed = distance.copysign(-depth);
+                ((signed / 12.0 + 0.5) * 255.0).round() as u8
+            })
+            .collect()
+    }
+
     pub fn tile(
         &self,
         offset: Vec2,
@@ -220,12 +317,19 @@ impl Surface {
         ground: &[f32],
         columns: Range<usize>,
         rows: Range<usize>,
+        channels: Option<&ChannelSurface>,
     ) -> Option<Mesh> {
         let mut vertices = Vec::new();
         let mut attributes = Vec::new();
+        let mut flow = Vec::new();
         let mut indices = Vec::new();
         for z in rows {
             for x in columns.clone() {
+                // Excavated water owns these triangles, even over a natural river.
+                // Rendering both sheets exposes the edge of one through the other.
+                if channels.is_some_and(|channels| channels.covers(x, z)) {
+                    continue;
+                }
                 let river = self.river_cells[z * (self.size - 1) + x];
                 let corners = [(x, z), (x, z + 1), (x + 1, z), (x + 1, z + 1)];
                 let samples = corners.map(|(x, z)| {
@@ -244,6 +348,12 @@ impl Surface {
                     let at = offset + step * Vec2::new(x as f32, z as f32);
                     vertices.push([at.x, river_level(stage, MEAN_TIDE), at.y]);
                     attributes.push([land, river as u8 as f32, 0.0, stage]);
+                    let direction = if river {
+                        downhill(x, z, self.size, step, |x, z| self.stages[z * self.size + x])
+                    } else {
+                        Vec2::ZERO
+                    };
+                    flow.push(direction.to_array());
                 }
                 indices.extend(cell_triangles(
                     [i, i + 1, i + 2, i + 3],
@@ -251,8 +361,12 @@ impl Surface {
                 ));
             }
         }
-        water_mesh(vertices, attributes, indices)
+        water_mesh(vertices, attributes, flow, indices)
     }
+}
+
+fn grid_index(size: usize, x: i32, z: i32) -> Option<usize> {
+    (x >= 0 && z >= 0 && x < size as i32 && z < size as i32).then(|| z as usize * size + x as usize)
 }
 
 fn river_level(stage: f32, tide: f32) -> f32 {
@@ -341,6 +455,12 @@ pub struct ChannelSurface {
 }
 
 impl ChannelSurface {
+    fn covers(&self, x: usize, z: usize) -> bool {
+        self.basins
+            .iter()
+            .any(|basin| basin.cells.contains(&[x, z]))
+    }
+
     pub fn new(channels: &[Channel], corner: Vec2, step: f32, size: usize) -> Self {
         let mut roots: Vec<_> = (0..channels.len()).collect();
         for (i, &([x, z, radius, _], _)) in channels.iter().enumerate() {
@@ -395,6 +515,7 @@ impl ChannelSurface {
     pub fn mesh(&self, offset: Vec2, step: f32, size: usize, ground: &[f32]) -> Option<Mesh> {
         let mut positions = Vec::new();
         let mut attributes = Vec::new();
+        let mut flow = Vec::new();
         let mut indices = Vec::new();
         for basin in &self.basins {
             let mut ids = BTreeMap::new();
@@ -404,6 +525,14 @@ impl ChannelSurface {
                 ids.insert([x, z], positions.len() as u32);
                 positions.push([at.x, level, at.y]);
                 attributes.push([ground[z * size + x], 0.0, 1.0, 0.0]);
+                let direction = downhill(x, z, size, step, |x, z| {
+                    if basin.vertices.contains_key(&[x, z]) {
+                        basin.level([x, z])
+                    } else {
+                        level
+                    }
+                });
+                flow.push(direction.to_array());
             }
             for &[x, z] in &basin.cells {
                 indices.extend(cell_triangles(
@@ -412,7 +541,7 @@ impl ChannelSurface {
                 ));
             }
         }
-        water_mesh(positions, attributes, indices)
+        water_mesh(positions, attributes, flow, indices)
     }
 }
 
@@ -471,7 +600,7 @@ mod tests {
     #[test]
     fn coastline_keeps_cells_that_only_flood_at_high_tide() {
         let surface = Surface::new(4, &[0.0; 16]);
-        let tile = |height| surface.tile(Vec2::ZERO, 2.5, &[height; 16], 0..3, 0..3);
+        let tile = |height| surface.tile(Vec2::ZERO, 2.5, &[height; 16], 0..3, 0..3, None);
         assert!(tile(-0.15).is_some());
         assert!(tile(0.1).is_none());
         assert_eq!(tide(0.0), MEAN_TIDE);
@@ -484,7 +613,9 @@ mod tests {
     fn water_and_bed_share_the_diagonal_at_a_saddle() {
         let surface = Surface::new(2, &[0.0; 4]);
         let ground = [-1.0, 2.0, 1.0, -0.75];
-        let mesh = surface.tile(Vec2::ZERO, 2.5, &ground, 0..1, 0..1).unwrap();
+        let mesh = surface
+            .tile(Vec2::ZERO, 2.5, &ground, 0..1, 0..1, None)
+            .unwrap();
         assert_eq!(
             mesh.indices().unwrap().iter().collect::<Vec<_>>(),
             [0, 1, 3, 0, 3, 2],
@@ -492,6 +623,35 @@ mod tests {
         assert_eq!(
             triangle_level([-1.0, 1.0, 2.0, -0.75], Vec2::splat(0.5), true),
             -0.875,
+        );
+    }
+
+    #[test]
+    fn shoreline_field_changes_sign_at_the_bank() {
+        let surface = Surface::new(4, &[0.0; 16]);
+        let ground = [-2.0, -0.5, 0.5, 2.0].repeat(4);
+        let channels = ChannelSurface::new(&[], Vec2::ZERO, 2.5, 4);
+        let shore = surface.shore_distances(&channels, &ground, 2.5);
+        for row in shore.chunks_exact(4) {
+            assert!(row[0] < row[1] && row[1] < 128);
+            assert!(row[3] > row[2] && row[2] > 128);
+        }
+    }
+
+    #[test]
+    fn excavated_water_replaces_the_natural_sheet_in_its_cells() {
+        let surface = Surface::new(4, &[0.0; 16]);
+        let bed = [-1.0; 16];
+        let channels = ChannelSurface::new(&[([2.5, 2.5, 1.0, -0.5], false)], Vec2::ZERO, 2.5, 4);
+        assert!(
+            surface
+                .tile(Vec2::ZERO, 2.5, &bed, 0..1, 0..1, Some(&channels))
+                .is_none()
+        );
+        assert!(
+            surface
+                .tile(Vec2::ZERO, 2.5, &bed, 2..3, 2..3, Some(&channels))
+                .is_some()
         );
     }
 
@@ -571,6 +731,7 @@ mod tests {
 fn water_mesh(
     vertices: Vec<[f32; 3]>,
     attributes: Vec<[f32; 4]>,
+    flow: Vec<[f32; 2]>,
     indices: Vec<u32>,
 ) -> Option<Mesh> {
     if indices.is_empty() {
@@ -585,8 +746,27 @@ fn water_mesh(
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, attributes)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, flow)
         .with_inserted_indices(Indices::U32(indices)),
     )
+}
+
+fn downhill(
+    x: usize,
+    z: usize,
+    size: usize,
+    step: f32,
+    stage: impl Fn(usize, usize) -> f32,
+) -> Vec2 {
+    let west = x.saturating_sub(1);
+    let east = (x + 1).min(size - 1);
+    let north = z.saturating_sub(1);
+    let south = (z + 1).min(size - 1);
+    let slope = Vec2::new(
+        (stage(west, z) - stage(east, z)) / (step * (east - west) as f32),
+        (stage(x, north) - stage(x, south)) / (step * (south - north) as f32),
+    );
+    slope.normalize_or_zero() * (slope.length() * 6.0).min(1.2)
 }
 
 // Extend the level over the banks so the receiver's triangles determine the water line.

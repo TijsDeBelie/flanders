@@ -61,6 +61,8 @@ jobs:
           PLAYWRIGHT_MODULE="$PWD/node_modules/playwright" node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/
       - name: Photo textures for High and Ultra (Poly Haven, CC0)
         run: node web/tools/bevy-textures.mjs release-assets 2k
+      - name: Ground scenery (Poly Haven, CC0)
+        run: node web/tools/bevy-scatter.mjs release-assets
       - uses: actions/upload-artifact@v5
         with: { name: assets, path: release-assets, retention-days: 3 }
 

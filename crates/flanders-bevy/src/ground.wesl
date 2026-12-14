@@ -23,11 +23,17 @@ var photo_sampler: sampler;
 var photo_normal: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(107)
 var photo_arm: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108)
+var shore_distance: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109)
+var shore_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110)
+var<uniform> shore_grid: vec4<f32>;
 
 struct Photo {
     albedo: vec3<f32>,
     normal: vec3<f32>,
-    arm: vec3<f32>,
+    arm: vec4<f32>,
 }
 
 // One photo layer at two scales: close up the fine scan, further out a larger
@@ -47,11 +53,34 @@ fn photo_layer(uv: vec2<f32>, layer: u32, far: f32) -> Photo {
         far,
     ) * 2.0 - vec3(1.0);
     result.arm = mix(
-        textureSample(photo_arm, photo_sampler, near_uv, layer).rgb,
-        textureSample(photo_arm, photo_sampler, far_uv, layer).rgb,
+        textureSample(photo_arm, photo_sampler, near_uv, layer),
+        textureSample(photo_arm, photo_sampler, far_uv, layer),
         far,
     );
     return result;
+}
+
+fn cliff_photo(pos: vec3<f32>, normal: vec3<f32>, far: f32) -> Photo {
+    let weights = pow(abs(normal), vec3(4.0));
+    let blend = weights / max(dot(weights, vec3(1.0)), 1e-4);
+    let x = photo_layer(pos.zy, 2u, far);
+    let y = photo_layer(pos.xz, 2u, far);
+    let z = photo_layer(pos.xy, 2u, far);
+    var result: Photo;
+    result.albedo = x.albedo * blend.x + y.albedo * blend.y + z.albedo * blend.z;
+    result.arm = x.arm * blend.x + y.arm * blend.y + z.arm * blend.z;
+    result.normal = vec3(0.0, x.normal.y, x.normal.x) * blend.x
+        + vec3(y.normal.x, 0.0, y.normal.y) * blend.y
+        + vec3(z.normal.x, z.normal.y, 0.0) * blend.z;
+    return result;
+}
+
+fn mix_photo(a: Photo, b: Photo, amount: f32) -> Photo {
+    return Photo(
+        mix(a.albedo, b.albedo, amount),
+        mix(a.normal, b.normal, amount),
+        mix(a.arm, b.arm, amount),
+    );
 }
 
 @fragment
@@ -99,23 +128,36 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         // add detail without changing the map's palette.
         let far = smoothstep(18.0, 90.0, range);
         let steep = 1.0 - smoothstep(0.62, 0.86, upward);
-        let w_grass = grass * (1.0 - steep);
-        let w_rock = steep;
-        let w_earth = max(1.0 - w_grass - w_rock, 0.0);
-        let total = w_grass + w_earth + w_rock;
         let g = photo_layer(ground, 0u, far);
-        let e = photo_layer(ground, 1u, far);
-        let r = photo_layer(ground, 2u, far);
-        let albedo = (g.albedo * w_grass + e.albedo * w_earth + r.albedo * w_rock) / total;
-        let normal = (g.normal * w_grass + e.normal * w_earth + r.normal * w_rock) / total;
-        let arm = (g.arm * w_grass + e.arm * w_earth + r.arm * w_rock) / total;
+        var e = photo_layer(ground, 1u, far);
+        var r: Photo;
+        if map_offset.w > 0.5 {
+            r = cliff_photo(vec3(ground.x, pos.y, ground.y), pbr.N, far);
+            let sands = 1.0 - smoothstep(0.65, 1.85, pos.y + broad.r * 0.2);
+            let gravel = smoothstep(0.52, 0.82, middle.b) * (1.0 - sands) * 0.72;
+            let mud = wet * smoothstep(0.38, 0.72, 1.0 - broad.r) * (1.0 - sands);
+            e = mix_photo(e, photo_layer(ground, 5u, far), gravel);
+            e = mix_photo(e, photo_layer(ground, 3u, far), mud);
+            e = mix_photo(e, photo_layer(ground, 4u, far), sands);
+        } else {
+            r = photo_layer(ground, 2u, far);
+            r.normal = vec3(r.normal.x, 0.0, r.normal.y);
+        }
+        let masks = vec3(grass * (1.0 - steep), (1.0 - grass) * (1.0 - steep), steep);
+        let height = masks + vec3(g.arm.a, e.arm.a, r.arm.a) * 0.35;
+        let crest = max(height.x, max(height.y, height.z));
+        let surfaces = max(height - crest + 0.32, vec3(0.0)) * masks;
+        let blend = surfaces / max(dot(surfaces, vec3(1.0)), 1e-4);
+        let albedo = g.albedo * blend.x + e.albedo * blend.y + r.albedo * blend.z;
+        let flat_normal = g.normal * blend.x + e.normal * blend.y;
+        let detail_normal = vec3(flat_normal.x, 0.0, flat_normal.y) + r.normal * blend.z;
+        let arm = g.arm * blend.x + e.arm * blend.y + r.arm * blend.z;
         let fade = 1.0 - smoothstep(150.0, 420.0, range);
         color *= mix(vec3(1.0), albedo / 0.2140, fade);
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, arm.g, fade);
         pbr.diffuse_occlusion *= mix(1.0, arm.r, fade);
         // The scans lie flat on the map: u runs along +x and v along +z.
-        let bent = pbr.N * max(normal.z, 0.2) + vec3(normal.x, 0.0, normal.y) * fade;
-        pbr.N = normalize(bent);
+        pbr.N = normalize(pbr.N + detail_normal * fade);
     }
     if bump > 0.0 && !photos && dot(surface_x, surface_x) > 1e-14 && dot(surface_y, surface_y) > 1e-14 {
         let uv = ground * 1.15;
@@ -142,12 +184,23 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         let cover = incline * smoothstep(0.0, 0.35, snow - (1.0 - flecks) * 0.45 + 0.2)
             * (0.86 + 0.14 * smoothstep(0.25, 0.5, flecks)) * smoothstep(0.0, 0.12, snow);
         let baked_tone = mix(1.0, dot(vertex.color.rgb, vec3(0.333)), 0.55);
-        let snow_color = vec3(0.95, 0.96, 0.98) * (0.93 + 0.09 * flecks) * baked_tone;
+        var snow_color = vec3(0.95, 0.96, 0.98) * (0.93 + 0.09 * flecks) * baked_tone;
+        if photos {
+            let detail = textureSample(photo_albedo, photo_sampler, ground * 0.32, 6u).rgb;
+            snow_color *= mix(vec3(1.0), detail / 0.214, near * 0.38);
+        }
         color = mix(color, snow_color, cover);
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.7, cover);
     }
     let up = smoothstep(0.2, 0.9, upward);
-    let wet_ground = wet * (1.0 - snow);
+    let shore_uv = (pos.xz - shore_grid.xy) / max(shore_grid.z, 1.0);
+    let in_grid = shore_grid.z > 0.0 && all(shore_uv >= vec2(0.0)) && all(shore_uv <= vec2(1.0));
+    let bank = abs(textureSample(shore_distance, shore_sampler, shore_uv).r - 0.5) * 12.0;
+    let shore = select(
+        1.0 - smoothstep(0.04, 0.53, abs(pos.y - climate[0].y)),
+        1.0 - smoothstep(0.16, 1.5, bank), in_grid,
+    );
+    let wet_ground = max(wet, shore * 0.58) * (1.0 - snow);
     color *= 1.0 - wet_ground * (0.22 + 0.18 * up);
     pbr.material.perceptual_roughness *= 1.0 - wet_ground * up * 0.65;
     pbr.material.base_color = vec4(color, pbr.material.base_color.a);

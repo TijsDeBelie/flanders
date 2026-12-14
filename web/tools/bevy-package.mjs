@@ -57,12 +57,14 @@ try {
       await writeFile(join(payload, 'install.json'), JSON.stringify({ version, platform }) + '\n');
     }
     // The photo texture sets from bevy-textures.mjs, when they sit beside the model library.
-    const textures = join(dirname(resolve(models)), 'textures');
-    if (await stat(textures).then(entry => entry.isDirectory(), () => false)) {
-      await cp(textures, join(payload, 'assets', 'textures'), {
-        recursive: true,
-        filter: source => !source.endsWith('.part'),
-      });
+    for (const folder of ['textures', 'scenery']) {
+      const source = join(dirname(resolve(models)), folder);
+      if (await stat(source).then(entry => entry.isDirectory(), () => false)) {
+        await cp(source, join(payload, 'assets', folder), {
+          recursive: true,
+          filter: entry => !entry.endsWith('.part'),
+        });
+      }
     }
     for (const license of await readdir(licenseDirectory)) {
       if (license.endsWith('-OFL.txt')) {

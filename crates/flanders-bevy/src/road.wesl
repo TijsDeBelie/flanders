@@ -59,9 +59,17 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let grow = clamp((road_clock.z - vertex.color.r) / 240.0, 0.0, 1.0);
     let alpha = 0.97 * smoothstep(0.04, 0.46, ragged) * smoothstep(0.0, 0.12, edge)
         * (1.0 - smoothstep(grow * 1.2 - 0.2, grow * 1.2, vertex.color.g));
-    let brightness = dot(surface, vec3(0.3, 0.59, 0.11));
     let range = distance(view.world_position, vertex.world_position.xyz);
-    let gradient = vec2(dpdx(brightness), dpdy(brightness)) * 0.55 * (1.0 - smoothstep(25.0, 90.0, range));
+    let relief = 1.0 - smoothstep(22.0, 85.0, range);
+    let loose_ground = 1.0 - smoothstep(0.9, 2.0, tier);
+    let rut = (1.0 - smoothstep(0.04, 0.20, abs(edge - 0.46 + (broad - 0.5) * 0.1)))
+        * loose_ground * relief;
+    let wet = climate[1].x * (1.0 - climate[0].w);
+    let puddle = rut * smoothstep(0.35, 0.62, broad + wet * 0.28 - 0.2) * wet;
+    color *= 1.0 - rut * 0.16 - puddle * 0.28;
+    pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.12, puddle);
+    let height = dot(surface, vec3(0.3, 0.59, 0.11)) * 0.55 - rut * 0.20;
+    let gradient = vec2(dpdx(height), dpdy(height)) * relief * (1.0 - puddle * 0.96);
     let dx = normalize(dpdx(vertex.world_position.xyz));
     let dy = normalize(dpdy(vertex.world_position.xyz));
     let cross_x = cross(dy, pbr.N);

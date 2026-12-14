@@ -31,14 +31,33 @@ pub struct GroundDetail {
     photo_normal: Handle<Image>,
     #[texture(107, dimension = "2d_array")]
     photo_arm: Handle<Image>,
+    #[texture(108)]
+    #[sampler(109)]
+    shore: Handle<Image>,
+    #[uniform(110)]
+    shore_grid: Vec4,
 }
 
 /// The photo ground layers, in the order the shader expects.
-pub(crate) const PHOTO_LAYERS: [&str; 3] = ["ground-grass", "ground-earth", "ground-rock"];
+pub(crate) const PHOTO_LAYERS: [&str; 7] = [
+    "ground-grass",
+    "ground-earth",
+    "ground-rock",
+    "ground-mud",
+    "ground-sand",
+    "ground-gravel",
+    "ground-snow",
+];
+pub(crate) const GROUND_LAYERS: usize = PHOTO_LAYERS.len();
 
 impl GroundDetail {
     /// Draws the photo layers, or the painted detail alone when `photos` is `None`.
-    pub(crate) fn set_photos(&mut self, photos: Option<[Handle<Image>; 3]>, blank: &BlankLayers) {
+    pub(crate) fn set_photos(
+        &mut self,
+        photos: Option<[Handle<Image>; 3]>,
+        blank: &BlankLayers,
+        triplanar: bool,
+    ) {
         let [albedo, normal, arm] = photos.unwrap_or_else(|| blank.0.clone());
         self.photo_albedo = albedo;
         self.photo_normal = normal;
@@ -48,6 +67,7 @@ impl GroundDetail {
         } else {
             1.0
         };
+        self.offset.w = if triplanar { 1.0 } else { 0.0 };
     }
 }
 
@@ -103,6 +123,10 @@ impl Plugin for GroundMaterialPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "ground.wesl");
         app.add_plugins(MaterialPlugin::<GroundMaterial>::default())
+            .add_systems(
+                Update,
+                update_shore.after(crate::terrain::refresh_foundations),
+            )
             .init_resource::<BlankLayers>();
     }
 }
@@ -113,6 +137,7 @@ pub fn material(
     climate: Handle<ShaderBuffer>,
     blank: &BlankLayers,
 ) -> GroundMaterial {
+    let detail = images.add(detail_texture());
     GroundMaterial {
         base: StandardMaterial {
             opaque_render_method: OpaqueRendererMethod::Forward,
@@ -121,14 +146,55 @@ pub fn material(
             ..default()
         },
         extension: GroundDetail {
-            detail: images.add(detail_texture()),
+            shore: detail.clone(),
+            detail,
             offset: Vec4::new(origin.x, origin.y, 0.0, 0.0),
             climate,
             photo_albedo: blank.0[0].clone(),
             photo_normal: blank.0[1].clone(),
             photo_arm: blank.0[2].clone(),
+            shore_grid: Vec4::ZERO,
         },
     }
+}
+
+fn update_shore(
+    water: Option<Res<crate::terrain::WaterTiles>>,
+    scene: Res<crate::scene::WorldScene>,
+    mut images: ResMut<Assets<Image>>,
+    mut ground_materials: ResMut<Assets<GroundMaterial>>,
+    mut water_materials: ResMut<Assets<crate::water::WaterMaterial>>,
+    mut field: Local<Option<Handle<Image>>>,
+) {
+    let Some(water) = water.filter(|water| water.is_changed()) else {
+        return;
+    };
+    let (data, grid) = water.shore_field(scene.ground());
+    if let Some(mut image) = field.as_ref().and_then(|handle| images.get_mut(handle)) {
+        image.data = Some(data);
+        return;
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: grid.w as u32,
+            height: grid.w as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::linear();
+    let handle = images.add(image);
+    for (_, material) in ground_materials.iter_mut() {
+        material.extension.shore = handle.clone();
+        material.extension.shore_grid = grid;
+    }
+    for (_, material) in water_materials.iter_mut() {
+        material.extension.set_shore(handle.clone(), grid);
+    }
+    *field = Some(handle);
 }
 
 // The three channels from groundtex.ts and the original terrain material's grain in alpha.

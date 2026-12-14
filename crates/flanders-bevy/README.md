@@ -41,6 +41,10 @@ Run both builds with the same assets, display and renderer. Pass shot names afte
 
 Terrain cells now fold along whichever diagonal follows the slope, so river banks and cuttings follow their contour instead of a sawtooth. Picking and ground height use the same triangles.
 
+Medium through Ultra subdivide nearby terrain to 1.25, 0.625 and roughly 0.31 m respectively. The extra relief fades as the camera moves away. Water and shoreline wetness share a distance field rebuilt after changes to the land or channels. High and Ultra refract the opaque scene through water and draw wakes around vessels and bridge supports.
+
+The portable package includes Poly Haven ground scenery. To install it into a local asset directory, run `node web/tools/bevy-scatter.mjs ASSET_DIRECTORY` from the repository root. Older asset packs continue to use simple native scatter meshes.
+
 The local minimap shows explored ground, buildings, neutral sites, field armies and the camera target. Click a spot on the map to move the camera there.
 
 Run `cargo run -p flanders-bevy --release -- --edit-castle royal_castle_layout.json` to open the native Crown castle editor. A missing file starts from the shipped layout. The preview uses the same Rust generator as the game, and **Save layout** writes the draft in the browser editor's format. Use `--layout PATH` to inspect the draft in 3D or follow the publishing steps to use it in new games. [Publishing a Crown layout](../../docs/CROWN-EDITOR.md#publishing-a-layout)

@@ -357,6 +357,7 @@ fn sync_harbor(
                         commands
                             .spawn((
                                 WorldAssetRoot(model.clone()),
+                                crate::water::Wake,
                                 Transform::default(),
                                 Rowboat {
                                     route: route.clone(),

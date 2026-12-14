@@ -29,6 +29,10 @@ export const TEXTURE_SETS = {
   'ground-grass': 'sparse_grass',
   'ground-earth': 'brown_mud_02',
   'ground-rock': 'rock_ground',
+  'ground-mud': 'mud_forest',
+  'ground-sand': 'coast_sand_01',
+  'ground-gravel': 'rocky_trail',
+  'ground-snow': 'snow_02',
   // Villagers and soldiers (figure.rs): their clothes, hose, leather and iron.
   'figure-linen': 'rough_linen',
   'figure-wool': 'caban',
@@ -82,6 +86,12 @@ for (const [name, asset] of Object.entries(TEXTURE_SETS)) {
     }
     await writeFile(stamp, `${wanted}\n`);
     console.log(`Downloaded ${asset} (${size}) as ${name}`);
+  }
+  const height = files.Displacement?.[size]?.jpg;
+  if (name.startsWith('ground-') && height) {
+    const file = join(directory, 'height.jpg');
+    const available = existing.trim() === wanted && await readFile(file).then(() => true, () => false);
+    if (!available) await download(height.url, file);
   }
   sources.push(`${name}: https://polyhaven.com/a/${asset} (${size})`);
 }

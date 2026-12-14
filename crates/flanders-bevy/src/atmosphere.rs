@@ -48,7 +48,8 @@ impl Plugin for AtmospherePlugin {
 pub(crate) struct SceneMotion {
     pub buffer: Handle<ShaderBuffer>,
     elapsed: f32,
-    conditions: [f32; 4],
+    conditions: [f32; 5],
+    wakes: Vec<[f32; 4]>,
 }
 
 impl SceneMotion {
@@ -58,14 +59,14 @@ impl SceneMotion {
 }
 
 fn setup_scene_motion(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
-    let buffer = buffers.add(ShaderBuffer::from(vec![
-        [0.0, crate::water::tide(0.0), 0.0, 0.0],
-        [0.0; 4],
-    ]));
+    let mut initial = vec![[0.0; 4]; 14];
+    initial[0][1] = crate::water::tide(0.0);
+    let buffer = buffers.add(ShaderBuffer::from(initial));
     commands.insert_resource(SceneMotion {
         buffer,
         elapsed: 0.0,
-        conditions: [0.0; 4],
+        conditions: [0.0; 5],
+        wakes: Vec::new(),
     });
 }
 
@@ -75,6 +76,9 @@ fn animate_scene(
     weather: Res<WeatherState>,
     mut motion: ResMut<SceneMotion>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
+    vessels: Query<(&Transform, &Visibility), With<crate::water::Wake>>,
+    camera: Option<Single<&Transform, With<Camera3d>>>,
+    quality: Res<crate::graphics::Quality>,
 ) {
     let Some(session) = session else { return };
     let conditions = [
@@ -82,24 +86,60 @@ fn animate_scene(
         weather.snow,
         weather.wetness,
         weather.cloud_light,
+        weather.rain,
     ];
     let elapsed = if session.is_running() {
         motion.elapsed + time.delta_secs().min(0.1)
     } else {
         motion.elapsed
     };
-    if elapsed == motion.elapsed && conditions == motion.conditions {
+    let mut wakes = Vec::new();
+    if matches!(
+        *quality,
+        crate::graphics::Quality::High | crate::graphics::Quality::Ultra
+    ) && let Some(camera) = camera
+    {
+        let world = session.world();
+        let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        let eye = camera.translation.xz();
+        let mut sources = Vec::new();
+        for (transform, visibility) in &vessels {
+            if *visibility != Visibility::Hidden {
+                let at = transform.translation.xz();
+                let direction = (transform.rotation * Vec3::Z).xz().normalize_or_zero();
+                sources.push((at, direction));
+            }
+        }
+        for bridge in world.bridge_spans_flat().chunks_exact(10) {
+            let centre = Vec2::new(bridge[1], bridge[2]) - origin;
+            let span = Vec2::from_angle(bridge[3]) * (bridge[4] * 0.21);
+            sources.extend([(centre - span, Vec2::ZERO), (centre + span, Vec2::ZERO)]);
+        }
+        sources.retain(|(at, _)| at.distance_squared(eye) < 120.0 * 120.0);
+        sources
+            .sort_by(|(a, _), (b, _)| a.distance_squared(eye).total_cmp(&b.distance_squared(eye)));
+        wakes.extend(
+            sources
+                .into_iter()
+                .take(12)
+                .map(|(at, direction)| [at.x, at.y, direction.x, direction.y]),
+        );
+    }
+    if elapsed == motion.elapsed && conditions == motion.conditions && wakes == motion.wakes {
         return;
     }
     motion.elapsed = elapsed;
     motion.conditions = conditions;
+    motion.wakes = wakes;
     if let Some(mut buffer) = buffers.get_mut(&motion.buffer) {
         buffer.clear();
-        let [autumn, snow, wetness, cloud_light] = conditions;
+        let [autumn, snow, wetness, cloud_light, rain] = conditions;
         buffer.extend([
             [elapsed, crate::water::tide(elapsed), autumn, snow],
-            [wetness, cloud_light, 0.0, 0.0],
+            [wetness, cloud_light, rain, motion.wakes.len() as f32],
         ]);
+        buffer.extend(motion.wakes.iter().copied());
+        buffer.extend(std::iter::repeat_n([0.0; 4], 12 - motion.wakes.len()));
     }
 }
 

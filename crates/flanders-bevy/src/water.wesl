@@ -2,7 +2,10 @@ import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_view_bindings::view,
     mesh_functions,
-    view_transformations::{position_world_to_clip, position_world_to_ndc, ndc_to_uv},
+    view_transformations::{
+        position_world_to_clip, position_world_to_ndc, ndc_to_uv,
+        frag_coord_to_uv, depth_ndc_to_view_z,
+    },
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -15,7 +18,85 @@ var ripples: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102)
 var ripple_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103)
-var<storage, read> clock: vec4<f32>;
+var<storage, read> climate: array<vec4<f32>>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104)
+var shore_distance: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105)
+var shore_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106)
+var<uniform> shore_grid: vec4<f32>;
+
+fn wake_foam(at: vec2<f32>, time: f32) -> f32 {
+    var foam = 0.0;
+    let end = 2u + min(12u, u32(max(climate[1].w, 0.0)));
+    for (var i = 2u; i < end; i += 1u) {
+        let source = climate[i];
+        let relative = at - source.xy;
+        if dot(relative, relative) > 324.0 {
+            continue;
+        }
+        if dot(source.zw, source.zw) < 0.1 {
+            let length = length(relative);
+            let band = 1.0 - smoothstep(0.08, 0.33, abs(length - 0.9 - 0.16 * sin(time * 2.8)));
+            foam = max(foam, band * 0.48);
+        } else {
+            let behind = -dot(relative, source.zw);
+            let side = abs(dot(relative, vec2(-source.w, source.z)));
+            let band = abs(side - 0.25 * behind - 0.45);
+            let v = (1.0 - smoothstep(0.15, 0.57, band)) * smoothstep(0.0, 1.5, behind)
+                * (1.0 - smoothstep(3.0, 15.0, behind));
+            foam = max(foam, v * (0.65 + 0.25 * sin(behind * 2.7 + time * 4.0)));
+        }
+    }
+    return foam;
+}
+
+fn gerstner(at: vec2<f32>, dir: vec2<f32>, k: f32, amplitude: f32, time: f32) -> vec3<f32> {
+    let phase = k * dot(dir, at) - sqrt(9.81 * k) * time;
+    let lead = amplitude * 0.6 * cos(phase) * dir;
+    return vec3(lead.x, amplitude * sin(phase), lead.y);
+}
+
+fn rain_rings(at: vec2<f32>, time: f32) -> vec2<f32> {
+    let grid = at * 2.4;
+    let cell = floor(grid);
+    let seed = fract(sin(dot(cell, vec2(27.13, 61.37))) * 17937.19);
+    let centre = vec2(0.28 + seed * 0.44, 0.28 + fract(seed * 19.4) * 0.44);
+    let from_drop = fract(grid) - centre;
+    let distance = length(from_drop);
+    let age = fract(time * 1.8 + seed);
+    let offset = distance - age * 0.28;
+    let pulse = sin(offset * 82.0) * (1.0 - smoothstep(0.0, 0.08, abs(offset))) * (1.0 - age);
+    let inside = smoothstep(0.0, 0.05, min(min(fract(grid).x, fract(grid).y),
+        min(1.0 - fract(grid).x, 1.0 - fract(grid).y)));
+    return from_drop / max(distance, 0.001) * pulse * inside;
+}
+
+@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE)
+fn refracted(at: vec4<f32>, slope: vec2<f32>, depth: f32) -> vec4<f32> {
+    let uv = frag_coord_to_uv(at.xy);
+    let bed = prepass_utils::prepass_depth(at, 0u);
+    if bed <= 0.0 || bed >= at.z {
+        return vec4(0.0);
+    }
+    let distance = min(depth_ndc_to_view_z(at.z) - depth_ndc_to_view_z(bed), depth * 6.0);
+    let shifted_uv = clamp(uv + slope * min(distance * 0.008, 0.018), vec2(0.001), vec2(0.999));
+    let displaced_bed = prepass_utils::prepass_depth(
+        vec4(shifted_uv * view.viewport.zw + view.viewport.xy, 0.0, 1.0), 0u
+    );
+    let sample_uv = select(uv, shifted_uv, displaced_bed > 0.0 && displaced_bed < at.z);
+    let colour = textureSampleLevel(
+        bevy_pbr::render::mesh_view_bindings::view_transmission_texture,
+        bevy_pbr::render::mesh_view_bindings::view_transmission_sampler,
+        sample_uv, 0.0,
+    ).rgb;
+    return vec4(colour, exp(-distance * 0.95));
+}
+
+@if(!(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE))
+fn refracted(at: vec4<f32>, slope: vec2<f32>, depth: f32) -> vec4<f32> {
+    return vec4(0.0);
+}
 
 // Screen-space reflection: march the reflected ray through the depth prepass and fetch the
 // opaque scene where it passes behind something. Returns the colour and how sure the hit is.
@@ -80,10 +161,20 @@ fn vertex(input: Vertex) -> VertexOutput {
     let v = decompress_vertex(input, input.instance_index);
     let world = mesh_functions::get_world_from_local(input.instance_index);
     var out: VertexOutput;
+    let clock = climate[0];
     out.world_position = mesh_functions::mesh_position_local_to_world(world, vec4(v.position, 1.0));
     if v.color.b < 0.5 {
         let stage = v.color.a;
         out.world_position.y = max(clock.y, stage + clock.y * (1.0 - smoothstep(0.0, 1.2, stage)));
+    }
+    @if(VERTEX_UVS_A)
+    out.uv = v.uv;
+    if map_origin.w >= 3.0 && v.color.g < 0.5 && length(v.uv) < 0.02 {
+        let at = out.world_position.xz + map_origin.xy;
+        let wave = gerstner(at, vec2(0.8, 0.6), 0.85, 0.09, clock.x)
+            + gerstner(at, vec2(-0.6, 0.8), 1.4, 0.04, clock.x);
+        let depth = out.world_position.y - v.color.r;
+        out.world_position += vec4(wave * smoothstep(0.12, 0.85, depth), 0.0);
     }
     out.position = position_world_to_clip(out.world_position.xyz);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, input.instance_index);
@@ -99,6 +190,7 @@ fn vertex(input: Vertex) -> VertexOutput {
 fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     // The ground height and raised surface interpolate over the same triangle.
     let pos = vertex.world_position;
+    let clock = climate[0];
     let depth = pos.y - vertex.color.r;
     if depth <= 0.01 {
         discard;
@@ -106,11 +198,13 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let river = vertex.color.g > 0.5;
     let channel = vertex.color.b > 0.5;
     let sea = !river && !channel;
-    let time = select(0.0, clock.x, sea);
+    let time = clock.x;
     let world = pos.xz + map_origin.xy;
-    let uv_a = world * 0.16 + time * vec2(0.0045, 0.0031);
+    let drift = select(vec2(0.0045, 0.0031), -0.16 * vertex.uv, !sea);
+    let flow = select(vec2(0.0), drift * time, map_origin.w > 0.5);
+    let uv_a = world * 0.16 + flow;
     let uv_b = mat2x2(vec2(0.8, -0.6), vec2(0.6, 0.8)) * world * 0.43
-        + time * vec2(-0.0072, 0.0108);
+        + flow * 1.8 + time * vec2(-0.0072, 0.0108);
     let wave_a = textureSample(ripples, ripple_sampler, uv_a).xyz;
     var wave_b = vec3(0.5, 0.5, 1.0);
     if map_origin.w > 0.5 {
@@ -123,9 +217,12 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let middle = vec3(0.10, 0.36, 0.46);
     let shore = vec3(0.34, 0.66, 0.66);
     var color = mix(mix(deep, middle, 1.0 - smoothstep(1.2, 5.0, water_depth)), shore, shallow * 0.85);
-    let coast_uv = world * select(0.11, 0.09, sea) + time * vec2(0.006, -0.004);
+    let coast_uv = world * select(0.11, 0.09, sea) + flow * 0.7;
     let coast = textureSample(ripples, ripple_sampler, coast_uv).g;
     let crest = textureSample(ripples, ripple_sampler, uv_a * 2.1).g;
+    let shore_uv = (pos.xz - shore_grid.xy) / max(shore_grid.z, 1.0);
+    let in_grid = shore_grid.z > 0.0 && all(shore_uv >= vec2(0.0)) && all(shore_uv <= vec2(1.0));
+    let bank_distance = abs(textureSample(shore_distance, shore_sampler, shore_uv).r - 0.5) * 12.0;
     if !sea {
         let bank = 1.0 - smoothstep(0.02, 0.22, depth + (coast - 0.5) * 0.12);
         color = mix(color, vec3(0.62, 0.74, 0.70), bank * 0.45);
@@ -137,33 +234,43 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         color = mix(color, vec3(0.6, 0.72, 0.84), reflection * 0.45);
     }
     var alpha = mix(0.985, 0.42, shallow) * smoothstep(0.0, 0.1, depth + 0.05);
-    if sea && map_origin.w > 0.5 {
+    if map_origin.w > 0.5 {
         let ripple = 0.045 * sin(time * 1.4 + world.x * 0.7 + world.y * 0.5);
-        let edge = 1.0 - smoothstep(0.06, 0.5, depth + (coast - 0.5) * 0.24 + ripple);
+        let edge_distance = select(depth, bank_distance * 0.36, in_grid);
+        let edge = 1.0 - smoothstep(0.04, select(0.26, 0.5, sea), edge_distance + (coast - 0.5) * 0.24 + ripple);
         let flecks = smoothstep(0.78, 0.96, crest) * (1.0 - smoothstep(0.4, 2.2, depth)) * 0.35;
-        let foam = clamp(edge * smoothstep(0.35, 0.7, coast + 0.25) + flecks, 0.0, 1.0);
+        let wake = select(0.0, wake_foam(pos.xz, time), map_origin.w >= 2.0);
+        let foam = clamp(edge * smoothstep(0.35, 0.7, coast + 0.25) + flecks + wake, 0.0, 1.0);
         color = mix(color, vec3(0.93, 0.97, 0.98), foam * 0.54 * coverage);
         alpha = min(alpha + foam * 0.7, 1.0);
     }
     alpha = mix(alpha, 1.0, smoothstep(4.5, 7.5, depth));
-    if river {
-        alpha = mix(alpha, 1.0, smoothstep(0.0, 0.55, pos.y - clock.y));
-    }
     let wave = wave_a + wave_b - vec3(1.0);
-    let slope = wave.xy * select(0.7, 0.26, channel);
+    let rain = climate[1].z;
+    var slope = wave.xy * select(0.7, 0.26, channel);
+    if rain > 0.003 && map_origin.w >= 2.0 {
+        slope += rain_rings(world, time) * rain * 0.22;
+    }
     var pbr = pbr_input_from_standard_material(vertex, front);
     pbr.material.base_color = vec4(color, alpha * coverage);
     pbr.N = normalize(vec3(slope.x, wave.z, slope.y));
     var lit = apply_pbr_lighting(pbr);
-    if traced_reflections && !channel {
+    if traced_reflections {
         // Ripples bend the mirror a little; the sky stays with the environment light.
         let bent = normalize(mix(vec3(0.0, 1.0, 0.0), pbr.N, 0.18));
         let ray = reflect(-toward_view, bent);
         let hit = traced(pos.xyz + bent * 0.02, ray, length(view.world_position - pos.xyz));
         let facing = clamp(dot(bent, toward_view), 0.0, 1.0);
         let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-        let amount = clamp(fresnel * 1.6 + 0.12, 0.0, 0.85) * hit.a * coverage;
-        lit = vec4(mix(lit.rgb, hit.rgb, amount), max(lit.a, amount));
+        let transmitted = refracted(vertex.position, slope, depth);
+        var bed = transmitted.rgb * vec3(0.72, 0.88, 0.91);
+        if map_origin.w >= 3.0 {
+            let caustic = pow(max(1.0 - abs(wave_a.x - wave_b.y) * 9.0, 0.0), 3.0);
+            bed *= 1.0 + 0.45 * caustic * (1.0 - rain);
+        }
+        let water_color = mix(lit.rgb, bed, transmitted.a * (1.0 - fresnel));
+        let amount = clamp(fresnel * 1.6 + 0.08, 0.0, 0.85) * hit.a;
+        lit = vec4(mix(water_color, hit.rgb, amount), max(lit.a, transmitted.a * coverage));
     }
     var output: FragmentOutput;
     output.color = main_pass_post_lighting_processing(pbr, lit);
