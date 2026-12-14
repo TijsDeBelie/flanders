@@ -1019,7 +1019,11 @@ fn pose(
             } else {
                 2
             };
-            Some((person, level, level == 2 && art.motion.is_some()))
+            Some((
+                person,
+                level,
+                level == 2 && art.motion.is_some() && person.has_motion_mesh(),
+            ))
         });
         let mut restored_rigid = false;
         if figure

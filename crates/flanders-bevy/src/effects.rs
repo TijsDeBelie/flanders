@@ -632,7 +632,8 @@ fn prepare(
     ] {
         commands.spawn((
             Layer(layer),
-            Mesh3d(meshes.add(Pool::new(0, 0.0, 0.0).mesh(Vec3::X, Vec3::Y))),
+            Mesh3d(meshes.add(Rectangle::new(1.0, 1.0))),
+            Visibility::Hidden,
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color_texture: Some(sprite.clone()),
                 unlit: true,
@@ -833,17 +834,22 @@ fn wounds(
 fn draw(
     effects: Res<Effects>,
     camera: Option<Single<&Transform, With<Camera3d>>>,
-    layers: Query<(&Layer, &Mesh3d)>,
+    mut layers: Query<(&Layer, &Mesh3d, &mut Visibility)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Some(camera) = camera else { return };
     let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
-    for (layer, mesh) in &layers {
+    for (layer, mesh, mut visibility) in &mut layers {
         let pool = match layer.0 {
             0 => &effects.dust,
             1 => &effects.smoke,
             _ => &effects.flames,
         };
+        if pool.live.is_empty() {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        visibility.set_if_neq(Visibility::Inherited);
         if let Some(mut target) = meshes.get_mut(&mesh.0) {
             *target = pool.mesh(right, up);
         }

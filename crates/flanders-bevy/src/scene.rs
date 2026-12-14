@@ -29,6 +29,7 @@ impl Plugin for ScenePlugin {
                 (
                     refresh_foundations,
                     update_lod,
+                    load_native_buildings,
                     spawn_authored_buildings,
                     walls::update,
                     sync_live_buildings,
@@ -70,7 +71,10 @@ pub const MODEL_LIBRARY: &str = "flanders-models.glb";
 pub(crate) const NATIVE_BUILDINGS: &str = "flanders-buildings.glb";
 
 #[derive(Resource)]
-pub(crate) struct PendingModels(Handle<Gltf>, Option<Handle<Gltf>>);
+pub(crate) struct PendingModels(Handle<Gltf>);
+
+#[derive(Resource)]
+pub(crate) struct PendingNativeBuildings(Handle<Gltf>);
 
 #[derive(Resource)]
 pub(crate) struct ModelLibrary(pub Handle<Gltf>);
@@ -995,7 +999,6 @@ fn render_world(
     graphics: Res<Graphics>,
     quality: Res<Quality>,
     server: Res<AssetServer>,
-    directory: Res<crate::pbr_textures::AssetDirectory>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut building_materials: ResMut<Assets<crate::building_surfaces::BuildingMaterial>>,
@@ -1118,12 +1121,7 @@ fn render_world(
         if let Some(forest) = scene.forest.take() {
             commands.insert_resource(forest);
         }
-        let native = directory
-            .0
-            .join(NATIVE_BUILDINGS)
-            .is_file()
-            .then(|| server.load(NATIVE_BUILDINGS));
-        commands.insert_resource(PendingModels(server.load(MODEL_LIBRARY), native));
+        commands.insert_resource(PendingModels(server.load(MODEL_LIBRARY)));
     } else {
         views.update(
             scene.buildings.iter().cloned(),
@@ -1153,9 +1151,56 @@ fn render_world(
     ));
 }
 
+fn load_native_buildings(
+    mut commands: Commands,
+    directory: Res<crate::pbr_textures::AssetDirectory>,
+    scene: Res<WorldScene>,
+    server: Res<AssetServer>,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    pending: Option<Res<PendingNativeBuildings>>,
+    assets: Res<Assets<Gltf>>,
+    materials: Res<Assets<GltfMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut requested: Local<bool>,
+) {
+    if let Some(pending) = pending {
+        let handle = &pending.0;
+        match (
+            server.load_state(handle),
+            server.recursive_dependency_load_state(handle),
+        ) {
+            (LoadState::Loaded, RecursiveDependencyLoadState::Loaded) => {
+                if let Some(model) = assets.get(handle) {
+                    let textures =
+                        crate::building_textures::prepare(model, &materials, &mut images);
+                    info!(
+                        "Loaded {} native building scenes with {textures} filtered textures",
+                        model.named_scenes.len()
+                    );
+                    commands.insert_resource(NativeBuildingLibrary(handle.clone()));
+                }
+            }
+            (LoadState::Failed(error), _) | (_, RecursiveDependencyLoadState::Failed(error)) => {
+                warn!("Could not load {NATIVE_BUILDINGS}: {error}");
+            }
+            _ => return,
+        }
+        commands.remove_resource::<PendingNativeBuildings>();
+    } else if !*requested && scene.use_models && quality.for_renderer(&graphics) != Quality::Low {
+        *requested = true;
+        if directory.0.join(NATIVE_BUILDINGS).is_file() {
+            commands.insert_resource(PendingNativeBuildings(server.load(NATIVE_BUILDINGS)));
+        }
+    }
+}
+
 fn spawn_authored_buildings(
     mut commands: Commands,
     pending: Option<Res<PendingModels>>,
+    native_library: Option<Res<NativeBuildingLibrary>>,
+    browser_library: Option<Res<ModelLibrary>>,
+    session: Option<NonSend<Session>>,
     server: Res<AssetServer>,
     assets: Res<Assets<Gltf>>,
     imported_materials: Res<Assets<GltfMaterial>>,
@@ -1166,23 +1211,29 @@ fn spawn_authored_buildings(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
 ) {
-    let Some(pending) = pending else { return };
-    let native = match pending.1.as_ref().map(|handle| {
-        (
-            server.load_state(handle),
-            server.recursive_dependency_load_state(handle),
-        )
-    }) {
-        Some((LoadState::Loaded, RecursiveDependencyLoadState::Loaded)) => {
-            pending.1.as_ref().and_then(|handle| assets.get(handle))
+    let native = native_library
+        .as_ref()
+        .and_then(|library| assets.get(&library.0));
+    let Some(pending) = pending else {
+        if session.is_none()
+            && native_library
+                .as_ref()
+                .is_some_and(|library| library.is_added())
+        {
+            views.update(
+                scene.buildings.iter().cloned(),
+                &mut commands,
+                &palette,
+                BuildingLibraries {
+                    browser: browser_library
+                        .as_ref()
+                        .and_then(|library| assets.get(&library.0)),
+                    native,
+                    quality: quality.for_renderer(&graphics),
+                },
+            );
         }
-        Some((LoadState::Failed(error), _))
-        | Some((_, RecursiveDependencyLoadState::Failed(error))) => {
-            warn!("Could not load {NATIVE_BUILDINGS}: {error}");
-            None
-        }
-        Some(_) => return,
-        None => None,
+        return;
     };
     let id = pending.0.id();
     let model = match (
@@ -1201,16 +1252,6 @@ fn spawn_authored_buildings(
             crate::building_textures::prepare(model, &imported_materials, &mut images);
         info!("Prepared filtered mipmaps for {texture_count} model textures");
         commands.insert_resource(ModelLibrary(pending.0.clone()));
-    }
-    if let Some(model) = native {
-        let textures = crate::building_textures::prepare(model, &imported_materials, &mut images);
-        info!(
-            "Loaded {} native building scenes with {textures} filtered textures",
-            model.named_scenes.len()
-        );
-        commands.insert_resource(NativeBuildingLibrary(
-            pending.1.clone().expect("native models loaded"),
-        ));
     }
     views.update(
         scene.buildings.iter().cloned(),
@@ -1240,7 +1281,13 @@ fn sync_live_buildings(
     graphics: Res<Graphics>,
 ) {
     let Some(session) = session else { return };
-    if pending.is_some() || (views.revision == Some(session.revision()) && !quality.is_changed()) {
+    if pending.is_some()
+        || (views.revision == Some(session.revision())
+            && !quality.is_changed()
+            && !native_library
+                .as_ref()
+                .is_some_and(|library| library.is_added()))
+    {
         return;
     }
     let world = session.world();

@@ -399,7 +399,7 @@ impl People {
         for (i, &(home, work)) in self.roster.iter().enumerate() {
             if i == self.agents.len() {
                 let seed = i as f32 * 1.7 + 3.0;
-                let start = self.spot(home, 1.0);
+                let start = arrival_spot(world, &self.places, home, seed, &self.agents);
                 let named = crate::villager_names::NAMED.len() as u32;
                 self.next_id = self.next_id.max(named);
                 let id = if (i as u32) < named {
@@ -446,7 +446,6 @@ impl People {
                 a.dwell = a.rand(2.0) * 3.0;
                 a.haul = None;
                 a.going_to_work = false;
-                a.at = spot_of(places, home, 1.0);
             }
             let kind = places.get(work).map_or(TOWN_HALL, |p| p.kind);
             dress(
@@ -662,6 +661,10 @@ impl People {
                         haul = Some(nearest);
                     }
                 }
+                if from == to {
+                    self.agents[i].dwell = 4.0 + self.agents[i].rand(41.0) * 7.0;
+                    continue;
+                }
                 let start = a.at;
                 let at_spot = start.distance(self.spot(from, 1.0)) < 0.5;
                 let route = if at_spot {
@@ -675,9 +678,16 @@ impl People {
                 let Some(route) = route else {
                     continue; // planned in a later frame
                 };
+                let stand =
+                    arrival_spot(world, &self.places, to, self.agents[i].seed, &self.agents);
                 let a = &mut self.agents[i];
                 match route {
-                    Some(route) => {
+                    Some(mut route) => {
+                        if haul.is_none()
+                            && route.last().is_some_and(|last| last.distance(stand) < 3.2)
+                        {
+                            route.push(stand);
+                        }
                         a.going_to_work = going;
                         a.route = route;
                         a.next = 1;
@@ -1033,6 +1043,48 @@ fn spot_of(places: &[Place], building: usize, salt: f32) -> Vec2 {
     };
     let reach = p.radius + 1.3 + (b * 3.1 + salt).sin().abs() * 0.8;
     p.at + Vec2::from_angle(angle) * reach
+}
+
+/// Keep the route network's shared doorway, with individual places to stand outside it.
+fn arrival_spot(
+    world: &World,
+    places: &[Place],
+    building: usize,
+    seed: f32,
+    people: &[Agent],
+) -> Vec2 {
+    let door = spot_of(places, building, 1.0);
+    let Some(place) = places.get(building) else {
+        return door;
+    };
+    let away = (door - place.at).normalize_or(Vec2::Y);
+    let side = away.perp();
+    let mut best = None;
+    for attempt in 0..28 {
+        let salt = seed + attempt as f32 * 3.7;
+        let width = 2.25 + 0.10 * attempt as f32;
+        let stand = door
+            + side * ((hash(salt, 66.0) * 2.0 - 1.0) * width)
+            + away * (0.25 + hash(salt, 16.0) * (1.4 + 0.07 * attempt as f32));
+        if world.height_at(stand.x, stand.y) < 0.55
+            || places
+                .iter()
+                .any(|other| stand.distance_squared(other.at) < (other.radius + 0.15).powi(2))
+        {
+            continue;
+        }
+        let clear = people
+            .iter()
+            .map(|person| person.at.distance_squared(stand))
+            .fold(f32::INFINITY, f32::min);
+        if clear >= 0.85_f32.powi(2) {
+            return stand;
+        }
+        if best.is_none_or(|(distance, _)| clear > distance) {
+            best = Some((clear, stand));
+        }
+    }
+    best.map_or(door, |(_, stand)| stand)
 }
 
 /// A dry walk from `start` to `goal` over the core's walking network, or none.
@@ -1409,6 +1461,25 @@ fn draw_carts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn residents_of_the_same_hall_start_apart() {
+        let mut world = World::new(1337, 0, 0);
+        world.flatten(18, 5.0);
+        let mut people = People::default();
+        people.sync(&world);
+
+        assert!(people.agents.len() > 1);
+        for (index, resident) in people.agents.iter().enumerate() {
+            assert_eq!(resident.home, 0);
+            for other in &people.agents[index + 1..] {
+                assert!(resident.at.distance(other.at) >= 0.8);
+            }
+        }
+        let before: Vec<_> = people.agents.iter().map(|resident| resident.at).collect();
+        people.sync(&world);
+        assert!(people.agents.iter().map(|resident| resident.at).eq(before));
+    }
 
     #[test]
     fn workers_and_townsfolk_dress_as_in_the_browser() {

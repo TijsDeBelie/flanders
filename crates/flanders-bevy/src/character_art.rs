@@ -66,6 +66,7 @@ pub(crate) struct Person {
     joints: Vec<usize>,
     inverse: Handle<SkinnedMeshInverseBindposes>,
     levels: [Level; 3],
+    motion_level: Option<Level>,
     graph: Handle<AnimationGraph>,
     clips: BTreeMap<String, AnimationNodeIndex>,
 }
@@ -166,6 +167,7 @@ pub(crate) fn prepare(
     meshes: Res<Assets<GltfMesh>>,
     skins: Res<Assets<GltfSkin>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
+    mut render_meshes: ResMut<Assets<Mesh>>,
 ) {
     let Some(handle) = art.pending.as_ref() else {
         return;
@@ -252,12 +254,8 @@ pub(crate) fn prepare(
             .iter()
             .map(|bone| indices.get(&bone.id()).copied())
             .collect::<Option<Vec<_>>>()?;
-        Some((
-            skeleton,
-            joints,
-            skin.inverse_bind_matrices.clone(),
-            levels.try_into().ok()?,
-        ))
+        let levels: [Level; 3] = levels.try_into().ok()?;
+        Some((skeleton, joints, skin.inverse_bind_matrices.clone(), levels))
     };
     let mut make_art = |species: &'static str| {
         let (skeleton, joints, inverse, levels) = make(species)?;
@@ -285,11 +283,32 @@ pub(crate) fn prepare(
             "Loaded {species} with three skinned LODs and {} clips",
             clips.len()
         );
+        let motion_level = if species == "person" {
+            let distant: &Level = &levels[2];
+            distant
+                .primitives
+                .iter()
+                .map(|part| {
+                    let mesh = motion_mesh(render_meshes.get(&part.mesh)?)?;
+                    Some(Part {
+                        mesh: render_meshes.add(mesh),
+                        fabric: part.fabric,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|primitives| Level {
+                    primitives,
+                    transform: distant.transform,
+                })
+        } else {
+            None
+        };
         Some(Person {
             skeleton,
             joints,
             inverse,
             levels,
+            motion_level,
             graph: graphs.add(graph),
             clips,
         })
@@ -306,22 +325,35 @@ pub(crate) fn prepare(
     art.pending = None;
 }
 
+fn motion_mesh(source: &Mesh) -> Option<Mesh> {
+    if !source.contains_attribute(Mesh::ATTRIBUTE_UV_1) {
+        return None;
+    }
+    let mut mesh = source.clone();
+    // Bevy selects the skinned PBR pipeline from the vertex layout. Atlas-driven bodies
+    // have no skin uniform, so their render meshes must have a matching rigid layout.
+    mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
+    mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT);
+    Some(mesh)
+}
+
 impl Person {
+    pub(crate) fn has_motion_mesh(&self) -> bool {
+        self.motion_level.is_some()
+    }
+
     pub(crate) fn spawn_distant(&self, commands: &mut Commands, parent: Entity) -> Actor {
+        let level = self.motion_level.as_ref().expect("motion mesh selected");
         let root = commands
             .spawn((Transform::default(), Visibility::Inherited))
             .id();
         commands.entity(parent).add_child(root);
-        let parts = self.levels[2]
+        let parts = level
             .primitives
             .iter()
             .map(|part| {
                 let entity = commands
-                    .spawn((
-                        Mesh3d(part.mesh.clone()),
-                        self.levels[2].transform,
-                        NotShadowCaster,
-                    ))
+                    .spawn((Mesh3d(part.mesh.clone()), level.transform, NotShadowCaster))
                     .id();
                 commands.entity(root).add_child(entity);
                 (entity, part.fabric)
@@ -587,5 +619,34 @@ impl Actor {
                 transform.rotation = upper_rotation.inverse() * lower_rotation;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn motion_mesh_preserves_atlas_coordinates_and_uses_the_rigid_pipeline_layout() {
+        let mut original: Mesh = Rectangle::new(1.0, 1.0).into();
+        assert!(motion_mesh(&original).is_none());
+        original.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.25, 0.75]; 4]);
+        original.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(vec![[0; 4]; 4]),
+        );
+        original.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 4]);
+
+        let distant = motion_mesh(&original).expect("distant mesh");
+        assert_eq!(distant.count_vertices(), original.count_vertices());
+        assert!(matches!(
+            distant.attribute(Mesh::ATTRIBUTE_UV_1),
+            Some(VertexAttributeValues::Float32x2(uv)) if uv == &vec![[0.25, 0.75]; 4]
+        ));
+        assert!(!distant.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX));
+        assert!(!distant.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT));
+        assert!(original.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX));
+        assert!(original.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT));
     }
 }

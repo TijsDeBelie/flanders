@@ -291,6 +291,7 @@ pub(crate) fn sample_benchmark(
     benchmark: Option<ResMut<Benchmark>>,
     scene: Res<WorldScene>,
     models: Option<Res<PendingModels>>,
+    native: Option<Res<crate::scene::PendingNativeBuildings>>,
     forest: Option<Res<crate::forest::PendingForest>>,
     ships: Option<Res<crate::ships::PendingShips>>,
     time: Res<Time<Real>>,
@@ -304,6 +305,7 @@ pub(crate) fn sample_benchmark(
         return;
     };
     if models.is_some()
+        || native.is_some()
         || forest.is_some()
         || ships.is_some()
         || benchmark.samples.len() == benchmark.frames

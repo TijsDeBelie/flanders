@@ -675,8 +675,56 @@ impl Wildlife {
         }
     }
 
+    fn spawn_spot(
+        &mut self,
+        home: Vec2,
+        reach: f32,
+        species: usize,
+        people: &[Vec2],
+        ground: &dyn Fn(Vec2) -> Option<f32>,
+    ) -> Option<(Vec2, f32)> {
+        let spacing = |kind| match kind {
+            CHICKEN | RABBIT => 0.30_f32,
+            COW | DEER => 0.85,
+            BOAR | PIG | WOLF => 0.64,
+            _ => 0.53,
+        };
+        let radius = spacing(species);
+        let mut best = None;
+        for _ in 0..24 {
+            let angle = self.random() * std::f32::consts::TAU;
+            let at = home + Vec2::from_angle(angle) * (self.random().sqrt() * reach);
+            let Some(y) = ground(at).filter(|&y| y >= 0.7) else {
+                continue;
+            };
+            let room = self
+                .animals
+                .iter()
+                .filter(|animal| !matches!(animal.state, State::Dead | State::Gone))
+                .map(|animal| at.distance(animal.at) - radius - spacing(animal.species))
+                .chain(
+                    people
+                        .iter()
+                        .map(|person| at.distance(*person) - radius - 0.45),
+                )
+                .fold(f32::INFINITY, f32::min);
+            if room >= 0.0 {
+                return Some((at, y));
+            }
+            if best.is_none_or(|(space, _, _)| room > space) {
+                best = Some((room, at, y));
+            }
+        }
+        best.map(|(_, at, y)| (at, y))
+    }
+
     /// Herds of game near the trees round the hall (scene coordinates).
-    fn place_wild(&mut self, trees: &[Vec2], ground: &dyn Fn(Vec2) -> Option<f32>) {
+    fn place_wild(
+        &mut self,
+        trees: &[Vec2],
+        people: &[Vec2],
+        ground: &dyn Fn(Vec2) -> Option<f32>,
+    ) {
         self.generation += 1;
         if trees.is_empty() {
             return;
@@ -687,11 +735,11 @@ impl Wildlife {
                 let tree = trees[(self.random() * trees.len() as f32) as usize % trees.len()];
                 let n = 1 + (self.random() * size as f32) as usize;
                 for _ in 0..n {
-                    let at = tree + Vec2::new(self.random() - 0.5, self.random() - 0.5) * 10.0;
-                    if ground(at).is_none_or(|h| h < 1.5) {
+                    let Some((at, y)) = self.spawn_spot(tree, 6.0, species, people, ground) else {
                         continue;
-                    }
-                    let animal = self.make(species, at, tree, 12.0, false);
+                    };
+                    let mut animal = self.make(species, at, tree, 12.0, false);
+                    animal.y = y;
                     self.animals.push(animal);
                 }
             }
@@ -699,12 +747,23 @@ impl Wildlife {
     }
 
     /// Farm animals follow the village's farms, small houses, pastures and sties.
-    fn sync_domestic(&mut self, buildings: &[f32], origin: Vec2) {
+    fn sync_domestic(
+        &mut self,
+        buildings: &[f32],
+        origin: Vec2,
+        people: &[Vec2],
+        ground: &dyn Fn(Vec2) -> Option<f32>,
+    ) {
         let mut sign = Vec::new();
         for b in buildings.chunks_exact(10) {
             let (kind, tier) = (b[0] as u8, b[1] as u8);
             if matches!(kind, PASTURE | PIGSTY | 1) || (kind == 0 && tier <= 1) {
-                sign.extend([kind as i32, tier as i32, b[2] as i32, b[3] as i32]);
+                sign.extend([
+                    kind as i32,
+                    tier as i32,
+                    b[2].to_bits() as i32,
+                    b[3].to_bits() as i32,
+                ]);
             }
         }
         if sign == self.domestic_sign {
@@ -723,8 +782,13 @@ impl Wildlife {
                        roam: f32,
                        pen: Option<f32>| {
                 for _ in 0..n {
-                    let spot = home + Vec2::new(me.random() - 0.5, me.random() - 0.5) * roam;
+                    let reach = pen.map_or(roam * 0.65, |fence| fence - 0.3);
+                    let Some((spot, y)) = me.spawn_spot(home, reach, species, people, ground)
+                    else {
+                        continue;
+                    };
                     let mut animal = me.make(species, spot, home, roam, true);
+                    animal.y = y;
                     animal.pen = pen;
                     me.animals.push(animal);
                 }
@@ -1034,6 +1098,7 @@ fn live(
     let world = session.world();
     let origin = ground.origin();
     let buildings = world.buildings_flat();
+    let scares: Vec<Vec2> = crowd.people.iter().map(|p| p.at.xz()).collect();
     if !wildlife.wild_ready
         && let Some(forest) = forest
     {
@@ -1041,15 +1106,14 @@ fn live(
         wildlife.seed = (world.map_seed() % 1_000_003) as u32 + 17;
         let hall = Vec2::new(buildings[2], buildings[3]) - origin;
         let trees = forest.trees_near(hall, 120.0);
-        wildlife.place_wild(&trees, &height);
+        wildlife.place_wild(&trees, &scares, &height);
     }
-    wildlife.sync_domestic(&buildings, origin);
+    wildlife.sync_domestic(&buildings, origin, &scares, &height);
     let dt = if session.is_running() {
         time.delta_secs().min(0.1)
     } else {
         0.0
     };
-    let scares: Vec<Vec2> = crowd.people.iter().map(|p| p.at.xz()).collect();
     wildlife.update(dt, &scares, orbit.centre().xz(), &height);
 }
 
@@ -1090,7 +1154,8 @@ fn draw(
                     Body(i, None),
                     Mesh3d(parts.bodies[a.species].clone()),
                     MeshMaterial3d(parts.material.clone()),
-                    Transform::IDENTITY,
+                    Transform::from_xyz(a.at.x, a.y, a.at.y)
+                        .with_rotation(Quat::from_rotation_y(a.yaw)),
                     Visibility::Hidden,
                 ))
                 .with_children(|animal| {
@@ -1348,7 +1413,7 @@ mod tests {
             45.0, 1.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
             0.0, 0.0, 30.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         ];
-        life.sync_domestic(&buildings, Vec2::ZERO);
+        life.sync_domestic(&buildings, Vec2::ZERO, &[], &|_| Some(1.0));
         let count =
             |life: &Wildlife, s: usize| life.animals.iter().filter(|a| a.species == s).count();
         assert_eq!(
@@ -1359,7 +1424,13 @@ mod tests {
             ),
             (5, 1, 2)
         );
-        life.sync_domestic(&buildings[..10], Vec2::ZERO);
+        for (i, a) in life.animals.iter().enumerate() {
+            assert_eq!(a.y, 1.0);
+            for b in &life.animals[i + 1..] {
+                assert!(a.at.distance(b.at) >= 0.6);
+            }
+        }
+        life.sync_domestic(&buildings[..10], Vec2::ZERO, &[], &|_| Some(1.0));
         assert_eq!(
             count(&life, CHICKEN),
             0,
