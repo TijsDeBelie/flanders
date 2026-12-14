@@ -9,7 +9,8 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    branches: [master, main]
+    # The feature branch publishes until it is merged; remove it afterwards.
+    branches: [master, main, claude/pensive-sagan-h3u6mf]
     paths:
       - 'web/tools/bevy-*.mjs'
       - 'web/tools/bake-*.py'
