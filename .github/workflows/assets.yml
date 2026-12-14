@@ -48,8 +48,8 @@ jobs:
       - name: Bake the building kit and export the shared model library
         working-directory: web
         run: |
-          npx vite --port 5173 --strictPort > vite.log 2>&1 &
-          for i in $(seq 60); do curl -sf http://127.0.0.1:5173/ >/dev/null && break; sleep 2; done
+          npx vite --host 127.0.0.1 --port 5173 --strictPort > vite.log 2>&1 &
+          for i in $(seq 60); do curl -sf http://127.0.0.1:5173/ >/dev/null && break; [ "$i" = 60 ] && { cat vite.log; exit 1; }; sleep 2; done
           export PLAYWRIGHT_MODULE="$PWD/node_modules/playwright"
           node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/
           blender --background --factory-startup --python-exit-code 1 --python tools/bake-building-kit.py -- "$RUNNER_TEMP/flanders-building-parts.glb"
