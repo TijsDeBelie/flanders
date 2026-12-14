@@ -9,7 +9,9 @@ use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
     camera::Orbit,
+    character_art::{Actor, CharacterArt, Fabric},
     figure::{Crowd, FillCrowd, Geo},
+    graphics::Quality,
     scene::WorldScene,
     session::Session,
 };
@@ -955,11 +957,12 @@ struct Parts {
     heads: Vec<Handle<Mesh>>,
     legs: Vec<Option<Handle<Mesh>>>,
     material: Handle<StandardMaterial>,
+    coats: [Handle<StandardMaterial>; 7],
 }
 
 /// The animal an entity draws.
 #[derive(Component)]
-struct Body(usize);
+struct Body(usize, Option<Actor>);
 
 #[derive(Component)]
 struct Head;
@@ -999,6 +1002,16 @@ fn prepare(
         material: materials.add(StandardMaterial {
             perceptual_roughness: 0.92,
             ..default()
+        }),
+        coats: [
+            0xd7cab0, 0x846347, 0x9b5630, 0xd7927b, 0x4c3428, 0xe9aa5d, 0x32221d,
+        ]
+        .map(|rgb| {
+            materials.add(StandardMaterial {
+                base_color: Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
+                perceptual_roughness: 0.9,
+                ..default()
+            })
         }),
     });
 }
@@ -1045,8 +1058,18 @@ fn draw(
     parts: Option<Res<Parts>>,
     orbit: Option<Single<&Orbit>>,
     mut wildlife: ResMut<Wildlife>,
+    art: Res<CharacterArt>,
+    quality: Res<Quality>,
+    graphics: Res<crate::scene::Graphics>,
+    mut players: Query<&mut AnimationPlayer>,
     mut bodies: Query<
-        (Entity, &Body, &mut Transform, &mut Visibility, &Children),
+        (
+            Entity,
+            &mut Body,
+            &mut Transform,
+            &mut Visibility,
+            &Children,
+        ),
         (Without<Head>, Without<Leg>),
     >,
     mut heads: Query<&mut Transform, (With<Head>, Without<Body>, Without<Leg>)>,
@@ -1064,7 +1087,7 @@ fn draw(
             let spec = &SPECIES[a.species];
             commands
                 .spawn((
-                    Body(i),
+                    Body(i, None),
                     Mesh3d(parts.bodies[a.species].clone()),
                     MeshMaterial3d(parts.material.clone()),
                     Transform::IDENTITY,
@@ -1094,7 +1117,7 @@ fn draw(
         return;
     }
     let centre = orbit.centre().xz();
-    for (_, body, mut transform, mut visibility, children) in &mut bodies {
+    for (entity, mut body, mut transform, mut visibility, children) in &mut bodies {
         let Some(a) = wildlife.animals.get(body.0) else {
             continue;
         };
@@ -1164,6 +1187,72 @@ fn draw(
             ))
         }
         .with_scale(Vec3::splat(size));
+        let native = match a.species {
+            SHEEP => Some(("sheep", 0)),
+            COW => Some(("ox", 1)),
+            CHICKEN => Some(("chicken", 2)),
+            PIG => Some(("pig", 3)),
+            _ => None,
+        };
+        let tier = quality.for_renderer(&graphics);
+        let wanted = native.and_then(|(name, coat)| {
+            let distance = a.at.distance(centre);
+            let level = if tier != Quality::Medium && distance < 29.0 {
+                0
+            } else if distance < 75.0 {
+                1
+            } else {
+                2
+            };
+            if tier == Quality::Low {
+                None
+            } else {
+                Some((art.animals.get(name)?, coat, level))
+            }
+        });
+        if body.1.as_ref().map(|actor| actor.level) != wanted.as_ref().map(|(_, _, level)| *level) {
+            if let Some(actor) = body.1.take() {
+                commands.entity(actor.root).despawn();
+            }
+            if let Some((model, coat, level)) = wanted {
+                let actor = model.spawn(&mut commands, entity, level);
+                for &(part, fabric) in &actor.parts {
+                    let color = match fabric {
+                        Fabric::Linen | Fabric::Hose => coat,
+                        Fabric::Skin if a.species != PIG => 5,
+                        Fabric::Skin => 3,
+                        Fabric::Eyes => 6,
+                        Fabric::Leather | Fabric::Hair => 4,
+                    };
+                    commands
+                        .entity(part)
+                        .insert(MeshMaterial3d(parts.coats[color].clone()));
+                }
+                body.1 = Some(actor);
+                commands.entity(entity).remove::<Mesh3d>();
+            } else {
+                commands
+                    .entity(entity)
+                    .insert(Mesh3d(parts.bodies[a.species].clone()));
+            }
+            for child in children {
+                if heads.contains(*child) || legs.contains(*child) {
+                    commands.entity(*child).insert(if wanted.is_some() {
+                        Visibility::Hidden
+                    } else {
+                        Visibility::Inherited
+                    });
+                }
+            }
+        }
+        if let Some((model, _, _)) = wanted {
+            if let Some(actor) = &mut body.1
+                && let Ok(mut player) = players.get_mut(actor.root)
+            {
+                model.animate_animal(actor, &mut player, a.speed, phase, a.head_clock, dead);
+            }
+            continue;
+        }
         // head: grazers drop it to the ground and chew, walkers nod, the startled raise it
         let t = a.head_clock;
         let (mut head_pitch, mut head_yaw) = (0.0, 0.0);

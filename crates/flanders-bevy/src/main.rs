@@ -9,6 +9,7 @@ mod building_work;
 mod camera;
 mod campaign;
 mod castle_editor;
+mod character_art;
 mod colour_grade;
 mod companies;
 mod confirm;

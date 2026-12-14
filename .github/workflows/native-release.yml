@@ -69,6 +69,8 @@ jobs:
         run: node web/tools/bevy-scatter.mjs release-assets
       - name: Bake native vegetation
         run: node web/tools/bevy-vegetation.mjs release-assets
+      - name: Bake skinned people and livestock
+        run: blender --background --factory-startup --python-exit-code 1 --python web/tools/bake-people.py -- release-assets/people/people.glb
       - uses: actions/upload-artifact@v5
         with: { name: assets, path: release-assets, retention-days: 3 }
 

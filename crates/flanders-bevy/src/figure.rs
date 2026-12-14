@@ -27,6 +27,7 @@ use bevy::{
 
 use crate::{
     building_textures::{Kind, mipmapped_at},
+    character_art::{self, Actor, CharacterArt, Fabric, MotionMaterial},
     graphics::Quality,
     pbr_textures::{AssetDirectory, mean_linear, recolour},
     scene::Graphics,
@@ -77,6 +78,13 @@ pub(crate) mod tool {
     pub const CLUB: u8 = 11;
     pub const HOE: u8 = 12;
     pub const CROSSBOW: u8 = 13;
+    pub const SACK: u8 = 14;
+    pub const LOG: u8 = 15;
+    pub const BASKET: u8 = 16;
+
+    pub fn carried(tool: u8) -> bool {
+        matches!(tool, BUCKET | SACK | LOG | BASKET)
+    }
 }
 
 const TOOL_ROT: [f32; 14] = [
@@ -157,14 +165,24 @@ pub(crate) struct FigurePlugin;
 
 impl Plugin for FigurePlugin {
     fn build(&self, app: &mut App) {
+        character_art::register(app);
         app.init_resource::<Crowd>()
             .init_resource::<FigureTextures>()
-            .add_systems(Startup, (prepare, load_photos))
+            .init_resource::<CharacterArt>()
+            .add_systems(Startup, (prepare, load_photos, character_art::load))
+            .add_systems(Update, character_art::prepare)
             .add_systems(First, |mut crowd: ResMut<Crowd>| crowd.people.clear())
             .add_systems(
                 PostUpdate,
                 (texture_figures, pose)
                     .chain()
+                    .before(bevy::app::AnimationSystems)
+                    .before(TransformSystems::Propagate),
+            )
+            .add_systems(
+                PostUpdate,
+                fit_feet
+                    .after(bevy::app::AnimationSystems)
                     .before(TransformSystems::Propagate),
             );
     }
@@ -501,6 +519,8 @@ fn rgb(hex: u32) -> Color {
 #[derive(Component)]
 pub(crate) struct Figure {
     look: Option<Look>,
+    actor: Option<Actor>,
+    mounted_actor: Option<Actor>,
     pelvis: Entity,
     torso: Entity,
     head: Entity,
@@ -797,7 +817,7 @@ fn rig(d: &Draw) -> Rig {
             (ur, er, ul, el) = (1.3, -0.15, 1.25, -0.4);
         }
     }
-    if t == tool::BUCKET && d.pose != Pose::Fight {
+    if tool::carried(t) && d.pose != Pose::Fight {
         ur = 0.75;
         er = -0.85;
         ul = 0.35;
@@ -920,6 +940,8 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
             Visibility::Hidden,
             Figure {
                 look: None,
+                actor: None,
+                mounted_actor: None,
                 pelvis,
                 torso,
                 head,
@@ -950,6 +972,13 @@ fn pose(
     mut visibility: Query<&mut Visibility>,
     mut looks: Query<(&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
     mut pool: Local<Vec<Entity>>,
+    art: Res<CharacterArt>,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    camera: Option<Single<&GlobalTransform, With<Camera3d>>>,
+    mut players: Query<&mut AnimationPlayer>,
+    mut motion_materials: ResMut<Assets<MotionMaterial>>,
+    mut motion_cache: Local<HashMap<(u8, u32, bool), Handle<MotionMaterial>>>,
 ) {
     let Some(mut parts) = parts else {
         return;
@@ -972,7 +1001,101 @@ fn pose(
         if let Ok(mut v) = visibility.get_mut(entity) {
             v.set_if_neq(Visibility::Inherited);
         }
-        if figure.look != Some(draw.look) {
+        let profile = quality.for_renderer(&graphics);
+        let distance = camera
+            .as_ref()
+            .map_or(0.0, |camera| camera.translation().distance(draw.at));
+        let wanted = art.person.as_ref().and_then(|person| {
+            if profile == Quality::Low || draw.look.mounted {
+                return None;
+            }
+            let last = figure.actor.as_ref().map(|actor| actor.level);
+            let close = if last == Some(0) { 40.0 } else { 35.0 };
+            let middle = if last == Some(2) { 75.0 } else { 82.0 };
+            let level = if profile != Quality::Medium && distance < close {
+                0
+            } else if distance < middle {
+                1
+            } else {
+                2
+            };
+            Some((person, level, level == 2 && art.motion.is_some()))
+        });
+        let mut restored_rigid = false;
+        if figure
+            .actor
+            .as_ref()
+            .map(|actor| (actor.level, actor.distant))
+            != wanted.as_ref().map(|(_, level, far)| (*level, *far))
+        {
+            let was_skinned = figure.actor.is_some();
+            if let Some(actor) = figure.actor.take() {
+                commands.entity(figure.head).add_child(figure.hat);
+                commands.entity(figure.fore[0]).add_child(figure.tool);
+                commands.entity(figure.fore[1]).add_child(figure.shield);
+                commands.entity(actor.root).despawn();
+            }
+            if let Some((person, level, far)) = wanted {
+                let actor = if far {
+                    person.spawn_distant(&mut commands, entity)
+                } else {
+                    let actor = person.spawn(&mut commands, entity, level);
+                    commands.entity(actor.head).add_child(figure.hat);
+                    commands.entity(actor.hand).add_child(figure.tool);
+                    commands.entity(actor.shield_arm).add_child(figure.shield);
+                    actor
+                };
+                figure.actor = Some(actor);
+                if !was_skinned {
+                    for (piece, _) in rigid_meshes(&figure, &parts) {
+                        commands.entity(piece).remove::<Mesh3d>();
+                    }
+                }
+            } else if was_skinned {
+                for (piece, mesh) in rigid_meshes(&figure, &parts) {
+                    commands.entity(piece).insert(Mesh3d(mesh.clone()));
+                }
+                restored_rigid = true;
+            }
+            figure.look = None;
+        }
+        let horse = art
+            .animals
+            .get("horse")
+            .filter(|_| draw.look.mounted && profile != Quality::Low);
+        let horse_level = horse.map(|_| {
+            if profile != Quality::Medium && distance < 35.0 {
+                0
+            } else if distance < 82.0 {
+                1
+            } else {
+                2
+            }
+        });
+        if figure.mounted_actor.as_ref().map(|actor| actor.level) != horse_level {
+            if let Some(actor) = figure.mounted_actor.take() {
+                commands.entity(actor.root).despawn();
+            }
+            if let Some((horse, level)) = horse.zip(horse_level) {
+                figure.mounted_actor = Some(horse.spawn(&mut commands, figure.horse, level));
+                for piece in std::iter::once(figure.horse).chain(figure.horse_legs) {
+                    commands.entity(piece).remove::<Mesh3d>();
+                }
+            } else {
+                commands
+                    .entity(figure.horse)
+                    .insert(Mesh3d(parts.horse.clone()));
+                for piece in figure.horse_legs {
+                    commands
+                        .entity(piece)
+                        .insert(Mesh3d(parts.horse_leg.clone()));
+                }
+                restored_rigid = true;
+            }
+            figure.look = None;
+        }
+        let appearance_changed = figure.look != Some(draw.look);
+        if appearance_changed {
             figure.look = Some(draw.look);
             dress_figure(
                 &figure,
@@ -981,6 +1104,88 @@ fn pose(
                 &mut materials,
                 &mut looks,
                 &mut visibility,
+            );
+            if let Some(actor) = &figure.actor
+                && !actor.distant
+            {
+                for &(piece, fabric) in &actor.parts {
+                    let (colour, surface) = skin_tint(fabric, &draw.look);
+                    let material = parts.material(&mut materials, colour, surface);
+                    commands.entity(piece).insert(MeshMaterial3d(material));
+                }
+            }
+            if let Some(actor) = &figure.mounted_actor {
+                let coat = if draw.look.coat == 0 {
+                    HORSE_COAT
+                } else {
+                    draw.look.coat
+                };
+                for &(piece, fabric) in &actor.parts {
+                    let tint = match fabric {
+                        Fabric::Linen | Fabric::Hose => coat,
+                        Fabric::Skin => 0x997662,
+                        Fabric::Leather | Fabric::Hair | Fabric::Eyes => DARK,
+                    };
+                    let material = parts.material(&mut materials, tint, Surface::Leather);
+                    commands.entity(piece).insert(MeshMaterial3d(material));
+                }
+            }
+        }
+        if let Some((person, _, false)) = wanted
+            && let Some(actor) = &mut figure.actor
+            && let Ok(mut player) = players.get_mut(actor.root)
+        {
+            person.animate(actor, &mut player, draw);
+        }
+        if let Some(actor) = &mut figure.actor
+            && actor.distant
+            && let Some(atlas) = &art.motion
+        {
+            let clip = match draw.pose {
+                Pose::Idle => 0,
+                Pose::Walk if tool::carried(draw.look.tool) => 3,
+                Pose::Walk if draw.speed > 3.6 => 2,
+                Pose::Walk => 1,
+                Pose::Work if matches!(draw.look.tool, tool::HOE | tool::FORK) => 7,
+                Pose::Work => 4,
+                Pose::Fight if matches!(draw.look.tool, tool::BOW | tool::CROSSBOW) => 6,
+                Pose::Fight => 5,
+            };
+            if appearance_changed || actor.motion_clip != Some(clip) {
+                actor.motion_clip = Some(clip);
+                for &(piece, fabric) in &actor.parts {
+                    let (colour, surface) = skin_tint(fabric, &draw.look);
+                    let metal = surface == Surface::Iron;
+                    let material = motion_cache
+                        .entry((clip, colour, metal))
+                        .or_insert_with(|| {
+                            motion_materials.add(character_art::motion_material(
+                                atlas.clone(),
+                                rgb(colour),
+                                clip,
+                                metal,
+                            ))
+                        });
+                    commands
+                        .entity(piece)
+                        .insert(MeshMaterial3d(material.clone()));
+                }
+            }
+        }
+        if restored_rigid {
+            figure.look = None;
+        }
+        if let Some(horse) = horse
+            && let Some(actor) = &mut figure.mounted_actor
+            && let Ok(mut player) = players.get_mut(actor.root)
+        {
+            horse.animate_animal(
+                actor,
+                &mut player,
+                draw.speed * 0.62,
+                draw.phase,
+                draw.phase,
+                false,
             );
         }
         let rig = rig(draw);
@@ -1006,6 +1211,69 @@ fn pose(
             for k in 0..4 {
                 set(figure.horse_legs[k], rig.horse_legs[k]);
             }
+        }
+    }
+}
+
+fn skin_tint(fabric: Fabric, look: &Look) -> (u32, Surface) {
+    match fabric {
+        Fabric::Linen => (
+            look.body,
+            if look.armor {
+                Surface::Iron
+            } else {
+                Surface::Linen
+            },
+        ),
+        Fabric::Hose => (look.legs, Surface::Wool),
+        Fabric::Skin => (look.skin, Surface::Plain),
+        Fabric::Leather => (LEATHER, Surface::Leather),
+        Fabric::Hair => (
+            if look.skin > 0xdeb99c {
+                0x775236
+            } else {
+                0x4b3426
+            },
+            Surface::Plain,
+        ),
+        Fabric::Eyes => (DARK, Surface::Plain),
+    }
+}
+
+fn rigid_meshes<'a>(figure: &Figure, parts: &'a Parts) -> [(Entity, &'a Handle<Mesh>); 10] {
+    [
+        (figure.torso, &parts.torso),
+        (figure.head, &parts.head),
+        (figure.thigh[0], &parts.thigh),
+        (figure.thigh[1], &parts.thigh),
+        (figure.shin[0], &parts.shin),
+        (figure.shin[1], &parts.shin),
+        (figure.arm[0], &parts.upper_arm),
+        (figure.arm[1], &parts.upper_arm),
+        (figure.fore[0], &parts.fore),
+        (figure.fore[1], &parts.fore),
+    ]
+}
+
+fn fit_feet(
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    scene: Res<crate::scene::WorldScene>,
+    figures: Query<(&Figure, &Transform, &Visibility)>,
+    mut transforms: Query<&mut Transform, Without<Figure>>,
+) {
+    if !matches!(
+        quality.for_renderer(&graphics),
+        Quality::High | Quality::Ultra
+    ) {
+        return;
+    }
+    for (figure, transform, visibility) in &figures {
+        if *visibility != Visibility::Hidden
+            && let Some(actor) = &figure.actor
+            && actor.level < 2
+        {
+            actor.fit_feet(*transform, &mut transforms, scene.ground());
         }
     }
 }
@@ -1600,6 +1868,21 @@ fn tools() -> Vec<Geo> {
             .with(b(0.6, 0.012, 0.012, 0xd8d0b8, 0.0, 0.42, 0.0))
             .with(b(0.025, 0.5, 0.025, 0x6a4a2e, 0.0, 0.5, 0.05))
             .with(b(0.16, 0.035, 0.035, IRON, 0.0, 0.7, 0.0)),
+        // 14 linen sack, gathered above the hand
+        Geo::sphere(0.20, 10, 7, 0xb9a376)
+            .scaled(Vec3::new(0.88, 1.25, 0.72))
+            .moved(Vec3::new(0.0, -0.22, 0.06))
+            .with(b(0.07, 0.08, 0.07, LEATHER, 0.0, 0.0, 0.06)),
+        // 15 split wood
+        Geo::cylinder(0.12, 0.095, 0.71, 7, WOOD)
+            .turned(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))
+            .moved(Vec3::new(-0.15, -0.11, 0.10)),
+        // 16 wicker basket
+        Geo::cylinder(0.17, 0.13, 0.20, 10, 0xa07846)
+            .moved(Vec3::new(0.0, -0.18, 0.12))
+            .with(b(0.34, 0.026, 0.027, WOOD, 0.0, 0.025, 0.12))
+            .with(b(0.026, 0.11, 0.027, WOOD, 0.15, -0.026, 0.12))
+            .with(b(0.026, 0.11, 0.027, WOOD, -0.15, -0.026, 0.12)),
     ]
 }
 

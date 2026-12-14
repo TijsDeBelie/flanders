@@ -185,6 +185,15 @@ fn load(kind: u8) -> Option<u32> {
     })
 }
 
+fn hand_load(kind: u8) -> Option<u8> {
+    match kind {
+        1 | 29 | 43 => Some(tool::SACK),
+        4 => Some(tool::LOG),
+        30 | 41 | 42 => Some(tool::BASKET),
+        _ => None,
+    }
+}
+
 /// How much faster than open ground one walks a road of this surface (none: no road).
 fn road_speed(level: Option<u8>) -> f32 {
     level.map_or(1.0, |l| 1.25 * (1.0 + 0.08 * f32::from(l.min(3))))
@@ -903,6 +912,14 @@ impl People {
             let mut look = a.look;
             if matches!(a.duty, Duty::Fire(_)) {
                 look.tool = tool::BUCKET;
+            } else if walking
+                && a.haul.is_some()
+                && let Some(tool) = self
+                    .places
+                    .get(a.work)
+                    .and_then(|place| hand_load(place.kind))
+            {
+                look.tool = tool;
             }
             out.push(Draw {
                 at: (a.at - origin).extend(ground(a.at)).xzy(),
@@ -1307,7 +1324,15 @@ fn draw_carts(
     let hidden = world.battle_active();
     let mut shown = 0;
     for a in people.agents.iter_mut() {
-        if hidden || a.haul.is_none() || !a.walking() {
+        if hidden
+            || a.haul.is_none()
+            || !a.walking()
+            || people
+                .places
+                .get(a.work)
+                .and_then(|place| hand_load(place.kind))
+                .is_some()
+        {
             continue;
         }
         let turn = (a.yaw - a.cart_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)

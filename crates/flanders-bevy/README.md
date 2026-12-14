@@ -51,6 +51,8 @@ The native building kit is packaged beside `flanders-models.glb` as `flanders-bu
 
 New native campaigns assign builders to construction sites and tier upgrades. The Selected page shows progress, assigned builders and the estimated time remaining. Cancelling a site returns its materials. Each campaign records its construction rules in its save.
 
+The `people` asset folder contains three LODs for the character and livestock rigs, animation clips and a vertex animation atlas for distant people. To rebuild both files, run `blender --background --python-exit-code 1 --python web/tools/bake-people.py -- ASSET_DIRECTORY/people/people.glb`. Medium uses the skinned models. High and Ultra also fit nearby characters' feet to the terrain.
+
 The local minimap shows explored ground, buildings, neutral sites, field armies and the camera target. Click a spot on the map to move the camera there.
 
 Run `cargo run -p flanders-bevy --release -- --edit-castle royal_castle_layout.json` to open the native Crown castle editor. A missing file starts from the shipped layout. The preview uses the same Rust generator as the game, and **Save layout** writes the draft in the browser editor's format. Use `--layout PATH` to inspect the draft in 3D or follow the publishing steps to use it in new games. [Publishing a Crown layout](../../docs/CROWN-EDITOR.md#publishing-a-layout)
