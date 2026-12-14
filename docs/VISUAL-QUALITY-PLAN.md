@@ -390,6 +390,19 @@ Each phase ends with lookdev captures at all four presets and a frame-time check
 8. **Night, weather and effects.** Point lights and light textures, light probes, storms, snowfall, GPU particles.
 9. **Cameras.** First person, ride-along, cinematic photo mode, door and interior details.
 10. **Ultra extras.** Meshlets, the optional path-traced preset, DLSS.
+11. **Reference-quality close detail.** Use the supplied garden, arcade and ruin photographs to set the bar for architecture, ground, vegetation, lighting and life at pedestrian scale. Deliver the scenes and capture checks below.
+
+### Phase 11. Reference-quality close detail
+
+The five reference views cover a planted courtyard and fountain from above, an eye-level approach under trees, a ruined arcade up close, and a shallow stone basin surrounded by rock, deadwood and dry grasses. Use the same level of surface and environmental detail in original medieval Flemish scenes.
+
+1. **Build three representative places.** Dress a civic courtyard with a roofed arcade, planted beds and fountain; a shaded lane or gate approach with occupied buildings; and a ruined enclosure with surviving arches, exposed wall cores, deadwood and a stone basin. Use existing building footprints, entrances and walkable routes. Build the first pass with the native kit, then turn the successful pieces into reusable variants for villages and the Royal City.
+2. **Model what casts a shadow or changes a silhouette.** Give arches individual voussoirs, deep openings and believable wall thickness. Model uneven exposed stones, broken wall caps, mortar recesses, layered slate edges, eaves, column bases and junctions. Assign material variation by stone, tile and course. Reserve fine tool marks, pores, stains and tiny chips for material maps. Use actual openings and shadows to read the depth of the arcade at street level.
+3. **Dress the ground and planting together.** Blend pale compacted paths, cobbles under cover, exposed soil and leaf litter at their edges. Place moss and weeds at joints, ivy against masonry, low flowering plants and shrubs under trees, and dry tufts and fallen branches in the ruin. Keep paths and sightlines legible. Break up repeated plant shapes and colours using region-appropriate species and consistent scale. Give fountains and basins wet rims, shallow depth colour, small ripples and a clear waterline.
+4. **Match daylight and scale.** Tune sun temperature, white balance, exposure and sky fill against the bright gravel, warm stone, cool shade and foliage in the references. Preserve detail in bright stone and dark openings. Tree canopies should cast broken shadows across paths and walls. Use villagers, animals and ordinary objects to establish scale. Check that actors enter, pass one another and gather without stacking at shared doors, work points or pens.
+5. **Ship the detail through the full quality ladder.** Keep landmark silhouettes, architectural openings and planting groups readable in Medium strategy views. Carry relief and layered vegetation into High and Ultra street views. Bake distant meshes and impostors from the same art, reuse material families and bound near-camera scatter. Add the source assets and bakes to the existing release pipeline.
+
+**Acceptance.** Add fixed daytime shots for an oblique courtyard overview, a shaded street approach, a close view of a ruined arch, and a basin with ground cover. Compare each shot with the relevant supplied reference and the pre-phase capture. Review contact shadows, depth of openings, material scale, repetition, vegetation at edges, actor spacing and the transition between detail levels. Check the same scenes at all four presets and record frame-time results on a target GPU using the existing harness.
 
 ## 16. Decisions made
 
