@@ -152,7 +152,7 @@ pub struct Ai {
 
 impl Army { fn idle(&self) -> bool { matches!(self, Army::Idle) } }
 
-fn count(w: &World, kind: u8) -> u32 { w.buildings.iter().filter(|b| b.kind == kind && b.hp > 0.0).count() as u32 }
+fn count(w: &World, kind: u8) -> u32 { w.buildings.iter().filter(|b| b.size_kind() == kind && b.hp > 0.0).count() as u32 }
 /// Food in the stores (everything the villagers eat, counted in grain-equivalents of the cheapest: one meal each) against the heads to feed.
 fn food_stock(w: &World) -> i64 { FOODS_LIST.iter().map(|&r| w.stock[r as usize].max(0) as i64).sum() }
 const FOODS_LIST: [u8; 4] = [GR, FI, BD, SF];
@@ -266,7 +266,7 @@ impl Ai {
         if w.tick % (DAY / 4) < PLAN_EVERY {
             let list = plots(self.layout);
             for (i, p) in list.iter().enumerate() {
-                if self.used[i] == 1 && !w.buildings.iter().any(|b| b.kind == p.kind && b.hp > 0.0 && (b.x - (w.ox + p.dx) as f32).abs() < 10.0 && (b.y - (w.oy + p.dy) as f32).abs() < 10.0) { self.used[i] = 0; }
+                if self.used[i] == 1 && !w.buildings.iter().any(|b| b.size_kind() == p.kind && b.hp > 0.0 && (b.x - (w.ox + p.dx) as f32).abs() < 10.0 && (b.y - (w.oy + p.dy) as f32).abs() < 10.0) { self.used[i] = 0; }
             }
         }
         let mut looked = 0;

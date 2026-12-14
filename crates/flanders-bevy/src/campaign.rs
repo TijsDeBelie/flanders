@@ -300,10 +300,14 @@ impl Campaign {
             let (x, z) = site_origin(sites[site]);
             let tag = tag_of(&ai_key(n));
             let layout = layouts.get(n).copied().unwrap_or(n as u32);
+            let mut world = World::new(seed, x, z);
+            if player.build_time() {
+                world.enable_build_time();
+            }
             campaign.rivals.push(Rival {
                 name: ai_name(world_name, n),
                 tag,
-                world: World::new(seed, x, z),
+                world,
                 ai: Ai::new(seed, n as u32, layout, tag),
                 report_seq: -1,
             });

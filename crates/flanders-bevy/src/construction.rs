@@ -1057,9 +1057,9 @@ fn layout(
     fonts: Res<UiFonts>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    if !session.is_some_and(|session| session.is_village()) {
+    let Some(session) = session.filter(|session| session.is_village()) else {
         return;
-    }
+    };
     let icons = images.add(
         Image::from_buffer(
             include_bytes!("../assets/ui-icons.png"),
@@ -1361,11 +1361,18 @@ fn layout(
                             .map(|(resource, count)| format!("{count} {}", RESOURCES[*resource]))
                             .collect::<Vec<_>>()
                             .join(", ");
-                        let detail = if definition.id == 38 {
+                        let mut detail = if definition.id == 38 {
                             "Cost depends on span".into()
                         } else {
                             cost
                         };
+                        let work = session.world().build_work(definition.id);
+                        if work > 0 {
+                            detail.push_str(&format!(
+                                " · About {} s with three builders",
+                                work.div_ceil(3)
+                            ));
+                        }
                         entries
                             .spawn((
                                 Entry(

@@ -45,8 +45,10 @@ pub(crate) struct Clearance {
 impl Clearance {
     pub(crate) fn new(world: &World) -> Self {
         let mut clearance = Self::default();
-        for building in world.buildings_flat().chunks_exact(10) {
-            let kind = building[0] as u8;
+        for (index, building) in world.buildings_flat().chunks_exact(10).enumerate() {
+            let kind = world
+                .planned_kind(index as u32)
+                .unwrap_or(building[0] as u8);
             if matches!(kind, 24 | 32 | 33 | 34 | 37) {
                 continue;
             }

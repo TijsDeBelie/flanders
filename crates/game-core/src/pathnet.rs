@@ -44,7 +44,7 @@ impl Ord for Q { fn cmp(&self, o: &Self) -> Ordering { o.f.partial_cmp(&self.f).
 impl PartialOrd for Q { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { Some(self.cmp(o)) } }
 
 /// How much room a building keeps clear for the network: its solid part plus a little, and never less than its footprint with a margin (so a path never grazes the yard).
-fn net_radius(b: &Building) -> f32 { net_radius_kt(b.kind, b.tier) }
+fn net_radius(b: &Building) -> f32 { net_radius_kt(b.size_kind(), b.tier) }
 fn net_radius_kt(kind: u8, tier: u8) -> f32 { (crate::solid_radius(kind, tier) + 0.4).max(crate::footprint(kind, tier) + 0.6) }
 
 /// The ground that a building's fields and yards cover, as rectangles in the building's own frame: (centre x, centre z, half width, half depth), the same ones its model draws
@@ -91,7 +91,7 @@ pub fn in_fields(b: &Building, x: f32, y: f32, margin: f32) -> bool {
     let th = b.rot as f32 * std::f32::consts::FRAC_PI_4; let (c, s) = (th.cos(), th.sin());
     let (dx, dy) = (x - b.x, y - b.y);
     let (lx, lz) = (dx * c - dy * s, dx * s + dy * c);   // back into the building's own frame (the model is turned by th about the vertical)
-    field_rects(b.kind, b.tier).iter().any(|r| (lx - r.0).abs() <= r.2 + margin && (lz - r.1).abs() <= r.3 + margin)
+    field_rects(b.size_kind(), b.tier).iter().any(|r| (lx - r.0).abs() <= r.2 + margin && (lz - r.1).abs() <= r.3 + margin)
 }
 
 /// How far a point is from the building's fields and beds (0 inside them; a large number when it has none), in the building's own frame turned by its rotation: the distance to the nearest rectangle.
@@ -99,7 +99,7 @@ pub fn field_distance(b: &Building, x: f32, y: f32) -> f32 {
     let th = b.rot as f32 * std::f32::consts::FRAC_PI_4; let (c, s) = (th.cos(), th.sin());
     let (dx, dy) = (x - b.x, y - b.y);
     let (lx, lz) = (dx * c - dy * s, dx * s + dy * c);
-    field_rects(b.kind, b.tier).iter().map(|r| ((lx - r.0).abs() - r.2).max(0.0).hypot(((lz - r.1).abs() - r.3).max(0.0))).fold(1e9f32, f32::min)
+    field_rects(b.size_kind(), b.tier).iter().map(|r| ((lx - r.0).abs() - r.2).max(0.0).hypot(((lz - r.1).abs() - r.3).max(0.0))).fold(1e9f32, f32::min)
 }
 
 impl Net {
@@ -231,7 +231,7 @@ impl World {
         let obstacles = self.obst();
         if self.buildings.is_empty() { return Net::empty(obstacles); }
         let (mut bx0, mut by0, mut bx1, mut by1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for b in &self.buildings { let e = crate::compound::extent(b.kind, b.tier).max(0.0); bx0 = bx0.min(b.x - e); by0 = by0.min(b.y - e); bx1 = bx1.max(b.x + e); by1 = by1.max(b.y + e); }   // (a walled compound reaches out past its middle)
+        for b in &self.buildings { let e = crate::compound::extent(b.size_kind(), b.tier).max(0.0); bx0 = bx0.min(b.x - e); by0 = by0.min(b.y - e); bx1 = bx1.max(b.x + e); by1 = by1.max(b.y + e); }   // (a walled compound reaches out past its middle)
         let m = 16.0;
         // (the box is snapped to a 16-unit lattice, so that it stays the same while the village grows inside it and the ground heights below can be reused)
         let snap = |v: f32, up: bool| if up { (v / 16.0).ceil() * 16.0 } else { (v / 16.0).floor() * 16.0 };

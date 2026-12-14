@@ -38,7 +38,7 @@ impl World {
     pub(crate) fn road_served(&self, i: usize, reach: &[bool]) -> bool {
         let b = &self.buildings[i];
         if DEFS[b.kind as usize].cycle == 0 || reach.get(i).copied().unwrap_or(true) { return true; }
-        self.buildings.iter().any(|h| h.kind == TOWN_HALL && (h.x - b.x).hypot(h.y - b.y) <= footprint(h.kind, h.tier) + CASTLE_YARD + footprint(b.kind, b.tier) * 0.5)
+        self.buildings.iter().any(|h| h.kind == TOWN_HALL && (h.x - b.x).hypot(h.y - b.y) <= footprint(h.kind, h.tier) + CASTLE_YARD + b.foot() * 0.5)
     }
 
     /// Per building: 1 if it is served by the roads (joined to the castle by a road, in the castle's yard, or needs none), 0 if it works slowly for want of a road. For the client's badge.

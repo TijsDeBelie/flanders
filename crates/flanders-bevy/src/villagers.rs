@@ -308,11 +308,13 @@ impl People {
             self.bridges = world.bridge_spans_flat();
             self.places = buildings
                 .chunks_exact(STRIDE)
-                .map(|b| {
+                .enumerate()
+                .map(|(index, b)| {
                     let (kind, tier, rot) = (b[0] as u8, b[1] as u8, b[4] as i32);
-                    let walled = matches!(kind, 2 | 21..=24 | 32..=34 | 36..=38 | 44);
+                    let planned = world.planned_kind(index as u32).unwrap_or(kind);
+                    let walled = matches!(planned, 2 | 21..=24 | 32..=34 | 36..=38 | 44);
                     let door = (!walled).then(|| {
-                        let d = door_info(kind, tier);
+                        let d = door_info(planned, tier);
                         let th = (rot & 7) as f32 * std::f32::consts::FRAC_PI_4;
                         let (s, c) = th.sin_cos();
                         (-d[4] * s + d[5] * c).atan2(d[4] * c + d[5] * s)
@@ -320,7 +322,7 @@ impl People {
                     Place {
                         kind,
                         at: Vec2::new(b[2], b[3]),
-                        radius: footprint_of(kind, tier),
+                        radius: footprint_of(planned, tier),
                         door,
                     }
                 })
@@ -437,7 +439,15 @@ impl People {
                 a.going_to_work = false;
                 a.at = spot_of(places, home, 1.0);
             }
-            dress(a, places.get(work).map_or(TOWN_HALL, |p| p.kind));
+            let kind = places.get(work).map_or(TOWN_HALL, |p| p.kind);
+            dress(
+                a,
+                if kind == game_core::SITE {
+                    BUILDERS
+                } else {
+                    kind
+                },
+            );
         }
     }
 
@@ -504,7 +514,10 @@ impl People {
         // builders from a Builders' Yard go to work on damaged buildings and ruins while there is
         // something to mend
         for a in &mut self.agents {
-            let builder = self.places.get(a.work).is_some_and(|p| p.kind == BUILDERS)
+            let builder = self
+                .places
+                .get(a.work)
+                .is_some_and(|p| matches!(p.kind, BUILDERS | game_core::SITE))
                 && !matches!(a.duty, Duty::Fire(_));
             if builder && !self.jobs.is_empty() && a.duty == Duty::None {
                 a.duty = Duty::Crew(0);
@@ -753,7 +766,7 @@ impl People {
         if self.agents[i].walking() {
             return;
         }
-        let Some(yard) = self.places.get(self.agents[i].work).map(|p| p.at) else {
+        let Some(place) = self.places.get(self.agents[i].work).copied() else {
             return;
         };
         let clock = self.clock;
@@ -761,12 +774,16 @@ impl People {
         match stage {
             0 => {
                 let chance = a.rand(30.0) * 6.0;
-                let Some(&(at, r)) = self
-                    .jobs
-                    .iter()
-                    .filter(|(at, _)| at.distance(yard) + chance < 70.0)
-                    .min_by(|p, q| p.0.distance(yard).total_cmp(&q.0.distance(yard)))
-                else {
+                let job = if place.kind == game_core::SITE {
+                    Some((place.at, place.radius))
+                } else {
+                    self.jobs
+                        .iter()
+                        .copied()
+                        .filter(|(at, _)| at.distance(place.at) + chance < 70.0)
+                        .min_by(|p, q| p.0.distance(place.at).total_cmp(&q.0.distance(place.at)))
+                };
+                let Some((at, r)) = job else {
                     a.duty = Duty::None;
                     a.dwell = 1.0;
                     return;
@@ -952,8 +969,17 @@ impl People {
 /// the front of every road still being paved.
 fn jobs(world: &World, places: &[Place]) -> Vec<(Vec2, f32)> {
     let mut jobs = Vec::new();
-    for (place, hp) in places.iter().zip(world.building_health().chunks_exact(3)) {
-        if hp[1] > 0.0 && hp[0] / hp[1] < 0.95 && hp[2] <= 0.0 {
+    for (index, (place, hp)) in places
+        .iter()
+        .zip(world.building_health().chunks_exact(3))
+        .enumerate()
+    {
+        if (hp[1] > 0.0 && hp[0] / hp[1] < 0.95 && hp[2] <= 0.0)
+            || world
+                .construction_status(index as u32)
+                .get(4)
+                .is_some_and(|workers| *workers > 0)
+        {
             jobs.push((place.at, place.radius));
         }
     }

@@ -276,6 +276,7 @@ impl Texts {
             },
             31 => crown(a, b, res),
             32 => manor(a, b),
+            33 => (format!("The builders finished work on the {}.", crate::village_report::tier_name(a as u8, 0)), Good),
             22 => (
                 format!("Bodies lie unburied and sickness spreads: {a} dead have no grave."),
                 Bad,

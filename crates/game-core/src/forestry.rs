@@ -36,7 +36,7 @@ impl World {
         if !x.is_finite() || !y.is_finite() || self.planted.len() >= MAX_PLANTED || !self.in_territory(x, y) { return false; }
         let h = self.height_at(x, y);
         if h < 0.6 || self.natural_water_covers(x, y, h, 0.3) { return false; }
-        if self.buildings.iter().any(|b| !matches!(b.kind, ROAD | BRIDGE | WALL | FENCE) && (b.x - x).hypot(b.y - y) < footprint(b.kind, b.tier) + 0.6) { return false; }
+        if self.buildings.iter().any(|b| !matches!(b.kind, ROAD | BRIDGE | WALL | FENCE) && (b.x - x).hypot(b.y - y) < b.foot() + 0.6) { return false; }
         if self.deposits.iter().any(|d| d.max > 0 && (d.x - x).hypot(d.y - y) < 2.6) { return false; }
         !self.planted.iter().any(|p| (p.0 - x).hypot(p.1 - y) < SPACING)
     }
@@ -104,7 +104,7 @@ impl World {
             let d = (f[0] - cx).hypot(f[1] - cy);
             if d > r || best.is_some_and(|(_, bd)| d >= bd) { continue; }
             // (not the ground a building, road or bridge stands on: the clearing a building made when it went up or grew stays clear)
-            if self.buildings.iter().any(|b| (b.x - f[0]).hypot(b.y - f[1]) < DEFS[b.kind as usize].r + f[2] + 1.0) { continue; }
+            if self.buildings.iter().any(|b| (b.x - f[0]).hypot(b.y - f[1]) < DEFS[b.size_kind() as usize].r + f[2] + 1.0) { continue; }
             best = Some((k, d));
         }
         if let Some((k, _)) = best {

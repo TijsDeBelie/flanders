@@ -5,6 +5,7 @@ mod battle_controls;
 mod birds;
 mod building_surfaces;
 mod building_textures;
+mod building_work;
 mod camera;
 mod campaign;
 mod castle_editor;
@@ -430,7 +431,11 @@ impl Options {
                 .ok_or_else(|| format!("invalid Crown castle layout {}", path.display()))?
         } else if let Some(index) = self.village {
             let (x, y) = village_origin(seed, index)?;
-            World::new(seed, x, y)
+            let mut world = World::new(seed, x, y);
+            if self.play {
+                world.enable_build_time();
+            }
+            world
         } else {
             World::royal_city(seed)
         };

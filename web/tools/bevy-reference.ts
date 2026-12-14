@@ -25,6 +25,7 @@ const TERRAIN_HALF = 520;
 const STEP = 2.5;
 const GRID = 2 * TERRAIN_HALF / STEP + 1;
 const WALL_OR_GROUND = new Set([2, 21, 22, 24, 32, 33, 34, 37, 38]);
+const SITE = 52;
 
 function buildingKey(kind: number, tier: number, opts: number, variant: number, damaged: boolean, joined: boolean) {
   return `building-${kind}-${tier}-${opts}-${variant}-${Number(damaged)}${joined ? '-wall' : ''}`;
@@ -207,7 +208,7 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
   const templates = new Map<string, THREE.Group>();
   for (let i = 0; i < flat.length / 10; i++) {
     const [kind, tier, x, z, rot, pad] = flat.subarray(i * 10, i * 10 + 6);
-    if (WALL_OR_GROUND.has(kind) || Math.max(Math.abs(x - originX), Math.abs(z - originZ)) > TERRAIN_HALF) continue;
+    if (kind === SITE || WALL_OR_GROUND.has(kind) || Math.max(Math.abs(x - originX), Math.abs(z - originZ)) > TERRAIN_HALF) continue;
     const inWall = linkedTowers.has(i), variant = Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4;
     const damaged = isDamaged(health, i);
     const key = [kind, tier, options[i], variant, inWall, damaged].join('/');
@@ -255,7 +256,7 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
   const contents = new Map<string, THREE.Scene>();
   const simplify = await buildingSimplifier();
   const add = (kind: number, tier: number, opts: number, variant: number, damaged: boolean, joined = false) => {
-    if (WALL_OR_GROUND.has(kind)) return;
+    if (kind === SITE || WALL_OR_GROUND.has(kind)) return;
     const key = buildingKey(kind, tier, opts, variant, damaged, joined);
     if (contents.has(key)) return;
     const scene = new THREE.Scene();
@@ -400,7 +401,7 @@ async function exportNativeBuildings(world: World, file: File) {
   const buildings = world.buildings_flat(), options = world.options_flat(), health = world.building_health();
   for (let i = 0; i < options.length; i++) {
     const [kind, tier, x, z] = buildings.subarray(i * 10, i * 10 + 4);
-    if (WALL_OR_GROUND.has(kind) || (!options[i] && !isDamaged(health, i))) continue;
+    if (kind === SITE || WALL_OR_GROUND.has(kind) || (!options[i] && !isDamaged(health, i))) continue;
     const variant = Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4;
     add(kind, tier, options[i], variant, isDamaged(health, i));
     if (kind === 3) add(kind, tier, options[i], variant, isDamaged(health, i), true);

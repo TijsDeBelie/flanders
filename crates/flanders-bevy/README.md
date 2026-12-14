@@ -49,6 +49,8 @@ Medium through Ultra use the native tree pack when installed. It contains scan-d
 
 The native building kit is packaged beside `flanders-models.glb` as `flanders-buildings.glb`. Medium starts with the reduced kit. High and Ultra use denser masonry, timber and roofs up close, and all three presets switch to camera-facing impostors in distant views. To rebuild the kit, bake the parts with `blender --background --python web/tools/bake-building-kit.py -- /tmp/building-parts.glb`, then run `node web/tools/bevy-assets.mjs ASSET_DIRECTORY http://127.0.0.1:5173/ --kit /tmp/building-parts.glb` with the web development server running. The texture downloader accepts a separate building map size through `node web/tools/bevy-textures.mjs ASSET_DIRECTORY 2k 4k`.
 
+New native campaigns assign builders to construction sites and tier upgrades. The Selected page shows progress, assigned builders and the estimated time remaining. Cancelling a site returns its materials. Each campaign records its construction rules in its save.
+
 The local minimap shows explored ground, buildings, neutral sites, field armies and the camera target. Click a spot on the map to move the camera there.
 
 Run `cargo run -p flanders-bevy --release -- --edit-castle royal_castle_layout.json` to open the native Crown castle editor. A missing file starts from the shipped layout. The preview uses the same Rust generator as the game, and **Save layout** writes the draft in the browser editor's format. Use `--layout PATH` to inspect the draft in 3D or follow the publishing steps to use it in new games. [Publishing a Crown layout](../../docs/CROWN-EDITOR.md#publishing-a-layout)

@@ -116,6 +116,7 @@ pub(super) struct Facts {
     road: bool,
     repair: Option<Vec<(usize, i32, bool)>>,
     upgrade: Option<Vec<(usize, i32, bool)>>,
+    construction: Option<[u32; 5]>,
     battle: bool,
     refund: String,
     notice: &'static str,
@@ -154,7 +155,8 @@ fn gather(
     let world = session.world();
     let buildings = world.buildings_flat();
     let row = buildings.get(index as usize * 10..index as usize * 10 + 10)?;
-    let kind = row[0] as u8;
+    let kind = world.planned_kind(index)?;
+    let construction = world.construction_status(index).try_into().ok();
     let health = world.building_health();
     let hp = health.get(index as usize * 3..index as usize * 3 + 3)?;
     let burning = hp[2] > 0.0;
@@ -197,8 +199,9 @@ fn gather(
             .is_none_or(|&access| access != 0),
         repair: (hp[0] < hp[1] * 0.995 && !burning)
             .then(|| costs(&world.repair_cost(index), &stocks)),
-        upgrade: (tier < max_tier)
+        upgrade: (tier < max_tier && construction.is_none())
             .then(|| costs(&game_core::upgrade_cost_flat(kind, tier + 1), &stocks)),
+        construction,
         battle,
         refund: session.demolition_tip().unwrap_or_default(),
         notice: session.building_notice(),
@@ -267,7 +270,9 @@ pub(super) fn update_details(
         *seen = None;
         return;
     };
-    let kind = session.world().buildings_flat()[index as usize * 10] as u8;
+    let Some(kind) = session.world().planned_kind(index) else {
+        return;
+    };
     let Some(definition) = menu.definitions.get(usize::from(kind)) else {
         return;
     };
@@ -378,6 +383,20 @@ pub(super) fn update_details(
     commands.entity(entity).with_children(|body| {
         let facts = &page;
         muted(body, &name);
+        if let Some([_, target, done, needed, crew]) = facts.construction {
+            heading(body, &fonts, if target == 0 { "Under construction" } else { "Upgrade underway" });
+            let eta = if crew == 0 { "Waiting for builders".into() } else { format!("About {} s left", needed.saturating_sub(done).div_ceil(crew)) };
+            stat_row(body, &[
+                (format!("{}%", done * 100 / needed.max(1)), "Complete"),
+                (crew.to_string(), "Builders"),
+            ]);
+            muted(body, &eta);
+            if target == 0 {
+                muted(body, &facts.refund);
+                button_row(body, |row| act(row, "Cancel site", (!facts.battle).then_some(Action::Demolish), false));
+                return;
+            }
+        }
         paragraph(body, &description);
         // Condition.
         let condition = if facts.burning {
@@ -645,7 +664,7 @@ pub(super) fn update_details(
             button_row(body, |row| {
                 act(row, if ok { "Upgrade" } else { "Not enough resources" }, ok.then_some(Action::Upgrade), true);
             });
-        } else {
+        } else if facts.construction.is_none() {
             paragraph(body, "Fully upgraded.");
         }
         if facts.kind != TOWN_HALL {

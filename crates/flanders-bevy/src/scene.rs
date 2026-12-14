@@ -82,6 +82,7 @@ pub(crate) struct NativeBuildingLibrary(pub Handle<Gltf>);
 struct BuildingLibraries<'a> {
     browser: Option<&'a Gltf>,
     native: Option<&'a Gltf>,
+    quality: Quality,
 }
 
 #[derive(Clone, PartialEq)]
@@ -91,6 +92,14 @@ struct BuildingArt {
     options: u32,
     variant: u8,
     damaged: bool,
+    damage_stage: u8,
+    burning: bool,
+    charred: bool,
+    age: u8,
+    stores: u8,
+    work: Option<crate::building_work::WorkArt>,
+    simple_scaffold: bool,
+    icy_eaves: bool,
     joined: bool,
     position: Vec3,
     yaw: f32,
@@ -198,8 +207,15 @@ impl BuildingArt {
         let mut buildings = Vec::new();
         let options = world.options_flat();
         let health = world.building_health();
+        let births = world.birth_flat();
+        let stocks = world.stocks();
         for (index, b) in flat.chunks_exact(10).enumerate() {
-            let (kind, tier) = (b[0] as u8, b[1] as u8);
+            let (raw_kind, tier) = (b[0] as u8, b[1] as u8);
+            let kind = if raw_kind == game_core::SITE {
+                world.planned_kind(index as u32).unwrap_or(raw_kind)
+            } else {
+                raw_kind
+            };
             if matches!(kind, 2 | 21 | 22 | 24 | 32 | 33 | 34 | 37 | 38) {
                 continue;
             }
@@ -211,13 +227,40 @@ impl BuildingArt {
                 .floor() as u64
                 % 4) as u8;
             let at = Vec2::new(b[2], b[3]) - origin;
+            let damage_stage = if max > 0.0 {
+                [0.75, 0.50, 0.25]
+                    .into_iter()
+                    .filter(|share| hp < max * share)
+                    .count() as u8
+            } else {
+                0
+            };
+            let work = match world.construction_status(index as u32).as_slice() {
+                &[_, tier, done, total, _] => {
+                    Some(crate::building_work::WorkArt::new(tier, done, total))
+                }
+                _ => None,
+            };
             buildings.push(Self {
                 kind,
                 tier,
                 options: options[index],
                 variant,
                 damaged: burning > 0.0 || (max > 0.0 && hp < max * 0.4),
-                joined: joined_towers.is_some_and(|towers| towers.contains(&index)),
+                damage_stage,
+                burning: burning > 0.0,
+                charred: burning > 0.0,
+                age: ((world.tick().saturating_sub(u64::from(births[index]))) / 1200).min(3) as u8,
+                stores: if matches!(kind, 15 | 25 | 28 | 35) {
+                    ((stocks[0] + stocks[1]) / 28).clamp(0, 4) as u8
+                } else {
+                    0
+                },
+                work,
+                simple_scaffold: false,
+                icy_eaves: kind == 0 && crate::atmosphere::snow(world.tick()) > 0.4,
+                joined: raw_kind != game_core::SITE
+                    && joined_towers.is_some_and(|towers| towers.contains(&index)),
                 position: Vec3::new(at.x, b[5], at.y),
                 yaw: b[4] * std::f32::consts::FRAC_PI_4,
             });
@@ -286,15 +329,44 @@ impl BuildingArt {
     ) -> Entity {
         let transform = Transform::from_translation(self.position)
             .with_rotation(Quat::from_rotation_y(self.yaw));
+        let height = match self.kind {
+            3 => 5.0 + f32::from(self.tier) * 2.0,
+            15 | 17 | 26 => 5.0 + f32::from(self.tier) * 3.0,
+            1 | 23 | 30 | 31 | 38 | 44 => 0.45,
+            _ => 2.4 + f32::from(self.tier) * 0.9,
+        };
+        let width = footprint_of(self.kind, self.tier) * 1.45;
+        let shell = crate::building_surfaces::BuildingShell::at(self.position.xz()).condition(
+            self.damage_stage,
+            self.burning,
+            self.charred,
+            self.age,
+        );
+        let build_parts = |parts: &mut ChildSpawnerCommands| {
+            if let Some(work) = self.work {
+                work.draw(parts, palette, width, height.max(2.1), self.simple_scaffold);
+            } else {
+                crate::building_work::stores(parts, palette, self.kind, self.tier, self.stores);
+            }
+            if self.damage_stage >= 2 {
+                crate::building_work::damage(parts, palette, width, self.damage_stage);
+            }
+            if self.icy_eaves && self.work.is_none() && self.damage_stage < 3 {
+                crate::building_work::icicles(parts, palette, self.tier);
+            }
+        };
+        if self.work.is_some_and(|work| !work.shows_building()) || self.damage_stage == 3 {
+            return commands
+                .spawn((transform, Visibility::default(), shell))
+                .with_children(build_parts)
+                .id();
+        }
         if let Some((full, reduced)) = libraries.browser.and_then(|models| self.select(models)) {
             let native = libraries
                 .native
                 .and_then(|models| self.select_native(models));
-            let mut building = commands.spawn((
-                WorldAssetRoot(full.clone()),
-                crate::building_surfaces::BuildingShell::at(self.position.xz()),
-                transform,
-            ));
+            let mut building = commands.spawn((WorldAssetRoot(full.clone()), shell, transform));
+            building.with_children(build_parts);
             if reduced.is_some() || native.is_some() {
                 building.insert(BuildingDetail {
                     reduced: reduced.unwrap_or_else(|| full.clone()),
@@ -305,21 +377,15 @@ impl BuildingArt {
             }
             return building.id();
         }
-        let height = match self.kind {
-            3 => 5.0 + f32::from(self.tier) * 2.0,
-            15 | 17 | 26 => 5.0 + f32::from(self.tier) * 3.0,
-            1 | 23 | 30 | 31 | 38 | 44 => 0.45,
-            _ => 2.4 + f32::from(self.tier) * 0.9,
-        };
-        let width = footprint_of(self.kind, self.tier) * 1.45;
         let surface = if self.tier >= 2 {
             Surface::Stone
         } else {
             Surface::Timber
         };
         commands
-            .spawn((transform, Visibility::default()))
+            .spawn((transform, Visibility::default(), shell))
             .with_children(|parts| {
+                build_parts(parts);
                 parts.spawn((
                     Mesh3d(palette.unit_box.clone()),
                     MeshMaterial3d(palette.surfaces[surface as usize].clone()),
@@ -361,13 +427,18 @@ impl BuildingViews {
         libraries: BuildingLibraries,
     ) {
         let mut previous = std::mem::take(&mut self.by_location);
-        for building in buildings {
+        for mut building in buildings {
+            building.simple_scaffold = building.work.is_some() && libraries.quality == Quality::Low;
+            building.icy_eaves &= libraries.quality == Quality::Ultra;
             let key = (
                 building.kind,
                 building.position.x.to_bits(),
                 building.position.z.to_bits(),
             );
             let old = previous.get_mut(&key).and_then(VecDeque::pop_front);
+            if let Some((before, _)) = &old {
+                building.charred |= before.charred && building.damage_stage > 0;
+            }
             let entity = match old {
                 Some((before, entity)) if before == building => entity,
                 Some((_, entity)) => {
@@ -913,6 +984,8 @@ pub(crate) fn live_troop_poses(world: &World) -> Vec<Option<TroopPose>> {
 #[derive(Resource)]
 pub(crate) struct ScenePalette {
     pub unit_box: Handle<Mesh>,
+    pub icicle: Handle<Mesh>,
+    pub ice: Handle<StandardMaterial>,
     pub surfaces: [Handle<StandardMaterial>; 5],
 }
 
@@ -920,6 +993,7 @@ fn render_world(
     mut commands: Commands,
     mut scene: ResMut<WorldScene>,
     graphics: Res<Graphics>,
+    quality: Res<Quality>,
     server: Res<AssetServer>,
     directory: Res<crate::pbr_textures::AssetDirectory>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1011,6 +1085,12 @@ fn render_world(
     });
     let palette = ScenePalette {
         unit_box: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        icicle: meshes.add(Cone::new(0.5, 1.0)),
+        ice: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.63, 0.83, 0.9),
+            perceptual_roughness: 0.21,
+            ..default()
+        }),
         surfaces: palette,
     };
     let structures = std::mem::take(&mut scene.structures);
@@ -1049,7 +1129,10 @@ fn render_world(
             scene.buildings.iter().cloned(),
             &mut commands,
             &palette,
-            BuildingLibraries::default(),
+            BuildingLibraries {
+                quality: quality.for_renderer(&graphics),
+                ..default()
+            },
         );
     }
     commands.insert_resource(views);
@@ -1080,6 +1163,8 @@ fn spawn_authored_buildings(
     scene: Res<WorldScene>,
     palette: Res<ScenePalette>,
     mut views: ResMut<BuildingViews>,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
 ) {
     let Some(pending) = pending else { return };
     let native = match pending.1.as_ref().map(|handle| {
@@ -1134,6 +1219,7 @@ fn spawn_authored_buildings(
         BuildingLibraries {
             browser: model,
             native,
+            quality: quality.for_renderer(&graphics),
         },
     );
     commands.remove_resource::<PendingModels>();
@@ -1150,9 +1236,11 @@ fn sync_live_buildings(
     walls: Option<Res<WallViews>>,
     scene: Res<WorldScene>,
     palette: Res<ScenePalette>,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
 ) {
     let Some(session) = session else { return };
-    if pending.is_some() || views.revision == Some(session.revision()) {
+    if pending.is_some() || (views.revision == Some(session.revision()) && !quality.is_changed()) {
         return;
     }
     let world = session.world();
@@ -1163,6 +1251,7 @@ fn sync_live_buildings(
         walls.as_deref().map(|views| &views.joined_towers),
     );
     let libraries = BuildingLibraries {
+        quality: quality.for_renderer(&graphics),
         browser: library.as_ref().and_then(|library| assets.get(&library.0)),
         native: native_library
             .as_ref()

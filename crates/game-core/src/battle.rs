@@ -614,7 +614,7 @@ impl World {
             if wf.scorch < self.scorch.len() { self.scorch[wf.scorch][2] = wf.r; }
             for (i, b) in self.buildings.iter().enumerate() {
                 let d = ((b.x - wf.x).powi(2) + (b.y - wf.y).powi(2)).sqrt();
-                if d < wf.r + DEFS[b.kind as usize].r * 0.6 && b.burning <= 0.0 { ig2.push(i); }
+                if d < wf.r + DEFS[b.size_kind() as usize].r * 0.6 && b.burning <= 0.0 { ig2.push(i); }
             }
             self.wildfires[k] = wf;
         }
@@ -637,13 +637,17 @@ impl World {
         while i > 1 {
             i -= 1;
             if self.buildings[i].hp <= 0.0 {
-                let b = self.buildings.remove(i);
-                self.ruins.push([b.x, b.y, DEFS[b.kind as usize].r, b.kind as f32, b.tier as f32, b.rot as f32]);
-                self.ruin_extra.push([b.aux, b.mode as i32, b.opts as i32, b.target as i32]);   // what the player set up, put back by a rebuild (audit A1.6)
-                if self.scorch.len() < 80 { self.scorch.push([b.x, b.y, DEFS[b.kind as usize].r * 1.2]); }
-                self.terrain_local(b.x, b.y, footprint(b.kind, b.tier).max(DEFS[b.kind as usize].r) * 1.6 + 4.0);   // the scorch, the ruin, and the ground its pad no longer holds level
+                let b = self.remove_building(i);
+                let kind = b.size_kind();
+                let radius = DEFS[kind as usize].r;
+                if b.kind != SITE {
+                    self.ruins.push([b.x, b.y, radius, b.kind as f32, b.tier as f32, b.rot as f32]);
+                    self.ruin_extra.push([b.aux, b.mode as i32, b.opts as i32, b.target as i32]);
+                }
+                if self.scorch.len() < 80 { self.scorch.push([b.x, b.y, radius * 1.2]); }
+                self.terrain_local(b.x, b.y, b.foot().max(radius) * 1.6 + 4.0);
                 if let Some(bt) = self.battle.as_mut() { bt.bld_lost += 1; }
-                self.push_event(EV_DESTROYED, b.kind as i32, 0);
+                self.push_event(EV_DESTROYED, kind as i32, 0);
                 any = true;
             }
         }
@@ -1728,7 +1732,7 @@ impl World {
     }
 
     pub(crate) fn rebuild_site_clear(&self, x: f32, y: f32, radius: f32) -> bool {
-        self.buildings.iter().all(|b| (b.x - x).powi(2) + (b.y - y).powi(2) >= (crate::footprint(b.kind, b.tier) + radius - 0.4).powi(2))
+        self.buildings.iter().all(|b| (b.x - x).powi(2) + (b.y - y).powi(2) >= (b.foot() + radius - 0.4).powi(2))
     }
 
     /// Rebuild a ruin where it stood. 0 ok, -1 invalid, -3 something else was built there, -6 cannot afford.

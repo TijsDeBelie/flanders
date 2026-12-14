@@ -110,7 +110,7 @@ impl World {
                 if k == 0 && prev.is_some() { continue; }
                 let t = k as f32 / n as f32; let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
                 let h = self.height_ground(x, y);
-                if h < 0.5 || self.ground_is_wet(x, y, h) || self.buildings.iter().any(|o| !matches!(o.kind, ROAD | RAISE | LOWER) && hypot(o.x - x, o.y - y) < footprint(o.kind, o.tier) + 1.5) { prev = None; continue; }
+                if h < 0.5 || self.ground_is_wet(x, y, h) || self.buildings.iter().any(|o| !matches!(o.kind, ROAD | RAISE | LOWER) && hypot(o.x - x, o.y - y) < o.foot() + 1.5) { prev = None; continue; }
                 let to = [prev.map_or(roadline::Tgt::default(), |p| roadline::Tgt { x: p.0, y: p.1, k: 1 }), roadline::Tgt::default()];
                 let i = self.place_checked(ROAD, x, y, 0, Some(to), -1) as usize;
                 self.buildings[i].tier = tier;

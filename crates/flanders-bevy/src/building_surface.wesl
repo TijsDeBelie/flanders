@@ -13,6 +13,8 @@ import bevy_pbr::render::{
 var<uniform> map_origin: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
 var<storage, read> climate: array<vec4<f32>, 2>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102)
+var<uniform> condition: vec4<f32>;
 
 @fragment
 fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
@@ -30,6 +32,16 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         let stain = smoothstep(0.25, 0.74, snow_noise(ground * 1.35 + vertex.world_position.y * 0.35));
         rgb *= vec3(1.0 + map_origin.z, 1.0, 1.0 - map_origin.z) * (1.0 - stain * map_origin.w);
         pbr.material.perceptual_roughness = min(1.0, pbr.material.perceptual_roughness + stain * map_origin.w);
+    }
+    if condition.x > 0.0 || condition.z > 0.0 || condition.w > 0.0 {
+        let at = vertex.world_position;
+        let grain = snow_noise(ground * 1.4 + vec2(at.y * 2.7, -at.y * 1.8));
+        let cracks = 1.0 - smoothstep(0.008, 0.049, abs(grain - 0.47));
+        rgb *= 1.0 - cracks * 0.14 * condition.x;
+        rgb = mix(rgb, rgb * vec3(0.77, 0.82, 0.69), grain * condition.w * 0.32);
+        rgb *= 1.0 - smoothstep(0.25, 0.77, grain) * condition.z * 0.69;
+        let ember = smoothstep(0.82, 0.96, grain) * condition.y;
+        pbr.material.emissive += vec4(vec3(1.7, 0.30, 0.045) * ember * (0.65 + 0.35 * sin(globals.time * 8.0 + grain * 90.0)), 0.0);
     }
     if snow > 0.001 {
         let flecks = snow_noise(ground * 0.45) * 0.6

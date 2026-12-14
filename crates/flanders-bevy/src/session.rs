@@ -1188,7 +1188,9 @@ impl Session {
             .buildings_flat()
             .chunks_exact(10)
             .enumerate()
-            .find(|(_, building)| BuildingKey::of(building) == selected)
+            .find(|(index, building)| {
+                BuildingKey::at_index(&self.world, *index, building) == selected
+            })
             .map(|(index, building)| (index as u32, building[1] as u8))
     }
 
@@ -1203,15 +1205,18 @@ impl Session {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .and_then(|(index, _)| buildings.get(index * 10..index * 10 + 10))
             .map(BuildingKey::of);
-        let ordinary = buildings.chunks_exact(10).filter_map(|building| {
-            let key = BuildingKey::of(building);
-            if key.kind == 38 {
-                return None;
-            }
-            let radius = footprint_of(key.kind, building[1] as u8);
-            let distance = at.distance_squared(key.at);
-            (distance <= radius * radius).then_some((key, distance))
-        });
+        let ordinary = buildings
+            .chunks_exact(10)
+            .enumerate()
+            .filter_map(|(index, building)| {
+                let key = BuildingKey::at_index(&self.world, index, building);
+                if key.kind == 38 {
+                    return None;
+                }
+                let radius = footprint_of(key.kind, building[1] as u8);
+                let distance = at.distance_squared(key.at);
+                (distance <= radius * radius).then_some((key, distance))
+            });
         self.selected = bridge.or_else(|| {
             ordinary
                 .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -1238,6 +1243,7 @@ impl Session {
         };
         let result = self.world.upgrade(index);
         self.building_notice = match result {
+            0 if !self.world.construction_status(index).is_empty() => "Upgrade queued",
             0 => "Upgraded",
             -3 => "A neighbour blocks the upgrade",
             -6 => "Insufficient resources",
@@ -1353,7 +1359,7 @@ impl Session {
         let flat = self.world.buildings_flat();
         let key = flat
             .get(index as usize * 10..index as usize * 10 + 10)
-            .map(BuildingKey::of)?;
+            .map(|building| BuildingKey::at_index(&self.world, index as usize, building))?;
         self.selected = Some(key);
         self.ruin = None;
         self.building_notice = "";
@@ -1365,7 +1371,8 @@ impl Session {
             .world
             .buildings_flat()
             .chunks_exact(10)
-            .map(BuildingKey::of)
+            .enumerate()
+            .map(|(index, building)| BuildingKey::at_index(&self.world, index, building))
             .find(|key| key.kind == kind)?;
         self.selected = Some(key);
         self.ruin = None;
@@ -1613,35 +1620,42 @@ impl Session {
     /// The question the browser asks before a building is pulled down, or `None` for the
     /// town hall (which cannot be demolished) and for no selection.
     pub(crate) fn demolition_question(&self) -> Option<crate::confirm::Question> {
-        let (key, (_, tier)) = (self.selected?, self.inspect_building()?);
+        let (key, (index, tier)) = (self.selected?, self.inspect_building()?);
         if key.kind == 15 {
             return None;
         }
         let tip = self.demolition_tip()?;
+        let site = self.world.buildings_flat()[index as usize * 10] as u8 == game_core::SITE;
+        let name = crate::village_report::tier_name(key.kind, tier);
         Some(crate::confirm::Question {
-            title: format!(
-                "Demolish the {}?",
-                crate::village_report::tier_name(key.kind, tier)
-            ),
+            title: if site {
+                format!("Cancel construction of the {name}?")
+            } else {
+                format!("Demolish the {name}?")
+            },
             text: format!("{tip} This cannot be undone."),
-            yes: "Demolish",
-            no: "Cancel",
-            then: crate::confirm::Then::Demolish(key),
+            yes: if site { "Cancel site" } else { "Demolish" },
+            no: if site { "Keep building" } else { "Cancel" },
+            then: crate::confirm::Then::Demolish(key, site),
         })
     }
 
     /// Pulls down the building the question was about, if it still stands where it stood.
-    pub(crate) fn demolish_building(&mut self, key: BuildingKey) {
-        let Some(index) = self
-            .world
-            .buildings_flat()
+    pub(crate) fn demolish_building(&mut self, key: BuildingKey, site: bool) {
+        let buildings = self.world.buildings_flat();
+        let Some(index) = buildings
             .chunks_exact(10)
-            .position(|building| BuildingKey::of(building) == key)
-            .map(|index| index as u32)
+            .enumerate()
+            .find(|(index, building)| BuildingKey::at_index(&self.world, *index, building) == key)
+            .map(|(index, _)| index as u32)
         else {
             return;
         };
-        let tier = self.world.buildings_flat()[index as usize * 10 + 1] as u8;
+        let row = &buildings[index as usize * 10..];
+        if (row[0] as u8 == game_core::SITE) != site {
+            return;
+        }
+        let tier = row[1] as u8;
         if self.world.demolish(index) {
             if self.journal.is_some() {
                 self.record(json!({"op":"demolish","idx":index}));
@@ -2224,6 +2238,14 @@ impl BuildingKey {
             kind: building[0] as u8,
             at: Vec2::new(building[2], building[3]),
         }
+    }
+
+    fn at_index(world: &World, index: usize, building: &[f32]) -> Self {
+        let mut key = Self::of(building);
+        if key.kind == game_core::SITE {
+            key.kind = world.planned_kind(index as u32).unwrap_or(key.kind);
+        }
+        key
     }
 }
 
@@ -2987,8 +3009,10 @@ fn update_title(
     };
     let build = match (session.build, session.brush) {
         (Some(build), _) => {
+            let work = session.world.build_work(build.kind);
             let result = match session.placement_result {
                 Some(code) if code < 0 => format!(" · {}", refusal(build.kind, code)),
+                Some(_) if work != 0 => " · Construction started".into(),
                 Some(_) => " · Built".into(),
                 None => String::new(),
             };
@@ -3006,8 +3030,13 @@ fn update_title(
             } else {
                 "Click to build"
             };
+            let time = if work == 0 {
+                String::new()
+            } else {
+                format!(" · About {} s with three builders", work.div_ceil(3))
+            };
             format!(
-                " · {} · {rotation} · {guide} · Esc cancel{result}",
+                " · {} · {rotation}{time} · {guide} · Esc cancel{result}",
                 menu.name(build.kind)
             )
         }

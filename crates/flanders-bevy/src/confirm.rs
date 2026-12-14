@@ -22,7 +22,7 @@ const GOLD_EDGE: Color = Color::srgb_u8(109, 77, 24);
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Then {
     /// Pull down this building (checked again on yes: the village may have changed meanwhile).
-    Demolish(BuildingKey),
+    Demolish(BuildingKey, bool),
     /// Clear the village and build the showcase village (a testing tool).
     Showcase,
     /// Pull the whole village down and start again on the same ground.
@@ -238,7 +238,7 @@ fn answer(
         return;
     };
     match question.then {
-        Then::Demolish(key) => session.demolish_building(key),
+        Then::Demolish(key, site) => session.demolish_building(key, site),
         Then::Showcase => *start = crate::construction::StartPanel::showcase(),
         Then::Restart => {
             if let Err(why) = session.restart_village() {
