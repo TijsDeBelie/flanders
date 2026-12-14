@@ -53,6 +53,10 @@ pub(crate) struct SceneMotion {
 }
 
 impl SceneMotion {
+    pub(crate) fn rain(&self) -> f32 {
+        self.conditions[4]
+    }
+
     pub(crate) fn elapsed_seconds(&self) -> f32 {
         self.elapsed
     }

@@ -45,7 +45,14 @@ pub struct Layout {
     terrain: u32,
 }
 
+#[derive(Component)]
+struct GateLeaf {
+    at: Vec2,
+    push: Vec2,
+}
+
 pub struct WallGeometry {
+    leaves: Vec<(GateLeaf, usize, Mesh)>,
     pub meshes: Vec<(usize, Mesh)>,
     pub joined_towers: BTreeSet<usize>,
 }
@@ -78,11 +85,13 @@ impl Layout {
             })
             .collect();
         let mut batches = BTreeMap::new();
+        let mut leaves = Vec::new();
         let mut draw = WallDraw {
             world,
             origin,
             boundary: &boundary,
             batches: &mut batches,
+            leaves: &mut leaves,
         };
         let axis = |index: usize| {
             let at = point(self.pieces[index]);
@@ -237,6 +246,10 @@ impl Layout {
             .collect();
         WallGeometry {
             meshes,
+            leaves: leaves
+                .into_iter()
+                .map(|(leaf, style, builder)| (leaf, style, builder.mesh()))
+                .collect(),
             joined_towers,
         }
     }
@@ -492,6 +505,7 @@ struct WallDraw<'a> {
     origin: Vec2,
     boundary: &'a [(Vec2, Vec2)],
     batches: &'a mut Batches,
+    leaves: &'a mut Vec<(GateLeaf, usize, Builder)>,
 }
 
 impl WallDraw<'_> {
@@ -756,10 +770,11 @@ impl WallDraw<'_> {
             let open = GATE_HALF - half + 0.12;
             let base = self.height(at) - 0.3;
             let high = lintel[0] + 0.02;
-            self.batch(at, WOOD)
-                .block(local, axis, Vec2::new(open, 0.16), [base, high], WHITE);
-            self.batch(at, WOOD).block(
-                local,
+            let mut wood = Builder::default();
+            let mut iron = Builder::default();
+            wood.block(Vec2::ZERO, axis, Vec2::new(open, 0.16), [base, high], WHITE);
+            wood.block(
+                Vec2::ZERO,
                 axis,
                 Vec2::new(0.05, 0.22),
                 [base, high],
@@ -767,13 +782,23 @@ impl WallDraw<'_> {
             );
             for fraction in [0.22, 0.52, 0.8] {
                 let y = base + (high - base) * fraction;
-                self.batch(at, IRON).block(
-                    local,
+                iron.block(
+                    Vec2::ZERO,
                     axis,
                     Vec2::new(open, 0.19),
                     [y - 0.1, y + 0.1],
                     WHITE,
                 );
+            }
+            for (style, builder) in [(WOOD, wood), (IRON, iron)] {
+                self.leaves.push((
+                    GateLeaf {
+                        at: local,
+                        push: axis.perp(),
+                    },
+                    style,
+                    builder,
+                ));
             }
         } else {
             for i in -3..=3 {
@@ -854,6 +879,7 @@ pub struct WallViews {
     revision: Option<u64>,
     materials: [Handle<BuildingMaterial>; 5],
     entities: Vec<Entity>,
+    gates: Vec<Entity>,
     library: Option<AssetId<Gltf>>,
 }
 
@@ -884,6 +910,7 @@ impl WallViews {
             revision: None,
             materials,
             entities: Vec::new(),
+            gates: Vec::new(),
             library: None,
         };
         views.replace(geometry, commands, meshes);
@@ -897,6 +924,22 @@ impl WallViews {
         meshes: &mut Assets<Mesh>,
     ) {
         self.joined_towers = geometry.joined_towers;
+        for entity in self.gates.drain(..) {
+            commands.entity(entity).despawn();
+        }
+        for (leaf, style, mesh) in geometry.leaves {
+            let at = Transform::from_xyz(leaf.at.x, 0.0, leaf.at.y);
+            self.gates.push(
+                commands
+                    .spawn((
+                        leaf,
+                        at,
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(self.materials[style].clone()),
+                    ))
+                    .id(),
+            );
+        }
         let shared = self.entities.len().min(geometry.meshes.len());
         for entity in self.entities.drain(shared..) {
             commands.entity(entity).despawn();
@@ -914,6 +957,10 @@ impl WallViews {
             }
         }
     }
+}
+
+pub(crate) fn register_physics(app: &mut App) {
+    app.add_systems(Update, shake_gates.after(update));
 }
 
 pub fn update(
@@ -964,6 +1011,39 @@ pub fn update(
     views.layout = layout;
 }
 
+fn shake_gates(
+    session: Option<NonSend<Session>>,
+    scene: Res<crate::scene::WorldScene>,
+    time: Res<Time>,
+    mut gates: Query<(&GateLeaf, &mut Transform)>,
+) {
+    let Some(session) = session else {
+        return;
+    };
+    if gates.is_empty() {
+        return;
+    }
+    let world = session.world();
+    let units = world.battle_units_flat();
+    let origin = scene.ground().origin();
+    let rams: Vec<_> = units
+        .chunks_exact(14)
+        .filter(|unit| unit[1] == 5.0 && unit[6] != 0.0 && unit[7] > 0.0)
+        .collect();
+    for (gate, mut transform) in &mut gates {
+        let strike = rams
+            .iter()
+            .filter(|unit| (Vec2::new(unit[2], unit[3]) - origin).distance_squared(gate.at) < 30.0)
+            .map(|unit| unit[7])
+            .fold(0.0, f32::max);
+        let offset = gate.push * (strike * 0.19 * (time.elapsed_secs() * 48.0).sin());
+        let target = Vec3::new(gate.at.x + offset.x, 0.0, gate.at.y + offset.y);
+        if transform.translation != target {
+            transform.translation = target;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1010,11 +1090,13 @@ mod tests {
         let world = World::new(1337, 0, 0);
         let at = Vec2::new(15.0, 5.0);
         let mut batches = BTreeMap::new();
+        let mut leaves = Vec::new();
         let mut draw = WallDraw {
             world: &world,
             origin: at,
             boundary: &[],
             batches: &mut batches,
+            leaves: &mut leaves,
         };
         let ground = draw.height(at);
         draw.gate(at, Vec2::X, 2, 8, false);
@@ -1026,17 +1108,18 @@ mod tests {
             "no pillar, hut or lowered bar inside the gateway"
         );
 
-        let previous = batches.len();
+        assert!(leaves.is_empty());
         let mut draw = WallDraw {
             world: &world,
             origin: at,
             boundary: &[],
             batches: &mut batches,
+            leaves: &mut leaves,
         };
         draw.gate(at, Vec2::X, 2, 8, true);
-        assert!(batches.len() > previous);
-        let leaf = batches
-            .get(&(0, 0, WOOD))
+        let (_, _, leaf) = leaves
+            .iter()
+            .find(|(_, style, _)| *style == WOOD)
             .expect("closed gate has timber leaves");
         assert!(
             leaf.positions.iter().any(|point| {

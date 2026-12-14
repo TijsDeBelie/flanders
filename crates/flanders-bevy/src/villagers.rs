@@ -1358,6 +1358,7 @@ fn cart_parts(
 #[allow(clippy::too_many_arguments)]
 fn draw_carts(
     mut commands: Commands,
+    time: Res<Time>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     village: Option<ResMut<Village>>,
@@ -1422,12 +1423,14 @@ fn draw_carts(
             shown += 1;
             continue;
         };
-        *transform = Transform::from_translation(
-            (at - origin)
-                .extend(crate::scene::walk_ground(world, &people.bridges, at))
-                .xzy(),
-        )
-        .with_rotation(Quat::from_rotation_y(a.cart_yaw));
+        let ground = |point| crate::scene::walk_ground(world, &people.bridges, point);
+        let forward = back * 0.62;
+        let sideways = back.perp() * 0.68;
+        let pitch = ((ground(at + forward) - ground(at - forward)) / 1.24).atan();
+        let roll = ((ground(at + sideways) - ground(at - sideways)) / 1.36).atan();
+        let bump = (time.elapsed_secs() * 16.0 + at.dot(Vec2::new(0.9, 0.7))).sin() * 0.015;
+        *transform = Transform::from_translation((at - origin).extend(ground(at) + bump).xzy())
+            .with_rotation(Quat::from_euler(EulerRot::YXZ, a.cart_yaw, pitch, roll));
         visibility.set_if_neq(Visibility::Inherited);
         let material = parts
             .loads

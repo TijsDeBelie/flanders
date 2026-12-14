@@ -406,6 +406,7 @@ pub(crate) struct FlagPlugin;
 
 impl Plugin for FlagPlugin {
     fn build(&self, app: &mut App) {
+        crate::physics_cloth::register(app);
         app.init_resource::<FlagLook>()
             .add_systems(Update, (tag_flags, dress_flags).chain());
     }

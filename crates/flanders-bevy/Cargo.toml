@@ -10,6 +10,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_world_serialization", "bevy_winit", "multi_threaded", "std", "x11",
     "bevy_audio", "wav", "jpeg", "system_clipboard", "experimental_pbr_pcss", "pbr_clustered_decals",
 ] }
+avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-f32"] }
 game-core = { path = "../game-core" }
 iroh = "1.7"
 iroh-gossip = "0.103"

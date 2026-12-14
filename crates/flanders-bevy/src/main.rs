@@ -41,6 +41,9 @@ mod peer;
 mod pen;
 mod perf;
 mod photo;
+mod physics_cloth;
+mod physics_motion;
+mod physics_ragdoll;
 mod projectiles;
 mod rain;
 mod roads;
@@ -682,7 +685,7 @@ fn run() -> Result<(), String> {
             settings::SettingsPlugin,
             map_layers::MapLayersPlugin,
             confirm::ConfirmPlugin,
-            ruins::RuinsPlugin,
+            (ruins::RuinsPlugin, physics_motion::MotionPlugin),
             effects::EffectsPlugin,
             birds::BirdsPlugin,
             figure::FigurePlugin,

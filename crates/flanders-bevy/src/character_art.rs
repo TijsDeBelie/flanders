@@ -40,12 +40,12 @@ struct Part {
     fabric: Fabric,
 }
 
-struct Bone {
-    name: String,
+pub(crate) struct Bone {
+    pub(crate) name: String,
     target: AnimationTargetId,
-    parent: Option<usize>,
-    bind: Transform,
-    world_bind: Transform,
+    pub(crate) parent: Option<usize>,
+    pub(crate) bind: Transform,
+    pub(crate) world_bind: Transform,
 }
 
 struct Level {
@@ -62,7 +62,7 @@ pub(crate) struct CharacterArt {
 }
 
 pub(crate) struct Person {
-    skeleton: Vec<Bone>,
+    pub(crate) skeleton: Vec<Bone>,
     joints: Vec<usize>,
     inverse: Handle<SkinnedMeshInverseBindposes>,
     levels: [Level; 3],
@@ -73,6 +73,8 @@ pub(crate) struct Person {
 
 pub(crate) struct Actor {
     pub(crate) root: Entity,
+    pub(crate) bones: Vec<Entity>,
+    pub(crate) tabard: Option<Entity>,
     pub(crate) head: Entity,
     pub(crate) hand: Entity,
     pub(crate) shield_arm: Entity,
@@ -361,6 +363,8 @@ impl Person {
             .collect();
         Actor {
             root,
+            bones: Vec::new(),
+            tabard: None,
             head: root,
             hand: root,
             shield_arm: root,
@@ -449,6 +453,8 @@ impl Person {
             .collect();
         Actor {
             root,
+            bones,
+            tabard: None,
             head: sockets[0],
             hand: sockets[1],
             shield_arm: sockets[2],
@@ -458,6 +464,21 @@ impl Person {
             feet,
             distant: false,
             motion_clip: None,
+        }
+    }
+
+    pub(crate) fn tabard_anchor(&self, actor: &Actor) -> Option<(Entity, Transform)> {
+        let i = self.skeleton.iter().position(|bone| bone.name == "torso")?;
+        let bone = &self.skeleton[i];
+        let rest = Transform::from_xyz(0.0, 0.81, 0.147);
+        let local =
+            Transform::from_matrix(bone.world_bind.to_matrix().inverse() * rest.to_matrix());
+        Some((*actor.bones.get(i)?, local))
+    }
+
+    pub(crate) fn play_death(&self, player: &mut AnimationPlayer) {
+        if let Some(&clip) = self.clips.get("die") {
+            player.play(clip).set_speed(1.3);
         }
     }
 

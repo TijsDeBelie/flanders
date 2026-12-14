@@ -479,8 +479,10 @@ fn texture_figures(
 // ---- the parts --------------------------------------------------------------------------------
 
 #[derive(Resource)]
-struct Parts {
+pub(crate) struct Parts {
     torso: Handle<Mesh>,
+    tabard: Handle<Mesh>,
+    bucket_water: Handle<Mesh>,
     head: Handle<Mesh>,
     thigh: Handle<Mesh>,
     shin: Handle<Mesh>,
@@ -497,6 +499,21 @@ struct Parts {
 }
 
 impl Parts {
+    pub(crate) fn dress_body(
+        &mut self,
+        commands: &mut Commands,
+        materials: &mut Assets<StandardMaterial>,
+        actor: &Actor,
+        look: &Look,
+    ) {
+        for &(entity, fabric) in &actor.parts {
+            let (tint, surface) = skin_tint(fabric, look);
+            commands
+                .entity(entity)
+                .insert(MeshMaterial3d(self.material(materials, tint, surface)));
+        }
+    }
+
     fn material(
         &mut self,
         materials: &mut Assets<StandardMaterial>,
@@ -531,6 +548,7 @@ pub(crate) struct Figure {
     arm: [Entity; 2],
     fore: [Entity; 2],
     tool: Entity,
+    bucket_water: Entity,
     shield: Entity,
     horse: Entity,
     horse_legs: [Entity; 4],
@@ -538,12 +556,15 @@ pub(crate) struct Figure {
 
 fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
     let head_frame = |g: Geo| g.scaled(Vec3::splat(HEAD_SCALE)).moved(Vec3::Y * HEAD_LIFT);
+    let tabard = meshes.add(Rectangle::new(0.37, 0.78));
     let mut add = |g: Geo| meshes.add(g.mesh());
     let hats = hats().into_iter().map(|g| add(head_frame(g))).collect();
     let tools = tools().into_iter().map(&mut add).collect();
     let shields = shields().into_iter().map(&mut add).collect();
     commands.insert_resource(Parts {
         torso: add(torso()),
+        tabard,
+        bucket_water: add(Geo::cylinder(0.13, 0.13, 0.015, 12, 0x4a8ac8)),
         head: add(head()),
         thigh: add(Geo::boxed(
             Vec3::new(0.17, 0.4, 0.19),
@@ -920,6 +941,7 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
         part(Some(&parts.fore), false),
     ];
     let tool = part(Some(&parts.tools[0]), false);
+    let bucket_water = part(Some(&parts.bucket_water), false);
     let shield = part(Some(&parts.shields[0]), true);
     let horse = part(Some(&parts.horse), true);
     let horse_legs = std::array::from_fn(|_| part(Some(&parts.horse_leg), false));
@@ -928,6 +950,7 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
     commands.entity(arm[0]).add_child(fore[0]);
     commands.entity(arm[1]).add_child(fore[1]);
     commands.entity(fore[0]).add_child(tool);
+    commands.entity(tool).add_child(bucket_water);
     commands.entity(fore[1]).add_child(shield);
     commands.entity(thigh[0]).add_child(shin[0]);
     commands.entity(thigh[1]).add_child(shin[1]);
@@ -952,6 +975,7 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
                 arm,
                 fore,
                 tool,
+                bucket_water,
                 shield,
                 horse,
                 horse_legs,
@@ -1135,6 +1159,40 @@ fn pose(
                 }
             }
         }
+        if let Some(actor) = &mut figure.actor {
+            let wants_tabard = profile == Quality::Ultra && draw.look.armor && !actor.distant;
+            match (wants_tabard, actor.tabard) {
+                (true, None) => {
+                    if let Some((bone, transform)) = art
+                        .person
+                        .as_ref()
+                        .and_then(|person| person.tabard_anchor(actor))
+                    {
+                        let linen = parts.material(&mut materials, draw.look.body, Surface::Linen);
+                        let tabard = commands
+                            .spawn((
+                                Mesh3d(parts.tabard.clone()),
+                                MeshMaterial3d(linen),
+                                transform,
+                                crate::physics_cloth::ClothPin::Line,
+                                NotShadowCaster,
+                            ))
+                            .id();
+                        commands.entity(bone).add_child(tabard);
+                        actor.tabard = Some(tabard);
+                    }
+                }
+                (false, Some(tabard)) => {
+                    commands.entity(tabard).despawn();
+                    actor.tabard = None;
+                }
+                (true, Some(tabard)) if appearance_changed => {
+                    let linen = parts.material(&mut materials, draw.look.body, Surface::Linen);
+                    commands.entity(tabard).insert(MeshMaterial3d(linen));
+                }
+                _ => {}
+            }
+        }
         if let Some((person, _, false)) = wanted
             && let Some(actor) = &mut figure.actor
             && let Ok(mut player) = players.get_mut(actor.root)
@@ -1192,6 +1250,20 @@ fn pose(
                 false,
             );
         }
+        let carrying_bucket = draw.look.tool == tool::BUCKET;
+        if let Ok(mut surface) = visibility.get_mut(figure.bucket_water) {
+            surface.set_if_neq(if carrying_bucket {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+        if carrying_bucket && appearance_changed {
+            let water = parts.material(&mut materials, 0xffffff, Surface::Plain);
+            commands
+                .entity(figure.bucket_water)
+                .insert(MeshMaterial3d(water));
+        }
         let rig = rig(draw);
         let mut set = |e: Entity, t: Transform| {
             if let Ok(mut transform) = transforms.get_mut(e) {
@@ -1203,6 +1275,23 @@ fn pose(
         set(figure.torso, rig.torso);
         set(figure.head, rig.head);
         set(figure.tool, rig.tool);
+        if carrying_bucket {
+            let phase = draw.phase * 1.65;
+            let slosh = if draw.pose == Pose::Walk {
+                (draw.speed * 0.037).min(0.14)
+            } else {
+                0.03
+            };
+            set(
+                figure.bucket_water,
+                Transform::from_xyz(0.0, -0.015, 0.12).with_rotation(Quat::from_euler(
+                    EulerRot::XYZ,
+                    phase.sin() * slosh,
+                    0.0,
+                    phase.cos() * slosh * 0.73,
+                )),
+            );
+        }
         set(figure.shield, rig.shield);
         for side in 0..2 {
             set(figure.thigh[side], rig.thigh[side]);
@@ -1854,7 +1943,6 @@ fn tools() -> Vec<Geo> {
         Geo::cylinder(0.15, 0.11, 0.26, 10, 0x6a4a2e)
             .moved(Vec3::new(0.0, -0.16, 0.12))
             .with(Geo::cylinder(0.155, 0.155, 0.03, 10, IRON).moved(Vec3::new(0.0, -0.05, 0.12)))
-            .with(Geo::cylinder(0.13, 0.13, 0.02, 10, 0x4a8ac8).moved(Vec3::new(0.0, -0.03, 0.12)))
             .with(b(0.3, 0.025, 0.025, IRON, 0.0, 0.0, 0.12)),
         // 11 club
         Geo::cylinder(0.05, 0.05, 0.5, 7, WOOD)

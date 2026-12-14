@@ -817,6 +817,16 @@ const house: Model = b => {
     b.cyl(0.95, 1.05, 6.6, m.flemish, -w / 2 - 0.3, 0.2, -d / 2 + 0.4, 14); b.cone(1.3, 2.4, m.slate, -w / 2 - 0.3, 6.8, -d / 2 + 0.4, 14);
     b.chimney(w * 0.3, 7.4, 0, 1.8, m.stone); b.flag(w * 0.1, 8.5, 0, 2.0);
   }
+  if (t === 1 || t === 2) {
+    const z = -d * 0.25, x = w / 2 + 0.35;
+    for (const dz of [-1.0, 1.0]) b.cyl(0.042, 0.05, 1.62, m.darkwood, x, 0, z + dz, 6);
+    b.box(0.025, 0.026, 2.0, m.darkwood, x, 1.58, z);
+    for (const [dz, width, height, ink] of [[-0.42, 0.59, 0.68, 0xd9cbb2], [0.39, 0.52, 0.46, 0x997067]]) {
+      const laundry = new THREE.Mesh(new THREE.PlaneGeometry(width, height), new THREE.MeshStandardMaterial({ color: ink, roughness: 0.98, side: THREE.DoubleSide }));
+      laundry.name = 'wash-line'; laundry.userData.fixed = true; laundry.rotation.y = Math.PI / 2;
+      laundry.position.set(x, 1.58 - height / 2, z + dz); b.g.add(laundry);
+    }
+  }
 };
 
 // The central hall is the heart of the village: a palisaded longhall, a timber manor, a Flemish cloth hall with belfry,
@@ -1167,7 +1177,8 @@ const market: Model = b => {
     const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = rot;
     const add = (geo: THREE.BufferGeometry, mat: THREE.Material, px: number, py: number, pz: number) => { const q = new THREE.Mesh(geo, mat); q.position.set(px, py, pz); q.castShadow = true; g.add(q); return q; };
     for (const sx of [-1, 1]) for (const sz of [-0.6, 0.6]) add(new THREE.BoxGeometry(0.12, 2.1, 0.12), m.darkwood, sx * 1.1, 1.05, sz);
-    add(new THREE.BoxGeometry(2.6, 0.9, 0.12), m.wood, 0, 0.45, 0.6); add(new THREE.BoxGeometry(2.3, 0.1, 1.0), awn[i % 4], 0, 2.15, 0).rotation.x = 0.18;
+    add(new THREE.BoxGeometry(2.6, 0.9, 0.12), m.wood, 0, 0.45, 0.6); const cloth = add(new THREE.BoxGeometry(2.3, 0.1, 1.0), awn[i % 4], 0, 2.15, 0);
+    cloth.name = 'market-awning'; cloth.userData.fixed = true; cloth.rotation.x = 0.18;
     for (let k = 0; k < 4; k++) add(new THREE.SphereGeometry(0.2, 6, 5), goods[(i + k) % 4], -0.8 + k * 0.5, 1.0, 0.5);
     b.g.add(g);
   }

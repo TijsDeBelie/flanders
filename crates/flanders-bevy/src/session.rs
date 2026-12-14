@@ -2617,6 +2617,10 @@ fn pick_foe(defenders: u32, wanted: u32) -> u32 {
 
 /// How a soldier of `kind` on `side` (0 the village, 1 the attackers) looks, as the browser's
 /// ArmyView.look: the village's soldiers in its colour, bandits with hoods and axes.
+pub(crate) fn casualty_look(world: &World, side: u8, kind: u8, seed: f32) -> crate::figure::Look {
+    soldier_look(side, kind, seed, SideColours::of(world))
+}
+
 fn soldier_look(side: u8, kind: u8, seed: f32, colours: SideColours) -> crate::figure::Look {
     use crate::figure::{Look, hat, tool};
     let colour = if side == 0 {

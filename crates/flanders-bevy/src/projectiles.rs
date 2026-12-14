@@ -1,6 +1,12 @@
+use avian3d::prelude::Collider;
 use bevy::{light::NotShadowCaster, prelude::*};
 
-use crate::{scene::WorldScene, session::Session};
+use crate::{
+    graphics::Quality,
+    physics_motion::{Debris, dynamic},
+    scene::{Graphics, WorldScene},
+    session::Session,
+};
 
 pub(crate) const CAPACITY: usize = 1408;
 
@@ -19,6 +25,7 @@ struct Artwork {
     arrows: Handle<Mesh>,
     bolts: Handle<Mesh>,
     stones: Handle<Mesh>,
+    flakes: Handle<Mesh>,
     timber: Handle<StandardMaterial>,
     iron: Handle<StandardMaterial>,
     stone: Handle<StandardMaterial>,
@@ -26,10 +33,14 @@ struct Artwork {
 }
 
 #[derive(Component)]
+struct Stuck;
+
+#[derive(Component)]
 struct Flight {
     a: Vec3,
     b: Vec3,
     arc: f32,
+    embedded: bool,
     age: f32,
     duration: f32,
     stone: bool,
@@ -67,6 +78,7 @@ fn prepare(
     commands.insert_resource(Artwork {
         arrows: meshes.add(Cuboid::new(0.08, 0.08, 1.3)),
         bolts: meshes.add(Cuboid::new(0.12, 0.12, 0.65)),
+        flakes: meshes.add(Cuboid::new(0.20, 0.13, 0.16)),
         stones: meshes.add(Sphere::new(0.32).mesh().ico(0).expect("stone mesh")),
         timber,
         iron,
@@ -91,6 +103,7 @@ fn loose(mut commands: Commands, art: Option<Res<Artwork>>, mut volley: ResMut<V
                 a,
                 b,
                 arc: distance * 0.08,
+                embedded: false,
                 age: 0.0,
                 duration: (distance / 30.0).max(0.3),
                 stone: false,
@@ -135,6 +148,12 @@ fn launch(
             _ => effects.collapse(at, 5.0),
         }
     }
+    let buildings: std::collections::BTreeSet<_> = session
+        .world()
+        .buildings_flat()
+        .chunks_exact(10)
+        .map(|building| (building[2].to_bits(), building[3].to_bits()))
+        .collect();
     for s in shots
         .chunks_exact(7)
         .filter(|s| matches!(s[0], 0.0 | 1.0))
@@ -162,6 +181,7 @@ fn launch(
             )
         };
         let a = Vec3::new(a.x, y0 + if stone { 2.4 } else { 1.5 }, a.y);
+        let embedded = buildings.contains(&(s[3].to_bits(), s[4].to_bits()));
         let b = Vec3::new(b.x, y1 + if stone { 0.4 } else { 1.1 }, b.y);
         let distance = a.distance(b);
         commands.spawn((
@@ -169,6 +189,7 @@ fn launch(
                 a,
                 b,
                 arc: distance * arc,
+                embedded,
                 age: 0.0,
                 duration: (distance / speed).max(minimum),
                 stone,
@@ -186,10 +207,18 @@ fn launch(
 
 fn animate(
     mut commands: Commands,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    art: Option<Res<Artwork>>,
+    stuck: Query<(), With<Stuck>>,
+
     time: Res<Time>,
     mut effects: ResMut<crate::effects::Effects>,
     mut flights: Query<(Entity, &mut Flight, &mut Transform)>,
 ) {
+    let physics = quality.for_renderer(&graphics) != Quality::Low;
+    let mut arrows = stuck.iter().count();
+    let now = time.elapsed_secs();
     for (entity, mut flight, mut transform) in &mut flights {
         flight.age += time.delta_secs();
         let fraction = flight.age / flight.duration;
@@ -202,7 +231,56 @@ fn animate(
             } else if flight.bolt {
                 effects.bolt_hit(flight.b, flight.a);
             }
-            commands.entity(entity).despawn();
+            let approach = flight.b - flight.a;
+            let roll = Vec3::new(approach.x, 0.0, approach.z).normalize_or_zero();
+            if flight.stone && physics {
+                let mut stone = commands.entity(entity);
+                stone.remove::<Flight>().insert((
+                    Transform::from_translation(flight.b),
+                    Debris::new(now, 3.5, 14.0),
+                    dynamic(
+                        Collider::sphere(0.32),
+                        roll * 4.0 + Vec3::Y * 2.4,
+                        Vec3::Y.cross(roll) * 7.0,
+                        0.36,
+                    ),
+                ));
+                if let Some(art) = art.as_ref().filter(|_| flight.embedded) {
+                    for i in [-1.0, 0.0, 1.0] {
+                        let spur = roll * -2.0 + Vec3::Y * 2.0 + roll.cross(Vec3::Y) * i * 1.5;
+                        commands.spawn((
+                            Mesh3d(art.flakes.clone()),
+                            MeshMaterial3d(art.stone.clone()),
+                            Transform::from_translation(flight.b + Vec3::Y * (0.25 + 0.1 * i)),
+                            Debris::new(now, 2.1, 10.0),
+                            dynamic(
+                                Collider::cuboid(0.20, 0.13, 0.16),
+                                spur,
+                                Vec3::new(3.0, i, 2.0),
+                                0.1,
+                            ),
+                        ));
+                    }
+                }
+            } else if !flight.stone && arrows < 180 {
+                let direction = (approach - Vec3::Y * (4.0 * flight.arc)).normalize_or_zero();
+                let point = if flight.embedded {
+                    flight.b - roll * 1.75
+                } else {
+                    flight.b - Vec3::Y
+                };
+                if direction != Vec3::ZERO {
+                    *transform = Transform::from_translation(point - direction * 0.35)
+                        .with_rotation(Quat::from_rotation_arc(Vec3::Z, direction));
+                }
+                commands
+                    .entity(entity)
+                    .remove::<Flight>()
+                    .insert((Stuck, Debris::new(now, 0.0, 11.0)));
+                arrows += 1;
+            } else {
+                commands.entity(entity).despawn();
+            }
             continue;
         }
         let altitude = 4.0 * flight.arc * fraction * (1.0 - fraction);
