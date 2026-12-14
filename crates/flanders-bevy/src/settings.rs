@@ -423,7 +423,7 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                     };
                     sheet.spawn(section(Tab::Display)).with_children(|body| {
                         heading(body, &fonts, "Performance");
-                        row(body, &fonts, "Quality preset", "Low and Medium look like the browser game; High and Ultra add Bevy's lighting, water and anti-aliasing (F10).", &[(Choice::Quality, "")]);
+                        row(body, &fonts, "Quality preset", "Medium adds photo textures and denser scenery. High and Ultra add adaptive lighting, water reflections and more detail (F10).", &[(Choice::Quality, "")]);
                         row(body, &fonts, "Frame rate limit", "The screen's rate saves battery and keeps a laptop cool.", &[(Choice::Frames, "")]);
                         heading(body, &fonts, "Window");
                         row(body, &fonts, "Full screen", "Fills the whole screen.", &[(Choice::Fullscreen, "")]);

@@ -30,8 +30,10 @@ pub(crate) struct PhotoPlugin;
 
 impl Plugin for PhotoPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Photo>()
-            .add_systems(Update, (keys, toggle, buttons, labels, shoot).chain());
+        app.init_resource::<Photo>().add_systems(
+            Update,
+            (keys, toggle, buttons, focus, labels, shoot).chain(),
+        );
     }
 }
 
@@ -119,9 +121,6 @@ fn toggle(
             commands.entity(e).despawn();
         }
         crate::atmosphere::set_photo_phase(None);
-        if *quality != Quality::Ultra {
-            commands.entity(game_camera).remove::<DepthOfField>();
-        }
         photo.blur = false;
         photo.notice.clear();
         return;
@@ -223,11 +222,8 @@ fn current_phase(session: Option<&Session>) -> f32 {
 
 #[allow(clippy::too_many_arguments)]
 fn buttons(
-    mut commands: Commands,
     mut photo: ResMut<Photo>,
     session: Option<NonSend<Session>>,
-    orbit: Option<Single<&Orbit>>,
-    game_camera: Option<Single<Entity, With<Camera3d>>>,
     pressed: Query<(&Interaction, &Act), Changed<Interaction>>,
 ) {
     for (interaction, act) in &pressed {
@@ -247,28 +243,43 @@ fn buttons(
                 }
                 crate::atmosphere::set_photo_phase(Some((p + step).clamp(EARLIEST, LATEST)));
             }
-            Act::Blur => {
-                photo.blur = !photo.blur;
-                let Some(camera) = game_camera.as_deref() else {
-                    continue;
-                };
-                if photo.blur {
-                    let distance = orbit.as_ref().map_or(140.0, |o| o.distance());
-                    commands.entity(*camera).insert(DepthOfField {
-                        mode: DepthOfFieldMode::Gaussian,
-                        max_circle_of_confusion_diameter: 14.0,
-                        focal_distance: distance,
-                        sensor_height: distance * 0.0055,
-                        aperture_f_stops: 1.0,
-                        max_depth: distance * 6.0,
-                    });
-                } else {
-                    commands.entity(*camera).remove::<DepthOfField>();
-                }
-            }
+            Act::Blur => photo.blur = !photo.blur,
             Act::Save => photo.shot = Some(3),
             Act::Back => photo.on = false,
         }
+    }
+}
+
+fn focus(
+    mut commands: Commands,
+    photo: Res<Photo>,
+    camera: Option<Single<(Entity, Ref<Orbit>, Option<&mut DepthOfField>), With<Camera3d>>>,
+) {
+    let Some(camera) = camera else { return };
+    let (entity, orbit, existing) = camera.into_inner();
+    if !photo.on || !photo.blur {
+        if existing.is_some() {
+            commands.entity(entity).remove::<DepthOfField>();
+        }
+        return;
+    }
+    if !orbit.is_changed() && existing.is_some() {
+        return;
+    }
+    let distance = orbit.distance();
+    let tilt = crate::atmosphere::smooth(0.18, 0.48, orbit.pitch());
+    let blur = DepthOfField {
+        mode: DepthOfFieldMode::Gaussian,
+        max_circle_of_confusion_diameter: 14.0,
+        focal_distance: distance,
+        sensor_height: distance * 0.0055 * tilt + 1e-4,
+        aperture_f_stops: 1.0,
+        max_depth: distance * 6.0,
+    };
+    if let Some(mut existing) = existing {
+        *existing = blur;
+    } else {
+        commands.entity(entity).insert(blur);
     }
 }
 

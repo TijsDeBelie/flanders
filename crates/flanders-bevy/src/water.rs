@@ -19,7 +19,10 @@ use bevy::{
     shader::ShaderRef,
 };
 
-use crate::{building_textures::prepare_normal_map, ground_material::noise_layers};
+use crate::{
+    building_textures::prepare_normal_map, graphics::Quality, ground_material::noise_layers,
+    scene::Graphics, terrain::follows_falling_diagonal,
+};
 
 const MEAN_TIDE: f32 = -0.25;
 pub(crate) const LOW_TIDE: f32 = -0.51;
@@ -66,22 +69,26 @@ impl Plugin for WaterPlugin {
 /// scene that Bevy copies for transmissive materials, and traces its reflections through the
 /// depth prepass. Low and Medium keep the browser's painted reflection.
 fn reflections(
-    physical: Res<crate::graphics::PhysicalSky>,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
     mut materials: ResMut<Assets<WaterMaterial>>,
     mut added: MessageReader<AssetEvent<WaterMaterial>>,
 ) {
     let new = added
         .read()
         .any(|event| matches!(event, AssetEvent::Added { .. }));
-    if !physical.is_changed() && !new {
+    if !quality.is_changed() && !new {
         return;
     }
-    let on = physical.0;
+    let quality = quality.for_renderer(&graphics);
+    let steps = quality.reflection_steps() as f32;
+    let extra_ripples = if quality == Quality::Low { 0.0 } else { 1.0 };
     for (_, material) in materials.iter_mut() {
-        if (material.extension.origin.z > 0.5) != on {
-            material.extension.origin.z = if on { 1.0 } else { 0.0 };
+        if material.extension.origin.z != steps || material.extension.origin.w != extra_ripples {
+            material.extension.origin.z = steps;
+            material.extension.origin.w = extra_ripples;
             // Any transmission puts the water in Bevy's transmissive pass, after the scene copy.
-            material.base.specular_transmission = if on { 0.0001 } else { 0.0 };
+            material.base.specular_transmission = if steps > 0.0 { 0.0001 } else { 0.0 };
         }
     }
 }
@@ -90,19 +97,10 @@ pub(crate) fn tide(seconds: f32) -> f32 {
     MEAN_TIDE + (seconds * 0.09).sin() * 0.19 + (seconds * 0.031).sin() * 0.07
 }
 
-pub fn material(
-    origin: Vec2,
-    normal: Handle<Image>,
-    clock: Handle<ShaderBuffer>,
-    channel: bool,
-) -> WaterMaterial {
+pub fn material(origin: Vec2, normal: Handle<Image>, clock: Handle<ShaderBuffer>) -> WaterMaterial {
     WaterMaterial {
         base: StandardMaterial {
-            alpha_mode: if channel {
-                AlphaMode::Opaque
-            } else {
-                AlphaMode::Blend
-            },
+            alpha_mode: AlphaMode::Blend,
             opaque_render_method: OpaqueRendererMethod::Forward,
             perceptual_roughness: 0.12,
             reflectance: 0.42,
@@ -203,7 +201,7 @@ impl Surface {
         }
     }
 
-    pub(crate) fn level(&self, grid: Vec2, tide: f32) -> f32 {
+    pub(crate) fn level(&self, grid: Vec2, tide: f32, ground: &[f32]) -> f32 {
         let Some(([x, z], fraction)) = at_cell(grid, self.size) else {
             return tide;
         };
@@ -212,7 +210,7 @@ impl Surface {
         }
         let levels =
             cell_corners(x, z).map(|[x, z]| river_level(self.stages[z * self.size + x], tide));
-        triangle_level(levels, fraction)
+        triangle_level(levels, fraction, water_diagonal(x, z, self.size, ground))
     }
 
     pub fn tile(
@@ -247,7 +245,10 @@ impl Surface {
                     vertices.push([at.x, river_level(stage, MEAN_TIDE), at.y]);
                     attributes.push([land, river as u8 as f32, 0.0, stage]);
                 }
-                indices.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+                indices.extend(cell_triangles(
+                    [i, i + 1, i + 2, i + 3],
+                    water_diagonal(x, z, self.size, ground),
+                ));
             }
         }
         water_mesh(vertices, attributes, indices)
@@ -374,14 +375,20 @@ impl ChannelSurface {
         })
     }
 
-    pub(crate) fn level(&self, grid: Vec2, size: usize) -> f32 {
+    pub(crate) fn level(&self, grid: Vec2, size: usize, ground: &[f32]) -> f32 {
         let Some(([x, z], fraction)) = at_cell(grid, size) else {
             return f32::NEG_INFINITY;
         };
         self.basins
             .iter()
             .filter(|basin| basin.cells.contains(&[x, z]))
-            .map(|basin| triangle_level(cell_corners(x, z).map(|key| basin.level(key)), fraction))
+            .map(|basin| {
+                triangle_level(
+                    cell_corners(x, z).map(|key| basin.level(key)),
+                    fraction,
+                    water_diagonal(x, z, size, ground),
+                )
+            })
             .fold(f32::NEG_INFINITY, f32::max)
     }
 
@@ -399,8 +406,10 @@ impl ChannelSurface {
                 attributes.push([ground[z * size + x], 0.0, 1.0, 0.0]);
             }
             for &[x, z] in &basin.cells {
-                let [nw, sw, ne, se] = cell_corners(x, z).map(|key| ids[&key]);
-                indices.extend([nw, sw, ne, ne, sw, se]);
+                indices.extend(cell_triangles(
+                    cell_corners(x, z).map(|key| ids[&key]),
+                    water_diagonal(x, z, size, ground),
+                ));
             }
         }
         water_mesh(positions, attributes, indices)
@@ -427,8 +436,27 @@ fn at_cell(grid: Vec2, size: usize) -> Option<([usize; 2], Vec2)> {
     Some(([corner.x as usize, corner.y as usize], grid - corner))
 }
 
-fn triangle_level([nw, sw, ne, se]: [f32; 4], at: Vec2) -> f32 {
-    if at.x + at.y <= 1.0 {
+fn water_diagonal(x: usize, z: usize, size: usize, ground: &[f32]) -> bool {
+    let [nw, sw, ne, se] = cell_corners(x, z).map(|[x, z]| ground[z * size + x]);
+    follows_falling_diagonal(nw, sw, ne, se)
+}
+
+fn cell_triangles([nw, sw, ne, se]: [u32; 4], falling: bool) -> [u32; 6] {
+    if falling {
+        [nw, sw, se, nw, se, ne]
+    } else {
+        [nw, sw, ne, ne, sw, se]
+    }
+}
+
+fn triangle_level([nw, sw, ne, se]: [f32; 4], at: Vec2, falling: bool) -> f32 {
+    if falling {
+        if at.x >= at.y {
+            nw + (ne - nw) * at.x + (se - ne) * at.y
+        } else {
+            nw + (sw - nw) * at.y + (se - sw) * at.x
+        }
+    } else if at.x + at.y <= 1.0 {
         nw + (ne - nw) * at.x + (sw - nw) * at.y
     } else {
         se + (sw - se) * (1.0 - at.x) + (ne - se) * (1.0 - at.y)
@@ -453,6 +481,21 @@ mod tests {
     }
 
     #[test]
+    fn water_and_bed_share_the_diagonal_at_a_saddle() {
+        let surface = Surface::new(2, &[0.0; 4]);
+        let ground = [-1.0, 2.0, 1.0, -0.75];
+        let mesh = surface.tile(Vec2::ZERO, 2.5, &ground, 0..1, 0..1).unwrap();
+        assert_eq!(
+            mesh.indices().unwrap().iter().collect::<Vec<_>>(),
+            [0, 1, 3, 0, 3, 2],
+        );
+        assert_eq!(
+            triangle_level([-1.0, 1.0, 2.0, -0.75], Vec2::splat(0.5), true),
+            -0.875,
+        );
+    }
+
+    #[test]
     fn standing_water_uses_one_height_and_shared_triangles_across_the_basin() {
         let channels = [
             ([106.0, -94.0, 4.0, 3.0], false),
@@ -460,8 +503,11 @@ mod tests {
         ];
         let water = ChannelSurface::new(&channels, Vec2::new(100.0, -100.0), 2.0, 10);
         assert_eq!(water.basins.len(), 1);
-        assert_eq!(water.level(Vec2::new(4.4, 3.2), 10), 3.0);
-        assert_eq!(water.level(Vec2::new(-1.0, 4.0), 10), f32::NEG_INFINITY);
+        assert_eq!(water.level(Vec2::new(4.4, 3.2), 10, &[4.0; 100]), 3.0);
+        assert_eq!(
+            water.level(Vec2::new(-1.0, 4.0), 10, &[4.0; 100]),
+            f32::NEG_INFINITY
+        );
         let mesh = water.mesh(Vec2::ZERO, 2.0, 10, &[4.0; 100]).unwrap();
         let Some(VertexAttributeValues::Float32x3(vertices)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)

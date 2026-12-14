@@ -24,7 +24,6 @@ pub const RADIUS: f32 = (GRID - 1) as f32 * STEP * 0.5;
 pub(crate) struct WaterTiles {
     surface: crate::water::Surface,
     material: Handle<crate::water::WaterMaterial>,
-    channel_material: Handle<crate::water::WaterMaterial>,
     entities: HashMap<(usize, usize), Entity>,
     channels: Vec<Channel>,
     basins: ChannelSurface,
@@ -265,7 +264,6 @@ impl Ground {
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
         material: Handle<crate::water::WaterMaterial>,
-        channel_material: Handle<crate::water::WaterMaterial>,
         channels_in_reference: bool,
     ) {
         let channels = std::mem::take(&mut self.channels);
@@ -278,7 +276,6 @@ impl Ground {
         let mut tiles = WaterTiles {
             surface: crate::water::Surface::new(GRID, &self.rivers),
             material,
-            channel_material,
             entities: HashMap::new(),
             channels,
             basins,
@@ -461,7 +458,7 @@ impl Ground {
 
 /// Whether a grid cell should be split along its north-west to south-east diagonal.
 /// Ties keep the original south-west to north-east split.
-fn follows_falling_diagonal(nw: f32, sw: f32, ne: f32, se: f32) -> bool {
+pub(crate) fn follows_falling_diagonal(nw: f32, sw: f32, ne: f32, se: f32) -> bool {
     (nw - se).abs() + 1e-4 < (sw - ne).abs()
 }
 
@@ -603,8 +600,8 @@ impl WaterTiles {
     pub(crate) fn level_at(&self, ground: &Ground, local: Vec2, tide: f32) -> f32 {
         let grid = (local + ground.origin - ground.corner) / ground.step;
         self.surface
-            .level(grid, tide)
-            .max(self.basins.level(grid, GRID))
+            .level(grid, tide, &ground.heights)
+            .max(self.basins.level(grid, GRID, &ground.heights))
     }
 
     fn refresh_channels(
@@ -616,13 +613,8 @@ impl WaterTiles {
         let next = self
             .basins
             .mesh(ground.corner - ground.origin, STEP, GRID, &ground.heights);
-        self.channel_entity = Self::replace(
-            self.channel_entity,
-            next,
-            &self.channel_material,
-            commands,
-            meshes,
-        );
+        self.channel_entity =
+            Self::replace(self.channel_entity, next, &self.material, commands, meshes);
     }
 
     fn refresh(
@@ -755,23 +747,43 @@ pub(crate) struct TileLod {
 pub(crate) fn update_lod(
     scene: Res<WorldScene>,
     graphics: Res<Graphics>,
+    quality: Res<crate::graphics::Quality>,
+    water: Option<Res<WaterTiles>>,
     mut meshes: ResMut<Assets<Mesh>>,
     cameras: Query<&Transform, With<Camera3d>>,
     mut tiles: Query<(&mut Mesh3d, &mut TileLod)>,
 ) {
     let Ok(camera) = cameras.single() else { return };
     let at = camera.translation.xz();
+    let detail = if graphics.software {
+        1.0 / 3.0
+    } else {
+        quality.terrain_detail()
+    };
     for (mut mesh, mut tile) in &mut tiles {
-        let distance = at.distance(tile.centre) * if graphics.software { 3.0 } else { 1.0 };
-        let level = if distance < 380.0 {
+        let distance = at.distance(tile.centre);
+        let scaled = distance / detail;
+        // Keep near shores on the same triangles as the water's interpolated bed.
+        let near_water = !graphics.software
+            && distance < 380.0
+            && scaled >= 350.0
+            && water.as_ref().is_some_and(|water| {
+                let (x, z) = tile.at;
+                let first = UVec2::new(x as u32, z as u32);
+                water.entities.contains_key(&tile.at)
+                    || water
+                        .basins
+                        .touches(first, first + UVec2::splat(TILE as u32))
+            });
+        let level = if scaled < 380.0 || near_water {
             0
-        } else if distance < 800.0 {
+        } else if scaled < 800.0 {
             1
         } else {
             2
         };
         if level == tile.current
-            || (level < tile.current && distance > [0.0, 350.0, 760.0][tile.current])
+            || (level < tile.current && !near_water && scaled > [0.0, 350.0, 760.0][tile.current])
         {
             continue;
         }
@@ -808,7 +820,7 @@ impl Palette {
         Self {
             grass: [0x5f8a3a, 0x7a9a45, 0x9a9a52, 0x6f8446].map(rgb),
             forest: rgb(0x3f6a33),
-            sand: rgb(0xd9c58c),
+            sand: rgb(0xa58c60),
             wet: rgb(0x8f8363),
             rock: [0x5d5a56, 0x7d7872].map(rgb),
             snow: rgb(0xf2f5f8),
@@ -878,7 +890,7 @@ impl Palette {
         {
             return painted.to_f32_array();
         }
-        [color.red * 1.18, color.green * 1.18, color.blue * 1.18, 1.0]
+        color.to_f32_array()
     }
 }
 

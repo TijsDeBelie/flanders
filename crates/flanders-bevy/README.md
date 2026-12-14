@@ -24,11 +24,20 @@ The next three goals of the browser's checklist appear at the top right of a liv
 
 Press F10 to cycle **Low**, **Medium**, **High** and **Ultra**, or start with `--graphics low|medium|high|ultra`. The choice is saved in `native-graphics.json` beside the other native settings. A new install starts on High. `--software` always uses Low.
 
-- **Low** and **Medium** match the browser presets with the same names. Low has no sun shadows. Medium uses 1024-pixel shadow maps out to 150 m with 4× MSAA. Use them for side-by-side parity checks.
-- **High** adds effects the browser does not have: screen-space ambient occlusion, contact shadows where buildings meet the ground, a soft glow on the brightest light, and SMAA. It uses 2048-pixel shadow cascades that follow the camera's zoom, so the whole Royal City keeps its shadows at map height.
-- **Ultra** adds 4096-pixel shadows, higher-quality ambient occlusion and SMAA, and a gentle miniature depth of field focused on the camera target.
+- **Low** uses 4× MSAA, a 60 m grass radius and the smallest terrain, forest and particle budgets. The sun casts no shadows.
+- **Medium** uses 1K photo textures, 1024-pixel shadow maps, a 115 m grass radius, denser terrain and forest detail, a second water ripple layer, and CAS sharpening.
+- **High** adds ambient occlusion, contact shadows, bloom, SMAA, adaptive exposure, water reflections and 2048-pixel cascades that follow the zoom.
+- **Ultra** uses 4096-pixel soft shadows, higher-quality ambient occlusion, TAA, volumetric light and wider scenery budgets. Photo mode provides optional depth of field.
 
 The camera eases toward each pan, zoom, orbit and minimap jump instead of stepping. Pass `--no-camera-smoothing` to turn this off. `--zoom DISTANCE` sets the starting camera distance, for example for close-up benchmark captures.
+
+Run the fixed look-development shots with the packaged assets and a display. The tool records matched village, street, river, siege, night, snow and battle screenshots and p50/p95/p99 frame times at all four presets.
+
+```sh
+FLANDERS_ASSETS=/path/to/assets node crates/flanders-bevy/tools/lookdev.mjs /path/to/flanders-bevy /path/to/new-output
+```
+
+Run both builds with the same assets, display and renderer. Pass shot names after the output directory to rerun selected views. Use `--resume` with the original executable and output directory to finish an interrupted run. Software-rendered frame times are useful for smoke testing the capture path. Use a target GPU to qualify performance.
 
 Terrain cells now fold along whichever diagonal follows the slope, so river banks and cuttings follow their contour instead of a sawtooth. Picking and ground height use the same triangles.
 

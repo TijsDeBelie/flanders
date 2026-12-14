@@ -317,7 +317,7 @@ fn draw_forest(
     mut commands: Commands,
     library: Option<Res<ModelLibrary>>,
     forest: Option<Res<Forest>>,
-    graphics: Res<Graphics>,
+    (graphics, quality): (Res<Graphics>, Res<crate::graphics::Quality>),
     scene: Res<WorldScene>,
     session: Option<NonSend<Session>>,
     fixed: Res<Time<Fixed>>,
@@ -486,6 +486,7 @@ fn draw_forest(
     }
     let at = camera.translation;
     if !clearance_changed
+        && !quality.is_changed()
         && views
             .camera
             .is_some_and(|previous| previous.distance_squared(at) < 12.0_f32.powi(2))
@@ -501,6 +502,7 @@ fn draw_forest(
         .live_clearance
         .as_ref()
         .unwrap_or(&forest.initial_clearance);
+    let detail = quality.for_renderer(&graphics).forest_detail();
     for (key, trees) in &forest.tiles {
         let (x, z, kind) = *key;
         let centre = (Vec2::new(x as f32, z as f32) + Vec2::splat(0.5)) * TILE;
@@ -518,9 +520,9 @@ fn draw_forest(
         let old = views.tiles.get(key).map(|view| view.level.0);
         let level = if graphics.software {
             if distance < 70.0 { 1 } else { 2 }
-        } else if distance < if old == Some(0) { 112.0 } else { 82.0 } {
+        } else if distance < detail * if old == Some(0) { 112.0 } else { 82.0 } {
             0
-        } else if distance < if old == Some(2) { 245.0 } else { 300.0 } {
+        } else if distance < detail * if old == Some(2) { 245.0 } else { 300.0 } {
             1
         } else {
             2
@@ -564,17 +566,13 @@ fn draw_forest(
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(prototype.material.clone()),
         );
-        if let Some(view) = views.tiles.get_mut(key) {
+        let entity = if let Some(view) = views.tiles.get_mut(key) {
             commands.entity(view.entity).insert(bundle);
             view.level = (level, thin);
             view.drawn = drawn;
+            view.entity
         } else {
-            let mut entity = commands.spawn((bundle, Transform::IDENTITY));
-            // Shadows from the nearer trees under the physical sky; the browser's trees cast none.
-            if !(physical.0 && level < 2) {
-                entity.insert(bevy::light::NotShadowCaster);
-            }
-            let entity = entity.id();
+            let entity = commands.spawn((bundle, Transform::IDENTITY)).id();
             views.tiles.insert(
                 *key,
                 TileView {
@@ -583,6 +581,15 @@ fn draw_forest(
                     drawn,
                 },
             );
+            entity
+        };
+        // A tile can cross a detail boundary while its entity is still alive.
+        if physical.0 && level < 2 {
+            commands
+                .entity(entity)
+                .remove::<bevy::light::NotShadowCaster>();
+        } else {
+            commands.entity(entity).insert(bevy::light::NotShadowCaster);
         }
     }
 }

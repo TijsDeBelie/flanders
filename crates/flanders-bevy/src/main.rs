@@ -93,6 +93,8 @@ struct Options {
     advance: u32,
     benchmark_frames: Option<usize>,
     benchmark_warmup: Option<usize>,
+    benchmark_still: bool,
+    benchmark_focus: Option<Vec2>,
     capture: Option<PathBuf>,
     siege: bool,
     software: bool,
@@ -266,6 +268,16 @@ impl Options {
                     }
                     options.capture = Some(path);
                 }
+                "--still" => options.benchmark_still = true,
+                "--focus-offset" => {
+                    let mut coordinate = || {
+                        args.next()
+                            .and_then(|value| value.parse::<f32>().ok())
+                            .filter(|value| value.is_finite() && value.abs() <= 480.0)
+                            .ok_or("--focus-offset needs X and Z in the range -480 to 480")
+                    };
+                    options.benchmark_focus = Some(Vec2::new(coordinate()?, coordinate()?));
+                }
                 "--inspect" => options.inspect = true,
                 _ => return Err(format!("unknown option {arg}")),
             }
@@ -340,9 +352,14 @@ impl Options {
             return Err("The order journal and snapshot need different paths".into());
         }
         if options.benchmark_frames.is_none()
-            && (options.capture.is_some() || options.benchmark_warmup.is_some())
+            && (options.capture.is_some()
+                || options.benchmark_warmup.is_some()
+                || options.benchmark_still)
         {
-            return Err("--capture and --warmup need --benchmark".into());
+            return Err("--capture, --warmup and --still need --benchmark".into());
+        }
+        if options.benchmark_focus.is_some() && !options.benchmark_still {
+            return Err("--focus-offset needs --still".into());
         }
         Ok(Some(options))
     }
@@ -489,6 +506,7 @@ fn run() -> Result<(), String> {
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              Without a world or view option, or with --play, play the local saved village.\n\
              Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|intro|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
+             Fixed benchmark shots: --still [--focus-offset X Z]\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -563,6 +581,8 @@ fn run() -> Result<(), String> {
             frames,
             options.benchmark_warmup.unwrap_or(60),
             options.capture,
+            options.benchmark_still,
+            options.benchmark_focus.unwrap_or_default(),
         ));
     }
     if options.live {

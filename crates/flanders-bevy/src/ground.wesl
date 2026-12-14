@@ -94,7 +94,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let upward = pbr.N.y;
     let photos = map_offset.z > 0.5;
     if photos {
-        // High and Ultra: scanned grass, earth and rock, weighted by the terrain's own
+        // Scanned grass, earth and rock, weighted by the terrain's own
         // colour and slope. The layers are recoloured to mid grey when loaded, so they
         // add detail without changing the map's palette.
         let far = smoothstep(18.0, 90.0, range);
@@ -140,7 +140,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         let flecks = snow_noise(ground * 0.45) * 0.6 + snow_noise(ground * 2.3 + vec2(7.0)) * 0.4;
         let incline = smoothstep(0.38, 0.62, pbr.N.y + (flecks - 0.5) * 0.3);
         let cover = incline * smoothstep(0.0, 0.35, snow - (1.0 - flecks) * 0.45 + 0.2)
-            * (0.86 + 0.14 * smoothstep(0.25, 0.5, flecks));
+            * (0.86 + 0.14 * smoothstep(0.25, 0.5, flecks)) * smoothstep(0.0, 0.12, snow);
         let baked_tone = mix(1.0, dot(vertex.color.rgb, vec3(0.333)), 0.55);
         let snow_color = vec3(0.95, 0.96, 0.98) * (0.93 + 0.09 * flecks) * baked_tone;
         color = mix(color, snow_color, cover);

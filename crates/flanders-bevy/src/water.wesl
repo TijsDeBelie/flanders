@@ -26,7 +26,7 @@ fn traced(origin: vec3<f32>, ray: vec3<f32>, distance: f32) -> vec4<f32> {
     var step = clamp(distance * 0.03, 0.25, 6.0);
     var travelled = step;
     var previous = 0.0;
-    for (var i = 0; i < 40; i += 1) {
+    for (var i = 0; i < i32(map_origin.z); i += 1) {
         let at = origin + ray * travelled;
         let ndc = position_world_to_ndc(at);
         if any(abs(ndc.xy) > vec2(1.0)) || ndc.z <= 0.0 {
@@ -112,7 +112,10 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let uv_b = mat2x2(vec2(0.8, -0.6), vec2(0.6, 0.8)) * world * 0.43
         + time * vec2(-0.0072, 0.0108);
     let wave_a = textureSample(ripples, ripple_sampler, uv_a).xyz;
-    let wave_b = textureSample(ripples, ripple_sampler, uv_b).xyz;
+    var wave_b = vec3(0.5, 0.5, 1.0);
+    if map_origin.w > 0.5 {
+        wave_b = textureSample(ripples, ripple_sampler, uv_b).xyz;
+    }
     let coverage = smoothstep(0.01, 0.09, depth);
     let water_depth = depth * select(2.4, 1.0, sea);
     let shallow = exp(-water_depth * 0.62);
@@ -134,7 +137,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         color = mix(color, vec3(0.6, 0.72, 0.84), reflection * 0.45);
     }
     var alpha = mix(0.985, 0.42, shallow) * smoothstep(0.0, 0.1, depth + 0.05);
-    if sea {
+    if sea && map_origin.w > 0.5 {
         let ripple = 0.045 * sin(time * 1.4 + world.x * 0.7 + world.y * 0.5);
         let edge = 1.0 - smoothstep(0.06, 0.5, depth + (coast - 0.5) * 0.24 + ripple);
         let flecks = smoothstep(0.78, 0.96, crest) * (1.0 - smoothstep(0.4, 2.2, depth)) * 0.35;
@@ -149,7 +152,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let wave = wave_a + wave_b - vec3(1.0);
     let slope = wave.xy * select(0.7, 0.26, channel);
     var pbr = pbr_input_from_standard_material(vertex, front);
-    pbr.material.base_color = vec4(color, select(alpha * coverage, 1.0, channel));
+    pbr.material.base_color = vec4(color, alpha * coverage);
     pbr.N = normalize(vec3(slope.x, wave.z, slope.y));
     var lit = apply_pbr_lighting(pbr);
     if traced_reflections && !channel {

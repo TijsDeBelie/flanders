@@ -329,9 +329,9 @@ fn texture_names(path: &Path) -> Result<Vec<String>, String> {
 fn resolution(quality: Quality, graphics: &Graphics) -> Option<u32> {
     match quality {
         _ if graphics.software => None,
-        Quality::High => Some(1024),
+        Quality::Medium | Quality::High => Some(1024),
         Quality::Ultra => Some(2048),
-        Quality::Low | Quality::Medium => None,
+        Quality::Low => None,
     }
 }
 

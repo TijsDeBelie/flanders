@@ -20,10 +20,7 @@ use crate::{
     session::Session,
 };
 
-const RADIUS: f32 = 115.0;
-const CELL: f32 = 1.25;
 const MASK_CELL: f32 = 16.0;
-const MAX_TUFTS: usize = 9_000;
 
 #[derive(Clone, Copy)]
 struct Mask {
@@ -163,6 +160,7 @@ impl Plugin for GrassPlugin {
 #[derive(Default)]
 struct GrassPatch {
     focus: Option<Vec2>,
+    quality: Option<crate::graphics::Quality>,
     entity: Option<Entity>,
     live_clearance: Option<Clearance>,
     landscape: Option<(u32, u32)>,
@@ -171,6 +169,7 @@ struct GrassPatch {
 fn draw_grass(
     mut commands: Commands,
     graphics: Res<Graphics>,
+    quality: Res<crate::graphics::Quality>,
     scene: Res<WorldScene>,
     session: Option<NonSend<Session>>,
     camera: Single<&Orbit>,
@@ -182,6 +181,7 @@ fn draw_grass(
     if graphics.software {
         return;
     }
+    let (radius, _, _) = quality.grass_budget();
     if session
         .as_ref()
         .is_some_and(|session| atmosphere::snow(session.world().tick()) > 0.4)
@@ -198,10 +198,11 @@ fn draw_grass(
         (world.terrain_version(), world.building_count())
     });
     if !scene.is_changed()
+        && patch.quality == Some(*quality)
         && landscape == patch.landscape
         && patch
             .focus
-            .is_some_and(|old| old.distance_squared(focus) < (RADIUS * 0.2).powi(2))
+            .is_some_and(|old| old.distance_squared(focus) < (radius * 0.2).powi(2))
     {
         return;
     }
@@ -212,11 +213,12 @@ fn draw_grass(
         patch.landscape = landscape;
     }
     patch.focus = Some(focus);
+    patch.quality = Some(*quality);
     let masks = patch
         .live_clearance
         .as_ref()
         .unwrap_or_else(|| scene.clearance());
-    let mesh = grass_mesh(&scene, focus, masks);
+    let mesh = grass_mesh(&scene, focus, masks, *quality);
     if mesh.count_vertices() == 0 {
         if let Some(entity) = patch.entity.take() {
             commands.entity(entity).despawn();
@@ -250,23 +252,34 @@ fn draw_grass(
     }
 }
 
-fn grass_mesh(scene: &WorldScene, focus: Vec2, masks: &Clearance) -> Mesh {
+fn grass_mesh(
+    scene: &WorldScene,
+    focus: Vec2,
+    masks: &Clearance,
+    quality: crate::graphics::Quality,
+) -> Mesh {
+    let (radius, max_tufts, cell_size) = quality.grass_budget();
     let ground = scene.ground();
     let origin = ground.origin();
     let focus = focus + origin;
-    let low = ((focus - Vec2::splat(RADIUS)) / CELL).floor().as_ivec2();
-    let high = ((focus + Vec2::splat(RADIUS)) / CELL).ceil().as_ivec2();
+    let low = ((focus - Vec2::splat(radius)) / cell_size)
+        .floor()
+        .as_ivec2();
+    let high = ((focus + Vec2::splat(radius)) / cell_size)
+        .ceil()
+        .as_ivec2();
     let mut positions = Vec::new();
     let mut colors = Vec::new();
     let mut anchors = Vec::new();
     let mut wind = Vec::new();
     let blades = clump();
-    'cells: for z in low.y..=high.y {
+    let mut tufts = Vec::new();
+    for z in low.y..=high.y {
         for x in low.x..=high.x {
             let random = |seed| hash(x, z, seed);
-            let point = Vec2::new(x as f32 + random(1), z as f32 + random(2)) * CELL;
+            let point = Vec2::new(x as f32 + random(1), z as f32 + random(2)) * cell_size;
             let distance = point.distance(focus);
-            if distance > RADIUS {
+            if distance > radius {
                 continue;
             }
             let drift = (point.x * 0.09 + (point.y * 0.05).sin() * 2.0).sin()
@@ -285,7 +298,7 @@ fn grass_mesh(scene: &WorldScene, focus: Vec2, masks: &Clearance) -> Mesh {
             if masks.blocked(point) {
                 continue;
             }
-            let fade = 1.0 - ((distance - RADIUS * 0.75) / (RADIUS * 0.25)).max(0.0);
+            let fade = 1.0 - ((distance - radius * 0.75) / (radius * 0.25)).max(0.0);
             let tall = (0.55 + drift * 0.45) * (0.7 + random(4) * 0.6) * fade;
             let wide = 0.8 + random(6) * 0.7;
             let angle = random(5) * std::f32::consts::TAU;
@@ -293,16 +306,20 @@ fn grass_mesh(scene: &WorldScene, focus: Vec2, masks: &Clearance) -> Mesh {
             let root = Vec3::new(local.x, height - 0.05, local.y);
             let grey = ground_color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
             let color = ground_color.lerp(Vec3::splat(grey), 0.18) * (0.9 + random(7) * 0.16);
-            for (position, shade) in &blades {
-                let part = *position * Vec3::new(wide, tall, wide);
-                positions.push((root + rotation * part).to_array());
-                colors.push((color * *shade).extend(wide).to_array());
-                anchors.push(point.to_array());
-                wind.push([position.y, angle]);
-            }
-            if positions.len() >= MAX_TUFTS * blades.len() {
-                break 'cells;
-            }
+            tufts.push((distance, point, root, rotation, color, wide, tall, angle));
+        }
+    }
+    if tufts.len() > max_tufts {
+        tufts.select_nth_unstable_by(max_tufts, |a, b| a.0.total_cmp(&b.0));
+        tufts.truncate(max_tufts);
+    }
+    for (_, point, root, rotation, color, wide, tall, angle) in tufts {
+        for (position, shade) in &blades {
+            let part = *position * Vec3::new(wide, tall, wide);
+            positions.push((root + rotation * part).to_array());
+            colors.push((color * *shade).extend(wide).to_array());
+            anchors.push(point.to_array());
+            wind.push([position.y, angle]);
         }
     }
     let normals = vec![[0.0, 1.0, 0.0]; positions.len()];

@@ -111,7 +111,7 @@ pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
 pub(crate) fn snow(tick: u64) -> f32 {
     let season = (tick % YEAR) as f32 / SEASON as f32;
     let winter = if season < 1.0 { season + 4.0 } else { season };
-    smooth(3.0, 3.15, winter) * (1.0 - smooth(3.8, 4.1, winter))
+    smooth(3.0, 3.15, winter) * (1.0 - smooth(3.8, 4.015, winter))
 }
 
 pub(crate) fn autumn(tick: u64) -> f32 {
@@ -345,8 +345,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matches_the_browser_winter_and_spring_weather() {
-        assert!((snow(0) - 0.259_259_25).abs() < 0.000_1);
+    fn winter_snow_melts_by_the_next_spring_day() {
+        assert!(snow(0) < 0.015);
+        assert_eq!(snow(DAY), 0.0);
         assert!((rain(342) - 0.722_562_1).abs() < 0.000_1);
         assert_eq!(snow(342), 0.0);
         assert_eq!(snow(7950), 1.0);

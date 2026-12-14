@@ -1,10 +1,8 @@
 //! Display quality presets.
 //!
-//! Low and Medium reproduce the browser game's presets of the same name, so the
-//! two clients can be compared side by side. High and Ultra use the native
-//! renderer's extra effects: ambient occlusion, contact shadows, a soft glow on
-//! the brightest light, sharper anti-aliasing, shadow cascades that follow the
-//! camera out to map height, and (Ultra) a gentle miniature depth of field.
+//! Low and Medium use the painted lighting and smaller geometry budgets.
+//! High and Ultra add ambient occlusion, contact shadows, bloom, adaptive
+//! exposure and shadow cascades that follow the camera out to map height.
 //!
 //! High and Ultra also leave the browser's look behind for Bevy's physically
 //! based lighting: the sky is Bevy's scattering atmosphere, the sun and moon
@@ -17,6 +15,7 @@ use std::{fs, path::PathBuf};
 
 use bevy::{
     anti_alias::{
+        contrast_adaptive_sharpening::ContrastAdaptiveSharpening,
         smaa::{Smaa, SmaaPreset},
         taa::TemporalAntiAliasing,
     },
@@ -37,8 +36,8 @@ use bevy::{
         ScreenSpaceTransmissionQuality,
     },
     post_process::{
+        auto_exposure::{AutoExposure, AutoExposurePlugin},
         bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
-        dof::{DepthOfField, DepthOfFieldMode},
     },
     prelude::*,
     render::camera::{MipBias, TemporalJitter},
@@ -107,6 +106,35 @@ impl Quality {
     fn enhanced(self) -> bool {
         matches!(self, Self::High | Self::Ultra)
     }
+
+    pub(crate) fn for_renderer(self, graphics: &Graphics) -> Self {
+        if graphics.software { Self::Low } else { self }
+    }
+
+    pub(crate) fn grass_budget(self) -> (f32, usize, f32) {
+        match self {
+            Self::Low => (60.0, 4_000, 1.25),
+            Self::Medium => (115.0, 9_000, 1.25),
+            Self::High => (160.0, 40_000 / 9, 0.95),
+            Self::Ultra => (220.0, 120_000 / 9, 0.68),
+        }
+    }
+
+    pub(crate) fn forest_detail(self) -> f32 {
+        [0.55, 0.8, 1.0, 1.45][self as usize]
+    }
+
+    pub(crate) fn terrain_detail(self) -> f32 {
+        [0.45, 0.7, 1.0, 1.25][self as usize]
+    }
+
+    pub(crate) fn reflection_steps(self) -> u32 {
+        [0, 0, 24, 40][self as usize]
+    }
+
+    pub(crate) fn particle_density(self) -> f32 {
+        [0.25, 0.5, 1.0, 2.0][self as usize]
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -151,7 +179,8 @@ pub struct GraphicsPlugin;
 
 impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<PhysicalSky>()
+        app.add_plugins(AutoExposurePlugin)
+            .init_resource::<PhysicalSky>()
             .add_systems(Startup, spawn_atmosphere)
             .add_systems(PostStartup, apply_quality)
             .add_systems(
@@ -257,11 +286,7 @@ fn apply_quality(
     mut lights: Query<(Entity, &mut DirectionalLight)>,
     mut haze: Query<&mut Visibility, With<GroundHaze>>,
 ) {
-    let quality = if graphics.software {
-        Quality::Low
-    } else {
-        *quality
-    };
+    let quality = quality.for_renderer(&graphics);
     let shadows = quality.shadow_map();
     if shadows > 0 {
         shadow_map.size = shadows;
@@ -305,6 +330,12 @@ fn apply_quality(
                 },
                 AtmosphereEnvironmentMapLight::default(),
                 Exposure { ev100: DAY_EV100 },
+                // Bevy meters the already exposed image. Bound the adjustment so
+                // a view full of sky or shade still preserves the time-of-day look.
+                AutoExposure {
+                    range: -1.0..=1.0,
+                    ..default()
+                },
                 Tonemapping::TonyMcMapface,
                 DebandDither::Enabled,
             ));
@@ -316,6 +347,7 @@ fn apply_quality(
                     GeneratedEnvironmentMapLight,
                     EnvironmentMapLight,
                     Exposure,
+                    AutoExposure,
                 )>()
                 .insert((
                     SceneExposure::from_night(0.0),
@@ -403,40 +435,34 @@ fn apply_quality(
                 )>()
                 .insert(Msaa::Sample4);
         }
-        if quality == Quality::Ultra {
-            camera.insert(DepthOfField {
-                mode: DepthOfFieldMode::Gaussian,
-                max_circle_of_confusion_diameter: 14.0,
+        if quality != Quality::Low {
+            camera.insert(ContrastAdaptiveSharpening {
+                sharpening_strength: 0.35,
                 ..default()
             });
         } else {
-            camera.remove::<DepthOfField>();
+            camera.remove::<ContrastAdaptiveSharpening>();
         }
     }
 }
 
-/// Shadow cascades and the miniature focus follow the orbit distance, so the
-/// whole town keeps its shadows from map height and close-ups stay crisp.
+/// Shadow cascades follow the orbit distance so they cover the town from map height.
 fn follow_camera(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     orbit: Option<Single<&Orbit>>,
     mut cascades: Query<&mut CascadeShadowConfig, With<DirectionalLight>>,
-    mut focus: Query<&mut DepthOfField>,
-    mut previous: Local<Option<(f32, f32, Quality)>>,
+    mut previous: Local<Option<(f32, Quality)>>,
 ) {
     let Some(orbit) = orbit else { return };
     let distance = orbit.distance();
-    let pitch = orbit.pitch();
-    let changed = previous.is_none_or(|(last, last_pitch, last_quality)| {
-        last_quality != *quality
-            || (distance / last - 1.0).abs() > 0.04
-            || (pitch - last_pitch).abs() > 0.02
+    let changed = previous.is_none_or(|(last, last_quality)| {
+        last_quality != *quality || (distance / last - 1.0).abs() > 0.04
     });
     if !changed && !quality.is_changed() {
         return;
     }
-    *previous = Some((distance, pitch, *quality));
+    *previous = Some((distance, *quality));
     if quality.enhanced() && !graphics.software {
         let config = CascadeShadowConfigBuilder {
             num_cascades: 4,
@@ -454,17 +480,6 @@ fn follow_camera(
         for mut cascade in &mut cascades {
             *cascade = config.clone();
         }
-    }
-    for mut dof in &mut focus {
-        // A sensor scaled with the focus distance keeps the blur a constant size on screen:
-        // things at twice the focus distance soften by a few pixels, like a tilt-shift photo.
-        dof.focal_distance = distance;
-        // Only looking down: towards the horizon the near ground is far closer than the focus, and a
-        // miniature blur would wash out the whole foreground.
-        let tilt = ((pitch - 0.18) / 0.3).clamp(0.0, 1.0);
-        dof.sensor_height = distance * 0.0055 * tilt * tilt * (3.0 - 2.0 * tilt) + 1e-4;
-        dof.aperture_f_stops = 1.0;
-        dof.max_depth = distance * 6.0;
     }
 }
 

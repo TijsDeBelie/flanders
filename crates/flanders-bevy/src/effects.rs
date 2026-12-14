@@ -12,10 +12,17 @@ use bevy::{
     render::render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat},
 };
 
-use crate::{scene::WorldScene, session::Session};
+use crate::{
+    graphics::Quality,
+    scene::{Graphics, WorldScene},
+    session::Session,
+};
 
 /// The way the wind blows (the browser's `WIND`): smoke leans with it.
 const WIND: Vec2 = Vec2::new(0.925_7, 0.378_7);
+const FLAME_CAPACITY: usize = 2600;
+const SMOKE_CAPACITY: usize = 1800;
+const DUST_CAPACITY: usize = 500;
 
 pub(crate) struct EffectsPlugin;
 
@@ -23,7 +30,19 @@ impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Effects>()
             .add_systems(Startup, prepare)
-            .add_systems(Update, (tag_chimneys, chimneys, burn, wounds, draw).chain());
+            .add_systems(PostStartup, apply_budget)
+            .add_systems(
+                Update,
+                (
+                    apply_budget.run_if(resource_changed::<Quality>),
+                    tag_chimneys,
+                    chimneys,
+                    burn,
+                    wounds,
+                    draw,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -57,6 +76,12 @@ impl Pool {
             live: Vec::with_capacity(capacity),
             cursor: 0,
         }
+    }
+
+    fn limit(&mut self, capacity: usize) {
+        self.capacity = capacity;
+        self.live.truncate(capacity);
+        self.cursor %= capacity;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -149,22 +174,42 @@ pub(crate) struct Effects {
     owed: Vec<f32>,
     seed: u32,
     time: f32,
+    density: f32,
 }
 
 impl Default for Effects {
     fn default() -> Self {
         Self {
-            flames: Pool::new(2600, 3.0, 0.8),
-            smoke: Pool::new(1800, 0.8, 0.4),
-            dust: Pool::new(500, -3.0, 1.4),
+            flames: Pool::new(FLAME_CAPACITY, 3.0, 0.8),
+            smoke: Pool::new(SMOKE_CAPACITY, 0.8, 0.4),
+            dust: Pool::new(DUST_CAPACITY, -3.0, 1.4),
             owed: Vec::new(),
             seed: 0x6669_7265,
             time: 0.0,
+            density: 1.0,
         }
     }
 }
 
+fn apply_budget(quality: Res<Quality>, graphics: Res<Graphics>, mut effects: ResMut<Effects>) {
+    let density = quality.for_renderer(&graphics).particle_density();
+    effects.density = density;
+    effects
+        .flames
+        .limit((FLAME_CAPACITY as f32 * density) as usize);
+    effects
+        .smoke
+        .limit((SMOKE_CAPACITY as f32 * density) as usize);
+    effects
+        .dust
+        .limit((DUST_CAPACITY as f32 * density) as usize);
+}
+
 impl Effects {
+    fn count(&self, base: usize) -> usize {
+        (base as f32 * self.density).round() as usize
+    }
+
     fn random(&mut self) -> f32 {
         self.seed = self
             .seed
@@ -177,7 +222,7 @@ impl Effects {
     /// when `big`.
     pub(crate) fn burst(&mut self, at: Vec3, big: bool) {
         let at = at + Vec3::Y * 0.3;
-        for i in 0..if big { 40 } else { 8 } {
+        for i in 0..self.count(if big { 40 } else { 8 }) {
             let a = self.random() * std::f32::consts::TAU;
             let s = 1.0 + self.random() * 4.0;
             let up = 2.0 + self.random() * 4.0;
@@ -210,15 +255,16 @@ impl Effects {
     /// thrown outward.
     pub(crate) fn slam(&mut self, ground: Vec3, reach: f32) {
         let at = ground + Vec3::Y * 0.3;
-        for i in 0..44 {
-            let a = i as f32 / 44.0 * std::f32::consts::TAU + self.random() * 0.1;
+        let ring = self.count(44);
+        for i in 0..ring {
+            let a = i as f32 / ring as f32 * std::f32::consts::TAU + self.random() * 0.1;
             let s = reach * (1.2 + self.random() * 0.8);
             let (up, life) = (0.6 + self.random() * 1.4, 0.7 + self.random() * 0.5);
             let v = Vec3::new(a.cos() * s, up, a.sin() * s);
             self.dust
                 .emit(at, v, life, 0.8, 2.6, [0.5, 0.42, 0.33], 0.8);
         }
-        for _ in 0..8 {
+        for _ in 0..self.count(8) {
             let (a, s) = (
                 self.random() * std::f32::consts::TAU,
                 2.0 + self.random() * 3.0,
@@ -233,7 +279,7 @@ impl Effects {
     /// pall of smoke over the rubble.
     pub(crate) fn collapse(&mut self, ground: Vec3, reach: f32) {
         let at = ground + Vec3::Y * 0.4;
-        for _ in 0..36 {
+        for _ in 0..self.count(36) {
             let (a, s) = (
                 self.random() * std::f32::consts::TAU,
                 reach * (0.3 + self.random() * 0.9),
@@ -248,7 +294,7 @@ impl Effects {
             self.dust
                 .emit(from, v, life, 0.9, 3.4, [0.5, 0.45, 0.38], 0.75);
         }
-        for _ in 0..14 {
+        for _ in 0..self.count(14) {
             let (a, s) = (
                 self.random() * std::f32::consts::TAU,
                 2.5 + self.random() * 4.0,
@@ -265,7 +311,7 @@ impl Effects {
                 1.0,
             );
         }
-        for _ in 0..12 {
+        for _ in 0..self.count(12) {
             let from = at
                 + Vec3::new(
                     (self.random() - 0.5) * 3.0,
@@ -287,8 +333,9 @@ impl Effects {
     pub(crate) fn horn(&mut self, ground: Vec3, reach: f32) {
         let at = ground + Vec3::Y * 1.6;
         let life = 1.1;
-        for i in 0..70 {
-            let a = i as f32 / 70.0 * std::f32::consts::TAU;
+        let ring = self.count(70);
+        for i in 0..ring {
+            let a = i as f32 / ring as f32 * std::f32::consts::TAU;
             let s = reach / life * 0.9;
             let v = Vec3::new(a.cos() * s, 0.2, a.sin() * s);
             self.flames
@@ -300,7 +347,7 @@ impl Effects {
     /// puff of grit.
     pub(crate) fn bolt_hit(&mut self, at: Vec3, from: Vec3) {
         let back = (from - at).xz().normalize_or(Vec2::X);
-        for _ in 0..6 {
+        for _ in 0..self.count(6) {
             let s = 2.0 + self.random() * 3.0;
             let side = (self.random() - 0.5) * 2.4;
             let v = Vec3::new(
@@ -319,7 +366,7 @@ impl Effects {
 
     /// Embers rising off an enraged boss (a few times a second).
     pub(crate) fn rage(&mut self, at: Vec3) {
-        for _ in 0..3 {
+        for _ in 0..self.count(3) {
             let from = at
                 + Vec3::new(
                     (self.random() - 0.5) * 1.6,
@@ -340,7 +387,7 @@ impl Effects {
     /// A blow landing on a soldier: a few specks of blood and dust at chest height (more when
     /// it kills).
     pub(crate) fn hit(&mut self, at: Vec3, killed: bool) {
-        for i in 0..if killed { 14 } else { 6 } {
+        for i in 0..self.count(if killed { 14 } else { 6 }) {
             let (a, s) = (
                 self.random() * std::f32::consts::TAU,
                 0.6 + self.random() * 1.6,
@@ -373,7 +420,7 @@ impl Effects {
     /// steam where they land.
     pub(crate) fn water(&mut self, from: Vec3, to: Vec3) {
         let (t, g) = (0.75, 3.0);
-        for _ in 0..16 {
+        for _ in 0..self.count(16) {
             let jx = (self.random() - 0.5) * 1.4;
             let jz = (self.random() - 0.5) * 1.4;
             let lift = self.random() * 0.8;
@@ -391,7 +438,7 @@ impl Effects {
                 0.85,
             );
         }
-        for _ in 0..9 {
+        for _ in 0..self.count(9) {
             let dx = (self.random() - 0.5) * 1.4;
             let dz = (self.random() - 0.5) * 1.4;
             let up = 1.2 + self.random();
@@ -437,7 +484,7 @@ fn chimneys(
     let (Some(session), Some(camera)) = (session, camera) else {
         return;
     };
-    *since += time.delta_secs();
+    *since += time.delta_secs() * effects.density;
     if *since < 0.28 || chimneys.is_empty() {
         return;
     }
@@ -596,7 +643,7 @@ fn burn(
             nearest = Some((distance, centre, radius));
         }
         let rate = if building { 70.0 } else { 24.0 + radius * 8.0 } * (150.0 / distance).min(1.0);
-        effects.owed[i] += rate * dt;
+        effects.owed[i] += rate * dt * effects.density;
         while effects.owed[i] >= 1.0 {
             effects.owed[i] -= 1.0;
             let a = effects.random() * std::f32::consts::TAU;

@@ -851,24 +851,12 @@ fn render_world(
         .spawn(&mut commands, &mut meshes, terrain.clone());
     let origin = scene.ground.origin();
     let ripples = images.add(water::normal_texture());
-    let water = water_materials.add(water::material(
-        origin,
-        ripples.clone(),
-        motion.buffer.clone(),
-        false,
-    ));
-    let channel = water_materials.add(water::material(
-        origin,
-        ripples,
-        motion.buffer.clone(),
-        true,
-    ));
+    let water = water_materials.add(water::material(origin, ripples, motion.buffer.clone()));
     let channels_in_reference = scene.reference.is_some();
     scene.ground.spawn_water(
         &mut commands,
         &mut meshes,
         water.clone(),
-        channel,
         channels_in_reference,
     );
     if let Some(deposits) = scene.deposits.take() {

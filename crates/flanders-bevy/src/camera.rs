@@ -54,16 +54,26 @@ pub struct Benchmark {
     capture: Option<PathBuf>,
     /// The view's direction when sampling began; the sweep turns on from there (keeps `--yaw`).
     start_yaw: Option<f32>,
+    still: bool,
+    focus_offset: Vec2,
 }
 
 impl Benchmark {
-    pub fn new(frames: usize, warmup: usize, capture: Option<PathBuf>) -> Self {
+    pub fn new(
+        frames: usize,
+        warmup: usize,
+        capture: Option<PathBuf>,
+        still: bool,
+        focus_offset: Vec2,
+    ) -> Self {
         Self {
             frames,
             warmup,
             samples: Vec::with_capacity(frames),
             capture,
             start_yaw: None,
+            still,
+            focus_offset,
         }
     }
 }
@@ -313,21 +323,35 @@ pub(crate) fn sample_benchmark(
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;
     };
+    if benchmark.still {
+        let centre =
+            orbit.goal.centre + Vec3::new(benchmark.focus_offset.x, 0.0, benchmark.focus_offset.y);
+        orbit.centre = centre;
+        if let Some(height) = scene.ground().height(centre.xz()) {
+            orbit.centre.y = height.max(0.0);
+        }
+        let next = orbit.transform(scene.ground());
+        if *transform != next {
+            *transform = next;
+        }
+    }
     if benchmark.warmup > 0 {
         benchmark.warmup -= 1;
         return;
     }
     benchmark.samples.push(time.delta_secs_f64() * 1000.0);
-    let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
-    let start = *benchmark.start_yaw.get_or_insert(orbit.yaw);
-    orbit.yaw = start + progress * 0.6;
-    orbit.goal.yaw = orbit.yaw;
-    // a start panel may have moved the view to what it shows
-    orbit.centre = orbit.goal.centre;
-    if let Some(height) = scene.ground().height(orbit.centre.xz()) {
-        orbit.centre.y = height.max(0.0);
+    if !benchmark.still {
+        let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
+        let start = *benchmark.start_yaw.get_or_insert(orbit.yaw);
+        orbit.yaw = start + progress * 0.6;
+        orbit.goal.yaw = orbit.yaw;
+        // A start panel may have moved the view to what it shows.
+        orbit.centre = orbit.goal.centre;
+        if let Some(height) = scene.ground().height(orbit.centre.xz()) {
+            orbit.centre.y = height.max(0.0);
+        }
+        *transform = orbit.transform(scene.ground());
     }
-    *transform = orbit.transform(scene.ground());
     if benchmark.samples.len() == benchmark.frames {
         benchmark.samples.sort_by(f64::total_cmp);
         let percentile =
