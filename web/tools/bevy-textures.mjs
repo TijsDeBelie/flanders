@@ -2,7 +2,7 @@
 // and Ultra presets lay over the painted building textures and the ground, and
 // use for the villagers' and soldiers' clothes, leather and iron.
 //
-// Usage: node web/tools/bevy-textures.mjs ASSET_DIRECTORY [1k|2k|4k]
+// Usage: node web/tools/bevy-textures.mjs ASSET_DIRECTORY [1k|2k|4k] [BUILDING_MAP_SIZE]
 //
 // Every set comes from Poly Haven (https://polyhaven.com), whose textures are
 // CC0: free to use, change and ship without attribution. The game still lists
@@ -42,9 +42,10 @@ export const TEXTURE_SETS = {
 
 const MAPS = { albedo: 'Diffuse', normal: 'nor_gl', arm: 'arm' };
 
-const [output, size = '2k', ...extra] = process.argv.slice(2);
-if (!output || !['1k', '2k', '4k'].includes(size) || extra.length) {
-  console.error('Usage: node web/tools/bevy-textures.mjs ASSET_DIRECTORY [1k|2k|4k]');
+const [output, commonSize = '2k', buildingSize = commonSize, ...extra] = process.argv.slice(2);
+const sizes = ['1k', '2k', '4k'];
+if (!output || !sizes.includes(commonSize) || !sizes.includes(buildingSize) || extra.length) {
+  console.error('Usage: node web/tools/bevy-textures.mjs ASSET_DIRECTORY [1k|2k|4k] [BUILDING_MAP_SIZE]');
   process.exit(1);
 }
 
@@ -73,6 +74,8 @@ const sources = [
 ];
 for (const [name, asset] of Object.entries(TEXTURE_SETS)) {
   const files = await (await fetch(`https://api.polyhaven.com/files/${asset}`)).json();
+  const building = !name.startsWith('ground-') && !name.startsWith('figure-');
+  const size = building ? buildingSize : commonSize;
   const directory = join(root, name);
   await mkdir(directory, { recursive: true });
   const stamp = join(directory, 'source.txt');
@@ -87,8 +90,9 @@ for (const [name, asset] of Object.entries(TEXTURE_SETS)) {
     await writeFile(stamp, `${wanted}\n`);
     console.log(`Downloaded ${asset} (${size}) as ${name}`);
   }
-  const height = files.Displacement?.[size]?.jpg;
-  if (name.startsWith('ground-') && height) {
+  const needsDepth = ['stone', 'darkstone', 'brick', 'cobble', 'tile', 'slate', 'thatch'].includes(name);
+  const height = files.Displacement?.[building ? '1k' : size]?.jpg;
+  if ((name.startsWith('ground-') || needsDepth) && height) {
     const file = join(directory, 'height.jpg');
     const available = existing.trim() === wanted && await readFile(file).then(() => true, () => false);
     if (!available) await download(height.url, file);

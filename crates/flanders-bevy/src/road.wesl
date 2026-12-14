@@ -1,4 +1,5 @@
 import flanders_bevy::surface_weather::{cloud_shade, cloud_lighting};
+import bevy_pbr::decal::clustered::apply_decals;
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
@@ -80,6 +81,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         pbr.N = normalize(bent);
     }
     pbr.material.base_color = vec4(color, alpha);
+    apply_decals(&pbr);
     var output: FragmentOutput;
     let shade = cloud_shade(at, globals.time, climate[1].y);
     output.color = main_pass_post_lighting_processing(pbr, cloud_lighting(apply_pbr_lighting(pbr), shade));

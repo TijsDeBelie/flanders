@@ -11,10 +11,12 @@
   <form>
     <label>Royal City seed <input name="seed" inputmode="numeric" pattern="[0-9]+" value="1337" required></label>
     <label>Optional Rust snapshot <input name="snapshot" type="file"></label>
+    <label>Blender parts for the native kit <input name="kit" type="file" accept=".glb"></label>
     <label>Export
       <select name="mode">
         <option value="reference">Snapshot reference scene</option>
         <option value="models">Reusable building, army and tree models</option>
+        <option value="buildings">Native building kit</option>
       </select>
     </label>
     <button>Export glTF binary</button>

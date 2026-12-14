@@ -158,8 +158,18 @@ function uvBox(g: THREE.BoxGeometry, w: number, h: number, d: number) {
   for (let f = 0; f < 6; f++) for (let v = 0; v < 4; v++) { const i = f * 4 + v; uv.setXY(i, uv.getX(i) * ext[f][0] / TILE, uv.getY(i) * ext[f][1] / TILE); }
 }
 
+/** Optional authored geometry for the native asset export. */
+export interface BuildingParts {
+  masonry(parent: THREE.Object3D, w: number, h: number, d: number, material: THREE.Material, brick: boolean): void;
+  halfTimber(parent: THREE.Object3D, w: number, h: number, d: number, panel: THREE.Material, beam: THREE.Material): void;
+  roof(parent: THREE.Object3D, length: number, halfSpan: number, rise: number, material: THREE.Material, edge: THREE.Material, finish: 'thatch' | 'tile' | 'shingle'): void;
+  door(parent: THREE.Object3D, w: number, h: number, d: number, frame: THREE.Material, iron: THREE.Material): void;
+  window(parent: THREE.Object3D, w: number, h: number, frame: THREE.Material): void;
+}
+
 class B {
   nativeCropRows = false;
+  nativeParts?: BuildingParts;
   g = new THREE.Group();
   smoke: THREE.Vector3[] = [];
   spin: THREE.Object3D[] = [];
@@ -189,6 +199,14 @@ class B {
     geo.setAttribute('color', new THREE.BufferAttribute(c, 3));
   }
   private add<T extends THREE.Object3D>(o: T, x: number, y: number, z: number) { o.position.set(x, y, z); o.traverse(c => { const m = c as THREE.Mesh; m.castShadow = true; m.receiveShadow = true; if (m.isMesh) { this.shade(m.geometry, y); if (this.roof && m.material === M().tile) m.material = roofTile(this.roof); snowOn(m.material); } }); this.g.add(o); return o; }
+  private markDecal(parent: THREE.Object3D, name: string, local: THREE.Vector3, rotation: THREE.Euler, size: THREE.Vector3) {
+    const marker = new THREE.Object3D();
+    marker.name = name;
+    marker.position.copy(local).applyQuaternion(parent.quaternion).add(parent.position);
+    marker.quaternion.setFromEuler(rotation).premultiply(parent.quaternion);
+    marker.scale.copy(size);
+    this.g.add(marker);
+  }
   /** A battery's gun (battery.ts): its timber parts in `wood`, its iron and bronze in `metal`, each tinted by its own colour, scaled by `k`, facing +x. */
   weapon(gun: boolean, wood: THREE.Material, metal: THREE.Material, x: number, y: number, z: number, k: number) {
     for (const part of batteryParts(gun)) {
@@ -202,7 +220,31 @@ class B {
     // soft edges on anything big enough to show them (see chamfer.ts); small trim stays a plain box
     const r = bevelFor(w, h, d), geo = r > 0 ? chamferBox(w, h, d, r, TILE) : new THREE.BoxGeometry(w, h, d);
     if (!r) uvBox(geo as THREE.BoxGeometry, w, h, d);
-    const m = this.add(new THREE.Mesh(geo, mat), x, y + h / 2, z); m.rotation.y = ry; return m;
+    const m = this.add(new THREE.Mesh(geo, mat), x, y + h / 2, z);
+    m.rotation.y = ry;
+    if (this.nativeParts) {
+      const family = M();
+      const masonry: THREE.Material[] = [family.stone, family.darkstone, family.brick, family.stoneMat];
+      if (mat === family.door && Math.min(w, d) < 0.3 && h > 0.7) {
+        this.nativeParts.door(m, w, h, d, family.darkwood, family.iron);
+        const sideways = w < d;
+        const outward = sideways ? Math.sign(x) || 1 : Math.sign(z) || 1;
+        const at = new THREE.Vector3(sideways ? 0.55 * outward : 0, -h / 2 + 0.04, sideways ? 0 : 0.55 * outward);
+        this.markDecal(m, 'native-decal-wear', at, new THREE.Euler(Math.PI / 2, 0, sideways ? Math.PI / 2 : 0), new THREE.Vector3(Math.max(w, d) + 0.3, 1.4, 0.33));
+      } else if (w >= 0.55 && d >= 0.55 && h >= 0.32 && masonry.includes(mat)) {
+        this.nativeParts.masonry(m, w, h, d, mat, mat === family.brick);
+        if (y < 0.25 && w > 2.5 && d > 2.5) {
+          for (const turn of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+            const aligned = Math.abs(Math.cos(turn)) > 0.5;
+            const at = new THREE.Vector3(0, -h / 2 + 0.2, (aligned ? d : w) / 2).applyAxisAngle(new THREE.Vector3(0, 1, 0), turn);
+            this.markDecal(m, 'native-decal-moss', at, new THREE.Euler(0, turn, 0), new THREE.Vector3(Math.min(7, aligned ? w : d), 0.6, 0.19));
+          }
+        }
+      } else if (w >= 1.6 && d >= 1.6 && h >= 1.4 && mat === family.timber) {
+        this.nativeParts.halfTimber(m, w, h, d, family.plaster, family.darkwood);
+      }
+    }
+    return m;
   }
   /** Gable roof: ridge along local X, w = ridge length, d = span across. It has a thick lip at the eaves, rafter tails
    *  poking out underneath and a ridge beam that sticks out past the gable ends, so it reads as a real overhanging roof. */
@@ -224,6 +266,11 @@ class B {
       for (let k = -w / 2 + 0.35; k <= w / 2 - 0.3; k += 0.8) for (const sd of [-1, 1]) { const t = new THREE.Mesh(tail, wood); t.position.set(k, -lip - 0.06, sd * (e - 0.28)); t.rotation.x = sd * 0.25; grp.add(t); }
       const ridge = new THREE.Mesh(chamferBox(w + o * 2 + 0.7, 0.2, 0.2, 0.05, TILE), wood); ridge.position.set(0, h + 0.03, 0); grp.add(ridge);
       for (const sd of [-1, 1]) { const knob = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), wood); knob.position.set(sd * (w / 2 + o + 0.38), h + 0.03, 0); grp.add(knob); }
+    }
+    if (this.nativeParts) {
+      const m = M();
+      const finish = mat === m.thatch ? 'thatch' : mat === m.tile ? 'tile' : mat === m.slate ? 'shingle' : undefined;
+      if (finish) this.nativeParts.roof(grp, w + o * 2, e, h, mat, wood, finish);
     }
     return this.add(grp, x, y, z);
   }
@@ -284,6 +331,7 @@ class B {
   sphere(r: number, mat: THREE.Material, x = 0, y = 0, z = 0) { return this.add(new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), mat), x, y, z); }
   window(x: number, y: number, z: number, ry = 0, w = 0.5, h = 0.65) {
     const m = this.add(new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.12), M().glass), x, y, z); m.rotation.y = ry;
+    this.nativeParts?.window(m, w, h, M().darkwood);
     const f = this.add(new THREE.Mesh(new THREE.BoxGeometry(w + 0.16, h + 0.16, 0.08), M().darkwood), x, y, z); f.rotation.y = ry;
     f.translateZ(-0.02);
     const sill = this.add(new THREE.Mesh(new THREE.BoxGeometry(w + 0.34, 0.08, 0.26), M().stoneMat), x, y - h / 2 - 0.12, z); sill.rotation.y = ry; sill.translateZ(0.07);
@@ -1639,13 +1687,23 @@ export class BuildingModel {
   private opts = 0;
   private variant: number;
 
-  constructor(readonly kind: number, readonly tier: number, private banner = 0x2f5fa8, readonly seed = 0, private flag?: Flag, private baked = true, private foreign: Flag[] = [], private roof = 0, readonly inWall = false, nativeCropRows = false) {
+  constructor(readonly kind: number, readonly tier: number, private banner = 0x2f5fa8, readonly seed = 0, private flag?: Flag, private baked = true, private foreign: Flag[] = [], private roof = 0, readonly inWall = false, nativeCropRows = false, private nativeParts?: BuildingParts) {
     const b = new B(tier, banner, flag, roof); b.foreign = foreign; b.inWall = inWall;
     b.nativeCropRows = nativeCropRows;
+    b.nativeParts = nativeParts;
     MODELS[kind](b);
     b.g.updateMatrixWorld(true);
     const solid: THREE.Box3[] = [], all = new THREE.Box3();
-    b.g.traverse(o => { const me = o as THREE.Mesh; if (me.isMesh) { const bb = new THREE.Box3().setFromObject(me); if (bb.max.y - bb.min.y > 0.3) solid.push(bb); } });
+    const bounds = new THREE.Box3();
+    b.g.traverse(o => {
+      if (!(o instanceof THREE.Mesh) || o.userData.kitDetail) return;
+      if (!nativeParts) bounds.setFromObject(o);
+      else {
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        bounds.copy(o.geometry.boundingBox!).applyMatrix4(o.matrixWorld);
+      }
+      if (bounds.max.y - bounds.min.y > 0.3) solid.push(bounds.clone());
+    });
     solid.forEach(x => all.union(x));
     if (all.isEmpty()) all.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 1, 1));
     this.variant = seed >= 0 ? ((seed % 4) + 4) % 4 : -1;
@@ -1719,6 +1777,7 @@ export class BuildingModel {
     for (let bit = 0; bit < OPT_BITS; bit++) {
       if (!((next >> bit) & 1) || !((redo >> bit) & 1)) continue;
       const b = new B(this.tier, this.banner, this.flag, this.roof);
+      b.nativeParts = this.nativeParts;
       addOption(b, this.kind, bit, { ...this.ctx, solid: this.roomFor(bit) });
       const g = b.g; g.userData.part = 'option'; g.userData.option = bit;
       this.seal(g, b);
@@ -1752,8 +1811,8 @@ export class BuildingModel {
   dispose() { for (const slot of this.detached) this.slots.get(slot)?.traverse(o => { (o as THREE.Mesh).geometry?.dispose(); }); this.detached.clear(); }
 }
 
-export function buildModel(kind: number, tier: number, banner = 0x2f5fa8, seed = 0, opts = 0, flag?: Flag, baked = true, foreign: Flag[] = [], roof = 0, inWall = false, nativeCropRows = false) {
-  const m = new BuildingModel(kind, tier, banner, seed, flag, baked, foreign, roof, inWall, nativeCropRows);
+export function buildModel(kind: number, tier: number, banner = 0x2f5fa8, seed = 0, opts = 0, flag?: Flag, baked = true, foreign: Flag[] = [], roof = 0, inWall = false, nativeCropRows = false, nativeParts?: BuildingParts) {
+  const m = new BuildingModel(kind, tier, banner, seed, flag, baked, foreign, roof, inWall, nativeCropRows, nativeParts);
   m.setOptions(opts);
   return m.group;
 }

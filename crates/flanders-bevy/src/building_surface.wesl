@@ -1,4 +1,5 @@
 import flanders_bevy::surface_weather::{snow_noise, cloud_shade, cloud_lighting};
+import bevy_pbr::decal::clustered::apply_decals;
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
@@ -19,11 +20,17 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     pbr.material.base_color = alpha_discard(
         pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color,
     );
+    apply_decals(&pbr);
     let snow = climate[0].w;
     let wet = climate[1].x * (1.0 - snow);
     let up = pbr.N.y;
     let ground = vertex.world_position.xz + map_origin.xy;
     var rgb = pbr.material.base_color.rgb;
+    if map_origin.w > 0.0 {
+        let stain = smoothstep(0.25, 0.74, snow_noise(ground * 1.35 + vertex.world_position.y * 0.35));
+        rgb *= vec3(1.0 + map_origin.z, 1.0, 1.0 - map_origin.z) * (1.0 - stain * map_origin.w);
+        pbr.material.perceptual_roughness = min(1.0, pbr.material.perceptual_roughness + stain * map_origin.w);
+    }
     if snow > 0.001 {
         let flecks = snow_noise(ground * 0.45) * 0.6
             + snow_noise(ground * 2.3 + vec2(7.0)) * 0.4;

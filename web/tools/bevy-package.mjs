@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { constants } from 'node:fs';
 import {
-  access, copyFile, cp, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile,
+  access, copyFile, cp, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile,
 } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { checkModelLibrary } from './bevy-model-library.mjs';
+import { checkModelLibrary, checkNativeBuildings } from './bevy-model-library.mjs';
 
 const [binary, models, archive, ...extra] = process.argv.slice(2);
 if (!binary || !models || !archive?.endsWith('.tar.gz') || extra.length) {
@@ -17,11 +17,12 @@ const output = resolve(archive);
 const name = binary.toLowerCase().endsWith('.exe') ? 'flanders-bevy.exe' : 'flanders-bevy';
 
 async function stageFile(source, target) {
+  const file = await realpath(source);
   try {
-    await link(source, target);
+    await link(file, target);
   } catch (error) {
     if (!['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOSYS'].includes(error.code)) throw error;
-    await copyFile(source, target, constants.COPYFILE_EXCL);
+    await copyFile(file, target, constants.COPYFILE_EXCL);
   }
 }
 
@@ -50,6 +51,11 @@ try {
         '',
       ].join('\n')),
     ]);
+    const nativeKit = join(dirname(resolve(models)), 'flanders-buildings.glb');
+    if (await stat(nativeKit).then(entry => entry.isFile(), () => false)) {
+      checkNativeBuildings(await readFile(nativeKit));
+      await stageFile(nativeKit, join(payload, 'assets', 'flanders-buildings.glb'));
+    }
     // Release packages update themselves (crates/flanders-bevy/src/update.rs): the release
     // workflow names the version and platform; a local package has neither and stays as it is.
     const { FLANDERS_VERSION: version, FLANDERS_PLATFORM: platform } = process.env;
@@ -62,6 +68,7 @@ try {
       if (await stat(source).then(entry => entry.isDirectory(), () => false)) {
         await cp(source, join(payload, 'assets', folder), {
           recursive: true,
+          dereference: true,
           filter: entry => !entry.endsWith('.part'),
         });
       }

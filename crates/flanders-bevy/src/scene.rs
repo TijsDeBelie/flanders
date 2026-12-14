@@ -8,6 +8,7 @@ use bevy::{
 use game_core::{World, footprint_of};
 
 use crate::{
+    graphics::Quality,
     grass::Clearance,
     ground_material::{self, GroundMaterial},
     roads::{self, PreparedRoads, RoadMaterial},
@@ -66,12 +67,22 @@ pub struct WorldScene {
 }
 
 pub const MODEL_LIBRARY: &str = "flanders-models.glb";
+pub(crate) const NATIVE_BUILDINGS: &str = "flanders-buildings.glb";
 
 #[derive(Resource)]
-pub(crate) struct PendingModels(Handle<Gltf>);
+pub(crate) struct PendingModels(Handle<Gltf>, Option<Handle<Gltf>>);
 
 #[derive(Resource)]
 pub(crate) struct ModelLibrary(pub Handle<Gltf>);
+
+#[derive(Resource)]
+pub(crate) struct NativeBuildingLibrary(pub Handle<Gltf>);
+
+#[derive(Clone, Copy, Default)]
+struct BuildingLibraries<'a> {
+    browser: Option<&'a Gltf>,
+    native: Option<&'a Gltf>,
+}
 
 #[derive(Clone, PartialEq)]
 struct BuildingArt {
@@ -89,7 +100,14 @@ struct BuildingArt {
 struct BuildingDetail {
     full: Handle<WorldAsset>,
     reduced: Handle<WorldAsset>,
+    native: Option<NativeBuildingArt>,
     switch_distance: f32,
+}
+
+struct NativeBuildingArt {
+    dense: Handle<WorldAsset>,
+    medium: Handle<WorldAsset>,
+    impostor: Option<Handle<WorldAsset>>,
 }
 
 impl BuildingDetail {
@@ -97,29 +115,73 @@ impl BuildingDetail {
         let boundary = self.switch_distance + if was_reduced { -12.0 } else { 12.0 };
         distance_squared > boundary * boundary
     }
+
+    fn select(
+        &self,
+        quality: Quality,
+        distance_squared: f32,
+        full_detail: bool,
+        current: &Handle<WorldAsset>,
+    ) -> &Handle<WorldAsset> {
+        let far = !full_detail && self.use_reduced(distance_squared, *current == self.reduced);
+        if let Some(NativeBuildingArt {
+            dense,
+            medium,
+            impostor,
+        }) = &self.native
+            && quality != Quality::Low
+        {
+            if far {
+                if let Some(card) = impostor {
+                    let boundary =
+                        self.switch_distance + if *current == *card { 86.0 } else { 110.0 };
+                    if distance_squared > boundary * boundary {
+                        return card;
+                    }
+                }
+                return &self.reduced;
+            }
+            let near: f32 = if quality == Quality::Ultra {
+                135.0
+            } else {
+                92.0
+            };
+            let boundary = near + if *current == *dense { 9.0 } else { -9.0 };
+            return if quality != Quality::Medium
+                && (full_detail || distance_squared < boundary * boundary)
+            {
+                dense
+            } else {
+                medium
+            };
+        }
+        if far { &self.reduced } else { &self.full }
+    }
 }
 
 fn update_building_detail(
     graphics: Res<Graphics>,
+    quality: Res<Quality>,
     camera: Single<&Transform, With<Camera3d>>,
     mut models: Query<(&Transform, &BuildingDetail, &mut WorldAssetRoot), Without<Camera3d>>,
     added: Query<(), Added<BuildingDetail>>,
     mut previous: Local<Option<Vec3>>,
 ) {
-    if graphics.full_building_detail
-        || (added.is_empty()
-            && previous.is_some_and(|at| at.distance_squared(camera.translation) < 4.0))
+    if !quality.is_changed()
+        && added.is_empty()
+        && previous.is_some_and(|at| at.distance_squared(camera.translation) < 4.0)
     {
         return;
     }
     *previous = Some(camera.translation);
     for (transform, detail, mut root) in &mut models {
         let distance = transform.translation.distance_squared(camera.translation);
-        let next = if detail.use_reduced(distance, root.0 == detail.reduced) {
-            &detail.reduced
-        } else {
-            &detail.full
-        };
+        let next = detail.select(
+            quality.for_renderer(&graphics),
+            distance,
+            graphics.full_building_detail,
+            &root.0,
+        );
         if root.0 != *next {
             root.0 = next.clone();
         }
@@ -191,24 +253,53 @@ impl BuildingArt {
         None
     }
 
+    fn select_native(&self, models: &Gltf) -> Option<NativeBuildingArt> {
+        let damage = u8::from(self.damaged);
+        let style = if self.joined { "-wall" } else { "" };
+        for variant in [self.variant, 0] {
+            let name = format!(
+                "building-{}-{}-{}-{variant}-{damage}{style}-kit",
+                self.kind, self.tier, self.options
+            );
+            if let (Some(dense), Some(medium)) = (
+                models.named_scenes.get(format!("{name}-0").as_str()),
+                models.named_scenes.get(format!("{name}-1").as_str()),
+            ) {
+                return Some(NativeBuildingArt {
+                    dense: dense.clone(),
+                    medium: medium.clone(),
+                    impostor: models
+                        .named_scenes
+                        .get(format!("{name}-far").as_str())
+                        .cloned(),
+                });
+            }
+        }
+        None
+    }
+
     fn spawn(
         &self,
         commands: &mut Commands,
         palette: &ScenePalette,
-        models: Option<&Gltf>,
+        libraries: BuildingLibraries,
     ) -> Entity {
         let transform = Transform::from_translation(self.position)
             .with_rotation(Quat::from_rotation_y(self.yaw));
-        if let Some((full, reduced)) = models.and_then(|models| self.select(models)) {
+        if let Some((full, reduced)) = libraries.browser.and_then(|models| self.select(models)) {
+            let native = libraries
+                .native
+                .and_then(|models| self.select_native(models));
             let mut building = commands.spawn((
                 WorldAssetRoot(full.clone()),
-                crate::building_surfaces::BuildingShell,
+                crate::building_surfaces::BuildingShell::at(self.position.xz()),
                 transform,
             ));
-            if let Some(reduced) = reduced {
+            if reduced.is_some() || native.is_some() {
                 building.insert(BuildingDetail {
+                    reduced: reduced.unwrap_or_else(|| full.clone()),
                     full,
-                    reduced,
+                    native,
                     switch_distance: (160.0 + footprint_of(self.kind, self.tier) * 5.0).min(310.0),
                 });
             }
@@ -267,7 +358,7 @@ impl BuildingViews {
         buildings: impl IntoIterator<Item = BuildingArt>,
         commands: &mut Commands,
         palette: &ScenePalette,
-        models: Option<&Gltf>,
+        libraries: BuildingLibraries,
     ) {
         let mut previous = std::mem::take(&mut self.by_location);
         for building in buildings {
@@ -281,9 +372,9 @@ impl BuildingViews {
                 Some((before, entity)) if before == building => entity,
                 Some((_, entity)) => {
                     commands.entity(entity).despawn();
-                    building.spawn(commands, palette, models)
+                    building.spawn(commands, palette, libraries)
                 }
-                None => building.spawn(commands, palette, models),
+                None => building.spawn(commands, palette, libraries),
             };
             self.by_location
                 .entry(key)
@@ -830,6 +921,7 @@ fn render_world(
     mut scene: ResMut<WorldScene>,
     graphics: Res<Graphics>,
     server: Res<AssetServer>,
+    directory: Res<crate::pbr_textures::AssetDirectory>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut building_materials: ResMut<Assets<crate::building_surfaces::BuildingMaterial>>,
@@ -946,13 +1038,18 @@ fn render_world(
         if let Some(forest) = scene.forest.take() {
             commands.insert_resource(forest);
         }
-        commands.insert_resource(PendingModels(server.load(MODEL_LIBRARY)));
+        let native = directory
+            .0
+            .join(NATIVE_BUILDINGS)
+            .is_file()
+            .then(|| server.load(NATIVE_BUILDINGS));
+        commands.insert_resource(PendingModels(server.load(MODEL_LIBRARY), native));
     } else {
         views.update(
             scene.buildings.iter().cloned(),
             &mut commands,
             &palette,
-            None,
+            BuildingLibraries::default(),
         );
     }
     commands.insert_resource(views);
@@ -985,6 +1082,23 @@ fn spawn_authored_buildings(
     mut views: ResMut<BuildingViews>,
 ) {
     let Some(pending) = pending else { return };
+    let native = match pending.1.as_ref().map(|handle| {
+        (
+            server.load_state(handle),
+            server.recursive_dependency_load_state(handle),
+        )
+    }) {
+        Some((LoadState::Loaded, RecursiveDependencyLoadState::Loaded)) => {
+            pending.1.as_ref().and_then(|handle| assets.get(handle))
+        }
+        Some((LoadState::Failed(error), _))
+        | Some((_, RecursiveDependencyLoadState::Failed(error))) => {
+            warn!("Could not load {NATIVE_BUILDINGS}: {error}");
+            None
+        }
+        Some(_) => return,
+        None => None,
+    };
     let id = pending.0.id();
     let model = match (
         server.load_state(id),
@@ -1003,11 +1117,24 @@ fn spawn_authored_buildings(
         info!("Prepared filtered mipmaps for {texture_count} model textures");
         commands.insert_resource(ModelLibrary(pending.0.clone()));
     }
+    if let Some(model) = native {
+        let textures = crate::building_textures::prepare(model, &imported_materials, &mut images);
+        info!(
+            "Loaded {} native building scenes with {textures} filtered textures",
+            model.named_scenes.len()
+        );
+        commands.insert_resource(NativeBuildingLibrary(
+            pending.1.clone().expect("native models loaded"),
+        ));
+    }
     views.update(
         scene.buildings.iter().cloned(),
         &mut commands,
         &palette,
-        model,
+        BuildingLibraries {
+            browser: model,
+            native,
+        },
     );
     commands.remove_resource::<PendingModels>();
 }
@@ -1019,6 +1146,7 @@ fn sync_live_buildings(
     mut views: ResMut<BuildingViews>,
     assets: Res<Assets<Gltf>>,
     library: Option<Res<ModelLibrary>>,
+    native_library: Option<Res<NativeBuildingLibrary>>,
     walls: Option<Res<WallViews>>,
     scene: Res<WorldScene>,
     palette: Res<ScenePalette>,
@@ -1034,8 +1162,13 @@ fn sync_live_buildings(
         scene.ground.origin(),
         walls.as_deref().map(|views| &views.joined_towers),
     );
-    let models = library.as_ref().and_then(|library| assets.get(&library.0));
-    views.update(buildings, &mut commands, &palette, models);
+    let libraries = BuildingLibraries {
+        browser: library.as_ref().and_then(|library| assets.get(&library.0)),
+        native: native_library
+            .as_ref()
+            .and_then(|library| assets.get(&library.0)),
+    };
+    views.update(buildings, &mut commands, &palette, libraries);
     views.revision = Some(session.revision());
 }
 
@@ -1093,6 +1226,7 @@ mod tests {
         let detail = BuildingDetail {
             full: Handle::default(),
             reduced: Handle::default(),
+            native: None,
             switch_distance: 180.0,
         };
         assert!(!detail.use_reduced(180.0_f32.powi(2), false));

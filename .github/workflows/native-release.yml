@@ -53,21 +53,22 @@ jobs:
         working-directory: web
       - run: npm install --no-save playwright && npx playwright install --with-deps chromium
         working-directory: web
-      - name: Export the building, army and tree library from the browser game
+      - run: sudo apt-get update && sudo apt-get install -y blender
+      - name: Bake the building kit and export the shared model library
         working-directory: web
         run: |
           npx vite --port 5173 --strictPort > vite.log 2>&1 &
           for i in $(seq 60); do curl -sf http://127.0.0.1:5173/ >/dev/null && break; sleep 2; done
-          PLAYWRIGHT_MODULE="$PWD/node_modules/playwright" node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/
-      - name: Photo textures for High and Ultra (Poly Haven, CC0)
-        run: node web/tools/bevy-textures.mjs release-assets 2k
+          export PLAYWRIGHT_MODULE="$PWD/node_modules/playwright"
+          node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/
+          blender --background --factory-startup --python-exit-code 1 --python tools/bake-building-kit.py -- "$RUNNER_TEMP/flanders-building-parts.glb"
+          node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/ --kit "$RUNNER_TEMP/flanders-building-parts.glb"
+      - name: Photo textures (Poly Haven, CC0)
+        run: node web/tools/bevy-textures.mjs release-assets 2k 4k
       - name: Ground scenery (Poly Haven, CC0)
         run: node web/tools/bevy-scatter.mjs release-assets
       - name: Bake native vegetation
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y blender
-          node web/tools/bevy-vegetation.mjs release-assets
+        run: node web/tools/bevy-vegetation.mjs release-assets
       - uses: actions/upload-artifact@v5
         with: { name: assets, path: release-assets, retention-days: 3 }
 

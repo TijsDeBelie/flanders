@@ -18,6 +18,8 @@ import { drawRowingCrew, rowingCrew } from '../src/render/boats';
 import { makeBoat } from '../src/render/field';
 import { wallTowers } from '../src/render/wallgraph';
 import { buildingSimplifier } from './bevy-building-lod';
+import { loadBuildingParts, NativeBuildingKit } from './native-building-kit';
+import { BuildingImpostors } from './bevy-building-impostor';
 
 const TERRAIN_HALF = 520;
 const STEP = 2.5;
@@ -362,6 +364,51 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
   return serializeScenes([...contents.values()]);
 }
 
+async function exportNativeBuildings(world: World, file: File) {
+  const parts = await loadBuildingParts(file);
+  const levels = [new NativeBuildingKit(parts, 0), new NativeBuildingKit(parts, 1)];
+  const impostors = new BuildingImpostors();
+  const contents = new Map<string, THREE.Scene>();
+  const add = (kind: number, tier: number, opts: number, variant: number, damaged: boolean, joined = false) => {
+    const key = buildingKey(kind, tier, opts, variant, damaged, joined);
+    for (const [level, kit] of levels.entries()) {
+      const name = `${key}-kit-${level}`;
+      if (contents.has(name)) continue;
+      const scene = new THREE.Scene();
+      scene.name = name;
+      const model = buildModel(kind, tier, 0xd4af37, variant, opts, undefined, true, [], 0, joined, true, kit);
+      if (damaged) setCharred(model, true, variant);
+      markChimneys(model);
+      scene.add(model);
+      contents.set(name, scene);
+      if (level === 1 && opts === 0 && variant === 0 && !damaged) {
+        const far = new THREE.Scene();
+        far.name = `${key}-kit-far`;
+        far.add(impostors.bake(model));
+        contents.set(far.name, far);
+      }
+    }
+  };
+  const definitions = JSON.parse(catalog()) as { id: number; maxTier: number }[];
+  // Large buildings can share the same per-instance surface variation as ordinary houses.
+  for (const { id, maxTier } of definitions) {
+    for (let tier = 0; tier <= maxTier; tier++) {
+      add(id, tier, 0, 0, false);
+      if (id === 3) add(id, tier, 0, 0, false, true);
+    }
+  }
+  const buildings = world.buildings_flat(), options = world.options_flat(), health = world.building_health();
+  for (let i = 0; i < options.length; i++) {
+    const [kind, tier, x, z] = buildings.subarray(i * 10, i * 10 + 4);
+    if (WALL_OR_GROUND.has(kind) || (!options[i] && !isDamaged(health, i))) continue;
+    const variant = Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4;
+    add(kind, tier, options[i], variant, isDamaged(health, i));
+    if (kind === 3) add(kind, tier, options[i], variant, isDamaged(health, i), true);
+  }
+  impostors.dispose();
+  return serializeScenes([...contents.values()]);
+}
+
 async function serializeScenes(scenes: THREE.Scene[]): Promise<ArrayBuffer> {
   const exporterRoot = new THREE.Group();
   for (const scene of scenes) exporterRoot.add(scene);
@@ -391,18 +438,23 @@ form.onsubmit = async event => {
   const values = new FormData(form);
   const file = values.get('snapshot');
   submit.disabled = true;
-  const models = values.get('mode') === 'models';
-  status.textContent = models ? 'Building the model library…' : 'Building the reference scene…';
+  const mode = values.get('mode');
+  const models = mode === 'models';
+  const native = mode === 'buildings';
+  status.textContent = models || native ? 'Building the model library…' : 'Building the reference scene…';
   let world: World | undefined;
   try {
     await init();
     const bytes = file instanceof File && file.size ? new Uint8Array(await file.arrayBuffer()) : undefined;
     world = bytes ? world_restore(bytes) : World.new_royal_city(BigInt(String(values.get('seed'))));
     if (!world) throw new Error('Invalid Rust snapshot');
-    const data = models ? await exportModels(world) : await exportReference(world);
+    const kit = values.get('kit');
+    if (native && (!(kit instanceof File) || !kit.size)) throw new Error('Choose the baked Blender parts');
+    const data = native && kit instanceof File ? await exportNativeBuildings(world, kit)
+      : models ? await exportModels(world) : await exportReference(world);
     const url = URL.createObjectURL(new Blob([data], { type: 'model/gltf-binary' }));
     const anchor = document.createElement('a');
-    anchor.download = models ? 'flanders-models.glb' : `flanders-${snapshotId(bytes ?? world.snapshot())}.glb`;
+    anchor.download = native ? 'flanders-buildings.glb' : models ? 'flanders-models.glb' : `flanders-${snapshotId(bytes ?? world.snapshot())}.glb`;
     anchor.href = url;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 120_000);

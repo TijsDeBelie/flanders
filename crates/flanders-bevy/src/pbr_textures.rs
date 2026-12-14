@@ -1,19 +1,19 @@
-//! Photo-scanned PBR texture sets for the High and Ultra presets.
+//! Photo-scanned PBR texture sets for Medium through Ultra.
 //!
 //! The browser paints its building textures at 256–512 pixels on a canvas.
 //! When `web/tools/bevy-textures.mjs` has put Poly Haven's CC0 sets in
-//! `assets/textures`, High swaps them in at 1024 pixels and Ultra at 2048:
+//! `assets/textures`, the building maps use 1K, 2K and 4K according to the preset:
 //! albedo, normal map and the packed occlusion/roughness/metal map, which feeds
 //! both Bevy's occlusion and metallic-roughness slots. Each set is recoloured
 //! to the average colour of the painted texture it replaces, so the village
 //! keeps its palette and gains the detail of real stone, brick and thatch.
-//! Low and Medium keep the painted textures, as the browser draws them.
+//! Low keeps the painted textures, as the browser draws them.
 //!
 //! The sources stay in main memory only; what reaches the GPU is the processed set,
 //! block-compressed (texture_compression.rs) once a compressed copy exists on disk.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -23,6 +23,7 @@ use bevy::{
     asset::{AssetEvent, LoadState, RenderAssetUsages},
     image::{CompressedImageFormats, ImageLoaderSettings, ImageSampler},
     math::Affine2,
+    pbr::ParallaxMappingMethod,
     prelude::*,
 };
 
@@ -177,6 +178,8 @@ pub(crate) struct PhotoSets {
     painted: HashMap<AssetId<Image>, usize>,
     /// Processed sets by (set, edge length).
     ready: HashMap<(usize, u32), [Handle<Image>; 3]>,
+    relief: HashMap<usize, Handle<Image>>,
+    relief_ready: HashMap<usize, Handle<Image>>,
     /// The painted textures each changed material had before.
     originals: HashMap<AssetId<BuildingMaterial>, Original>,
     applied: Option<u32>,
@@ -204,6 +207,7 @@ struct Original {
     normal: Option<Handle<Image>>,
     base: Handle<Image>,
     uv: Affine2,
+    anisotropy: f32,
 }
 
 pub(crate) struct PbrTexturesPlugin;
@@ -246,9 +250,28 @@ fn load_sets(
                 .load(format!("textures/{name}/{map}.jpg"))
         }))
     };
+    let height = |name: &str| {
+        let path = format!("textures/{name}/height.jpg");
+        directory.0.join(&path).is_file().then(|| {
+            server
+                .load_builder()
+                .with_settings(|settings: &mut ImageLoaderSettings| {
+                    settings.is_srgb = false;
+                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                })
+                .load(path)
+        })
+    };
     for (index, spec) in SETS.iter().enumerate() {
         if let Some(handles) = load(spec.name) {
             sets.loading.push((index, handles));
+            if matches!(
+                spec.name,
+                "stone" | "darkstone" | "brick" | "cobble" | "tile" | "slate" | "thatch"
+            ) && let Some(map) = height(spec.name)
+            {
+                sets.relief.insert(index, map);
+            }
         }
     }
     let ground = crate::ground_material::PHOTO_LAYERS.map(load);
@@ -259,18 +282,7 @@ fn load_sets(
                 .clone()
                 .unwrap_or_else(|| ground[fallback[i]].clone().expect("core ground set"))
         }));
-        sets.ground_heights = crate::ground_material::PHOTO_LAYERS.map(|layer| {
-            let path = format!("textures/{layer}/height.jpg");
-            directory.0.join(&path).is_file().then(|| {
-                server
-                    .load_builder()
-                    .with_settings(|settings: &mut ImageLoaderSettings| {
-                        settings.is_srgb = false;
-                        settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
-                    })
-                    .load(path)
-            })
-        });
+        sets.ground_heights = crate::ground_material::PHOTO_LAYERS.map(height);
     }
     if !sets.loading.is_empty() {
         info!("Loading {} photo texture sets", sets.loading.len());
@@ -281,23 +293,50 @@ fn load_sets(
 /// textures that have a photo set.
 fn find_painted(
     library: Option<Res<crate::scene::ModelLibrary>>,
+    native: Option<Res<crate::scene::NativeBuildingLibrary>>,
     directory: Option<Res<AssetDirectory>>,
     gltfs: Res<Assets<Gltf>>,
     materials: Res<Assets<bevy::gltf::GltfMaterial>>,
     mut sets: ResMut<PhotoSets>,
-    mut done: Local<bool>,
+    mut done: Local<HashSet<AssetId<Gltf>>>,
 ) {
-    if *done || sets.loading.is_empty() {
+    if sets.loading.is_empty() {
         return;
     }
-    let (Some(library), Some(directory)) = (library, directory) else {
-        return;
-    };
-    let Some(gltf) = gltfs.get(&library.0) else {
-        return;
-    };
-    *done = true;
-    let names = match texture_names(&directory.0.join(crate::scene::MODEL_LIBRARY)) {
+    let Some(directory) = directory else { return };
+    for (library, path) in [
+        (
+            library.as_ref().map(|library| &library.0),
+            crate::scene::MODEL_LIBRARY,
+        ),
+        (
+            native.as_ref().map(|library| &library.0),
+            crate::scene::NATIVE_BUILDINGS,
+        ),
+    ] {
+        let Some(library) = library else { continue };
+        let Some(asset) = gltfs.get(library) else {
+            continue;
+        };
+        if !done.insert(library.id()) {
+            continue;
+        }
+        name_painted(
+            asset,
+            &directory.0.join(path),
+            &materials,
+            &mut sets.painted,
+        );
+    }
+}
+
+fn name_painted(
+    gltf: &Gltf,
+    path: &Path,
+    materials: &Assets<bevy::gltf::GltfMaterial>,
+    painted: &mut HashMap<AssetId<Image>, usize>,
+) {
+    let names = match texture_names(path) {
         Ok(names) => names,
         Err(error) => {
             warn!("Could not read the model library's texture names: {error}");
@@ -322,7 +361,7 @@ fn find_painted(
             .get(index)
             .and_then(|name| SETS.iter().position(|spec| spec.name == name))
         {
-            sets.painted.insert(texture.id(), set);
+            painted.insert(texture.id(), set);
         }
     }
 }
@@ -380,10 +419,20 @@ fn apply(
         .read()
         .any(|event| matches!(event, AssetEvent::Added { .. }));
     *pending |= new_materials;
-    let wanted = resolution(*quality, &graphics);
+    let wanted = match quality.for_renderer(&graphics) {
+        Quality::Low => None,
+        Quality::Medium => Some(1024),
+        Quality::High => Some(2048),
+        Quality::Ultra => Some(4096),
+    };
     if sets.painted.is_empty() || (!*pending && !quality.is_changed() && sets.applied == wanted) {
         return;
     }
+    let relief_steps = match quality.for_renderer(&graphics) {
+        Quality::High => Some(8),
+        Quality::Ultra => Some(24),
+        _ => None,
+    };
     if wanted.is_some()
         && sets.loading.iter().any(|(_, handles)| {
             handles.iter().any(|handle| {
@@ -396,6 +445,14 @@ fn apply(
     {
         return;
     }
+    if relief_steps.is_some()
+        && sets
+            .relief
+            .values()
+            .any(|handle| !loaded(&server, std::slice::from_ref(handle)))
+    {
+        return;
+    }
     *pending = false;
     if let Some(size) = wanted {
         let upload = Upload {
@@ -403,6 +460,9 @@ fn apply(
             compressed: formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC)),
         };
         process(&mut sets, &mut images, size, &upload);
+        if relief_steps.is_some() {
+            process_relief(&mut sets, &mut images);
+        }
     }
     let sets = &mut *sets;
     for (id, material) in materials.iter_mut() {
@@ -426,6 +486,7 @@ fn apply(
                         .clone()
                         .expect("checked above"),
                     uv: material.base.uv_transform,
+                    anisotropy: material.base.anisotropy_strength,
                 };
                 sets.originals.insert(id, original.clone());
                 original
@@ -447,6 +508,18 @@ fn apply(
                 base.occlusion_texture = Some(arm.clone());
                 base.uv_transform =
                     original.uv * Affine2::from_scale(Vec2::splat(spec.scale)) * turn;
+                if matches!(spec.name, "wood" | "darkwood") && relief_steps.is_some() {
+                    base.anisotropy_strength = 0.26;
+                }
+                if let Some(max_steps) = relief_steps {
+                    base.depth_map = sets.relief_ready.get(&original.set).cloned();
+                    base.parallax_mapping_method = ParallaxMappingMethod::Relief { max_steps };
+                    base.parallax_depth_scale = 0.037;
+                    base.max_parallax_layer_count = 12.0;
+                } else {
+                    base.depth_map = None;
+                    base.anisotropy_strength = original.anisotropy;
+                }
             }
             None => {
                 base.base_color_texture = Some(original.base.clone());
@@ -454,10 +527,38 @@ fn apply(
                 base.metallic_roughness_texture = None;
                 base.occlusion_texture = None;
                 base.uv_transform = original.uv;
+                base.depth_map = None;
+                base.anisotropy_strength = original.anisotropy;
             }
         }
     }
     sets.applied = wanted;
+}
+
+fn process_relief(sets: &mut PhotoSets, images: &mut Assets<Image>) {
+    for (&set, handle) in &sets.relief {
+        if sets.relief_ready.contains_key(&set) {
+            continue;
+        }
+        let Some(mut depth) = images.get(handle).cloned() else {
+            continue;
+        };
+        if !crate::building_textures::mipmapped_at(&mut depth, Kind::Data, 512) {
+            continue;
+        }
+        if let Some(data) = depth.data.as_mut() {
+            for rgba in data.chunks_exact_mut(4) {
+                rgba[0] = 255 - rgba[0];
+            }
+        }
+        depth.sampler = ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+            address_mode_u: bevy::image::ImageAddressMode::Repeat,
+            address_mode_v: bevy::image::ImageAddressMode::Repeat,
+            ..bevy::image::ImageSamplerDescriptor::nearest()
+        });
+        depth.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        sets.relief_ready.insert(set, images.add(depth));
+    }
 }
 
 fn loaded(server: &AssetServer, handles: &[Handle<Image>]) -> bool {
