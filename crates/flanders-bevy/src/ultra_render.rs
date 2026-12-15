@@ -40,7 +40,7 @@ mod meshlets {
     };
     use bevy::{
         mesh::{Indices, PrimitiveTopology},
-        pbr::meshlet::{
+        pbr::experimental::meshlet::{
             MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR, MeshletMesh, MeshletMesh3d,
             MeshletPlugin,
         },
