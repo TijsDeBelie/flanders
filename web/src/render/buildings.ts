@@ -3015,7 +3015,121 @@ const keep: Model = b => {
   }
 };
 // Courthouse: a hall with a columned porch, steps and a bell, the scales of justice over the door.
+function nativeCourthouse(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const width = 6.4 + tier * .60, depth = 5, base = .36, height = 3 + tier * .50;
+  const face = depth / 2, windowY = 1.65 + .175 * tier;
+  const wall = [m.wood, m.plaster, m.stone, m.stone][tier];
+  const frontWindows = [-.324, -.175, .175, .324].map(offset => width * offset);
+  b.box(width + .315, .457, depth + .317, m.darkstone, 0, -.076, 0);
+  b.box(width, .073, depth, m.cobble, 0, base - .058, 0);
+  b.box(width, height, .242, wall, 0, base, -face + .049);
+  b.piercedWall(width, height, .245, wall, 0, base, face - .079, [
+    [0, 0, 1.37, 2.19],
+    ...frontWindows.map(x => [x, windowY - base - .544, .57, 1.116] as const),
+  ]);
+  b.box(1.37, 2.19, .145, m.door, 0, base, face + .028);
+  b.box(1.73, .171, .26, tier >= 2 ? m.stoneMat : m.darkwood, 0, base + 2.185, face + .039);
+  for (const x of frontWindows) b.window(x, windowY, face - .047, 0, .56, 1.11);
+  for (const sign of [-1, 1]) {
+    const side = sign * width * .50;
+    for (const [z, length] of [[-1.865, 1.139], [-.02, 1.66], [1.849, 1.176]]) {
+      b.box(.242, height, length, wall, side, base, z);
+    }
+    for (const z of [-1.025, 1.097]) {
+      const sill = windowY - .508 - base;
+      b.box(.242, sill, .556, wall, side, base, z);
+      b.box(.242, height - sill - 1.022, .556, wall, side, base + sill + 1.022, z);
+      b.window(side - sign * .047, windowY, z, sign * Math.PI / 2, .54, 1.027);
+    }
+    if (tier <= 1) {
+      for (const z of [-2.26, -.006, 2.26]) b.box(.132, height + .07, .139, m.darkwood, side, base, z);
+      b.box(.129, .151, 4.98, m.darkwood, side, base + height - .249, 0);
+    } else {
+      b.box(.229, .117, depth + .155, m.stoneMat, side, base + .199, 0);
+      b.box(.235, .168, depth + .136, m.stoneMat, side, base + height - .188, 0);
+      for (const z of [-face + .08, face - .113]) for (let i = 0; i < Math.floor(height / .42); i++) {
+        b.rubble(side - sign * .046, base + i * .42, z, .358 + .158 * (i % 2), .401, .346, 870 + i + z);
+      }
+    }
+  }
+  b.pitchedCover(width, depth, 1.82 + tier * .285, 0, base + height, 0, .43,
+    tier === 0 ? 'thatch' : tier === 1 ? 'tile' : 'shingle', wall);
+
+  const porchWidth = width * .766, porchZ = 3.64, porchBack = 2.43, landing = base - .041;
+  const pierX = [-.45, -.15, .15, .45].map(fraction => porchWidth * fraction);
+  const archRadius = porchWidth * .115, porchSpring = base + height * .63;
+  const cap = porchSpring + archRadius + .196;
+  const masonry = tier >= 2 ? art.limestone : m.stone;
+  b.box(porchWidth, .276, 1.68, m.cobble, 0, .01, 3.10);
+  for (const [y, z, reach] of [[.016, 4.045, .79], [.121, 3.916, .64], [.215, 3.800, .49]]) {
+    b.box(porchWidth + .119, .108, reach, masonry, 0, y, z);
+  }
+  for (const x of pierX) {
+    b.box(.426, .105, .46, masonry, x, landing - .015, porchZ);
+    if (tier <= 1) {
+      b.box(.195, cap - landing - .106, .187, m.darkwood, x, landing + .089, porchZ);
+      if (x < pierX[3]) b.brace(x, cap - .64, x + .32, cap - .105, porchZ, .115, m.wood);
+      if (x > pierX[0]) b.brace(x, cap - .64, x - .32, cap - .105, porchZ, .115, m.wood);
+    } else {
+      b.cyl(.146, .178, porchSpring - landing - .269, masonry, x, landing + .123, porchZ, 20);
+      b.cyl(.209, .147, .091, masonry, x, porchSpring - .147, porchZ, 18);
+      b.box(.374, .102, .36, masonry, x, porchSpring - .071, porchZ);
+    }
+  }
+  if (tier >= 2) for (let i = 0; i < pierX.length - 1; i++) {
+    const centre = .5 * (pierX[i] + pierX[i + 1]);
+    b.archSpandrel(centre, porchSpring, porchZ, archRadius + .031, porchWidth * .3,
+      cap - porchSpring, .214, m.stone);
+    b.arcadeArch(centre, porchSpring, porchZ + .036, archRadius, .248, masonry);
+  }
+  b.box(porchWidth + .29, .159, .215, tier >= 2 ? masonry : m.darkwood, 0, cap - .048, porchZ);
+  const run = porchZ - porchBack + .408, rise = .438;
+  const canopy = b.box(porchWidth + .411, .139, Math.hypot(run, rise),
+    tier === 0 ? m.thatch : tier === 1 ? m.tile : m.slate,
+    0, cap + .176, .5 * (porchBack + porchZ) + .022);
+  canopy.rotation.x = Math.atan2(rise, run);
+  for (let i = 0; i < 13; i++) b.box(.095, .147, .265, m.darkwood,
+    (i / 12 - .5) * (porchWidth + .237), cap - .124, porchZ + .100).rotation.x = .27;
+  for (const x of [-porchWidth * .54, porchWidth * .54]) {
+    b.underplant(x, .033, 3.52, .33, .351 + .061 * tier, 921 + x, 0xada178, false);
+    b.table(x + Math.sign(-x) * .369, 2.936, .70, .29, .43);
+    if (tier >= 2) {
+      b.cyl(.224, .155, .319, m.clay, x + Math.sign(x) * .08, .027, 3.923, 14);
+      b.cyl(.232, .229, .057, m.clay, x + Math.sign(x) * .08, .318, 3.923, 14);
+      b.underplant(x + Math.sign(x) * .08, .346, 3.923, .23, .389, 747 + x, 0xa59599);
+    }
+  }
+  // Scales hang beneath the eave on the centreline of the entrance.
+  const emblemZ = porchZ + .235, bar = cap - .123;
+  b.box(.046, .372, .054, m.castmetal, 0, bar - .231, emblemZ);
+  b.box(.61, .043, .048, m.castmetal, 0, bar + .019, emblemZ);
+  for (const x of [-.247, .247]) {
+    for (const offset of [-.077, .077]) {
+      b.brace(x, bar + .010, x + offset, bar - .213, emblemZ, .013, m.iron);
+    }
+    b.cyl(.105, .073, .040, art.rawGold, x, bar - .225, emblemZ, 14);
+  }
+
+  const turret = base + height + 1.59 + .23 * tier;
+  b.box(1.179, .138, 1.166, m.stone, 0, turret, -.249);
+  for (const x of [-.401, .401]) for (const z of [-.649, .151]) {
+    b.box(.163, .712, .168, tier >= 2 ? masonry : m.darkwood, x, turret + .117, z);
+  }
+  b.cyl(.127, .240, .321, art.rawGold, 0, turret + .258, -.249, 16);
+  b.cyl(.063, .063, .102, m.iron, 0, turret + .197, -.249, 12);
+  b.box(1.18, .109, 1.178, m.stoneMat, 0, turret + .803, -.249);
+  if (tier === 3) {
+    b.dome(.790, m.copper, 0, turret + .901, -.249, .91);
+    b.cyl(.037, .058, .335, art.rawGold, 0, turret + 1.59, -.249, 9);
+  } else b.pyramid(1.326, 1.326, .805, tier === 0 ? m.tile : m.slate, 0, turret + .901, -.249);
+  b.chimney(-width * .305, base + height + .849, -.80, 1.39, m.stone);
+  if (tier >= 1) b.flag(width * .325, base + height + 1.91 + .20 * tier, -.07, 1.76, 1.04);
+  b.tileSurface(m.stone, 1.49, 1.71);
+}
+
 const courthouse: Model = b => {
+  if (b.nativeParts) { nativeCourthouse(b); return; }
   const t = b.t, m = M(), W = 6.4 + t * 0.6, D = 5.0, h = 3.0 + t * 0.5, wm = t >= 2 ? m.stone : t >= 1 ? m.plaster : m.wood;
   b.box(W + 0.6, 0.5, D + 0.6, m.stoneMat, 0, -0.1, 0); b.box(W, h, D, wm, 0, 0.4, 0); b.gable(W, D, 1.8 + t * 0.3, t >= 1 ? m.slate : m.thatch, 0, h + 0.4, 0, 0.5);
   b.box(1.3, 2.2, 0.14, m.door, 0, 0.4, D / 2 + 0.03); b.window(-W * 0.3, 2.0, D / 2 + 0.02); b.window(W * 0.3, 2.0, D / 2 + 0.02);
