@@ -553,6 +553,35 @@ class B {
     const geo = new THREE.CylinderGeometry(r, r, len, 9); const uv = geo.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * r * 3 / TILE, uv.getY(i) * len / TILE);
     const m = this.add(new THREE.Mesh(geo, mat), x, y, z); if (axis === 'x') m.rotation.z = Math.PI / 2; else m.rotation.x = Math.PI / 2; return m;
   }
+  cutLog(length: number, radius: number, x: number, y: number, z: number, angle: number, seed: number) {
+    const m = M(), pile = new THREE.Group();
+    const barrel = new THREE.CylinderGeometry(radius * .94, radius, length, 14, 3).rotateX(Math.PI / 2);
+    const { position, uv } = barrel.attributes;
+    for (let i = 0; i < position.count; i++) {
+      const px = position.getX(i), py = position.getY(i), pz = position.getZ(i);
+      const warp = 1 + .051 * Math.sin(Math.atan2(py, px) * 5 + seed);
+      position.setXYZ(i, px * warp + pz * .012 * Math.sin(seed), py * warp, pz);
+      uv.setXY(i, uv.getX(i) * radius * Math.PI, uv.getY(i) * length / TILE);
+    }
+    barrel.computeVertexNormals();
+    pile.add(new THREE.Mesh(barrel, m.bark));
+    for (const end of [-1, 1]) {
+      const crosscut = new THREE.Group();
+      crosscut.position.z = end * (length / 2 + .002);
+      if (end < 0) crosscut.rotation.y = Math.PI;
+      crosscut.add(new THREE.Mesh(new THREE.CircleGeometry(radius * .904, 16), m.hay));
+      for (let band = 1; band <= 4; band++) {
+        const inner = radius * (.15 + band * .15);
+        const ring = new THREE.Mesh(new THREE.RingGeometry(inner, inner + radius * .026, 16), m.log);
+        ring.position.set(Math.sin(seed) * .019 * (5 - band), -.012, .0011 * band);
+        ring.scale.x = .86 + .031 * band;
+        crosscut.add(ring);
+      }
+      pile.add(crosscut);
+    }
+    pile.rotation.y = angle;
+    return this.add(pile, x, y, z);
+  }
   cyl(rt: number, rb: number, h: number, mat: THREE.Material, x = 0, y = 0, z = 0, seg = 14) {
     // the texture runs round the circumference (it used 3r, so round towers' stones were twice as wide as the walls'), a whole number of times where it can so the seam matches
     const k = Math.max(rt, rb) * 2 * Math.PI / TILE, around = k >= 1 ? Math.round(k) : k;
@@ -958,7 +987,67 @@ const tower: Model = b => {
   }
 };
 
+function nativeWoodcutter(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const face = 1.0, back = -1.60, centre = -.30, width = 3.2;
+  const floor = tier > 0 ? .18 : .055, high = 2.0 + tier * .105;
+  const wall = tier >= 2 ? m.plaster : m.wood;
+  b.box(width + .19, floor + .15, 2.71, m.darkstone, -.2, -.15, centre);
+  b.piercedWall(width, high, .23, wall, -.2, floor, face - .115, [[.20, 0, .87, 1.51], [-.91, .86, .47, .56]]);
+  b.box(width, high, .23, wall, -.2, floor, back + .115);
+  for (const side of [-1, 1]) {
+    const x = -.2 + side * 1.50;
+    b.box(.23, high, 2.17, wall, x, floor, centre);
+    b.box(.18, high + .07, .19, m.darkwood, x, floor - .04, face -.034);
+    b.brace(x, floor + .26, x - side * .43, floor + high - .14, face - .018, .112, m.wood);
+    b.box(.14, .14, 2.61, m.darkwood, x, floor + high - .12, centre);
+  }
+  b.box(3.00, .074, 2.39, m.wood, -.20, floor - .07, centre);
+  b.window(-1.11, floor + 1.14, face - .13, 0, .34, .44);
+  b.box(.83, 1.45, .103, m.door, 0, floor + .02, face - .095).material = m.darkwood;
+  b.box(1.09, .11, .33, m.wood, .02, floor - .06, face + .04);
+  b.pitchedCover(width, 2.60, 1.20 + tier * .19, -.20, floor + high, centre, .38,
+    tier === 0 ? 'thatch' : tier >= 3 ? 'shingle' : 'tile', wall);
+  if (tier >= 2) {
+    b.chimney(.80, floor + high + .35, -.81, 1.51, m.darkstone);
+    b.box(.72, .11, .71, m.stone, .80, floor + high + 1.78, -.81);
+  }
+  // Stack supported by timber dogs, with the cut ends visible from the path.
+  const stackX = 2.30, stackZ = -.68;
+  for (const x of [1.73, 2.82]) b.box(.11, .15, 1.93, m.darkwood, x, -.01, stackZ);
+  for (let row = 0; row < 3; row++) for (let i = 0; i < 3 - row; i++) {
+    const seed = i + row * 4;
+    const x = stackX + (i + row * .5 - 1) * .43;
+    const radius = .211 + .024 * Math.sin(seed * 3.1);
+    b.cutLog(1.58 + .14 * Math.sin(seed * 6.01), radius, x,
+      .34 + row * .343, stackZ + .09 * Math.cos(seed * 4.12), .032 * Math.sin(seed * 4.17), seed);
+  }
+  if (tier >= 1) {
+    for (const x of [1.57, 3.15]) for (const z of [-1.57, .25]) b.box(.118, 1.89, .125, m.darkwood, x, .01, z);
+    b.box(1.88, .10, 2.07, tier >= 3 ? m.slate : m.wood, stackX, 1.99, stackZ).rotation.z = -.13;
+    b.brace(3.12, 1.46, 2.71, 1.89, .25, .079, m.wood);
+    b.brace(1.61, 1.49, 1.99, 1.95, .25, .079, m.wood);
+  }
+  b.cyl(.285, .389, .47, m.bark, -2.13, .015, 1.52, 18);
+  b.cyl(.274, .276, .018, m.log, -2.13, .475, 1.52, 18);
+  b.box(.051, .64, .051, m.wood, -2.12, .48, 1.50).rotation.z = -.365;
+  b.box(.20, .116, .072, m.castmetal, -2.03, .485, 1.50).rotation.z = -.33;
+  for (const [i, x] of [-2.64, -2.47, -1.84, -1.64].entries()) {
+    b.cutLog(.36 + i * .027, .068 + i * .008, x, .11, 1.83 + .08 * (i % 3), 1.35 + i * .43, 40 + i);
+  }
+  if (tier === 3) {
+    b.table(-1.40, -1.86, 1.24, .45, .68);
+    for (let i = 0; i < 4; i++) b.box(.93, .067, .41, m.wood, -1.38 + .02 * (i % 2), .75 + i * .068, -1.85);
+  }
+  b.box(1.16, .048, .56, art.gravel, .02, -.027, face + .38);
+  for (let i = 0; i < (b.nativeParts?.level === 0 ? 8 : 4); i++) {
+    const x = -2.73 + .24 * i, z = 1.99 + .22 * Math.sin(i * 5.18);
+    b.underplant(x, .023, z, .13, .14, 591 + i, 0x9b8658, true);
+  }
+}
+
 const woodcutter: Model = b => {
+  if (b.nativeParts) { nativeWoodcutter(b); return; }
   const t = b.t, m = M();
   b.box(3.2, 2, 2.6, t >= 1 ? m.timber : m.wood, -0.2, 0, -0.3); b.gable(3.2, 2.6, 1.3 + t * 0.2, t >= 1 ? m.tile : m.thatch, -0.2, 2, -0.3, 0.35);
   b.box(0.8, 1.4, 0.12, m.door, 0, 0, 1.03);
