@@ -3343,7 +3343,109 @@ const courthouse: Model = b => {
 };
 // Library: a scriptorium (a long timber hall with a reading porch) that grows into a stone library with tall windows, then a bell tower, and at the
 // top a domed university with a gilded lantern.
+function nativeLibrary(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const width = 6 + .8 * tier, depth = 4.6 + .3 * tier, height = 2.8 + .6 * tier;
+  const floor = .286, front = depth * .50, side = width * .50;
+  const wall = tier >= 1 ? m.stone : m.plaster;
+  const head = floor + 1.94 + .18 * tier, sill = floor + .672;
+  const radius = .353 + .031 * tier, surround = radius * 2 + .242;
+  const bays = [-.34, -.168, .168, .34].map(part => part * width);
+  b.box(width + .359, .357, depth + .384, m.darkstone, 0, -.067, 0);
+  b.box(width -.11, .069, depth - .072, m.wood, 0, floor - .039, 0);
+  b.box(width, height, .236, wall, 0, floor, -front + .069);
+  for (const x of [-side, side]) {
+    const openingZ = depth * .239, span = .576, end = front - .09;
+    b.box(.227, height, 2 * openingZ - span, wall, x, floor, 0);
+    for (const sign of [-1, 1]) {
+      const z = sign * openingZ, length = end - openingZ - span / 2;
+      const windowHeight = .93 + .133 * tier, centre = head - .472;
+      const lower = centre - windowHeight / 2, upper = centre + windowHeight / 2;
+      b.box(.227, height, length, wall, x, floor, sign * (end - length / 2));
+      b.box(.227, lower - floor, span, wall, x, floor, z);
+      b.box(.227, floor + height - upper, span, wall, x, upper, z);
+      b.window(x - Math.sign(x) * .057, centre, z, Math.sign(x) * Math.PI / 2, .54, windowHeight);
+      b.box(.354, .115, .704, art.limestone, x + Math.sign(x) * .039, sill - .151, z);
+    }
+  }
+  b.piercedWall(width, height, .215, wall, 0, floor, front - .086, [
+    [0, 0, 1.27, 2.193],
+    ...bays.map(x => [x, sill - floor, surround, head + radius + .165 - sill] as const),
+  ]);
+  b.box(1.27, 2.193, .146, m.door, 0, floor, front + .030);
+  b.box(1.552, .129, .207, art.limestone, 0, floor + 2.169, front + .055);
+  for (const x of bays) {
+    for (const sign of [-1, 1]) b.box(.126, head - sill, .266, art.limestone,
+      x + sign * (radius + .059), sill, front - .047);
+    b.archSpandrel(x, head, front - .086, radius - .031, surround, radius + .165, .209, wall);
+    b.arcadeArch(x, head, front + .045, radius, .178, art.limestone);
+    b.box(radius * 1.933, head - sill, .023, art.chapelGlass, x, sill, front - .15);
+    b.voussoir(x, head, front - .15, .001, radius * .972, 0, Math.PI, .028, art.chapelGlass);
+    b.box(.038, head + radius - sill - .029, .042, m.lead, x, sill, front - .122);
+    for (const y of [sill + .405, sill + .80, head - .164]) {
+      b.box(radius * 1.925, .039, .038, m.lead, x, y, front - .121);
+    }
+    if (tier >= 1) for (const sign of [-1, 1]) b.box(.029, head - sill + radius * .70, .037, m.lead,
+      x + sign * radius * .44, sill, front - .119);
+    b.box(surround + .16, .089, .327, art.limestone, x, sill - .098, front + .041);
+  }
+  b.box(width + .168, .145, depth + .199, art.limestone, 0, floor + height - .089, 0);
+  b.pitchedCover(width, depth, 1.67 + .247 * tier, 0, floor + height + .075, 0, .418,
+    tier === 0 ? 'tile' : 'shingle', wall);
+
+  const landing = floor - .055, near = front + 1.15, canopy = width * .517;
+  const eave = floor + height - .285;
+  b.box(canopy + .40, .245, 1.58, m.cobble, 0, -.025, front + .59);
+  b.box(canopy + .29, .116, .405, art.limestone, 0, .03, front + 1.48);
+  for (const sign of [-1, 1]) {
+    const x = sign * canopy * .456;
+    b.box(.324, .114, .348, art.limestone, x, landing - .012, near);
+    b.box(.158, eave - landing - .055, .167, m.darkwood, x, landing + .089, near);
+    b.brace(x, eave - .49, x - sign * .419, eave - .059, near, .088, m.wood);
+    b.table(x + sign * .382, front + .432, .942, .293, .455);
+    b.underplant(x + sign * .46, .023, front + 1.042, .245, .223 + .052 * tier,
+      528 + sign, 0xaaa198, false);
+  }
+  b.box(canopy + .222, .181, .182, m.darkwood, 0, eave - .124, near);
+  b.pitchedCover(canopy, 1.38, .486 + .077 * tier, 0, eave, front + .502, .187,
+    tier <= 1 ? 'tile' : 'shingle');
+  if (tier >= 2) {
+    const towerX = side - .772, towerZ = -front + .731, towerY = floor + height + 1.45;
+    b.box(1.48, towerY, 1.47, wall, towerX, 0, towerZ);
+    b.box(1.64, .128, 1.68, art.limestone, towerX, towerY, towerZ);
+    for (const dx of [-.589, .589]) for (const dz of [-.58, .58]) {
+      b.box(.26, .918, .257, art.limestone, towerX + dx, towerY + .117, towerZ + dz);
+    }
+    b.cyl(.116, .271, .417, art.rawGold, towerX, towerY + .274, towerZ, 20);
+    b.pyramid(1.86, 1.84, 1.26, m.slate, towerX, towerY + 1.004, towerZ);
+    b.flag(towerX, towerY + 2.239, towerZ, 1.28, .71);
+  }
+  if (tier === 3) {
+    const spring = floor + height + 2.03;
+    b.cyl(1.15, 1.19, .479, art.limestone, -.53, spring, -.38, 24);
+    b.cyl(1.18, 1.189, .071, art.limestone, -.53, spring + .422, -.38, 24);
+    b.dome(1.146, m.copper, -.53, spring + .456, -.38, .98);
+    b.cyl(.116, .189, .523, art.rawGold, -.53, spring + 1.562, -.38, 12);
+  }
+  b.furnish(() => {
+    for (const x of [-1.63, 1.63]) {
+      b.table(x, .123, 1.42, .71, .813);
+      for (let i = 0; i < 3; i++) b.box(.169, .035 + .017 * i, .249,
+        i % 2 ? m.shutterRed : m.wood, x + (i - 1) * .257, .886, .107, Math.sin(i * 3.75) * .086);
+    }
+    for (const x of [-1.51, 1.51]) for (let row = 0; row < 3; row++) {
+      const y = .323 + .488 * row;
+      b.box(1.41, .071, .342, m.wood, x, y, -front + .442);
+      for (let i = 0; i < 9; i++) b.box(.106, .201 + .026 * (i % 3), .16,
+        [m.darkwood, m.shutterRed, m.shutterBlue][(i + row) % 3], x - .597 + .135 * i,
+        y + .073, -front + .45, .05 * Math.sin(i * 7.3));
+    }
+  });
+  b.tileSurface(m.stone, 1.39, 1.56);
+}
+
 const library: Model = b => {
+  if (b.nativeParts) { nativeLibrary(b); return; }
   const t = b.t, m = M(), W = 6.0 + t * 0.8, D = 4.6 + t * 0.3, h = 2.8 + t * 0.6, wm = t >= 1 ? m.stone : m.plaster;
   b.box(W + 0.6, 0.45, D + 0.6, m.stoneMat, 0, -0.1, 0);
   b.box(W, h, D, wm, 0, 0.35, 0);

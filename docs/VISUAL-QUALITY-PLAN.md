@@ -441,6 +441,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Courthouse.** A stepped public arcade with a tiled canopy, column bases and capitals, hanging scales, planters and an open rooftop belfry.
 - **Hunter’s Lodge.** Cut-log walls with recessed windows, timber-framed upper tiers, a sheltered entrance and a drying rack, with a round stair tower at the highest tier.
 - **Builders’ Yard.** A braced workshop, working scaffold with a ladder and lashings, stacked timber and masonry, and a suspended stone on a timber hoist.
+- **Library.** Tall arched reading windows, a braced porch, furnished shelves and desks, and a copper dome on a stone drum at the highest tier.
 
 ## 16. Decisions made
 
