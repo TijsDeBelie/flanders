@@ -431,6 +431,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Quarry.** Irregular cut faces and rock fragments, a braced hoist with a wound drum, dressed stock and a sheltered cutting bench.
 - **Clay Pit.** Exposed clay banks, a timber access ramp, slatted racks for drying unfired bricks and a recessed mixing trough.
 - **Brickworks.** A barrel-vaulted kiln with a soot-darkened arch, recessed coals and a hollow chimney lip, plus covered drying shelves and a brick-moulding bench.
+- **Iron Mine.** A recessed adit with dressed stone or braced timber, a stepped approach, natural ore fragments and a loaded cart on timber sleepers.
 
 ## 16. Decisions made
 

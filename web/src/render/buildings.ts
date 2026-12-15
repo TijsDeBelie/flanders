@@ -145,6 +145,8 @@ function makeLandmarkMats() {
     soil: relief(grainTile([96, 80, 57], (_u, _v, wear, grit) => 0.91 + 0.44 * wear + 0.53 * grit), 0xffffff, 2.0),
     clayBank: relief(grainTile([119, 88, 63], (u, v, wear, grit) =>
       .88 + .31 * wear + .29 * grit + .12 * wave(v * 8 + u * .36)), 0xffffff, 1.55),
+    rawIron: relief(grainTile([99, 73, 59], (u, v, wear, grit) =>
+      .88 + .35 * wear + .35 * grit + .14 * wave(u * 3 - v * 5)), 0xffffff, 2.2),
     basin,
     ember,
     sootBrick,
@@ -1556,7 +1558,104 @@ const brickworks: Model = b => {
   b.box(2.6, 1.8, 1.8, t >= 1 ? m.stone : m.wood, 2.6, 0, 1.8); b.gable(2.6, 1.8, 1, t >= 1 ? m.tile : m.thatch, 2.6, 1.8, 1.8, 0.3);
 };
 
+function nativeMinePortal(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const portal = -1.90, recess = -2.63;
+  // Keep the adit against the deposit and the centre of its approach clear.
+  b.pavedDisc(2.40, .385, art.wet, 0, -.047, -1.60, 35, .10).scale.z = .49;
+  b.pavedDisc(2.63, .041, art.soil, .0, -.018, 1.12, 39, .095).scale.z = .80;
+  b.pavedDisc(1.51, .04, art.gravel, 0, -.013, 1.60, 34, .18).scale.x = .49;
+  for (let i = 0; i < 7; i++) {
+    b.rubble(.023 * Math.sin(i * 6.7), -.046 + .046 * i, .64 - .165 * i, 1.39, .066, .185, 710 + i);
+  }
+  for (const side of [-1, 1]) {
+    b.box(.46, 1.69, .94, m.darkstone, side * 1.063, .302, recess + .17);
+    b.scarredRock(side * 1.66, -.057, portal + .08, .96, .91, 1.25, 318 + side, m.rock);
+    b.scarredRock(side * 1.89, -.069, portal + .76, .83, .67, .92, 322 + side, art.wet);
+    b.scarredRock(side * 1.48, .24, portal - .36, .86, 1.76, 1.05, 327 + side, m.rock);
+    b.scarredRock(side * 1.99, -.033, portal + 1.01, .62, .35, .91, 335 + side, m.rock);
+  }
+  b.box(1.97, 2.08, .17, m.iron, 0, .30, recess - .067);
+  b.box(1.76, .14, .88, m.darkstone, 0, 2.16, recess + .14);
+  b.box(1.96, .084, .61, m.cobble, 0, .276, portal + .135);
+  if (tier < 2) {
+    for (const side of [-1, 1]) {
+      b.rubble(side * 1.04, .23, portal, .54, .23, .53, 407 + side);
+      b.box(.294, 1.93, .38, m.darkwood, side * 1.04, .419, portal);
+      b.brace(side * 1.047, 1.51, side * .59, 2.20, portal + .142, .14, m.wood);
+      for (const y of [.51, 2.163]) b.box(.323, .112, .411, m.iron, side * 1.04, y, portal);
+    }
+    b.box(2.82, .30, .49, m.wood, 0, 2.235, portal);
+    b.box(2.65, .089, .53, m.darkwood, 0, 2.535, portal);
+  } else {
+    const spring = 1.66;
+    for (const side of [-1, 1]) {
+      b.rubble(side * 1.03, .20, portal, .59, .25, .71, 441 + side);
+      for (let i = 0; i < 5; i++) b.rubble(side * (1.02 + .028 * (i % 2)),
+        .435 + .238 * i, portal, .397 + .052 * (i % 2), .237, .53, 453 + side + i);
+      b.box(.47, .12, .56, m.stone, side * 1.025, spring - .079, portal);
+    }
+    b.arcadeArch(0, spring, portal, .84, .52);
+    b.voussoir(0, spring, portal + .251, .828, 1.115, 1.428, 1.714, .101, m.darkstone);
+  }
+  if (tier >= 1) {
+    b.pitchedCover(3.12, 1.99, .61 + .078 * tier, 0, 2.69 + .048 * tier,
+      portal - .23, .22, tier >= 2 ? 'shingle' : 'tile');
+    for (const side of [-1, 1]) {
+      b.box(.12, 1.21, .12, m.darkwood, side * 1.39, 1.49 + .048 * tier, portal + .43).rotation.x = .56;
+      b.box(.146, .17, .125, m.wood, side * 1.38, 2.60 + .048 * tier, portal + .43);
+    }
+  }
+  b.box(.084, .12, .084, m.iron, .914, 1.67, portal + .324);
+  b.box(.134, .18, .116, m.wood, .914, 1.47, portal + .364);
+  b.box(.091, .105, .021, m.straw, .914, 1.505, portal + .430);
+}
+
+function nativeIronMine(b: B) {
+  nativeMinePortal(b);
+  const m = M(), art = landmarkMats(), tier = b.t;
+  for (const [px, pz, radius, seed] of [[-2.27, 1.98, .73, 91], [-1.76, 2.78, .51, 113], [2.46, -.28, .58, 143]]) {
+    b.scarredRock(px, -.06, pz, radius * 1.69, radius * .57, radius * 1.36, seed, m.rock);
+    for (let i = 0; i < (b.nativeParts?.level === 0 ? 13 : 7); i++) {
+      const angle = i * 2.399963, r = radius * (.26 + .69 * (i % 7) / 6);
+      const size = .16 + .10 * (i % 4) + radius * .12;
+      b.scarredRock(px + r * Math.cos(angle), .022 + radius * .39 * (1 - r / radius),
+        pz + r * Math.sin(angle), size, size * .72, size * .88, seed + i, i % 4 ? art.rawIron : m.rock);
+    }
+  }
+  const x = 1.99, z = 2.02, y = .37;
+  for (const dz of [-.40, .40]) {
+    b.logH(.90, .072, m.iron, x, .238, z + dz);
+    for (const dx of [-.445, .445]) {
+      const wheel = b.cyl(.224, .224, .105, m.iron, x + dx, 0, z + dz, 14);
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.y = .238;
+      const hub = b.cyl(.101, .101, .113, m.darkwood, x + dx, 0, z + dz, 12);
+      hub.rotation.z = Math.PI / 2;
+      hub.position.y = .238;
+    }
+  }
+  b.box(.93, .16, 1.21, m.darkwood, x, .247, z);
+  for (const dx of [-.431, .431]) {
+    b.box(.091, .43, 1.19, m.wood, x + dx, y, z).rotation.z = dx * -.272;
+    for (const dz of [-.43, .43]) b.box(.115, .45, .076, m.iron, x + dx, y, z + dz).rotation.z = dx * -.272;
+  }
+  for (const dz of [-.54, .54]) b.box(.84, .40, .109, m.wood, x, y, z + dz);
+  for (let i = 0; i < 7; i++) b.scarredRock(x + Math.sin(i * 13.1) * .28,
+    y + .064, z - .40 + .13 * i, .23 + .046 * (i % 3), .16, .225, 426 + i, art.rawIron);
+  if (tier >= 1) {
+    for (const dx of [-.25, .25]) b.box(.067, .055, 1.29, m.iron, x + dx, .026, z - .96);
+    for (let i = 0; i < 5; i++) b.box(.73, .055, .105, m.darkwood, x, -.015, z - 1.55 + .285 * i);
+  }
+  if (tier >= 3) {
+    b.table(-1.92, .91, 1.05, .61, .71);
+    b.box(.43, .026, .085, m.iron, -1.92, .814, .90, .52);
+    b.scarredRock(-2.20, .806, .99, .18, .12, .18, 409, art.rawIron);
+  }
+}
+
 const mine = (gold: boolean): Model => b => {
+  if (!gold && b.nativeParts) { nativeIronMine(b); return; }
   const t = b.t, m = M();
   // The mine is the entrance only: it is placed against the deposit (see depositSnap in main.ts), whose rocks stand just behind the door.
   const post = t >= 2 ? m.stone : m.darkwood;
