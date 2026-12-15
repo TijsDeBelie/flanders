@@ -2300,7 +2300,8 @@ impl Plugin for SessionPlugin {
                 (controls, build_controls)
                     .chain()
                     .after(InputSystems)
-                    .after(crate::battle_controls::BattleInput),
+                    .after(crate::battle_controls::BattleInput)
+                    .run_if(crate::close_camera::strategy_controls),
             )
             .add_systems(FixedUpdate, step)
             .add_systems(

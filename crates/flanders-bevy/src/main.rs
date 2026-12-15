@@ -11,12 +11,14 @@ mod camera;
 mod campaign;
 mod castle_editor;
 mod character_art;
+mod close_camera;
 mod colour_grade;
 mod companies;
 mod confirm;
 mod construction;
 mod crops;
 mod deposits;
+mod door_motion;
 mod effects;
 mod figure;
 mod flag;
@@ -698,6 +700,8 @@ fn run() -> Result<(), String> {
                 travellers::TravellersPlugin,
                 perf::PerfPlugin,
                 photo::PhotoPlugin,
+                close_camera::CloseCameraPlugin,
+                door_motion::DoorMotionPlugin,
                 flag::FlagPlugin,
                 steward::StewardPlugin,
             ),

@@ -53,6 +53,7 @@ impl Plugin for BattleControlsPlugin {
                 PreUpdate,
                 input
                     .in_set(BattleInput)
+                    .run_if(crate::close_camera::strategy_controls)
                     .after(ConstructionInput)
                     .after(InputSystems),
             )

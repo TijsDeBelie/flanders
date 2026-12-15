@@ -1378,6 +1378,9 @@ impl World {
 
     fn river_surface_at(&self, x: f32, y: f32) -> f32 { terrain::river_surface_at(self.seed, &self.sites, x, y) }
 
+    /// Local standing or flowing water height for presentation and camera collision.
+    pub fn walk_water_level(&self, x: f32, y: f32) -> f32 { self.water_surface_at(x, y) }
+
     fn water_surface_at(&self, x: f32, y: f32) -> f32 { self.moat_level_at(x, y).max(self.river_surface_at(x, y)) }
 
     fn river_covers(&self, x: f32, y: f32, ground: f32) -> bool {

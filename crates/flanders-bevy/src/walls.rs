@@ -1163,3 +1163,62 @@ mod tests {
         assert_eq!(towers, [0, 5, 10]);
     }
 }
+
+/// The wall walks and the steps leading to them use the same height and width as the wall meshes.
+/// A camera on the ground only steps onto the low end of a flight.
+pub(crate) fn walk_height(
+    world: &World,
+    walls: &[game_core::WallSegment],
+    point: Vec2,
+    previous: f32,
+) -> Option<f32> {
+    let terrain = |p: Vec2| world.height_at(p.x, p.y);
+    let pieces = world.wall_pieces();
+    let (_, adjacent) = link_wall_pieces(&pieces);
+    let run_near = |p: Vec2, reach: f32| {
+        walls.iter().any(|wall| {
+            let a = Vec2::new(wall.ax, wall.ay);
+            let b = Vec2::new(wall.bx, wall.by);
+            distance_to_segment(p, a, b) <= reach
+        })
+    };
+    let mut surface: Option<f32> = None;
+    for (i, &piece) in pieces.iter().enumerate() {
+        let at = self::point(piece);
+        if piece.kind != WALL || at.distance_squared(point) > 11.0_f32.powi(2) {
+            continue;
+        }
+        let level = tier(piece);
+        let top = terrain(at) + HEIGHT[level];
+        let half = WIDTH[level]
+            * if piece.options & RAMPART != 0 {
+                0.8
+            } else {
+                0.5
+            };
+        let axis = adjacent[i].first().map_or_else(
+            || Vec2::from_angle(-f32::from(piece.rot) * std::f32::consts::FRAC_PI_4),
+            |&other| (self::point(pieces[other]) - at).normalize_or_zero(),
+        );
+        let offset = point - at;
+        let along = offset.dot(axis);
+        let across = offset.dot(axis.perp());
+        let mut height = if previous >= top - 0.42 && run_near(point, half - 0.16) {
+            Some(top)
+        } else {
+            None
+        };
+        if piece.options & STAIR != 0 && (0.32..=1.28).contains(&(across.abs() - half)) {
+            let steps = (HEIGHT[level] / 0.34).ceil();
+            if (0.39..=1.40 + steps * 0.34).contains(&along) {
+                let step = ((along - 1.4) / 0.34).floor().max(0.0);
+                let tread = (top - step * HEIGHT[level] / steps).max(terrain(point) + 0.1);
+                height = Some(tread);
+            }
+        }
+        if let Some(y) = height.filter(|y| *y <= previous + 0.48) {
+            surface = Some(surface.map_or(y, |old| old.max(y)));
+        }
+    }
+    surface
+}

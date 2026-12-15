@@ -555,6 +555,7 @@ impl Plugin for ConstructionPlugin {
             PreUpdate,
             input
                 .in_set(ConstructionInput)
+                .run_if(crate::close_camera::strategy_controls)
                 .after(HelpInput)
                 .after(InputSystems)
                 .after(UiSystems::Focus),

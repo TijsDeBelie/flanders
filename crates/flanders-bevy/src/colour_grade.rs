@@ -24,12 +24,16 @@ use bevy::{
 #[extract_app(RenderApp)]
 pub(crate) struct SceneExposure {
     pub(crate) multiplier: f32,
+    pub(crate) grain: f32,
+    pub(crate) tonemap: u32,
 }
 
 impl SceneExposure {
     pub fn from_night(night: f32) -> Self {
         Self {
             multiplier: 0.92 + 0.35 * night,
+            grain: 0.0,
+            tonemap: 1,
         }
     }
 }
@@ -105,7 +109,11 @@ struct CachedBindings {
 }
 
 fn grade(
-    view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<SceneExposure>)>,
+    view: ViewQuery<(
+        &ViewTarget,
+        &DynamicUniformIndex<SceneExposure>,
+        &SceneExposure,
+    )>,
     pipeline: Res<Pipeline>,
     pipelines: Res<PipelineCache>,
     settings: Res<ComponentUniforms<SceneExposure>>,
@@ -119,7 +127,10 @@ fn grade(
     let (Some(buffer), Some(binding)) = (uniforms.buffer(), uniforms.binding()) else {
         return;
     };
-    let (target, index) = view.into_inner();
+    let (target, index, look) = view.into_inner();
+    if look.tonemap == 0 && look.grain == 0.0 {
+        return;
+    }
     let textures = [target.main_texture_view(), target.main_texture_other_view()];
     if cache.buffer != Some(buffer.id()) {
         cache.textures = [None, None];

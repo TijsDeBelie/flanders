@@ -236,12 +236,28 @@ fn weather(
         0.0
     };
     let phase = day_phase(tick, fraction);
-    let rain = rain(tick);
+    let mut rain = rain(tick);
     state.snow = snow(tick);
     let snowfall_time = (tick % (DAY * 3)) as f32 / DAY as f32;
     state.snowfall = state.snow
         * (smooth(0.13, 0.41, snowfall_time) * (1.0 - smooth(0.8, 1.15, snowfall_time))
             + 0.66 * smooth(1.63, 1.86, snowfall_time) * (1.0 - smooth(2.08, 2.45, snowfall_time)));
+    match PHOTO_WEATHER.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => {
+            rain = 0.0;
+            state.snowfall = 0.0;
+        }
+        2 => {
+            rain = 1.0;
+            state.snowfall = 0.0;
+        }
+        3 => {
+            rain = 0.0;
+            state.snow = 1.0;
+            state.snowfall = 0.9;
+        }
+        _ => {}
+    }
     state.autumn = autumn(tick);
     let wet_rate = if rain > state.wetness { 0.35 } else { 0.02 };
     state.wetness += (rain - state.wetness) * (time.delta_secs() * wet_rate).clamp(0.0, 1.0);
@@ -266,7 +282,7 @@ fn weather(
     } = sun_at(phase);
     state.cloud_light = 1.0 - night;
     for mut grade in &mut grade {
-        *grade = SceneExposure::from_night(night);
+        grade.multiplier = SceneExposure::from_night(night).multiplier;
     }
     if physical.0 {
         // Bevy's atmosphere reddens and dims a low sun by itself, so the light stays white
@@ -339,6 +355,15 @@ fn weather(
 
 /// The hour photo mode holds the light at (photo.rs), as f32 bits; NaN when the game's clock
 /// rules.
+static PHOTO_WEATHER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn set_photo_weather(weather: Option<u8>) {
+    PHOTO_WEATHER.store(
+        weather.map_or(0, |mode| mode + 1),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 static PHOTO_PHASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7fc0_0000);
 
 pub(crate) fn set_photo_phase(phase: Option<f32>) {

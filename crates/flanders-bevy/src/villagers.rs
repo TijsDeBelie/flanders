@@ -1176,11 +1176,16 @@ pub(crate) struct Roster {
     pub(crate) follow: Option<u32>,
     /// Where the followed villager stands now (scene coordinates).
     at: Option<Vec3>,
+    yaw: f32,
     /// Where the camera was last sent: when it is moved elsewhere, the following stops.
     sent: Option<Vec3>,
 }
 
 impl Roster {
+    pub(crate) fn follow_view(&self) -> Option<(Vec3, f32)> {
+        self.at.map(|at| (at, self.yaw))
+    }
+
     pub(crate) fn following(&self) -> Option<&str> {
         let id = self.follow?;
         self.rows
@@ -1277,15 +1282,28 @@ fn walk(
         }
     }
     people.draws(world, scene.ground().origin(), &mut crowd.people);
-    roster.at = roster.follow.and_then(|id| {
+    let target = roster.follow.and_then(|id| {
         let a = people.agents.iter().find(|a| a.id == id)?;
         let at = a.at - origin;
-        Some(Vec3::new(at.x, ground.height(at)?, at.y))
+        Some((Vec3::new(at.x, ground.height(at)?, at.y), a.yaw))
     });
+    roster.at = target.map(|(at, _)| at);
+    if let Some((_, yaw)) = target {
+        roster.yaw = yaw;
+    }
 }
 
 /// The camera goes along with the followed villager; moving it yourself stops the following.
-fn follow(mut roster: ResMut<Roster>, orbit: Option<Single<&mut crate::camera::Orbit>>) {
+fn follow(
+    mut roster: ResMut<Roster>,
+    orbit: Option<Single<&mut crate::camera::Orbit>>,
+    close: Res<crate::close_camera::CloseCamera>,
+    photo: Res<crate::photo::Photo>,
+) {
+    if close.active() || photo.on {
+        roster.sent = None;
+        return;
+    }
     let Some(mut orbit) = orbit else { return };
     if roster.follow.is_none() {
         roster.sent = None;

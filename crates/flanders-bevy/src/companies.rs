@@ -557,6 +557,7 @@ impl Plugin for CompaniesPlugin {
                 PreUpdate,
                 input
                     .in_set(BattleInput)
+                    .run_if(crate::close_camera::strategy_controls)
                     .after(crate::battle_controls::input),
             )
             .add_systems(Update, (read, draw_bar, draw_plates, draw_ground).chain());

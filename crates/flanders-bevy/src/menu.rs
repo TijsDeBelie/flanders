@@ -165,7 +165,7 @@ fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
 }
 
 /// Escape opens the menu only when nothing else would take it: a panel, the help, or a building tool.
-fn escape(
+pub(crate) fn escape(
     keys: Res<ButtonInput<KeyCode>>,
     mut menu: ResMut<GameMenu>,
     construction: Option<Res<ConstructionMenu>>,
@@ -173,8 +173,10 @@ fn escape(
     session: Option<NonSend<Session>>,
     together: Option<ResMut<crate::together::Together>>,
     settings: Res<crate::settings::SettingsScreen>,
+    close: Res<crate::close_camera::CloseCamera>,
+    photo: Res<crate::photo::Photo>,
 ) {
-    if !keys.just_pressed(KeyCode::Escape) || settings.is_open() {
+    if !keys.just_pressed(KeyCode::Escape) || settings.is_open() || close.active() || photo.on {
         return;
     }
     if let Some(mut together) = together

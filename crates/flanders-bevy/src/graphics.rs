@@ -325,7 +325,11 @@ fn apply_quality(
     for camera in &cameras {
         let mut camera = commands.entity(camera);
         if sky {
-            camera.remove::<SceneExposure>().insert((
+            camera.insert((
+                SceneExposure {
+                    tonemap: 0,
+                    ..SceneExposure::from_night(0.0)
+                },
                 AtmosphereSettings {
                     // The map is a few kilometres across at most; spend the slices where the town is.
                     aerial_view_lut_max_distance: 6_000.0,

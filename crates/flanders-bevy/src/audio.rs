@@ -250,6 +250,7 @@ pub(crate) enum Sfx {
     Drip,
     Crackle,
     Thunder,
+    Door,
 }
 
 const VARIANTS: usize = 5;
@@ -422,6 +423,10 @@ fn render(sfx: Sfx, seed: u64) -> AudioSource {
             let f = 2500.0 + s.rand() * 3000.0;
             s.burst(0.02, f, 4.0, 0.05, 0.0, Filter::Band);
         }
+        Sfx::Door => {
+            s.burst(0.31, 220.0, 0.9, 0.12, 0.0, Filter::Band);
+            s.tone(173.0, 0.23, Wave::Triangle, 0.047, 0.02, Some(93.0));
+        }
         Sfx::Thunder => {
             s.burst(0.28, 220.0, 0.7, 0.48, 0.0, Filter::Low);
             s.burst(1.65, 92.0, 1.1, 0.72, 0.16, Filter::Low);
@@ -548,7 +553,7 @@ pub(crate) struct Sound {
     battle_clock: f32,
     fire_level: f32,
     ambience: Ambience,
-    queue: Vec<Sfx>,
+    queue: Vec<(Sfx, Option<Vec3>)>,
     place_queue: Vec<u8>,
     last_revision: u64,
     last_shape: Option<(u32, u32)>,
@@ -558,7 +563,13 @@ pub(crate) struct Sound {
 impl Sound {
     pub(crate) fn play(&mut self, sfx: Sfx) {
         if self.queue.len() < 12 {
-            self.queue.push(sfx);
+            self.queue.push((sfx, None));
+        }
+    }
+
+    pub(crate) fn play_at(&mut self, sfx: Sfx, at: Vec3) {
+        if self.queue.len() < 12 {
+            self.queue.push((sfx, Some(at)));
         }
     }
 
@@ -658,6 +669,7 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
         Sfx::Drip,
         Sfx::Crackle,
         Sfx::Thunder,
+        Sfx::Door,
     ];
     let effects = all
         .into_iter()
@@ -814,6 +826,7 @@ fn soundscape(
     time: Res<Time>,
     session: Option<NonSend<Session>>,
     camera: Option<Single<&Orbit>>,
+    close: Res<crate::close_camera::CloseCamera>,
     sound: Option<ResMut<Sound>>,
     mut beds: Query<(&BedSound, &mut AudioSink)>,
 ) {
@@ -848,8 +861,13 @@ fn soundscape(
     let tick = world.tick();
     let night = crate::atmosphere::sun_at(crate::atmosphere::day_phase(tick, 0.0)).night;
     let rain = crate::atmosphere::rain(tick);
-    let height = camera.distance() * 0.6;
-    let a = listen(x, z, &world.buildings_flat(), wet, height, night, rain);
+    let height = if close.active() {
+        1.7
+    } else {
+        camera.distance() * 0.6
+    };
+    let buildings = world.buildings_flat();
+    let a = listen(x, z, &buildings, wet, height, night, rain);
     sound.ambience = a;
     let battle = world.battle_active();
     let fires = world
@@ -908,7 +926,30 @@ fn soundscape(
         let jitter = 0.6 + sound.pick.next() * 0.8;
         sound.clocks[i] = jitter / rate.max(0.02);
         if rate > 0.02 {
-            sound.play(sfx);
+            let kinds: &[u8] = match sfx {
+                Sfx::Forge => &FORGE,
+                Sfx::Timber => &TIMBER,
+                Sfx::Stone => &STONE,
+                _ => &[],
+            };
+            let source = close
+                .active()
+                .then(|| {
+                    buildings
+                        .chunks_exact(10)
+                        .filter(|b| kinds.contains(&(b[0] as u8)) && b[6] == 0.0 && b[8] > 0.0)
+                        .map(|b| Vec3::new(b[2] - origin.x, b[5] + 1.05, b[3] - origin.y))
+                        .min_by(|a, b| {
+                            a.distance_squared(centre)
+                                .total_cmp(&b.distance_squared(centre))
+                        })
+                })
+                .flatten();
+            if let Some(position) = source {
+                sound.play_at(sfx, position);
+            } else {
+                sound.play(sfx);
+            }
         }
     }
     if battle && !sound.battle {
@@ -930,7 +971,7 @@ fn play_queue(mut commands: Commands, sound: Option<ResMut<Sound>>) {
     if level == 0.0 {
         return;
     }
-    for sfx in queue {
+    for (sfx, at) in queue {
         let pick = sound.pick.next();
         let Some(variants) = sound
             .effects
@@ -942,10 +983,16 @@ fn play_queue(mut commands: Commands, sound: Option<ResMut<Sound>>) {
         };
         let handle =
             variants[((pick * variants.len() as f32) as usize).min(variants.len() - 1)].clone();
-        commands.spawn((
-            AudioPlayer(handle),
-            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(level * 2.0)),
-        ));
+        let playback = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(level * 2.0));
+        if let Some(at) = at {
+            commands.spawn((
+                AudioPlayer(handle),
+                playback.with_spatial(true),
+                Transform::from_translation(at),
+            ));
+        } else {
+            commands.spawn((AudioPlayer(handle), playback));
+        }
     }
     for weight in places {
         let handle = sound.places[usize::from(weight - 1)].clone();

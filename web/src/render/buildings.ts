@@ -175,6 +175,7 @@ class B {
   spin: THREE.Object3D[] = [];
   /** Parts that swing (a drawbridge deck): kept out of the merged mesh. */
   deck: THREE.Object3D[] = [];
+  nativeGroups: THREE.Object3D[] = [];
   /** Named groups of parts that an optional upgrade may take the place of (the roof a spire replaces), each with what an upgrade needs to know about it. */
   slots = new Map<string, THREE.Group>();
   slot(name: string, info: Record<string, number | string>, build: () => void) {
@@ -226,11 +227,25 @@ class B {
       const family = M();
       const masonry: THREE.Material[] = [family.stone, family.darkstone, family.brick, family.stoneMat];
       if (mat === family.door && Math.min(w, d) < 0.3 && h > 0.7) {
-        this.nativeParts.door(m, w, h, d, family.darkwood, family.iron);
+        const frame = new THREE.Group();
+        frame.position.copy(m.position);
+        frame.quaternion.copy(m.quaternion);
+        this.g.add(frame);
+        this.nativeParts.door(frame, w, h, d, family.darkwood, family.iron);
         const sideways = w < d;
         const outward = sideways ? Math.sign(x) || 1 : Math.sign(z) || 1;
         const at = new THREE.Vector3(sideways ? 0.55 * outward : 0, -h / 2 + 0.04, sideways ? 0 : 0.55 * outward);
         this.markDecal(m, 'native-decal-wear', at, new THREE.Euler(Math.PI / 2, 0, sideways ? Math.PI / 2 : 0), new THREE.Vector3(Math.max(w, d) + 0.3, 1.4, 0.33));
+        const pivot = new THREE.Group();
+        pivot.name = 'native-door-hinge';
+        pivot.rotation.y = ry + (sideways ? Math.PI / 2 : 0) + (outward < 0 ? Math.PI : 0);
+        const offset = new THREE.Vector3(-0.5 * Math.max(w, d), 0, 0);
+        pivot.position.copy(m.position).add(offset.clone().applyQuaternion(pivot.quaternion));
+        m.position.copy(offset).negate();
+        m.rotation.y = ry - pivot.rotation.y;
+        pivot.add(m);
+        this.g.add(pivot);
+        this.nativeGroups.push(pivot);
       } else if (w >= 0.55 && d >= 0.55 && h >= 0.32 && masonry.includes(mat)) {
         this.nativeParts.masonry(m, w, h, d, mat, mat === family.brick);
         if (y < 0.25 && w > 2.5 && d > 2.5) {
@@ -245,6 +260,37 @@ class B {
       }
     }
     return m;
+  }
+  /** A hollow ground floor with an opening matching the front leaf. */
+  room(w: number, h: number, d: number, mat: THREE.Material, x: number, y: number, z: number, doorW: number, doorH: number) {
+    if (!this.nativeParts) { this.box(w, h, d, mat, x, y, z); return; }
+    const wall = 0.25;
+    for (const side of [-1, 1]) this.box(wall, h, d - 2 * wall, mat, x + side * (w - wall) / 2, y, z);
+    this.box(w, h, wall, mat, x, y, z - (d - wall) / 2);
+    const jamb = (w - doorW) / 2, front = z + (d - wall) / 2;
+    for (const side of [-1, 1]) this.box(jamb, h, wall, mat, x + side * (doorW + jamb) / 2, y, front);
+    this.box(doorW, h - doorH, wall, mat, x, y + doorH, front);
+    this.box(w - wall, 0.10, d - wall, M().cobble, x, y - 0.07, z);
+  }
+  furnish(build: () => void) {
+    if (!this.nativeParts) return;
+    const exterior = this.g, room = new THREE.Group();
+    room.name = 'native-interior';
+    this.g = room;
+    build();
+    this.g = exterior;
+    bake(room, new Set());
+    exterior.add(room);
+    this.nativeGroups.push(room);
+  }
+  table(x: number, z: number, length: number, width: number, top: number) {
+    const wood = M().darkwood;
+    this.box(length, 0.11, width, wood, x, top, z);
+    for (const dx of [-length / 2 + 0.15, length / 2 - 0.15]) {
+      for (const dz of [-width / 2 + 0.07, width / 2 - 0.07]) {
+        this.box(0.10, top, 0.10, wood, x + dx, 0, z + dz);
+      }
+    }
   }
   /** Gable roof: ridge along local X, w = ridge length, d = span across. It has a thick lip at the eaves, rafter tails
    *  poking out underneath and a ridge beam that sticks out past the gable ends, so it reads as a real overhanging roof. */
@@ -733,6 +779,16 @@ const blacksmith: Model = b => {
   b.chimney(-0.8, 3.0, -0.9, 1.8, m.darkstone); b.box(0.6, 0.55, 0.4, m.iron, 0.8, 0.45, 0.2); b.box(0.3, 0.45, 0.3, m.log, 0.8, 0, 0.2);
   b.box(1.4, 0.15, 0.7, m.wood, 1.2, 0.9, -1.1);
   b.cyl(0.4, 0.4, 0.45, m.log, 2.6, 0, 1.4, 9); b.box(0.1, 1.6, 0.1, m.darkwood, -1.9, 0, 1.9); b.box(1.0, 0.1, 0.1, m.darkwood, -1.4, 1.5, 1.9); b.box(0.5, 0.6, 0.06, m.iron, -1.4, 0.85, 1.9);
+  b.furnish(() => {
+    b.box(3.35, 0.06, 2.85, m.cobble, 0, 0, 0);
+    b.table(1.1, -0.85, 1.15, 0.55, 0.84);
+    for (const [i, x] of [0.72, 0.98, 1.25, 1.43].entries()) {
+      b.box(0.06, 0.045, 0.38, m.iron, x, 0.96, -0.84, 0.17 * i);
+    }
+    b.cyl(0.28, 0.22, 0.44, m.wood, -1.02, 0, 0.88, 10);
+    b.cyl(0.24, 0.24, 0.04, m.glass, -1.02, 0.40, 0.88, 10);
+    for (const x of [-1.40, -1.12, -0.84]) b.logH(0.53, 0.08, m.log, x, 0.15, -1.25, 'z');
+  });
 };
 
 const mint: Model = b => {
@@ -860,14 +916,14 @@ function hallWall(b: B, t: number, r: number) {
 const townhall: Model = b => {
   const t = b.t, m = M();
   if (t === 0) {
-    b.box(9, 3, 5.4, m.wood, 0, 0, 0); b.gable(9, 5.4, 3.2, m.thatch, 0, 3, 0, 0.8);
+    b.room(9, 3, 5.4, m.wood, 0, 0, 0, 1.4, 2.2); b.gable(9, 5.4, 3.2, m.thatch, 0, 3, 0, 0.8);
     b.box(1.4, 2.2, 0.15, m.door, 0, 0, 2.75); for (const x of [-3, -1.5, 1.5, 3]) b.window(x, 1.8, 2.75);
     b.smoke.push(new THREE.Vector3(2.5, 6.2, -0.5)); b.smoke.push(new THREE.Vector3(-2.5, 6.2, -0.5));
     hallWall(b, 0, 7.0);
     for (const x of [-5.3, 5.3]) b.cyl(0.7, 0.8, 0.9, m.hay, x * 0.85, 0, -3.8, 10);
     b.flag(-2.8, 6.05, 0, 3.3, 2.3);
   } else if (t === 1) {
-    b.box(9.4, 3.6, 5.6, m.timber, 0, 0, 0); b.box(9.5, 0.25, 5.7, m.darkwood, 0, 3.4, 0); b.joists(9.4, 3.2, 2.95, 9, 1); b.joists(9.4, 3.2, 2.95, 9, -1); b.gable(9.4, 5.6, 3.1, m.tile, 0, 3.6, 0, 0.7);
+    b.room(9.4, 3.6, 5.6, m.timber, 0, 0, 0, 1.4, 2.3); b.box(9.5, 0.25, 5.7, m.darkwood, 0, 3.4, 0); b.joists(9.4, 3.2, 2.95, 9, 1); b.joists(9.4, 3.2, 2.95, 9, -1); b.gable(9.4, 5.6, 3.1, m.tile, 0, 3.6, 0, 0.7);
     b.box(4, 3.1, 4.6, m.timber, 3.8, 0, 4.4); b.gable(4.6, 4, 2.4, m.tile, 3.8, 3.1, 4.4, 0.5);
     b.box(1.4, 2.3, 0.15, m.door, 0, 0, 2.85); for (const x of [-3.2, -1.6, 1.6]) { b.window(x, 2.0, 2.88); b.shutters(x, 2.0, 2.9, m.shutterBlue, 0, 0.5); }
     b.cyl(1.3, 1.4, 5.8, m.stone, -4.2, 0, 2.8, 14); b.cone(1.7, 2.7, m.slate, -4.2, 5.8, 2.8, 14);
@@ -876,7 +932,8 @@ const townhall: Model = b => {
   } else if (t === 2) {
     // Flemish cloth hall: arcaded ground floor, stepped gables, central belfry
     b.box(12, 0.5, 6.4, m.stone, 0, -0.1, 0);
-    b.box(11, 5.2, 5.4, m.flemish, 0, 0.4, -0.3);
+    b.room(11, 5.2, 5.4, m.flemish, 0, 0.4, -0.3, 1.58, 2.42);
+    if (b.nativeParts) b.box(1.58, 2.42, 0.15, m.door, 0, 0.4, 2.45);
     for (let i = 0; i < 7; i++) { const x = -4.5 + i * 1.5; b.cyl(0.26, 0.3, 3.2, m.stoneMat, x, 0.4, 2.8, 10); }
     b.box(11.2, 0.5, 1.2, m.stoneMat, 0, 3.6, 2.5); b.box(11.2, 0.3, 1.3, m.stoneMat, 0, 0.4, 2.55).visible = false;
     for (let i = 0; i < 6; i++) { const x = -3.75 + i * 1.5; b.window(x, 2.4, 2.35, 0, 0.7, 1.5); b.window(x, 4.6, 2.43, 0, 0.55, 1.0); }
@@ -1008,6 +1065,19 @@ const townhall: Model = b => {
     for (const x of [-5.6, -4.8]) b.cyl(0.35, 0.35, 0.8, m.darkwood, x, Y, Z - 2.2, 8);
     b.box(0.8, 0.7, 0.8, m.darkwood, 5.2, Y, Z - 2.0);
   }
+  if (t < 3) b.furnish(() => {
+    const height = t === 2 ? 0.40 : 0.0;
+    for (const x of [-2.4, 2.4]) {
+      b.table(x, -0.7, 2.55, 0.72, height + 0.85);
+      b.table(x, 0.05, 2.55, 0.28, height + 0.45);
+      for (const dx of [-0.91, -0.30, 0.31, 0.92]) {
+        b.cyl(0.105, 0.085, 0.16, m.clay, x + dx, height + 0.96, -0.71, 8);
+      }
+    }
+    b.box(2.0, 0.04, 0.84, m.canvas[0], 0, height + 0.037, 0.51);
+    b.box(0.72, 1.45, 0.045, m.canvas[2], 0, height + 0.91, -2.40);
+    b.box(1.05, 0.08, 0.10, m.darkwood, 0, height + 2.34, -2.40);
+  });
 };
 
 
@@ -1016,9 +1086,17 @@ const lodge: Model = b => {
   const t = b.t, m = M(), w = [4.2, 4.6, 5.0, 5.6][t], d = [3.4, 3.6, 3.8, 4.2][t];
   b.box(w + 0.3, 0.5, d + 0.3, t >= 2 ? m.stone : m.earth, 0, -0.1, 0);
   const courses = 5 + t;
-  for (let i = 0; i < courses; i++) { const y = 0.4 + i * 0.4; for (const z of [-d / 2, d / 2]) b.logH(w + 0.5, 0.21, m.log, 0, y + 0.2, z, 'x'); for (const x of [-w / 2, w / 2]) b.logH(d + 0.5, 0.21, m.log, x, y + 0.4, 0, 'z'); }
+  for (let i = 0; i < courses; i++) {
+    const y = 0.4 + i * 0.4;
+    b.logH(w + 0.5, 0.21, m.log, 0, y + 0.2, -d / 2, 'x');
+    if (b.nativeParts && y < 1.89) {
+      const side = (w + 0.5 - 0.85) / 2;
+      for (const sign of [-1, 1]) b.logH(side, 0.21, m.log, sign * (side + 0.85) / 2, y + 0.2, d / 2, 'x');
+    } else b.logH(w + 0.5, 0.21, m.log, 0, y + 0.2, d / 2, 'x');
+    for (const x of [-w / 2, w / 2]) b.logH(d + 0.5, 0.21, m.log, x, y + 0.4, 0, 'z');
+  }
   const wh = 0.4 + courses * 0.4 + 0.3;
-  b.box(w - 0.2, wh - 0.4, d - 0.2, m.darkwood, 0, 0.4, 0);
+  b.room(w - 0.2, wh - 0.4, d - 0.2, m.darkwood, 0, 0.4, 0, 0.85, 1.5);
   b.gable(w, d, 1.8 + t * 0.3, t >= 1 ? m.tile : m.thatch, 0, wh, 0, 0.55);
   b.box(0.85, 1.5, 0.12, m.door, 0, 0.4, d / 2 + 0.2); b.window(w * 0.3, 1.5, d / 2 + 0.2);
   // antlers over the door
@@ -1030,6 +1108,15 @@ const lodge: Model = b => {
   b.chimney(-w * 0.3, wh + 0.8, -d * 0.1, 1.3, m.stone);
   if (t >= 2) { b.box(1.6, 0.9, 0.12, m.darkwood, 0, wh + 0.05, d / 2 + 0.22); b.sphere(0.28, new THREE.MeshStandardMaterial({ color: 0x8a6a4a }), 0, 2.4, d / 2 + 0.4); }
   if (t === 3) { b.cyl(0.8, 0.9, 5.4, m.stone, w / 2 + 0.3, 0, -d / 2 + 0.2, 12); b.cone(1.1, 1.8, m.copper, w / 2 + 0.3, 5.4, -d / 2 + 0.2, 12); b.flag(-w * 0.2, wh + 1.4, 0, 1.8); }
+  b.furnish(() => {
+    b.table(-0.88, -0.32, 1.40, 0.65, 1.23);
+    for (const z of [-0.94, 0.26]) b.table(-0.88, z, 1.36, 0.27, 0.83);
+    for (const x of [-1.31, -0.92, -0.51]) b.cyl(0.09, 0.07, 0.14, m.clay, x, 1.34, -0.36, 8);
+    for (const x of [0.53, 1.20]) {
+      b.cyl(0.26, 0.24, 0.70, m.wood, x, 0.42, -1.06, 10);
+      for (const y of [0.55, 0.95]) b.cyl(0.265, 0.265, 0.045, m.iron, x, y, -1.06, 10);
+    }
+  });
 };
 
 // Barracks: a timber drill yard that grows into a stone fortress.
@@ -1738,7 +1825,12 @@ export class BuildingModel {
   private seal(g: THREE.Group, b: B) {
     if (this.variant >= 0) applyVariant(g, this.variant);
     g.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh && m.geometry.attributes.position && !m.geometry.attributes.color) { const n = m.geometry.attributes.position.count; m.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3)); } });
-    if (this.baked) { b.spin.forEach(mergeRotor); const animated = new Set<THREE.Object3D>(); b.spin.forEach(o => o.traverse(c => animated.add(c))); b.deck.forEach(o => o.traverse(c => animated.add(c))); bake(g, animated); }
+    if (this.baked) {
+      b.spin.forEach(mergeRotor);
+      const separate = new Set<THREE.Object3D>();
+      for (const object of [...b.spin, ...b.deck, ...b.nativeGroups]) object.traverse(child => separate.add(child));
+      bake(g, separate);
+    }
     g.userData.smoke = b.smoke; g.userData.spin = b.spin.concat(b.deck);
   }
 

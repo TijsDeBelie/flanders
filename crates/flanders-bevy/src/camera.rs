@@ -23,7 +23,12 @@ pub struct OrbitPlugin;
 impl Plugin for OrbitPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_camera)
-            .add_systems(Update, (orbit, sample_benchmark).chain());
+            .add_systems(Update, (orbit, sample_benchmark).chain())
+            .add_systems(
+                PostUpdate,
+                hide_strategy_ui
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            );
     }
 }
 
@@ -97,6 +102,10 @@ impl Orbit {
     /// Where the camera is heading.
     pub(crate) fn goal_centre(&self) -> Vec3 {
         self.goal.centre
+    }
+
+    pub(crate) fn set_view_centre(&mut self, centre: Vec3) {
+        self.centre = centre;
     }
 
     pub(crate) fn recenter(&mut self, centre: Vec3) {
@@ -216,6 +225,7 @@ fn spawn_camera(
             ..default()
         },
         orbit.transform(scene.ground()),
+        bevy::audio::SpatialListener::new(0.20),
         orbit,
     ));
 }
@@ -224,6 +234,8 @@ fn orbit(
     time: Res<Time>,
     scene: Res<WorldScene>,
     benchmark: Option<Res<Benchmark>>,
+    close: Res<crate::close_camera::CloseCamera>,
+    photo: Res<crate::photo::Photo>,
     help: Res<crate::help::HelpState>,
     menu: Res<crate::construction::ConstructionMenu>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -238,7 +250,7 @@ fn orbit(
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;
     };
-    if benchmark.is_some() {
+    if benchmark.is_some() || close.active() || photo.on {
         return;
     }
     if !(help.captures_input() || menu.captures_input()) {
@@ -285,6 +297,43 @@ fn orbit(
 /// Whether the camera eases towards its goal (on unless `--no-camera-smoothing`).
 #[derive(Resource)]
 pub struct CameraSmoothing(pub bool);
+
+#[derive(Component)]
+pub(crate) struct CameraModeUi;
+
+#[derive(Component)]
+struct HiddenStrategyUi(Visibility);
+
+fn hide_strategy_ui(
+    mut commands: Commands,
+    close: Res<crate::close_camera::CloseCamera>,
+    photo: Res<crate::photo::Photo>,
+    mut roots: Query<
+        (Entity, &mut Visibility, Option<&mut HiddenStrategyUi>),
+        (With<Node>, Without<ChildOf>, Without<CameraModeUi>),
+    >,
+) {
+    let hide = close.active() || photo.on;
+    for (entity, mut visibility, saved) in &mut roots {
+        if hide {
+            match saved {
+                Some(mut previous) if *visibility != Visibility::Hidden => previous.0 = *visibility,
+                None => {
+                    commands
+                        .entity(entity)
+                        .insert(HiddenStrategyUi(*visibility));
+                }
+                _ => {}
+            }
+            visibility.set_if_neq(Visibility::Hidden);
+        } else if let Some(previous) = saved {
+            if *visibility == Visibility::Hidden {
+                visibility.set_if_neq(previous.0);
+            }
+            commands.entity(entity).remove::<HiddenStrategyUi>();
+        }
+    }
+}
 
 pub(crate) fn sample_benchmark(
     mut commands: Commands,
