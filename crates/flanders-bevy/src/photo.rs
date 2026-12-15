@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use bevy::{
-    camera::{Camera3d, RenderTarget},
+    camera::{Camera3d, ClearColorConfig, RenderTarget},
     post_process::dof::{DepthOfField, DepthOfFieldMode},
     post_process::effect_stack::{ChromaticAberration, Vignette},
     prelude::*,
@@ -38,11 +38,25 @@ impl Plugin for PhotoPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FreeCameraPlugin)
             .init_resource::<Photo>()
+            .add_systems(Startup, window_ui_camera)
             .add_systems(
                 Update,
                 (keys, toggle, buttons, motion, focus, labels, shoot).chain(),
             );
     }
+}
+
+fn window_ui_camera(mut commands: Commands) {
+    // Keep UI layout at window size while the world camera renders into the photo image.
+    commands.spawn((
+        Camera2d,
+        Camera {
+            order: 1,
+            clear_color: ClearColorConfig::None,
+            ..default()
+        },
+        bevy::ui::IsDefaultUiCamera,
+    ));
 }
 
 #[derive(Resource, Default)]
@@ -134,6 +148,7 @@ fn toggle(
         Single<
             (
                 Entity,
+                &Camera,
                 &mut Projection,
                 Option<&mut crate::colour_grade::SceneExposure>,
             ),
@@ -149,7 +164,14 @@ fn toggle(
     let Some(game_camera) = game_camera else {
         return;
     };
-    let (game_camera, mut projection, grade) = game_camera.into_inner();
+    let (game_camera, viewport, mut projection, grade) = game_camera.into_inner();
+    if photo.on
+        && !viewport
+            .logical_viewport_size()
+            .is_some_and(|size| size.min_element() > 0.0)
+    {
+        return;
+    }
     photo.shown = photo.on;
     if !photo.on {
         for e in &bars {
@@ -206,6 +228,7 @@ fn toggle(
             BorderColor::all(EDGE),
             children![(
                 Text::new(words),
+                TextLayout::no_wrap(),
                 TextFont::from_font_size(14.0),
                 TextColor(INK),
             )],
@@ -214,6 +237,7 @@ fn toggle(
     let text = |words: &str| {
         (
             Text::new(words),
+            TextLayout::no_wrap(),
             TextFont::from_font_size(14.0),
             TextColor(INK),
         )
@@ -250,6 +274,7 @@ fn toggle(
             .with_children(|bar| {
                 bar.spawn((
                     Text::new("Photo · WASD fly · Right drag look"),
+                    TextLayout::no_wrap(),
                     TextFont::from_font_size(14.0).with_font(fonts.display.clone()),
                     TextColor(INK),
                 ));
