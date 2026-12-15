@@ -140,6 +140,8 @@ function makeLandmarkMats() {
   sootBrick.color.set(0x9b8176);
   const kilnCoal = ember.clone();
   kilnCoal.emissiveIntensity = 1.12;
+  const fireDoor = M().wood.clone();
+  fireDoor.color.set(0xa94e3d);
   return {
     gravel: relief(gravel, 0xfffff5, 1.8),
     soil: relief(grainTile([96, 80, 57], (_u, _v, wear, grit) => 0.91 + 0.44 * wear + 0.53 * grit), 0xffffff, 2.0),
@@ -155,6 +157,7 @@ function makeLandmarkMats() {
     ember,
     sootBrick,
     kilnCoal,
+    fireDoor,
     wet: new THREE.MeshStandardMaterial({ color: 0x84806b, roughness: 0.53, vertexColors: true }),
     rawGold: new THREE.MeshStandardMaterial({ color: 0xa1844a, roughness: 0.59, metalness: 0.42, vertexColors: true }),
     chapelGlass: new THREE.MeshStandardMaterial({
@@ -2258,7 +2261,89 @@ const mint: Model = b => {
 
 
 /** A fire station: a brick engine house with a big red door, a hose tower and a water cart standing out front. */
+function nativeFireStation(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const width = 4.24 + tier * .135, depth = 3.08, front = depth / 2, base = .179;
+  const height = 2.53 + tier * .198, wall = tier >= 1 ? m.brick : m.plaster;
+  const bay = -.57, radius = .92, spring = base + 1.37 + .062 * tier;
+  b.pavedDisc(3.41, .072, art.gravel, .11, -.068, .216, 45, .123);
+  b.box(width + .283, .262, depth + .301, m.darkstone, 0, -.078, 0);
+  b.box(width, .062, depth, m.cobble, 0, base - .048, 0);
+  b.box(width, height, .246, wall, 0, base, -front + .082);
+  for (const sign of [-1, 1]) b.box(.23, height, depth - .226, wall, sign * width / 2, base, 0);
+  const windowX = 1.456, windowY = 1.615 + .071 * tier;
+  b.piercedWall(width, height, .226, wall, 0, base, front - .095, [
+    [bay, 0, 2.132, spring + radius + .154 - base],
+    [windowX, windowY - .449 - base, .58, .891],
+  ]);
+  b.archSpandrel(bay, spring, front - .096, radius - .044, 2.132, radius + .154, .228, wall);
+  b.arcadeArch(bay, spring, front + .054, radius, .271, m.stone);
+  for (const sign of [-1, 1]) for (let i = 0; i < 5; i++) {
+    b.box(.195 + .099 * (i % 2), .275, .286, art.limestone,
+      bay + sign * .968, base + i * (spring - base) / 5, front + .014);
+  }
+  for (const [direction, extra, yaw] of [[-1, .049, .099], [1, .102, -.188]]) {
+    b.box(.842, spring - base, .114, art.fireDoor, bay + direction * (.458 + extra), base, front - .033, yaw);
+    for (let i = 0; i < 5; i++) b.box(.024, spring - base - .075, .051, art.fireDoor,
+      bay + direction * (.145 + extra + i * .135), base + .036, front + .036 + .024 * i, yaw);
+    for (const y of [base + .261, base + .946]) b.box(.641, .077, .043, m.iron,
+      bay + direction * .472, y, front + .099, yaw);
+  }
+  b.voussoir(bay, spring, front - .045, .001, radius - .057, 0, Math.PI, .077, art.fireDoor);
+  b.box(2.40, .061, .473, m.cobble, bay, .087, front + .205);
+  b.window(windowX, windowY, front - .041, 0, .529, .842);
+  for (const x of [-width * .49, width * .49]) {
+    for (let i = 0; i < Math.floor(height / .402); i++) b.rubble(x, base + .401 * i,
+      front -.075, .286 + .155 * (i % 2), .376, .318, 631 + i + x);
+  }
+  b.pitchedCover(width + .026, depth, 1.27 + .191 * tier, 0, base + height, -.016, .333,
+    tier >= 2 ? 'shingle' : 'tile', wall);
+
+  const towerX = 1.72 + .090 * tier, towerZ = -.973, ledge = base + height + 1.39 + .265 * tier;
+  b.box(1.11, ledge, 1.16, wall, towerX, 0, towerZ);
+  b.box(1.317, .118, 1.312, art.limestone, towerX, ledge - .108, towerZ);
+  for (const dx of [-.40, .40]) for (const dz of [-.42, .42]) {
+    b.box(.149, .714, .157, m.darkwood, towerX + dx, ledge + .004, towerZ + dz);
+  }
+  for (const y of [.197, .344, .491]) for (const dx of [-.429, .429]) {
+    b.box(.089, .071, .797, m.darkwood, towerX + dx, ledge + y, towerZ);
+  }
+  b.box(1.182, .095, 1.205, m.darkwood, towerX, ledge + .705, towerZ);
+  b.pyramid(1.42, 1.42, .896 + tier * .070, m.slate, towerX, ledge + .789, towerZ);
+  b.cyl(.104, .201, .287, art.rawGold, towerX, ledge + .173, towerZ, 19);
+  if (tier >= 3) b.flag(towerX, ledge + 1.83 + tier * .062, towerZ, 1.41, .89);
+
+  const cartX = -.983, cartZ = 2.732, axleY = .282, axleZ = cartZ -.175;
+  b.logH(1.14, .061, m.iron, cartX, axleY, axleZ);
+  for (const side of [-1, 1]) {
+    const x = cartX + side * .504;
+    b.box(.093, .109, 1.43, m.darkwood, x - side * .092, .27, cartZ + .309);
+    for (let i = 0; i < 3; i++) {
+      const angle = i * Math.PI / 3;
+      b.box(.075, .457, .045, m.wood, x, axleY - .2285, axleZ).rotation.x = angle;
+    }
+    b.logH(.123, .093, m.iron, x, axleY, axleZ);
+    const wheel = new THREE.Mesh(new THREE.TorusGeometry(.24, .038, 9, 24), m.darkwood);
+    wheel.position.set(x, axleY, axleZ);
+    wheel.rotation.y = Math.PI / 2;
+    wheel.castShadow = true;
+    wheel.receiveShadow = true;
+    b.g.add(wheel);
+  }
+  b.box(.923, .118, 1.043, m.wood, cartX, .307, cartZ);
+  b.cyl(.319, .295, .538, m.wood, cartX, .421, cartZ -.093, 16);
+  for (const y of [.506, .818]) b.cyl(.331, .332, .047, m.iron, cartX, y, cartZ -.093, 16);
+  b.pavedDisc(.298, .027, m.darkwood, cartX, .948, cartZ -.093, 16);
+  b.cyl(.080, .080, .111, m.iron, cartX, .966, cartZ -.093, 12);
+  for (const [x, z] of [[1.50, 2.22], [1.73, 2.53]]) {
+    b.cyl(.132, .105, .276, m.wood, x, .019, z, 12);
+    b.cyl(.142, .14, .040, m.iron, x, .25, z, 12);
+  }
+  b.tileSurface(m.brick, 1.54, 2.016);
+}
+
 const firestation: Model = b => {
+  if (b.nativeParts) { nativeFireStation(b); return; }
   const t = b.t, m = M(), red = new THREE.MeshStandardMaterial({ color: 0xa8362a, roughness: 0.8 });
   b.box(4.2, 2.2, 3.0, t >= 1 ? m.stone : m.plaster, 0, 0, 0); b.gable(4.2, 3.0, 1.2 + t * 0.2, t >= 1 ? m.slate : m.tile, 0, 2.2, 0, 0.35);
   b.box(2.0, 1.7, 0.12, red, -0.5, 0, 1.52); b.box(0.12, 1.7, 0.14, m.darkwood, -0.5, 0, 1.55);
