@@ -4183,7 +4183,86 @@ const smokehouse: Model = b => {
   if (t >= 3) b.flag(W / 2 - 0.2, h + 1.8, -D / 2 + 0.3, 2.0);
 };
 // Bakery: a plastered cottage with a big domed brick oven built against its side (glowing mouth, tall chimney), a table of loaves and sacks of flour at the door.
+function nativeBakery(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const width = 3.2 + tier * .3, depth = 2.8, front = depth * .50, floor = .224;
+  const height = 2.32 + tier * .229, doorX = [-.8, -.9, -1.1, -1.2][tier];
+  const counterX = width * .273, counterY = .927 + tier * .035;
+  const cladding = tier === 0 ? m.wood : m.plaster;
+  b.pavedDisc(3.07 + .118 * tier, .045, art.gravel, .35, -.043, .017, 40, .15);
+  b.box(width + .229, .319, depth + .268, m.darkstone, 0, -.087, 0);
+  b.box(width - .06, .063, depth - .062, m.cobble, 0, floor - .039, 0);
+  b.box(width, height, .201, cladding, 0, floor, -front + .081);
+  for (const x of [-width * .50, width * .50]) b.box(.197, height, depth - .23, cladding, x, floor, 0);
+  b.piercedWall(width, height, .209, cladding, 0, floor, front - .053, [
+    [doorX, 0, .955, 1.654 + .097 * tier], [counterX, counterY - floor, 1.04, .711 + .122 * tier],
+  ]);
+  b.box(.945, 1.654 + .097 * tier, .134, m.door, doorX, floor, 1.485);
+  b.box(1.192, .096, .331, m.stone, doorX, .023, 1.649);
+  b.box(1.106, .089, .29, m.stone, doorX, .110, 1.568);
+  for (const side of [-1, 1]) {
+    b.box(.161, height + .075, .19, m.darkwood, side * width * .498, floor, front + .031);
+    b.box(.117, height + .034, .16, m.darkwood, counterX + side * .563, floor, front + .031);
+    if (tier >= 1) b.brace(side * width * .491, floor + height - .112,
+      side * (width * .491 - .27), floor + height - .563, front + .061, .080, m.wood);
+  }
+  b.box(1.33, .100, .397, m.wood, counterX, counterY - .081, front + .098);
+  b.box(1.34, .134, .198, m.darkwood, counterX, counterY + .692 + .117 * tier, front + .023);
+  b.box(width + .128, .142, .168, m.darkwood, 0, floor + height - .095, front + .025);
+  b.pitchedCover(width + .08, depth + .028, 1.36 + .202 * tier, 0, floor + height + .036, 0, .377,
+    tier === 0 ? 'thatch' : tier === 1 ? 'tile' : 'shingle', cladding);
+  if (tier >= 2) {
+    const awning = b.box(1.59, .081, .761, m.slate, counterX, counterY + 1.073,
+      front + .313);
+    awning.rotation.x = .265;
+    for (const dx of [-.571, .571]) b.box(.069, .478, .073, m.darkwood, counterX + dx,
+      counterY + .647, front + .196).rotation.x = -.52;
+  }
+
+  const ovenX = width / 2 + .895, ovenZ = -.087, ovenW = 1.716, ovenFront = ovenZ + .76;
+  const spring = 1.021 + .033 * tier, mouthRadius = .383 + .025 * tier;
+  b.box(ovenW + .14, .596, 1.853, m.darkstone, ovenX, -.029, ovenZ);
+  b.box(ovenW, .098, 1.856, m.stoneMat, ovenX, .558, ovenZ);
+  b.archSpandrel(ovenX, spring, ovenFront, mouthRadius, ovenW, mouthRadius + .237, .306, m.brick);
+  b.arcadeArch(ovenX, spring, ovenFront + .119, mouthRadius, .261, art.sootBrick);
+  for (const sign of [-1, 1]) {
+    const d = ovenW * .25 - mouthRadius / 2, pad = ovenX + sign * (mouthRadius + d);
+    b.box(d * 2, spring - .651, 1.64, m.brick, pad, .651, ovenZ);
+  }
+  b.box(ovenW - .013, .985, .165, m.brick, ovenX, .635, ovenZ - .752);
+  b.box(.83, .066, 1.03, m.darkstone, ovenX, .646, ovenZ + .153);
+  b.dome(.866, m.brick, ovenX, spring + .14, ovenZ - .041, .729);
+  b.box(.825, .073, .499, m.stone, ovenX, .628, ovenFront + .136);
+  b.chimney(ovenX, 1.646, ovenZ - .421, 2.27 + .254 * tier, m.brick);
+  b.box(.745, .101, .740, m.stoneMat, ovenX, 3.842 + .254 * tier, ovenZ - .421);
+  for (let i = 0; i < 7; i++) b.scarredRock(ovenX + .071 * Math.sin(i * 6.7), .714,
+    ovenFront - .313 - .046 * i, .086 + .016 * (i % 3), .046, .078, 882 + i, i % 2 ? m.darkstone : art.kilnCoal);
+  const tableX = .393, tableZ = 2.193, tableY = .724;
+  b.table(tableX, tableZ, 1.37, .672, tableY);
+  for (let i = 0; i < 6; i++) {
+    const x = tableX - .43 + .405 * (i % 3), z = tableZ - .112 + .234 * Math.floor(i / 3);
+    b.sphere(.156, m.hay, x, tableY + .126, z).scale.set(1.04, .438, .671);
+    for (let k = -1; k <= 1; k++) b.box(.028, .009, .112, m.wood, x + .055 * k,
+      tableY + .194 - .003 * Math.abs(k), z, -.433);
+  }
+  for (let i = 0; i < 3; i++) {
+    const x = -width * .50 - .339 + .148 * (i % 2), z = -.47 + .714 * i;
+    b.sphere(.246, SACK, x, .231, z).scale.set(.91, 1.12, .857);
+    b.cyl(.084, .074, .161, SACK, x + .019, .439, z, 10);
+    b.cyl(.089, .087, .024, m.straw, x + .019, .477, z, 10);
+  }
+  for (let i = 0; i < 4 + tier; i++) b.cutLog(.53, .078, ovenX, .092 + .136 * Math.floor(i / 3),
+    1.65 + (i % 3) * .17, Math.PI / 2 + .074 * Math.sin(i * 6.18), 241 + i);
+  const peel = b.box(.066, 1.157, .044, m.darkwood, ovenX - .67, .117, ovenFront + .39);
+  peel.rotation.z = -.217;
+  b.box(.252, .296, .042, m.wood, ovenX - .749, .103, ovenFront + .39).rotation.z = -.217;
+  if (tier === 3) b.flag(-width * .33, floor + height + 1.44, .011, 1.43, .95);
+  b.tileSurface(m.brick, 1.51, 2.05);
+  b.tileSurface(art.sootBrick, 1.51, 2.05);
+}
+
 const bakery: Model = b => {
+  if (b.nativeParts) { nativeBakery(b); return; }
   const t = b.t, m = M();
   const W = 3.2 + t * 0.3, D = 2.8, h = 2.2 + t * 0.2;
   b.box(W + 0.4, 0.4, D + 0.4, m.stone, 0, -0.1, 0); b.box(W, h, D, t >= 1 ? m.timber : m.darkwood, 0, 0.3, 0);

@@ -444,6 +444,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Library.** Tall arched reading windows, a braced porch, furnished shelves and desks, and a copper dome on a stone drum at the highest tier.
 - **Plaza.** Separate limestone flagstones and cobbles, a flush cut-stone medallion, planted stone borders and four unobstructed approaches marked by bollards.
 - **Garden.** Raised beds edged with herbs, an open entrance with gravel paths, timber trellises, a tool shed and a stone fountain at the highest tier.
+- **Bakery.** A recessed brick oven with a domed chamber, covered serving counter, and a work area with scored loaves, flour sacks and a bread peel.
 
 ## 16. Decisions made
 
