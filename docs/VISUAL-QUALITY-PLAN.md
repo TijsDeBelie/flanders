@@ -448,6 +448,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Fire Station.** A stone-trimmed engine arch with painted plank doors, an open bell tower, and a spoked water cart and buckets beside the entrance.
 - **Infirmary.** A right-angled ward with recessed windows, an open cloister, raised herb beds, a washing basin and furnished patient beds.
 - **Graveyard.** Open gate passages, cut-stone memorials, capped masonry walls and layered yew foliage around the burial paths.
+- **Smokehouse.** A louvred smoke vent, a recessed firebox and shaped fish on drying racks, with a timber shelter over the racks at the highest tier.
 
 ## 16. Decisions made
 

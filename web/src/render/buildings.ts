@@ -780,6 +780,18 @@ class B {
     this.spin.push(cloth); // waves
   }
   chimney(x: number, y: number, z: number, h = 1.4, mat: THREE.Material = M().stone) { this.box(0.6, h, 0.6, mat, x, y, z); this.smoke.push(new THREE.Vector3(x, y + h + 0.1, z)); }
+  /** A fish suspended by its tail from a drying rack. */
+  hungFish(x: number, y: number, z: number, length: number, material: THREE.Material, angle: number) {
+    const profile = [[.003, .0], [.067, .071], [.116, .242], [.105, .411], [.071, .568],
+      [.026, .758], [.054, .891], [.033, .907], [.013, .846], [.003, .84]]
+      .map(([r, h]) => new THREE.Vector2(r * length, h * length));
+    const body = new THREE.LatheGeometry(profile, 10);
+    body.scale(.58, 1, 1.39);
+    const fish = this.add(new THREE.Mesh(body, material), x, y, z);
+    fish.rotation.y = angle;
+    this.cyl(.009, .009, .117, M().straw, x, y + length * .846, z, 7);
+    this.sphere(.0125, M().iron, x + .036 * Math.cos(angle), y + length * .141, z - .036 * Math.sin(angle));
+  }
   battlements(w: number, d: number, y: number, mat: THREE.Material, h = 0.45, n = 6) {
     for (let i = 0; i < n; i++) { const x = -w / 2 + (i + 0.5) * (w / n); this.box(w / n * 0.55, h, 0.35, mat, x, y, d / 2 - 0.2); this.box(w / n * 0.55, h, 0.35, mat, x, y, -d / 2 + 0.2); }
     for (let i = 1; i < n - 1; i++) { const z = -d / 2 + (i + 0.5) * (d / n); this.box(0.35, h, d / n * 0.55, mat, w / 2 - 0.2, y, z); this.box(0.35, h, d / n * 0.55, mat, -w / 2 + 0.2, y, z); }
@@ -4443,7 +4455,91 @@ const fishingHut: Model = b => {
   if (t >= 3) b.flag(-0.6 + W / 2 - 0.2, h + 1.0, -D / 2 + 0.3, 2.0);
 };
 // Smokehouse: a tall, windowless timber smoking shed with a vented roof and a glowing firebox, racks of fish hung to dry and wood stacked for the fire.
+function nativeSmokehouse(b: B) {
+  const m = M(), art = landmarkMats(), f = fishMats(), tier = b.t;
+  const width = 3.0 + tier * .30, depth = 3.0, base = .241, face = 1.50;
+  const height = 2.73 + .33 * tier, doorX = [.60, .70, .85, 1.00][tier];
+  const wall = tier >= 2 ? m.mud : m.darkwood;
+  b.pavedDisc(3.47, .052, art.gravel, .35, -.049, .102, 43, .14);
+  b.box(width + .286, .32, depth + .231, m.darkstone, 0, -.063, 0);
+  b.box(width, .062, depth, m.cobble, 0, base - .033, 0);
+  b.box(width, height, .178, wall, 0, base, -face + .069);
+  for (const sign of [-1, 1]) b.box(.183, height, depth - .222, wall, sign * width / 2, base, 0);
+  b.piercedWall(width, height, .176, wall, 0, base, face - .063,
+    [[doorX, 0, .882, 1.74 + .113 * tier]]);
+  b.box(.874, 1.74 + .113 * tier, .108, m.door, doorX, base, face + .039);
+  for (const angle of [-1, 1]) {
+    b.box(.129, height + .052, .155, m.darkwood, angle * width * .495, base, face + .016);
+    b.box(.097, 1.74 + .122 * tier, .181, m.wood, doorX + angle * .469, base, face + .059);
+    b.box(.186, .168, depth + .023, m.darkwood, angle * width * .50, base + height - .144, 0);
+  }
+  const boards = 13 + tier;
+  for (let i = 0; i < boards; i++) {
+    const x = width * ((i + .5) / boards - .5);
+    const short = Math.abs(x - doorX) <= .51;
+    const lower = short ? base + 1.717 + .114 * tier : base;
+    b.box(tier >= 2 ? .069 : .11, base + height - lower, .053,
+      i % 4 ? m.wood : m.darkwood, x, lower, face + .048);
+  }
+  b.box(1.037, .103, .367, m.darkstone, doorX, .023, face + .151);
+  b.box(.959, .103, .286, m.stone, doorX, .114, face + .041);
+  const rise = 1.44 + .203 * tier;
+  b.pitchedCover(width + .108, depth, rise, 0, base + height, 0, .354,
+    tier === 0 ? 'thatch' : 'shingle', wall);
+  const ventY = base + height + rise - .159;
+  for (const x of [-.47, .47]) for (const z of [-.276, .276]) b.box(.112, .48, .113, m.darkwood, x, ventY, z);
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 4; i++) b.box(.988, .047, .084, m.wood, 0,
+      ventY + .083 + i * .092, side * .279).rotation.x = side * -.32;
+  }
+  b.pitchedCover(1.157, .712, .308, 0, ventY + .459, 0, .110, tier === 0 ? 'thatch' : 'shingle');
+  b.smoke.push(new THREE.Vector3(0, ventY + .739, .039));
+
+  const fireX = -width * .465, fireZ = 1.913, spring = .596;
+  b.box(1.43, .127, .93, m.darkstone, fireX, .016, fireZ);
+  for (const dx of [-.535, .535]) b.box(.333, spring, .845, m.stone, fireX + dx, .124, fireZ);
+  b.archSpandrel(fireX, spring, fireZ + .421, .347, 1.406, .526, .240, m.stone);
+  b.arcadeArch(fireX, spring, fireZ + .502, .314, .254, art.sootBrick);
+  b.box(.651, .090, .623, m.darkstone, fireX, .142, fireZ + .038);
+  b.box(.710, .618, .137, m.darkstone, fireX, .159, fireZ - .407);
+  for (let i = 0; i < 6; i++) b.scarredRock(fireX + .208 * Math.sin(i * 6.7), .225,
+    fireZ -.23 + .064 * i, .085, .067, .095, 427 + i, i % 3 ? m.darkstone : art.kilnCoal);
+  b.chimney(fireX, 1.111, fireZ - .209, 1.79 + .233 * tier, m.stone);
+  b.box(.735, .119, .732, art.limestone, fireX, 2.796 + .233 * tier, fireZ - .209);
+
+  const racks = [[width * .50 + .72, .687], [-width * .50 - .56, -.85]];
+  if (tier >= 2) racks.push([width * .50 + .72, -1.60]);
+  for (const [rackX, rackZ] of racks) {
+    for (const dz of [-.651, .651]) {
+      b.rubble(rackX, -.034, rackZ + dz, .236, .145, .249, 650 + dz);
+      b.box(.119, 1.80, .115, m.darkwood, rackX, .103, rackZ + dz);
+    }
+    for (const y of [1.052, 1.63]) {
+      b.logH(1.407, .042, m.wood, rackX, y, rackZ, 'z');
+      for (let i = 0; i < 7; i++) {
+        const length = .318 + .076 * (i % 3);
+        b.hungFish(rackX + .03 * Math.sin(i * 6.17), y - .887 * length -.092, rackZ - .543 + i * .179,
+          length, y > 1.6 && i % 3 === 0 ? f.silver : f.smoked, .195 * Math.sin(i * 7.30));
+      }
+    }
+  }
+  for (let row = 0; row < 3; row++) for (let col = 0; col < 4 - row; col++) {
+    b.cutLog(.69 + .075 * (col % 3), .091, width * .391, .103 + .162 * row,
+      2.133 + .18 * col + .09 * row, .865 + .123 * Math.sin(col + row), 497 + row * 4 + col);
+  }
+  if (tier === 3) {
+    const coverX = width * .50 + .732, coverZ = -.468;
+    for (const x of [coverX - .358, coverX + .386]) for (const z of [-2.313, 1.373]) {
+      b.rubble(x, -.027, z, .227, .171, .231, 926 + x + z);
+      b.box(.119, 2.098, .114, m.darkwood, x, .113, z);
+    }
+    b.pitchedCover(3.83, .91, .383, coverX, 2.197, coverZ, .153, 'shingle', undefined, true);
+  }
+  b.tileSurface(m.stone, 1.42, 1.54);
+}
+
 const smokehouse: Model = b => {
+  if (b.nativeParts) { nativeSmokehouse(b); return; }
   const t = b.t, m = M(), f = fishMats();
   const W = 3.0 + t * 0.3, D = 3.0, h = 2.8 + t * 0.3;
   b.box(W + 0.4, 0.4, D + 0.4, m.stone, 0, -0.1, 0); b.box(W, h, D, t >= 2 ? m.timber : m.darkwood, 0, 0.3, 0);
