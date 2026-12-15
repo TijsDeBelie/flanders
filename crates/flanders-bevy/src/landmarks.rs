@@ -69,40 +69,40 @@ impl LandmarkShot {
         let origin = scene.ground().origin();
         let buildings = world.buildings_flat();
         let height = |p: Vec2| world.height_at(p.x, p.y);
-        let land = [
-            Vec2::new(0.0, 20.0),
-            Vec2::new(20.0, 0.0),
-            Vec2::new(-20.0, 0.0),
-            Vec2::new(0.0, -20.0),
-            Vec2::new(17.0, 18.0),
-            Vec2::new(-18.0, 18.0),
-            Vec2::new(23.0, -21.0),
-            Vec2::new(-21.0, -23.0),
-        ];
-        let position = land
+        let position = [33.0, 48.0, 62.0]
             .into_iter()
+            .flat_map(|radius| {
+                (0..12).map(move |step| {
+                    Vec2::from_angle(step as f32 * std::f32::consts::TAU / 12.0) * radius
+                })
+            })
             .min_by(|a, b| {
                 let score = |at: Vec2| {
                     let p = origin + at;
                     let surface = height(p);
                     let variance = [
-                        Vec2::new(-4.0, -4.0),
-                        Vec2::new(4.0, -4.0),
-                        Vec2::new(-4.0, 4.0),
-                        Vec2::new(4.0, 4.0),
+                        Vec2::new(-5.0, -5.0),
+                        Vec2::new(5.0, -5.0),
+                        Vec2::new(-5.0, 5.0),
+                        Vec2::new(5.0, 5.0),
+                        Vec2::new(6.0, -8.0),
+                        Vec2::new(-9.0, -11.0),
                     ]
                     .into_iter()
                     .map(|offset| (height(p + offset) - surface).abs())
                     .sum::<f32>();
                     let overlap = buildings
                         .chunks_exact(10)
-                        .filter(|b| Vec2::new(b[2], b[3]).distance(p) < 11.0)
+                        .filter(|b| {
+                            let radius = game_core::footprint_of(b[0] as u8, b[1] as u8);
+                            Vec2::new(b[2], b[3]).distance(p) < 11.0 + radius
+                        })
                         .count();
                     variance + overlap as f32 * 25.0 + if surface < 1.0 { 35.0 } else { 0.0 }
                 };
                 score(*a).total_cmp(&score(*b))
             })
-            .unwrap_or(land[0]);
+            .unwrap_or(Vec2::new(33.0, 0.0));
         Self {
             centre: Vec3::new(position.x, height(position + origin) + 0.04, position.y),
             variant,
@@ -119,6 +119,7 @@ fn present(
     mut gallery: Option<ResMut<LandmarkShot>>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    scene: Res<WorldScene>,
     options: Res<RendererOptions>,
     assets: Res<Assets<Gltf>>,
     server: Res<AssetServer>,
@@ -171,9 +172,12 @@ fn present(
     };
     let (mut orbit, mut camera, mut projection) = camera.into_inner();
     let target = origin + FACING * target;
+    let mut eye_at = origin + FACING * eye;
+    if let Some(ground) = scene.ground().height(eye_at.xz()) {
+        eye_at.y = eye_at.y.max(ground + eye.y);
+    }
     orbit.set_view_centre(target);
-    camera
-        .set_if_neq(Transform::from_translation(origin + FACING * eye).looking_at(target, Vec3::Y));
+    camera.set_if_neq(Transform::from_translation(eye_at).looking_at(target, Vec3::Y));
     if let Projection::Perspective(lens_config) = &mut *projection {
         if gallery.lens.is_none() {
             gallery.lens = Some(lens_config.fov);
