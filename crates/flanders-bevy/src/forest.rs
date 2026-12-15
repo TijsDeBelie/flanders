@@ -622,9 +622,9 @@ fn draw_forest(
         );
     }
     let at = camera.translation;
-    let gallery = gallery.as_ref().map(|view| view.centre.xz());
-    let clearance_changed = clearance_changed || gallery != views.gallery_centre;
-    views.gallery_centre = gallery;
+    let gallery_centre = gallery.as_ref().map(|view| view.centre.xz());
+    let clearance_changed = clearance_changed || gallery_centre != views.gallery_centre;
+    views.gallery_centre = gallery_centre;
     if !clearance_changed
         && !quality.is_changed()
         && !options.is_changed()
@@ -634,6 +634,10 @@ fn draw_forest(
     {
         return;
     }
+    let gallery_view = gallery.as_ref().map(|view| {
+        let (eye, target, _) = view.camera_pose();
+        (view.centre.xz(), eye.xz(), target.xz() - eye.xz())
+    });
     views.camera = Some(at);
     let prototypes = views
         .prototypes
@@ -705,8 +709,12 @@ fn draw_forest(
                 let point = tree.transform.translation.xz() + forest.origin;
                 ((!thin || !tree.thinned)
                     && !clearance.blocked(point)
-                    && gallery.is_none_or(|centre| {
-                        centre.distance_squared(point - forest.origin) > 8.0_f32.powi(2)
+                    && gallery_view.is_none_or(|(centre, eye, axis)| {
+                        let local = point - forest.origin;
+                        let along =
+                            ((local - eye).dot(axis) / axis.length_squared()).clamp(0.0, 1.0);
+                        centre.distance_squared(local) > 8.0_f32.powi(2)
+                            && (eye + along * axis).distance_squared(local) > 4.0_f32.powi(2)
                     }))
                 .then_some(id)
             })

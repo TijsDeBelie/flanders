@@ -60,6 +60,36 @@ impl LandmarkShot {
         (self.centre.xz(), radii)
     }
 
+    pub(crate) fn camera_pose(&self) -> (Vec3, Vec3, f32) {
+        let (eye, target, lens) = match self.variant {
+            0 => (
+                Vec3::new(8.9, 8.6, 11.0),
+                Vec3::new(0.0, 1.05, -0.4),
+                49.0_f32,
+            ),
+            1 => (
+                Vec3::new(-5.65, 1.75, 8.18),
+                Vec3::new(0.6, 2.28, 1.80),
+                66.0,
+            ),
+            2 => (
+                Vec3::new(-2.9, 1.66, 4.8),
+                Vec3::new(-0.78, 1.67, -1.35),
+                62.0,
+            ),
+            _ => (
+                Vec3::new(2.63, 1.58, 4.15),
+                Vec3::new(0.39, 0.87, 0.28),
+                63.0,
+            ),
+        };
+        (
+            self.centre + FACING * eye,
+            self.centre + FACING * target,
+            lens,
+        )
+    }
+
     pub(crate) fn new(
         variant: u8,
         world: &game_core::World,
@@ -68,6 +98,7 @@ impl LandmarkShot {
     ) -> Self {
         let origin = scene.ground().origin();
         let buildings = world.buildings_flat();
+        let deposits = world.deposits_flat();
         let height = |p: Vec2| world.height_at(p.x, p.y);
         let position = [33.0, 48.0, 62.0]
             .into_iter()
@@ -98,7 +129,17 @@ impl LandmarkShot {
                             Vec2::new(b[2], b[3]).distance(p) < 11.0 + radius
                         })
                         .count();
-                    variance + overlap as f32 * 25.0 + if surface < 1.0 { 35.0 } else { 0.0 }
+                    let deposit_overlap = deposits
+                        .chunks_exact(5)
+                        .filter(|d| {
+                            d[4] > 0.0
+                                && Vec2::new(d[1], d[2]).distance_squared(p) < 13.0_f32.powi(2)
+                        })
+                        .count();
+                    variance
+                        + overlap as f32 * 25.0
+                        + deposit_overlap as f32 * 23.0
+                        + if surface < 1.0 { 35.0 } else { 0.0 }
                 };
                 score(*a).total_cmp(&score(*b))
             })
@@ -148,36 +189,14 @@ fn present(
     crate::atmosphere::set_photo_phase(Some(0.43));
     crate::atmosphere::set_photo_weather(Some(0));
     let origin = gallery.centre;
-    let (eye, target, lens) = match gallery.variant {
-        0 => (
-            Vec3::new(8.9, 8.6, 11.0),
-            Vec3::new(0.0, 1.05, -0.4),
-            49.0_f32,
-        ),
-        1 => (
-            Vec3::new(-5.65, 1.75, 8.18),
-            Vec3::new(0.6, 2.28, 1.80),
-            66.0,
-        ),
-        2 => (
-            Vec3::new(-2.9, 1.66, 4.8),
-            Vec3::new(-0.78, 1.67, -1.35),
-            62.0,
-        ),
-        _ => (
-            Vec3::new(2.63, 1.58, 4.15),
-            Vec3::new(0.39, 0.87, 0.28),
-            63.0,
-        ),
-    };
+    let (mut eye, target, lens) = gallery.camera_pose();
     let (mut orbit, mut camera, mut projection) = camera.into_inner();
-    let target = origin + FACING * target;
-    let mut eye_at = origin + FACING * eye;
-    if let Some(ground) = scene.ground().height(eye_at.xz()) {
-        eye_at.y = eye_at.y.max(ground + eye.y);
+    if let Some(ground) = scene.ground().height(eye.xz()) {
+        let height = eye.y - origin.y;
+        eye.y = eye.y.max(ground + height);
     }
     orbit.set_view_centre(target);
-    camera.set_if_neq(Transform::from_translation(eye_at).looking_at(target, Vec3::Y));
+    camera.set_if_neq(Transform::from_translation(eye).looking_at(target, Vec3::Y));
     if let Projection::Perspective(lens_config) = &mut *projection {
         if gallery.lens.is_none() {
             gallery.lens = Some(lens_config.fov);
