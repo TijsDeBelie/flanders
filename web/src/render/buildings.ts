@@ -1915,7 +1915,96 @@ const charcoal: Model = b => {
   }
 };
 
+function nativeSmelter(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const front = 1.59, back = -1.60, height = 2.55 + .115 * tier, floor = .148;
+  const width = 4.07 + (tier >= 2 ? .18 : 0), wall = tier >= 2 ? m.stone : m.mud;
+  b.pavedDisc(3.43, .087, art.gravel, .012, -.084, -.04, 44, .12);
+  b.box(width + .23, floor, 3.40, m.darkstone, 0, -.048, -.02);
+  b.box(width, .074, 3.19, m.cobble, 0, floor - .039, -.02);
+  b.box(width, height, .19, wall, 0, floor, back);
+  for (const x of [-width * .5, width * .5]) {
+    b.box(.195, height, 1.21, wall, x, floor, -.851);
+    b.box(.195, height, 1.21, wall, x, floor, .939);
+    b.box(.195, 1.30, .58, wall, x, floor, .044);
+    b.box(.195, height - 1.84, .58, wall, x, floor + 1.84, .044);
+    b.box(.227, height + .065, .232, m.darkwood, x, floor, front - .066);
+    b.brace(x * .98, floor + height - .65, x * .77, floor + height - .118, front - .06, .117, m.wood);
+    b.rubble(x, .004, front - .058, .40, .255, .36, 121 + x);
+    b.box(.157, .082, .628, m.stone, x, 1.404, .052);
+  }
+  b.box(width + .24, .225, .226, m.darkwood, 0, height + floor - .126, front - .049);
+  b.pitchedCover(width + .14, 3.31, 1.17 + .083 * tier, 0, height + floor, -.026, .40,
+    tier === 0 ? 'thatch' : tier === 1 ? 'tile' : 'shingle', wall);
+
+  // Bloomery opening and side walls continue behind the arch into the furnace.
+  const x = -1.05, mouth = .50, hearthBack = -.80, spring = .86, radius = .445;
+  b.box(1.63, .16, 1.56, m.stone, x, floor, -.078);
+  for (const side of [-1, 1]) {
+    b.box(.316, .642, 1.27, m.darkstone, x + side * .617, .291, -.134);
+    b.box(.265, .111, .302, art.sootBrick, x + side * .562, spring - .077, mouth);
+    for (let i = 0; i < 4; i++) b.box(.22, .128, .335, art.sootBrick,
+      x + side * .547, .313 + i * .128, mouth + .030);
+  }
+  b.box(1.03, .81, .10, m.darkstone, x, .29, hearthBack);
+  b.box(.83, .052, .92, m.iron, x, .289, -.021);
+  b.arcadeArch(x, spring, mouth + .035, radius, .387, art.sootBrick);
+  b.box(1.46, .149, .905, m.darkstone, x, spring + radius + .044, -.145);
+  const chimneyZ = -.64, stackStart = spring + radius + .163, stackTop = 5.41 + .31 * tier;
+  b.cyl(.388, .65, 1.27, m.darkstone, x, stackStart, chimneyZ, 18);
+  b.cyl(.273, .413, stackTop - stackStart - 1.20, m.stone, x, stackStart + 1.20, chimneyZ, 18);
+  for (const [level, radius] of [[-.19, .344], [-.07, .413]] as const) {
+    b.cyl(radius, radius + .034, .108, m.darkstone, x, stackTop + level, chimneyZ, 18);
+  }
+  b.pavedDisc(.269, .022, m.iron, x, stackTop + .021, chimneyZ, 18);
+  for (let i = 0; i < 12; i++) b.voussoir(x, stackTop + .031, chimneyZ, .19, .378,
+    i * Math.PI / 6 + .012, (i + 1) * Math.PI / 6 - .012, .073, m.stone, true);
+  b.smoke.push(new THREE.Vector3(x, stackTop + .19, chimneyZ));
+  for (let i = 0; i < 12; i++) {
+    const bx = x + Math.sin(i * 16.23) * .27, bz = .197 - .043 * i;
+    b.scarredRock(bx, .33, bz, .093 + .037 * (i % 3), .063, .113, 724 + i,
+      i % 3 ? m.darkstone : art.kilnCoal);
+  }
+
+  // A pivoted bellows handle sits beside the iron nozzle into the hearth.
+  b.table(.48, -.35, 1.17, .81, .66);
+  const bladder = b.sphere(.52, m.darkwood, .53, .86, -.34);
+  bladder.scale.set(1.19, .40, .64);
+  for (const y of [.728, 1.012]) {
+    b.box(1.11, .070, .574, m.wood, .56, y, -.34).rotation.z = (y - .83) * .57;
+  }
+  for (let i = 0; i < 4; i++) b.box(.091, .041, .60, m.iron, .15 + .229 * i, 1.073 + .016 * i, -.34);
+  b.logH(.552, .069, m.iron, -.23, .79, -.35);
+  b.box(.13, 1.02, .129, m.darkwood, 1.03, .157, -.29);
+  b.brace(.62, .99, 1.42, 1.35, -.28, .078, m.wood);
+  b.logH(.24, .046, m.wood, 1.49, 1.375, -.28, 'z');
+
+  const tx = tier >= 2 ? .98 : 1.20, tz = .76;
+  b.table(tx, tz, 1.19, .64, .79);
+  for (let i = 0; i < 4 + tier; i++) b.box(.235, .084, .144, m.castmetal,
+    tx - .39 + .25 * (i % 4), .863 + .089 * Math.floor(i / 4), tz - .098 + .077 * Math.floor(i / 4),
+    .063 * Math.sin(i * 9.40));
+  for (let i = 0; i < 12; i++) {
+    const x = 2.34 + Math.sin(i * 14.93) * .45, z = 1.96 + Math.cos(i * 7.97) * .42;
+    const size = .15 + .084 * (i % 4);
+    b.scarredRock(x, .011, z, size, size * .72, size * .96, 803 + i, art.rawIron);
+  }
+  const stocks = tier >= 1 ? 7 : 4;
+  for (let i = 0; i < stocks; i++) b.box(.34, .092, .19, m.iron,
+    -2.29 + .27 * (i % 3), .043 + .097 * Math.floor(i / 3), 2.04 + .281 * (i % 2), i % 2 ? .16 : -.10);
+  if (tier >= 3) {
+    for (const dz of [-.47, .47]) for (const dx of [-.44, .44]) {
+      b.box(.10, 1.64, .105, m.darkwood, 2.6 + dx, .045, 1.99 + dz);
+    }
+    b.pitchedCover(1.12, 1.11, .37, 2.6, 1.69, 1.99, .16, 'tile');
+  }
+  b.tileSurface(m.stone, 1.45, 1.62);
+  b.tileSurface(m.darkstone, 1.33, 1.51);
+  b.tileSurface(art.sootBrick, 1.37, 1.75);
+}
+
 const smelter: Model = b => {
+  if (b.nativeParts) { nativeSmelter(b); return; }
   const t = b.t, m = M();
   b.box(4, 3.2, 3.2, m.darkstone, 0, 0, 0); b.box(1.4, 1.6, 0.2, m.glow, 0, 0.3, 1.65); b.box(1.8, 0.4, 0.5, m.stone, 0, 1.9, 1.6);
   b.pyramid(4.6, 3.8, 1.5, t >= 1 ? m.slate : m.thatch, 0, 3.2, 0);
