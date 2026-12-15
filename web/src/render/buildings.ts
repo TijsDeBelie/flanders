@@ -4158,7 +4158,104 @@ const bridgeGhost: Model = b => {
 };
 
 // Infirmary: a long ward with a gabled roof, a herb bed and a red cross over the door.
+function nativeInfirmary(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const length = 6 + 1.4 * tier, depth = 3.4 + .5 * tier, height = 2.4 + .5 * tier;
+  const base = .21, front = depth / 2, annex = -length * .25;
+  const wall = tier >= 2 ? m.stone : tier === 1 ? m.plaster : m.wood;
+  const finish = tier === 0 ? 'thatch' : tier === 1 ? 'tile' : 'shingle';
+  const doorX = .598, sill = .882, windowH = .975 + .106 * tier;
+  const windows = [-.392, -.248, -.105, .256, .390].map(offset => offset * length)
+    .filter(x => Math.abs(x - doorX) > 1.03);
+  b.box(length + .25, .284, depth + .306, m.darkstone, 0, -.076, 0);
+  b.box(length, .063, depth, m.cobble, 0, base - .048, 0);
+  b.box(length, height, .195, wall, 0, base, -front + .078);
+  for (const sign of [-1, 1]) {
+    const side = sign * length * .50, wing = front - .344, gap = .62;
+    for (const z of [-1, 1]) b.box(.227, height, wing, wall, side, base, z * (wing + gap) * .50);
+    b.box(.227, sill, gap, wall, side, base, 0);
+    b.box(.227, height - sill - windowH, gap, wall, side, base + sill + windowH, 0);
+    b.window(side - sign * .059, base + sill + .50 * windowH, 0, sign * Math.PI / 2, .589, windowH * .962);
+    b.box(.338, .095, .803, art.limestone, side + sign * .059, base + sill -.093, 0);
+  }
+  b.piercedWall(length, height, .213, wall, 0, base, front - .066, [
+    [doorX, 0, 1.085, 1.778 + .098 * tier],
+    ...windows.map(x => [x, sill, .66, windowH] as const),
+  ]);
+  b.box(1.075, 1.778 + .098 * tier, .127, m.door, doorX, base, front + .036);
+  b.box(1.375, .102, .374, m.stone, doorX, .041, front + .169);
+  for (const x of windows) {
+    b.window(x, base + sill + windowH * .50, front - .031, 0, .62, windowH * .953);
+    if (tier > 0) b.shutters(x, base + sill + .55 * windowH, front + .077, m.shutter, 0, .433);
+  }
+  for (const x of [-length * .494, -.4, 1.77, length * .50]) {
+    b.box(.132, height + .064, .165, m.darkwood, x, base - .028, front + .033);
+  }
+  b.pitchedCover(length + .097, depth, 1.50 + .39 * tier, 0, base + height, 0, .43, finish, wall);
+  const wingWidth = depth * .81, wingZ = front + .71, wingHeight = height * .821;
+  for (const x of [annex - wingWidth / 2, annex + wingWidth / 2]) {
+    b.box(.169, wingHeight, 1.79, wall, x, base, wingZ);
+  }
+  const wingFace = wingZ + .878, wingWindow = [.0, .933, .679, 1.05 + .12 * tier] as const;
+  b.piercedWall(wingWidth, wingHeight, .179, wall, annex, base, wingFace, [wingWindow]);
+  b.window(annex, base + wingWindow[1] + wingWindow[3] * .50, wingFace + .023, 0, .626, wingWindow[3]);
+  b.box(wingWidth + .198, .206, 1.805, m.darkstone, annex, -.021, wingZ);
+  b.pitchedCover(1.77, wingWidth, .94 + .241 * tier, annex, base + wingHeight, wingZ, .29, finish, wall, true);
+
+  const courtyardW = length * .50, porchX = length * .255, porchFront = front + 1.20;
+  const canopy = tier >= 2 ? .845 : .275;
+  const pierInterval = courtyardW / 3, porchBase = base + 1.95 + .185 * tier;
+  const radius = pierInterval * .366;
+  const top = porchBase + (tier >= 2 ? radius + .176 : .217);
+  b.box(courtyardW + .108, .104, 1.53, m.cobble, porchX, .062, front + .635);
+  for (let i = 0; i < 4; i++) {
+    const x = porchX + (i - 1.5) * pierInterval;
+    b.box(.305, .141, .35, art.limestone, x, .139, porchFront);
+    if (tier >= 2) {
+      b.cyl(.116, .144, porchBase - .301, art.limestone, x, .281, porchFront, 16);
+      b.box(.271, .115, .291, art.limestone, x, porchBase - .099, porchFront);
+      if (i < 3) {
+        b.archSpandrel(x + pierInterval / 2, porchBase, porchFront, radius + .046, pierInterval,
+          top - porchBase, .198, wall);
+        b.arcadeArch(x + pierInterval / 2, porchBase, porchFront + .055, radius, .234, art.limestone);
+      }
+    } else {
+      b.box(.151, top - .288, .148, m.darkwood, x, .279, porchFront);
+      const direction = i > 1 ? -1 : 1;
+      b.brace(x, top -.542, x + direction * .30, top - .110, porchFront, .106, m.wood);
+    }
+  }
+  b.box(courtyardW + .211, .136, .208, tier >= 2 ? art.limestone : m.darkwood,
+    porchX, top - .022, porchFront);
+  const slope = b.box(courtyardW + .231, .092, 1.613, tier === 0 ? m.thatch : tier === 1 ? m.tile : m.slate,
+    porchX, top + .225 * (1 + canopy), front + .625);
+  slope.rotation.x = .258 + .05 * tier;
+  const symbol = m.shutterRed;
+  b.box(.493, .452, .061, art.limestone, doorX, base + 2.015 + .10 * tier, front + .097);
+  b.box(.097, .284, .020, symbol, doorX, base + 2.105 + .10 * tier, front + .137);
+  b.box(.292, .087, .020, symbol, doorX, base + 2.208 + .10 * tier, front + .138);
+  const herbX = length * .363, herbZ = front + 2.099;
+  b.box(1.6, .139, .752, art.soil, herbX, .027, herbZ);
+  for (const dz of [-.365, .365]) b.box(1.687, .145, .099, art.limestone, herbX, .021, herbZ + dz);
+  for (const dx of [-.78, .78]) b.box(.093, .146, .762, art.limestone, herbX + dx, .021, herbZ);
+  for (let i = 0; i < 8; i++) b.underplant(herbX -.579 + .389 * (i % 4), .159,
+    herbZ -.174 + .302 * Math.floor(i / 4), .181, .205 + .05 * (i % 3), 429 + i, 0xaa9ab7);
+  if (tier >= 2) stoneBasin(b, length * .54 + .485, .021, -.508, .692, false);
+  b.furnish(() => {
+    for (let i = 0; i < 3 + tier; i++) {
+      const x = -length / 2 + .682 + i * (length - 1.36) / (2 + tier);
+      b.table(x, -front + .943, .623, 1.48, .279);
+      b.box(.559, .153, 1.381, m.dove, x, .354, -front + .952);
+      b.box(.541, .065, .91, m.canvas[i % 4], x, .491, -front + 1.112);
+      b.box(.479, .084, .274, m.dove, x, .488, -front + .435);
+    }
+  });
+  if (tier > 0) b.chimney(length * .27, base + height + 1.112, -.78, 1.14, m.stone);
+  b.tileSurface(m.stone, 1.45, 1.69);
+}
+
 const hospital: Model = b => {
+  if (b.nativeParts) { nativeInfirmary(b); return; }
   const t = b.t, m = M(), wm = t === 0 ? m.wood : t === 1 ? m.plaster : m.stone, rm = t >= 2 ? m.slate : t === 1 ? m.tile : m.thatch;
   const len = 6 + t * 1.4, dep = 3.4 + t * 0.5, h = 2.4 + t * 0.5;
   b.box(len, h, dep, wm, 0, 0, 0); b.gable(len, dep, 1.5 + t * 0.4, rm, 0, h, 0, 0.5);

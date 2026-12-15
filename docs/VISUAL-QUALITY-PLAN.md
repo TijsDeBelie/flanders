@@ -446,6 +446,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Garden.** Raised beds edged with herbs, an open entrance with gravel paths, timber trellises, a tool shed and a stone fountain at the highest tier.
 - **Bakery.** A recessed brick oven with a domed chamber, covered serving counter, and a work area with scored loaves, flour sacks and a bread peel.
 - **Fire Station.** A stone-trimmed engine arch with painted plank doors, an open bell tower, and a spoked water cart and buckets beside the entrance.
+- **Infirmary.** A right-angled ward with recessed windows, an open cloister, raised herb beds, a washing basin and furnished patient beds.
 
 ## 16. Decisions made
 
