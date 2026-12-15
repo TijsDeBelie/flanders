@@ -152,6 +152,7 @@ function makeLandmarkMats() {
     sootBrick,
     kilnCoal,
     wet: new THREE.MeshStandardMaterial({ color: 0x84806b, roughness: 0.53, vertexColors: true }),
+    rawGold: new THREE.MeshStandardMaterial({ color: 0xa1844a, roughness: 0.59, metalness: 0.42, vertexColors: true }),
     ashlar: M().stone,
     leaf: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, vertexColors: true, side: THREE.DoubleSide }),
   };
@@ -1654,8 +1655,63 @@ function nativeIronMine(b: B) {
   }
 }
 
+function nativeGoldMine(b: B) {
+  nativeMinePortal(b);
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const px = -2.35, pz = 1.77;
+  b.scarredRock(px, -.06, pz, 1.46, .44, 1.31, 671, m.rock);
+  for (let i = 0; i < (b.nativeParts?.level === 0 ? 17 : 9); i++) {
+    const angle = i * 2.399963, r = .13 + .081 * (i % 7);
+    const size = .16 + .069 * (i % 5);
+    const x = px + Math.cos(angle) * r, z = pz + Math.sin(angle) * r;
+    const y = .098 + .26 * (1 - r / .69);
+    b.scarredRock(x, y, z, size, size * .72, size * .85, 672 + i, i % 4 ? art.wet : m.rock);
+    if (i % 4 === 1) b.scarredRock(x + .018, y + size * .54, z + .018,
+      size * .18, size * .10, size * .15, 692 + i, art.rawGold);
+  }
+  // Shallow fenced trays give workers an open surface for inspection and hand sorting.
+  const x = 2.11, z = 1.72, workY = .76;
+  b.table(x, z, 1.36, .86, workY - .02);
+  for (const dz of [-.35, .35]) b.box(1.27, .078, .075, m.darkwood, x, workY + .057, z + dz);
+  for (const dx of [-.61, .61]) b.box(.068, .08, .73, m.darkwood, x + dx, workY + .057, z);
+  b.box(.060, .078, .71, m.wood, x + .19, workY + .057, z);
+  for (let i = 0; i < 13; i++) {
+    const size = .073 + .038 * (i % 3), dx = (i % 5 - 2) * .142, dz = (Math.floor(i / 5) - 1) * .16;
+    b.scarredRock(x - .19 + dx, workY + .052, z + dz, size, size * .62, size * .75,
+      713 + i, i % 4 === 0 ? art.clayBank : art.wet);
+  }
+  b.pavedDisc(.155, .035, m.darkwood, x + .395, workY + .057, z + .070, 16, .025);
+  for (let i = 0; i < 5; i++) b.scarredRock(x + .34 + .028 * i, workY + .091,
+    z + .071 + .034 * Math.sin(i * 6.01), .043, .033, .045, 726 + i, art.rawGold);
+  b.box(.363, .036, .064, m.wood, x - .26, workY + .066, z - .239, .25);
+  b.box(.124, .085, .139, m.iron, x - .417, workY + .075, z - .20, .25);
+  for (const [cx, cz, width] of [[2.66, 2.64, .62], [1.73, 2.70, .52]]) {
+    b.box(width, .321, .43, m.darkwood, cx, .013, cz);
+    b.box(width + .025, .052, .472, m.wood, cx, .332, cz);
+    for (const dx of [-width * .34, width * .34]) {
+      b.box(.051, .303, .023, m.iron, cx + dx, .04, cz + .218);
+      b.box(.053, .026, .46, m.iron, cx + dx, .385, cz);
+    }
+    b.box(.109, .11, .049, m.castmetal, cx, .194, cz + .221);
+  }
+  if (tier >= 1) {
+    b.rubble(-1.48, -.04, 2.36, .62, .43, .56, 932);
+    b.cyl(.20, .16, .08, m.iron, -1.48, .39, 2.36, 16);
+    b.cyl(.089, .070, .46, m.wood, -1.54, .432, 2.34, 12).rotation.z = .29;
+  }
+  if (tier >= 2) {
+    const roofY = 1.89 + .12 * (tier - 2);
+    for (const dx of [-.75, .75]) for (const dz of [-.56, .56]) {
+      b.rubble(x + dx, -.04, z + dz, .25, .16, .27, 653 + dx + dz);
+      b.box(.114, roofY - .115, .138, m.darkwood, x + dx, .11, z + dz);
+      b.brace(x + dx, roofY - .43, x + dx * .50, roofY - .061, z + dz, .082, m.wood);
+    }
+    b.pitchedCover(1.89, 1.37, .49, x, roofY, z, .24, tier >= 3 ? 'shingle' : 'thatch');
+  }
+}
+
 const mine = (gold: boolean): Model => b => {
-  if (!gold && b.nativeParts) { nativeIronMine(b); return; }
+  if (b.nativeParts) { (gold ? nativeGoldMine : nativeIronMine)(b); return; }
   const t = b.t, m = M();
   // The mine is the entrance only: it is placed against the deposit (see depositSnap in main.ts), whose rocks stand just behind the door.
   const post = t >= 2 ? m.stone : m.darkwood;
