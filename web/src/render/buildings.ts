@@ -560,6 +560,21 @@ class B {
     }
     return disc;
   }
+  workedField(width: number, depth: number, x: number, z: number, material: THREE.Material) {
+    const geo = new THREE.PlaneGeometry(width, depth, 24, 16).rotateX(-Math.PI / 2);
+    const { position, uv } = geo.attributes;
+    for (let i = 0; i < position.count; i++) {
+      const px = position.getX(i), pz = position.getZ(i);
+      const edge = Math.max(Math.abs(px) * 2 / width, Math.abs(pz) * 2 / depth);
+      const band = Math.max(0, 1 - edge ** 5);
+      const ripple = Math.sin(px * 19.2 + Math.sin(pz * .38) * .58);
+      position.setXYZ(i, px + .055 * Math.sin(pz * 1.77), -.018 + band * (.079 + .014 * ripple),
+        pz + .046 * Math.sin(px * 2.71));
+      uv.setXY(i, px / TILE, pz / TILE);
+    }
+    geo.computeVertexNormals();
+    return this.add(new THREE.Mesh(geo, material), x, 0, z);
+  }
   cone(r: number, h: number, mat: THREE.Material, x = 0, y = 0, z = 0, seg = 14) {
     const geo = new THREE.ConeGeometry(r, h, seg); const uv = geo.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * r * 3 / TILE, uv.getY(i) * h / TILE);
     return this.add(new THREE.Mesh(geo, mat), x, y + h / 2, z);
@@ -740,25 +755,147 @@ const roofMat = (t: number) => [M().thatch, M().tile, M().slate, M().slate][t];
 
 const cropRows = new Map<number, THREE.Material>();
 const cropRow = (c: number) => { let m = cropRows.get(c); if (!m) cropRows.set(c, m = new THREE.MeshStandardMaterial({ color: c, roughness: 1 })); return m; };
+const sailcloth = new THREE.MeshStandardMaterial({ color: 0xc3b69a, roughness: .97, side: THREE.DoubleSide });
+
+function nativeFarm(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const x = -1.2, z = -4.4, back = z - 1.5, front = z + 1.5, wide = 4;
+  const wall = tier >= 2 ? m.stone : tier >= 1 ? m.plaster : m.wood;
+  b.box(wide + .15, .31, 3.17, m.darkstone, x, -.16, z);
+  b.piercedWall(wide, 2.40, .28, wall, x, .20, back + .14, [[0, 0, 1.52, 1.78], [-1.23, .95, .38, .56]]);
+  b.piercedWall(wide, 2.40, .28, wall, x, .20, front - .14, [[0, 0, 1.30, 1.61]]);
+  for (const sign of [-1, 1]) {
+    b.box(.27, 2.4, 2.45, wall, x + sign * 1.87, .20, z);
+    for (const at of [front - .05, z + .37, back + .05]) {
+      b.box(.16, 2.51, .16, m.darkwood, x + sign * 1.94, .10, at);
+    }
+    for (const face of [front, back]) {
+      b.brace(x + sign * 1.87, .68, x + sign * 1.18, 2.37, face, .134, m.darkwood);
+      b.box(.19, .40, .25, m.stone, x + sign * 1.35, -.03, face + (face === back ? -.11 : .11));
+    }
+  }
+  for (const face of [front, back]) b.box(wide + .08, .153, .178, m.darkwood, x, 2.36, face);
+  b.box(wide - .14, .12, 2.78, m.wood, x, .08, z);
+  b.pitchedCover(wide, 3, 1.8 + tier * .20, x, 2.60, z, .45, tier === 0 ? 'thatch' : 'tile', wall);
+  b.box(1.47, 1.72, .12, m.door, x, .21, back + .095).material = m.darkwood;
+  b.box(1.25, 1.56, .12, m.door, x, .21, front - .092).material = m.darkwood;
+  b.box(1.87, .14, .36, m.stoneMat, x, .03, back - .06);
+  b.window(x - 1.23, 1.43, back + .12, Math.PI, .33, .50);
+  b.box(1.34, .075, .58, art.gravel, x, -.045, back - .50);
+  for (const sign of [-1, 1]) {
+    for (let i = 0; i < (b.nativeParts?.level === 0 ? 6 : 3); i++) {
+      const offset = .30 + i * .23;
+      b.rubble(x + sign * offset, -.067, back - .50 - (i % 3) * .17,
+        .18 + .026 * (i % 4), .093, .25, 250 + i + sign * 7);
+    }
+  }
+  const sheafX = tier === 0 ? 3.25 : 4.91;
+  for (let i = 0; i < (tier === 0 ? 5 : 8); i++) {
+    const bx = sheafX + (i % 3 - 1) * .37, bz = -4.07 - Math.floor(i / 3) * .39;
+    const height = .57 + .09 * (i % 4);
+    b.cyl(.153, .216, height, m.straw, bx, .06, bz, 12).rotation.z = .11 * Math.sin(i * 3);
+    b.cyl(.169, .182, .029, m.log, bx, height * .64 + .060, bz, 12);
+    b.underplant(bx, height + .014, bz, .157, .121, i + 330, 0xa19156, true);
+  }
+  if (tier >= 1) {
+    const sx = 2.80, sz = -4.25;
+    b.cyl(.96, 1.05, .25, m.darkstone, sx, -.015, sz, 24);
+    b.cyl(.91, .94, 3.86, tier >= 2 ? m.stone : m.wood, sx, .18, sz, 28);
+    for (let i = 0; i < (b.nativeParts?.level === 0 ? 20 : 12); i++) {
+      const a = i * Math.PI * 2 / (b.nativeParts?.level === 0 ? 20 : 12);
+      const r = .916;
+      b.box(.064, 3.81, .10, m.darkwood, sx + Math.sin(a) * r, .23, sz + Math.cos(a) * r, a);
+    }
+    for (const y of [.37, 1.73, 2.98, 3.97]) b.cyl(.976, .976, .055, m.darkwood, sx, y, sz, 24);
+    b.cone(1.11, 1.19, m.slate, sx, 4.01, sz, 22);
+    b.cyl(.054, .069, .26, m.iron, sx, 5.18, sz, 10);
+    for (const side of [-.24, .24]) {
+      const rail = b.box(.062, 2.28, .072, m.darkwood, sx + side, -.02, sz + 1.10);
+      rail.rotation.x = -.089;
+    }
+    for (let i = 0; i < 7; i++) b.box(.49, .053, .061, m.wood, sx, .16 + i * .295, sz + 1.16 - i * .025);
+    b.box(.54, .58, .08, m.darkwood, sx, 1.77, sz + .933);
+    b.box(.66, .10, .31, m.stone, sx, 1.72, sz + .993);
+  }
+  if (tier >= 2) {
+    const mx = -6.5, mz = 2.8;
+    b.cyl(.83, .95, .41, m.darkstone, mx, -.05, mz, 24);
+    b.cyl(.50, .79, 3.88, m.plaster, mx, .30, mz, 24);
+    b.cyl(.64, .62, .13, m.darkwood, mx, 4.10, mz, 22);
+    b.cone(.78, 1.20, m.slate, mx, 4.22, mz, 24);
+    b.box(.63, 1.53, .10, m.door, mx, .13, mz + .735).material = m.darkwood;
+    b.box(.76, .11, .33, m.stoneMat, mx, .045, mz + .78);
+    b.cyl(.127, .131, .41, m.castmetal, mx, 4.17, mz + .665, 12).rotation.x = Math.PI / 2;
+    const rotor = new THREE.Group();
+    for (let index = 0; index < 4; index++) {
+      const sail = new THREE.Group();
+      const add = (w: number, h: number, depth: number, mat: THREE.Material, px: number, py: number) => {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, depth), mat);
+        mesh.position.set(px, py, 0);
+        mesh.castShadow = true;
+        sail.add(mesh);
+      };
+      add(.105, 2.24, .092, m.darkwood, 0, 1.08);
+      add(.053, 1.64, .060, m.darkwood, .36, 1.41);
+      for (let rung = 0; rung < 9; rung++) add(.43, .036, .044, m.wood, .18, .51 + rung * .192);
+      const canvas = new THREE.Mesh(new THREE.PlaneGeometry(.318, 1.43), sailcloth);
+      canvas.position.set(.187, 1.39, .027);
+      canvas.castShadow = true;
+      sail.add(canvas);
+      sail.rotation.z = Math.PI * index / 2 + .20;
+      rotor.add(sail);
+    }
+    rotor.position.set(mx, 4.21, mz + .94);
+    b.g.add(rotor);
+    b.spin.push(rotor);
+    for (let i = 0; i < 4; i++) b.underplant(mx - .48 + i * .25, .02, mz + .61,
+      .19, .25, 511 + i, 0x9b8658, true);
+  }
+  if (tier === 3) {
+    const sx = -4.57, sz = -4.48;
+    b.box(2.49, .19, 2.45, m.darkstone, sx, -.09, sz);
+    b.box(2.37, .09, 2.38, m.wood, sx, .10, sz);
+    for (const dx of [-1.03, 1.03]) for (const dz of [-1.03, 1.03]) {
+      b.box(.24, .24, .24, m.stone, sx + dx, .13, sz + dz);
+      b.box(.16, 1.92, .17, m.darkwood, sx + dx, .35, sz + dz);
+      b.brace(sx + dx, 1.75, sx + dx * .60, 2.21, sz + dz, .10, m.darkwood);
+    }
+    b.pitchedCover(2.33, 2.31, 1.11, sx, 2.28, sz, .26, 'tile');
+    for (let i = 0; i < 3; i++) {
+      b.box(.52, .43, .58, m.wood, sx - .71 + i * .65, .19, sz - .51);
+      b.box(.06, .46, .62, m.darkwood, sx - .86 + i * .65, .18, sz - .51);
+      b.box(.06, .46, .62, m.darkwood, sx - .56 + i * .65, .18, sz - .51);
+    }
+    b.flag(x, 4.31, z, 1.75);
+  }
+}
+
 const farm: Model = b => {
   const t = b.t, m = M();
-  b.box(10.4, 0.1, 8.4, m.field, 0, 0.02, 1.4);
-  const bm = t >= 2 ? m.stone : t >= 1 ? m.timber : m.wood;
-  b.box(4, 2.4, 3, bm, -1.2, 0.2, -4.4); b.gable(4, 3, 1.8 + t * 0.2, t >= 1 ? m.tile : m.thatch, -1.2, 2.6, -4.4, 0.45);   // (behind the fields, which end at z = -2.8)
-  b.box(1.5, 1.7, 0.12, m.door, -1.2, 0.2, -5.96);   // the door is in the back wall of the barn, away from the fields: the farm's road leaves from there (see doors.rs)
-  if (t >= 1) { b.cyl(0.8, 0.8, 0.9, m.hay, 4.9, 0.1, -3.9, 10); b.cyl(0.65, 0.65, 0.75, m.hay, 4.9, 0.1, -5.4, 10); } else { b.cyl(0.8, 0.8, 0.9, m.hay, 3.2, 0.1, -4.0, 10); b.cyl(0.65, 0.65, 0.75, m.hay, 4.4, 0.1, -4.4, 10); }   // (from tier 1 the silo stands where the bales were, so they move beside it)
-  if (t >= 1) { b.cyl(0.95, 1.0, 4.2, t >= 2 ? m.stone : m.wood, 2.8, 0.1, -4.2, 14); b.cone(1.1, 1.0, m.slate, 2.8, 4.3, -4.2, 14); }
-  if (t >= 2) {
-    b.cyl(0.4, 0.85, 4.2, m.plaster, -6.5, 0.1, 2.8, 12); b.cone(0.75, 1.1, m.thatch, -6.5, 4.3, 2.8, 12);   // (beside the fields, not on them)
-    const bl = new THREE.Group(); for (let i = 0; i < 4; i++) { const arm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.4, 0.05), m.wood); arm.position.y = 1.7; const w = new THREE.Group(); w.add(arm); w.rotation.z = i * Math.PI / 2; bl.add(w); }
-    bl.position.set(-6.5, 4.2, 3.7); b.g.add(bl); b.spin.push(bl);
+  if (b.nativeParts) {
+    b.workedField(10.4, 8.4, 0, 1.4, m.field);
+    nativeFarm(b);
+  } else {
+    b.box(10.4, 0.1, 8.4, m.field, 0, 0.02, 1.4);
+    const bm = t >= 2 ? m.stone : t >= 1 ? m.timber : m.wood;
+    b.box(4, 2.4, 3, bm, -1.2, 0.2, -4.4); b.gable(4, 3, 1.8 + t * 0.2, t >= 1 ? m.tile : m.thatch, -1.2, 2.6, -4.4, 0.45);   // (behind the fields, which end at z = -2.8)
+    b.box(1.5, 1.7, 0.12, m.door, -1.2, 0.2, -5.96);   // the door is in the back wall of the barn, away from the fields: the farm's road leaves from there (see doors.rs)
+    if (t >= 1) { b.cyl(0.8, 0.8, 0.9, m.hay, 4.9, 0.1, -3.9, 10); b.cyl(0.65, 0.65, 0.75, m.hay, 4.9, 0.1, -5.4, 10); } else { b.cyl(0.8, 0.8, 0.9, m.hay, 3.2, 0.1, -4.0, 10); b.cyl(0.65, 0.65, 0.75, m.hay, 4.4, 0.1, -4.4, 10); }   // (from tier 1 the silo stands where the bales were, so they move beside it)
+    if (t >= 1) { b.cyl(0.95, 1.0, 4.2, t >= 2 ? m.stone : m.wood, 2.8, 0.1, -4.2, 14); b.cone(1.1, 1.0, m.slate, 2.8, 4.3, -4.2, 14); }
+    if (t >= 2) {
+      b.cyl(0.4, 0.85, 4.2, m.plaster, -6.5, 0.1, 2.8, 12); b.cone(0.75, 1.1, m.thatch, -6.5, 4.3, 2.8, 12);   // (beside the fields, not on them)
+      const bl = new THREE.Group(); for (let i = 0; i < 4; i++) { const arm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.4, 0.05), m.wood); arm.position.y = 1.7; const w = new THREE.Group(); w.add(arm); w.rotation.z = i * Math.PI / 2; bl.add(w); }
+      bl.position.set(-6.5, 4.2, 3.7); b.g.add(bl); b.spin.push(bl);
+    }
+    if (t === 3) b.flag(-1.2, 4.2, -4.4, 1.8);
   }
-  if (t === 3) b.flag(-1.2, 4.2, -4.4, 1.8);
   // a bigger farm works more fields: a second beside the first, a third below it and a fourth in the corner (the farm's footprint grows to make room)
   // (painted crops: ripe wheat, leafy greens, ploughed earth; each with a raised row of its own colour every 1.2 units)
   const extra: [number, number, number, number, THREE.Material, number][] = [[5.0, 8.4, 7.9, 1.4, m.wheat, 0xd2ad4c], [10.4, 4.6, 0, 8.0, m.greens, 0x4d7f33], [5.0, 4.6, 7.9, 8.0, m.furrows, 0x6b4a28]];
   for (let i = 0; i < Math.min(3, t); i++) {
-    const [w, d, x, z, mat, row] = extra[i]; b.box(w, 0.1, d, b.nativeCropRows ? m.field : mat, x, 0.02, z);
+    const [w, d, x, z, mat, row] = extra[i];
+    if (b.nativeParts) b.workedField(w, d, x, z, m.field);
+    else b.box(w, 0.1, d, b.nativeCropRows ? m.field : mat, x, 0.02, z);
     if (!b.nativeCropRows) for (let k = 0; k < Math.floor(d / 1.2); k++) b.box(w - 0.4, 0.06, 0.18, cropRow(row), x, 0.1, z - d / 2 + 0.7 + k * 1.2);   // crop rows
   }
 };

@@ -423,6 +423,7 @@ Use the courtyard, arcade and ruin references for the quality of construction, m
 Start with houses, farms and the everyday workshops before moving on to civic buildings, fortifications and larger estates. Keep one commit per building and bake the detailed geometry, reduced model and impostor from the same source. Pass `--kind ID` with `--kit PARTS.glb` to `web/tools/bevy-assets.mjs` to review one building without rebuilding the complete catalogue.
 
 - **House.** Separate roof faces and gables, recessed doors and windows, weathered stone foundations and thresholds, and period details specific to the four tiers.
+- **Farm.** Full-depth barn entrances, worked field edges, tied straw sheaves, framed granaries, lattice sails and a covered loading shelter.
 
 ## 16. Decisions made
 
