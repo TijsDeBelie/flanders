@@ -391,6 +391,7 @@ Each phase ends with lookdev captures at all four presets and a frame-time check
 9. **Cameras.** First person, ride-along, cinematic photo mode, door and interior details.
 10. **Ultra extras.** Meshlets, the optional path-traced preset, DLSS.
 11. **Reference-quality close detail.** Use the supplied garden, arcade and ruin photographs to set the bar for architecture, ground, vegetation, lighting and life at pedestrian scale. Deliver the scenes and capture checks below.
+12. **Building-by-building detail.** Rework the native catalogue one building at a time, starting with houses and farms.
 
 ### Phase 10. Optional native builds
 
@@ -414,6 +415,14 @@ The five reference views cover a planted courtyard and fountain from above, an e
 The native viewer exposes these views through `--panel courtyard`, `--panel shaded-lane`, `--panel ruined-arch` and `--panel ruin-basin`. Use `--village 1 --live --no-rivals` for the fixed terrain fixture and `--benchmark 120 --warmup 60 --capture PATH` for the image and timing log. For a quick art bake, pass `--landmarks` with `--kit PARTS.glb` to `web/tools/bevy-assets.mjs`. The regular asset release includes the same kit alongside the other buildings.
 
 For an existing installation, point `FLANDERS_ASSETS` at the newly unpacked assets directory to review the current bake. The viewer opens the local asset pack when one is already installed.
+
+### Phase 12. Building-by-building detail
+
+Use the courtyard, arcade and ruin references for the quality of construction, material scale, weathering and planting. Review each building from the front and an oblique angle under the same daylight. Check openings, eaves, masonry joints and the surface beneath the entrance across every upgrade tier. Keep entrances, roof attachments, upgrade options and gameplay footprints aligned with the existing catalogue.
+
+Start with houses, farms and the everyday workshops before moving on to civic buildings, fortifications and larger estates. Keep one commit per building and bake the detailed geometry, reduced model and impostor from the same source. Pass `--kind ID` with `--kit PARTS.glb` to `web/tools/bevy-assets.mjs` to review one building without rebuilding the complete catalogue.
+
+- **House.** Separate roof faces and gables, recessed doors and windows, weathered stone foundations and thresholds, and period details specific to the four tiers.
 
 ## 16. Decisions made
 

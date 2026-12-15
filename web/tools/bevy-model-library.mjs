@@ -47,6 +47,16 @@ export function checkNativeLandmarks(bytes) {
   return scenes.size;
 }
 
+export function checkNativeBuildingKind(bytes, kind) {
+  const scenes = new Set((modelManifest(bytes).scenes ?? []).map(scene => scene.name));
+  for (const suffix of ['0', '1', 'far']) {
+    if (!scenes.has(`building-${kind}-0-0-0-0-kit-${suffix}`)) {
+      throw new Error(`The preview export is missing detail level ${suffix} for building ${kind}`);
+    }
+  }
+  return scenes.size;
+}
+
 function requireNativeLandmarks(scenes) {
   for (const level of [0, 1]) {
     for (const name of [`landmark-stone-ruin-${level}`, `building-31-0-0-0-0-kit-${level}`, `building-15-2-0-0-0-kit-${level}`]) {

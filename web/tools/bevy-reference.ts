@@ -365,12 +365,12 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
   return serializeScenes([...contents.values()]);
 }
 
-async function exportNativeBuildings(world: World, file: File, landmarksOnly = false) {
+async function exportNativeBuildings(world: World, file: File, landmarksOnly = false, kindOnly?: number) {
   const parts = await loadBuildingParts(file);
   const levels = [new NativeBuildingKit(parts, 0), new NativeBuildingKit(parts, 1)];
   const impostors = new BuildingImpostors();
   const contents = new Map<string, THREE.Scene>();
-  for (const [level, kit] of levels.entries()) {
+  for (const [level, kit] of kindOnly === undefined ? levels.entries() : []) {
     const scene = new THREE.Scene();
     scene.name = `landmark-stone-ruin-${level}`;
     scene.add(buildStoneRuin(kit));
@@ -402,6 +402,13 @@ async function exportNativeBuildings(world: World, file: File, landmarksOnly = f
     return serializeScenes([...contents.values()]);
   }
   const definitions = JSON.parse(catalog()) as { id: number; maxTier: number }[];
+  if (kindOnly !== undefined) {
+    const definition = definitions.find(({ id }) => id === kindOnly);
+    if (!definition) throw new Error(`Unknown building kind ${kindOnly}`);
+    for (let tier = 0; tier <= definition.maxTier; tier++) add(kindOnly, tier, 0, 0, false);
+    impostors.dispose();
+    return serializeScenes([...contents.values()]);
+  }
   // Large buildings can share the same per-instance surface variation as ordinary houses.
   for (const { id, maxTier } of definitions) {
     for (let tier = 0; tier <= maxTier; tier++) {
@@ -452,7 +459,7 @@ form.onsubmit = async event => {
   submit.disabled = true;
   const mode = values.get('mode');
   const models = mode === 'models';
-  const native = mode === 'buildings' || mode === 'landmarks';
+  const native = mode === 'buildings' || mode === 'landmarks' || mode === 'building';
   status.textContent = models || native ? 'Building the model library…' : 'Building the reference scene…';
   let world: World | undefined;
   try {
@@ -462,7 +469,8 @@ form.onsubmit = async event => {
     if (!world) throw new Error('Invalid Rust snapshot');
     const kit = values.get('kit');
     if (native && (!(kit instanceof File) || !kit.size)) throw new Error('Choose the baked Blender parts');
-    const data = native && kit instanceof File ? await exportNativeBuildings(world, kit, mode === 'landmarks')
+    const kind = mode === 'building' ? Number(values.get('kind')) : undefined;
+    const data = native && kit instanceof File ? await exportNativeBuildings(world, kit, mode === 'landmarks', kind)
       : models ? await exportModels(world) : await exportReference(world);
     const url = URL.createObjectURL(new Blob([data], { type: 'model/gltf-binary' }));
     const anchor = document.createElement('a');

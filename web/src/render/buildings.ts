@@ -190,6 +190,8 @@ export interface BuildingParts {
   window(parent: THREE.Object3D, w: number, h: number, frame: THREE.Material): void;
 }
 
+type WallOpening = readonly [centre: number, bottom: number, width: number, height: number];
+
 class B {
   nativeCropRows = false;
   nativeParts?: BuildingParts;
@@ -294,6 +296,33 @@ class B {
     for (const side of [-1, 1]) this.box(jamb, h, wall, mat, x + side * (doorW + jamb) / 2, y, front);
     this.box(doorW, h - doorH, wall, mat, x, y + doorH, front);
     this.box(w - wall, 0.10, d - wall, M().cobble, x, y - 0.07, z);
+  }
+  /** Full-depth wall piers and lintels around one or more openings on a facade. */
+  piercedWall(width: number, height: number, thickness: number, mat: THREE.Material, x: number, y: number, z: number, openings: readonly WallOpening[]) {
+    const edges = new Set<number>([-width / 2, width / 2]);
+    for (const [centre, , span] of openings) {
+      edges.add(centre - span / 2);
+      edges.add(centre + span / 2);
+    }
+    const sorted = [...edges].sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i++) {
+      const [left, right] = [sorted[i - 1], sorted[i]];
+      const mid = (left + right) / 2;
+      const gaps = openings.filter(([centre, , span]) => Math.abs(mid - centre) < span / 2)
+        .sort((a, b) => a[1] - b[1]);
+      let base = 0;
+      for (const [, bottom, , rise] of gaps) {
+        if (bottom > base) this.box(right - left, bottom - base, thickness, mat, x + mid, y + base, z);
+        base = Math.max(base, bottom + rise);
+      }
+      if (base < height) this.box(right - left, height - base, thickness, mat, x + mid, y + base, z);
+    }
+  }
+  /** A squared timber spanning two joints on the elevation. */
+  brace(x0: number, y0: number, x1: number, y1: number, z: number, section: number, material: THREE.Material) {
+    const beam = this.box(Math.hypot(x1 - x0, y1 - y0), section, section, material,
+      (x0 + x1) / 2, (y0 + y1 - section) / 2, z);
+    beam.rotation.z = Math.atan2(y1 - y0, x1 - x0);
   }
   furnish(build: () => void) {
     if (!this.nativeParts) return;
@@ -434,6 +463,65 @@ class B {
   /** Gable roof whose ridge runs along local Z (gable ends face front and back). */
   gableZ(len: number, span: number, h: number, mat: THREE.Material, x = 0, y = 0, z = 0, o = 0.35) {
     const m = this.gable(len, span, h, mat, x, y, z, o); m.rotation.y = Math.PI / 2; return m;
+  }
+  /** Sloped roof faces with separate end walls, so the gable material never wraps onto the roof. */
+  pitchedCover(length: number, span: number, rise: number, x: number, y: number, z: number,
+    overhang: number, finish: 'thatch' | 'tile' | 'shingle', infill?: THREE.Material, alongZ = false,
+    endOverhang = overhang) {
+    const m = M(), cover = finish === 'thatch' ? m.thatch : finish === 'tile' ? m.tile : m.slate;
+    const group = new THREE.Group(), extent = length + endOverhang * 2, run = span / 2 + overhang;
+    const angle = Math.atan2(rise, run), slope = Math.hypot(run, rise);
+    for (const side of [-1, 1]) {
+      const base = new THREE.BoxGeometry(extent, finish === 'thatch' ? .19 : .085, slope);
+      uvBox(base, extent, .14, slope);
+      const plane = new THREE.Mesh(base, cover);
+      plane.position.set(0, rise / 2, side * run / 2);
+      plane.rotation.x = side * angle;
+      group.add(plane);
+      const fascia = new THREE.Mesh(chamferBox(extent, .13, .105, .017, TILE), m.darkwood);
+      fascia.position.set(0, -.057, side * run);
+      group.add(fascia);
+      for (let at = -length / 2 + .25; at < length / 2; at += .60) {
+        const tail = new THREE.Mesh(chamferBox(.095, .135, .37, .017, TILE), m.wood);
+        tail.rotation.x = side * angle;
+        tail.position.set(at, -.082, side * (run - .15));
+        group.add(tail);
+      }
+      if (finish === 'thatch') {
+        for (let at = -extent / 2 + .10, i = 0; at < extent / 2; at += .205, i++) {
+          const length = .20 + .092 * (.5 + .5 * Math.sin(i * 3.19));
+          const fringe = new THREE.Mesh(chamferBox(.215, .105, length, .044, TILE), m.thatch);
+          fringe.rotation.x = side * (angle + .06 * Math.sin(i * 1.8));
+          fringe.position.set(at, -.018 + .026 * Math.sin(i * 2.45), side * (run + .018));
+          group.add(fringe);
+        }
+      }
+      if (infill) {
+        const endRise = rise * (span / 2) / run;
+        // The small return below the sloped faces is set back at each wall end.
+        const triangle = new THREE.Shape();
+        triangle.moveTo(-span / 2, -.10); triangle.lineTo(span / 2, -.10);
+        triangle.lineTo(span / 2, rise - endRise - .06);
+        triangle.lineTo(0, rise - .06); triangle.lineTo(-span / 2, rise - endRise - .06);
+        triangle.closePath();
+        const geo = new THREE.ExtrudeGeometry(triangle, { depth: .14, bevelEnabled: false });
+        const uv = geo.attributes.uv;
+        for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / TILE, uv.getY(i) / TILE);
+        const gable = new THREE.Mesh(geo, infill);
+        gable.rotation.y = Math.PI / 2;
+        gable.position.x = side * length / 2 - .07;
+        group.add(gable);
+      }
+    }
+    if (finish === 'thatch') {
+      const ridge = new THREE.Mesh(chamferBox(extent + .06, .235, .31, .092, TILE), m.thatch);
+      ridge.position.y = rise + .043;
+      group.add(ridge);
+    } else {
+      this.nativeParts?.roof(group, extent, run, rise, cover, m.darkwood, finish);
+    }
+    if (alongZ) group.rotation.y = Math.PI / 2;
+    return this.add(group, x, y, z);
   }
   /** Flemish crow-stepped gable: a wall of stacked, narrowing blocks capped by a pinnacle. */
   stepGable(w: number, thick: number, y: number, pos: number, mat: THREE.Material, steps = 4, off = 0, ax: 'x' | 'z' = 'z') {
@@ -957,11 +1045,156 @@ const chapel: Model = b => {
   if (t === 3) { b.box(tw, th, tw, m.stone, nave / 2 + 0.4 - 0.5 + tw / 2, 0, 0); b.pyramid(tw + 0.5, tw + 0.5, 3, m.copper, nave / 2 + 0.4 - 0.5 + tw / 2, th, 0); b.box(0.12, 0.9, 0.12, m.gold, nave / 2 - 0.1 + tw / 2, th + 3, 0); b.box(1.6, 1.6, 0.1, m.stained, 0.4, nh * 0.7, nw / 2 + 0.06); b.box(1.2, 1.2, 0.1, m.stained2, 0.4, nh * 0.7, -nw / 2 - 0.06); }
 };
 
+/** Native houses retain their footprint and door coordinates across all four tiers. */
+function nativeHouse(b: B) {
+  const m = M(), art = landmarkMats(), t = b.t;
+  const { w, d, eaveY, h: rise, o } = houseGeo(t);
+  const low = t < 2;
+  const base = [0, 0.45, 0.45, 0.50][t];
+  const doorX = [0.8, -0.9, 0, 0][t], doorWidth = [0.83, 0.89, 1.04, 1.18][t];
+  const doorHeight = [1.46, 1.67, 1.98, 2.19][t];
+  const face = d / 2, thickness = t === 0 ? 0.21 : t === 1 ? 0.27 : 0.36;
+  const bodyMat = [m.mud, m.plaster, m.brick, m.brick][t];
+  const ground: WallOpening[] = t === 0 ? [[-0.8, .74, .49, .55]]
+    : t === 1 ? [[.78, .68, .68, .83]]
+    : [-1, 1].flatMap(side => (t === 3 ? [0.68, 2.56] : [0.62, 2.36])
+      .map(y => [side * w * .30, y, t === 3 ? .78 : .70, t === 3 ? 1.06 : .91] as const));
+  const jetty = .35, jettyBase = 2.67;
+  const loft: WallOpening[] = [-w * .245, w * .245].map(x => [x, .38, .67, .84]);
+  const height = t === 1 ? 2 : eaveY - base;
+  const houseShell = (width: number, depth: number, y: number, wallHeight: number, openings: readonly WallOpening[]) => {
+    const z = depth / 2 - thickness / 2;
+    b.piercedWall(width, wallHeight, thickness, bodyMat, 0, y, z, openings);
+    b.box(width, wallHeight, thickness, bodyMat, 0, y, -z);
+    for (const side of [-1, 1]) b.box(thickness, wallHeight, depth - 2 * thickness, bodyMat,
+      side * (width - thickness) / 2, y, 0);
+    b.box(width - thickness, .10, depth - thickness, t < 2 ? m.wood : m.cobble, 0, y - .10, 0);
+  };
+  if (base > 0) b.box(w + .22, base + .17, d + .21, m.darkstone, 0, -.17, 0);
+  const stoneCount = b.nativeParts?.level === 0 ? 13 : 7;
+  for (let i = 0; i < stoneCount; i++) {
+    const x = (i + .5) * w / stoneCount - w / 2;
+    if (Math.abs(x - doorX) < doorWidth * .65) continue;
+    const stoneHeight = .13 + .06 * (.5 + .5 * Math.sin(i * 3.14 + t));
+    b.rubble(x, -.035, face - .015, w / stoneCount + .04, stoneHeight, .25, i + t * 31);
+  }
+  houseShell(w, d, base, height, [[doorX, 0, doorWidth, doorHeight], ...ground]);
+  if (t === 1) {
+    b.box(w + .67, .22, d + .67, m.darkwood, 0, 2.45, 0);
+    houseShell(w + .7, d + .7, jettyBase, 1.7, loft);
+    b.joists(w + .4, 2.27, face + .26, b.nativeParts?.level === 0 ? 8 : 5);
+    b.joists(w + .4, 2.27, face + .26, 5, -1);
+  }
+  if (low) {
+    b.pitchedCover(w + (t === 1 ? .7 : 0), d + (t === 1 ? .7 : 0), rise, 0, eaveY, 0, o,
+      t === 0 ? 'thatch' : 'tile', bodyMat);
+    for (const side of [-1, 1]) {
+      const x = side * (w / 2 - .13);
+      b.box(.21, height + .14, .21, m.darkwood, x, base - .04, face - .025);
+      b.brace(x, base + .33, x - side * .43, height + base - .02, face + .012, .112, m.wood);
+      b.box(.20, height + .08, .20, m.darkwood, x, base - .04, -face + .024);
+      b.box(.14, height, .135, m.darkwood, side * w / 2, base, -.34);
+      b.box(.14, .13, d, m.darkwood, side * w / 2, height + base - .17, 0);
+      if (t === 1) {
+        b.box(.15, 1.68, .20, m.darkwood, x + side * .335, jettyBase, face + jetty);
+        b.brace(x + side * .29, jettyBase + .15, x + side * .04, eaveY - .02, face + jetty, .099, m.darkwood);
+        for (const z of [-1.0, .56, face + .23]) b.box(.16, 1.66, .16, m.darkwood,
+          side * (w / 2 + .35), jettyBase, z);
+      }
+    }
+    b.box(w, .14, .17, m.darkwood, 0, height + base - .15, face + .028);
+  } else {
+    b.pitchedCover(d - .02, w, rise, 0, eaveY, 0, o, 'shingle', undefined, true, .025);
+    const steps = t === 2 ? 4 : 5;
+    for (const side of [-1, 1]) {
+      const z = side * (face + .02);
+      b.stepGable(w, .31, eaveY, z, m.brick, steps);
+      for (let step = 0; step < steps; step++) {
+        const outer = w * (1 - (step + .6) / (steps + .8));
+        const next = w * (1 - (step + 1.6) / (steps + .8));
+        for (const sx of [-1, 1]) b.box((outer - next) / 2 + .12, .09, .40, m.darkstone,
+          sx * (outer + next) / 4, eaveY + (step + 1) * .55 - .015, z);
+      }
+    }
+    for (const y of [base + .17, 2.81, eaveY - .21]) b.box(w + .10, .086, .14, m.stoneMat, 0, y, face + .019);
+    for (const side of [-1, 1]) for (let i = 0; i < Math.floor((eaveY - base) / .42); i++) {
+      const reach = i % 2 ? .29 : .44;
+      b.box(reach, .395, .26, m.stone, side * (w / 2 - reach / 2 + .04), base + i * .42, face - .10);
+      b.box(.23, .395, reach, m.stone, side * (w / 2 - .095), base + i * .42, face - reach / 2 - .058);
+    }
+  }
+  const finishOpening = ([x, bottom, span, tall]: WallOpening, y: number, z: number) => {
+    const centre = y + bottom + tall / 2;
+    b.window(x, centre, z - thickness * .47, 0, span - .13, tall - .16);
+    b.box(span + .18, .078, thickness * .87, low ? m.wood : m.stoneMat,
+      x, y + bottom - .025, z - .045);
+    if (low) {
+      b.shutters(x, centre, z + .057, t === 1 ? m.shutter : m.wood, 0, span * .5 + .105);
+    } else {
+      const spring = y + bottom + tall;
+      const lintelPieces = b.nativeParts?.level === 0 ? 7 : 5;
+      for (let i = 0; i < lintelPieces; i++) {
+        const start = .25 + i * (Math.PI - .50) / lintelPieces;
+        const end = .25 + (i + 1) * (Math.PI - .50) / lintelPieces;
+        b.voussoir(x, spring - span * .33, z + .03, span * .46, span * .46 + .12,
+          start + .018, end - .018, .16, i % 2 ? m.stone : m.stoneMat, false, .86 + i * .027);
+      }
+    }
+  };
+  for (const opening of ground) finishOpening(opening, base, face);
+  if (t === 1) for (const opening of loft) finishOpening(opening, jettyBase, face + jetty);
+  b.box(doorWidth - .042, doorHeight - .07, .12, m.door, doorX, base + .025, face - thickness * .44)
+    .material = m.darkwood;
+  b.box(doorWidth + .21, .075, .35, t === 0 ? m.wood : m.stoneMat, doorX, base - .03, face + .009);
+  const risers = base > 0 ? 3 : 1;
+  for (let step = 0; step < risers; step++) {
+    const height = base > 0 ? base * (1 - step / risers) : .084;
+    b.rubble(doorX + Math.sin(step * 2.4) * .016, -.065, face + .18 + step * .276,
+      doorWidth + .24 + step * .071, height + .067, .41, 141 + t * 13 + step);
+  }
+  for (let i = 0; i < (b.nativeParts?.level === 0 ? 8 : 4); i++) {
+    const x = doorX + Math.sin(i * 5.39) * (.44 + (i % 3) * .13);
+    b.rubble(x, -.076, face + .38 + i * .13, .20 + (i % 3) * .096, .095, .23, 300 + i);
+  }
+  const chimneyX = w * .28, chimneyZ = low ? -d * .15 : -.25;
+  const chimneyY = t === 0 ? 2.78 : eaveY + .67;
+  const chimneyTall = t === 0 ? 1.15 : 1.83;
+  b.chimney(chimneyX, chimneyY, chimneyZ, chimneyTall, low ? m.brick : m.stone);
+  b.box(.75, .095, .75, m.darkstone, chimneyX, chimneyY + chimneyTall - .03, chimneyZ);
+  for (const x of [-.125, .125]) b.cyl(.084, .103, .23, m.clay, chimneyX + x, chimneyY + chimneyTall + .06, chimneyZ, 12);
+  if (t === 3) {
+    b.box(1.69, .21, .75, m.stoneMat, 0, 3.4, face + .27);
+    for (let i = 0; i <= 8; i++) b.box(.039, .56, .039, m.iron, -.77 + i * .191, 3.61, face + .58);
+    b.box(1.58, .048, .062, m.iron, 0, 4.12, face + .58);
+    b.cyl(.85, .96, 6.55, m.brick, -w / 2 - .24, .12, -face + .39, 24);
+    b.cone(1.08, 2.28, m.slate, -w / 2 - .24, 6.67, -face + .39, 24);
+    b.flag(.52, 8.22, 0, 1.84);
+  }
+  const potX = face > 1.8 ? w * .29 : doorX - 1.03;
+  b.cyl(.21, .14, .27, m.clay, potX, .03, face + .19, 14);
+  b.cyl(.218, .20, .04, m.clay, potX, .27, face + .19, 14);
+  b.underplant(potX, .29, face + .19, .20, .38, 182 + t, 0xab8889);
+  for (const sign of [-1, 1]) b.underplant(sign * (w / 2 - .13), .04, face + .15,
+    .29, .20, 72 * sign + t, 0xa3a36a, t === 0);
+  if (t === 0) {
+    for (let i = 0; i < 5; i++) b.logH(.90 + (i % 2) * .14, .09, m.bark,
+      -w / 2 + .32 + (i % 3) * .17, .11 + Math.floor(i / 3) * .14, face - .04, 'z');
+    b.box(.54, .048, .34, art.gravel, -w / 2 + .37, -.011, face + .08);
+  }
+  // Bricks are hand-sized. Set their texture scale on the house pieces alone.
+  b.g.traverse(node => {
+    if (!(node instanceof THREE.Mesh) || node.material !== m.brick) return;
+    const uv = node.geometry.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 1.62, uv.getY(i) * 2.48);
+  });
+}
+
 // A village house evolves through four regional styles: wattle-and-daub hut, jettied half-timber cottage,
 // Flemish brick townhouse with a crow-stepped gable, and a patrician house with tower.
 const house: Model = b => {
   const t = b.t, m = M(), w = [4.0, 4.3, 4.7, 5.3][t], d = [3.2, 3.4, 3.6, 3.8][t];
-  if (t === 0) {
+  if (b.nativeParts) nativeHouse(b);
+  else if (t === 0) {
     b.box(w, 1.7, d, m.mud, 0, 0, 0);
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(0.2, 1.8, 0.2, m.log, sx * w / 2, 0, sz * d / 2);
     b.gable(w, d, 2.1, m.thatch, 0, 1.7, 0, 0.6);
