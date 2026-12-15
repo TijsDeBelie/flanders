@@ -157,6 +157,9 @@ function makeLandmarkMats() {
     kilnCoal,
     wet: new THREE.MeshStandardMaterial({ color: 0x84806b, roughness: 0.53, vertexColors: true }),
     rawGold: new THREE.MeshStandardMaterial({ color: 0xa1844a, roughness: 0.59, metalness: 0.42, vertexColors: true }),
+    chapelGlass: new THREE.MeshStandardMaterial({
+      color: 0x425d72, emissive: 0x253828, emissiveIntensity: .34, roughness: .32, vertexColors: true,
+    }),
     ashlar: M().stone,
     leaf: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, vertexColors: true, side: THREE.DoubleSide }),
   };
@@ -2333,7 +2336,118 @@ const well: Model = b => {
   if (t >= 2) { b.cyl(1.5, 1.6, 0.35, m.darkstone, 0, -0.05, 0, 18); }
 };
 
+function nativeChapel(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const length = 5 + tier * 1.6, width = 3.2 + tier * .9, high = 2.8 + tier * .9;
+  const centre = .4, east = centre + length / 2, west = centre - length / 2, base = .17;
+  const cladding = [m.mud, m.plaster, m.stone, m.stone][tier];
+  const finish = tier === 0 ? 'thatch' : tier === 1 ? 'tile' : 'shingle';
+  const towerW = 2 + tier * .4, towerH = 5 + tier * 1.4;
+  const windows = Array.from({ length: 2 + tier }, (_, i) =>
+    -length / 2 + 1.6 + i * (length - 2.4) / (1 + tier));
+  const windowRadius = .266 + .028 * tier, windowY = high * .55;
+  const windowBase = windowY - .58, windowSpring = windowY + .258;
+  const windowSpan = windowRadius * 2 + .322;
+  const jambs: WallOpening[] = windows.map(x => [x - centre, windowBase - base, windowSpan, windowSpring + windowRadius + .177 - windowBase]);
+
+  b.box(length + .24, .26, width + .29, m.darkstone, centre, -.089, 0);
+  b.box(length - .03, .071, width - .05, m.cobble, centre, base - .061, 0);
+  b.box(.28, high - base, width - .23, cladding, west + .16, base, 0);
+  for (const sign of [-1, 1]) {
+    const z = sign * width * .50;
+    b.piercedWall(length, high - base, .27, cladding, centre, base, z, jambs);
+    for (const x of windows) {
+      for (const edge of [-1, 1]) b.box(.161, windowSpring - windowBase, .261, m.stone,
+        x + edge * (windowRadius + .08), windowBase, z + sign * .013);
+      b.archSpandrel(x, windowSpring, z, windowRadius, windowSpan, windowRadius + .177, .267, cladding);
+      b.arcadeArch(x, windowSpring, z + sign * .106, windowRadius, .161, m.stoneMat);
+      const glazing = tier >= 2 ? art.chapelGlass : m.glass;
+      b.box(windowRadius * 1.89, windowSpring - windowBase, .031, glazing, x, windowBase, z - sign * .110);
+      b.voussoir(x, windowSpring - .001, z - sign * .11, .001, windowRadius * .947, 0, Math.PI, .029, glazing);
+      b.box(windowSpan + .153, .091, .412, m.stoneMat, x, windowBase - .088, z + sign * .029);
+      const mullion = tier >= 2 ? m.lead : m.darkwood;
+      b.box(.036, windowSpring - windowBase + .251, .048, mullion, x, windowBase, z - sign * .081);
+      b.box(windowRadius * 1.86, .026, .047, mullion, x, windowY, z - sign * .080);
+      if (tier >= 2) for (const edge of [-1, 1]) b.brace(x + edge * .111, windowSpring - .118,
+        x, windowSpring + .085, z - sign * .076, .023, mullion);
+    }
+    if (tier > 0) {
+      b.box(length + .083, .113, .137, m.stone, centre, high - .201, z + sign * .017);
+      for (let i = 0; i + 1 < windows.length; i++) {
+        const x = .5 * (windows[i] + windows[i + 1]);
+        const buttress = tier >= 2 ? high - .30 : high * .56;
+        b.box(.309, buttress, .298, m.stone, x, .112, z + sign * .213);
+        b.box(.476, .123, .49, m.stone, x, .10, z + sign * .228);
+        b.box(.367, .135, .376, m.stoneMat, x, buttress + .097, z + sign * .221).rotation.x = sign * .18;
+        if (tier >= 2) b.box(.329, .13, .394, m.stone, x, high * .44, z + sign * .236);
+      }
+    }
+    for (const x of [west + .27, east - .31]) {
+      b.underplant(x, .02, z + sign * .28, .23, .19 + .038 * tier, 733 + x + sign, 0xa59a69, tier < 2);
+    }
+  }
+  b.pitchedCover(length + .020, width - .10, 1.6 + tier * .6, centre, high, 0, .39, finish, cladding, false, .24);
+  if (tier >= 1) b.pavedDisc(1.05 + .126 * tier, .052, art.gravel, east + .44, -.045, 0, 29, .137);
+
+  // The door stays on the east wall even when the last tier adds a passage tower in front.
+  const doorway = new THREE.Group(), world = b.g;
+  doorway.position.x = east - .127;
+  doorway.rotation.y = Math.PI / 2;
+  world.add(doorway);
+  b.g = doorway;
+  const doorRadius = .542 + tier * .045, doorSpring = 1.58 + tier * .173;
+  b.piercedWall(width, high - base, .277, cladding, 0, base, 0,
+    [[0, 0, doorRadius * 2 + .29, doorSpring + doorRadius + .2 - base]]);
+  for (const side of [-1, 1]) b.box(.155, doorSpring - base, .303, m.stone,
+    side * (doorRadius + .071), base, .053);
+  b.archSpandrel(0, doorSpring, .017, doorRadius, doorRadius * 2 + .29, doorRadius + .2, .266, cladding);
+  b.arcadeArch(0, doorSpring, .117, doorRadius, .249, m.stone);
+  b.box(doorRadius * 2 - .036, doorSpring - base, .106, m.door, 0, base, .015);
+  b.voussoir(0, doorSpring, .013, .001, doorRadius - .025, 0, Math.PI, .101, m.darkwood);
+  b.box(doorRadius * 2 + .392, .096, .429, m.stone, 0, .014, .286);
+  b.g = world;
+
+  const tower = (x: number, portal: boolean) => {
+    const feet = portal ? 2.50 : base, top = towerH - 1.38;
+    const side = towerW * .50, opening = Math.max(.41, towerW * .37);
+    b.box(towerW + .18, .219, towerW + .19, m.darkstone, x, -.048, 0);
+    b.box(towerW, top - feet, towerW, cladding, x, feet, 0);
+    if (portal) {
+      for (const sign of [-1, 1]) b.box(towerW, feet, .34, m.stone, x, 0, sign * (side - .17));
+      const gate = new THREE.Group();
+      gate.position.x = x + side - .087;
+      gate.rotation.y = Math.PI / 2;
+      world.add(gate);
+      b.g = gate;
+      const archSpring = 1.60, archRadius = .864;
+      b.archSpandrel(0, archSpring, 0, archRadius, towerW, feet - archSpring, .269, m.stone);
+      b.arcadeArch(0, archSpring, .109, archRadius, .25, m.stone);
+      for (const sign of [-1, 1]) b.box(side - archRadius, archSpring, .30, m.stone,
+        sign * (side + archRadius) * .5, 0, 0);
+      b.g = world;
+    }
+    b.box(towerW + .153, .131, towerW + .153, m.stoneMat, x, top - .095, 0);
+    for (const signX of [-1, 1]) for (const signZ of [-1, 1]) {
+      b.box(.425, 1.386, .427, tier === 0 ? m.darkwood : m.stone,
+        x + signX * (side - .209), top, signZ * (side - .211));
+    }
+    b.box(towerW + .18, .148, towerW + .18, m.stone, x, towerH - .130, 0);
+    b.logH(opening + .504, .070, m.darkwood, x, towerH - .29, 0);
+    b.cyl(.16 + .018 * tier, .343 + .042 * tier, .469, art.rawGold, x, top + .284, 0, 20);
+    b.cyl(.068, .068, .127, m.iron, x, top + .198, 0, 12);
+    const peak = portal ? 3.0 : 2.2 + tier * .7;
+    b.pyramid(towerW + .51, towerW + .51, peak, portal ? m.copper : (tier >= 2 ? m.slate : m.tile), x, towerH, 0);
+    b.cyl(.038, .054, .687, m.iron, x, towerH + peak - .011, 0, 12);
+    b.box(.418, .058, .057, m.iron, x, towerH + peak + .458, 0);
+  };
+  tower(west - towerW * .50 + .075, false);
+  if (tier === 3) tower(east + towerW * .50 - .50, true);
+  b.tileSurface(m.stone, 1.48, 1.70);
+  b.tileSurface(m.darkstone, 1.4, 1.54);
+}
+
 const chapel: Model = b => {
+  if (b.nativeParts) { nativeChapel(b); return; }
   const t = b.t, m = M(), wm = t === 0 ? m.wood : t === 1 ? m.plaster : m.stone, rm = t >= 2 ? m.slate : t === 1 ? m.tile : m.thatch;
   const nave = 5 + t * 1.6, nw = 3.2 + t * 0.9, nh = 2.8 + t * 0.9;
   b.box(nave, nh, nw, wm, 0.4, 0, 0); b.gable(nave, nw, 1.6 + t * 0.6, rm, 0.4, nh, 0, 0.5);

@@ -437,6 +437,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Smelter.** Open-front workshop with a recessed bloomery, a tapered chimney and bellows, a cobbled floor and an ore shelter at the highest tier.
 - **Mint.** Recessed barred windows, a dressed-stone entrance portico, built-up chimney and cornice, and an interior coining bench.
 - **Well.** Cut limestone courses, an open shaft with a recessed water surface, a wound rope and suspended bucket, and a carved trough at the highest tier.
+- **Chapel.** Recessed arched windows and doorway, stepped buttresses, open belfries with bells, and a pass-through tower at the highest tier.
 
 ## 16. Decisions made
 
