@@ -439,6 +439,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Well.** Cut limestone courses, an open shaft with a recessed water surface, a wound rope and suspended bucket, and a carved trough at the highest tier.
 - **Chapel.** Recessed arched windows and doorway, stepped buttresses, open belfries with bells, and a pass-through tower at the highest tier.
 - **Courthouse.** A stepped public arcade with a tiled canopy, column bases and capitals, hanging scales, planters and an open rooftop belfry.
+- **Hunter’s Lodge.** Cut-log walls with recessed windows, timber-framed upper tiers, a sheltered entrance and a drying rack, with a round stair tower at the highest tier.
 
 ## 16. Decisions made
 

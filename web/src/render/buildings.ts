@@ -2872,7 +2872,120 @@ const townhall: Model = b => {
 
 
 // Hunter's lodge: log cabin with trophies; grows into a hunting manor.
+function nativeLodge(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const width = [4.2, 4.6, 5.0, 5.6][tier], depth = [3.4, 3.6, 3.8, 4.2][tier];
+  const front = [1.9, 2.0, 2.1, 2.3][tier], face = depth * .50 - .022;
+  const floor = .276, height = 2.58 + .281 * tier, doorH = 1.65 + .108 * tier;
+  const wall = tier >= 2 ? m.plaster : m.darkwood, windowX = width * .302;
+  const sill = .98 + .09 * tier, windowH = .69 + .06 * tier;
+  b.pavedDisc(2.70 + .15 * tier, .057, art.gravel, .11, -.052, .38, 40, .12);
+  b.box(width + .245, .376, depth + .234, m.darkstone, 0, -.085, 0);
+  b.box(width, .074, depth, m.wood, 0, floor - .039, 0);
+  b.box(width, height, .198, wall, 0, floor, -face);
+  b.piercedWall(width, height, .199, wall, 0, floor, face,
+    [[0, 0, 1.06, doorH], [-windowX, sill, .66, windowH], [windowX, sill, .66, windowH]]);
+  for (const sign of [-1, 1]) {
+    const side = sign * width * .50;
+    b.box(.193, height, depth * .55, wall, side, floor, -depth * .225);
+    b.box(.193, height, depth * .267, wall, side, floor, depth * .3665);
+    const bayZ = depth * .1415;
+    b.box(.193, sill, depth * .183, wall, side, floor, bayZ);
+    b.box(.193, height - sill - windowH, depth * .183, wall, side, floor + sill + windowH, bayZ);
+    b.window(side - sign * .042, floor + sill + windowH * .50, bayZ,
+      sign * Math.PI / 2, depth * .168, windowH * .96);
+  }
+  if (tier < 2) {
+    const course = height / 10;
+    for (let i = 0; i < 10; i++) {
+      const y = course * (i + .50), logY = floor + y;
+      const offset = (i % 2 - .50) * .044, radius = course * .491;
+      b.cutLog(width + .26 + offset, radius, 0, logY, -face, Math.PI / 2, 198 + i);
+      const edges: WallOpening[] = [[0, 0, 1.10, doorH], [-windowX, sill, .71, windowH], [windowX, sill, .71, windowH]];
+      let prev = -width * .50 - .13;
+      for (const [x, bottom, span, top] of edges.sort((a, b) => a[0] - b[0])) {
+        if (y < bottom - radius * .44 || y > bottom + top + radius * .15) continue;
+        const stop = x - span * .50;
+        if (stop > prev + .069) b.cutLog(stop - prev, radius, (stop + prev) * .50, logY, face, Math.PI / 2, 277 + i);
+        prev = x + span * .50;
+      }
+      const end = width * .50 + .13;
+      if (end > prev + .069) b.cutLog(end - prev, radius, (end + prev) * .50, logY, face, Math.PI / 2, 321 + i);
+      for (const side of [-1, 1]) {
+        const x = side * width * .50, gap = depth * .097, bay = depth * .1415;
+        const half = depth * .50 + .144 + offset;
+        if (y >= sill - radius * .44 && y <= sill + windowH + radius * .15) {
+          b.cutLog(half + bay - gap, radius, x, logY, (bay - gap - half) * .50, 0, 403 + i);
+          b.cutLog(half - bay - gap, radius, x, logY, (half + bay + gap) * .50, 0, 430 + i);
+        } else b.cutLog(2 * half, radius, x, logY, 0, 0, 450 + i);
+      }
+    }
+  } else {
+    for (const side of [-1, 1]) {
+      for (const factor of [.104, .210, .395, .485]) {
+        b.box(.147, height + .115, .159, m.darkwood, side * width * factor, floor - .034, face + .074);
+      }
+      b.brace(side * width * .265, floor + .12, side * width * .414, floor + .84, face + .107, .11, m.wood);
+      b.brace(side * width * .201, floor + height - .124, side * width * .351,
+        floor + sill + windowH + .11, face + .107, .123, m.darkwood);
+      for (const z of [-face, -.21, face]) {
+        b.box(.165, height + .073, .154, m.darkwood, side * width * .50, floor -.026, z);
+      }
+    }
+    b.box(width + .185, .129, depth + .201, m.darkwood, 0, floor + height - .162, 0);
+  }
+  for (const sign of [-1, 1]) {
+    b.window(sign * windowX, floor + sill + windowH * .50, face + .019, 0, .619, windowH * .96);
+    if (tier >= 1) b.shutters(sign * windowX, floor + sill + windowH * .50, face + .113, m.shutter, 0, .446);
+  }
+  b.box(1.05, doorH, .139, m.door, 0, floor, front - .073);
+  b.box(1.32, .114, .482, m.stone, 0, -.003, front + .149);
+  b.box(1.22, .112, .401, m.stone, 0, .107, front + .020);
+  b.pitchedCover(width + .17, depth + .058, 1.78 + tier * .267, 0, floor + height, 0, .48,
+    tier === 0 ? 'thatch' : tier < 3 ? 'tile' : 'shingle', wall);
+  const crestY = floor + doorH + .327;
+  b.box(.567, .454, .074, m.darkwood, 0, crestY - .243, front + .033);
+  b.sphere(.102, m.stoneMat, 0, crestY, front + .106).scale.set(.72, 1.19, .45);
+  for (const sign of [-1, 1]) {
+    b.brace(sign * .023, crestY + .013, sign * .229, crestY + .196, front + .112, .031, m.stoneMat);
+    b.brace(sign * .228, crestY + .196, sign * .294, crestY + .421, front + .112, .025, m.stoneMat);
+    b.brace(sign * .189, crestY + .174, sign * .115, crestY + .334, front + .113, .024, m.stoneMat);
+    b.brace(sign * .266, crestY + .316, sign * .401, crestY + .428, front + .113, .021, m.stoneMat);
+  }
+  b.chimney(-width * .29, floor + height + .71, -.40, 1.51, m.stone);
+  const rackX = width * .50 + .64, rackZ = .80;
+  for (const dz of [-.50, .50]) {
+    b.rubble(rackX, -.046, rackZ + dz, .286, .183, .28, 517 + dz);
+    b.box(.104, 1.64, .102, m.darkwood, rackX, .108, rackZ + dz);
+  }
+  b.logH(1.32, .063, m.wood, rackX, 1.689, rackZ, 'z');
+  for (const dz of [-.251, .252]) {
+    b.box(.031, .68, .339, m.bark, rackX - .016, .916, rackZ + dz).rotation.x = dz * .32;
+    b.box(.039, .333, .430, m.bark, rackX - .020, 1.132, rackZ + dz).rotation.x = dz * .32;
+    for (const d of [-.116, .116]) b.cyl(.011, .011, .144, m.straw, rackX - .015, 1.552, rackZ + dz + d, 7);
+  }
+  if (tier >= 2) {
+    b.table(-width * .55, 1.262, .83, .55, .587);
+    b.cutLog(.69, .082, -width * .55, .694, 1.250, Math.PI / 2, 313);
+    b.underplant(-width * .51, .01, 1.86, .27, .33, 733, 0xb19d79, false);
+  }
+  if (tier === 3) {
+    const x = width * .50 + .035, z = -depth * .50 + .288;
+    b.cyl(.749, .861, 4.57, m.stone, x, -.01, z, 22);
+    b.cyl(.882, .862, .169, m.darkstone, x, 4.54, z, 22);
+    b.cone(.913, 1.53, m.copper, x, 4.708, z, 22);
+    b.window(x, 3.59, z + .719, 0, .282, .516);
+    b.flag(-width * .16, floor + height + 2.54, -.022, 1.54, .91);
+  }
+  b.furnish(() => {
+    b.table(-.91, -.39, 1.46, .71, .833);
+    for (const z of [-.94, .164]) b.table(-.91, z, 1.39, .266, .414);
+    for (const x of [-1.25, -.94, -.62]) b.cyl(.086, .071, .142, m.clay, x, .906, -.406, 11);
+  });
+}
+
 const lodge: Model = b => {
+  if (b.nativeParts) { nativeLodge(b); return; }
   const t = b.t, m = M(), w = [4.2, 4.6, 5.0, 5.6][t], d = [3.4, 3.6, 3.8, 4.2][t];
   b.box(w + 0.3, 0.5, d + 0.3, t >= 2 ? m.stone : m.earth, 0, -0.1, 0);
   const courses = 5 + t;
