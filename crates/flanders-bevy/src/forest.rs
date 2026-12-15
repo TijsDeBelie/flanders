@@ -172,6 +172,13 @@ impl MaterialExtension for TreeSeasons {
     fn fragment_shader() -> ShaderRef {
         "embedded://flanders_bevy/forest.wesl".into()
     }
+
+    fn enable_prepass() -> bool {
+        // The main vertex shader bends real trees and rotates camera-facing impostors.
+        // The standard prepass would write the original geometry and atlas coordinates.
+        // Those silhouettes occlude the visible trees and ground in screen-space lighting.
+        false
+    }
 }
 
 type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeSeasons>;

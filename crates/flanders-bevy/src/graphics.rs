@@ -1,7 +1,7 @@
 //! Display quality presets.
 //!
 //! Low and Medium use the painted lighting and smaller geometry budgets.
-//! High and Ultra add ambient occlusion, contact shadows, bloom, adaptive
+//! High and Ultra add ambient occlusion, bloom, adaptive
 //! exposure and shadow cascades that follow the camera out to map height.
 //!
 //! High and Ultra also leave the browser's look behind for Bevy's physically
@@ -9,7 +9,7 @@
 //! shine at real illuminance through a camera exposure, the atmosphere lights
 //! every surface as an environment map (blue from above, warm round the sun,
 //! reflected in still water), and Bevy's filmic tonemapper replaces the
-//! browser's colour grade. Ultra adds volumetric fog with light shafts.
+//! browser's colour grade. Ultra adds contact shadows and fog with light shafts.
 
 use std::{fs, path::PathBuf};
 
@@ -40,7 +40,10 @@ use bevy::{
         bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     },
     prelude::*,
-    render::camera::{MipBias, TemporalJitter},
+    render::{
+        camera::{MipBias, TemporalJitter},
+        renderer::RenderDevice,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +57,7 @@ pub(crate) struct PhysicalSky(pub bool);
 pub(crate) const DAY_EV100: f32 = 13.0;
 /// The sun's size for Ultra's soft shadows (PCSS), in shadow-map terms: larger is softer.
 const SUN_SOFTNESS: f32 = 3.0;
+const SUN_SHADOW_RESOLUTION: u32 = 2048;
 pub(crate) const NIGHT_EV100: f32 = 8.6;
 
 /// The ground haze that the light shafts of Ultra shine through.
@@ -92,14 +96,8 @@ impl Quality {
         Self::ALL[(Self::ALL.iter().position(|&q| q == self).unwrap_or(0) + 1) % Self::ALL.len()]
     }
 
-    /// Shadow map resolution per cascade; zero turns the sun's shadows off, as the browser's Low preset does.
-    fn shadow_map(self) -> usize {
-        match self {
-            Self::Low => 0,
-            Self::Medium => 1024,
-            Self::High => 2048,
-            Self::Ultra => 4096,
-        }
+    fn shadow_maps(self) -> bool {
+        self != Self::Low
     }
 
     /// Native effects beyond the browser presets.
@@ -281,22 +279,27 @@ fn apply_quality(
     graphics: Res<Graphics>,
     quality: Res<Quality>,
     mut physical: ResMut<PhysicalSky>,
-    mut shadow_map: ResMut<DirectionalLightShadowMap>,
+    shadow_map: ResMut<DirectionalLightShadowMap>,
+    device: Res<RenderDevice>,
     cameras: Query<Entity, With<Camera3d>>,
     mut lights: Query<(Entity, &mut DirectionalLight)>,
     mut haze: Query<&mut Visibility, With<GroundHaze>>,
 ) {
     let quality = quality.for_renderer(&graphics);
-    let shadows = quality.shadow_map();
-    if shadows > 0 {
-        shadow_map.size = shadows;
-    }
+    // Keep a single atlas resolution across live preset changes. A four-cascade
+    // 4096² atlas uses 256 MiB before the render cache's previous textures.
+    let adapter_limit = device.limits().max_texture_dimension_2d;
+    let size = SUN_SHADOW_RESOLUTION.min(adapter_limit) as usize;
+    shadow_map
+        .map_unchanged(|map| &mut map.size)
+        .set_if_neq(size);
+    let shadows = quality.shadow_maps();
     let sky = quality.enhanced();
     let shafts = quality == Quality::Ultra;
     physical.set_if_neq(PhysicalSky(sky));
     for (entity, mut light) in &mut lights {
-        light.shadow_maps_enabled = shadows > 0;
-        light.contact_shadows_enabled = quality.enhanced();
+        light.shadow_maps_enabled = shadows;
+        light.contact_shadows_enabled = shafts;
         // Ultra: soft sun shadows (PCSS) whose edges widen with the distance to what casts them.
         // Their noise is averaged out by TAA (see below).
         light.soft_shadow_size = (quality == Quality::Ultra).then_some(SUN_SOFTNESS);
@@ -402,11 +405,6 @@ fn apply_quality(
                     steps: 1,
                     quality: ScreenSpaceTransmissionQuality::Low,
                 },
-                ContactShadows {
-                    linear_steps: 16,
-                    thickness: 0.25,
-                    length: 0.8,
-                },
                 // Only light far past white glows: lit windows, fires, the sun on snow and water.
                 Bloom {
                     intensity: 0.06,
@@ -418,6 +416,15 @@ fn apply_quality(
                     ..Bloom::NATURAL
                 },
             ));
+            if shafts {
+                camera.insert(ContactShadows {
+                    linear_steps: 16,
+                    thickness: 0.16,
+                    length: 0.60,
+                });
+            } else {
+                camera.remove::<ContactShadows>();
+            }
         } else {
             camera
                 .remove::<(
@@ -493,6 +500,7 @@ mod tests {
         assert_eq!(Quality::parse("medium"), Some(Quality::Medium));
         assert_eq!(Quality::parse("Parity"), None);
         assert!(!Quality::Medium.enhanced());
-        assert_eq!(Quality::Low.shadow_map(), 0);
+        assert!(!Quality::Low.shadow_maps());
+        assert!(Quality::Medium.shadow_maps());
     }
 }

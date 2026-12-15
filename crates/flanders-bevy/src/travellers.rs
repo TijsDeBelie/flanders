@@ -824,6 +824,7 @@ struct Frame {
 struct Shapes {
     unit: [Geo; 5],
     mesh: Handle<Mesh>,
+    entity: Entity,
 }
 
 #[derive(Default)]
@@ -1611,7 +1612,23 @@ fn prepare(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let mesh = meshes.add(empty_mesh());
+    let mesh = meshes.add(Cuboid::default());
+    let entity = commands
+        .spawn((
+            Name::new("Travellers"),
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                perceptual_roughness: 0.85,
+                metallic: 0.03,
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            })),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            NoFrustumCulling,
+        ))
+        .id();
     commands.insert_resource(Shapes {
         unit: [
             Geo::boxed(Vec3::ONE, 0xffffff, Vec3::ZERO),
@@ -1624,21 +1641,9 @@ fn prepare(
             ),
             Geo::cone(0.5, 1.0, 8, 0xffffff),
         ],
-        mesh: mesh.clone(),
+        mesh,
+        entity,
     });
-    commands.spawn((
-        Name::new("Travellers"),
-        Mesh3d(mesh),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            perceptual_roughness: 0.85,
-            metallic: 0.03,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        })),
-        Transform::IDENTITY,
-        NoFrustumCulling,
-    ));
     for index in 0..CAPTIONS {
         commands.spawn((
             Caption(index),
@@ -1656,10 +1661,6 @@ fn prepare(
             Visibility::Hidden,
         ));
     }
-}
-
-fn empty_mesh() -> Mesh {
-    batch_mesh(Batch::default())
 }
 
 fn batch_mesh(b: Batch) -> Mesh {
@@ -1684,6 +1685,7 @@ fn draw(
     mut travellers: ResMut<Travellers>,
     mut crowd: ResMut<Crowd>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut visibility: Query<&mut Visibility, With<Mesh3d>>,
 ) {
     let (Some(session), Some(shapes)) = (session, shapes) else {
         return;
@@ -1760,8 +1762,16 @@ fn draw(
     }
     let batch = std::mem::take(&mut paint.batch);
     travellers.captions = captions;
+    let Ok(mut shown) = visibility.get_mut(shapes.entity) else {
+        return;
+    };
+    if batch.positions.is_empty() {
+        shown.set_if_neq(Visibility::Hidden);
+        return;
+    }
     if let Some(mut mesh) = meshes.get_mut(&shapes.mesh) {
         *mesh = batch_mesh(batch);
+        shown.set_if_neq(Visibility::Inherited);
     }
 }
 
