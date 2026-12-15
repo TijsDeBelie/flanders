@@ -3044,7 +3044,94 @@ const barracks: Model = b => {
 };
 
 // Builders' yard: an open carpentry shed with timber stacks and scaffolding; grows into a masons' lodge and guild hall.
+function nativeBuilders(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const width = 6.05 + .60 * tier, high = 2.45 + .47 * tier;
+  const rear = -3.4, front = -.994, centre = (rear + front) * .5;
+  const wall = tier >= 2 ? m.stone : m.wood;
+  b.pavedDisc(3.96, .07, art.gravel, .027, -.067, .28, 48, .16).scale.x = 1.08;
+  b.box(width + .215, .194, 2.64, m.darkstone, 0, -.065, centre);
+  b.box(width, .062, 2.48, tier >= 2 ? m.cobble : m.wood, 0, .118, centre);
+  const posts = [-.5, -.177, .177, .5].map(offset => width * offset);
+  for (const x of posts) for (const z of [rear, front]) {
+    b.rubble(x, .023, z, .44, .232, .47, 731 + x + z);
+    b.box(.227, high - .184, .233, m.darkwood, x, .229, z);
+    for (const sign of [-1, 1]) {
+      if (x + .41 * sign < -width / 2 || x + .41 * sign > width / 2) continue;
+      b.brace(x, high - .54, x + .425 * sign, high - .045, z, .116, m.wood);
+    }
+  }
+  const finish = tier === 0 ? 'thatch' : tier < 3 ? 'tile' : 'shingle';
+  b.box(width + .156, .224, .198, m.darkwood, 0, high - .124, front);
+  b.box(width + .156, .224, .198, m.darkwood, 0, high - .124, rear);
+  b.pitchedCover(width + .092, 2.64, 1.26 + .21 * tier, 0, high + .078, centre, .36, finish);
+  if (tier >= 1) {
+    const openingWidth = .55;
+    b.piercedWall(width, high - .143, .143, wall, 0, .194, rear,
+      [[-width * .322, 1.11, openingWidth, .54], [width * .324, 1.11, openingWidth, .54]]);
+    for (const x of [-width * .322, width * .324]) b.window(x, 1.572, rear + .039, Math.PI, .54, .53);
+    b.chimney(-width * .347, high + .435, rear + .29, 1.38, m.stone);
+  }
+  for (const [i, x] of [-width * .34, 0, width * .34].entries()) {
+    b.table(x, -2.44, width * .265, .77, .814);
+    for (const z of [-2.64, -2.26]) b.box(width * .244, .067, .164, m.wood,
+      x + .021 * i, .889, z, .071 * Math.sin(i * 5.37));
+    b.box(.301, .058, .078, m.iron, x - .24, .966, -2.43, .535);
+    b.box(.063, .154, .071, m.darkwood, x + .57, .874, -2.15);
+  }
+  if (tier >= 2) {
+    for (let i = 0; i < 10; i++) {
+      const x = width * .37 - .35 + (i % 3) * .319, z = -.51 + .309 * Math.floor(i / 3);
+      b.rubble(x, .012 + .178 * (i % 2), z, .346, .166, .293, 839 + i);
+    }
+  }
+  // Four standing posts, a plank stage and a ladder form a separate working scaffold.
+  const scaffoldX = .11, scaffoldZ = 1.34, deckY = 2.15 + tier * .18;
+  for (const dx of [-.99, .99]) for (const dz of [-.46, .46]) {
+    b.rubble(scaffoldX + dx, -.037, scaffoldZ + dz, .323, .184, .311, 528 + dx + dz);
+    b.box(.125, deckY + .61, .137, m.darkwood, scaffoldX + dx, .102, scaffoldZ + dz);
+    for (const y of [.37, deckY, deckY + .491]) {
+      b.box(.164, .057, .164, m.straw, scaffoldX + dx, y, scaffoldZ + dz);
+    }
+  }
+  for (const dz of [-.467, .467]) {
+    b.box(2.184, .145, .133, m.darkwood, scaffoldX, deckY - .15, scaffoldZ + dz);
+    b.box(2.182, .096, .091, m.darkwood, scaffoldX, deckY + .481, scaffoldZ + dz);
+  }
+  b.brace(scaffoldX - .973, .274, scaffoldX + .975, deckY - .069, scaffoldZ - .470, .104, m.wood);
+  for (let i = 0; i < 10; i++) b.box(.183, .074, 1.05, m.wood,
+    scaffoldX - .952 + i * .193, deckY + .001, scaffoldZ, .017 * Math.sin(i * 7.15));
+  const ladderX = scaffoldX + 1.32, ladderZ = scaffoldZ + .491;
+  for (const dz of [-.225, .225]) {
+    b.box(.063, deckY + .691, .067, m.wood, ladderX, .03, ladderZ + dz).rotation.z = .179;
+  }
+  for (let y = .327; y < deckY + .511; y += .299) b.box(.068, .059, .473, m.darkwood,
+    ladderX - .179 * (y - (deckY + .69) / 2), y, ladderZ);
+
+  for (let layer = 0; layer < 5 + tier; layer++) b.box(2.03 + .13 * Math.sin(layer * 8.16), .093,
+    .54 - .043 * (layer % 3), layer % 4 ? m.wood : m.bark, -2.62 + .067 * Math.cos(layer * 5),
+    .076 + .112 * layer, 2.39, .041 * Math.sin(layer));
+  for (const z of [2.089, 2.693]) b.box(2.24, .082, .113, m.darkwood, -2.62, .006, z);
+  for (let i = 0; i < 5; i++) b.cutLog(1.71 + .16 * (i % 3), .161 + .015 * (i % 2), 2.79,
+    .175 + .246 * Math.floor(i / 3), 2.40 + .331 * (i % 3) + .158 * Math.floor(i / 3),
+    Math.PI / 2 + .082 * Math.sin(i * 7), 682 + i);
+  if (tier >= 2) {
+    const x = -width * .53, z = .10, wind = high + .85;
+    b.rubble(x, -.028, z, .61, .236, .607, 679);
+    b.box(.217, wind - .098, .243, m.darkwood, x, .17, z);
+    b.box(2.03, .202, .218, m.wood, x + .79, wind, z);
+    b.brace(x, wind - .925, x + 1.01, wind - .036, z + .064, .129, m.wood);
+    b.logH(.252, .153, m.darkwood, x + 1.712, wind + .062, z, 'z');
+    b.cyl(.014, .014, 1.42, m.straw, x + 1.714, wind - 1.352, z - .057, 8);
+    b.rubble(x + 1.718, wind - 1.617, z - .042, .42, .321, .44, 413);
+    for (const dx of [-.094, .094]) b.box(.049, .247, .495, m.darkwood, x + 1.718 + dx, wind - 1.811, z - .042);
+  }
+  if (tier >= 3) b.flag(width * .413, high + 1.87, centre - .034, 1.76, 1.07);
+  b.tileSurface(m.stone, 1.40, 1.54);
+}
+
 const builders: Model = b => {
+  if (b.nativeParts) { nativeBuilders(b); return; }
   const t = b.t, m = M(), wall = t >= 2 ? m.stone : m.wood;
   b.box(9, 0.06, 8, m.earth, 0, 0.02, 0);
   // open workshop shed on posts at the back
