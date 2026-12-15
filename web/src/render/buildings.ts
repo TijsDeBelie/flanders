@@ -1057,7 +1057,83 @@ const woodcutter: Model = b => {
 };
 
 /** A forester's hut: a small timber cabin with a sapling bed, a wheelbarrow and a few young trees. */
+function nativeForester(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const x = -.3, z = -.4, front = .75, rear = -1.55, floor = .10 + tier * .038;
+  const high = 1.76 + tier * .13, width = 2.8;
+  const wall = tier >= 2 ? m.plaster : m.wood;
+  b.box(width + .17, floor + .12, 2.43, m.darkstone, x, -.12, z);
+  b.piercedWall(width, high, .23, wall, x, floor, front - .115, [[0, 0, .74, 1.34], [.86, .73, .43, .48]]);
+  b.box(width, high, .22, wall, x, floor, rear + .11);
+  for (const sign of [-1, 1]) {
+    const edge = x + sign * 1.29;
+    b.box(.23, high, 1.86, wall, edge, floor, z);
+    b.box(.156, high + .06, .16, m.darkwood, edge, floor, front - .035);
+    b.brace(edge, floor + .29, edge - sign * .35, floor + high - .14, front - .014, .093, m.darkwood);
+  }
+  b.box(width - .18, .07, 2.12, m.wood, x, floor - .07, z);
+  b.window(x + .86, floor + .97, front - .103, 0, .31, .37);
+  b.box(.71, 1.30, .11, m.door, x, floor + .018, front - .085).material = m.darkwood;
+  b.box(.91, .073, .37, m.wood, x, floor - .046, front + .042);
+  b.pitchedCover(width, 2.3, 1.18 + tier * .16, x, floor + high, z, .33,
+    tier === 0 ? 'thatch' : tier === 3 ? 'shingle' : 'tile', wall);
+  if (tier >= 2) {
+    b.chimney(.49, floor + high + .64, -.75, 1.13, m.darkstone);
+    b.box(.73, .105, .69, m.stone, .49, floor + high + 1.71, -.75);
+  }
+
+  const plants = tier === 0 ? 5 : tier === 1 ? 7 : 9;
+  const bedX = 1.90, bedZ = -.04, bedW = .90, bedD = 2.16;
+  b.box(bedW, .095, bedD, art.soil, bedX, .04, bedZ);
+  for (const side of [-1, 1]) {
+    b.box(.087, .13, bedD + .13, m.darkwood, bedX + side * bedW / 2, .02, bedZ);
+    b.box(bedW, .13, .091, m.darkwood, bedX, .02, bedZ + side * (bedD / 2 + .02));
+  }
+  for (let i = 0; i < plants; i++) {
+    const sx = bedX - .21 + (i % 2) * .414, sz = bedZ - .83 + Math.floor(i / 2) * .414;
+    const tall = .35 + .074 * ((i * 3) % 7);
+    b.cyl(.011, .024, tall, m.bark, sx, .12, sz, 9);
+    for (let shoot = 0; shoot < 4; shoot++) {
+      const a = i * 1.73 + shoot * 2.5;
+      const y = .16 + tall * (.38 + shoot * .14);
+      const length = (.13 + (i % 3) * .023) * (1 - shoot * .13);
+      const dx = Math.cos(a) * length, dz = Math.sin(a) * length;
+      const limb = b.logH(length, .012, m.bark, sx + dx * .5, y, sz + dz * .5);
+      limb.rotation.y = -a;
+      b.underplant(sx + dx, y - .022, sz + dz, length + .035, .12 + .023 * shoot,
+        812 + i * 13 + shoot, 0x778451);
+    }
+  }
+  if (tier >= 1) {
+    const bx = 2.75, bz = -.74;
+    b.cyl(.239, .206, .56, m.wood, bx, .03, bz, 15);
+    for (const y of [.14, .43]) b.cyl(.249, .252, .032, m.iron, bx, y, bz, 15);
+    b.cyl(.214, .214, .02, art.basin, bx, .552, bz, 15);
+    b.box(.083, .76, .09, m.darkwood, bx, .02, bz - .40);
+    b.box(.105, .086, .40, m.wood, bx, .66, bz - .23).rotation.x = -.105;
+  }
+  if (tier >= 2) {
+    const bx = 2.77;
+    for (let i = 0; i < 3; i++) {
+      b.box(.46, .05, .43, art.soil, bx, .24, -.25 + i * .50);
+      for (const dx of [-.24, .24]) {
+        b.box(.059, .102, .49, m.wood, bx + dx, .21, -.25 + i * .50);
+        b.box(.061, .19, .062, m.darkwood, bx + dx, .027, -.25 + i * .50);
+      }
+      b.underplant(bx, .29, -.25 + i * .50, .17, .15, 229 + i, 0xa39a5d);
+    }
+  }
+  if (tier === 3) {
+    for (let i = 0; i < 4; i++) b.box(.076, .83, .081, m.darkwood, 1.40 + i * .33, .11, -1.34);
+    for (const y of [.36, .76]) b.box(1.11, .049, .055, m.wood, 1.89, y, -1.34);
+  }
+  b.box(1.14, .042, .66, art.gravel, x, -.018, front + .31);
+  for (let i = 0; i < 6; i++) b.rubble(x + Math.sin(i * 3.73) * .43,
+    -.06, front + .36 + .10 * i, .14 + .056 * (i % 3), .085, .20, 220 + i);
+}
+
 const forester: Model = b => {
+  if (b.nativeParts) { nativeForester(b); return; }
   const t = b.t, m = M();
   b.box(2.8, 1.8, 2.3, t >= 1 ? m.timber : m.wood, -0.3, 0, -0.4); b.gable(2.8, 2.3, 1.2 + t * 0.2, t >= 1 ? m.tile : m.thatch, -0.3, 1.8, -0.4, 0.35);
   b.box(0.7, 1.3, 0.12, m.door, -0.3, 0, 0.78);
