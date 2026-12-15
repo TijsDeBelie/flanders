@@ -133,10 +133,14 @@ function makeLandmarkMats() {
     color: 0x53756b, roughness: 0.22, metalness: 0.08, vertexColors: true,
     normalMap: normalFrom(ripple.userData.canvas, 0.72),
   });
+  const ember = new THREE.MeshStandardMaterial({
+    color: 0x55251c, emissive: 0x9b2c0f, emissiveIntensity: 1.65, roughness: 1, vertexColors: true,
+  });
   return {
     gravel: relief(gravel, 0xfffff5, 1.8),
     soil: relief(grainTile([96, 80, 57], (_u, _v, wear, grit) => 0.91 + 0.44 * wear + 0.53 * grit), 0xffffff, 2.0),
     basin,
+    ember,
     wet: new THREE.MeshStandardMaterial({ color: 0x84806b, roughness: 0.53, vertexColors: true }),
     ashlar: M().stone,
     leaf: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, vertexColors: true, side: THREE.DoubleSide }),
@@ -317,6 +321,14 @@ class B {
       }
       if (base < height) this.box(right - left, height - base, thickness, mat, x + mid, y + base, z);
     }
+  }
+  tileSurface(material: THREE.Material, horizontal: number, vertical: number) {
+    this.g.traverse(node => {
+      if (!(node instanceof THREE.Mesh) || node.material !== material) return;
+      const uv = node.geometry.getAttribute('uv');
+      if (!uv) return;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * horizontal, uv.getY(i) * vertical);
+    });
   }
   /** A squared timber spanning two joints on the elevation. */
   brace(x0: number, y0: number, x1: number, y1: number, z: number, section: number, material: THREE.Material) {
@@ -1120,7 +1132,99 @@ const smelter: Model = b => {
   b.box(1.1, 0.4, 0.6, m.iron, -2.6, 0, 2); b.box(0.7, 0.5, 0.7, m.darkwood, 2.8, 0, -1.6);
 };
 
+function nativeBlacksmith(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const wall = tier >= 2 ? m.stone : tier === 1 ? m.brick : m.wood;
+  const front = 1.68, back = -1.60, step = .13;
+  const height = 2.45 + tier * .15;
+  b.box(3.96, .24, 3.52, m.darkstone, 0, -.11, .04);
+  b.box(3.76, .092, 3.37, m.cobble, 0, step - .08, .03);
+  b.box(3.8, height, .29, wall, 0, step, back);
+  // The pierced panel is made along X, then turned onto the right-hand elevation.
+  const firstPanel = b.g.children.length;
+  b.piercedWall(2.84, height, .27, wall, 0, step, 0, [[-.68, 1.22, .47, .64]]);
+  const side = b.g.children.slice(firstPanel);
+  const sideWall = new THREE.Group();
+  for (const piece of side) sideWall.add(piece);
+  sideWall.position.x = 1.78;
+  sideWall.rotation.y = Math.PI / 2;
+  b.g.add(sideWall);
+  b.box(.28, height, 2.96, wall, -1.78, step, -.05);
+  b.window(1.70, step + 1.54, .68, Math.PI / 2, .34, .51);
+  for (const sign of [-1, 1]) {
+    const x = sign * 1.72;
+    b.rubble(x, step - .03, front - .03, .44, .27, .39, 731 + sign);
+    b.box(.20, height - .21, .22, m.darkwood, x, step + .23, front - .04);
+    b.brace(x, step + height - .87, x - sign * .64, step + height - .08, front - .04, .135, m.darkwood);
+  }
+  b.box(3.83, .20, .20, m.darkwood, 0, step + height - .19, front - .04);
+  b.pitchedCover(3.8, 3.4, 1.30 + tier * .12, 0, step + height, .02,
+    .44, tier === 0 ? 'thatch' : 'shingle', wall);
+  b.box(2.45, .058, .62, art.gravel, .11, -.035, front + .31);
+  for (let i = 0; i < (b.nativeParts?.level === 0 ? 9 : 5); i++) {
+    b.rubble(-1.04 + .267 * i, -.060, front + .24 + Math.sin(i * 3.2) * .095,
+      .245, .12, .33, 480 + i);
+  }
+
+  const hearthX = -.83, hearthZ = -.98, lipZ = hearthZ + .42;
+  b.box(1.26, .79, 1.08, m.darkstone, hearthX, step, hearthZ);
+  b.box(1.38, .11, 1.16, m.stone, hearthX, step + .77, hearthZ + .01);
+  b.box(.68, .065, .54, art.ember, hearthX, step + .88, hearthZ + .11);
+  for (let i = 0; i < 10; i++) {
+    const x = hearthX + ((i * 13) % 17 - 8) * .039;
+    const z = hearthZ + ((i * 23) % 13 - 5) * .038;
+    const ember = b.sphere(.06 + (i % 3) * .016, i % 4 === 0 ? m.glow : m.darkstone,
+      x, step + .93 + .017 * Math.sin(i), z);
+    ember.scale.set(1.10, .46, .84);
+  }
+  for (const sign of [-1, 1]) b.box(.26, .76, .83, m.darkstone, hearthX + sign * .53, step + .85, hearthZ);
+  b.arcadeArch(hearthX, step + 1.49, lipZ, .41, .32, m.darkstone);
+  b.box(1.29, .16, 1.05, m.darkstone, hearthX, step + 1.98, hearthZ - .05);
+  b.box(.86, .28, .81, m.darkstone, hearthX, step + 2.13, hearthZ - .14);
+  const flueY = step + 2.39, flueH = 2.43 + tier * .25;
+  b.chimney(hearthX, flueY, hearthZ - .25, flueH, tier >= 1 ? m.brick : m.darkstone);
+  b.box(.76, .13, .78, m.darkstone, hearthX, flueY + flueH - .09, hearthZ - .25);
+  b.box(.55, .077, .57, m.iron, hearthX, flueY + flueH + .04, hearthZ - .25);
+
+  b.cyl(.20, .24, .60, m.bark, .71, step, .48, 17);
+  b.box(.36, .12, .26, m.iron, .71, step + .60, .48);
+  b.box(.51, .12, .24, m.castmetal, .71, step + .71, .48);
+  const horn = b.cone(.125, .32, m.castmetal, 1.07, step + .78 - .16, .48, 14);
+  horn.rotation.z = -Math.PI / 2;
+  b.cyl(.27, .226, .45, m.wood, -.97, step, .82, 16);
+  for (const h of [.12, .34]) b.cyl(.28, .28, .034, m.iron, -.97, step + h, .82, 16);
+  b.cyl(.229, .229, .019, art.basin, -.97, step + .423, .82, 16);
+  b.table(1.02, -.89, 1.02, .51, .86);
+  b.box(1.08, .105, .13, m.darkwood, .88, 1.59, back + .25);
+  for (let i = 0; i < 5; i++) {
+    const x = .48 + i * .194;
+    const stem = b.box(.034, .37 + .042 * (i % 3), .034, i % 2 ? m.wood : m.iron, x, 1.15, back + .35);
+    stem.rotation.z = .12 * Math.sin(i * 2.7);
+    b.box(.14, .057, .044, m.iron, x, 1.23 + .035 * (i % 3), back + .35);
+  }
+  if (tier >= 2) {
+    for (let i = 0; i < 4; i++) b.box(.48, .047, .10, m.castmetal,
+      1.01, .94 + .041 * i, -.97 + .067 * i, .12 * Math.sin(i));
+    b.box(.71, .49, .49, m.wood, 1.19, step, -1.12);
+  }
+  if (tier === 3) {
+    const awningX = 2.42, awningZ = -.88;
+    b.box(1.46, .10, 1.5, m.cobble, awningX, .03, awningZ);
+    for (const z of [-1.52, -.25]) {
+      b.box(.13, 1.87, .13, m.darkwood, 3.02, .10, z);
+      b.brace(3.0, 1.45, 2.70, 1.85, z, .082, m.wood);
+    }
+    b.box(1.53, .10, 1.60, m.slate, awningX, 1.97, awningZ).rotation.z = -.24;
+    b.table(2.34, awningZ, .79, .53, .85);
+    for (let i = 0; i < 4; i++) b.box(.51, .042, .087, m.iron, 2.31,
+      .95 + .035 * (i % 2), awningZ - .18 + .12 * i, .10 * Math.sin(i));
+  }
+  for (const side of [-1, 1]) b.underplant(side * 1.82, .025, 1.76, .19, .16, 710 + side, 0x9b8658, true);
+  b.tileSurface(m.brick, 1.62, 2.48);
+}
+
 const blacksmith: Model = b => {
+  if (b.nativeParts) { nativeBlacksmith(b); return; }
   const t = b.t, m = M();
   const wm = t >= 1 ? m.stone : m.wood; b.box(3.8, 2.4, 0.3, wm, 0, 0, -1.6); b.box(0.3, 2.4, 3.2, wm, -1.8, 0, 0); b.box(0.3, 2.4, 3.2, wm, 1.8, 0, 0);
   b.gable(3.8, 3.4, 1.4, t >= 1 ? m.slate : m.thatch, 0, 2.4, 0, 0.4);
@@ -1319,11 +1423,7 @@ function nativeHouse(b: B) {
     b.box(.54, .048, .34, art.gravel, -w / 2 + .37, -.011, face + .08);
   }
   // Bricks are hand-sized. Set their texture scale on the house pieces alone.
-  b.g.traverse(node => {
-    if (!(node instanceof THREE.Mesh) || node.material !== m.brick) return;
-    const uv = node.geometry.getAttribute('uv');
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 1.62, uv.getY(i) * 2.48);
-  });
+  b.tileSurface(m.brick, 1.62, 2.48);
 }
 
 // A village house evolves through four regional styles: wattle-and-daub hut, jettied half-timber cottage,

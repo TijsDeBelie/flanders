@@ -424,6 +424,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 
 - **House.** Separate roof faces and gables, recessed doors and windows, weathered stone foundations and thresholds, and period details specific to the four tiers.
 - **Farm.** Full-depth barn entrances, worked field edges, tied straw sheaves, framed granaries, lattice sails and a covered loading shelter.
+- **Blacksmith.** Open braced bays, a recessed masonry hearth, a shaped anvil and quench tub, and a covered stock rack at the highest tier.
 
 ## 16. Decisions made
 
