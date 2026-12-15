@@ -4474,7 +4474,91 @@ function fish(b: B, mat: THREE.Material, x: number, y: number, z: number, len = 
   b.box(len * 0.28, 0.12, 0.2, mat, x - Math.cos(ry) * len * 0.62, y, z + Math.sin(ry) * len * 0.62, ry + 0.5);
 }
 // Fishing hut: a little timber house on the bank with a long jetty out over the water (+x: the core turns the house so the jetty's end is over water), a moored rowboat, nets drying on a frame and fish on a rack.
+function nativeFishingHut(b: B) {
+  const m = M(), f = fishMats(), tier = b.t;
+  const width = 3 + .3 * tier, depth = 2.6, front = depth / 2, home = -.6, base = .18;
+  const height = 1.99 + tier * .24, windowX = home + width * .30;
+  const wall = tier >= 2 ? m.mud : m.wood;
+  // The door stays on the shore side of the jetty, whose footing stops at the original bank line.
+  b.box(width + .30, .30, depth + .30, m.darkstone, home, -.12, 0).name = 'footing';
+  b.box(width, .066, depth, m.wood, home, base - .053, 0);
+  b.box(width, height, .157, wall, home, base, -front + .053);
+  for (const sign of [-1, 1]) b.box(.172, height, depth - .171, wall, home + sign * width * .50, base, 0);
+  b.piercedWall(width, height, .178, wall, home, base, front - .053,
+    [[0, 0, .836, 1.531], [windowX - home, .574, .62, .70 + .076 * tier]]);
+  b.box(.826, 1.531, .119, m.door, home, base, front + .048);
+  b.window(windowX, base + .922 + .038 * tier, front + .021, 0, .590, .68 + .076 * tier);
+  for (const dx of [-width * .49, -.471, .471, width * .49]) {
+    b.box(.123, height, .172, m.darkwood, home + dx, base, front + .028);
+  }
+  b.brace(home - width * .491, base + .431, home - .621, base + height - .239, front + .083, .091, m.darkwood);
+  b.box(1.11, .143, .488, m.stone, home, -.019, front + .245);
+  b.pitchedCover(width + .113, depth, 1.333 + .203 * tier, home, base + height, 0, .362,
+    tier === 0 ? 'thatch' : tier >= 3 ? 'shingle' : 'tile', wall);
+  if (tier >= 2) b.chimney(-1.5, height + .962, -.5, 1.07, m.stone);
+
+  const start = width / 2 - .45, end = 5.6, span = 1.5;
+  const count = Math.ceil((end - start) / .252);
+  const step = (end - start) / count;
+  for (let i = 0; i < count; i++) {
+    const x = start + (i + .50) * step;
+    b.box(step - .016, .096, span + .047 * Math.sin(i * 6.11),
+      i % 5 === 1 ? m.darkwood : m.wood, x, -.003, .010 * Math.sin(i * 17.10));
+    if (b.nativeParts?.level === 0) for (const z of [-.597, .587]) {
+      b.box(.026, .009, .029, m.iron, x, .092, z);
+    }
+  }
+  b.slot('jettyPosts', {}, () => {
+    for (const x of [start + .50, start + 2.00, start + 3.50, end - .20]) for (const z of [-.80, .80]) {
+      b.cyl(.111, .138, 2.00, m.bark, x, -2.0, z, 12);
+      b.cyl(.124, .126, .104, m.darkwood, x, -.325, z, 12);
+    }
+  });
+  for (const z of [-span * .5, span * .5]) {
+    b.box(end - start + .049, .142, .154, m.darkwood, (start + end) / 2, -.157, z);
+    b.cyl(.104, .135, .737, m.darkwood, end - .171, .038, z, 12);
+    b.cyl(.109, .114, .064, m.iron, end - .171, .594, z, 12);
+  }
+  for (let i = 0; i < 6; i++) b.cyl(.139, .139, .016, m.straw, end - .171, .414 + .018 * i, .75, 12);
+  b.slot('rowboat', {}, () => {
+    const x = start + 3.0, z = span / 2 + 1.0;
+    const boat = makeBoat();
+    boat.position.set(x, -.55, z);
+    boat.scale.set(.43, .55, .4);
+    boat.traverse(o => { const mesh = o as THREE.Mesh; if (mesh.isMesh) mesh.geometry = mesh.geometry.clone(); });
+    b.g.add(boat);
+    b.logH(1.341, .029, m.darkwood, x, -.355, z + .099).rotation.y = .561;
+    fish(b, f.silver, x + .094, -.455, z + .116, .401, .369);
+  });
+
+  const nx = home - width / 2 - .67, nz = -1.65;
+  for (const dz of [-.69, .69]) {
+    b.rubble(nx, -.038, nz + dz, .236, .152, .233, 816 + dz);
+    b.cyl(.063, .083, 1.72, m.bark, nx, .07, nz + dz, 10);
+  }
+  b.logH(1.52, .058, m.darkwood, nx, 1.742, nz, 'z');
+  for (let i = 0; i < 17; i++) {
+    const z = nz - .63 + .078 * i, sag = .14 * Math.sin(i / 16 * Math.PI);
+    b.box(.018, 1.032 - sag, .018, f.net, nx, .69, z).rotation.x = .127 * Math.sin(i * 8.79);
+  }
+  for (let i = 0; i < 13; i++) b.box(.018, .018, 1.31, f.net, nx - .010, .735 + .078 * i, nz);
+  const rackZ = front + .84;
+  for (const x of [-2.54, -1.256]) b.box(.093, 1.229, .111, m.darkwood, x, .015, rackZ);
+  b.logH(1.435, .049, m.wood, -1.90, 1.183, rackZ);
+  for (let i = 0; i < 7; i++) {
+    // The rack runs across the facade, so the fish hang facing the approach.
+    const length = .296 + .042 * (i % 3);
+    b.hungFish(-2.482 + i * .193, 1.076 - .842 * length, rackZ, length,
+      i % 3 ? f.silver : f.smoked, Math.PI / 2 + .081 * Math.sin(i));
+  }
+  b.cyl(.253, .224, .542, m.wood, -width * .41, .016, -1.832, 14);
+  for (const y of [.073, .423]) b.cyl(.261, .258, .047, m.iron, -width * .41, y, -1.832, 14);
+  if (tier >= 3) b.flag(home + width * .32, base + height + 1.867, -.082, 1.48, .96);
+  b.underplant(home - width * .50 - .146, .017, .51, .248, .282, 996, 0xb5ab8e);
+}
+
 const fishingHut: Model = b => {
+  if (b.nativeParts) { nativeFishingHut(b); return; }
   const t = b.t, m = M(), f = fishMats();
   const W = 3.0 + t * 0.3, D = 2.6, h = 1.9 + t * 0.2, wm = t >= 2 ? m.timber : m.wood;
   b.box(W + 0.3, 0.3, D + 0.3, m.stone, -0.6, -0.12, 0).name = 'footing'; b.box(W, h, D, wm, -0.6, 0.18, 0);   // the footing ends at -0.6 + W/2 + 0.15 <= 1.5, well short of the bank (the core's HUT_FOOT = 3.8 from the middle)
