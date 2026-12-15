@@ -442,6 +442,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Hunter’s Lodge.** Cut-log walls with recessed windows, timber-framed upper tiers, a sheltered entrance and a drying rack, with a round stair tower at the highest tier.
 - **Builders’ Yard.** A braced workshop, working scaffold with a ladder and lashings, stacked timber and masonry, and a suspended stone on a timber hoist.
 - **Library.** Tall arched reading windows, a braced porch, furnished shelves and desks, and a copper dome on a stone drum at the highest tier.
+- **Plaza.** Separate limestone flagstones and cobbles, a flush cut-stone medallion, planted stone borders and four unobstructed approaches marked by bollards.
 
 ## 16. Decisions made
 

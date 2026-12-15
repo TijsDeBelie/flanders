@@ -3737,7 +3737,67 @@ const toll: Model = b => {
 /** The ghost shown while placing a bridge (the real bridge is drawn by spans.ts): ten units of deck with posts, stretched to the real length. */
 /** The ghost of a road piece: a patch of beaten earth. */
 /** A plaza: a paved square with a node on each of its four sides (a post on either hand of each) where roads join it, and a medallion in the middle. Its benches, trees, fountain and lanterns are options. */
+function nativePlaza(b: B) {
+  const m = M(), art = landmarkMats();
+  b.box(10.43, .074, 10.43, art.soil, 0, -.048, 0);
+  b.box(9.71, .096, 9.71, m.cobble, 0, -.025, 0);
+  for (const swapped of [false, true]) {
+    for (const direction of [-1, 1]) {
+      const rx = swapped ? direction : 0, rz = swapped ? 0 : direction, yaw = swapped ? Math.PI / 2 : 0;
+      const approach = b.pavedDisc(1.37, .054, art.gravel, rx * 5.19, -.029, rz * 5.19, 28, .15);
+      approach.rotation.y = yaw;
+      approach.scale.z = .73;
+      const bond = [2.41, 2.98, 3.55, 4.12, 4.69];
+      for (const side of [-1, 1]) for (let i = 0; i < bond.length; i++) {
+        const x = swapped ? rx * 4.954 : side * bond[i], z = swapped ? side * bond[i] : rz * 4.954;
+        b.box(.552, .089, .298, i % 4 === 3 ? m.darkstone : art.limestone,
+          x, .011, z + .009 * Math.sin(i * 7.19), yaw);
+      }
+      for (const side of [-1, 1]) {
+        const x = swapped ? rx * 5.30 : side * 1.50, z = swapped ? side * 1.50 : rz * 5.30;
+        b.box(.492, .102, .492, m.darkstone, x, .018, z);
+        b.box(.329, .554, .331, art.limestone, x, .115, z);
+        b.box(.426, .121, .426, art.limestone, x, .668, z);
+        b.pyramid(.394, .394, .095, art.wet, x, .787, z);
+      }
+    }
+    for (let i = -7; i <= 7; i++) {
+      if (Math.abs(i) < 3) continue;
+      for (let row = 0; row < 3; row++) {
+        const across = (row - 1) * .794;
+        const through = i * .629 + .078 * (row % 2);
+        b.box(.777, .058, .610, art.limestone, swapped ? through : across, .057,
+          swapped ? across : through, swapped ? Math.PI / 2 : 0);
+      }
+    }
+  }
+  b.pavedDisc(1.682, .054, art.gravel, 0, .079, 0, 40);
+  const sectors = 24;
+  for (let i = 0; i < sectors; i++) {
+    const angle = 2 * Math.PI * i / sectors, next = 2 * Math.PI * (i + 1) / sectors;
+    b.voussoir(0, .112, 0, 1.525, 1.732, angle + .009, next - .009, .045,
+      i % 2 ? art.limestone : art.wet, true, .94 + .067 * (i % 3));
+    b.voussoir(0, .119, 0, .62, 1.52, angle + .008, next - .008, .027, art.limestone, true,
+      .88 + (i % 3 === 1 ? .13 : .04));
+    b.voussoir(0, .116, 0, .214, .604, angle + .013, next - .013, .040, art.wet, true);
+  }
+  b.pavedDisc(.217, .035, art.limestone, 0, .116, 0, 12);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    const x = sx * 4.12, z = sz * 4.12;
+    b.pavedDisc(.629, .123, art.soil, x, .011, z, 17, .082);
+    for (let i = 0; i < 13; i++) {
+      const angle = 2 * Math.PI * i / 13;
+      b.rubble(x + .584 * Math.sin(angle), .021, z + .584 * Math.cos(angle),
+        .18 + .038 * (i % 3), .161, .216, i + 72 + 9 * sx + 3 * sz);
+      if (i % 2 === 0) b.underplant(x + .32 * Math.sin(angle), .135, z + .32 * Math.cos(angle),
+        .143 + .030 * (i % 3), .227 + .059 * (i % 4), 417 + i + 29 * sx + 11 * sz,
+        i % 3 ? 0xb48ba0 : 0xaaa270);
+    }
+  }
+}
+
 const plaza: Model = b => {
+  if (b.nativeParts) { nativePlaza(b); return; }
   const m = M();
   // worn ground round the kerb (feet and carts leave the grass bare where the square meets it), widest where the roads come in
   b.box(10.9, 0.03, 10.9, m.trampled, 0, 0, 0);
