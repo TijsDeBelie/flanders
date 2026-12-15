@@ -10,7 +10,7 @@ import { makeBoat } from './field';
 import { tileableNoise } from './water';
 import { painted, PAINTERS } from './painted';
 import { batteryParts } from './battery';
-import { treeModel } from './treemodels';
+import { clump, finishFoliage, merge, treeModel, trunk } from './treemodels';
 import { growIvy, type IvyFace } from './ivy';
 import { chamferBox, bevelFor } from './chamfer';
 import { addSnow, keepSnow, type PatchFn } from './snow';
@@ -718,6 +718,25 @@ class B {
   }
   /** One of the forest's trees (0 conifer, 1 oak, 2 birch), `s` times its forest size (about 6.5 tall), turned by `ry`. */
   tree(type: number, s: number, x = 0, y = 0, z = 0, ry = 0) { const t = this.add(new THREE.Mesh(treeModel(type).clone(), M().foliage), x, y, z); t.scale.setScalar(s); t.rotation.y = ry; return t; }
+  yew(x: number, z: number, seed: number, scale: number) {
+    const palette = [0x354939, 0x426147, 0x527253];
+    const parts = [{ geo: clump(.672, 0, 1.65, 0, 1, 1.77, seed), color: palette[0] }];
+    const count = this.nativeParts?.level === 0 ? 20 : 11;
+    for (let i = 0; i < count; i++) {
+      const angle = i * 2.399963, height = .62 + 2.28 * i / count;
+      const reach = .58 * Math.sin(Math.PI * (.172 + .74 * i / count));
+      const size = .40 + .105 * Math.sin(i * 7.49 + seed);
+      parts.push({
+        geo: clump(size, reach * Math.sin(angle), height, reach * Math.cos(angle), 1, 1.09, seed + i),
+        color: palette[i % palette.length],
+      });
+    }
+    const geometry = merge([
+      trunk(2.31, .117, .048, 0x53432d, .093),
+      ...finishFoliage(parts, new THREE.Vector3(0, 1.54, 0), 1.49, .525, 3.07, .53),
+    ]);
+    this.add(new THREE.Mesh(geometry, M().foliage), x, .011, z).scale.setScalar(scale);
+  }
   /** Ivy grown on a face of the model (ivy.ts). */
   ivy(face: IvyFace, seed: number) {
     const out = { pos: [] as number[], nrm: [] as number[], col: [] as number[] };
@@ -4269,7 +4288,97 @@ const hospital: Model = b => {
   if (t >= 2) b.cyl(0.9, 1.0, 0.6, m.stone, len / 2 + 1.4, 0, -1.4, 12);
 };
 // Graveyard: a low wall round rows of headstones and crosses, a lych-gate and yew trees.
+function nativeGraveyard(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const radius = 4.2 + tier * .80, gap = 1.99;
+  b.box(radius * 2.014, .047, radius * 2.018, pastureGrass, 0, -.042, 0);
+  b.box(.952, .028, radius * 2 - .177, art.gravel, .029, .005, -.075);
+  for (const z of [-radius * .477, radius * .414]) {
+    b.box(radius * 1.732, .030, .509, art.gravel, 0, .004, z);
+  }
+  const wall = (x: number, z: number, run: number, turn: number, seed: number) => {
+    if (tier === 0) {
+      const count = Math.ceil(run / .469);
+      for (let i = 0; i <= count; i++) {
+        const offset = (i / count - .50) * run;
+        const px = x + offset * Math.cos(turn), pz = z + offset * Math.sin(turn);
+        const height = .57 + .079 * Math.sin(i * 16.91 + seed);
+        b.box(.092, height, .10, m.darkwood, px, -.061, pz, turn);
+        b.box(.324, .079, .123, m.wood, px, .278, pz, turn);
+      }
+      b.box(run + .083, .091, .124, m.darkwood, x, .433, z, turn);
+      return;
+    }
+    b.box(run, .479, .313, m.stone, x, -.052, z, turn);
+    const stones = Math.ceil(run / (b.nativeParts?.level === 0 ? .482 : .73));
+    for (let i = 0; i < stones; i++) {
+      const offset = ((i + .50) / stones - .50) * run;
+      const px = x + offset * Math.cos(turn), pz = z + offset * Math.sin(turn);
+      const size = run / stones * .945;
+      b.rubble(px, .414 + .019 * Math.sin(i * 7.18), pz,
+        turn === 0 ? size : .386, .136, turn === 0 ? .386 : size, seed + i);
+      if (i % 7 === 0) b.underplant(px, .543, pz, .104, .111, seed + i * 7, 0x7d8956, i % 2 === 0);
+    }
+  };
+  wall(0, -radius, 2 * radius, 0, 892);
+  for (const sign of [-1, 1]) {
+    wall(sign * radius, 0, 2 * radius, Math.PI / 2, 900 + sign);
+    wall(sign * (radius + gap * .5) / 2, radius, radius - gap * .5, 0, 927 + sign);
+    b.rubble(sign * .96, -.039, radius, .366, .205, .355, 930 + sign);
+    if (tier < 3) {
+      b.box(.177, 2.094, .178, m.darkwood, sign * .96, .145, radius);
+      b.brace(sign * .96, 1.653, sign * .58, 2.11, radius, .101, m.wood);
+    } else {
+      b.box(.313, 2.094, .354, m.stone, sign * .96, .145, radius);
+      b.box(.421, .115, .411, art.limestone, sign * .96, 1.432, radius);
+      b.box(.311, 1.402, .275, m.stone, sign * .746, .135, radius);
+    }
+  }
+  if (tier === 3) {
+    b.archSpandrel(0, 1.52, radius, .642, 1.87, .712, .246, m.stone);
+    b.arcadeArch(0, 1.52, radius + .065, .572, .273, art.limestone);
+  }
+  b.box(2.28, .145, .192, m.darkwood, 0, 2.103, radius);
+  b.pitchedCover(2.38, 1.35, .654, 0, 2.239, radius, .241,
+    tier === 0 ? 'thatch' : tier >= 3 ? 'shingle' : 'tile');
+  const horizontal = radius * .565, columns = [-horizontal - .36, -horizontal * .47, horizontal * .47, horizontal + .36];
+  for (let r = 0; r < 3 + tier; r++) for (const [i, centre] of columns.entries()) {
+    const x = centre + .118 * Math.sin((i + r * 9.79) * 11.46);
+    const z = -radius + 1.33 + r * ((radius * 1.83 - 2.62) / Math.max(1, 2 + tier));
+    const width = .369 + (i % 3) * .068, height = .52 + .072 * ((i + r) % 4);
+    const tilt = .063 * Math.sin(i * 5.29 + r * 13.41);
+    b.box(width + .137, .085, .339, m.darkstone, x, -.018, z, tilt);
+    if ((r + i * 2) % 5 === 0) {
+      b.box(.099, height + .206, .13, art.limestone, x, .054, z, tilt);
+      b.box(width, .099, .134, art.limestone, x, height * .812, z, tilt);
+    } else {
+      b.box(width, height * .71, .128, art.limestone, x, .053, z, tilt);
+      const stone = b.voussoir(x, .051 + height * .70, z, .001, width / 2, 0, Math.PI, .126, art.limestone);
+      stone.rotation.y = tilt;
+    }
+    b.scarredRock(x + .012, -.041, z + .596, width + .075, .103, .99, 710 + i + r * 8, art.clayBank);
+    for (let k = 0; k < 2; k++) b.underplant(x + (k - .5) * .324, .01, z + .26 + k * .77,
+      .109, .156, 967 + r * 4 + i * 7 + k, 0xb5ab8e, (r + i) % 4 > 1);
+  }
+  for (const sign of [-1, 1]) {
+    b.yew(sign * (radius - .729), -radius + .90, 459 + sign, .96 + .091 * tier);
+    for (let i = 0; i < 13; i++) b.underplant(sign * (radius -.49 + .096 * Math.sin(i)), .008,
+      -radius + .51 + i * (radius * 1.73 - .30) / 12, .17, .261 + .058 * (i % 3),
+      513 + i * 11 + sign, i % 4 ? 0xb1a093 : 0x8e82aa, i % 4 === 1);
+  }
+  if (tier >= 2) {
+    const z = -radius + .597;
+    b.pavedDisc(.556, .114, art.limestone, 0, .011, z, 10, .032);
+    b.box(.684, .204, .538, m.darkstone, 0, .102, z);
+    b.box(.213, 1.273, .180, art.limestone, 0, .297, z);
+    b.box(.691, .126, .177, art.limestone, 0, 1.284, z);
+    b.underplant(.51, .013, z + .119, .151, .224, 893, 0xbba99f);
+  }
+  b.tileSurface(m.stone, 1.46, 1.81);
+}
+
 const graveyard: Model = b => {
+  if (b.nativeParts) { nativeGraveyard(b); return; }
   const t = b.t, m = M(), R = 4.2 + t * 0.8;
   b.cyl(R + 0.4, R + 0.4, 0.05, groundMaterial(0x5f7f40), 0, 0, 0, 24);
   for (const [x, z, w, d] of [[0, -R, R * 2, 0.3], [0, R, R * 2, 0.3], [-R, 0, 0.3, R * 2], [R, 0, 0.3, R * 2]] as const) b.box(w, 0.7, d, t >= 1 ? m.stone : m.wood, x, 0, z);

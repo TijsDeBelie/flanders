@@ -447,6 +447,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Bakery.** A recessed brick oven with a domed chamber, covered serving counter, and a work area with scored loaves, flour sacks and a bread peel.
 - **Fire Station.** A stone-trimmed engine arch with painted plank doors, an open bell tower, and a spoked water cart and buckets beside the entrance.
 - **Infirmary.** A right-angled ward with recessed windows, an open cloister, raised herb beds, a washing basin and furnished patient beds.
+- **Graveyard.** Open gate passages, cut-stone memorials, capped masonry walls and layered yew foliage around the burial paths.
 
 ## 16. Decisions made
 
