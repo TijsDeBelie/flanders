@@ -3506,7 +3506,82 @@ const waterwheel: Model = b => {
   if (t === 3) b.flag(-W / 2 + 0.4, h + 1.7, 0, 2.0);
 };
 // Garden: fenced beds of vegetables and herbs with a scarecrow, a tool shed, then trellises and a fountain.
+function nativeGarden(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const edge = 4.4;
+  b.box(8.71, .066, 8.67, art.soil, 0, -.063, -.018);
+  b.box(1.09, .029, 8.55, art.gravel, .029, -.005, -.037);
+  b.box(8.53, .028, .758, art.gravel, 0, .003, -.461);
+  const fence = (x: number, z: number, length: number, rotated: boolean) => {
+    const yaw = rotated ? Math.PI / 2 : 0;
+    for (const y of [.231, .493]) b.box(length, .079, .104, m.darkwood, x, y, z, yaw);
+    const posts = Math.ceil(length / .555);
+    for (let i = 0; i <= posts; i++) {
+      const offset = (i / posts - .5) * length;
+      const px = x + (rotated ? 0 : offset), pz = z + (rotated ? offset : 0);
+      const height = .61 + .088 * Math.sin(i * 5.96 + x + z);
+      b.box(.095, height, .087, i % 4 === 1 ? m.darkwood : m.wood, px, .012, pz, yaw);
+      b.pyramid(.106, .105, .064, m.wood, px, height, pz);
+    }
+  };
+  for (const sign of [-1, 1]) {
+    fence(sign * edge, 0, edge * 2, true);
+    fence(sign * 2.61, edge, 3.58, false);
+    b.rubble(sign * .792, -.044, edge, .272, .236, .289, 778 + sign);
+    b.box(.163, .893, .169, m.darkwood, sign * .792, .152, edge);
+  }
+  fence(0, -edge, edge * 2, false);
+  for (let row = 0; row < 4; row++) for (let col = 0; col < 2; col++) {
+    const x = -2.6 + row * 1.75, z = -2.3 + col * 3.4;
+    // Keep every bed at the coordinates and soil height used by the live crops.
+    b.box(1.30, .224, 2.57, art.soil, x, .011, z);
+    for (const side of [-1, 1]) {
+      const rx = x + side * .617;
+      b.box(.085, .21, 2.64, tier >= 2 ? art.limestone : m.wood, rx, .016, z);
+      b.box(1.31, .213, .089, tier >= 2 ? art.limestone : m.wood, x, .016, z + side * 1.275);
+      b.box(.106, .072, .105, m.darkwood, rx, .167, z + side * 1.257);
+    }
+    const hue = [0x967ea7, 0xc3aa65, 0xaab6a0, 0xb18a91][row];
+    const plants = b.nativeParts?.level === 0 ? 13 : 7;
+    for (let i = 0; i < plants; i++) {
+      const dx = (i % 2 - .50) * .827;
+      const progress = 2 * Math.floor(i / 2) / Math.ceil(plants / 2) - 1;
+      const dz = progress * 1.02 + .119 * Math.sin(i * 8.57 + row + col);
+      b.underplant(x + dx, .234, z + dz,
+        .136 + .023 * (i % 3), .157 + .043 * (i % 4), 804 + i + row * 11 + col * 73, hue, false);
+    }
+  }
+  const sx = 3.18, sz = 3.24, high = 1.48 + .077 * tier;
+  b.box(1.40, .129, 1.19, m.stone, sx, -.034, sz);
+  b.box(1.40, high, .105, m.wood, sx, .09, sz - .51);
+  for (const dx of [-.657, .657]) b.box(.118, high, 1.04, m.wood, sx + dx, .09, sz);
+  b.piercedWall(1.40, high, .131, m.wood, sx, .09, sz + .53,
+    [[-.11, 0, .726, 1.32]]);
+  for (const x of [sx - .676, sx + .682]) b.box(.138, high + .060, .146, m.darkwood, x, .077, sz + .53);
+  b.box(.894, .134, .179, m.darkwood, sx - .111, 1.375, sz + .543);
+  b.pitchedCover(1.47, 1.12, .53 + .060 * tier, sx, high + .086, sz, .225,
+    tier >= 2 ? 'tile' : 'thatch', m.wood);
+  const waterX = -2.19, waterZ = 3.25;
+  if (tier >= 2) stoneBasin(b, waterX, .019, waterZ, .647, tier === 3);
+  else {
+    b.cyl(.275, .237, .577, m.wood, waterX, .011, waterZ, 14);
+    for (const y of [.11, .466]) b.cyl(.289, .286, .043, m.iron, waterX, y, waterZ, 14);
+    b.pavedDisc(.232, .024, art.basin, waterX, .593, waterZ, 18);
+  }
+  if (tier >= 1) for (const x of [-2.86, -.01, 2.75]) {
+    const z = -3.64;
+    for (const side of [-1, 1]) b.box(.068, 1.57, .091, m.darkwood, x + side * .49, .06, z);
+    for (const y of [.414, .776, 1.138, 1.492]) b.box(1.027, .046, .051, m.wood, x, y, z);
+    for (const xStep of [-.317, 0, .317]) b.box(.046, 1.195, .052, m.wood, x + xStep, .337, z + .006);
+    for (let i = 0; i < 7; i++) {
+      b.underplant(x + Math.sin(i * 4.87) * .390, .198 + .141 * i, z + .069,
+        .148, .191, i + 809 + x, 0xaf9e91, false);
+    }
+  }
+}
+
 const garden: Model = b => {
+  if (b.nativeParts) { nativeGarden(b); return; }
   const t = b.t, m = M(), veg = [0x4f8a2f, 0xc2532a, 0x7ab03a, 0xd9a02a, 0x8a3a6a].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 })), soil = m.field;
   const R = 4.4;
   for (const [x, z, w, d] of [[0, -R, R * 2, 0.12], [0, R, R * 2, 0.12], [-R, 0, 0.12, R * 2], [R, 0, 0.12, R * 2]] as const) b.box(w, 0.7, d, m.wood, x, 0, z);

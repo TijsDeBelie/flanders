@@ -443,6 +443,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Builders’ Yard.** A braced workshop, working scaffold with a ladder and lashings, stacked timber and masonry, and a suspended stone on a timber hoist.
 - **Library.** Tall arched reading windows, a braced porch, furnished shelves and desks, and a copper dome on a stone drum at the highest tier.
 - **Plaza.** Separate limestone flagstones and cobbles, a flush cut-stone medallion, planted stone borders and four unobstructed approaches marked by bollards.
+- **Garden.** Raised beds edged with herbs, an open entrance with gravel paths, timber trellises, a tool shed and a stone fountain at the highest tier.
 
 ## 16. Decisions made
 
