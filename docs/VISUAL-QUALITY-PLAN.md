@@ -392,6 +392,13 @@ Each phase ends with lookdev captures at all four presets and a frame-time check
 10. **Ultra extras.** Meshlets, the optional path-traced preset, DLSS.
 11. **Reference-quality close detail.** Use the supplied garden, arcade and ruin photographs to set the bar for architecture, ground, vegetation, lighting and life at pedestrian scale. Deliver the scenes and capture checks below.
 
+### Phase 10. Optional native builds
+
+The Display tab keeps the four presets. Changing a render category or render scale starts a custom profile, saved in the native Bevy settings file. The render scale affects the world pass and leaves the interface at the window resolution.
+
+- Build with `cargo build -p flanders-bevy --features meshlets` to enable the Meshlets setting on capable devices. The viewer converts eligible building geometry in the background and caches the result for the session.
+- Build with `--features nvidia` for DLSS Super Resolution, or `--features ray-tracing` for Ultra RT with DLSS Ray Reconstruction. These builds require Vulkan and the SDKs configured through `DLSS_SDK` and `VULKAN_SDK`. The settings appear after the viewer detects support on the current GPU.
+
 ### Phase 11. Reference-quality close detail
 
 The five reference views cover a planted courtyard and fountain from above, an eye-level approach under trees, a ruined arcade up close, and a shallow stone basin surrounded by rock, deadwood and dry grasses. Use the same level of surface and environmental detail in original medieval Flemish scenes.

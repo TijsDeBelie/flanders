@@ -1125,6 +1125,7 @@ fn draw(
     art: Res<CharacterArt>,
     quality: Res<Quality>,
     graphics: Res<crate::scene::Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     mut players: Query<&mut AnimationPlayer>,
     mut bodies: Query<
         (
@@ -1259,7 +1260,7 @@ fn draw(
             PIG => Some(("pig", 3)),
             _ => None,
         };
-        let tier = quality.for_renderer(&graphics);
+        let tier = options.resolve(*quality, &graphics, crate::renderer_options::Group::People);
         let wanted = native.and_then(|(name, coat)| {
             let distance = a.at.distance(centre);
             let level = if tier != Quality::Medium && distance < 29.0 {

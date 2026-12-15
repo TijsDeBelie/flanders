@@ -209,6 +209,7 @@ fn animate(
     mut commands: Commands,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     art: Option<Res<Artwork>>,
     stuck: Query<(), With<Stuck>>,
 
@@ -216,7 +217,8 @@ fn animate(
     mut effects: ResMut<crate::effects::Effects>,
     mut flights: Query<(Entity, &mut Flight, &mut Transform)>,
 ) {
-    let physics = quality.for_renderer(&graphics) != Quality::Low;
+    let physics = options.resolve(*quality, &graphics, crate::renderer_options::Group::Physics)
+        != Quality::Low;
     let mut arrows = stuck.iter().count();
     let now = time.elapsed_secs();
     for (entity, mut flight, mut transform) in &mut flights {

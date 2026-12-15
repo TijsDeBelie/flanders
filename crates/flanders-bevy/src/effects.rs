@@ -35,7 +35,10 @@ impl Plugin for EffectsPlugin {
             .add_systems(
                 Update,
                 (
-                    apply_budget.run_if(resource_changed::<Quality>),
+                    apply_budget.run_if(
+                        resource_changed::<Quality>
+                            .or_else(resource_changed::<crate::renderer_options::RendererOptions>),
+                    ),
                     tag_chimneys,
                     chimneys.run_if(|graphics: Res<Graphics>| graphics.software),
                     falling_leaves.run_if(|graphics: Res<Graphics>| graphics.software),
@@ -52,6 +55,7 @@ fn falling_leaves(
     time: Res<Time>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     session: Option<NonSend<Session>>,
     camera: Option<Single<&Transform, With<Camera3d>>>,
     forest: Option<Res<crate::forest::Forest>>,
@@ -62,7 +66,10 @@ fn falling_leaves(
     let (Some(session), Some(camera), Some(forest)) = (session, camera, forest) else {
         return;
     };
-    if quality.for_renderer(&graphics) != Quality::Ultra || !session.is_running() {
+    if options.resolve(*quality, &graphics, crate::renderer_options::Group::Effects)
+        != Quality::Ultra
+        || !session.is_running()
+    {
         return;
     }
     let autumn = crate::atmosphere::autumn(session.world().tick());
@@ -256,12 +263,15 @@ impl Default for Effects {
 fn apply_budget(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     gpu: Res<crate::gpu_effects::GpuParticles>,
     mut effects: ResMut<Effects>,
 ) {
     effects.gpu = gpu.0;
 
-    let density = quality.for_renderer(&graphics).particle_density();
+    let density = options
+        .resolve(*quality, &graphics, crate::renderer_options::Group::Effects)
+        .particle_density();
     effects.density = density;
     effects
         .flames

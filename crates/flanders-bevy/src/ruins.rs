@@ -165,6 +165,7 @@ fn collapse(
     time: Res<Time>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     scene: Res<WorldScene>,
     art: Res<RuinMaterials>,
     session: Option<NonSend<Session>>,
@@ -236,7 +237,8 @@ fn collapse(
         }
         state.revision = state.revision.wrapping_add(1);
     }
-    let canned = quality.for_renderer(&graphics) == Quality::Low;
+    let canned = options.resolve(*quality, &graphics, crate::renderer_options::Group::Physics)
+        == Quality::Low;
     let eye = cameras.iter().next().map(|camera| camera.translation);
     if !initial {
         for (index, ruin) in ruins.chunks_exact(6).enumerate() {

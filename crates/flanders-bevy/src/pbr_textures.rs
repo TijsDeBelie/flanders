@@ -406,6 +406,7 @@ fn resolution(quality: Quality, graphics: &Graphics) -> Option<u32> {
 fn apply(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     server: Res<AssetServer>,
     mut sets: ResMut<PhotoSets>,
     mut images: ResMut<Assets<Image>>,
@@ -419,16 +420,26 @@ fn apply(
         .read()
         .any(|event| matches!(event, AssetEvent::Added { .. }));
     *pending |= new_materials;
-    let wanted = match quality.for_renderer(&graphics) {
+    let wanted = match options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Textures,
+    ) {
         Quality::Low => None,
         Quality::Medium => Some(1024),
         Quality::High => Some(2048),
         Quality::Ultra => Some(4096),
     };
-    if sets.painted.is_empty() || (!*pending && !quality.is_changed() && sets.applied == wanted) {
+    if sets.painted.is_empty()
+        || (!*pending && !quality.is_changed() && !options.is_changed() && sets.applied == wanted)
+    {
         return;
     }
-    let relief_steps = match quality.for_renderer(&graphics) {
+    let relief_steps = match options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Textures,
+    ) {
         Quality::High => Some(8),
         Quality::Ultra => Some(24),
         _ => None,
@@ -574,6 +585,7 @@ fn loaded(server: &AssetServer, handles: &[Handle<Image>]) -> bool {
 fn apply_ground(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     server: Res<AssetServer>,
     blank: Res<crate::ground_material::BlankLayers>,
     mut sets: ResMut<PhotoSets>,
@@ -589,8 +601,14 @@ fn apply_ground(
     let Some(layers) = sets.ground.clone() else {
         return;
     };
-    let wanted = resolution(*quality, &graphics);
-    if !new && !quality.is_changed() && sets.ground_applied == Some(wanted) {
+    let effective = options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Textures,
+    );
+    let wanted = resolution(effective, &graphics);
+    if !new && !quality.is_changed() && !options.is_changed() && sets.ground_applied == Some(wanted)
+    {
         return;
     }
     if wanted.is_some()
@@ -630,7 +648,7 @@ fn apply_ground(
         material.extension.set_photos(
             photos.clone(),
             &blank,
-            matches!(*quality, Quality::High | Quality::Ultra),
+            matches!(effective, Quality::High | Quality::Ultra),
         );
     }
     sets.ground_applied = Some(wanted);

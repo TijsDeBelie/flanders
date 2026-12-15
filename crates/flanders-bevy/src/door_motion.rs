@@ -46,9 +46,15 @@ fn find_hinges(mut commands: Commands, names: Query<(Entity, &Name, &Transform),
 fn show_interiors(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     mut interiors: Query<&mut Visibility, With<Interior>>,
 ) {
-    let visibility = if quality.for_renderer(&graphics) == Quality::Ultra {
+    let visibility = if options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Textures,
+    ) == Quality::Ultra
+    {
         Visibility::Inherited
     } else {
         Visibility::Hidden

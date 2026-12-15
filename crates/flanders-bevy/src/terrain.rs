@@ -906,6 +906,7 @@ fn sample_relief(image: &Image, position: Vec2) -> Option<f32> {
 pub(crate) fn update_lod(
     scene: Res<WorldScene>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     quality: Res<crate::graphics::Quality>,
     water: Option<Res<WaterTiles>>,
     photos: Res<crate::pbr_textures::PhotoSets>,
@@ -916,7 +917,11 @@ pub(crate) fn update_lod(
 ) {
     let Ok(camera) = cameras.single() else { return };
     let at = camera.translation.xz();
-    let quality = quality.for_renderer(&graphics);
+    let quality = options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Textures,
+    );
     let detail = if graphics.software {
         1.0 / 3.0
     } else {

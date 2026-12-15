@@ -86,16 +86,17 @@ impl Plugin for WaterPlugin {
 fn reflections(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     mut materials: ResMut<Assets<WaterMaterial>>,
     mut added: MessageReader<AssetEvent<WaterMaterial>>,
 ) {
     let new = added
         .read()
         .any(|event| matches!(event, AssetEvent::Added { .. }));
-    if !quality.is_changed() && !new {
+    if !quality.is_changed() && !options.is_changed() && !new {
         return;
     }
-    let quality = quality.for_renderer(&graphics);
+    let quality = options.resolve(*quality, &graphics, crate::renderer_options::Group::Water);
     let steps = quality.reflection_steps() as f32;
     let detail = match quality {
         Quality::Low => 0.0,

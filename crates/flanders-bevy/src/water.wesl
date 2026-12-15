@@ -82,7 +82,7 @@ fn refracted(at: vec4<f32>, slope: vec2<f32>, depth: f32) -> vec4<f32> {
     let distance = min(depth_ndc_to_view_z(at.z) - depth_ndc_to_view_z(bed), depth * 6.0);
     let shifted_uv = clamp(uv + slope * min(distance * 0.008, 0.018), vec2(0.001), vec2(0.999));
     let displaced_bed = prepass_utils::prepass_depth(
-        vec4(shifted_uv * view.viewport.zw + view.viewport.xy, 0.0, 1.0), 0u
+        vec4(shifted_uv * view.main_pass_viewport.zw + view.main_pass_viewport.xy, 0.0, 1.0), 0u
     );
     let sample_uv = select(uv, shifted_uv, displaced_bed > 0.0 && displaced_bed < at.z);
     let colour = textureSampleLevel(
@@ -103,7 +103,7 @@ fn refracted(at: vec4<f32>, slope: vec2<f32>, depth: f32) -> vec4<f32> {
 // (the opaque-scene copy is bound only while the camera has ScreenSpaceTransmission: High and Ultra)
 @if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE)
 fn traced(origin: vec3<f32>, ray: vec3<f32>, distance: f32) -> vec4<f32> {
-    let size = view.viewport.zw;
+    let size = view.main_pass_viewport.zw;
     var step = clamp(distance * 0.03, 0.25, 6.0);
     var travelled = step;
     var previous = 0.0;

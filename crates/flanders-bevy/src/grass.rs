@@ -179,6 +179,7 @@ fn draw_grass(
     mut commands: Commands,
     graphics: Res<Graphics>,
     quality: Res<crate::graphics::Quality>,
+    options: Res<crate::renderer_options::RendererOptions>,
     scene: Res<WorldScene>,
     session: Option<NonSend<Session>>,
     camera: Single<&Orbit>,
@@ -191,6 +192,11 @@ fn draw_grass(
     if graphics.software {
         return;
     }
+    let quality = options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Vegetation,
+    );
     let (radius, _, _) = quality.grass_budget();
     if session
         .as_ref()
@@ -208,7 +214,7 @@ fn draw_grass(
         (world.terrain_version(), world.building_count())
     });
     if !scene.is_changed()
-        && patch.quality == Some(*quality)
+        && patch.quality == Some(quality)
         && landscape == patch.landscape
         && patch
             .focus
@@ -223,12 +229,12 @@ fn draw_grass(
         patch.landscape = landscape;
     }
     patch.focus = Some(focus);
-    patch.quality = Some(*quality);
+    patch.quality = Some(quality);
     let masks = patch
         .live_clearance
         .as_ref()
         .unwrap_or_else(|| scene.clearance());
-    let mesh = grass_mesh(&scene, focus, masks, *quality);
+    let mesh = grass_mesh(&scene, focus, masks, quality);
     if mesh.count_vertices() == 0 {
         if let Some(entity) = patch.entity.take() {
             commands.entity(entity).despawn();
@@ -440,6 +446,7 @@ fn prepare_trails(
 fn update_trails(
     quality: Res<crate::graphics::Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     time: Res<Time>,
     camera: Single<&Orbit>,
     figures: Query<(Entity, &Transform, &Visibility), With<crate::figure::Figure>>,
@@ -447,7 +454,12 @@ fn update_trails(
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
-    if quality.for_renderer(&graphics) != crate::graphics::Quality::Ultra {
+    if options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Vegetation,
+    ) != crate::graphics::Quality::Ultra
+    {
         if trails.origin.take().is_some()
             && let Some(mut grid) = buffers.get_mut(&trails.grid)
         {

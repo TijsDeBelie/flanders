@@ -79,6 +79,7 @@ pub(crate) fn draw_crops(
     gltf: Res<Assets<Gltf>>,
     scene: Res<WorldScene>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     quality: Res<Quality>,
     camera: Single<&Orbit>,
     motion: Res<SceneMotion>,
@@ -97,7 +98,11 @@ pub(crate) fn draw_crops(
     }
     let world = session.world();
     let stage = Growth::at(world.tick());
-    let quality = quality.for_renderer(&graphics);
+    let quality = options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Vegetation,
+    );
     let focus = (camera.centre().xz() / 24.0).floor() * 24.0;
     let signature = (stage, quality, world.map_version(), focus);
     if view.cached == Some(signature) {

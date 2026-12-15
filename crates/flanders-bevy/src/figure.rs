@@ -997,8 +997,11 @@ fn pose(
     mut looks: Query<(&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
     mut pool: Local<Vec<Entity>>,
     art: Res<CharacterArt>,
-    quality: Res<Quality>,
-    graphics: Res<Graphics>,
+    (quality, graphics, options): (
+        Res<Quality>,
+        Res<Graphics>,
+        Res<crate::renderer_options::RendererOptions>,
+    ),
     camera: Option<Single<&GlobalTransform, With<Camera3d>>>,
     mut players: Query<&mut AnimationPlayer>,
     mut motion_materials: ResMut<Assets<MotionMaterial>>,
@@ -1025,7 +1028,7 @@ fn pose(
         if let Ok(mut v) = visibility.get_mut(entity) {
             v.set_if_neq(Visibility::Inherited);
         }
-        let profile = quality.for_renderer(&graphics);
+        let profile = options.resolve(*quality, &graphics, crate::renderer_options::Group::People);
         let distance = camera
             .as_ref()
             .map_or(0.0, |camera| camera.translation().distance(draw.at));
@@ -1351,12 +1354,13 @@ fn rigid_meshes<'a>(figure: &Figure, parts: &'a Parts) -> [(Entity, &'a Handle<M
 fn fit_feet(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     scene: Res<crate::scene::WorldScene>,
     figures: Query<(&Figure, &Transform, &Visibility)>,
     mut transforms: Query<&mut Transform, Without<Figure>>,
 ) {
     if !matches!(
-        quality.for_renderer(&graphics),
+        options.resolve(*quality, &graphics, crate::renderer_options::Group::People),
         Quality::High | Quality::Ultra
     ) {
         return;

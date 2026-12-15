@@ -11,7 +11,13 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{graphics::Quality, scene::Graphics, session::Session, ui_fonts::UiFonts};
+use crate::{
+    graphics::Quality,
+    renderer_options::{self, Group, RendererOptions},
+    scene::Graphics,
+    session::Session,
+    ui_fonts::UiFonts,
+};
 
 const PAPER: Color = Color::srgb_u8(239, 228, 200);
 const PAPER_EDGE: Color = Color::srgb_u8(205, 185, 141);
@@ -103,6 +109,11 @@ const TABS: [(Tab, &str); 7] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Choice {
     Quality,
+    Detail(Group),
+    Scale(i8),
+    Meshlets,
+    Dlss,
+    RayLighting,
     Fullscreen,
     Frames,
     UiScale(i8),
@@ -194,7 +205,7 @@ impl Plugin for SettingsPlugin {
             .add_systems(Startup, (layout, apply_window_at_start))
             .add_systems(
                 Update,
-                (press, refresh, apply, background, frame_rate).chain(),
+                (press, refresh, scroll, apply, background, frame_rate).chain(),
             );
     }
 }
@@ -320,7 +331,10 @@ const KEYS: &[(&str, &str)] = &[
     ("O", "Goals"),
     ("F1", "Help"),
     ("F", "Walk at street level"),
-    ("Shift + F", "Follow a villager or soldier, then switch to their view"),
+    (
+        "Shift + F",
+        "Follow a villager or soldier, then switch to their view",
+    ),
     ("F9", "Photo and flyover tools"),
     ("F10", "Graphics quality"),
     ("F11", "Sound off or on"),
@@ -329,7 +343,11 @@ const KEYS: &[(&str, &str)] = &[
     ("Esc", "Cancel, close, or open the game menu"),
 ];
 
-fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
+fn layout(
+    mut commands: Commands,
+    fonts: Res<UiFonts>,
+    caps: Res<crate::ultra_render::Capabilities>,
+) {
     commands
         .spawn((
             Screen,
@@ -417,7 +435,7 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                             Node {
                                 flex_direction: FlexDirection::Column,
                                 overflow: Overflow::scroll_y(),
-                                min_height: Val::Px(320.0),
+                                min_height: Val::Px(0.0),
                                 max_height: Val::Px(470.0),
                                 display: Display::None,
                                 ..default()
@@ -427,6 +445,19 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                     sheet.spawn(section(Tab::Display)).with_children(|body| {
                         heading(body, &fonts, "Performance");
                         row(body, &fonts, "Quality preset", "Medium adds photo textures and denser scenery. High and Ultra add adaptive lighting, water reflections and more detail (F10).", &[(Choice::Quality, "")]);
+                        row(body, &fonts, "Render scale", "Changes the 3D resolution. Interface and text stay at the window resolution.", &[(Choice::Scale(-1), "−"), (Choice::Scale(0), ""), (Choice::Scale(1), "+")]);
+                        for group in Group::ALL {
+                            row(body, &fonts, group.label(), "", &[(Choice::Detail(group), "")]);
+                        }
+                        if caps.meshlets {
+                            row(body, &fonts, "Meshlets", "GPU-driven geometry for detailed buildings on Ultra.", &[(Choice::Meshlets, "")]);
+                        }
+                        if caps.dlss {
+                            row(body, &fonts, "NVIDIA DLSS", "Super Resolution on High and Ultra.", &[(Choice::Dlss, "")]);
+                        }
+                        if caps.ray_lighting {
+                            row(body, &fonts, "Ultra RT", "Ray-traced lighting with NVIDIA Ray Reconstruction.", &[(Choice::RayLighting, "")]);
+                        }
                         row(body, &fonts, "Frame rate limit", "The screen's rate saves battery and keeps a laptop cool.", &[(Choice::Frames, "")]);
                         heading(body, &fonts, "Window");
                         row(body, &fonts, "Full screen", "Fills the whole screen.", &[(Choice::Fullscreen, "")]);
@@ -563,9 +594,11 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn press(
     keys: Res<ButtonInput<KeyCode>>,
+    mut commands: Commands,
     mut screen: ResMut<SettingsScreen>,
     mut prefs: ResMut<Prefs>,
     mut quality: ResMut<Quality>,
+    mut render: ResMut<RendererOptions>,
     graphics: Res<Graphics>,
     sound: Option<ResMut<crate::audio::Sound>>,
     updates: Option<ResMut<crate::update::Updates>>,
@@ -607,7 +640,34 @@ fn press(
                 } else {
                     *quality = quality.next();
                     crate::graphics::save(*quality);
+                    render.use_preset();
+                    renderer_options::persist(&mut commands);
                 }
+            }
+            Choice::Detail(group) if !graphics.software => {
+                render.cycle(*quality, group);
+                renderer_options::persist(&mut commands);
+            }
+            Choice::Scale(delta) if !graphics.software && delta != 0 => {
+                render.step_scale(*quality, delta);
+                renderer_options::persist(&mut commands);
+            }
+            Choice::Detail(_) | Choice::Scale(_) => {}
+            Choice::Meshlets => {
+                render.meshlets = !render.meshlets;
+                renderer_options::persist(&mut commands);
+            }
+            Choice::Dlss => {
+                render.dlss = !render.dlss;
+                renderer_options::persist(&mut commands);
+            }
+            Choice::RayLighting => {
+                render.ray_lighting = !render.ray_lighting;
+                if render.ray_lighting {
+                    *quality = Quality::Ultra;
+                    crate::graphics::save(*quality);
+                }
+                renderer_options::persist(&mut commands);
             }
             Choice::Fullscreen => prefs.fullscreen = !prefs.fullscreen,
             Choice::Frames => prefs.unlimited_frames = !prefs.unlimited_frames,
@@ -755,6 +815,8 @@ fn press(
                 .into();
             }
             Choice::Reset => {
+                *render = RendererOptions::default();
+                renderer_options::persist(&mut commands);
                 let keep = (prefs.pause_in_background, prefs.mute_in_background);
                 let name = std::mem::take(&mut prefs.name);
                 *prefs = Prefs::default();
@@ -773,6 +835,7 @@ fn refresh(
     screen: Res<SettingsScreen>,
     prefs: Res<Prefs>,
     quality: Res<Quality>,
+    render: Res<RendererOptions>,
     sound: Option<Res<crate::audio::Sound>>,
     updates: Option<Res<crate::update::Updates>>,
     lineup: Res<crate::session::Lineup>,
@@ -845,7 +908,18 @@ fn refresh(
     let on_off = |on: bool| if on { "On" } else { "Off" }.to_string();
     for (value, mut text) in &mut values {
         let next = match value.0 {
-            Choice::Quality => quality.name().to_string(),
+            Choice::Quality => if render.custom() {
+                "Custom"
+            } else {
+                quality.name()
+            }
+            .to_string(),
+            Choice::Detail(group) => render.level(*quality, group).name().to_string(),
+            Choice::Scale(0) => format!("{}%", render.scale()),
+            Choice::Scale(_) => continue,
+            Choice::Meshlets => on_off(render.meshlets),
+            Choice::Dlss => on_off(render.dlss),
+            Choice::RayLighting => on_off(render.ray_lighting && *quality == Quality::Ultra),
             Choice::Fullscreen => on_off(prefs.fullscreen),
             Choice::Frames => if prefs.unlimited_frames {
                 "Unlimited"
@@ -881,6 +955,27 @@ fn refresh(
         if text.0 != screen.notice {
             text.0.clone_from(&screen.notice);
         }
+    }
+}
+
+fn scroll(
+    screen: Res<SettingsScreen>,
+    wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
+    mut sheets: Query<(&Section, &ComputedNode, &mut ScrollPosition)>,
+) {
+    if !screen.is_open() || wheel.delta.y == 0.0 {
+        return;
+    }
+    let units = match wheel.unit {
+        bevy::input::mouse::MouseScrollUnit::Line => 37.0,
+        bevy::input::mouse::MouseScrollUnit::Pixel => 1.0,
+    };
+    for (sheet, node, mut scroll) in &mut sheets {
+        if sheet.0 != screen.tab {
+            continue;
+        }
+        let last = ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
+        scroll.y = (scroll.y - wheel.delta.y * units).clamp(0.0, last);
     }
 }
 

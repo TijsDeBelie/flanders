@@ -120,6 +120,7 @@ fn felled_trees(
     art: Res<Timber>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     camera: Option<Single<&Transform, With<Camera3d>>>,
     mut clearing: Local<Clearing>,
 ) {
@@ -141,7 +142,8 @@ fn felled_trees(
     clearing.seed = Some(key);
     let mut seen = BTreeSet::new();
     let now = time.elapsed_secs();
-    let budget = body_budget(quality.for_renderer(&graphics));
+    let budget =
+        body_budget(options.resolve(*quality, &graphics, crate::renderer_options::Group::Physics));
     for f in world.felled_flat().chunks_exact(3).filter(|f| f[2] == 2.4) {
         let marker = (f[0].to_bits(), f[1].to_bits());
         seen.insert(marker);
@@ -183,6 +185,7 @@ fn expire(
     time: Res<Time>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     timber: Res<Timber>,
     mut debris: Query<(Entity, &Debris, Option<&RigidBody>, Option<&mut FelledTree>)>,
 ) {
@@ -216,9 +219,11 @@ fn expire(
             }
         }
     }
-    let remove = active
-        .len()
-        .saturating_sub(body_budget(quality.for_renderer(&graphics)));
+    let remove = active.len().saturating_sub(body_budget(options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Physics,
+    )));
     if remove > 0 {
         active.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let groups: BTreeSet<_> = active

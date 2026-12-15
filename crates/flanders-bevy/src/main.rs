@@ -50,6 +50,8 @@ mod physics_motion;
 mod physics_ragdoll;
 mod projectiles;
 mod rain;
+mod render_scale;
+mod renderer_options;
 mod roads;
 mod royal_siege;
 mod ruins;
@@ -68,6 +70,7 @@ mod texture_compression;
 mod together;
 mod travellers;
 mod ui_fonts;
+mod ultra_render;
 mod update;
 mod village_report;
 mod villager_names;
@@ -601,6 +604,7 @@ fn run() -> Result<(), String> {
     }
 
     let mut app = App::new();
+    ultra_render::prepare_app(&mut app);
     if let Some(frames) = options.benchmark_frames {
         app.insert_resource(camera::Benchmark::new(
             frames,
@@ -669,6 +673,11 @@ fn run() -> Result<(), String> {
                     ..default()
                 }),
         )
+        .add_plugins(renderer_options::RendererOptionsPlugin {
+            force_preset: options.quality.is_some(),
+        })
+        .add_plugins(render_scale::RenderScalePlugin)
+        .add_plugins(ultra_render::UltraRenderPlugin)
         .add_plugins((
             ui_fonts::UiFontsPlugin,
             roads::RoadPlugin,

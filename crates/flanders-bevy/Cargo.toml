@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+meshlets = ["bevy/meshlet_processor"]
+nvidia = ["bevy/dlss", "dep:uuid"]
+ray-tracing = ["nvidia", "dep:bevy_solari", "bevy_solari/dlss"]
+
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = [
     "default_app", "3d_bevy_render", "ui_bevy_render", "default_font",
@@ -13,6 +18,10 @@ bevy = { version = "0.20.1", default-features = false, features = [
 avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-f32"] }
 bevy_hanabi = { version = "0.20", default-features = false, features = ["3d"] }
 bevy_camera_controller = { version = "0.20.1", default-features = false, features = ["free_camera"] }
+bevy-settings = "0.20.1"
+wgpu-types = "30"
+bevy_solari = { version = "0.20.1", optional = true }
+uuid = { version = "1", optional = true }
 game-core = { path = "../game-core" }
 iroh = "1.7"
 iroh-gossip = "0.103"

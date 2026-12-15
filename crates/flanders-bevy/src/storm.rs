@@ -260,6 +260,7 @@ fn morning_fog(
     scene: Res<WorldScene>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     art: Res<StormArt>,
     camera: Option<Single<&Orbit, With<Camera3d>>>,
     mut banks: Query<(&FogBank, &mut Transform, &mut FogVolume, &mut Visibility)>,
@@ -269,7 +270,8 @@ fn morning_fog(
     };
     let phase = day_phase(session.world().tick(), 0.0);
     let dawn = smooth(0.18, 0.265, phase) * (1.0 - smooth(0.29, 0.40, phase));
-    let ultra = quality.for_renderer(&graphics) == Quality::Ultra;
+    let ultra = options.resolve(*quality, &graphics, crate::renderer_options::Group::Effects)
+        == Quality::Ultra;
     for (bank, mut transform, mut volume, mut shown) in &mut banks {
         if !ultra || dawn < 0.025 {
             shown.set_if_neq(Visibility::Hidden);
@@ -311,6 +313,7 @@ fn ground_marks(
     climate: Res<SceneMotion>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     camera: Option<Single<&Orbit, With<Camera3d>>>,
     mut effects: ResMut<Effects>,
     mut marks: Query<(Entity, &Mark)>,
@@ -322,7 +325,7 @@ fn ground_marks(
     };
     let now = time.elapsed_secs();
     let enabled = matches!(
-        quality.for_renderer(&graphics),
+        options.resolve(*quality, &graphics, crate::renderer_options::Group::Effects),
         Quality::High | Quality::Ultra
     );
     let mut total = 0;

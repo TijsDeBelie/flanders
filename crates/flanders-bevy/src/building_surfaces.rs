@@ -110,15 +110,20 @@ fn project_finish(
     mut commands: Commands,
     quality: Res<Quality>,
     graphics: Res<crate::scene::Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     images: Res<FinishImages>,
     added: Query<(), Added<SurfaceFinish>>,
     markers: Query<(Entity, &SurfaceFinish, Has<ClusteredDecal>)>,
 ) {
-    if !quality.is_changed() && added.is_empty() {
+    if !quality.is_changed() && !options.is_changed() && added.is_empty() {
         return;
     }
     let enabled = matches!(
-        quality.for_renderer(&graphics),
+        options.resolve(
+            *quality,
+            &graphics,
+            crate::renderer_options::Group::Textures
+        ),
         Quality::High | Quality::Ultra
     );
     for (entity, finish, projected) in &markers {
@@ -243,7 +248,10 @@ fn weather_imported_buildings(
     mut commands: Commands,
     added: Query<
         (Entity, &MeshMaterial3d<StandardMaterial>),
-        Added<MeshMaterial3d<StandardMaterial>>,
+        (
+            Added<MeshMaterial3d<StandardMaterial>>,
+            Without<crate::ultra_render::StandardShell>,
+        ),
     >,
     parents: Query<&ChildOf>,
     buildings: Query<&BuildingShell>,

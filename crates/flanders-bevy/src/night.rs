@@ -181,6 +181,7 @@ fn lamps(
     climate: Res<SceneMotion>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     time: Res<Time>,
     eye: Option<Single<&GlobalTransform, With<Camera3d>>>,
     mut lamps: Query<(
@@ -198,7 +199,7 @@ fn lamps(
     let (Some(session), Some(eye)) = (session, eye) else {
         return;
     };
-    let preset = quality.for_renderer(&graphics);
+    let preset = options.resolve(*quality, &graphics, crate::renderer_options::Group::Effects);
     let count = match preset {
         Quality::Ultra => 40,
         Quality::High => 24,
@@ -352,6 +353,7 @@ fn probes(
     physical: Res<PhysicalSky>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     mut images: ResMut<Assets<Image>>,
     mut probes: Query<(Entity, &mut IrradianceVolume), With<VillageProbe>>,
     reflection: Query<Entity, With<LocalReflection>>,
@@ -363,7 +365,7 @@ fn probes(
     let world = session.world();
     let origin = scene.ground().origin();
     let enabled = matches!(
-        quality.for_renderer(&graphics),
+        options.resolve(*quality, &graphics, crate::renderer_options::Group::Effects),
         Quality::High | Quality::Ultra
     );
     if !enabled {

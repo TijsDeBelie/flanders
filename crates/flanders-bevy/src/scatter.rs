@@ -73,6 +73,7 @@ fn scatter(
     mut commands: Commands,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     camera: Single<&Transform, With<Camera3d>>,
     artwork: Res<Artwork>,
     server: Res<AssetServer>,
@@ -82,7 +83,11 @@ fn scatter(
     water: Option<Res<WaterTiles>>,
     mut patch: Local<Patch>,
 ) {
-    let quality = quality.for_renderer(&graphics);
+    let quality = options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Vegetation,
+    );
     let eye = camera.translation;
     let revision = session.as_ref().map(|session| {
         let world = session.world();

@@ -347,7 +347,11 @@ fn draw_forest(
     mut commands: Commands,
     library: Option<Res<ModelLibrary>>,
     forest: Option<Res<Forest>>,
-    (graphics, quality): (Res<Graphics>, Res<crate::graphics::Quality>),
+    (graphics, quality, options): (
+        Res<Graphics>,
+        Res<crate::graphics::Quality>,
+        Res<crate::renderer_options::RendererOptions>,
+    ),
     scene: Res<WorldScene>,
     session: Option<NonSend<Session>>,
     fixed: Res<Time<Fixed>>,
@@ -503,7 +507,11 @@ fn draw_forest(
         );
         views.lighting = None;
     }
-    let quality_now = quality.for_renderer(&graphics);
+    let quality_now = options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Vegetation,
+    );
     let native = quality_now != crate::graphics::Quality::Low && !views.native.is_empty();
     let winter = session
         .as_ref()
@@ -614,6 +622,7 @@ fn draw_forest(
     let at = camera.translation;
     if !clearance_changed
         && !quality.is_changed()
+        && !options.is_changed()
         && views
             .camera
             .is_some_and(|previous| previous.distance_squared(at) < 12.0_f32.powi(2))
@@ -629,7 +638,13 @@ fn draw_forest(
         .live_clearance
         .as_ref()
         .unwrap_or(&forest.initial_clearance);
-    let detail = quality.for_renderer(&graphics).forest_detail();
+    let detail = options
+        .resolve(
+            *quality,
+            &graphics,
+            crate::renderer_options::Group::Vegetation,
+        )
+        .forest_detail();
     for (key, trees) in &forest.tiles {
         let (x, z, kind) = *key;
         let species = native_species(x, z, kind);

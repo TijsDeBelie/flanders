@@ -47,6 +47,7 @@ fn dress(
     mut commands: Commands,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     mut meshes: ResMut<Assets<Mesh>>,
     camera: Option<Single<&GlobalTransform, With<Camera3d>>>,
     names: Query<(
@@ -58,7 +59,8 @@ fn dress(
     )>,
     mut cloths: Query<(&mut Mesh3d, Option<&Cloth>)>,
 ) {
-    let enabled = quality.for_renderer(&graphics) != Quality::Low;
+    let enabled = options.resolve(*quality, &graphics, crate::renderer_options::Group::Physics)
+        != Quality::Low;
     for (node, pin, has_mesh, children, at) in &names {
         let parts = children.into_iter().flat_map(|children| children.iter());
         let parts = std::iter::once(node).filter(|_| has_mesh).chain(parts);

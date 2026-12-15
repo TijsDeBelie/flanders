@@ -175,6 +175,7 @@ impl BuildingDetail {
 
 fn update_building_detail(
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     quality: Res<Quality>,
     camera: Single<&Transform, With<Camera3d>>,
     mut models: Query<(&Transform, &BuildingDetail, &mut WorldAssetRoot), Without<Camera3d>>,
@@ -182,6 +183,7 @@ fn update_building_detail(
     mut previous: Local<Option<Vec3>>,
 ) {
     if !quality.is_changed()
+        && !options.is_changed()
         && added.is_empty()
         && previous.is_some_and(|at| at.distance_squared(camera.translation) < 4.0)
     {
@@ -191,7 +193,11 @@ fn update_building_detail(
     for (transform, detail, mut root) in &mut models {
         let distance = transform.translation.distance_squared(camera.translation);
         let next = detail.select(
-            quality.for_renderer(&graphics),
+            options.resolve(
+                *quality,
+                &graphics,
+                crate::renderer_options::Group::Textures,
+            ),
             distance,
             graphics.full_building_detail,
             &root.0,
@@ -996,6 +1002,7 @@ fn render_world(
     mut commands: Commands,
     mut scene: ResMut<WorldScene>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     quality: Res<Quality>,
     server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1127,7 +1134,11 @@ fn render_world(
             &mut commands,
             &palette,
             BuildingLibraries {
-                quality: quality.for_renderer(&graphics),
+                quality: options.resolve(
+                    *quality,
+                    &graphics,
+                    crate::renderer_options::Group::Textures,
+                ),
                 ..default()
             },
         );
@@ -1157,6 +1168,7 @@ fn load_native_buildings(
     server: Res<AssetServer>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     pending: Option<Res<PendingNativeBuildings>>,
     assets: Res<Assets<Gltf>>,
     materials: Res<Assets<GltfMaterial>>,
@@ -1186,7 +1198,14 @@ fn load_native_buildings(
             _ => return,
         }
         commands.remove_resource::<PendingNativeBuildings>();
-    } else if !*requested && scene.use_models && quality.for_renderer(&graphics) != Quality::Low {
+    } else if !*requested
+        && scene.use_models
+        && options.resolve(
+            *quality,
+            &graphics,
+            crate::renderer_options::Group::Textures,
+        ) != Quality::Low
+    {
         *requested = true;
         if directory.0.join(NATIVE_BUILDINGS).is_file() {
             commands.insert_resource(PendingNativeBuildings(server.load(NATIVE_BUILDINGS)));
@@ -1209,6 +1228,7 @@ fn spawn_authored_buildings(
     mut views: ResMut<BuildingViews>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
 ) {
     let native = native_library
         .as_ref()
@@ -1228,7 +1248,11 @@ fn spawn_authored_buildings(
                         .as_ref()
                         .and_then(|library| assets.get(&library.0)),
                     native,
-                    quality: quality.for_renderer(&graphics),
+                    quality: options.resolve(
+                        *quality,
+                        &graphics,
+                        crate::renderer_options::Group::Textures,
+                    ),
                 },
             );
         }
@@ -1259,7 +1283,11 @@ fn spawn_authored_buildings(
         BuildingLibraries {
             browser: model,
             native,
-            quality: quality.for_renderer(&graphics),
+            quality: options.resolve(
+                *quality,
+                &graphics,
+                crate::renderer_options::Group::Textures,
+            ),
         },
     );
     commands.remove_resource::<PendingModels>();
@@ -1278,11 +1306,13 @@ fn sync_live_buildings(
     palette: Res<ScenePalette>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
 ) {
     let Some(session) = session else { return };
     if pending.is_some()
         || (views.revision == Some(session.revision())
             && !quality.is_changed()
+            && !options.is_changed()
             && !native_library
                 .as_ref()
                 .is_some_and(|library| library.is_added()))
@@ -1297,7 +1327,11 @@ fn sync_live_buildings(
         walls.as_deref().map(|views| &views.joined_towers),
     );
     let libraries = BuildingLibraries {
-        quality: quality.for_renderer(&graphics),
+        quality: options.resolve(
+            *quality,
+            &graphics,
+            crate::renderer_options::Group::Textures,
+        ),
         browser: library.as_ref().and_then(|library| assets.get(&library.0)),
         native: native_library
             .as_ref()

@@ -42,12 +42,19 @@ use bevy::{
     prelude::*,
     render::{
         camera::{MipBias, TemporalJitter},
-        renderer::RenderDevice,
+        occlusion_culling::OcclusionCulling,
+        renderer::{RenderAdapterInfo, RenderDevice},
     },
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{camera::Orbit, colour_grade::SceneExposure, scene::Graphics, ui_fonts::UiFonts};
+use crate::{
+    camera::Orbit,
+    colour_grade::SceneExposure,
+    renderer_options::{self, Group, RendererOptions},
+    scene::Graphics,
+    ui_fonts::UiFonts,
+};
 
 /// Whether the scene is lit with Bevy's physical sky (High and Ultra) rather than the browser's look.
 #[derive(Resource, Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -185,7 +192,9 @@ impl Plugin for GraphicsPlugin {
                 Update,
                 (
                     cycle_quality,
-                    apply_quality.run_if(resource_changed::<Quality>),
+                    apply_quality.run_if(
+                        resource_changed::<Quality>.or_else(resource_changed::<RendererOptions>),
+                    ),
                     follow_camera,
                     fade_notice,
                 )
@@ -198,6 +207,7 @@ fn cycle_quality(
     keys: Res<ButtonInput<KeyCode>>,
     graphics: Res<Graphics>,
     mut quality: ResMut<Quality>,
+    mut custom: ResMut<RendererOptions>,
     mut commands: Commands,
     fonts: Option<Res<UiFonts>>,
     notices: Query<Entity, With<QualityNotice>>,
@@ -206,6 +216,8 @@ fn cycle_quality(
         return;
     }
     *quality = quality.next();
+    custom.use_preset();
+    renderer_options::persist(&mut commands);
     save(*quality);
     for notice in &notices {
         commands.entity(notice).despawn();
@@ -278,13 +290,17 @@ fn apply_quality(
     mut commands: Commands,
     graphics: Res<Graphics>,
     quality: Res<Quality>,
+    custom: Res<RendererOptions>,
     mut physical: ResMut<PhysicalSky>,
     shadow_map: ResMut<DirectionalLightShadowMap>,
     device: Res<RenderDevice>,
+    adapter: Res<RenderAdapterInfo>,
     cameras: Query<Entity, With<Camera3d>>,
     mut lights: Query<(Entity, &mut DirectionalLight)>,
     mut haze: Query<&mut Visibility, With<GroundHaze>>,
 ) {
+    let shadow_quality = custom.resolve(*quality, &graphics, Group::Shadows);
+    let water_quality = custom.resolve(*quality, &graphics, Group::Water);
     let quality = quality.for_renderer(&graphics);
     // Keep a single atlas resolution across live preset changes. A four-cascade
     // 4096² atlas uses 256 MiB before the render cache's previous textures.
@@ -293,16 +309,17 @@ fn apply_quality(
     shadow_map
         .map_unchanged(|map| &mut map.size)
         .set_if_neq(size);
-    let shadows = quality.shadow_maps();
+    let shadows = shadow_quality.shadow_maps();
     let sky = quality.enhanced();
     let shafts = quality == Quality::Ultra;
     physical.set_if_neq(PhysicalSky(sky));
     for (entity, mut light) in &mut lights {
         light.shadow_maps_enabled = shadows;
-        light.contact_shadows_enabled = shafts;
+        light.contact_shadows_enabled = shafts && shadow_quality == Quality::Ultra;
         // Ultra: soft sun shadows (PCSS) whose edges widen with the distance to what casts them.
         // Their noise is averaged out by TAA (see below).
-        light.soft_shadow_size = (quality == Quality::Ultra).then_some(SUN_SOFTNESS);
+        light.soft_shadow_size =
+            (shafts && shadow_quality == Quality::Ultra).then_some(SUN_SOFTNESS);
         let mut entity = commands.entity(entity);
         if sky {
             entity.insert(SunDisk::EARTH);
@@ -420,7 +437,7 @@ fn apply_quality(
                     ..Bloom::NATURAL
                 },
             ));
-            if shafts {
+            if shafts && shadow_quality == Quality::Ultra {
                 camera.insert(ContactShadows {
                     linear_steps: 16,
                     thickness: 0.16,
@@ -446,7 +463,22 @@ fn apply_quality(
                 )>()
                 .insert(Msaa::Sample4);
         }
-        if quality != Quality::Low {
+        if quality.enhanced() && adapter.device_type != wgpu_types::DeviceType::Cpu {
+            camera.insert(OcclusionCulling);
+        } else {
+            camera.remove::<OcclusionCulling>();
+        }
+        if water_quality.enhanced() && !quality.enhanced() {
+            camera.remove::<Msaa>().insert((
+                Msaa::Off,
+                DepthPrepass,
+                ScreenSpaceTransmission {
+                    steps: 1,
+                    quality: ScreenSpaceTransmissionQuality::Low,
+                },
+            ));
+        }
+        if quality != Quality::Low || custom.scale() < 100 {
             camera.insert(ContrastAdaptiveSharpening {
                 sharpening_strength: 0.35,
                 ..default()
@@ -460,20 +492,22 @@ fn apply_quality(
 /// Shadow cascades follow the orbit distance so they cover the town from map height.
 fn follow_camera(
     quality: Res<Quality>,
+    custom: Res<RendererOptions>,
     graphics: Res<Graphics>,
     orbit: Option<Single<&Orbit>>,
     mut cascades: Query<&mut CascadeShadowConfig, With<DirectionalLight>>,
     mut previous: Local<Option<(f32, Quality)>>,
 ) {
     let Some(orbit) = orbit else { return };
+    let quality = custom.resolve(*quality, &graphics, Group::Shadows);
     let distance = orbit.distance();
     let changed = previous.is_none_or(|(last, last_quality)| {
-        last_quality != *quality || (distance / last - 1.0).abs() > 0.04
+        last_quality != quality || (distance / last - 1.0).abs() > 0.04
     });
-    if !changed && !quality.is_changed() {
+    if !changed {
         return;
     }
-    *previous = Some((distance, *quality));
+    *previous = Some((distance, quality));
     if quality.enhanced() && !graphics.software {
         let config = CascadeShadowConfigBuilder {
             num_cascades: 4,

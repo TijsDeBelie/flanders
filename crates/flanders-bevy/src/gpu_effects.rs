@@ -569,6 +569,7 @@ fn place_emitters(
     time: Res<Time>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     sources: Res<WeatherSources>,
     mut emitters: Query<(
         &mut Emitter,
@@ -577,7 +578,9 @@ fn place_emitters(
         &mut Visibility,
     )>,
 ) {
-    let density = quality.for_renderer(&graphics).particle_density();
+    let density = options
+        .resolve(*quality, &graphics, crate::renderer_options::Group::Effects)
+        .particle_density();
     let dt = time.delta_secs().min(0.10);
     let now = time.elapsed_secs();
     for (mut emitter, mut transform, properties, mut shown) in &mut emitters {

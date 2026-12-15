@@ -51,6 +51,7 @@ fn casualties(
     time: Res<Time>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
     scene: Res<WorldScene>,
     art: Res<CharacterArt>,
     parts: Option<ResMut<Parts>>,
@@ -70,7 +71,7 @@ fn casualties(
     let ground = scene.ground();
     let origin = ground.origin();
     let seed = (world.map_seed(), origin);
-    let quality = quality.for_renderer(&graphics);
+    let quality = options.resolve(*quality, &graphics, crate::renderer_options::Group::Physics);
     let enabled = world.battle_active() && matches!(quality, Quality::High | Quality::Ultra);
     if !enabled || last.seed != Some(seed) || tick < last.tick {
         for (entity, corpse) in &corpses {
