@@ -428,6 +428,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Woodcutter.** Deep window and door frames, braced timber walls, bark and end grain on stacked logs, and a sheltered cutting yard.
 - **Sawmill.** Open timber frame, raised plank deck, log carriage and frame saw, spoked drive wheel, and stacked boards and sawdust.
 - **Forester.** Braced nursery hut, raised beds with individually shaped saplings, a rain barrel, and tier-specific propagation trays and fencing.
+- **Quarry.** Irregular cut faces and rock fragments, a braced hoist with a wound drum, dressed stock and a sheltered cutting bench.
 
 ## 16. Decisions made
 

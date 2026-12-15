@@ -407,6 +407,29 @@ class B {
     const tone = 0.84 + 0.20 * (0.5 + 0.5 * Math.sin(seed * 4.87));
     for (let i = 0; i < colour.count; i++) colour.setXYZ(i, colour.getX(i) * tone, colour.getY(i) * tone, colour.getZ(i) * tone);
   }
+  scarredRock(x: number, y: number, z: number, width: number, height: number, depth: number, seed: number,
+    material = M().rock) {
+    const level = this.nativeParts?.level === 0 ? 2 : 1;
+    const geo = new THREE.IcosahedronGeometry(1, level);
+    const { position, uv } = geo.attributes;
+    for (let i = 0; i < position.count; i++) {
+      const px = position.getX(i), py = position.getY(i), pz = position.getZ(i);
+      const fracture = 1 + .132 * Math.sin(px * 5.2 + pz * 6.1 + py * 3.8 + seed * 9.2);
+      const bench = Math.max(-.55, Math.min(.60, py * fracture)) * height;
+      position.setXYZ(i, px * width * .54 * fracture + bench * .11, bench, pz * depth * .54 * fracture);
+      uv.setXY(i, (px * .7 + pz * .38) * width / TILE, (py * height - pz * depth * .26) / TILE);
+    }
+    geo.computeVertexNormals();
+    const stone = this.add(new THREE.Mesh(geo, material), x, y + height * .54, z);
+    const colour = geo.getAttribute('color');
+    for (let i = 0; i < colour.count; i++) {
+      const strata = Math.sin(position.getY(i) * 28 + position.getX(i) * 1.8 + seed) * .056;
+      const wear = .96 + strata + .033 * Math.sin(position.getZ(i) * 49 + position.getX(i) * 26);
+      colour.setXYZ(i, colour.getX(i) * wear, colour.getY(i) * wear, colour.getZ(i) * wear);
+    }
+    stone.rotation.y = Math.sin(seed * 1.53) * .78;
+    return stone;
+  }
   /** Layered leaf and flower surfaces in a single mesh. Branches are kept in the wood batch. */
   underplant(x: number, y: number, z: number, spread: number, height: number, seed: number, blossoms: number, dry = false) {
     const pos: number[] = [], uv: number[] = [], colour: number[] = [];
@@ -1246,7 +1269,72 @@ const sawmill: Model = b => {
   if (t >= 1) { const wheel = new THREE.Group(); const rim = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.12, 6, 16), m.darkwood); wheel.add(rim); for (let i = 0; i < 6; i++) { const sp = new THREE.Mesh(new THREE.BoxGeometry(0.1, 3, 0.1), m.darkwood); sp.rotation.z = i * Math.PI / 3; wheel.add(sp); } wheel.rotation.y = Math.PI / 2; wheel.position.set(3.8, 1.6, -1); b.g.add(wheel); b.spin.push(wheel); }
 };
 
+function nativeQuarry(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  b.pavedDisc(3.43, .14, art.gravel, .11, -.09, -.12, 43, .16);
+  for (const [x, z, w, h, d, seed] of [
+    [-2.30, -.92, 1.85, .92, 1.38, 21], [-1.62, -2.13, 1.46, 1.46, 1.28, 29],
+    [-.59, -2.63, 1.45, 1.25, 1.15, 33], [.59, -2.32, 1.55, 1.11, 1.29, 35],
+    [1.71, -2.15, 1.61, .87, 1.07, 41], [2.67, -1.02, 1.32, .75, .91, 47],
+  ] as const) {
+    b.scarredRock(x, -.065, z, w, h, d, seed, seed % 3 === 0 ? art.wet : m.rock);
+    b.scarredRock(x + .24, .10, z + .59, w * .63, h * .33, d * .59, seed + 2, art.wet);
+  }
+  for (let i = 0; i < (b.nativeParts?.level === 0 ? 23 : 12); i++) {
+    const angle = 2.12 + ((i * 13) % 29) * .13;
+    const distance = 1.60 + .13 * (i % 9);
+    const x = Math.sin(angle) * distance, z = Math.cos(angle) * distance;
+    const size = .13 + .039 * (i % 6);
+    b.scarredRock(x, -.035, z, size, size * .63, size * .85, i + 89, i % 4 ? m.rock : art.wet);
+    if (i % 5 === 0) b.underplant(x + .18, .018, z + .15, .16, .225, 583 + i, 0x9b9471, true);
+  }
+  // Two braced trestles carry the head beam and the lower winding drum.
+  const headY = 3.13 + .18 * tier, craneZ = -.46;
+  for (const side of [-1, 1]) {
+    const x = side * 1.15;
+    b.rubble(x, -.035, craneZ, .54, .24, .62, 701 + side);
+    const leg = b.box(.23, headY, .215, m.darkwood, side * .96, .18, craneZ);
+    leg.rotation.z = side * .12;
+    b.brace(side * 1.09, .40, side * .64, 1.92, craneZ + .135, .154, m.wood);
+    b.box(.18, .87, .18, m.wood, x, .19, craneZ - .37).rotation.x = .52;
+    b.box(.34, .15, .33, m.iron, side * .78, headY - .02, craneZ);
+  }
+  b.box(2.07, .235, .26, m.darkwood, 0, headY + .15, craneZ);
+  b.logH(2.28, .092, m.iron, 0, 1.13, craneZ + .07);
+  b.logH(.68, .21, m.darkwood, .08, 1.13, craneZ + .07);
+  for (let w = 0; w < 6; w++) b.logH(.030, .226, m.straw, -.20 + .092 * w, 1.13, craneZ + .07);
+  for (const x of [-.19, .22]) {
+    b.cyl(.013, .013, headY - .99, m.straw, x, 1.09, craneZ + .15, 8);
+    b.logH(.11, .13, m.darkwood, x, headY + .08, craneZ + .04);
+  }
+  b.box(.64, .19, .58, m.wood, .23, .86, craneZ + .17);
+  for (const x of [-.04, .51]) b.box(.067, .53, .059, m.iron, x, .98, craneZ + .17);
+  b.scarredRock(.23, 1.04, craneZ + .18, .42, .28, .45, 799);
+  const crank = b.box(.054, .51, .060, m.iron, 1.16, .99, craneZ + .09);
+  crank.rotation.x = .48;
+  b.logH(.22, .051, m.wood, 1.26, 1.42, craneZ + .21);
+
+  for (const [i, x] of [-1.78, -1.14, -.49, .15].entries()) {
+    b.rubble(x, -.037, 1.53 + .15 * Math.sin(i * 3.12), .56, .28 + .03 * (i % 3), .66, 419 + i);
+    if (tier >= 1 && i < 2) b.rubble(x + .047, .23, 1.57, .51, .24, .58, 454 + i);
+  }
+  b.box(1.09, .064, .45, art.gravel, 1.76, -.046, 2.46);
+  if (tier >= 1) {
+    const sx = 2.32, sz = 1.60;
+    for (const dx of [-.64, .64]) for (const dz of [-.42, .42]) {
+      b.box(.125, 1.57, .126, m.darkwood, sx + dx, -.017, sz + dz);
+    }
+    b.box(1.53, .09, 1.09, tier >= 2 ? m.tile : m.wood, sx, 1.60, sz).rotation.x = -.20;
+    b.table(sx, sz, 1.03, .61, .78);
+    for (let i = 0; i < 5; i++) b.box(.173, .037, .059, m.iron, sx - .33 + i * .165,
+      .88, sz + .11, i * .12);
+  }
+  if (tier >= 3) for (let i = 0; i < 4; i++) b.rubble(-2.51 + .49 * (i % 2), -.034 + Math.floor(i / 2) * .26,
+    2.32, .45, .26, .49, 492 + i);
+}
+
 const quarry: Model = b => {
+  if (b.nativeParts) { nativeQuarry(b); return; }
   const t = b.t, m = M();
   b.cyl(3.6, 3.9, 0.15, m.rock, 0, -0.05, 0, 18);
   for (const [x, z, s] of [[-2.2, 1.6, 1], [2, 2, 0.8], [-1, -2.4, 1.2], [2.6, -1.4, 0.9]] as const) b.box(1.4 * s, 1 * s, 1.1 * s, m.stone, x, 0.1, z, x);
