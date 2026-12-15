@@ -136,6 +136,10 @@ function makeLandmarkMats() {
   const ember = new THREE.MeshStandardMaterial({
     color: 0x55251c, emissive: 0x9b2c0f, emissiveIntensity: 1.65, roughness: 1, vertexColors: true,
   });
+  const sootBrick = M().brick.clone();
+  sootBrick.color.set(0x9b8176);
+  const kilnCoal = ember.clone();
+  kilnCoal.emissiveIntensity = 1.12;
   return {
     gravel: relief(gravel, 0xfffff5, 1.8),
     soil: relief(grainTile([96, 80, 57], (_u, _v, wear, grit) => 0.91 + 0.44 * wear + 0.53 * grit), 0xffffff, 2.0),
@@ -143,6 +147,8 @@ function makeLandmarkMats() {
       .88 + .31 * wear + .29 * grit + .12 * wave(v * 8 + u * .36)), 0xffffff, 1.55),
     basin,
     ember,
+    sootBrick,
+    kilnCoal,
     wet: new THREE.MeshStandardMaterial({ color: 0x84806b, roughness: 0.53, vertexColors: true }),
     ashlar: M().stone,
     leaf: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, vertexColors: true, side: THREE.DoubleSide }),
@@ -1451,7 +1457,98 @@ const claypit: Model = b => {
   b.box(2.4, 1.8, 2, t >= 1 ? m.timber : m.wood, 2.4, 0, 2); b.gable(2.4, 2, 1.1, t >= 1 ? m.tile : m.thatch, 2.4, 1.8, 2, 0.3);
 };
 
+function nativeBrickworks(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const x = -.88, mouth = 1.48, rear = -2.13, spring = 1.26;
+  const interior = .83, exterior = 1.12, depth = mouth - rear;
+  b.pavedDisc(3.43, .105, art.gravel, .18, -.104, .03, 44, .12);
+  b.box(2.46, .22, depth + .25, m.stone, x, -.076, (mouth + rear) / 2);
+  b.box(1.70, .091, depth, m.darkstone, x, .085, (mouth + rear) / 2 + .055);
+  for (const side of [-1, 1]) {
+    const sx = x + side * (interior + exterior) / 2;
+    b.box(exterior - interior + .021, spring - .15, depth, m.brick, sx, .15, (mouth + rear) / 2);
+    for (const z of [-1.57, -.31, .87]) {
+      b.box(.31, spring - .16, .39, m.brick, x + side * 1.225, .09, z);
+      b.box(.34, .095, .47, m.stone, x + side * 1.219, spring - .10, z);
+    }
+    for (let course = 0; course < 7; course++) b.box(.16, .147, .273, m.brick,
+      x + side * .914, .165 + course * .155, mouth + .072);
+  }
+  const sectors = b.nativeParts?.level === 0 ? 17 : 11;
+  for (let i = 0; i < sectors; i++) {
+    const angle = i * Math.PI / sectors, next = (i + 1) * Math.PI / sectors;
+    const stone = exterior + .016 * Math.sin(i * 6.17);
+    b.voussoir(x, spring, (mouth + rear) / 2, interior, stone, angle, next, depth,
+      m.brick, false, .90 + .11 * (i % 5) / 4);
+    b.voussoir(x, spring, mouth + .067, interior - .023, stone + .066,
+      angle + .012, next - .012, .22, art.sootBrick, false, .77 + .20 * (i % 7) / 6);
+  }
+  b.box(2.22, spring, .26, m.brick, x, .15, rear);
+  b.voussoir(x, spring, rear, .001, exterior - .013, 0, Math.PI, .24, m.brick);
+  b.box(1.92, .107, .37, m.darkstone, x, .054, mouth + .13);
+  // The charcoal lies inside the arched chamber, so it remains visible from the approach.
+  for (let i = 0; i < 15; i++) {
+    const cx = x + Math.sin(i * 13.8) * .49, z = mouth - .60 - .09 * (i % 7);
+    const size = .085 + .043 * (i % 4);
+    b.scarredRock(cx, .169, z, size, size * .72, size, 68 + i, i % 3 ? m.darkstone : art.kilnCoal);
+  }
+  for (const [px, z] of [[-.19, .74], [.20, .92], [.02, .87]]) {
+    b.scarredRock(x + px, .177, mouth - z, .135, .068, .14, 89 + px, art.kilnCoal);
+  }
+
+  const flueX = x + .21, flueZ = -1.72, flueBase = 2.19, flueTop = 4.12 + tier * .29;
+  b.box(1.09, .31, .89, m.brick, flueX, flueBase - .041, flueZ);
+  b.cyl(.301, .461, flueTop - flueBase, m.brick, flueX, flueBase, flueZ, 16);
+  for (const [rise, radius] of [[-.17, .352], [-.057, .386]] as const) {
+    b.cyl(radius, radius + .014, .11, m.brick, flueX, flueTop + rise, flueZ, 16);
+  }
+  // Shape the lip as a ring so smoke comes out of a dark recess.
+  b.pavedDisc(.29, .017, m.iron, flueX, flueTop + .048, flueZ, 16);
+  for (let i = 0; i < 12; i++) b.voussoir(flueX, flueTop + .053, flueZ, .233, .385,
+    i * Math.PI / 6 + .012, (i + 1) * Math.PI / 6 - .012, .098, m.brick, true);
+  b.smoke.push(new THREE.Vector3(flueX, flueTop + .20, flueZ));
+
+  const sx = 2.28, sz = 1.71, high = 1.82 + tier * .118;
+  for (const dx of [-.88, .88]) for (const dz of [-.62, .62]) {
+    b.rubble(sx + dx, -.04, sz + dz, .36, .20, .34, 911 + dx + dz);
+    b.box(.162, high - .14, .159, m.darkwood, sx + dx, .141, sz + dz);
+    b.brace(sx + dx, high - .56, sx + dx * .59, high - .116, sz + dz, .10, m.wood);
+  }
+  b.box(2.10, .125, 1.53, m.stone, sx, -.015, sz);
+  b.pitchedCover(2.11, 1.62, .73 + tier * .07, sx, high, sz, .24, tier === 0 ? 'thatch' : 'tile');
+  for (let shelf = 0; shelf < Math.min(3, 2 + tier); shelf++) {
+    const y = .37 + shelf * .41;
+    b.box(1.77, .078, .66, m.wood, sx, y, sz - .25);
+    for (let i = 0; i < 11; i++) b.box(.221, .095, .131, i % 4 ? m.clay : m.brick,
+      sx - .69 + .27 * (i % 6), y + .076, sz - .43 + .235 * Math.floor(i / 6), .038 * Math.sin(i * 9.91));
+  }
+  for (let i = 0; i < 13 + 4 * tier; i++) {
+    const row = Math.floor(i / 4), offset = i % 4;
+    const stack = -.91 + 1.02 * (offset % 2);
+    b.box(.247, .092, .136, m.brick, 2.22 + stack + .243 * (row % 2), .096 * Math.floor(row / 2),
+      -.61 + .17 * ((offset >> 1) + 2 * (row % 2)), .085 * Math.sin(i * 4.7));
+  }
+  for (const z of [.076, -.19]) b.box(.71, .043, .092, m.darkwood, 3.07, .017, z, -.23);
+  for (let i = 0; i < 4 + tier; i++) b.cutLog(.46, .062, 2.81 + .14 * (i % 4),
+    .10 + .104 * Math.floor(i / 4), -.045, -.06 * i, 130 + i);
+  if (tier >= 2) {
+    const tx = -2.57, tz = .60;
+    b.table(tx, tz, 1.08, .68, .69);
+    for (const dz of [-.189, .189]) b.box(.67, .061, .041, m.darkwood, tx, .787, tz + dz);
+    for (const dx of [-.314, .314]) b.box(.044, .061, .39, m.darkwood, tx + dx, .787, tz);
+    for (let i = 0; i < 3; i++) b.box(.16, .051, .188, m.clay, tx - .178 + .168 * i, .79, tz);
+  }
+  if (tier === 3) {
+    for (const dx of [-.39, .39]) b.rubble(-2.40 + dx, -.037, -1.32, .24, .24, .96, 701 + dx);
+    for (let i = 0; i < 5; i++) b.cutLog(.78, .074, -2.43 + (i % 2) * .16,
+      .168 + .131 * Math.floor(i / 2), -1.38, .08 * (i % 3), 927 + i);
+  }
+  b.tileSurface(m.brick, 1.58, 2.52);
+  b.tileSurface(art.sootBrick, 1.58, 2.52);
+}
+
 const brickworks: Model = b => {
+  if (b.nativeParts) { nativeBrickworks(b); return; }
   const t = b.t, m = M();
   b.dome(2.1, m.brick, -0.5, 0.2, -0.3, 1.0); b.box(1.2, 1.6, 0.9, m.brick, -0.5, 0.2, 1.8); b.box(0.8, 0.8, 0.2, m.glow, -0.5, 0.25, 2.3);
   b.cyl(0.5, 0.6, 4.6, m.brick, -0.5, 1.2, -1.6, 10); b.smoke.push(new THREE.Vector3(-0.5, 6.0, -1.6));

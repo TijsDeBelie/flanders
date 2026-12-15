@@ -430,6 +430,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Forester.** Braced nursery hut, raised beds with individually shaped saplings, a rain barrel, and tier-specific propagation trays and fencing.
 - **Quarry.** Irregular cut faces and rock fragments, a braced hoist with a wound drum, dressed stock and a sheltered cutting bench.
 - **Clay Pit.** Exposed clay banks, a timber access ramp, slatted racks for drying unfired bricks and a recessed mixing trough.
+- **Brickworks.** A barrel-vaulted kiln with a soot-darkened arch, recessed coals and a hollow chimney lip, plus covered drying shelves and a brick-moulding bench.
 
 ## 16. Decisions made
 
