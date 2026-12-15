@@ -413,6 +413,8 @@ The five reference views cover a planted courtyard and fountain from above, an e
 
 The native viewer exposes these views through `--panel courtyard`, `--panel shaded-lane`, `--panel ruined-arch` and `--panel ruin-basin`. Use `--village 1 --live --no-rivals` for the fixed terrain fixture and `--benchmark 120 --warmup 60 --capture PATH` for the image and timing log. For a quick art bake, pass `--landmarks` with `--kit PARTS.glb` to `web/tools/bevy-assets.mjs`. The regular asset release includes the same kit alongside the other buildings.
 
+For an existing installation, point `FLANDERS_ASSETS` at the newly unpacked assets directory to review the current bake. The viewer opens the local asset pack when one is already installed.
+
 ## 16. Decisions made
 
 Answered on 2026-12-13:

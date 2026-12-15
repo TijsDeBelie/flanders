@@ -331,8 +331,10 @@ class B {
       depth, curveSegments: 3, bevelEnabled: this.nativeParts?.level === 0,
       bevelThickness: 0.014, bevelSize: 0.014, bevelSegments: 1,
     });
-    const p = geo.attributes.position, uv = geo.attributes.uv;
-    for (let i = 0; i < p.count; i++) uv.setXY(i, (p.getX(i) + p.getZ(i) * 0.73) / TILE, (p.getY(i) + p.getZ(i) * 0.43) / TILE);
+    const uv = geo.attributes.uv;
+    // ExtrudeGeometry maps the end caps in XY and unwraps each swept face.
+    // Preserve those projections so the stone sides have a tangent basis.
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / TILE, uv.getY(i) / TILE);
     if (flat) geo.rotateX(-Math.PI / 2);
     else geo.translate(0, 0, -depth / 2);
     const part = this.add(new THREE.Mesh(geo, material), x, y, z);
@@ -348,6 +350,21 @@ class B {
       const outer = radius + width * (0.94 + 0.13 * Math.sin(i * 2.8));
       this.voussoir(x, y, z, radius, outer, Math.PI * i / count + 0.014, Math.PI * (i + 1) / count - 0.014, depth, masonry, false, tone);
     }
+  }
+  rubble(x: number, y: number, z: number, width: number, height: number, depth: number, seed: number) {
+    const geo = chamferBox(width, height, depth, Math.min(height, depth, width) * 0.22, TILE);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
+      const shift = Math.sin(px * 13.5 + py * 19.2 + pz * 7.3 + seed * 5.1);
+      pos.setXYZ(i, px + shift * width * 0.08, py + shift * height * 0.12, pz - shift * depth * 0.09);
+    }
+    geo.computeVertexNormals();
+    const stone = this.add(new THREE.Mesh(geo, seed % 5 === 0 ? M().darkstone : M().stone), x, y + height * 0.5, z);
+    stone.rotation.set(0.047 * Math.sin(seed), 0.104 * Math.cos(seed * 3.17), 0.055 * Math.cos(seed * 4.12));
+    const colour = geo.getAttribute('color');
+    const tone = 0.84 + 0.20 * (0.5 + 0.5 * Math.sin(seed * 4.87));
+    for (let i = 0; i < colour.count; i++) colour.setXYZ(i, colour.getX(i) * tone, colour.getY(i) * tone, colour.getZ(i) * tone);
   }
   /** Layered leaf and flower surfaces in a single mesh. Branches are kept in the wood batch. */
   underplant(x: number, y: number, z: number, spread: number, height: number, seed: number, blossoms: number, dry = false) {
@@ -1535,10 +1552,17 @@ export function buildStoneRuin(kit: BuildingParts) {
     for (let course = 0; course < Math.floor(tall / .31); course++) {
       const shift = .067 * Math.sin(course * 4.1 + x);
       const depth = .56 + .09 * Math.cos(course * 2.7 + x);
-      const stone = b.box(width + .11 * Math.sin(course * 2.5), .282, depth, course % 4 === 1 ? m.darkstone : m.stone, x + shift, .18 + course * .31, front);
-      stone.rotation.y += Math.sin(course * 3.9) * .096;
+      const block = width + .11 * Math.sin(course * 2.5);
+      const y = .18 + course * .31, seed = course + Math.round((x + 3) * 21);
+      if (course % 3 === 1) {
+        const left = block * (.45 + .11 * Math.sin(course * 1.7 + x));
+        b.rubble(x + shift - (block - left) * .5, y, front, left, .282, depth, seed);
+        b.rubble(x + shift + left * .5, y - .018, front - .035, block - left, .31, depth, seed + 1);
+      } else {
+        b.rubble(x + shift, y, front, block, .305, depth, seed);
+      }
     }
-    b.box(width * .86, .23, .62, m.stoneMat, x + .06, tall - .08, front - .03).rotation.z = .12;
+    b.rubble(x + .06, tall - .21, front - .03, width * .81, .22, .61, Math.round(x * 13));
   }
   b.arcadeArch(-1.51, 1.94, front, .88, .61);
   for (let i = 0; i < 9; i++) {
@@ -1548,9 +1572,21 @@ export function buildStoneRuin(kit: BuildingParts) {
   }
   for (let i = 0; i < 9; i++) {
     const x = -2.91 + i * .69, z = -2.34 + Math.sin(i * 5.2) * .08;
-    const tall = .35 + .62 * (0.5 + .5 * Math.sin(i * .83 + .1));
-    b.box(.65, tall, .68, i % 4 === 0 ? m.darkstone : m.stone, x, 0, z).rotation.y = .092 * Math.cos(i * 1.7);
-    b.box(.34 + .07 * (i % 3), .16, .45, m.stoneMat, x, tall, z - .07).rotation.y = i * .29;
+    const courses = Math.floor(2.5 + 1.65 * Math.cos(i * .77) + (i > 6 ? 1.4 : 0));
+    for (let course = 0; course < courses; course++) {
+      const offset = .07 * Math.cos(i * 1.83 + course * 2.57);
+      b.rubble(x + offset, course * .25, z, .67 - .06 * course + .14 * Math.sin(i + course), .25, .67 - .037 * course, i * 4 + course + 91);
+    }
+    b.rubble(x - .08, courses * .25 - .025, z - .07, .32 + .07 * (i % 3), .17, .45, i + 143);
+  }
+  for (const [side, length] of [[-1, 4], [1, 3]] as const) {
+    const x = side * 3.05;
+    for (let step = 0; step < length; step++) {
+      const z = front + .41 + step * .51;
+      for (let course = 0; course < length - step - 1; course++) {
+        b.rubble(x + .07 * Math.sin(course * 3 + step), .25 * course, z, .57, .258, .58, 11 * step + 3 * course + side * 59);
+      }
+    }
   }
   stoneBasin(b, .66, .026, 1.26, 1.03, false);
   for (const [x, z, len, turn] of [[-1.6, .76, 2.05, .73], [2.60, -.19, 1.68, -.64]] as const) {
