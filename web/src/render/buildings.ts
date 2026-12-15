@@ -147,6 +147,8 @@ function makeLandmarkMats() {
       .88 + .31 * wear + .29 * grit + .12 * wave(v * 8 + u * .36)), 0xffffff, 1.55),
     clampEarth: relief(grainTile([76, 63, 48], (u, v, wear, grit) =>
       .88 + .54 * wear + .53 * grit + .036 * wave(u * 7 - v * 3)), 0xffffff, 2.45),
+    limestone: relief(grainTile([157, 145, 122], (u, v, wear, grit) =>
+      .88 + .33 * wear + .25 * grit + .028 * wave(u * 4 + v * 3)), 0xffffff, 1.35),
     rawIron: relief(grainTile([99, 73, 59], (u, v, wear, grit) =>
       .88 + .35 * wear + .35 * grit + .14 * wave(u * 3 - v * 5)), 0xffffff, 2.2),
     basin,
@@ -2262,7 +2264,68 @@ const firestation: Model = b => {
   for (const dz of [-0.3, 0.3]) b.cyl(0.3, 0.3, 0.1, m.darkwood, -1.4, 0.3, 2.4 + dz * 1.2, 10).rotation.x = Math.PI / 2;
 };
 
+function nativeWell(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const radius = 1.05 + .069 * tier, wall = .26 + .016 * tier, coping = .89 + .032 * tier;
+  b.pavedDisc(1.70 + .077 * tier, .067, tier >= 2 ? m.cobble : art.gravel, 0, -.046, 0, 40, .11);
+  b.pavedDisc(radius + .113, .111, m.darkstone, 0, -.02, 0, 24, .04);
+  const count = b.nativeParts?.level === 0 ? 17 : 12;
+  const step = Math.PI * 2 / count;
+  for (let course = 0; course < 4; course++) for (let i = 0; i < count; i++) {
+    const angle = (i + .49 * (course % 2)) * step;
+    const lift = (coping - .104) / 4;
+    const tint = .72 + .24 * (Math.sin(i * 5.13 + course * 17.12) * .5 + .5);
+    b.voussoir(0, .079 + course * lift, 0, radius - wall, radius + .025 * Math.sin(i * 8.41 + course),
+      angle + .010, angle + step - .010, lift - .004, art.limestone, true, tint);
+  }
+  for (let i = 0; i < count; i++) b.voussoir(0, coping - .014, 0, radius - wall - .062, radius + .072,
+    i * step + .013, (i + 1) * step - .013, .117, art.limestone, true, .94 + .24 * (i % 5) / 4);
+  b.pavedDisc(radius - wall + .023, .017, art.basin, 0, .257, 0, 36, .014);
+
+  const uprightX = radius - .056, axleY = 1.91;
+  for (const sign of [-1, 1]) {
+    const x = sign * uprightX;
+    b.box(.288, .164, .37, m.darkstone, x, .01, -.051);
+    b.box(.167, 2.273, .186, m.darkwood, x, .128, -.051);
+    b.brace(x, 2.0, x - sign * .38, 2.343, -.043, .115, m.wood);
+    b.box(.238, .095, .229, m.iron, x, axleY - .045, -.049);
+  }
+  b.box(radius * 2 + .204, .116, .190, m.darkwood, 0, 2.285, -.048);
+  b.logH(radius * 2 + .184, .079, m.iron, .073, axleY, -.051);
+  b.cutLog(.648, .142, 0, axleY, -.049, Math.PI / 2, 519);
+  for (let i = 0; i < 13; i++) b.logH(.025, .154 + .005 * (i % 2), m.straw,
+    -.192 + .029 * i, axleY, -.047);
+  const lever = b.box(.058, .287, .064, m.iron, uprightX + .208, axleY - .250, -.042);
+  lever.rotation.x = .55;
+  b.logH(.213, .047, m.wood, uprightX + .291, axleY - .221, -.122);
+  b.cyl(.010, .010, axleY - .741, m.straw, .047, .741, .100, 8);
+
+  const bucketRadius = .162, bucketY = .467;
+  b.cyl(bucketRadius, bucketRadius * .81, .052, m.darkwood, .047, bucketY, .100, 14);
+  for (let i = 0; i < 12; i++) {
+    const angle = i * Math.PI / 6;
+    const stave = b.box(.078, .223, .031, i % 3 ? m.wood : m.darkwood,
+      .047 + .147 * Math.sin(angle), bucketY + .024, .100 + .147 * Math.cos(angle), angle);
+    stave.rotateX(.12);
+  }
+  for (const y of [.054, .184]) for (let i = 0; i < 12; i++) {
+    b.voussoir(.047, bucketY + y, .100, .15, .177, i * Math.PI / 6, (i + 1) * Math.PI / 6, .031, m.iron, true);
+  }
+  b.voussoir(.047, bucketY + .205, .10, .149, .173, 0, Math.PI, .020, m.iron);
+  if (tier >= 1) for (const [x, z, seed] of [[-1.42, -.54, 91], [-1.12, -1.02, 96], [.98, -.97, 101]]) {
+    b.underplant(x, .033, z, .146, .175 + .025 * tier, seed, 0x9d987d, false);
+  }
+  if (tier >= 3) {
+    const x = -.87, z = 1.15;
+    b.box(.59, .105, .52, m.stone, x, .006, z);
+    for (const offset of [-.242, .242]) b.box(.598, .176, .068, m.stoneMat, x, .104, z + offset);
+    for (const offset of [-.266, .266]) b.box(.075, .176, .51, m.stoneMat, x + offset, .104, z);
+    b.box(.46, .018, .409, art.basin, x, .176, z);
+  }
+}
+
 const well: Model = b => {
+  if (b.nativeParts) { nativeWell(b); return; }
   const t = b.t, m = M();
   b.cyl(1.0, 1.1, 0.9, t >= 2 ? m.stone : m.stone, 0, 0, 0, 14); b.cyl(0.8, 0.8, 0.05, m.glass, 0, 0.8, 0, 14);
   b.box(0.18, 2.4, 0.18, m.darkwood, -1, 0, 0); b.box(0.18, 2.4, 0.18, m.darkwood, 1, 0, 0);

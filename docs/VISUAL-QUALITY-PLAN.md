@@ -436,6 +436,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Charcoal Burner.** Earth-covered charcoal clamps with vent holes and stone flue collars, beside a braced shelter, cut billets and tied charcoal sacks.
 - **Smelter.** Open-front workshop with a recessed bloomery, a tapered chimney and bellows, a cobbled floor and an ore shelter at the highest tier.
 - **Mint.** Recessed barred windows, a dressed-stone entrance portico, built-up chimney and cornice, and an interior coining bench.
+- **Well.** Cut limestone courses, an open shaft with a recessed water surface, a wound rope and suspended bucket, and a carved trough at the highest tier.
 
 ## 16. Decisions made
 
