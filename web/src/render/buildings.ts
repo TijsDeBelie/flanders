@@ -139,6 +139,8 @@ function makeLandmarkMats() {
   return {
     gravel: relief(gravel, 0xfffff5, 1.8),
     soil: relief(grainTile([96, 80, 57], (_u, _v, wear, grit) => 0.91 + 0.44 * wear + 0.53 * grit), 0xffffff, 2.0),
+    clayBank: relief(grainTile([119, 88, 63], (u, v, wear, grit) =>
+      .88 + .31 * wear + .29 * grit + .12 * wave(v * 8 + u * .36)), 0xffffff, 1.55),
     basin,
     ember,
     wet: new THREE.MeshStandardMaterial({ color: 0x84806b, roughness: 0.53, vertexColors: true }),
@@ -1344,7 +1346,92 @@ const quarry: Model = b => {
   if (t >= 1) { b.box(2.6, 1.8, 2.2, t >= 2 ? m.stone : m.wood, -3, 0, -1.8); b.gable(2.6, 2.2, 1, m.tile, -3, 1.8, -1.8); }
 };
 
+function nativeClaypit(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  b.pavedDisc(3.12, .10, art.soil, -.47, -.10, -.58, 38, .11);
+  b.pavedDisc(1.47, .049, m.wallow, -.49, -.039, -.73, 31, .12).scale.z = .79;
+  // Successive cuts expose drier clay above the darker floor of the dig.
+  for (const [x, z, width, height, depth, seed] of [
+    [-2.45, -.94, .95, .53, 1.80, 71], [-2.05, -2.05, 1.51, .84, 1.58, 79],
+    [-.86, -2.29, 1.65, 1.13, 1.27, 85], [.44, -2.16, 1.44, .91, 1.36, 91],
+    [1.46, -1.73, 1.26, .69, 1.14, 95], [1.75, -.61, .85, .49, 1.54, 101],
+  ] as const) {
+    b.scarredRock(x, -.087, z, width, height, depth, seed, art.clayBank).rotation.y *= .28;
+    b.scarredRock(x - .08, height * .35, z + .23, width * .93, height * .36, depth * .78,
+      seed + 5, art.clayBank).rotation.y *= .21;
+    b.scarredRock(x + .22, -.018, z + .49, width * .51, height * .23, depth * .41, seed + 8, art.clayBank);
+  }
+  for (let i = 0; i < (b.nativeParts?.level === 0 ? 17 : 8); i++) {
+    const side = i % 2 ? 1 : -1;
+    const x = -.48 + side * (.93 + .14 * (i % 7)), z = -.44 - .061 * i + .36 * Math.sin(i * 6.14);
+    const size = .10 + .049 * (i % 5);
+    b.scarredRock(x, -.018, z, size, size * .48, size * .81, 60 + i, art.clayBank);
+  }
+  for (const [x, z, seed] of [[-2.85, -.70, 31], [-2.10, -2.49, 41], [.95, -2.65, 53], [1.98, -.93, 61]]) {
+    b.underplant(x, .031, z, .185, .19, seed, 0x9b9471, true);
+  }
+  // The ramp stays open at both ends and is supported by three low crosspieces.
+  for (const z of [.38, .88, 1.38]) b.box(1.03, .15, .16, m.darkwood, -.69, -.023, z);
+  for (let i = 0; i < 6; i++) {
+    b.box(.139, .069, 1.64 + .04 * (i % 3), m.wood, -1.073 + .152 * i, .12, .89).rotation.x = -.105;
+  }
+  for (const z of [.31, .66, 1.02, 1.38]) b.box(.89, .042, .058, m.darkwood,
+    -.693, .19 + .105 * (z - .89), z);
+  for (const x of [-1.46, .10]) {
+    for (const z of [.61, 1.19]) b.box(.09, .38, .10, m.darkwood, x, -.025, z);
+    for (const y of [.034, .188]) b.box(.073, .12, 1.01, m.wood, x, y, .89);
+  }
+  b.box(.055, .91, .062, m.wood, 1.06, .048, -.65).rotation.z = -.26;
+  b.box(.24, .24, .068, m.iron, 1.03, .021, -.64).rotation.z = -.26;
+  b.box(.23, .052, .07, m.darkwood, 1.19, .928, -.65);
+
+  const rackX = -2.51, rackZ = 1.92;
+  for (const dx of [-.67, .67]) for (const dz of [-.63, .63]) {
+    b.rubble(rackX + dx, -.037, rackZ + dz, .25, .16, .28, 341 + dx + dz);
+    b.box(.132, 1.56, .139, m.darkwood, rackX + dx, .10, rackZ + dz);
+  }
+  b.pitchedCover(1.89, 1.91, .47 + tier * .065, rackX, 1.66, rackZ, .21, tier < 2 ? 'thatch' : 'tile');
+  for (const dx of [-.67, .67]) {
+    b.brace(rackX + dx, 1.17, rackX + dx * .49, 1.58, rackZ + .63, .083, m.wood);
+  }
+  for (let shelf = 0; shelf < Math.min(3, 2 + tier); shelf++) {
+    const y = .37 + .383 * shelf;
+    for (const z of [1.41, 2.43]) b.box(1.47, .076, .087, m.darkwood, rackX, y - .056, z);
+    for (let i = 0; i < 8; i++) b.box(.15, .064, 1.05, m.wood, rackX - .60 + .171 * i, y, rackZ);
+    for (let i = 0; i < 12 - shelf; i++) {
+      b.box(.218, .076 + .009 * (i % 2), .171, i % 5 ? m.clay : m.mud,
+        rackX + .28 * ((i % 4) - 1.5), y + .064, rackZ + .255 * (Math.floor(i / 4) - 1),
+        Math.sin(i * 10.1 + shelf) * .10);
+    }
+  }
+  const sx = 2.39, sz = 1.99, base = .13, height = 1.64 + tier * .10, doorZ = 2.92;
+  const wall = tier >= 2 ? m.mud : m.wood;
+  b.box(2.42, base, 1.96, m.stone, sx, -.025, sz);
+  b.box(2.24, height, .132, wall, sx, base, sz - .89);
+  for (const x of [sx - 1.08, sx + 1.08]) b.box(.13, height, 1.79, wall, x, base, sz);
+  b.piercedWall(2.22, height, .16, wall, sx, base, doorZ, [
+    [-.34, 0, .72, 1.45],
+  ]);
+  for (const dx of [-1.09, -.75, .07, 1.09]) b.box(.128, height + .07, .19, m.darkwood,
+    sx + dx, base - .026, doorZ + .022);
+  b.box(.93, .12, .24, m.darkwood, sx - .34, base + 1.43, doorZ + .026);
+  b.box(.92, .076, .29, m.stone, sx - .34, .017, doorZ + .18);
+  b.pitchedCover(2.45, 2.02, .83 + tier * .095, sx, base + height, sz, .26,
+    tier > 0 ? 'tile' : 'thatch', wall);
+  if (tier >= 1) b.brace(sx + .23, base + .17, sx + 1.07, base + height - .14, doorZ + .12, .095, m.wood);
+
+  const troughX = .65, troughZ = 3.28;
+  for (const x of [troughX - .44, troughX + .44]) b.box(.13, .21, .71, m.darkwood, x, .005, troughZ);
+  b.box(1.21, .09, .66, m.wood, troughX, .19, troughZ);
+  for (const dz of [-.321, .321]) b.box(1.28, .225, .066, m.wood, troughX, .253, troughZ + dz);
+  for (const dx of [-.594, .594]) b.box(.075, .224, .66, m.darkwood, troughX + dx, .253, troughZ);
+  b.box(1.10, .027, .562, m.wallow, troughX, .345, troughZ);
+  b.scarredRock(-.51, .02, 2.19, .41, .12, .29, 178, art.clayBank);
+  if (tier >= 3) b.table(.94, 2.22, .76, .52, .69);
+}
+
 const claypit: Model = b => {
+  if (b.nativeParts) { nativeClaypit(b); return; }
   const m = M(), t = b.t;
   // a square-cut digging: a bank of earth round a wet clay floor, stepped clay faces behind it and a plank ramp down from the front
   b.box(4.6, 0.1, 3.4, m.earth, -0.5, -0.04, -0.6, 0.08);

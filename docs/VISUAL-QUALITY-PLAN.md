@@ -429,6 +429,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Sawmill.** Open timber frame, raised plank deck, log carriage and frame saw, spoked drive wheel, and stacked boards and sawdust.
 - **Forester.** Braced nursery hut, raised beds with individually shaped saplings, a rain barrel, and tier-specific propagation trays and fencing.
 - **Quarry.** Irregular cut faces and rock fragments, a braced hoist with a wound drum, dressed stock and a sheltered cutting bench.
+- **Clay Pit.** Exposed clay banks, a timber access ramp, slatted racks for drying unfired bricks and a recessed mixing trough.
 
 ## 16. Decisions made
 
