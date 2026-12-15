@@ -1066,7 +1066,95 @@ const forester: Model = b => {
   if (t >= 2) b.chimney(0.6, 2.2, -0.9);
 };
 
+function nativeSawmill(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const platform = .23, height = 2.76 + .13 * tier;
+  const front = 1.53, rear = -1.57;
+  b.box(5.43, .23, 3.64, m.darkstone, 0, -.10, -.01);
+  for (let i = 0; i < 10; i++) {
+    const plank = b.box(5.16 + .10 * Math.sin(i * 3.7), .10, .34, i % 4 === 0 ? m.darkwood : m.wood,
+      0, platform - .091, -.01 - 1.51 + i * .336);
+    plank.rotation.y = Math.sin(i * 4.3) * .003;
+  }
+  for (const x of [-2.35, 0, 2.35]) for (const z of [front, rear]) {
+    if (x === 0 && z === front) continue;
+    b.rubble(x, .07, z, .40, .31, .45, Math.round(x * 13 + z * 7));
+    b.box(.21, height - .36, .21, m.darkwood, x, .36, z);
+    const inward = x === 0 ? .55 : -Math.sign(x) * .64;
+    b.brace(x, height - .76, x + inward, height - .11, z, .13, m.darkwood);
+  }
+  for (const z of [front, rear]) b.box(5.10, .21, .22, m.darkwood, 0, height - .20, z);
+  for (const x of [-2.35, 0, 2.35]) b.box(.175, .18, 3.40, m.darkwood, x, height - .19, -.01);
+  b.pitchedCover(5.4, 4.0, 1.46 + tier * .105, 0, height, -.03, .44,
+    tier === 0 ? 'thatch' : tier === 3 ? 'shingle' : 'tile');
+  if (tier >= 2) {
+    for (let i = 0; i < 9; i++) b.box(.53, 1.32, .09, m.wood, -2.13 + i * .532, .25, rear - .054);
+    b.box(4.99, .13, .14, m.darkwood, 0, 1.50, rear - .078);
+  }
+  b.box(2.07, .054, .49, art.gravel, .17, -.030, front + .49);
+  for (let i = 0; i < 4; i++) b.rubble(-.65 + .47 * i, -.028, front + .31,
+    .46, .14, .29, 622 + i);
+  const carriage = .09;
+  for (const z of [-.47, .37]) {
+    b.box(4.03, .15, .12, m.darkwood, .04, .72, z);
+    b.box(3.97, .035, .063, m.iron, .04, .88, z);
+    for (const x of [-1.45, .05, 1.5]) {
+      b.box(.15, .53, .17, m.darkwood, x, platform, z);
+      b.box(.18, .11, .143, m.wood, x, .86, z);
+    }
+  }
+  for (let i = 0; i < 5; i++) b.box(.123, .081, .97, m.darkwood, -.96 + i * .47, .73, -.05);
+  b.cutLog(1.81, .244, -.76, 1.08, -.04, Math.PI / 2 + .055, 702);
+  b.cutLog(.53, .239, .46, 1.075, -.045, Math.PI / 2, 710);
+  for (const z of [-.57, .51]) {
+    b.box(.144, 1.68, .132, m.darkwood, carriage, .84, z);
+    for (const y of [1.01, 2.36]) b.box(.20, .099, .17, m.iron, carriage, y, z);
+  }
+  b.box(.14, .16, 1.16, m.darkwood, carriage, 2.38, -.03);
+  b.box(.11, .10, 1.08, m.darkwood, carriage, 1.30, -.03);
+  b.box(.064, 1.12, .026, m.castmetal, carriage + .022, 1.32, -.027);
+  for (let y = 1.37; y < 2.38; y += .091) {
+    b.box(.036, .045, .023, m.iron, carriage + .06, y, -.027).rotation.z = -.45;
+  }
+  if (tier > 0) {
+    const drive = new THREE.Group(), hubY = 1.42, r = 1.06;
+    drive.position.set(3.04, hubY, -.78);
+    drive.rotation.y = Math.PI / 2;
+    for (const side of [-1, 1]) {
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(r, .082, 7, 28), m.darkwood);
+      rim.position.z = side * .11;
+      drive.add(rim);
+      for (let k = 0; k < 6; k++) {
+        const a = k * Math.PI / 3;
+        const piece = new THREE.Mesh(new THREE.BoxGeometry(.091, .99, .087), m.wood);
+        piece.position.set(Math.sin(a) * .52, Math.cos(a) * .52, side * .12);
+        piece.rotation.z = -a;
+        drive.add(piece);
+      }
+    }
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(.19, .21, .47, 12).rotateX(Math.PI / 2), m.iron);
+    drive.add(hub);
+    drive.traverse(piece => { if (piece instanceof THREE.Mesh) piece.castShadow = true; });
+    b.g.add(drive);
+    b.spin.push(drive);
+    b.logH(.90, .10, m.darkwood, 2.746, hubY, -.78);
+    b.box(.17, hubY + .15, .29, m.darkwood, 3.26, .06, -.78);
+  }
+  for (let i = 0; i < 5 + tier; i++) {
+    const y = .126 + (i % 5) * .093;
+    b.box(1.72 + .18 * Math.sin(i * 5.17), .079, .40, i % 4 ? m.wood : m.log,
+      2.57 + .08 * (i % 3), y, 2.00 + Math.floor(i / 5) * .43, .04 * Math.sin(i * 2.7));
+  }
+  for (let i = 0; i < 3; i++) b.cutLog(1.63 + i * .15, .19 + .025 * i, -3.1,
+    .22 + (i === 2 ? .30 : 0), -1.10 + .35 * (i % 2), Math.PI / 2, 661 + i);
+  for (let i = 0; i < (b.nativeParts?.level === 0 ? 14 : 6); i++) {
+    const x = .15 + Math.sin(i * 7.83) * 1.74, z = 1.24 + Math.cos(i * 4.12) * .21;
+    b.box(.071 + .025 * (i % 3), .018, .027, m.log, x, platform + .006, z, i * .51);
+  }
+}
+
 const sawmill: Model = b => {
+  if (b.nativeParts) { nativeSawmill(b); return; }
   const t = b.t, m = M();
   for (const [x, z] of [[-2.4, -1.6], [2.4, -1.6], [-2.4, 1.6], [2.4, 1.6]]) b.box(0.35, 2.6, 0.35, m.darkwood, x, 0, z);
   b.gable(5.4, 4, 1.6, t >= 1 ? m.tile : m.thatch, 0, 2.6, 0, 0.5);

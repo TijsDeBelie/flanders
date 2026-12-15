@@ -426,6 +426,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Farm.** Full-depth barn entrances, worked field edges, tied straw sheaves, framed granaries, lattice sails and a covered loading shelter.
 - **Blacksmith.** Open braced bays, a recessed masonry hearth, a shaped anvil and quench tub, and a covered stock rack at the highest tier.
 - **Woodcutter.** Deep window and door frames, braced timber walls, bark and end grain on stacked logs, and a sheltered cutting yard.
+- **Sawmill.** Open timber frame, raised plank deck, log carriage and frame saw, spoked drive wheel, and stacked boards and sawdust.
 
 ## 16. Decisions made
 
