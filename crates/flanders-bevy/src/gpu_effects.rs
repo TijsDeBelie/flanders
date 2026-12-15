@@ -44,6 +44,7 @@ pub(crate) enum Kind {
     Blood,
     Mud,
     Trail,
+    WaterJet,
 }
 
 struct Style {
@@ -61,7 +62,21 @@ struct Style {
     gravity: f32,
 }
 
-const STYLES: [Style; 11] = [
+const STYLES: [Style; 12] = [
+    Style {
+        kind: Kind::WaterJet,
+        slots: 6,
+        capacity: 96,
+        life: 0.74,
+        size: 0.030,
+        growth: 0.061,
+        colour: Vec3::new(0.76, 0.91, 0.94),
+        opacity: 0.53,
+        velocity: Vec3::new(0.0, 1.18, 0.0),
+        spread: Vec3::new(0.29, 0.63, 0.29),
+        region: Vec3::new(0.041, 0.026, 0.041),
+        gravity: -4.6,
+    },
     Style {
         kind: Kind::Smoke,
         slots: 26,
@@ -414,6 +429,7 @@ fn sources(
     gpu: Res<GpuParticles>,
     camera: Option<Single<(&Orbit, &GlobalTransform), With<Camera3d>>>,
     chimneys: Query<(&GlobalTransform, &InheritedVisibility), With<crate::effects::Chimney>>,
+    fountains: Query<(&GlobalTransform, &InheritedVisibility), With<crate::landmarks::Fountain>>,
     mut output: ResMut<WeatherSources>,
     mut effects: ResMut<crate::effects::Effects>,
 ) {
@@ -467,6 +483,16 @@ fn sources(
         add_source(burst.kind, burst.at, 0.0, burst.kick, burst.count);
     }
     let mut add = |kind, at, rate, wind| add_source(kind, at, rate, wind, 0);
+    for (transform, shown) in &fountains {
+        if shown.get() {
+            add(
+                Kind::WaterJet,
+                transform.translation(),
+                35.0 * (1.0 - snow),
+                wind * 0.10,
+            );
+        }
+    }
     add(Kind::Snow, at + Vec3::Y * 7.5, cold * 380.0, wind * 0.64);
     add(
         Kind::Leaves,

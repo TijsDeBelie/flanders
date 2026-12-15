@@ -53,8 +53,11 @@ impl Clearance {
                 continue;
             }
             let centre = Vec2::new(building[2], building[3]);
-            let r = footprint_of(kind, building[1] as u8) * 1.15;
-            let radius = if r >= 20.0 {
+            let footprint = footprint_of(kind, building[1] as u8);
+            let r = footprint * 1.15;
+            let radius = if kind == 31 {
+                footprint * 0.96
+            } else if r >= 20.0 {
                 r
             } else {
                 (r * 0.78 - 1.2).max(0.5)
@@ -173,6 +176,7 @@ struct GrassPatch {
     entity: Option<Entity>,
     live_clearance: Option<Clearance>,
     landscape: Option<(u32, u32)>,
+    gallery: Option<(Vec2, Vec2)>,
 }
 
 fn draw_grass(
@@ -188,6 +192,7 @@ fn draw_grass(
     mut materials: ResMut<Assets<GrassMaterial>>,
     motion: Res<atmosphere::SceneMotion>,
     trails: Res<GrassTrails>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
 ) {
     if graphics.software {
         return;
@@ -209,6 +214,7 @@ fn draw_grass(
         return;
     }
     let focus = camera.centre().xz();
+    let gallery = gallery.as_ref().map(|view| view.grass_patch());
     let landscape = session.as_ref().map(|session| {
         let world = session.world();
         (world.terrain_version(), world.building_count())
@@ -216,6 +222,7 @@ fn draw_grass(
     if !scene.is_changed()
         && patch.quality == Some(quality)
         && landscape == patch.landscape
+        && gallery == patch.gallery
         && patch
             .focus
             .is_some_and(|old| old.distance_squared(focus) < (radius * 0.2).powi(2))
@@ -230,11 +237,12 @@ fn draw_grass(
     }
     patch.focus = Some(focus);
     patch.quality = Some(quality);
+    patch.gallery = gallery;
     let masks = patch
         .live_clearance
         .as_ref()
         .unwrap_or_else(|| scene.clearance());
-    let mesh = grass_mesh(&scene, focus, masks, quality);
+    let mesh = grass_mesh(&scene, focus, masks, quality, gallery);
     if mesh.count_vertices() == 0 {
         if let Some(entity) = patch.entity.take() {
             commands.entity(entity).despawn();
@@ -263,6 +271,7 @@ fn grass_mesh(
     focus: Vec2,
     masks: &Clearance,
     quality: crate::graphics::Quality,
+    gallery: Option<(Vec2, Vec2)>,
 ) -> Mesh {
     let (radius, max_tufts, cell_size) = quality.grass_budget();
     let ground = scene.ground();
@@ -304,7 +313,11 @@ fn grass_mesh(
             let Some((height, ground_color)) = ground.grass_sample(local) else {
                 continue;
             };
-            if masks.blocked(point) {
+            if masks.blocked(point)
+                || gallery.is_some_and(|(centre, radii)| {
+                    ((local - centre) / radii).length_squared() < 1.0
+                })
+            {
                 continue;
             }
             let fade = 1.0 - ((distance - radius * 0.75) / (radius * 0.25)).max(0.0);

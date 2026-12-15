@@ -306,6 +306,10 @@ impl StartPanel {
             "villagers",
             "battle",
             "flag",
+            "courtyard",
+            "shaded-lane",
+            "ruined-arch",
+            "ruin-basin",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -329,12 +333,25 @@ fn open_start_panel(
         ResMut<crate::battle_controls::BattleControls>,
     ),
     session: Option<NonSendMut<Session>>,
-    (camera, scene): (Option<Single<&mut Orbit, With<Camera3d>>>, Res<WorldScene>),
+    (camera, scene, assets): (
+        Option<Single<&mut Orbit, With<Camera3d>>>,
+        Res<WorldScene>,
+        Res<AssetServer>,
+    ),
 ) {
     let (Some(panel), Some(mut session)) = (start.0, session) else {
         return;
     };
     start.0 = None;
+    if (31..=34).contains(&panel) {
+        commands.insert_resource(crate::landmarks::LandmarkShot::new(
+            panel - 31,
+            session.world(),
+            &scene,
+            &assets,
+        ));
+        return;
+    }
     if panel == 16 {
         // The question before a building comes down, over its Selected page.
         session.preview_building(0);

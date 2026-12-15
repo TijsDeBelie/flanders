@@ -53,8 +53,12 @@ pub(crate) struct CloseCamera {
     previous_cursor: Option<(CursorGrabMode, bool)>,
 }
 
-pub(crate) fn strategy_controls(close: Res<CloseCamera>, photo: Res<Photo>) -> bool {
-    !close.active() && !photo.on
+pub(crate) fn strategy_controls(
+    close: Res<CloseCamera>,
+    photo: Res<Photo>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
+) -> bool {
+    !close.active() && !photo.on && gallery.is_none()
 }
 
 impl CloseCamera {
@@ -72,6 +76,7 @@ fn mode(
     scene: Res<WorldScene>,
     keys: Res<ButtonInput<KeyCode>>,
     photo: Res<Photo>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
     help: Res<HelpState>,
     menu: Res<ConstructionMenu>,
     settings: Res<SettingsScreen>,
@@ -85,7 +90,7 @@ fn mode(
         return;
     };
     let was_active = close.active();
-    if photo.on || (was_active && keys.just_pressed(KeyCode::Escape)) {
+    if photo.on || gallery.is_some() || (was_active && keys.just_pressed(KeyCode::Escape)) {
         close.view = View::Strategy;
     } else if keys.just_pressed(KeyCode::KeyF)
         && !settings.is_open()

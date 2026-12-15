@@ -120,6 +120,28 @@ function makeMats() {
 const GRIME: Record<string, 'dirt' | 'moss'> = { stone: 'moss', darkstone: 'moss', brick: 'moss', flemish: 'moss', stoneMat: 'moss', wood: 'dirt', darkwood: 'dirt', plaster: 'dirt', timber: 'dirt', mud: 'dirt' };
 const weathered = <T extends Record<string, unknown>>(mats: T): T => { for (const [k, v] of Object.entries(mats)) if (GRIME[k] && v instanceof THREE.Material) v.userData.grime = GRIME[k]; return mats; };
 const M = () => (_m ??= withSnow(weathered(makeMats())));
+let landmarkMaterials: ReturnType<typeof makeLandmarkMats> | undefined;
+const landmarkMats = () => landmarkMaterials ??= makeLandmarkMats();
+function makeLandmarkMats() {
+  const relief = (map: THREE.Texture, color: number, strength: number) => new THREE.MeshStandardMaterial({
+    map, color, normalMap: normalFrom(map.userData.canvas, strength), roughness: 0.94, vertexColors: true,
+  });
+  const gravel = grainTile([191, 176, 142], (_u, _v, wear, grit) => 0.95 + wear * 0.37 + grit * 0.62);
+  const ripple = grainTile([95, 116, 105], (u, v, wear) =>
+    0.9 + 0.12 * Math.sin(Math.hypot(u - .48, v - .5) * 114 + wear * 3));
+  const basin = new THREE.MeshStandardMaterial({
+    color: 0x53756b, roughness: 0.22, metalness: 0.08, vertexColors: true,
+    normalMap: normalFrom(ripple.userData.canvas, 0.72),
+  });
+  return {
+    gravel: relief(gravel, 0xfffff5, 1.8),
+    soil: relief(grainTile([96, 80, 57], (_u, _v, wear, grit) => 0.91 + 0.44 * wear + 0.53 * grit), 0xffffff, 2.0),
+    basin,
+    wet: new THREE.MeshStandardMaterial({ color: 0x84806b, roughness: 0.53, vertexColors: true }),
+    ashlar: M().stone,
+    leaf: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, vertexColors: true, side: THREE.DoubleSide }),
+  };
+}
 /** The shared materials take snow in winter too (walls and fences draw with them without passing through `B.add`). */
 function withSnow<T extends Record<string, THREE.Material | THREE.Material[]>>(mats: T): T { for (const m of Object.values(mats)) snowOn(m); return mats; }
 /** Burlap sacks (the market's weigh house, goods piles). */
@@ -160,6 +182,7 @@ function uvBox(g: THREE.BoxGeometry, w: number, h: number, d: number) {
 
 /** Optional authored geometry for the native asset export. */
 export interface BuildingParts {
+  readonly level: 0 | 1;
   masonry(parent: THREE.Object3D, w: number, h: number, d: number, material: THREE.Material, brick: boolean): void;
   halfTimber(parent: THREE.Object3D, w: number, h: number, d: number, panel: THREE.Material, beam: THREE.Material): void;
   roof(parent: THREE.Object3D, length: number, halfSpan: number, rise: number, material: THREE.Material, edge: THREE.Material, finish: 'thatch' | 'tile' | 'shingle'): void;
@@ -292,6 +315,77 @@ class B {
       }
     }
   }
+  /** One dressed block in a circular stone course. The same geometry builds arcs and rims. */
+  voussoir(
+    x: number, y: number, z: number, inner: number, outer: number, a: number, b: number,
+    depth: number, material: THREE.Material, flat = false, tint = 1,
+  ) {
+    const shape = new THREE.Shape();
+    shape.moveTo(inner * Math.cos(a), inner * Math.sin(a));
+    shape.lineTo(outer * Math.cos(a), outer * Math.sin(a));
+    shape.absarc(0, 0, outer, a, b, false);
+    shape.lineTo(inner * Math.cos(b), inner * Math.sin(b));
+    shape.absarc(0, 0, inner, b, a, true);
+    shape.closePath();
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth, curveSegments: 3, bevelEnabled: this.nativeParts?.level === 0,
+      bevelThickness: 0.014, bevelSize: 0.014, bevelSegments: 1,
+    });
+    const p = geo.attributes.position, uv = geo.attributes.uv;
+    for (let i = 0; i < p.count; i++) uv.setXY(i, (p.getX(i) + p.getZ(i) * 0.73) / TILE, (p.getY(i) + p.getZ(i) * 0.43) / TILE);
+    if (flat) geo.rotateX(-Math.PI / 2);
+    else geo.translate(0, 0, -depth / 2);
+    const part = this.add(new THREE.Mesh(geo, material), x, y, z);
+    const colour = geo.getAttribute('color');
+    for (let i = 0; i < colour.count; i++) colour.setXYZ(i, colour.getX(i) * tint, colour.getY(i) * tint, colour.getZ(i) * tint);
+    return part;
+  }
+  arcadeArch(x: number, y: number, z: number, radius: number, depth: number, masonry = M().stone) {
+    const count = this.nativeParts?.level === 0 ? 13 : 9;
+    const width = Math.max(0.17, radius * 0.23);
+    for (let i = 0; i < count; i++) {
+      const tone = 0.83 + (((i * 13 + Math.round((x + 25) * 7)) % 19) / 19) * 0.29;
+      const outer = radius + width * (0.94 + 0.13 * Math.sin(i * 2.8));
+      this.voussoir(x, y, z, radius, outer, Math.PI * i / count + 0.014, Math.PI * (i + 1) / count - 0.014, depth, masonry, false, tone);
+    }
+  }
+  /** Layered leaf and flower surfaces in a single mesh. Branches are kept in the wood batch. */
+  underplant(x: number, y: number, z: number, spread: number, height: number, seed: number, blossoms: number, dry = false) {
+    const pos: number[] = [], uv: number[] = [], colour: number[] = [];
+    const green = new THREE.Color(dry ? 0x9b8653 : 0x587242);
+    const light = new THREE.Color(dry ? 0xd7b978 : 0x95ab59);
+    const bloom = new THREE.Color(blossoms);
+    const twigs = this.nativeParts?.level === 0 ? 92 : 36;
+    const rnd = (i: number, k: number) => {
+      const n = Math.sin(i * 17.781 + k * 67.21 + seed * 31.4) * 43758.547;
+      return n - Math.floor(n);
+    };
+    for (let i = 0; i < twigs; i++) {
+      const a = i * 2.399963, r = Math.sqrt(rnd(i, 2)) * spread;
+      const h = height * (0.11 + 0.89 * rnd(i, 1)) * (1 - 0.36 * (r / spread) ** 2);
+      const p = new THREE.Vector3(Math.cos(a) * r, h, Math.sin(a) * r);
+      const flowering = !dry && h > height * 0.47 && rnd(i, 3) < 0.19;
+      const l = height * (flowering ? 0.12 : 0.12 + 0.13 * rnd(i, 4));
+      const w = l * (dry ? 0.22 : flowering ? 0.76 : 0.46);
+      const stem = new THREE.Vector3(Math.cos(a) * l, l * 0.7, Math.sin(a) * l);
+      const side = new THREE.Vector3(-Math.sin(a) * w, w * (rnd(i, 5) - 0.35), Math.cos(a) * w);
+      const tip = p.clone().add(stem);
+      const middle = p.clone().lerp(tip, 0.52);
+      const c = flowering ? bloom : green.clone().lerp(light, rnd(i, 6)).multiplyScalar(0.69 + 0.42 * h / height);
+      const points = [p, middle.clone().sub(side), tip, p, tip, middle.clone().add(side)];
+      const tex = [[0.5, 0], [0, 0.5], [0.5, 1], [0.5, 0], [0.5, 1], [1, 0.5]];
+      for (let n = 0; n < points.length; n++) {
+        pos.push(...points[n].toArray());
+        uv.push(...tex[n]); colour.push(c.r, c.g, c.b);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colour, 3));
+    geo.computeVertexNormals();
+    this.add(new THREE.Mesh(geo, landmarkMats().leaf), x, y, z);
+  }
   /** Gable roof: ridge along local X, w = ridge length, d = span across. It has a thick lip at the eaves, rafter tails
    *  poking out underneath and a ridge beam that sticks out past the gable ends, so it reads as a real overhanging roof. */
   gable(w: number, d: number, h: number, mat: THREE.Material, x = 0, y = 0, z = 0, o = 0.35) {
@@ -347,6 +441,19 @@ class B {
     const k = Math.max(rt, rb) * 2 * Math.PI / TILE, around = k >= 1 ? Math.round(k) : k;
     const geo = new THREE.CylinderGeometry(rt, rb, h, seg); const uv = geo.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * around, uv.getY(i) * h / TILE);
     return this.add(new THREE.Mesh(geo, mat), x, y + h / 2, z);
+  }
+  pavedDisc(radius: number, height: number, mat: THREE.Material, x: number, y: number, z: number, segments: number, irregularity = 0) {
+    const disc = this.cyl(radius, radius + 0.06, height, mat, x, y, z, segments);
+    const { position, normal, uv } = disc.geometry.attributes;
+    for (let i = 0; i < position.count; i++) {
+      const px = position.getX(i), pz = position.getZ(i);
+      const a = Math.atan2(pz, px);
+      const edge = 1 + irregularity * (0.50 * Math.cos(a * 3) + 0.32 * Math.sin(a * 5) + 0.18 * Math.cos(a * 7));
+      position.setX(i, px * edge);
+      position.setZ(i, pz * edge);
+      if (Math.abs(normal.getY(i)) > 0.8) uv.setXY(i, px * edge / TILE, pz * edge / TILE);
+    }
+    return disc;
   }
   cone(r: number, h: number, mat: THREE.Material, x = 0, y = 0, z = 0, seg = 14) {
     const geo = new THREE.ConeGeometry(r, h, seg); const uv = geo.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * r * 3 / TILE, uv.getY(i) * h / TILE);
@@ -935,6 +1042,28 @@ const townhall: Model = b => {
     b.room(11, 5.2, 5.4, m.flemish, 0, 0.4, -0.3, 1.58, 2.42);
     if (b.nativeParts) b.box(1.58, 2.42, 0.15, m.door, 0, 0.4, 2.45);
     for (let i = 0; i < 7; i++) { const x = -4.5 + i * 1.5; b.cyl(0.26, 0.3, 3.2, m.stoneMat, x, 0.4, 2.8, 10); }
+    if (b.nativeParts) {
+      const art = landmarkMats();
+      b.box(10.78, 0.065, 1.78, m.cobble, 0, 0.39, 2.78);
+      b.box(10.9, 0.055, 0.93, art.gravel, 0, 0.34, 3.72);
+      b.box(3.1, 0.17, 4.85, art.gravel, 0, 0.15, 6.29).rotation.x = 0.074;
+      for (let i = 0; i < 7; i++) {
+        const x = -4.5 + i * 1.5;
+        b.box(0.66, 0.15, 0.67, m.darkstone, x, 0.45, 2.8);
+        b.box(0.58, 0.11, 0.60, m.stone, x, 2.61, 2.8);
+        if (i < 6) b.arcadeArch(x + 0.75, 2.68, 2.8, 0.49, 0.52);
+      }
+      for (const sign of [-1, 1]) {
+        const x = sign * 4.5;
+        b.cyl(0.30, 0.23, 0.49, m.clay, x, 0.43, 3.38, 12);
+        b.underplant(x, 0.90, 3.38, 0.38, 0.62, sign * 52, 0xb7af81);
+        for (let i = 0; i < 6; i++) {
+          b.underplant(x + sign * .14, 0.62 + i * 0.41, 3.06, 0.30, 0.31, i + sign * 34, 0x899455);
+        }
+        b.table(sign * 2.93, 2.47, 1.15, 0.36, 0.83);
+        for (const dz of [2.28, 2.55]) b.cyl(0.13, 0.10, 0.20, m.clay, sign * 2.8, 0.94, dz, 8);
+      }
+    }
     b.box(11.2, 0.5, 1.2, m.stoneMat, 0, 3.6, 2.5); b.box(11.2, 0.3, 1.3, m.stoneMat, 0, 0.4, 2.55).visible = false;
     for (let i = 0; i < 6; i++) { const x = -3.75 + i * 1.5; b.window(x, 2.4, 2.35, 0, 0.7, 1.5); b.window(x, 4.6, 2.43, 0, 0.55, 1.0); }
     b.gable(11, 5.4, 2.8, m.slate, 0, 5.6, -0.3, 0.45);
@@ -1314,8 +1443,141 @@ const garden: Model = b => {
   if (t >= 1) for (const x of [-3, 0, 3]) { b.box(0.08, 1.8, 0.08, m.darkwood, x, 0, -R + 0.4); b.box(1.2, 0.06, 0.06, m.darkwood, x + 0.5, 1.8, -R + 0.4); }
   if (t >= 2) { b.cyl(0.9, 1.0, 0.6, m.stone, 0, 0, -1.6, 12); b.cyl(0.14, 0.2, 1.4, m.stone, 0, 0.6, -1.6, 8); }
 };
+/** A real rim around a water surface, with a damp inner course and a lower stone bed. */
+function stoneBasin(b: B, x: number, y: number, z: number, radius: number, fountain: boolean) {
+  const m = M(), art = landmarkMats(), count = fountain ? 8 : 13;
+  const wall = radius * 0.18;
+  const top = fountain ? 0.48 : 0.30;
+  b.cyl(radius, radius + 0.06, 0.08, m.darkstone, x, y, z, count);
+  b.pavedDisc(radius - wall * 0.66, 0.026, art.basin, x, y + top - 0.11, z, count);
+  for (let i = 0; i < count; i++) {
+    const a = i * Math.PI * 2 / count, next = (i + 1) * Math.PI * 2 / count;
+    const height = top + (fountain ? 0.0 : Math.sin(i * 5.2) * 0.073);
+    const colour = 0.87 + ((i * 13) % 17) / 17 * 0.29;
+    b.voussoir(x, y + 0.02, z, radius - wall, radius, a + 0.014, next - 0.014, height, art.ashlar, true, colour);
+    b.voussoir(x, y + height - 0.095, z, radius - wall * 1.17, radius - wall * 0.88, a, next, 0.08, art.wet, true, colour);
+    if (fountain) b.voussoir(x, y + height + 0.01, z, radius - wall * 1.15, radius + 0.04, a + 0.014, next - 0.014, 0.105, m.stoneMat, true, colour);
+  }
+  if (fountain) {
+    b.cyl(radius * 0.35, radius * 0.43, 0.18, m.stone, x, y + top - 0.10, z, 10);
+    b.cyl(radius * 0.13, radius * 0.23, 0.65, m.stone, x, y + top + 0.08, z, 12);
+    b.cyl(radius * 0.43, radius * 0.22, 0.19, m.stoneMat, x, y + top + 0.72, z, 18);
+    b.pavedDisc(radius * 0.37, 0.022, art.basin, x, y + top + 0.902, z, 18);
+    b.cyl(0.026, 0.036, 0.18, m.castmetal, x, y + top + 0.90, z, 8);
+    const spout = new THREE.Object3D();
+    spout.name = 'landmark-fountain-spout';
+    spout.position.set(x, y + top + 1.08, z);
+    b.g.add(spout);
+  }
+}
+
+function plantedCourt(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  b.pavedDisc(4.55, 0.14, art.gravel, 0, -0.035, 0, 48, 0.11);
+  b.box(6.6, 0.115, 2.08, m.cobble, 0, 0, -2.35);
+  const bay = 1.80, spring = 1.62, front = -1.48;
+  for (let i = 0; i <= 3; i++) {
+    const x = bay * (i - 1.5);
+    for (const z of [front, -3.08]) {
+      b.box(0.47, 0.15, 0.48, m.darkstone, x, 0.11, z);
+      b.box(0.38, 0.13, 0.39, m.stone, x, 0.26, z);
+      b.cyl(0.135, 0.19, 1.19, m.stone, x, 0.39, z, 11);
+      b.box(0.41, 0.14, 0.43, m.stoneMat, x, 1.53, z);
+    }
+    if (i < 3) {
+      b.arcadeArch(x + bay / 2, spring + 0.03, front, 0.732, 0.49);
+      b.arcadeArch(x + bay / 2, spring + 0.03, -3.08, 0.732, 0.40);
+    }
+    b.box(0.13, 0.19, 2.05, m.darkwood, x, 2.53, -2.28);
+  }
+  b.box(6.12, 0.22, 0.38, m.darkwood, 0, 2.44, front);
+  b.box(6.12, 0.22, 0.38, m.darkwood, 0, 2.44, -3.08);
+  b.gable(5.8, 2.00, 0.91, m.slate, 0, 2.72, -2.27, 0.39);
+  stoneBasin(b, 0, 0.13, 1.25, 0.93 + 0.085 * tier, true);
+  for (const side of [-1, 1]) {
+    const x = side * 2.64, z = 1.70;
+    b.box(1.34, 0.24, 2.75, m.darkstone, x, 0.10, z);
+    b.box(1.23, 0.245, 2.63, art.soil, x, 0.10, z);
+    for (let i = 0; i < 7; i++) {
+      const step = z - 1.14 + i * 0.38;
+      b.underplant(x + side * 0.23, 0.345, step, 0.33, 0.20 + (i % 3) * .14, i + side * 21, [0xa68bbd, 0xe7dcb2, 0xc07a6d][i % 3]);
+      if (i < 5) b.underplant(x - side * 0.32, 0.345, step + 0.15, 0.24, 0.28 + i * 0.046, i * 3 + side, 0xc3b7d8);
+    }
+    for (let i = 0; i < 4; i++) b.underplant(side * 2.69, 0.32 + i * 0.48, front + 0.13, 0.24, 0.33, i + side * 8, 0x838356);
+    const tx = side * 3.55, tz = -0.09;
+    const trunk = b.cyl(0.055, 0.108, 1.65 + 0.11 * tier, m.bark, tx, 0.10, tz, 9);
+    trunk.rotation.z = side * 0.09;
+    for (let i = 0; i < 7; i++) {
+      const a = i * 2.4 + side, length = 0.40 + 0.06 * (i % 3);
+      const height = 1.28 + i * 0.103 + 0.06 * tier;
+      const dx = Math.cos(a), dz = Math.sin(a);
+      const start = new THREE.Vector3(tx - side * 0.065, height, tz);
+      const end = start.clone().add(new THREE.Vector3(dx * length, 0.34, dz * length));
+      const limb = b.cyl(0.016, 0.033, start.distanceTo(end), m.bark, 0, 0, 0, 6);
+      limb.position.copy(start.clone().lerp(end, 0.5));
+      limb.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), end.clone().sub(start).normalize());
+      b.underplant(end.x, end.y - 0.08, end.z, 0.54, 0.62, 17 + side * i, 0x9ca86f);
+    }
+    const bx = side * 1.69, bz = 2.72;
+    for (const dx of [-0.38, 0.38]) b.box(0.16, 0.42, 0.40, m.darkstone, bx + dx, 0.12, bz);
+    for (let i = 0; i < 4; i++) b.box(0.98, 0.07, 0.082, m.wood, bx, 0.54, bz - 0.16 + i * .103);
+  }
+}
+
+/** Surviving wall courses, a cistern and fallen timbers on a masonry ruin's original plot. */
+export function buildStoneRuin(kit: BuildingParts) {
+  const b = new B(2, 0x7d6040), m = M(), art = landmarkMats();
+  b.nativeParts = kit;
+  const front = -1.45;
+  b.pavedDisc(3.79, 0.10, art.soil, 0, -0.076, -0.01, 35, 0.16);
+  for (const [x, width, tall] of [[-2.69, .72, 2.98], [-.30, .65, 3.27], [2.28, .76, 2.18]] as const) {
+    b.box(width + .30, .20, .92, m.darkstone, x, 0, front);
+    for (let course = 0; course < Math.floor(tall / .31); course++) {
+      const shift = .067 * Math.sin(course * 4.1 + x);
+      const depth = .56 + .09 * Math.cos(course * 2.7 + x);
+      const stone = b.box(width + .11 * Math.sin(course * 2.5), .282, depth, course % 4 === 1 ? m.darkstone : m.stone, x + shift, .18 + course * .31, front);
+      stone.rotation.y += Math.sin(course * 3.9) * .096;
+    }
+    b.box(width * .86, .23, .62, m.stoneMat, x + .06, tall - .08, front - .03).rotation.z = .12;
+  }
+  b.arcadeArch(-1.51, 1.94, front, .88, .61);
+  for (let i = 0; i < 9; i++) {
+    if (i === 3 || i === 4) continue;
+    const a = i * Math.PI / 11;
+    b.voussoir(1.0, 1.72, front, .91, 1.19 + .025 * Math.sin(i), a + .022, a + .265, .55, m.stone, false, .82 + .05 * (i % 5));
+  }
+  for (let i = 0; i < 9; i++) {
+    const x = -2.91 + i * .69, z = -2.34 + Math.sin(i * 5.2) * .08;
+    const tall = .35 + .62 * (0.5 + .5 * Math.sin(i * .83 + .1));
+    b.box(.65, tall, .68, i % 4 === 0 ? m.darkstone : m.stone, x, 0, z).rotation.y = .092 * Math.cos(i * 1.7);
+    b.box(.34 + .07 * (i % 3), .16, .45, m.stoneMat, x, tall, z - .07).rotation.y = i * .29;
+  }
+  stoneBasin(b, .66, .026, 1.26, 1.03, false);
+  for (const [x, z, len, turn] of [[-1.6, .76, 2.05, .73], [2.60, -.19, 1.68, -.64]] as const) {
+    const log = b.logH(len, .13, m.bark, x, .24, z, 'x');
+    log.rotation.y += turn;
+    b.logH(.68, .055, m.log, x + .36, .34, z - .26, 'x').rotation.y += turn - .74;
+  }
+  for (let i = 0; i < 23; i++) {
+    const x = -3.2 + ((i * 13) % 25) * .26, z = -2.13 + ((i * 7) % 21) * .22;
+    if ((x - .66) ** 2 + (z - 1.26) ** 2 < 1.24 ** 2 || (Math.abs(x + 1.5) < .56 && z < -.6)) continue;
+    b.underplant(x, .05, z, .21 + (i % 4) * .059, .24 + (i % 5) * .098, i * 5.1, 0x938e63, i % 3 !== 0);
+    if (i % 3 === 0) {
+      const rock = b.sphere(.23 + (i % 4) * .065, m.darkstone, x + .22, .10, z + .14);
+      rock.scale.set(1.24, .65, .89);
+      rock.rotation.y = i * 1.34;
+    }
+  }
+  for (let i = 0; i < 6; i++) {
+    b.underplant(-2.74 + i * .12, .70 + .29 * i, front + .32, .25, .48, i * 5.2, 0x81925c);
+  }
+  bake(b.g, new Set());
+  return b.g;
+}
+
 // Park: gravel paths, trees, benches and a fountain.
 const park: Model = b => {
+  if (b.nativeParts) { plantedCourt(b); return; }
   const t = b.t, m = M(), pale = new THREE.MeshStandardMaterial({ color: 0xcfc3a4, roughness: 1 });
   b.cyl(4.6, 4.8, 0.06, groundMaterial(0x6f9a4a), 0, 0, 0, 24);
   b.box(8.6, 0.08, 1.1, pale, 0, 0.04, 0); b.box(1.1, 0.08, 8.6, pale, 0, 0.04, 0);

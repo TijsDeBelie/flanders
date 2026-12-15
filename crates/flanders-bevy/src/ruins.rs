@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use avian3d::prelude::{Collider, RigidBody};
 use bevy::{
     asset::RenderAssetUsages,
+    gltf::Gltf,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
@@ -13,7 +14,8 @@ use bevy::{
 use crate::{
     graphics::Quality,
     physics_motion::{Debris, dynamic},
-    scene::{Graphics, WorldScene},
+    renderer_options::{Group, RendererOptions},
+    scene::{Graphics, NativeBuildingLibrary, WorldScene},
     session::Session,
 };
 
@@ -23,7 +25,7 @@ impl Plugin for RuinsPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, materials).add_systems(
             Update,
-            (collapse, sync_ruins)
+            (collapse, sync_ruins, standing_masonry)
                 .chain()
                 .after(crate::terrain::refresh_foundations),
         );
@@ -56,6 +58,100 @@ struct FallingPart {
 
 #[derive(Component)]
 struct RuinPile;
+
+#[derive(Component)]
+struct StandingMasonry(Marker);
+
+fn standing_masonry(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    camera: Option<Single<&GlobalTransform, With<Camera3d>>>,
+    scene: Res<WorldScene>,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    options: Res<RendererOptions>,
+    collapses: Res<Collapses>,
+    library: Option<Res<NativeBuildingLibrary>>,
+    gltfs: Res<Assets<Gltf>>,
+    mut pieces: Query<(
+        Entity,
+        &StandingMasonry,
+        &mut WorldAssetRoot,
+        &mut Transform,
+    )>,
+) {
+    let quality = options.resolve(*quality, &graphics, Group::Textures);
+    let library = library.as_ref().and_then(|library| gltfs.get(&library.0));
+    let mut wanted = BTreeMap::new();
+    if quality != Quality::Low
+        && let (Some(session), Some(camera), Some(library)) = (session, camera, library)
+    {
+        let world = session.world();
+        let origin = scene.ground().origin();
+        let eye = camera.translation();
+        let ruins = world.ruins_flat();
+        let mut nearest = ruins
+            .chunks_exact(6)
+            .filter_map(|ruin| {
+                let key = marker(ruin);
+                let kind = ruin[3] as u8;
+                if !matches!(kind, 3 | 17 | 26)
+                    || ruin[4] < 1.0
+                    || collapses.active.contains_key(&key)
+                {
+                    return None;
+                }
+                let point = Vec2::new(ruin[0], ruin[1]);
+                let p = point - origin;
+                let distance = p.distance_squared(eye.xz());
+                (distance < 135.0_f32.powi(2)).then_some((
+                    distance,
+                    key,
+                    p,
+                    ruin[2],
+                    world.height_at(point.x, point.y),
+                ))
+            })
+            .collect::<Vec<_>>();
+        nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (distance, key, at, radius, height) in nearest.into_iter().take(12) {
+            let far = quality == Quality::Medium || distance > 57.0_f32.powi(2);
+            let name = if far {
+                "landmark-stone-ruin-1"
+            } else {
+                "landmark-stone-ruin-0"
+            };
+            if let Some(model) = library.named_scenes.get(name) {
+                let yaw = (key.0 ^ key.1).wrapping_mul(65537) % 4;
+                let transform = Transform::from_xyz(at.x, height, at.y)
+                    .with_rotation(Quat::from_rotation_y(
+                        yaw as f32 * std::f32::consts::FRAC_PI_2,
+                    ))
+                    .with_scale(Vec3::splat((radius / 3.9).clamp(0.40, 1.65)));
+                wanted.insert(key, (model.clone(), transform));
+            }
+        }
+    }
+    for (entity, piece, mut root, mut transform) in &mut pieces {
+        if let Some((model, pose)) = wanted.remove(&piece.0) {
+            if root.0 != model {
+                root.0 = model;
+            }
+            transform.set_if_neq(pose);
+        } else {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (key, (model, pose)) in wanted {
+        commands.spawn((
+            StandingMasonry(key),
+            WorldAssetRoot(model),
+            crate::building_surfaces::BuildingShell::at(pose.translation.xz())
+                .condition(0, false, false, 4),
+            pose,
+        ));
+    }
+}
 
 fn materials(
     mut commands: Commands,

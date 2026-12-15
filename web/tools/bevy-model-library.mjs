@@ -37,5 +37,20 @@ export function checkNativeBuildings(bytes) {
   if (!Array.from({ length: 52 }, (_, id) => id).every(id => kinds.has(id))) {
     throw new Error('The native kit is missing a building kind');
   }
+  requireNativeLandmarks(scenes);
   return scenes.size;
+}
+
+export function checkNativeLandmarks(bytes) {
+  const scenes = new Set((modelManifest(bytes).scenes ?? []).map(scene => scene.name));
+  requireNativeLandmarks(scenes);
+  return scenes.size;
+}
+
+function requireNativeLandmarks(scenes) {
+  for (const level of [0, 1]) {
+    for (const name of [`landmark-stone-ruin-${level}`, `building-31-0-0-0-0-kit-${level}`, `building-15-2-0-0-0-kit-${level}`]) {
+      if (!scenes.has(name)) throw new Error(`The landmark export is missing ${name}`);
+    }
+  }
 }

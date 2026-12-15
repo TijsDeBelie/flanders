@@ -234,6 +234,7 @@ fn orbit(
     time: Res<Time>,
     scene: Res<WorldScene>,
     benchmark: Option<Res<Benchmark>>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
     close: Res<crate::close_camera::CloseCamera>,
     photo: Res<crate::photo::Photo>,
     help: Res<crate::help::HelpState>,
@@ -250,7 +251,7 @@ fn orbit(
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;
     };
-    if benchmark.is_some() || close.active() || photo.on {
+    if benchmark.is_some() || gallery.is_some() || close.active() || photo.on {
         return;
     }
     if !(help.captures_input() || menu.captures_input()) {
@@ -308,12 +309,13 @@ fn hide_strategy_ui(
     mut commands: Commands,
     close: Res<crate::close_camera::CloseCamera>,
     photo: Res<crate::photo::Photo>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
     mut roots: Query<
         (Entity, &mut Visibility, Option<&mut HiddenStrategyUi>),
         (With<Node>, Without<ChildOf>, Without<CameraModeUi>),
     >,
 ) {
-    let hide = close.active() || photo.on;
+    let hide = close.active() || photo.on || gallery.is_some();
     for (entity, mut visibility, saved) in &mut roots {
         if hide {
             match saved {
@@ -341,6 +343,7 @@ pub(crate) fn sample_benchmark(
     scene: Res<WorldScene>,
     models: Option<Res<PendingModels>>,
     native: Option<Res<crate::scene::PendingNativeBuildings>>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
     forest: Option<Res<crate::forest::PendingForest>>,
     ships: Option<Res<crate::ships::PendingShips>>,
     time: Res<Time<Real>>,
@@ -353,10 +356,16 @@ pub(crate) fn sample_benchmark(
     let Some(mut benchmark) = benchmark else {
         return;
     };
+    if let Some(error) = gallery.as_ref().and_then(|view| view.error.as_ref()) {
+        eprintln!("{error}");
+        exit.write(AppExit::error());
+        return;
+    }
     if models.is_some()
         || native.is_some()
         || forest.is_some()
         || ships.is_some()
+        || gallery.as_ref().is_some_and(|view| !view.ready())
         || benchmark.samples.len() == benchmark.frames
     {
         return;
@@ -374,7 +383,7 @@ pub(crate) fn sample_benchmark(
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;
     };
-    if benchmark.still {
+    if benchmark.still && gallery.is_none() {
         let centre =
             orbit.goal.centre + Vec3::new(benchmark.focus_offset.x, 0.0, benchmark.focus_offset.y);
         orbit.centre = centre;
@@ -391,7 +400,7 @@ pub(crate) fn sample_benchmark(
         return;
     }
     benchmark.samples.push(time.delta_secs_f64() * 1000.0);
-    if !benchmark.still {
+    if !benchmark.still && gallery.is_none() {
         let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
         let start = *benchmark.start_yaw.get_or_insert(orbit.yaw);
         orbit.yaw = start + progress * 0.6;

@@ -3,7 +3,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import init, { World, catalog, world_restore } from '../src/wasm/game_core.js';
 import { ArmyView } from '../src/render/army';
-import { buildModel, metalMat, setCharred, wallMats } from '../src/render/buildings';
+import { buildModel, buildStoneRuin, metalMat, setCharred, wallMats } from '../src/render/buildings';
 import { Crowd } from '../src/render/crowd';
 import { moatSurface } from '../src/render/moatwater';
 import { Paths } from '../src/render/paths';
@@ -365,11 +365,17 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
   return serializeScenes([...contents.values()]);
 }
 
-async function exportNativeBuildings(world: World, file: File) {
+async function exportNativeBuildings(world: World, file: File, landmarksOnly = false) {
   const parts = await loadBuildingParts(file);
   const levels = [new NativeBuildingKit(parts, 0), new NativeBuildingKit(parts, 1)];
   const impostors = new BuildingImpostors();
   const contents = new Map<string, THREE.Scene>();
+  for (const [level, kit] of levels.entries()) {
+    const scene = new THREE.Scene();
+    scene.name = `landmark-stone-ruin-${level}`;
+    scene.add(buildStoneRuin(kit));
+    contents.set(scene.name, scene);
+  }
   const add = (kind: number, tier: number, opts: number, variant: number, damaged: boolean, joined = false) => {
     const key = buildingKey(kind, tier, opts, variant, damaged, joined);
     for (const [level, kit] of levels.entries()) {
@@ -390,6 +396,11 @@ async function exportNativeBuildings(world: World, file: File) {
       }
     }
   };
+  if (landmarksOnly) {
+    for (const [kind, tier] of [[15, 2], [31, 0], [31, 2]]) add(kind, tier, 0, 0, false);
+    impostors.dispose();
+    return serializeScenes([...contents.values()]);
+  }
   const definitions = JSON.parse(catalog()) as { id: number; maxTier: number }[];
   // Large buildings can share the same per-instance surface variation as ordinary houses.
   for (const { id, maxTier } of definitions) {
@@ -441,7 +452,7 @@ form.onsubmit = async event => {
   submit.disabled = true;
   const mode = values.get('mode');
   const models = mode === 'models';
-  const native = mode === 'buildings';
+  const native = mode === 'buildings' || mode === 'landmarks';
   status.textContent = models || native ? 'Building the model library…' : 'Building the reference scene…';
   let world: World | undefined;
   try {
@@ -451,7 +462,7 @@ form.onsubmit = async event => {
     if (!world) throw new Error('Invalid Rust snapshot');
     const kit = values.get('kit');
     if (native && (!(kit instanceof File) || !kit.size)) throw new Error('Choose the baked Blender parts');
-    const data = native && kit instanceof File ? await exportNativeBuildings(world, kit)
+    const data = native && kit instanceof File ? await exportNativeBuildings(world, kit, mode === 'landmarks')
       : models ? await exportModels(world) : await exportReference(world);
     const url = URL.createObjectURL(new Blob([data], { type: 'model/gltf-binary' }));
     const anchor = document.createElement('a');

@@ -411,6 +411,8 @@ The five reference views cover a planted courtyard and fountain from above, an e
 
 **Acceptance.** Add fixed daytime shots for an oblique courtyard overview, a shaded street approach, a close view of a ruined arch, and a basin with ground cover. Compare each shot with the relevant supplied reference and the pre-phase capture. Review contact shadows, depth of openings, material scale, repetition, vegetation at edges, actor spacing and the transition between detail levels. Check the same scenes at all four presets and record frame-time results on a target GPU using the existing harness.
 
+The native viewer exposes these views through `--panel courtyard`, `--panel shaded-lane`, `--panel ruined-arch` and `--panel ruin-basin`. Use `--village 1 --live --no-rivals` for the fixed terrain fixture and `--benchmark 120 --warmup 60 --capture PATH` for the image and timing log. For a quick art bake, pass `--landmarks` with `--kit PARTS.glb` to `web/tools/bevy-assets.mjs`. The regular asset release includes the same kit alongside the other buildings.
+
 ## 16. Decisions made
 
 Answered on 2026-12-13:

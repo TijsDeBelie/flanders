@@ -175,8 +175,14 @@ pub(crate) fn escape(
     settings: Res<crate::settings::SettingsScreen>,
     close: Res<crate::close_camera::CloseCamera>,
     photo: Res<crate::photo::Photo>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
 ) {
-    if !keys.just_pressed(KeyCode::Escape) || settings.is_open() || close.active() || photo.on {
+    if !keys.just_pressed(KeyCode::Escape)
+        || settings.is_open()
+        || close.active()
+        || photo.on
+        || gallery.is_some()
+    {
         return;
     }
     if let Some(mut together) = together

@@ -109,8 +109,12 @@ enum Act {
 fn keys(
     keys: Res<ButtonInput<KeyCode>>,
     session: Option<NonSend<Session>>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
     mut photo: ResMut<Photo>,
 ) {
+    if gallery.is_some() {
+        return;
+    }
     // (in a battle F9 clears the companies' orders: battle_controls.rs)
     let fighting = session.is_some_and(|s| s.world().battle_active());
     if keys.just_pressed(KeyCode::F9) && (!fighting || photo.on) {

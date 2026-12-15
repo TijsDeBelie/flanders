@@ -26,7 +26,7 @@ export async function loadBuildingParts(file: File) {
 
 /** Level 0 draws each overlapping part. Level 1 spaces the smallest details farther apart. */
 export class NativeBuildingKit implements BuildingParts {
-  constructor(private parts: Map<string, THREE.BufferGeometry>, private level: 0 | 1) {}
+  constructor(private parts: Map<string, THREE.BufferGeometry>, readonly level: 0 | 1) {}
 
   private mount(parent: THREE.Object3D, name: string, material: Material, size: Lengths, at: Lengths, rotation?: THREE.Quaternion) {
     // The existing building batch owns and disposes geometries once it merges them.

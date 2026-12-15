@@ -223,6 +223,7 @@ struct ForestViews {
     seasons: Option<Vec2>,
     lighting: Option<(f32, f32)>,
     clearance_versions: Option<(u32, u32, u32)>,
+    gallery_centre: Option<Vec2>,
     live_clearance: Option<Clearance>,
     planted: PlantedView,
     style: Option<(bool, bool, bool)>,
@@ -363,11 +364,12 @@ fn draw_forest(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TreeMaterial>>,
     mut views: Local<ForestViews>,
-    (motion, physical, artwork, server): (
+    (motion, physical, artwork, server, gallery): (
         Res<SceneMotion>,
         Res<crate::graphics::PhysicalSky>,
         Res<TreeArtwork>,
         Res<AssetServer>,
+        Option<Res<crate::landmarks::LandmarkShot>>,
     ),
 ) {
     let Some(library) = library else { return };
@@ -620,6 +622,9 @@ fn draw_forest(
         );
     }
     let at = camera.translation;
+    let gallery = gallery.as_ref().map(|view| view.centre.xz());
+    let clearance_changed = clearance_changed || gallery != views.gallery_centre;
+    views.gallery_centre = gallery;
     if !clearance_changed
         && !quality.is_changed()
         && !options.is_changed()
@@ -698,7 +703,12 @@ fn draw_forest(
             .enumerate()
             .filter_map(|(id, tree)| {
                 let point = tree.transform.translation.xz() + forest.origin;
-                ((!thin || !tree.thinned) && !clearance.blocked(point)).then_some(id)
+                ((!thin || !tree.thinned)
+                    && !clearance.blocked(point)
+                    && gallery.is_none_or(|centre| {
+                        centre.distance_squared(point - forest.origin) > 8.0_f32.powi(2)
+                    }))
+                .then_some(id)
             })
             .collect();
         if drawn.is_empty() {
