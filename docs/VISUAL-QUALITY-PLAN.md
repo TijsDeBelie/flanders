@@ -449,6 +449,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Infirmary.** A right-angled ward with recessed windows, an open cloister, raised herb beds, a washing basin and furnished patient beds.
 - **Graveyard.** Open gate passages, cut-stone memorials, capped masonry walls and layered yew foliage around the burial paths.
 - **Smokehouse.** A louvred smoke vent, a recessed firebox and shaped fish on drying racks, with a timber shelter over the racks at the highest tier.
+- **Stable.** Separate stalls with braced gates and feed troughs, a cobbled central passage, water buckets and a framed tile roof.
 
 ## 16. Decisions made
 

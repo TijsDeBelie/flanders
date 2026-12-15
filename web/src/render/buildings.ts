@@ -4033,7 +4033,64 @@ const livestockPen = (pigs: boolean): Model => b => {
   b.box(2.5, 0.44, 0.67, m.wood, 2.51, 0, -3.73);
   b.box(2.27, 0.08, 0.44, m.hay, 2.51, 0.38, -3.73);
 };
+function nativeStable(b: B) {
+  const m = M(), art = landmarkMats();
+  const width = 7.2, depth = 5.3, front = depth / 2, high = 2.81, foot = .139;
+  b.box(width + .30, .208, depth + .246, m.darkstone, 0, -.076, 0);
+  b.box(width, .062, depth, m.cobble, 0, foot - .055, 0);
+  b.box(width, high, .233, m.mud, 0, foot, -front + .073);
+  for (const sign of [-1, 1]) {
+    const side = sign * width * .50, opening = .83;
+    for (const z of [-1, 1]) {
+      const length = front - .087 - opening / 2;
+      b.box(.227, high, length, m.mud, side, foot, z * (length + opening) / 2);
+    }
+    b.box(.227, 1.084, opening, m.mud, side, foot, 0);
+    b.box(.227, high - 1.967, opening, m.mud, side, foot + 1.967, 0);
+    b.window(side - sign * .033, foot + 1.537, 0, sign * Math.PI / 2, .768, .841);
+    for (const z of [-front, -1.02, .97, front]) b.box(.186, high + .083, .196, m.darkwood, side, foot, z);
+    b.box(.194, .169, depth, m.darkwood, side, foot + high - .117, 0);
+    b.box(.202, .136, depth, m.darkwood, side, foot + .274, 0);
+  }
+  for (const x of [-3.48, -1.23, 1.23, 3.48]) {
+    b.rubble(x, .042, front - .032, .427, .23, .462, 738 + x);
+    b.box(.233, high - .129, .253, m.darkwood, x, .211, front - .033);
+    const direction = x < 0 ? 1 : -1;
+    b.brace(x, high -.573, x + .426 * direction, high -.013, front -.026, .116, m.wood);
+  }
+  b.box(width + .207, .208, .279, m.darkwood, 0, foot + high - .116, front - .036);
+  b.pitchedCover(width, depth, 1.84, 0, foot + high, 0, .45, 'tile', m.mud);
+  b.box(2.42, .088, .586, art.gravel, 0, .012, front + .289);
+  for (let i = 0; i < 7; i++) b.rubble(-1.111 + i * .378, -.041, front + .418, .359, .13, .452, 718 + i);
+  for (const sign of [-1, 1]) {
+    const x = sign * 2.34, stallW = 1.998;
+    for (let i = 0; i < 13; i++) b.box(.143, .964, .119, i % 4 === 1 ? m.darkwood : m.wood,
+      x - stallW / 2 + i * .153 + .079, foot, front - .037);
+    for (const y of [.272, .788]) b.box(stallW + .069, .124, .103, m.darkwood, x, y, front + .030);
+    b.brace(x - .904, .241, x + .904, .996, front + .095, .103, m.wood);
+    b.box(.342, .061, .041, m.iron, x + sign * .66, .772, front + .108);
+    for (const z of [-front + .29, -.784, .835, front -.282]) {
+      b.box(.149, 1.181, .159, m.darkwood, sign * 1.217, foot, z);
+    }
+    for (const y of [.378, .822]) b.box(.113, .264, depth - .485, m.wood, sign * 1.211, y, 0);
+    const feedingZ = -1.845;
+    b.box(1.62, .104, .625, m.wood, x, foot + .205, feedingZ);
+    for (const dz of [-.307, .307]) b.box(1.68, .354, .079, m.wood, x, foot + .264, feedingZ + dz);
+    for (const dx of [-.796, .796]) b.box(.078, .354, .579, m.darkwood, x + dx, foot + .264, feedingZ);
+    b.box(1.462, .093, .482, m.hay, x, foot + .345, feedingZ);
+    for (let i = 0; i < 10; i++) {
+      b.box(.192 + .041 * (i % 3), .018, .029, m.straw,
+        x + .671 * Math.sin(i * 9.79), .153, -.50 + .371 * Math.cos(i * 5.72), i * .914);
+    }
+    const pet = sign > 0 ? .844 : .921;
+    b.cyl(.224, .198, .415, m.wood, x + sign * .839, .016, front + pet, 15);
+    b.cyl(.234, .228, .045, m.iron, x + sign * .839, .390, front + pet, 15);
+    b.pavedDisc(.196, .017, art.basin, x + sign * .839, .442, front + pet, 18);
+  }
+}
+
 const stable: Model = b => {
+  if (b.nativeParts) { nativeStable(b); return; }
   const m = M(), width = 7.2, depth = 5.3, top = 2.75;
   b.box(width, 0.16, depth, m.stone, 0, 0, 0);
   b.box(width, top, 0.22, m.timber, 0, 0, -depth / 2);
