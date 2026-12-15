@@ -405,6 +405,22 @@ class B {
       this.voussoir(x, y, z, radius, outer, Math.PI * i / count + 0.014, Math.PI * (i + 1) / count - 0.014, depth, masonry, false, tone);
     }
   }
+  /** One wall above an arch and between the tops of its two piers. */
+  archSpandrel(x: number, spring: number, z: number, radius: number, width: number, height: number,
+    depth: number, material: THREE.Material) {
+    const opening = new THREE.Shape();
+    opening.moveTo(-width / 2, 0);
+    opening.lineTo(-radius, 0);
+    opening.absarc(0, 0, radius, Math.PI, 0, true);
+    opening.lineTo(width / 2, 0);
+    opening.lineTo(width / 2, height);
+    opening.lineTo(-width / 2, height);
+    opening.closePath();
+    const geo = new THREE.ExtrudeGeometry(opening, { bevelEnabled: false, depth, curveSegments: 12 });
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / TILE, uv.getY(i) / TILE);
+    return this.add(new THREE.Mesh(geo.translate(0, 0, -depth / 2), material), x, spring, z);
+  }
   rubble(x: number, y: number, z: number, width: number, height: number, depth: number, seed: number) {
     const geo = chamferBox(width, height, depth, Math.min(height, depth, width) * 0.22, TILE);
     const pos = geo.attributes.position;
@@ -2125,7 +2141,107 @@ const blacksmith: Model = b => {
   });
 };
 
+function nativeMint(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const width = 4.12 + tier * .094, base = .226, high = 2.97 + .190 * tier;
+  const depth = 3.33, front = 1.65, back = front - depth;
+  const wall = tier >= 2 ? m.stone : m.brick;
+  b.pavedDisc(3.21, .075, art.gravel, .009, -.070, .035, 43, .105);
+  b.box(width + .272, base + .062, depth + .26, m.darkstone, 0, -.078, -.011);
+  b.box(width, .093, depth, m.cobble, 0, base - .048, -.011);
+  b.box(width, high, .266, wall, 0, base, back);
+  for (const sign of [-1, 1]) {
+    const side = sign * width * .50;
+    for (const [z, length] of [[-1.189, .801], [0, .50], [1.162, .748]]) {
+      b.box(.254, high, length, wall, side, base, z);
+    }
+    for (const z of [-.52, .52]) {
+      b.box(.254, 1.56, .54, wall, side, base, z);
+      b.box(.254, high - 2.33, .54, wall, side, base + 2.33, z);
+      b.window(side - sign * .081, base + 1.94, z, sign * Math.PI / 2, .42, .72);
+      b.box(.354, .100, .655, m.stoneMat, side + sign * .077, base + 1.439, z);
+    }
+  }
+  const windows = width * .325;
+  b.piercedWall(width, high, .277, wall, 0, base, front,
+    [[0, 0, .965, 1.82], [-windows, 1.266, .602, .887], [windows, 1.266, .602, .887]]);
+  b.box(.985, 1.82, .13, m.door, 0, base, 1.78);
+  for (const sign of [-1, 1]) {
+    for (let i = 0; i < 6; i++) {
+      b.box(.236 + .085 * (i % 2), .286, .31, m.stoneMat, sign * .562, base + .294 * i, front + .079);
+    }
+    b.window(sign * windows, base + 1.70, front + .015, 0, .51, .84);
+    b.box(.719, .123, .29, m.stoneMat, sign * windows, base + 1.242, front + .14);
+    b.box(.699, .136, .277, m.stoneMat, sign * windows, base + 2.165, front + .097);
+    for (const dx of [-.249, 0, .249]) b.box(.032, .859, .033, m.iron, sign * windows + dx, base + 1.277, front + .152);
+  }
+  b.box(1.48, .11, .38, m.stone, 0, .013, 2.03);
+  b.box(1.39, .112, .309, m.stone, 0, .112, 1.881);
+  b.box(width + .104, .224, depth + .219, m.stoneMat, 0, base + high - .128, -.010);
+  for (const sign of [-1, 1]) {
+    for (let i = 0; i < 11; i++) b.box(.116, .117, .118, m.stoneMat, -1.87 + i * .374,
+      base + high - .229, -.011 + sign * 1.756);
+  }
+  for (const sign of [-1, 1]) for (const z of [back, front]) {
+    const side = sign * width * .50;
+    for (let i = 0; i < Math.floor((high - .04) / .356); i++) {
+      const length = i % 2 ? .376 : .256;
+      b.rubble(side - sign * .085, base + i * .356 + .013, z, length, .344, .320, 733 + i * 7 + z);
+    }
+  }
+  b.pitchedCover(width + .06, depth + .031, 1.33 + .145 * tier, 0, base + high + .086, -.011,
+    .325, tier === 0 ? 'tile' : 'shingle', wall);
+
+  const porchZ = 2.23, porchSpring = base + 1.93, arch = .72;
+  if (tier === 0) {
+    b.box(1.61, .184, .343, m.stone, 0, base + 1.88, front + .135);
+  } else {
+    b.box(2.24, .12, .740, m.stone, 0, .078, porchZ - .139);
+    for (const side of [-1, 1]) {
+      const x = side * .862;
+      b.box(.397, .177, .40, m.stoneMat, x, .153, porchZ);
+      b.cyl(.116, .140, porchSpring - .386, m.stoneMat, x, .334, porchZ, 16);
+      b.cyl(.180, .142, .12, m.stoneMat, x, porchSpring - .196, porchZ, 16);
+      b.box(.349, .092, .349, m.stoneMat, x, porchSpring - .081, porchZ);
+    }
+    b.archSpandrel(0, porchSpring, porchZ - .016, arch + .079, 2.096, arch + .188, .27, m.stone);
+    b.arcadeArch(0, porchSpring, porchZ, arch, .307, m.stone);
+    b.box(2.18, .102, .898, m.stoneMat, 0, porchSpring + arch + .168, porchZ - .367);
+    b.box(2.19, .104, .872, m.slate, 0, porchSpring + arch + .253, porchZ - .341).rotation.x = -.105;
+    if (tier >= 2) {
+      const plaque = b.cyl(.168, .168, .038, art.rawGold, 0, 0, porchZ + .169, 22);
+      plaque.rotation.x = Math.PI / 2;
+      plaque.position.y = porchSpring + arch + .089;
+      for (let i = 0; i < 7; i++) {
+        const yy = plaque.position.y + .070 * Math.sin(i * Math.PI * 2 / 7);
+        b.sphere(.017, m.iron, .070 * Math.cos(i * Math.PI * 2 / 7), yy, porchZ + .190).scale.z = .38;
+      }
+    }
+  }
+  const stackX = 1.29, stackZ = -.89, stackBase = base + high + .61;
+  b.chimney(stackX, stackBase, stackZ, .83 + .095 * tier, tier <= 1 ? m.brick : m.stone);
+  b.box(.751, .119, .755, m.stoneMat, stackX, stackBase + .793 + .095 * tier, stackZ);
+  if (tier >= 3) b.flag(0, base + high + 1.84, -.235, 1.59, .87);
+  for (const side of [-1, 1]) {
+    const x = side * (width * .53 + .11);
+    b.underplant(x, .031, 1.40, .25, .237, 658 + side, 0xb9a584, false);
+    b.underplant(x - side * .09, .026, 1.81, .21, .155, 662 + side, 0xa39a67, true);
+  }
+  b.furnish(() => {
+    b.table(.94, -.72, 1.24, .59, .82);
+    for (let i = 0; i < 5; i++) b.cyl(.056, .057, .013, art.rawGold,
+      .69 + .118 * i, .898, -.678 + .057 * Math.sin(i), 14);
+    b.box(.372, .46, .32, m.darkwood, -.89, .154, -.87);
+    b.box(.312, .082, .28, m.iron, -.89, .617, -.87);
+    b.cyl(.067, .079, .31, m.iron, -.89, .701, -.87, 12);
+    b.logH(.46, .042, m.wood, -.89, .983, -.87);
+  });
+  b.tileSurface(m.stone, 1.47, 1.63);
+  if (tier < 2) b.tileSurface(m.brick, 1.41, 1.99);
+}
+
 const mint: Model = b => {
+  if (b.nativeParts) { nativeMint(b); return; }
   const t = b.t, m = M();
   b.box(4.6, 0.4, 4, m.darkstone, 0, -0.1, 0); b.box(4, 3.2, 3.4, m.stone, 0, 0.3, 0);
   b.pyramid(5.2, 4.4, 1.9, t >= 1 ? m.gold : m.slate, 0, 3.5, 0);
