@@ -319,6 +319,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(Time::<()>::default())
             .insert_resource(Quality::Medium)
+            .init_resource::<crate::renderer_options::RendererOptions>()
             .insert_resource(Graphics {
                 software: false,
                 full_building_detail: false,
