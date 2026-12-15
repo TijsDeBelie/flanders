@@ -33,10 +33,7 @@ use crate::{
     scene::Graphics,
 };
 
-/// The storybook proportions of the browser's figures: a big head on a slightly rounder body.
-const HEAD_SCALE: f32 = 1.38;
-const HEAD_LIFT: f32 = 0.035;
-const TORSO_ROUND: f32 = 1.12;
+const TORSO_ROUND: f32 = 1.0;
 const WOOD: u32 = 0x6b4a2e;
 const IRON: u32 = 0xaab0b8;
 const DARK: u32 = 0x3a3a40;
@@ -555,10 +552,9 @@ pub(crate) struct Figure {
 }
 
 fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
-    let head_frame = |g: Geo| g.scaled(Vec3::splat(HEAD_SCALE)).moved(Vec3::Y * HEAD_LIFT);
     let tabard = meshes.add(Rectangle::new(0.37, 0.78));
     let mut add = |g: Geo| meshes.add(g.mesh());
-    let hats = hats().into_iter().map(|g| add(head_frame(g))).collect();
+    let hats = hats().into_iter().map(&mut add).collect();
     let tools = tools().into_iter().map(&mut add).collect();
     let shields = shields().into_iter().map(&mut add).collect();
     commands.insert_resource(Parts {
@@ -566,27 +562,46 @@ fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
         tabard,
         bucket_water: add(Geo::cylinder(0.13, 0.13, 0.015, 12, 0x4a8ac8)),
         head: add(head()),
-        thigh: add(Geo::boxed(
-            Vec3::new(0.17, 0.4, 0.19),
-            0xffffff,
-            Vec3::Y * -0.2,
-        )),
-        shin: add(
-            Geo::boxed(Vec3::new(0.15, 0.38, 0.17), 0xffffff, Vec3::Y * -0.19).with(Geo::boxed(
-                Vec3::new(0.14, 0.09, 0.27),
-                0x2a2018,
-                Vec3::new(0.0, -0.36, 0.05),
-            )),
-        ),
-        upper_arm: add(Geo::boxed(
-            Vec3::new(0.12, 0.29, 0.13),
-            0xffffff,
-            Vec3::Y * -0.145,
-        )),
-        fore: add(
-            Geo::boxed(Vec3::new(0.105, 0.28, 0.115), 0xffffff, Vec3::Y * -0.14)
-                .with(Geo::sphere(0.06, 6, 5, 0xffffff).moved(Vec3::Y * -0.3)),
-        ),
+        thigh: add(limb(&[
+            (0.069, -0.41),
+            (0.077, -0.32),
+            (0.091, -0.15),
+            (0.093, 0.01),
+        ])),
+        shin: add(limb(&[
+            (0.047, -0.37),
+            (0.059, -0.29),
+            (0.073, -0.15),
+            (0.070, 0.014),
+        ])
+        .with(Geo::ellipsoid(
+            Vec3::new(0.068, 0.048, 0.126),
+            0x362b24,
+            Vec3::new(0.0, -0.357, 0.051),
+            0.0,
+            1,
+        ))),
+        upper_arm: add(limb(&[
+            (0.044, -0.31),
+            (0.055, -0.22),
+            (0.064, -0.086),
+            (0.072, -0.015),
+            (0.054, 0.037),
+            (0.016, 0.053),
+        ])),
+        fore: add(limb(&[
+            (0.031, -0.271),
+            (0.035, -0.22),
+            (0.046, -0.103),
+            (0.047, 0.021),
+        ])
+        .with(Geo::ellipsoid(
+            Vec3::new(0.031, 0.046, 0.027),
+            0xdfbc9e,
+            Vec3::new(0.0, -0.302, 0.012),
+            0.0,
+            1,
+        ))),
         dress: add(dress()),
         horse: add(horse()),
         horse_leg: add(Geo::cylinder(0.069, 0.038, HORSE_HIP, 6, 0xe8d9c0)
@@ -602,6 +617,17 @@ fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
         materials: HashMap::new(),
         using: InUse::default(),
     });
+}
+
+fn limb(profile: &[(f32, f32)]) -> Geo {
+    let bottom = profile[0];
+    let top = profile[profile.len() - 1];
+    Geo::lathe(
+        &[&[(0.0, bottom.1), bottom], profile, &[top, (0.0, top.1)]],
+        14,
+        0xffffff,
+    )
+    .scaled(Vec3::new(1.0, 1.0, 1.06))
 }
 
 // ---- the joints -------------------------------------------------------------------------------
@@ -1037,9 +1063,14 @@ fn pose(
                 return None;
             }
             let last = figure.actor.as_ref().map(|actor| actor.level);
-            let close = if last == Some(0) { 40.0 } else { 35.0 };
+            let close = match (profile, last) {
+                (Quality::Medium, Some(0)) => 19.0,
+                (Quality::Medium, _) => 16.0,
+                (_, Some(0)) => 40.0,
+                _ => 35.0,
+            };
             let middle = if last == Some(2) { 75.0 } else { 82.0 };
-            let level = if profile != Quality::Medium && distance < close {
+            let level = if distance < close {
                 0
             } else if distance < middle {
                 1
@@ -1153,9 +1184,9 @@ fn pose(
                 };
                 for &(piece, fabric) in &actor.parts {
                     let tint = match fabric {
-                        Fabric::Linen | Fabric::Hose => coat,
+                        Fabric::Linen | Fabric::Hose | Fabric::Trim => coat,
                         Fabric::Skin => 0x997662,
-                        Fabric::Leather | Fabric::Hair | Fabric::Eyes => DARK,
+                        Fabric::Leather | Fabric::Hair | Fabric::Eyes | Fabric::Sclera => DARK,
                     };
                     let material = parts.material(&mut materials, tint, Surface::Leather);
                     commands.entity(piece).insert(MeshMaterial3d(material));
@@ -1332,7 +1363,9 @@ fn skin_tint(fabric: Fabric, look: &Look) -> (u32, Surface) {
             },
             Surface::Plain,
         ),
-        Fabric::Eyes => (DARK, Surface::Plain),
+        Fabric::Eyes => (0x4d392f, Surface::Plain),
+        Fabric::Sclera => (0xc3b4a1, Surface::Plain),
+        Fabric::Trim => (look.body, Surface::Wool),
     }
 }
 
@@ -1769,41 +1802,78 @@ fn torso() -> Geo {
 }
 
 fn head() -> Geo {
-    let mut g = Geo::sphere(0.155, 10, 7, 0xffffff)
-        .scaled(Vec3::new(0.94, 1.13, 0.97))
-        .moved(Vec3::Y * 0.135)
-        // hair at the back and on top
-        .shaded(|p| {
-            if p.z < -0.068 && p.y > 0.145 {
-                0.44
-            } else {
-                0.88 + 0.12 * (p.y * 3.5).min(1.0)
-            }
-        })
-        .with(Geo::boxed(
-            Vec3::new(0.038, 0.054, 0.042),
-            0xf8f1e6,
-            Vec3::new(0.0, 0.13, 0.15),
-        ))
-        .with(Geo::boxed(
-            Vec3::new(0.064, 0.012, 0.018),
-            0x95736c,
-            Vec3::new(0.0, 0.07, 0.139),
-        ));
+    // Shared neutral head dimensions, in metres above the neck socket at y = 1.42.
+    let mut face = Geo::lathe(
+        &[&[
+            (0.008, 0.102),
+            (0.044, 0.113),
+            (0.068, 0.132),
+            (0.083, 0.158),
+            (0.094, 0.185),
+            (0.096, 0.223),
+            (0.097, 0.252),
+            (0.089, 0.278),
+            (0.068, 0.299),
+            (0.035, 0.315),
+            (0.001, 0.320),
+        ]],
+        22,
+        0xffffff,
+    )
+    .scaled(Vec3::new(1.0, 1.0, 0.98))
+    .shaded(|p| {
+        if p.z < -0.035 && p.y > 0.208 {
+            0.43
+        } else {
+            0.91 + 0.08 * (p.y * 3.2).min(1.0)
+        }
+    })
+    .with(Geo::ellipsoid(
+        Vec3::new(0.055, 0.082, 0.056),
+        0xf2e5df,
+        Vec3::new(0.0, 0.055, 0.0),
+        0.0,
+        1,
+    ))
+    .with(Geo::ellipsoid(
+        Vec3::new(0.017, 0.026, 0.025),
+        0xf2e5df,
+        Vec3::new(0.0, 0.184, 0.092),
+        0.22,
+        2,
+    ))
+    .with(Geo::ellipsoid(
+        Vec3::new(0.028, 0.003, 0.0045),
+        0x997772,
+        Vec3::new(0.0, 0.146, 0.079),
+        0.0,
+        1,
+    ));
     for side in [-1.0, 1.0] {
-        g = g
-            .with(Geo::boxed(
-                Vec3::new(0.033, 0.014, 0.025),
-                0x4e4036,
-                Vec3::new(side * 0.059, 0.158, 0.135),
+        face = face
+            .with(Geo::ellipsoid(
+                Vec3::new(0.016, 0.006, 0.010),
+                0xdbcec1,
+                Vec3::new(side * 0.039, 0.205, 0.086),
+                0.0,
+                1,
             ))
-            .with(Geo::boxed(
-                Vec3::new(0.031, 0.065, 0.052),
-                0xe5cbb8,
-                Vec3::new(side * 0.143, 0.123, 0.003),
+            .with(Geo::ellipsoid(
+                Vec3::new(0.0058, 0.0056, 0.0038),
+                0x504139,
+                Vec3::new(side * 0.039, 0.205, 0.096),
+                0.0,
+                1,
+            ))
+            .with(Geo::ellipsoid(
+                Vec3::new(0.017, 0.030, 0.019),
+                0xe7d2c3,
+                Vec3::new(side * 0.094, 0.166, -0.003),
+                0.0,
+                1,
             ));
     }
-    g.scaled(Vec3::splat(HEAD_SCALE)).moved(Vec3::Y * HEAD_LIFT)
+    face
 }
 
 fn dress() -> Geo {
@@ -1857,44 +1927,177 @@ fn horse() -> Geo {
     g
 }
 
+/// A fabric shell down the back and temples. The cut edges leave a broad opening
+/// around the eyes, cheekbones and jaw, even when the head turns.
+fn hood_sides(hem: f32, colour: u32) -> Geo {
+    let sections = [(0.117, hem), (0.118, 0.155), (0.116, 0.207), (0.112, 0.256)];
+    let mut out = Geo::default();
+    let tint = linear(colour);
+    let segments = 20;
+    for (row, (r, y)) in sections.into_iter().enumerate() {
+        let opening = [1.32, 1.11, 0.94, 0.70][row];
+        for i in 0..=segments {
+            let u = i as f32 / segments as f32;
+            let turn = opening + (std::f32::consts::TAU - 2.0 * opening) * u;
+            let (sin, cos) = turn.sin_cos();
+            let fold = 1.0 + 0.035 * (turn * 6.0).sin();
+            out.positions
+                .push([r * sin * fold, y, 1.06 * r * cos - 0.013]);
+            out.normals.push([sin, 0.0, cos]);
+            out.uvs.push([u * 0.62, -y]);
+            out.colours.push(tint);
+        }
+    }
+    let stride = segments + 1;
+    for row in 0..3 {
+        for i in 0..segments {
+            let a = row * stride + i;
+            let b = a + stride;
+            let normal = Vec3::from(out.normals[a as usize]);
+            out.quad(a, a + 1, b + 1, b, normal);
+        }
+    }
+    out
+}
+
 fn hats() -> Vec<Geo> {
-    let cyl = |t, b, h, hex, y| Geo::cylinder(t, b, h, 12, hex).moved(Vec3::Y * y);
-    let cone = |r, h, hex, y, z| Geo::cone(r, h, 10, hex).moved(Vec3::new(0.0, y, z));
-    let cap = |r, upto, hex, y| Geo::dome(r, 10, 6, upto, hex).moved(Vec3::Y * y);
-    let half = std::f32::consts::FRAC_PI_2;
+    // The cranium is roughly 0.19 m wide and 0.21 m deep. Open crowns sit at the
+    // brow or above it, with their rear edge offset towards the back of the head.
+    let oval = |g: Geo| {
+        g.scaled(Vec3::new(1.0, 1.0, 1.10))
+            .moved(Vec3::NEG_Z * 0.011)
+    };
+    let shell = |profile: &[(f32, f32)], colour| oval(Geo::lathe(&[profile], 28, colour));
+    let brim = |inner: f32, outer: f32, seat: f32, drop: f32, colour| {
+        oval(Geo::lathe(
+            &[&[
+                (inner, seat - 0.005),
+                (outer - 0.006, seat - drop - 0.004),
+                (outer, seat - drop),
+                (outer - 0.006, seat - drop + 0.004),
+                (inner, seat + 0.003),
+            ]],
+            28,
+            colour,
+        ))
+    };
+    let rounded = |colour| {
+        shell(
+            &[
+                (0.110, 0.242),
+                (0.111, 0.266),
+                (0.103, 0.293),
+                (0.081, 0.322),
+                (0.045, 0.341),
+                (0.000, 0.349),
+            ],
+            colour,
+        )
+    };
+    let brass = 0xa48960;
+    let rivets = |count: u32, radius: f32, y: f32, colour| {
+        (0..count).fold(Geo::default(), |mesh, k| {
+            let a = std::f32::consts::TAU * k as f32 / count as f32;
+            mesh.with(Geo::sphere(0.005, 8, 4, colour).moved(Vec3::new(
+                radius * a.sin(),
+                y,
+                1.10 * radius * a.cos() - 0.011,
+            )))
+        })
+    };
     vec![
-        // 0 straw hat
-        cyl(0.36, 0.36, 0.03, 0xd9bf6a, 0.22).with(cone(0.19, 0.2, 0xcfb25a, 0.33, 0.0)),
-        // 1 hood
-        cone(0.2, 0.36, 0x4d6b3a, 0.3, -0.02).with(cyl(0.2, 0.2, 0.08, 0x4d6b3a, 0.12)),
-        // 2 cap with feather
-        cap(0.17, half, 0x7a3b2f, 0.14)
-            .with(cyl(0.2, 0.2, 0.03, 0x4a2a20, 0.14))
-            .with(Geo::boxed(
-                Vec3::new(0.03, 0.18, 0.03),
-                0xe8e0c8,
-                Vec3::new(0.1, 0.3, -0.06),
-            )),
-        // 3 helmet with nasal
-        cap(0.18, std::f32::consts::PI / 1.7, IRON, 0.12).with(Geo::boxed(
-            Vec3::new(0.03, 0.14, 0.03),
-            IRON,
-            Vec3::new(0.0, 0.1, 0.17),
+        // Woven sun hat with an upturned edge and a separate ribbon.
+        shell(
+            &[
+                (0.109, 0.265),
+                (0.112, 0.285),
+                (0.100, 0.322),
+                (0.077, 0.342),
+                (0.0, 0.345),
+            ],
+            0xc3a372,
+        )
+        .with(brim(0.106, 0.205, 0.268, 0.018, 0xc9ae7a))
+        .with(shell(
+            &[
+                (0.111, 0.272),
+                (0.114, 0.273),
+                (0.114, 0.285),
+                (0.111, 0.286),
+            ],
+            0x776048,
         )),
-        // 4 kettle hat
-        cap(0.17, half, 0x8a9098, 0.14).with(cyl(0.31, 0.31, 0.025, 0x7c828a, 0.17)),
-        // 5 great helm with plume
-        Geo::boxed(Vec3::new(0.33, 0.42, 0.32), 0x9aa0a8, Vec3::Y * 0.1)
-            .with(Geo::boxed(
-                Vec3::new(0.2, 0.03, 0.04),
-                DARK,
-                Vec3::new(0.0, 0.14, 0.17),
-            ))
-            .with(cone(0.06, 0.2, 0xb03030, 0.44, -0.02)),
-        // 6 white coif
-        cyl(0.2, 0.2, 0.06, 0xd8d4c8, 0.12).with(cone(0.19, 0.28, 0xd8d4c8, 0.3, -0.02)),
-        // 7 dark skullcap
-        cap(0.17, half, 0x30343a, 0.15).with(cyl(0.2, 0.2, 0.03, 0x1a1c20, 0.14)),
+        // Wool hood, with a folded crown and open front.
+        hood_sides(0.059, 0x57644e).with(shell(
+            &[
+                (0.111, 0.252),
+                (0.115, 0.277),
+                (0.096, 0.315),
+                (0.062, 0.345),
+                (0.016, 0.369),
+            ],
+            0x627058,
+        )),
+        // Rolled cap with a sweeping feather.
+        rounded(0x824e42)
+            .with(brim(0.107, 0.124, 0.249, 0.004, 0x594139))
+            .with(Geo::ellipsoid(
+                Vec3::new(0.011, 0.063, 0.008),
+                0xd7cbb0,
+                Vec3::new(0.091, 0.339, -0.034),
+                -0.48,
+                2,
+            )),
+        // Open nasal helmet. The slim nasal protects the bridge and leaves both eyes unobstructed.
+        shell(
+            &[
+                (0.110, 0.242),
+                (0.115, 0.255),
+                (0.111, 0.283),
+                (0.091, 0.318),
+                (0.047, 0.349),
+                (0.0, 0.373),
+            ],
+            0x90959a,
+        )
+        .with(brim(0.107, 0.117, 0.244, 0.003, 0x6f7478))
+        .with(Geo::ellipsoid(
+            Vec3::new(0.010, 0.040, 0.008),
+            0x90959a,
+            Vec3::new(0.0, 0.223, 0.124),
+            0.13,
+            2,
+        ))
+        .with(rivets(8, 0.117, 0.247, brass)),
+        // Infantry kettle hat with a pressed, rolled brim.
+        rounded(0x969da4)
+            .with(brim(0.105, 0.171, 0.265, 0.018, 0x818891))
+            .with(rivets(8, 0.111, 0.270, 0xa9aeb3)),
+        // A rounded bascinet with the visor raised above the face.
+        shell(
+            &[
+                (0.111, 0.244),
+                (0.119, 0.263),
+                (0.113, 0.293),
+                (0.090, 0.326),
+                (0.050, 0.351),
+                (0.0, 0.364),
+            ],
+            0x8e979e,
+        )
+        .with(hood_sides(0.075, 0x6b7276))
+        .with(Geo::ellipsoid(
+            Vec3::new(0.088, 0.038, 0.025),
+            0xa6aeb5,
+            Vec3::new(0.0, 0.301, 0.097),
+            -0.46,
+            2,
+        ))
+        .with(rivets(9, 0.120, 0.261, brass)),
+        // Close linen coif, with a shaped crown and a wide face opening.
+        hood_sides(0.096, 0xbeaf96).with(rounded(0xd0c3aa)),
+        // Close-fitting wool skullcap.
+        rounded(0x515254).with(brim(0.108, 0.114, 0.248, 0.002, 0x3e4144)),
     ]
 }
 
@@ -2018,7 +2221,7 @@ mod tests {
         assert!(sole.y.abs() < 0.06, "the feet stand on the ground: {sole}");
         let crown = (rig.root.to_matrix() * rig.torso.to_matrix() * rig.head.to_matrix())
             .transform_point3(Vec3::Y * head().bounds().1.y);
-        assert!((1.75..2.05).contains(&crown.y), "a head's height: {crown}");
+        assert!((1.70..1.80).contains(&crown.y), "a head's height: {crown}");
     }
 
     #[test]
@@ -2093,6 +2296,33 @@ mod tests {
                 mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(),
                 "every part has tangents for its normal map"
             );
+        }
+    }
+
+    #[test]
+    fn headgear_leaves_both_eye_lines_open() {
+        for (kind, hat) in hats().iter().enumerate() {
+            for x in [-0.047, -0.035, 0.035, 0.047] {
+                let eye = Vec2::new(x, 0.205);
+                for indices in hat.indices.chunks_exact(3) {
+                    let a = Vec3::from(hat.positions[indices[0] as usize]);
+                    let b = Vec3::from(hat.positions[indices[1] as usize]);
+                    let c = Vec3::from(hat.positions[indices[2] as usize]);
+                    let ab = b.xy() - a.xy();
+                    let ac = c.xy() - a.xy();
+                    let det = ab.perp_dot(ac);
+                    if det.abs() < 1e-8 {
+                        continue;
+                    }
+                    let offset = eye - a.xy();
+                    let u = offset.perp_dot(ac) / det;
+                    let v = ab.perp_dot(offset) / det;
+                    if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
+                        let depth = a.z + u * (b.z - a.z) + v * (c.z - a.z);
+                        assert!(depth < 0.075, "headgear {kind} covers an eye");
+                    }
+                }
+            }
         }
     }
 

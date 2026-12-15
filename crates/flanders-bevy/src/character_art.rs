@@ -33,6 +33,8 @@ pub(crate) enum Fabric {
     Leather,
     Hair,
     Eyes,
+    Sclera,
+    Trim,
 }
 
 struct Part {
@@ -234,6 +236,8 @@ pub(crate) fn prepare(
                         "leather" => Fabric::Leather,
                         "hair" => Fabric::Hair,
                         "eyes" => Fabric::Eyes,
+                        "sclera" => Fabric::Sclera,
+                        "trim" => Fabric::Trim,
                         _ => return None,
                     };
                     Some(Part {

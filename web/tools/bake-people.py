@@ -19,9 +19,10 @@ for side, sign in (("l", 1), ("r", -1)):
     JOINTS[f"arm-{side}"] = ("torso", (sign * .29, 1.36, 0))
     JOINTS[f"fore-{side}"] = (f"arm-{side}", (sign * .29, 1.07, 0))
 
-SURFACES = ("linen", "hose", "skin", "leather", "hair", "eyes")
+SURFACES = ("linen", "hose", "skin", "leather", "hair", "eyes", "sclera", "trim")
 COLORS = ((.41, .24, .12, 1), (.19, .16, .13, 1), (.70, .44, .30, 1),
-          (.19, .092, .047, 1), (.19, .10, .055, 1), (.087, .054, .038, 1))
+          (.19, .092, .047, 1), (.19, .10, .055, 1), (.087, .054, .038, 1),
+          (.53, .49, .43, 1), (.31, .19, .12, 1))
 
 
 def blender(point):
@@ -36,16 +37,20 @@ class FigureMesh:
         self.groups = []
         self.weights = []
         self.uv = []
+        self.tint = []
 
-    def add_profile(self, sections, count, material):
+    def add_profile(self, sections, count, material, sculpt=None):
         start = len(self.vertices)
         height = len(sections)
-        for i, (x, y, z, width, depth, weights) in enumerate(sections):
+        for x, y, z, width, depth, weights in sections:
             for j in range(count):
                 turn = j * math.tau / count
-                self.vertices.append(blender((x + width * math.cos(turn), y, z + depth * math.sin(turn))))
+                point = (x + width * math.cos(turn), y, z + depth * math.sin(turn))
+                point, tint = sculpt(point, turn) if sculpt else (point, (1, 1, 1))
+                self.vertices.append(blender(point))
                 self.weights.append(weights)
-                self.uv.append((j / count, i / max(height - 1, 1)))
+                self.tint.append((*tint, 1))
+                self.uv.append((j / count, (y - sections[0][1]) / max(sections[-1][1] - sections[0][1], .001)))
         for i in range(height - 1):
             for j in range(count):
                 a = start + i * count + j
@@ -72,6 +77,10 @@ class FigureMesh:
         mesh.update()
         for material in materials:
             mesh.materials.append(material)
+        color = mesh.color_attributes.new(name="Surface tint", type="FLOAT_COLOR", domain="POINT")
+        mesh.color_attributes.active_color = color
+        for value, tint in zip(color.data, self.tint):
+            value.color = tint
         uv = mesh.uv_layers.new(name="Cloth grain")
         for poly, group in zip(mesh.polygons, self.groups):
             poly.material_index = group
@@ -110,30 +119,101 @@ def rig(name="person", joints=JOINTS):
     return obj
 
 
+def gaussian(x, y, cx, cy, width, height):
+    return math.exp(-((x - cx) / width) ** 2 - ((y - cy) / height) ** 2)
+
+
+def face_surface(point, turn):
+    x, y, z = point
+    front = max(0, math.sin(turn)) ** 4
+    u = abs(x)
+    brow = gaussian(u, y, .039, 1.640, .029, .011)
+    eye = gaussian(u, y, .040, 1.625, .022, .014)
+    cheek = gaussian(u, y, .059, 1.601, .029, .023)
+    nose = gaussian(x, y, 0, 1.603, .017, .014)
+    bridge = gaussian(x, y, 0, 1.621, .013, .029)
+    nostrils = gaussian(u, y, .014, 1.596, .008, .008)
+    mouth = gaussian(x, y, 0, 1.564, .031, .009)
+    crease = gaussian(x, y, 0, 1.563, .028, .0028)
+    chin = gaussian(x, y, 0, 1.539, .040, .014)
+    z += front * (.011 * brow - .015 * eye + .014 * cheek + .024 * nose
+                  + .016 * bridge + .010 * nostrils + .011 * mouth - .006 * crease + .010 * chin)
+    beard = front * gaussian(x, y, 0, 1.550, .074, .032)
+    tone = 1 - front * (.19 * eye + .29 * crease) - .07 * beard
+    return (x, y, z), (tone, tone - front * (.08 * mouth + .04 * cheek), tone - .03 * front * mouth)
+
+
+def human_head(art, level, weights):
+    # Jaw, cheeks and cranium share a continuous mesh. +Z is the face direction.
+    rings = [
+        (1.516, .009, .015, .034), (1.525, .045, .055, .025),
+        (1.541, .066, .075, .018), (1.561, .080, .086, .010),
+        (1.584, .090, .092, .005), (1.610, .095, .097, .001),
+        (1.637, .095, .099, -.003), (1.660, .096, .100, -.006),
+        (1.683, .094, .098, -.007), (1.704, .082, .088, -.009),
+        (1.722, .060, .065, -.011), (1.735, .028, .035, -.012),
+        (1.739, .001, .001, -.012),
+    ]
+    steps = (3, 2, 1)[level]
+    profile = []
+    for bottom, top in zip(rings, rings[1:]):
+        for index in range(steps):
+            y, w, d, z = (a + (b - a) * index / steps for a, b in zip(bottom, top))
+            profile.append((0, y, z, w, d, weights))
+    y, w, d, z = rings[-1]
+    profile.append((0, y, z, w, d, weights))
+    art.add_profile(profile, (48, 28, 12)[level], 2, face_surface)
+    # Hair hugs the back of the cranium, tapering at the temples instead of bulging through the cap.
+    art.ellipsoid((0, 1.666, -.053), (.091, .070, .061), (32, 20, 10)[level], (12, 8, 4)[level], 4, weights)
+    if level == 2:
+        return
+    for side in (-1, 1):
+        x = side * .039
+        art.ellipsoid((side * .094, 1.587, -.004), (.018, .031, .017), 16, 8, 2, weights)
+        art.ellipsoid((side * .103, 1.586, .006), (.008, .017, .010), 12, 6, 2, weights)
+        art.ellipsoid((x, 1.625, .081), (.017, .0064, .011), 16, 8, 6, weights)
+        art.ellipsoid((x, 1.625, .091), (.0058, .0054, .0028), 12, 6, 5, weights)
+        art.ellipsoid((side * .039, 1.642, .087), (.021, .0036, .0036), 16, 6, 4, weights)
+
+
+def cloth_surface(point, turn):
+    x, y, z = point
+    wrinkle = .47 * math.sin(turn * 5 + y * 8) + .28 * math.sin(turn * 9 - y * 17)
+    wrinkle += .25 * math.sin(y * 62 + turn * 2.5)
+    compression = .45 + .55 * math.exp(-((y - .95) / .16) ** 2)
+    factor = 1 + .071 * compression * wrinkle
+    shade = .91 + .075 * wrinkle
+    return (x * factor, y, z * factor), (shade, shade, shade)
+
+
 def body(level, armature, materials):
     art = FigureMesh()
-    radial, face_rows = ((24, 16), (12, 8), (6, 5))[level]
+    radial, face_rows = ((32, 16), (20, 8), (8, 5))[level]
     core = {"torso": 1.0}
     hips = {"pelvis": 1.0}
     head = {"head": 1.0}
     art.add_profile([
-        (0, .69, 0, .244, .146, hips),
-        (0, .83, 0, .207, .134, {"pelvis": .6, "torso": .4}),
-        (0, .99, 0, .193, .121, core),
-        (0, 1.16, 0, .229, .143, core),
-        (0, 1.32, 0, .260, .132, core),
-        (0, 1.38, 0, .116, .090, core),
-    ], radial, 0)
-    art.add_profile([(0, y, 0, .211, .139, core) for y in (.89, .949)], radial, 3)
-    art.ellipsoid((0, 1.465, 0), (.077, .105, .078), radial, max(3, face_rows // 2), 2, head)
-    art.ellipsoid((0, 1.60, .013), (.117, .144, .108), radial, face_rows, 2, head)
-    art.ellipsoid((0, 1.678, -.026), (.119, .091, .105), radial, max(3, face_rows // 2), 4, head)
+        (0, .72, 0, .220, .136, hips), (0, .744, 0, .224, .140, hips),
+        (0, .81, 0, .202, .128, {"pelvis": .7, "torso": .3}),
+        (0, .88, 0, .184, .122, {"pelvis": .5, "torso": .5}),
+        (0, .94, 0, .173, .117, core), (0, .99, 0, .180, .124, core),
+        (0, 1.04, 0, .188, .127, core), (0, 1.10, 0, .196, .129, core),
+        (0, 1.16, 0, .207, .139, core), (0, 1.22, -.004, .224, .140, core),
+        (0, 1.28, -.006, .235, .134, core), (0, 1.33, -.006, .227, .121, core),
+        (0, 1.36, -.004, .174, .099, core), (0, 1.394, 0, .084, .073, core),
+    ], radial, 0, cloth_surface)
+    art.add_profile([(0, y, 0, .192, .136, core) for y in (.908, .936)], radial, 3)
+    art.add_profile([(0, y, 0, w, d, weights) for y, w, d, weights in (
+        (1.374, .075, .062, core), (1.417, .061, .055, {"torso": .55, "head": .45}),
+        (1.480, .055, .058, head), (1.533, .063, .056, head),
+    )], radial, 2)
     if level < 2:
-        art.ellipsoid((0, 1.588, .121), (.024, .031, .031), radial // 2, 4, 2, head)
-        for sign in (-1, 1):
-            art.ellipsoid((sign * .114, 1.574, .007), (.021, .042, .025), radial // 2, 4, 2, head)
-            art.ellipsoid((sign * .047, 1.626, .104), (.019, .008, .009), radial // 2, 3, 5, head)
-        art.ellipsoid((0, 1.534, .101), (.034, .005, .006), radial // 2, 3, 5, head)
+        art.ellipsoid((0, .922, .140), (.028, .020, .009), 16, 6, 3, core)
+        art.add_profile([(0, y, 0, w, d, core) for y, w, d in (
+            (1.372, .103, .080), (1.390, .087, .075), (1.402, .071, .069),
+        )], radial, 7)
+        art.ellipsoid((0, 1.259, .143), (.016, .119, .009), 14, 8, 7, core)
+    human_head(art, level, head)
     for side, sign in (("l", 1), ("r", -1)):
         upper = {f"thigh-{side}": 1.0}
         lower = {f"shin-{side}": 1.0}
@@ -149,11 +229,18 @@ def body(level, armature, materials):
         lower = {f"fore-{side}": 1.0}
         elbow = {f"arm-{side}": .5, f"fore-{side}": .5}
         x = sign * .29
-        art.add_profile([(x, y, 0, w, d, weights) for y, w, d, weights in (
-            (.823, .044, .044, lower), (.94, .054, .057, lower), (1.07, .060, .065, elbow),
-            (1.24, .076, .079, upper), (1.36, .082, .084, upper), (1.41, .060, .055, core),
+        art.add_profile([(sign * centre, y, 0, w, d, weights) for y, centre, w, d, weights in (
+            (.823, .29, .034, .037, lower), (.87, .29, .036, .038, lower),
+            (.94, .29, .046, .044, lower), (1.02, .29, .050, .049, lower),
+            (1.07, .29, .049, .053, elbow), (1.13, .29, .057, .055, upper),
+            (1.23, .29, .065, .065, upper), (1.31, .274, .078, .072, upper),
+            (1.35, .249, .082, .070, {f"arm-{side}": .55, "torso": .45}),
+            (1.388, .213, .058, .055, core), (1.406, .186, .025, .030, core),
         )], radial, 0)
-        art.ellipsoid((x, .788, .004), (.046, .068, .043), radial, max(3, face_rows // 3), 2, lower)
+        art.ellipsoid((x, .783, .003), (.031, .047, .027), radial, max(3, face_rows // 3), 2, lower)
+        if level < 2:
+            art.add_profile([(x, y, 0, .037, .039, lower) for y in (.831, .850)], 16, 7)
+            art.ellipsoid((x - sign * .024, .789, .021), (.015, .030, .015), 14, 8, 2, lower)
     art.make_object(f"person-lod-{level}", armature, materials)
 
 
@@ -318,6 +405,7 @@ def main(output):
         animal(name, materials)
     bpy.ops.export_scene.gltf(
         filepath=str(output), export_format="GLB", export_animation_mode="NLA_TRACKS",
+        export_vertex_color="ACTIVE",
     )
 
 
