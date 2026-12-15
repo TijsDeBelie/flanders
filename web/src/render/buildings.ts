@@ -145,6 +145,8 @@ function makeLandmarkMats() {
     soil: relief(grainTile([96, 80, 57], (_u, _v, wear, grit) => 0.91 + 0.44 * wear + 0.53 * grit), 0xffffff, 2.0),
     clayBank: relief(grainTile([119, 88, 63], (u, v, wear, grit) =>
       .88 + .31 * wear + .29 * grit + .12 * wave(v * 8 + u * .36)), 0xffffff, 1.55),
+    clampEarth: relief(grainTile([76, 63, 48], (u, v, wear, grit) =>
+      .88 + .54 * wear + .53 * grit + .036 * wave(u * 7 - v * 3)), 0xffffff, 2.45),
     rawIron: relief(grainTile([99, 73, 59], (u, v, wear, grit) =>
       .88 + .35 * wear + .35 * grit + .14 * wave(u * 3 - v * 5)), 0xffffff, 2.2),
     basin,
@@ -440,6 +442,33 @@ class B {
     }
     stone.rotation.y = Math.sin(seed * 1.53) * .78;
     return stone;
+  }
+  /** Tamped earth over the wood pile, with a depression at the flue. */
+  clampCover(x: number, z: number, radius: number, y: number, material: THREE.Material) {
+    const profile = [
+      [.17, 1.01], [.20, 1.13], [.28, 1.13], [.42, 1.10], [.58, 1.00],
+      [.72, .87], [.84, .71], [.94, .46], [1, .16], [.97, .06], [.64, .02], [.03, .02],
+    ].reverse().map(([r, h]) => new THREE.Vector2(r * radius, h * radius));
+    const geo = new THREE.LatheGeometry(profile, this.nativeParts?.level === 0 ? 56 : 26);
+    const { position, uv } = geo.attributes;
+    const coloration = new Float32Array(position.count * 3);
+    for (let i = 0; i < position.count; i++) {
+      const px = position.getX(i), py = position.getY(i), pz = position.getZ(i);
+      const angle = Math.atan2(px, pz);
+      const rough = Math.sin(angle * 7 + py * 4) + .56 * Math.cos(angle * 13 - py * 10);
+      const broad = .95 + .059 * Math.sin(angle * 5 + py * 2);
+      const r = Math.hypot(px, pz) / radius;
+      const bump = (.028 + .016 * r) * rough;
+      position.setXYZ(i, px * (broad + bump), py + bump * radius * r, pz * (broad + bump));
+      uv.setXY(i, uv.getX(i) * Math.max(2, Math.round(radius * 2 * Math.PI / TILE)), py / TILE);
+      const turf = Math.max(0, Math.sin(px * 9.1 + pz * 6.7) * Math.cos(pz * 12.1 - py * 7.3)) * (.95 - .60 * py / radius);
+      const soot = THREE.MathUtils.smoothstep(r, .075, .58);
+      const tone = .64 + .28 * soot + .045 * rough;
+      coloration.set([tone * (1 - turf * .14), tone * (1 + turf * .08), tone * (1 - turf * .18)], i * 3);
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(coloration, 3));
+    geo.computeVertexNormals();
+    return this.add(new THREE.Mesh(geo, material), x, y, z);
   }
   /** Layered leaf and flower surfaces in a single mesh. Branches are kept in the wood batch. */
   underplant(x: number, y: number, z: number, spread: number, height: number, seed: number, blossoms: number, dry = false) {
@@ -1727,7 +1756,90 @@ const mine = (gold: boolean): Model => b => {
 };
 
 let _charTurf: THREE.MeshStandardMaterial | null = null, _charCoal: THREE.MeshStandardMaterial | null = null, _charHole: THREE.MeshStandardMaterial | null = null;
+function nativeCharcoal(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const coal = (_charCoal ??= new THREE.MeshStandardMaterial({ color: 0x2a2a2d, roughness: 0.95, vertexColors: true }));
+  const hole = (_charHole ??= new THREE.MeshStandardMaterial({ color: 0x0a0806, roughness: 1, vertexColors: true }));
+  b.pavedDisc(3.21, .080, art.soil, -.13, -.079, -.053, 46, .10);
+  const mounts = [[-.63, -.32, 1.81], [1.50, -2.17, .92], [-2.30, -2.22, .71]];
+  for (const [index, [x, z, radius]] of mounts.slice(0, Math.min(3, 1 + tier)).entries()) {
+    const base = !index && tier >= 2 ? .18 : .041;
+    b.pavedDisc(radius * 1.10, base, tier >= 2 && !index ? m.darkstone : m.trampled,
+      x, -.035, z, 32, .14);
+    b.clampCover(x, z, radius, base, art.clampEarth);
+    b.pavedDisc(radius * .158, .081, hole, x, base + radius * 1.071, z, 18, .07);
+    for (let i = 0; i < 10; i++) {
+      const angle = i * Math.PI / 5, ring = radius * .203;
+      const piece = radius * (.119 + .015 * (i % 3));
+      b.scarredRock(x + Math.sin(angle) * ring, base + radius * 1.093, z + Math.cos(angle) * ring,
+        piece, piece * .63, piece * .94, 667 + i, m.darkstone);
+    }
+    b.smoke.push(new THREE.Vector3(x, base + radius * 1.20 + .061, z));
+    for (let i = 0; i < 9; i++) {
+      const angle = i * Math.PI * 2 / 9 + .17;
+      const ventX = x + Math.sin(angle) * radius * .956, ventZ = z + Math.cos(angle) * radius * .956;
+      const ventWidth = .141 * radius;
+      b.box(ventWidth, .081 * radius, .022, hole, ventX, base + .042, ventZ, angle);
+      b.box(ventWidth + .063, .056, .116, m.darkwood, ventX, base + .040 + .084 * radius, ventZ, angle);
+      if (i % 3 === 1) b.underplant(x + Math.sin(angle + .19) * (radius + .13), .014,
+        z + Math.cos(angle + .19) * (radius + .13), .16, .18, 421 + i, 0x868057, true);
+    }
+    if (index === 0) for (let i = 0; i < 13; i++) {
+      const angle = i * 2.399963, r = radius * (.86 + (i % 5) * .026);
+      b.underplant(x + Math.sin(angle) * r, base + radius * (.11 + (i % 5) * .042),
+        z + Math.cos(angle) * r, .098 + .028 * (i % 4), .091 + .015 * (i % 5), 502 + i, 0x766545, true);
+    }
+  }
+
+  const sx = 2.0, sz = -.02, front = tier ? .65 : .70;
+  const width = 1.91 + .066 * tier, high = 1.57 + .107 * tier;
+  const wall = tier >= 2 ? m.mud : m.wood;
+  b.box(width + .17, .15, 1.49, m.stone, sx, -.071, sz);
+  b.box(width, high, .115, wall, sx, .079, -.69);
+  for (const dx of [-width * .5, width * .5]) {
+    b.box(.125, high, 1.38, wall, sx + dx, .079, sz);
+    b.box(.152, high + .047, .151, m.darkwood, sx + dx, .065, front);
+    b.brace(sx + dx, high - .40, sx + dx * .50, high + .019, front, .086, m.wood);
+  }
+  if (tier >= 1) {
+    b.piercedWall(width, high, .13, wall, sx, .079, front,
+      [[0, 0, .74, 1.43], [-.66, .90, .31, .35]]);
+    for (const dx of [-.40, .40]) b.box(.101, 1.48, .171, m.darkwood, sx + dx, .081, front);
+    b.box(.91, .126, .165, m.darkwood, sx, 1.51, front);
+    b.window(sx - .66, 1.141, front + .081, 0, .32, .37);
+  }
+  b.box(.87, .089, .30, m.darkstone, sx, -.002, front + .157);
+  b.pitchedCover(width + .043, 1.43, .69 + .074 * tier, sx, high + .082, sz, .225,
+    tier >= 2 ? 'tile' : 'thatch', wall);
+  b.table(sx + .42, sz - .24, .71, .42, .61);
+  if (tier >= 2) b.chimney(sx + .56, high, sz - .43, .81);
+  for (let row = 0; row < 3; row++) for (let col = 0; col < 4 - row; col++) {
+    b.cutLog(.99 + .043 * Math.sin(col * 31 + row), .114 - .006 * (col % 3),
+      -2.67 + .127 * Math.sin(col + row), .13 + .193 * row, .61 + .232 * col + .113 * row,
+      .88 + .074 * Math.sin(row + col), 803 + row * 4 + col);
+  }
+  for (let i = 0; i < 13; i++) {
+    const angle = i * 2.4, r = .14 + .058 * (i % 7), size = .15 + .035 * (i % 5);
+    b.scarredRock(2.84 + Math.cos(angle) * r, .01 + .16 * (1 - r / .60),
+      1.65 + Math.sin(angle) * r, size, size * .72, size * .91, 443 + i, coal);
+  }
+  for (const [x, z] of [[2.30, 2.24], [2.77, 2.28], [2.99, 2.00]]) {
+    b.sphere(.226, SACK, x, .217, z).scale.set(.91, 1, .81);
+    b.cyl(.058, .078, .116, SACK, x + .012, .384, z, 9);
+    b.cyl(.071, .071, .023, m.straw, x + .012, .411, z, 9);
+  }
+  if (tier >= 3) {
+    for (const x of [-1.47, -.25]) for (const z of [1.90, 2.84]) {
+      b.rubble(x, -.027, z, .29, .145, .26, 810 + x + z);
+      b.box(.121, 1.31, .112, m.darkwood, x, .10, z);
+    }
+    b.pitchedCover(1.48, 1.20, .46, -.86, 1.405, 2.37, .19, 'thatch');
+    for (const x of [-1.28, -.87, -.47]) b.sphere(.198, SACK, x, .191, 2.39).scale.y = .91;
+  }
+}
+
 const charcoal: Model = b => {
+  if (b.nativeParts) { nativeCharcoal(b); return; }
   const t = b.t, m = M();
   const turf = (_charTurf ??= groundMaterial(0x5f6e32, { vertexColors: true }));
   const coal = (_charCoal ??= new THREE.MeshStandardMaterial({ color: 0x2a2a2d, roughness: 0.95, vertexColors: true }));

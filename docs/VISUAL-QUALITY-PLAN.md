@@ -433,6 +433,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Brickworks.** A barrel-vaulted kiln with a soot-darkened arch, recessed coals and a hollow chimney lip, plus covered drying shelves and a brick-moulding bench.
 - **Iron Mine.** A recessed adit with dressed stone or braced timber, a stepped approach, natural ore fragments and a loaded cart on timber sleepers.
 - **Gold Mine.** Mine entrance with a distinct sorting yard, traces of ore in rock, a crushing mortar and covered sorting benches with banded chests.
+- **Charcoal Burner.** Earth-covered charcoal clamps with vent holes and stone flue collars, beside a braced shelter, cut billets and tied charcoal sacks.
 
 ## 16. Decisions made
 
