@@ -156,6 +156,9 @@ function makeLandmarkMats() {
     rawIron: relief(grainTile([99, 73, 59], (u, v, wear, grit) =>
       .88 + .35 * wear + .35 * grit + .14 * wave(u * 3 - v * 5)), 0xffffff, 2.2),
     basin,
+    muddyWater: new THREE.MeshStandardMaterial({
+      color: 0x574638, roughness: .34, vertexColors: true, normalMap: basin.normalMap,
+    }),
     ember,
     sootBrick,
     kilnCoal,
@@ -4311,14 +4314,14 @@ const plaza: Model = b => {
 };
 
 const pastureGrass = groundMaterial(0x788d4b, { vertexColors: true });
-function nativePasture(b: B) {
+function nativeLivestockPen(b: B, pigs: boolean) {
   const m = M(), art = landmarkMats(), tier = b.t;
   const width = PEN_HALF_WIDTH, depth = PEN_HALF_DEPTH, gap = .9;
-  b.box(width * 2.013, .045, depth * 2.013, art.pastureSod, 0, -.044, 0);
+  b.box(width * 2.013, .045, depth * 2.013, pigs ? m.trampled : art.pastureSod, 0, -.044, 0);
   b.pavedDisc(1.13, .028, art.soil, .033, -.011, depth - .793, 27, .164).scale.z = 1.16;
-  for (let i = 0; i < 13; i++) {
+  for (let i = 0; i < (pigs ? 6 : 13); i++) {
     const side = i % 2 ? -1 : 1, x = side * (2.03 + .76 * Math.sin(i * 3.483));
-    const z = .79 + 1.76 * Math.cos(i * 6.831);
+    const z = pigs ? -2.04 + .389 * Math.cos(i * 6.831) : .79 + 1.76 * Math.cos(i * 6.831);
     b.underplant(x, .009, z, .180 + .035 * (i % 5), .126 + .029 * (i % 3), 891 + i, 0xa59f78, i % 3 !== 0);
   }
   const rail = (x: number, z: number, length: number, turn: number) => {
@@ -4343,6 +4346,21 @@ function nativePasture(b: B) {
   const sx = -2.52, sz = -3.08, shedW = 2.53 + tier * .444, roofH = 1.70 + tier * .14;
   b.box(shedW, .049, 1.47, art.soil, sx, -.015, sz);
   b.box(shedW, roofH - .10, .145, m.wood, sx, .021, sz - .759);
+  if (pigs) {
+    for (const x of [sx - shedW * .485, sx + shedW * .485]) {
+      for (let i = 0; i < 8; i++) b.box(.119, .661 + .031 * (i % 3), .145, m.wood,
+        x, .031, sz - .666 + .186 * i);
+    }
+    b.pavedDisc(1.59, .044, art.clayBank, 1.64, -.027, .857, 34, .18).scale.z = .836;
+    b.pavedDisc(1.293, .021, m.wallow, 1.64, .019, .857, 32, .156).scale.z = .734;
+    b.pavedDisc(.976, .016, art.muddyWater, 1.711, .037, .886, 33, .239).scale.z = .698;
+    for (let i = 0; i < 13; i++) {
+      const a = i * Math.PI * 2 / 13, r = 1.34 + .11 * Math.sin(i * 4.86);
+      b.scarredRock(1.64 + r * Math.cos(a), -.033, .857 + .80 * r * Math.sin(a),
+        .18 + .061 * (i % 3), .047 + .029 * (i % 3), .238, 876 + i, art.clayBank);
+    }
+    b.pavedDisc(.694, .026, m.trampled, -2.77, -.01, 1.23, 24, .12);
+  }
   for (const dx of [-shedW * .463, shedW * .463]) for (const dz of [-.708, .708]) {
     b.rubble(sx + dx, -.037, sz + dz, .261, .152, .267, 681 + dx + dz);
     b.box(.152, roofH - .079, .166, m.darkwood, sx + dx, .103, sz + dz);
@@ -4361,7 +4379,14 @@ function nativePasture(b: B) {
     b.box(.096, .273, .622, m.wood, tx + dx, .226, tz);
   }
   for (const dz of [-.289, .289]) b.box(2.43, .258, .079, m.wood, tx, .258, tz + dz);
-  b.box(2.107, .061, .485, m.hay, tx, .305, tz);
+  b.box(2.107, .061, .485, pigs ? m.clay : m.hay, tx, .305, tz);
+  if (pigs) {
+    b.box(.483, .067, .459, m.stone, tx, .328, tz);
+    for (const x of [tx - .633, tx + .662]) {
+      for (let i = 0; i < 10; i++) b.sphere(.034 + .013 * (i % 3), m.hay,
+        x - .203 + .103 * (i % 5), .375, tz - .097 + .168 * Math.floor(i / 5));
+    }
+  }
   if (tier >= 1) {
     b.cyl(.285, .244, .444, m.wood, tx + .699, .019, tz + .779, 16);
     for (const y of [.11, .38]) b.cyl(.292, .292, .038, m.iron, tx + .699, y, tz + .779, 16);
@@ -4369,7 +4394,7 @@ function nativePasture(b: B) {
   }
 }
 const livestockPen = (pigs: boolean): Model => b => {
-  if (b.nativeParts && !pigs) { nativePasture(b); return; }
+  if (b.nativeParts) { nativeLivestockPen(b, pigs); return; }
   const m = M(), x = PEN_HALF_WIDTH, z = PEN_HALF_DEPTH;
   const post = b.t === 2 ? m.stone : m.darkwood;
   b.box(2 * x, 0.07, 2 * z, pigs ? m.trampled : pastureGrass, 0, 0.025, 0);

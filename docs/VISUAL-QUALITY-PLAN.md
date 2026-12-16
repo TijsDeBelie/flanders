@@ -457,6 +457,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Toll Post.** A road-facing keeper’s hut, a raised timber barrier with a counterweight, and a lantern beside the approach.
 - **Port.** A warehouse with deep openings, a pegged plank pier on round piles, and a braced cargo crane with a suspended crate.
 - **Pasture.** Worn sod, a braced shelter and feed trough, and timber rails with an open approach for livestock.
+- **Pigsty.** A muddy wallow with a shallow water surface, a boarded shelter, feed troughs and a clear enclosure entrance.
 
 ## 16. Decisions made
 
