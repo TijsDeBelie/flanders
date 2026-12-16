@@ -3545,6 +3545,30 @@ const fence: Model = b => {
 // Gate: two pillars and a lintel (preview; the placed gate is drawn by the Walls renderer in line with the wall).
 const gate: Model = b => {
   const t = b.t, m = M(), wm = [m.wood, m.timber, m.stone, m.stone][t];
+  if (b.nativeParts) {
+    const art = landmarkMats(), height = [5.4, 5.4, 5.8, 6.65][t], gap = 3.6;
+    const post = [.72, .78, 1.22, 1.42][t], head = height - 1.08;
+    const material = t === 0 ? m.wood : m.stone;
+    for (const sign of [-1, 1]) {
+      b.box(post * 2, height + .6, post * 2, material, sign * gap, -.60, 0);
+      b.box(post * 2 + .191, .218, post * 2 + .20, t === 0 ? m.darkwood : art.limestone, sign * gap, height -.062, 0);
+      b.box(post * 2 + .10, .208, post * 2 + .12, m.darkstone, sign * gap, .018, 0);
+      if (t <= 1) b.brace(sign * (gap -.25), head - .723, sign * (gap -.935), head + .077, post + .088, .139, m.darkwood);
+    }
+    b.box(gap * 2, 1.00, post * 2 + .14, material, 0, head, 0);
+    if (t >= 1) {
+      const radius = gap - post, rise = radius * .53, spring = head - rise + .025;
+      for (let i = 0; i < 15; i++) {
+        const stone = b.voussoir(0, spring, 0, radius, radius + .225, i * Math.PI / 15 + .009,
+          (i + 1) * Math.PI / 15 - .009, post * 2 + .207, art.limestone, false, .88 + (i % 5) * .026);
+        stone.scale.y = .53;
+      }
+    }
+    for (let i = -3; i <= 3; i++) b.box(.103, 1.00, .103, m.iron, i * .38, head - 1.0, 0);
+    b.box(2.58, .109, .192, m.iron, 0, head - .225, .034);
+    b.tileSurface(m.stone, 1.43, 1.65);
+    return;
+  }
   for (const s of [-1, 1]) b.box(1.5, 4.2, 1.5, wm, s * 2.3, -0.4, 0);
   b.box(5.9, 1.0, 1.7, wm, 0, 3.2, 0);
   for (let k = -3; k <= 3; k++) b.box(0.08, 1.0, 0.08, m.iron, k * 0.38, 2.2, 0);

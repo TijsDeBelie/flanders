@@ -816,6 +816,43 @@ impl WallDraw<'_> {
             lintel,
             WHITE,
         );
+        if level >= 1 {
+            let radius = GATE_HALF - half;
+            let rise = radius * 0.53;
+            let spring = lintel[0] - rise + 0.025;
+            let shoulder = half + 0.104;
+            let mesh = self.batch(at, level);
+            for i in 0..15 {
+                let angle0 = i as f32 * std::f32::consts::PI / 15.0 + 0.007;
+                let angle1 = (i + 1) as f32 * std::f32::consts::PI / 15.0 - 0.007;
+                let point = |angle: f32, trim: f32, across: f32| {
+                    vertex(
+                        local + axis * (angle.cos() * (radius + trim))
+                            + axis.perp() * across,
+                        spring + angle.sin() * (rise + trim),
+                    )
+                };
+                let face = |across| {
+                    [
+                        point(angle0, 0.0, across),
+                        point(angle0, 0.23, across),
+                        point(angle1, 0.23, across),
+                        point(angle1, 0.0, across),
+                    ]
+                };
+                let uv = [[0.0, 0.23], [0.0, 0.0], [0.36, 0.0], [0.36, 0.23]];
+                let tint = if i % 4 == 1 { WHITE } else { CAP };
+                let farther = face(-shoulder);
+                let nearer = face(shoulder);
+                mesh.face([farther[3], farther[2], farther[1], farther[0]], uv, tint);
+                mesh.face(nearer, uv, tint);
+                mesh.face(
+                    [farther[0], nearer[0], nearer[3], farther[3]],
+                    [[0.0, 0.0], [0.0, 1.0], [0.3, 1.0], [0.3, 0.0]],
+                    WALK,
+                );
+            }
+        }
         if shut {
             let open = GATE_HALF - half + 0.12;
             let base = self.height(at) - 0.3;
@@ -823,6 +860,15 @@ impl WallDraw<'_> {
             let mut wood = Builder::default();
             let mut iron = Builder::default();
             wood.block(Vec2::ZERO, axis, Vec2::new(open, 0.16), [base, high], WHITE);
+            for i in -4..=4 {
+                wood.block(
+                    axis * (i as f32 * open * 0.218),
+                    axis,
+                    Vec2::new(0.026, 0.174),
+                    [base, high],
+                    [0.80, 0.73, 0.63, 1.0],
+                );
+            }
             wood.block(
                 Vec2::ZERO,
                 axis,

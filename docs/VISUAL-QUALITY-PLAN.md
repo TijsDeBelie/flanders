@@ -466,6 +466,8 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Curtain Wall.** Timber battens, low foundation courses and projecting coping, with the same relief on the connected wall meshes.
 - **Palisade.** Irregular sharpened timber stakes with cut ends and backing rails on the placed fence runs.
 
+- **Gate.** Timber braces and iron teeth at the first tier, then dressed arch stones, capped piers and a raised portcullis. Connected native gates show boarded leaves when closed.
+
 ## 16. Decisions made
 
 Answered on 2026-12-13:
