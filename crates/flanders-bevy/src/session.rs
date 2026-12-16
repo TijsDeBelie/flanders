@@ -2289,6 +2289,9 @@ enum BrushKind {
     Level { height: Option<i32> },
 }
 
+#[derive(Resource, Default)]
+pub(crate) struct DeveloperWindowTitle;
+
 pub struct SessionPlugin;
 
 impl Plugin for SessionPlugin {
@@ -2311,7 +2314,7 @@ impl Plugin for SessionPlugin {
                     update_units,
                     interpolate_units,
                     (draw_soldiers, draw_lineup).in_set(crate::figure::FillCrowd),
-                    update_title,
+                    update_title.run_if(resource_exists::<DeveloperWindowTitle>),
                 )
                     .chain(),
             );

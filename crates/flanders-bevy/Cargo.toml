@@ -37,3 +37,4 @@ tar = { version = "0.4", default-features = false }
 flate2 = "1"
 ctt = { version = "0.5", default-features = false, features = ["encoder-intel", "ispc-prebuilt"] }
 unicode-normalization = "0.1"
+winit = { version = "0.30", default-features = false }

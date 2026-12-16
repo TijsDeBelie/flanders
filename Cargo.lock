@@ -3311,6 +3311,7 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "wgpu-types",
+ "winit",
 ]
 
 [[package]]

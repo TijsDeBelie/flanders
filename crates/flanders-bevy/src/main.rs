@@ -79,6 +79,7 @@ mod villagers;
 mod walls;
 mod water;
 mod wildlife;
+mod window_brand;
 
 use std::{
     env, fs,
@@ -631,6 +632,9 @@ fn run() -> Result<(), String> {
         }
         app.insert_non_send(session);
     }
+    if !options.play {
+        app.init_resource::<session::DeveloperWindowTitle>();
+    }
     let result = app
         .insert_resource(scene)
         .insert_resource(scene::Graphics {
@@ -662,7 +666,7 @@ fn run() -> Result<(), String> {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "Flanders · Native viewer".into(),
+                        title: window_brand::TITLE.into(),
                         resolution: (1280, 800).into(),
                         present_mode: if options.benchmark_frames.is_some() {
                             PresentMode::AutoNoVsync
@@ -674,6 +678,7 @@ fn run() -> Result<(), String> {
                     ..default()
                 }),
         )
+        .add_systems(Update, window_brand::apply_icon)
         .add_plugins(renderer_options::RendererOptionsPlugin {
             force_preset: options.quality.is_some(),
         })
