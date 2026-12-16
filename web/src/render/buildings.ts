@@ -16,6 +16,7 @@ import { chamferBox, bevelFor } from './chamfer';
 import { addSnow, keepSnow, type PatchFn } from './snow';
 import { groundMaterial } from './groundtex';
 import { wallTowers } from './wallgraph';
+import { deckHeight, planSpan } from './spanplan';
 
 // ---------- procedural textures & materials ----------
 const TILE = 2; // one texture repeat covers 2 world units
@@ -5083,6 +5084,19 @@ const roadPiece: Model = b => { b.box(2.2, 0.12, 2.2, M().mud, 0, 0.02, 0); };
 
 const bridgeGhost: Model = b => {
   const m = M();
+  if (b.nativeParts) {
+    const art = landmarkMats(), stone = b.t >= 2;
+    const span = { length: 10, tier: b.t, options: 0, hA: 0, hB: 0, bed: () => -1.2 };
+    for (const part of planSpan(span)) {
+      const { s, t, y, ls, lt, lh, pitch } = part;
+      const deck = deckHeight(span, s), trim = y > deck + .61;
+      const mat = stone
+        ? trim || lh === .32 ? art.limestone : y < deck - .4 ? m.darkstone : m.stone
+        : y > deck + .90 || lh === .14 ? m.wood : m.darkwood;
+      b.box(ls, lh, lt, mat, s, y - lh / 2, t).rotation.z = pitch;
+    }
+    return;
+  }
   for (let s = -4.75; s <= 4.75; s += 0.5) b.box(0.46, 0.14, 2.4, m.wood, s, 0.55, 0);
   for (const side of [-1, 1]) for (let s = -4.8; s <= 4.81; s += 2.4) b.box(0.2, 1.1, 0.2, m.darkwood, s, 0.5, side * 1.1);
 };

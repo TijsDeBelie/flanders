@@ -634,6 +634,23 @@ fn append_bridge(world: &World, origin: Vec2, span: &[f32], structures: &mut Vec
     };
     let half = length * 0.5;
     let deck = |s| bridge_deck(span, s);
+    let water = (length - 3.2).max(0.0);
+    let sections = if water > 7.0 {
+        (water / [5.5, 6.5, 8.5, 11.0][tier]).ceil() as usize
+    } else {
+        1
+    };
+    let bay = water / sections as f32;
+    let soffit = |s: f32| {
+        let along = (s + water * 0.5).clamp(0.0, water);
+        let arch = if bay > 0.0 {
+            (std::f32::consts::PI * (along / bay).fract()).sin()
+        } else {
+            0.0
+        };
+        deck(s) - 0.72 - (1.0 - arch) * (bay * 0.24).min(1.7)
+    };
+    let pitch = |start: f32, end: f32| ((deck(end) - deck(start)) / (end - start)).atan();
     let mut add = |s, t, y, size: Vec3, pitch, surface| {
         let at = centre + axis * s + across * t - origin;
         let mut item = Structure::new(at, y - size.y * 0.5, size, -span[3], surface);
@@ -653,11 +670,14 @@ fn append_bridge(world: &World, origin: Vec2, span: &[f32], structures: &mut Vec
             material,
         );
         if stone {
+            let top = deck(s) - 0.398;
+            let bottom = soffit(s);
+            let depth = top - bottom;
             add(
                 s,
                 0.0,
-                deck(s) - 0.7,
-                Vec3::new(step, 0.6, width - 0.5),
+                (top + bottom) * 0.5,
+                Vec3::new(step, depth, width - 0.42),
                 0.0,
                 material,
             );
@@ -667,19 +687,56 @@ fn append_bridge(world: &World, origin: Vec2, span: &[f32], structures: &mut Vec
     for side in [-1.0, 1.0] {
         let t = side * (width * 0.5 - 0.1);
         if stone {
-            let mut s = -half + 0.5;
+            let mut s = -half + 0.25;
             while s < half {
+                let rise = soffit(s + 0.25) - soffit(s - 0.25);
                 add(
                     s,
-                    side * (width * 0.5 + 0.1),
-                    deck(s) + 0.4,
-                    Vec3::new(1.0, 0.8, 0.36),
-                    0.0,
+                    side * (width * 0.5 - 0.21),
+                    soffit(s) + 0.12,
+                    Vec3::new(0.495_f32.hypot(rise), 0.32, 0.21),
+                    rise.atan2(0.5),
+                    material,
+                );
+                s += 0.5;
+            }
+            let mut s = -half + 0.5;
+            while s < half {
+                let parapet = side * (width * 0.5 + 0.1);
+                let slope = pitch(s - 0.5, s + 0.5);
+                add(
+                    s,
+                    parapet,
+                    deck(s) + 0.335,
+                    Vec3::new(0.986, 0.71, 0.36),
+                    slope,
+                    material,
+                );
+                add(
+                    s,
+                    parapet,
+                    deck(s) + 0.756,
+                    Vec3::new(0.993, 0.14, 0.48),
+                    slope,
                     material,
                 );
                 s += 1.0;
             }
         } else {
+            let segments = (length / 4.8).ceil() as usize;
+            let beam = length / segments as f32;
+            for i in 0..segments {
+                let s = -half + (i as f32 + 0.5) * beam;
+                let rise = deck(s + beam * 0.5) - deck(s - beam * 0.5);
+                add(
+                    s,
+                    side * width * 0.34,
+                    deck(s) - 0.263,
+                    Vec3::new(beam.hypot(rise), 0.25, 0.21),
+                    rise.atan2(beam),
+                    material,
+                );
+            }
             let mut s = -half + 0.2;
             while s <= half + 0.01 {
                 add(
@@ -696,7 +753,7 @@ fn append_bridge(world: &World, origin: Vec2, span: &[f32], structures: &mut Vec
                         t,
                         deck(s + 1.2) + 0.95,
                         Vec3::new(2.4, 0.12, 0.12),
-                        0.0,
+                        pitch(s, s + 2.4),
                         material,
                     );
                 }
@@ -704,9 +761,7 @@ fn append_bridge(world: &World, origin: Vec2, span: &[f32], structures: &mut Vec
             }
         }
     }
-    let water = length - 3.2;
-    if water > 7.0 {
-        let sections = (water / [5.5, 6.5, 8.5, 11.0][tier]).ceil() as usize;
+    if sections > 1 {
         for i in 1..sections {
             let s = -half + 1.6 + i as f32 * water / sections as f32;
             let at = centre + axis * s;
