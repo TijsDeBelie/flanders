@@ -99,10 +99,6 @@ impl Quality {
         }
     }
 
-    pub(crate) fn next(self) -> Self {
-        Self::ALL[(Self::ALL.iter().position(|&q| q == self).unwrap_or(0) + 1) % Self::ALL.len()]
-    }
-
     fn shadow_maps(self) -> bool {
         self != Self::Low
     }
@@ -186,78 +182,118 @@ impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(AutoExposurePlugin)
             .init_resource::<PhysicalSky>()
+            .init_resource::<QualityTransition>()
             .add_systems(Startup, spawn_atmosphere)
             .add_systems(PostStartup, apply_quality)
             .add_systems(
                 Update,
                 (
-                    cycle_quality,
+                    open_display_settings,
+                    switch_quality,
                     apply_quality.run_if(
                         resource_changed::<Quality>.or_else(resource_changed::<RendererOptions>),
                     ),
                     follow_camera,
-                    fade_notice,
                 )
                     .chain(),
             );
     }
 }
 
-fn cycle_quality(
+fn open_display_settings(
     keys: Res<ButtonInput<KeyCode>>,
-    graphics: Res<Graphics>,
-    mut quality: ResMut<Quality>,
-    mut custom: ResMut<RendererOptions>,
-    mut commands: Commands,
-    fonts: Option<Res<UiFonts>>,
-    notices: Query<Entity, With<QualityNotice>>,
+    transition: Res<QualityTransition>,
+    mut settings: ResMut<crate::settings::SettingsScreen>,
 ) {
-    if !keys.just_pressed(KeyCode::F10) || graphics.software {
-        return;
+    if keys.just_pressed(KeyCode::F10) && !transition.active() {
+        settings.show_display();
     }
-    *quality = quality.next();
-    custom.use_preset();
-    renderer_options::persist(&mut commands);
-    save(*quality);
-    for notice in &notices {
-        commands.entity(notice).despawn();
-    }
-    commands.spawn((
-        QualityNotice(Timer::from_seconds(2.5, TimerMode::Once)),
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(64.0),
-            right: Val::Px(18.0),
-            padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
-            border_radius: BorderRadius::all(Val::Px(6.0)),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.12, 0.1, 0.08, 0.82)),
-        GlobalZIndex(50),
-        children![(
-            Text::new(format!("Graphics: {}  (F10)", quality.name())),
-            match fonts {
-                Some(fonts) => TextFont::from_font_size(20.0).with_font(fonts.display.clone()),
-                None => TextFont::from_font_size(20.0),
-            },
-            TextColor(Color::srgb(0.96, 0.91, 0.8)),
-        )],
-    ));
 }
 
-#[derive(Component)]
-struct QualityNotice(Timer);
+#[derive(Resource, Default)]
+pub(crate) struct QualityTransition(Option<Switch>);
 
-fn fade_notice(
-    time: Res<Time<Real>>,
-    mut commands: Commands,
-    mut notices: Query<(Entity, &mut QualityNotice)>,
-) {
-    for (entity, mut notice) in &mut notices {
-        if notice.0.tick(time.delta()).is_finished() {
-            commands.entity(entity).despawn();
+enum Switch {
+    Requested(Quality, bool),
+    Covered(Quality, bool, Entity, u8),
+    Applying(Entity, u8),
+}
+
+impl QualityTransition {
+    pub(crate) fn active(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn request(&mut self, quality: Quality, reset_custom: bool) {
+        if !self.active() {
+            self.0 = Some(Switch::Requested(quality, reset_custom));
         }
     }
+}
+
+fn switch_quality(
+    mut commands: Commands,
+    mut transition: ResMut<QualityTransition>,
+    mut quality: ResMut<Quality>,
+    mut options: ResMut<RendererOptions>,
+    graphics: Res<Graphics>,
+    photos: Res<crate::pbr_textures::PhotoSets>,
+    fonts: Res<UiFonts>,
+    native: Option<Res<crate::scene::PendingNativeBuildings>>,
+) {
+    let Some(switch) = transition.0.take() else {
+        return;
+    };
+    transition.0 = match switch {
+        Switch::Requested(target, reset) => {
+            let overlay = commands
+                .spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    bevy::ui::FocusPolicy::Block,
+                    BackgroundColor(Color::srgb(0.10, 0.085, 0.065)),
+                    GlobalZIndex(100),
+                    children![(
+                        Text::new(format!("Preparing {} graphics…", target.name())),
+                        TextFont::from_font_size(26.0).with_font(fonts.display.clone()),
+                        TextColor(Color::srgb(0.96, 0.91, 0.8)),
+                    )],
+                ))
+                .id();
+            Some(Switch::Covered(target, reset, overlay, 2))
+        }
+        Switch::Covered(target, reset, overlay, frames) if frames > 0 => {
+            Some(Switch::Covered(target, reset, overlay, frames - 1))
+        }
+        Switch::Covered(target, reset, overlay, _) => {
+            if reset {
+                options.use_preset();
+            }
+            *quality = target;
+            save(target);
+            renderer_options::persist(&mut commands);
+            Some(Switch::Applying(overlay, 3))
+        }
+        Switch::Applying(overlay, frames) if frames > 0 => {
+            Some(Switch::Applying(overlay, frames - 1))
+        }
+        Switch::Applying(overlay, _)
+            if native.is_some()
+                || !photos.ready_for(options.resolve(*quality, &graphics, Group::Textures)) =>
+        {
+            Some(Switch::Applying(overlay, 0))
+        }
+        Switch::Applying(overlay, _) => {
+            commands.entity(overlay).despawn();
+            None
+        }
+    };
 }
 
 /// The planet's atmosphere. It is only drawn for cameras that carry `AtmosphereSettings`.
@@ -533,8 +569,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn presets_cycle_and_parse() {
-        assert_eq!(Quality::Ultra.next(), Quality::Low);
+    fn presets_parse() {
         assert_eq!(Quality::parse("medium"), Some(Quality::Medium));
         assert_eq!(Quality::parse("Parity"), None);
         assert!(!Quality::Medium.enhanced());

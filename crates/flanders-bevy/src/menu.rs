@@ -8,7 +8,6 @@ use crate::{
     construction::{ConstructionInput, ConstructionMenu},
     graphics::Quality,
     help::{HelpInput, HelpState},
-    scene::Graphics,
     session::Session,
 };
 
@@ -210,8 +209,6 @@ fn press(
     mut menu: ResMut<GameMenu>,
     buttons: Query<(&MenuButton, &Interaction), Changed<Interaction>>,
     session: Option<NonSendMut<Session>>,
-    mut quality: ResMut<Quality>,
-    graphics: Res<Graphics>,
     sound: Option<ResMut<crate::audio::Sound>>,
     mut exit: MessageWriter<AppExit>,
     together: Option<ResMut<crate::together::Together>>,
@@ -307,13 +304,8 @@ fn press(
             settings.show();
         }
         MenuAction::Graphics => {
-            if graphics.software {
-                menu.notice = "Software rendering stays on Low.".into();
-            } else {
-                *quality = quality.next();
-                crate::graphics::save(*quality);
-                menu.notice.clear();
-            }
+            menu.open = false;
+            settings.show_display();
         }
         MenuAction::Sound => {
             if let Some(mut sound) = sound {

@@ -2,7 +2,7 @@
 //!
 //! The browser paints its building textures at 256–512 pixels on a canvas.
 //! When `web/tools/bevy-textures.mjs` has put Poly Haven's CC0 sets in
-//! `assets/textures`, the building maps use 1K, 2K and 4K according to the preset:
+//! `assets/textures`, the building maps use 512px, 2K and 4K according to the preset:
 //! albedo, normal map and the packed occlusion/roughness/metal map, which feeds
 //! both Bevy's occlusion and metallic-roughness slots. Each set is recoloured
 //! to the average colour of the painted texture it replaces, so the village
@@ -25,7 +25,10 @@ use bevy::{
     math::Affine2,
     pbr::ParallaxMappingMethod,
     prelude::*,
+    tasks::{AsyncComputeTaskPool, Task},
 };
+
+use futures_lite::future::{block_on, poll_once};
 
 use crate::{
     building_surfaces::BuildingMaterial,
@@ -178,6 +181,8 @@ pub(crate) struct PhotoSets {
     painted: HashMap<AssetId<Image>, usize>,
     /// Processed sets by (set, edge length).
     ready: HashMap<(usize, u32), [Handle<Image>; 3]>,
+    building_job: Option<(usize, u32, Task<Option<[Image; 3]>>)>,
+    attempted: HashSet<(usize, u32)>,
     relief: HashMap<usize, Handle<Image>>,
     relief_ready: HashMap<usize, Handle<Image>>,
     /// The painted textures each changed material had before.
@@ -189,9 +194,19 @@ pub(crate) struct PhotoSets {
     /// The ground layers stacked into arrays, by edge length.
     ground_ready: HashMap<u32, [Handle<Image>; 3]>,
     ground_applied: Option<Option<u32>>,
+    ground_job: Option<(u32, Task<Option<[Image; 3]>>)>,
 }
 
 impl PhotoSets {
+    pub(crate) fn ready_for(&self, quality: Quality) -> bool {
+        let buildings_ready = self.loading.is_empty()
+            || self.painted.is_empty()
+            || self.applied == building_size(quality);
+        let ground_ready =
+            self.ground.is_none() || self.ground_applied == Some(ground_size(quality));
+        buildings_ready && ground_ready
+    }
+
     pub(crate) fn relief_images<'a>(&self, images: &'a Assets<Image>) -> Option<[&'a Image; 3]> {
         Some([
             images.get(self.ground_heights[0].as_ref()?)?,
@@ -392,13 +407,21 @@ fn texture_names(path: &Path) -> Result<Vec<String>, String> {
         .unwrap_or_default())
 }
 
-/// The edge length the photo sets are drawn at for a preset, or `None` for the painted look.
-fn resolution(quality: Quality, graphics: &Graphics) -> Option<u32> {
+fn ground_size(quality: Quality) -> Option<u32> {
     match quality {
-        _ if graphics.software => None,
-        Quality::Medium | Quality::High => Some(1024),
-        Quality::Ultra => Some(2048),
         Quality::Low => None,
+        Quality::Medium => Some(512),
+        Quality::High => Some(1024),
+        Quality::Ultra => Some(2048),
+    }
+}
+
+fn building_size(quality: Quality) -> Option<u32> {
+    match quality {
+        Quality::Low => None,
+        Quality::Medium => Some(512),
+        Quality::High => Some(2048),
+        Quality::Ultra => Some(4096),
     }
 }
 
@@ -420,16 +443,18 @@ fn apply(
         .read()
         .any(|event| matches!(event, AssetEvent::Added { .. }));
     *pending |= new_materials;
-    let wanted = match options.resolve(
+    let wanted = building_size(options.resolve(
         *quality,
         &graphics,
         crate::renderer_options::Group::Textures,
-    ) {
-        Quality::Low => None,
-        Quality::Medium => Some(1024),
-        Quality::High => Some(2048),
-        Quality::Ultra => Some(4096),
-    };
+    ));
+    if sets
+        .building_job
+        .as_ref()
+        .is_some_and(|job| Some(job.1) != wanted)
+    {
+        sets.building_job = None;
+    }
     if sets.painted.is_empty()
         || (!*pending && !quality.is_changed() && !options.is_changed() && sets.applied == wanted)
     {
@@ -464,17 +489,20 @@ fn apply(
     {
         return;
     }
-    *pending = false;
     if let Some(size) = wanted {
         let upload = Upload {
             directory: directory.as_ref().map(|d| d.0.as_path()),
             compressed: formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC)),
         };
-        process(&mut sets, &mut images, size, &upload);
+        if !prepare_buildings(&mut sets, &mut images, size, &upload) {
+            *pending = true;
+            return;
+        }
         if relief_steps.is_some() {
             process_relief(&mut sets, &mut images);
         }
     }
+    *pending = false;
     let sets = &mut *sets;
     for (id, material) in materials.iter_mut() {
         let original = match sets.originals.get(&id) {
@@ -544,6 +572,12 @@ fn apply(
         }
     }
     sets.applied = wanted;
+    // Once the materials have the new handles, free textures from the previous preset.
+    sets.ready.retain(|(_, size), _| Some(*size) == wanted);
+    sets.attempted.retain(|(_, size)| Some(*size) == wanted);
+    if relief_steps.is_none() {
+        sets.relief_ready.clear();
+    }
 }
 
 fn process_relief(sets: &mut PhotoSets, images: &mut Assets<Image>) {
@@ -606,7 +640,14 @@ fn apply_ground(
         &graphics,
         crate::renderer_options::Group::Textures,
     );
-    let wanted = resolution(effective, &graphics);
+    let wanted = ground_size(effective);
+    if sets
+        .ground_job
+        .as_ref()
+        .is_some_and(|job| Some(job.0) != wanted)
+    {
+        sets.ground_job = None;
+    }
     if !new && !quality.is_changed() && !options.is_changed() && sets.ground_applied == Some(wanted)
     {
         return;
@@ -625,19 +666,63 @@ fn apply_ground(
     let photos = match wanted {
         Some(size) => {
             if !sets.ground_ready.contains_key(&size) {
-                let upload = Upload {
-                    directory: directory.as_ref().map(|d| d.0.as_path()),
-                    compressed: formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC)),
-                };
-                match ground_arrays(&layers, &sets.ground_heights, &mut images, size, &upload) {
-                    Some(arrays) => {
-                        sets.ground_ready.insert(size, arrays);
+                if let Some((_, task)) = &mut sets.ground_job {
+                    let Some(result) = block_on(poll_once(task)) else {
+                        return;
+                    };
+                    sets.ground_job = None;
+                    match result {
+                        Some(arrays) => {
+                            sets.ground_ready
+                                .insert(size, arrays.map(|image| images.add(image)));
+                        }
+                        None => {
+                            warn!("The photo ground layers could not be prepared");
+                            sets.ground = None;
+                            return;
+                        }
                     }
-                    None => {
-                        warn!("The photo ground layers could not be prepared");
+                } else {
+                    let mut inputs = Assets::<Image>::default();
+                    let copy = |input: &Handle<Image>, store: &mut Assets<Image>| {
+                        Some(store.add(images.get(input)?.clone()))
+                    };
+                    let maps = layers.map(|layer| layer.map(|map| copy(&map, &mut inputs)));
+                    if maps.iter().flatten().any(Option::is_none) {
+                        warn!("A required ground texture could not be loaded");
                         sets.ground = None;
                         return;
                     }
+                    let maps = maps.map(|layer| layer.map(Option::unwrap));
+                    let heights = sets
+                        .ground_heights
+                        .each_ref()
+                        .map(|height| height.as_ref().and_then(|input| copy(input, &mut inputs)));
+                    let root = directory.as_ref().map(|directory| directory.0.clone());
+                    let compressed =
+                        formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC));
+                    sets.ground_job = Some((
+                        size,
+                        AsyncComputeTaskPool::get().spawn(async move {
+                            let time = std::time::Instant::now();
+                            let result = ground_arrays(
+                                &maps,
+                                &heights,
+                                &inputs,
+                                size,
+                                &Upload {
+                                    directory: root.as_deref(),
+                                    compressed,
+                                },
+                            );
+                            info!(
+                                "Prepared {size}px terrain arrays in {:.0} ms",
+                                time.elapsed().as_secs_f64() * 1000.0
+                            );
+                            result
+                        }),
+                    ));
+                    return;
                 }
             }
             sets.ground_ready.get(&size).cloned()
@@ -652,6 +737,7 @@ fn apply_ground(
         );
     }
     sets.ground_applied = Some(wanted);
+    sets.ground_ready.retain(|size, _| Some(*size) == wanted);
 }
 
 /// Stacks the ground layers of each map into a mipmapped array texture.
@@ -659,10 +745,10 @@ fn apply_ground(
 fn ground_arrays(
     layers: &[[Handle<Image>; 3]; crate::ground_material::GROUND_LAYERS],
     heights: &[Option<Handle<Image>>; crate::ground_material::GROUND_LAYERS],
-    images: &mut Assets<Image>,
+    images: &Assets<Image>,
     size: u32,
     upload: &Upload,
-) -> Option<[Handle<Image>; 3]> {
+) -> Option<[Image; 3]> {
     let kinds = [Kind::Colour, Kind::Normal, Kind::Data];
     let mut arrays = Vec::new();
     for (map, kind) in kinds.into_iter().enumerate() {
@@ -671,13 +757,6 @@ fn ground_arrays(
         for (layer_index, layer) in layers.iter().enumerate() {
             let mut image = images.get(&layer[map])?.clone();
             let mut gain = Vec3::ONE;
-            if map == 0 {
-                let mean = mean_linear(&image)?;
-                let luminance = mean.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-                let balance = mean.lerp(Vec3::splat(luminance), 0.24);
-                gain = Vec3::splat(0.214) / balance.max(Vec3::splat(1e-4));
-                recolour(&mut image, gain);
-            }
             if map == 2 {
                 let effect = heights[layer_index].as_ref().and_then(|id| images.get(id));
                 pack_height(&mut image, effect);
@@ -688,15 +767,22 @@ fn ground_arrays(
                     Vec3::ONE,
                 ));
             }
+            if !crate::building_textures::mipmapped_at(&mut image, kind, size) {
+                return None;
+            }
+            if map == 0 {
+                let mean = mean_linear(&image)?;
+                let luminance = mean.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+                let balance = mean.lerp(Vec3::splat(luminance), 0.24);
+                gain = Vec3::splat(0.214) / balance.max(Vec3::splat(1e-4));
+                recolour(&mut image, gain);
+            }
             key.push(source_key(
                 upload.directory,
                 crate::ground_material::PHOTO_LAYERS[layer_index],
                 MAPS[map],
                 gain,
             ));
-            if !crate::building_textures::mipmapped_at(&mut image, kind, size) {
-                return None;
-            }
             match &mut stacked {
                 None => stacked = Some(image),
                 Some(array) => {
@@ -743,7 +829,7 @@ fn ground_arrays(
             },
             Target::Bc7,
         );
-        arrays.push(images.add(array));
+        arrays.push(array);
     }
     arrays.try_into().ok()
 }
@@ -765,72 +851,118 @@ fn pack_height(arm: &mut Image, height: Option<&Image>) {
 }
 
 /// Recolours, scales and mipmaps each loaded set for one edge length.
-fn process(sets: &mut PhotoSets, images: &mut Assets<Image>, size: u32, upload: &Upload) {
-    let painted_means: HashMap<usize, Vec3> = sets
-        .painted
-        .iter()
-        .filter_map(|(id, set)| Some((*set, mean_linear(images.get(*id)?)?)))
-        .collect();
-    let loading = sets.loading.clone();
-    for (set, handles) in loading {
-        if sets.ready.contains_key(&(set, size)) {
+fn prepare_buildings(
+    sets: &mut PhotoSets,
+    images: &mut Assets<Image>,
+    size: u32,
+    upload: &Upload,
+) -> bool {
+    if let Some((set, _, task)) = &mut sets.building_job {
+        let Some(result) = block_on(poll_once(task)) else {
+            return false;
+        };
+        if let Some(maps) = result {
+            sets.ready
+                .insert((*set, size), maps.map(|image| images.add(image)));
+        }
+        sets.attempted.insert((*set, size));
+        sets.building_job = None;
+    }
+    for (set, handles) in &sets.loading {
+        let set = *set;
+        if sets.attempted.contains(&(set, size)) {
             continue;
         }
-        let Some(sources) = handles
+        let Some(maps) = handles
             .iter()
-            .map(|handle| images.get(handle).cloned())
+            .map(|h| images.get(h).cloned())
             .collect::<Option<Vec<_>>>()
         else {
             warn!("Could not load the {} photo texture set", SETS[set].name);
+            sets.attempted.insert((set, size));
             continue;
         };
-        let [mut albedo, mut normal, mut arm]: [Image; 3] =
-            sources.try_into().expect("three maps per set");
-        let mut gain = Vec3::ONE;
-        if let (Some(target), Some(photo)) = (painted_means.get(&set), mean_linear(&albedo)) {
-            gain = *target / photo.max(Vec3::splat(1e-4));
-            recolour(&mut albedo, gain);
-        }
-        let mut ok = true;
-        for (image, kind) in [
-            (&mut albedo, Kind::Colour),
-            (&mut normal, Kind::Normal),
-            (&mut arm, Kind::Data),
-        ] {
-            ok &= crate::building_textures::mipmapped_at(image, kind, size);
-            image.sampler = ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
-                address_mode_u: bevy::image::ImageAddressMode::Repeat,
-                address_mode_v: bevy::image::ImageAddressMode::Repeat,
-                ..bevy::image::ImageSamplerDescriptor::linear()
-            });
-            if let ImageSampler::Descriptor(sampler) = &mut image.sampler {
-                sampler.set_anisotropic_filter(16);
-            }
-        }
-        if !ok {
-            warn!(
-                "The {} photo texture set has an unexpected format",
-                SETS[set].name
-            );
-            continue;
-        }
-        let name = SETS[set].name;
-        let [albedo, normal, arm] = [
-            (albedo, 0, Target::Bc7),
-            (normal, 1, Target::Bc5),
-            (arm, 2, Target::Bc7),
-        ]
-        .map(|(image, map, target)| {
-            let key = source_key(
-                upload.directory,
-                name,
-                MAPS[map],
-                if map == 0 { gain } else { Vec3::ONE },
-            );
-            images.add(upload.finish(image, name, MAPS[map], size, key, target))
+        let painted = sets.painted.iter().find_map(|(id, index)| {
+            (*index == set)
+                .then(|| images.get(*id))
+                .flatten()
+                .and_then(mean_linear)
         });
-        sets.ready.insert((set, size), [albedo, normal, arm]);
+        let root = upload.directory.map(Path::to_path_buf);
+        let compressed = upload.compressed;
+        let maps: [Image; 3] = maps.try_into().expect("three maps per set");
+        sets.building_job = Some((
+            set,
+            size,
+            AsyncComputeTaskPool::get().spawn(async move {
+                prepare_building(
+                    set,
+                    maps,
+                    painted,
+                    size,
+                    &Upload {
+                        directory: root.as_deref(),
+                        compressed,
+                    },
+                )
+            }),
+        ));
+        return false;
     }
+    true
+}
+
+fn prepare_building(
+    set: usize,
+    maps: [Image; 3],
+    painted: Option<Vec3>,
+    size: u32,
+    upload: &Upload,
+) -> Option<[Image; 3]> {
+    let time = std::time::Instant::now();
+    let [mut albedo, mut normal, mut arm] = maps;
+    let name = SETS[set].name;
+    for (image, kind) in [
+        (&mut albedo, Kind::Colour),
+        (&mut normal, Kind::Normal),
+        (&mut arm, Kind::Data),
+    ] {
+        if !crate::building_textures::mipmapped_at(image, kind, size) {
+            warn!("The {name} photo texture set has an unexpected format");
+            return None;
+        }
+        let mut sampler = bevy::image::ImageSamplerDescriptor {
+            address_mode_u: bevy::image::ImageAddressMode::Repeat,
+            address_mode_v: bevy::image::ImageAddressMode::Repeat,
+            ..bevy::image::ImageSamplerDescriptor::linear()
+        };
+        sampler.set_anisotropic_filter(16);
+        image.sampler = ImageSampler::Descriptor(sampler);
+    }
+    let mut gain = Vec3::ONE;
+    if let (Some(target), Some(photo)) = (painted, mean_linear(&albedo)) {
+        gain = target / photo.max(Vec3::splat(1e-4));
+        recolour(&mut albedo, gain);
+    }
+    let out = [
+        (albedo, 0, Target::Bc7),
+        (normal, 1, Target::Bc5),
+        (arm, 2, Target::Bc7),
+    ]
+    .map(|(image, map, target)| {
+        let key = source_key(
+            upload.directory,
+            name,
+            MAPS[map],
+            if map == 0 { gain } else { Vec3::ONE },
+        );
+        upload.finish(image, name, MAPS[map], size, key, target)
+    });
+    info!(
+        "Prepared {size}px {name} maps in {:.0} ms",
+        time.elapsed().as_secs_f64() * 1000.0
+    );
+    Some(out)
 }
 
 fn srgb_to_linear(code: u8) -> f32 {

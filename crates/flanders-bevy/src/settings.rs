@@ -108,7 +108,7 @@ const TABS: [(Tab, &str); 7] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Choice {
-    Quality,
+    Preset(Quality),
     Detail(Group),
     Scale(i8),
     Meshlets,
@@ -166,6 +166,11 @@ impl SettingsScreen {
     pub(crate) fn show(&mut self) {
         self.open = true;
         self.notice.clear();
+    }
+
+    pub(crate) fn show_display(&mut self) {
+        self.tab = Tab::Display;
+        self.show();
     }
 
     pub(crate) fn close(&mut self) {
@@ -444,7 +449,7 @@ fn layout(
                     };
                     sheet.spawn(section(Tab::Display)).with_children(|body| {
                         heading(body, &fonts, "Performance");
-                        row(body, &fonts, "Quality preset", "Medium adds photo textures and denser scenery. High and Ultra add adaptive lighting, water reflections and more detail (F10).", &[(Choice::Quality, "")]);
+                        row(body, &fonts, "Quality preset", "Choose a preset. F10 opens Display settings.", &Quality::ALL.map(|preset| (Choice::Preset(preset), preset.name())));
                         row(body, &fonts, "Render scale", "Changes the 3D resolution. Interface and text stay at the window resolution.", &[(Choice::Scale(-1), "−"), (Choice::Scale(0), ""), (Choice::Scale(1), "+")]);
                         for group in Group::ALL {
                             row(body, &fonts, group.label(), "", &[(Choice::Detail(group), "")]);
@@ -597,7 +602,8 @@ fn press(
     mut commands: Commands,
     mut screen: ResMut<SettingsScreen>,
     mut prefs: ResMut<Prefs>,
-    mut quality: ResMut<Quality>,
+    quality: Res<Quality>,
+    mut transition: ResMut<crate::graphics::QualityTransition>,
     mut render: ResMut<RendererOptions>,
     graphics: Res<Graphics>,
     sound: Option<ResMut<crate::audio::Sound>>,
@@ -611,7 +617,7 @@ fn press(
     tabs: Query<(&TabButton, &Interaction), Changed<Interaction>>,
     choices: Query<(&ChoiceButton, &Interaction), Changed<Interaction>>,
 ) {
-    if !screen.open {
+    if !screen.open || transition.active() {
         return;
     }
     if keys.just_pressed(KeyCode::Escape) || done.iter().any(|i| *i == Interaction::Pressed) {
@@ -634,14 +640,13 @@ fn press(
             { ((value + f32::from(delta) * by) / by).round() * by }.clamp(low, high)
         };
         match choice.0 {
-            Choice::Quality => {
+            Choice::Preset(preset) => {
                 if graphics.software {
                     screen.notice = "Software rendering stays on Low.".into();
                 } else {
-                    *quality = quality.next();
-                    crate::graphics::save(*quality);
-                    render.use_preset();
-                    renderer_options::persist(&mut commands);
+                    if preset != *quality || render.custom() {
+                        transition.request(preset, true);
+                    }
                 }
             }
             Choice::Detail(group) if !graphics.software => {
@@ -664,8 +669,7 @@ fn press(
             Choice::RayLighting => {
                 render.ray_lighting = !render.ray_lighting;
                 if render.ray_lighting {
-                    *quality = Quality::Ultra;
-                    crate::graphics::save(*quality);
+                    transition.request(Quality::Ultra, false);
                 }
                 renderer_options::persist(&mut commands);
             }
@@ -852,8 +856,13 @@ fn refresh(
     >,
     mut values: Query<(&ChoiceValue, &mut Text), Without<Notice>>,
     mut buttons: Query<
-        (&Interaction, &mut BackgroundColor),
-        (With<ChoiceButton>, Without<TabButton>),
+        (
+            &ChoiceButton,
+            &Interaction,
+            &mut BackgroundColor,
+            &mut BorderColor,
+        ),
+        Without<TabButton>,
     >,
     mut notice: Query<&mut Text, (With<Notice>, Without<ChoiceValue>)>,
 ) {
@@ -898,22 +907,28 @@ fn refresh(
             *border = BorderColor::all(edge);
         }
     }
-    for (interaction, mut background) in &mut buttons {
-        background.0 = if *interaction == Interaction::None {
-            BUTTON
-        } else {
+    for (button, interaction, mut background, mut border) in &mut buttons {
+        let selected =
+            matches!(button.0, Choice::Preset(preset) if preset == *quality && !render.custom());
+        background.0 = if selected || *interaction != Interaction::None {
             BUTTON_HOVER
+        } else {
+            BUTTON
         };
+        *border = BorderColor::all(if selected { PAPER_INK } else { PAPER_EDGE });
     }
     let on_off = |on: bool| if on { "On" } else { "Off" }.to_string();
     for (value, mut text) in &mut values {
         let next = match value.0 {
-            Choice::Quality => if render.custom() {
-                "Custom"
-            } else {
-                quality.name()
-            }
-            .to_string(),
+            Choice::Preset(preset) => format!(
+                "{}{}",
+                if preset == *quality && !render.custom() {
+                    "✓ "
+                } else {
+                    ""
+                },
+                preset.name()
+            ),
             Choice::Detail(group) => render.level(*quality, group).name().to_string(),
             Choice::Scale(0) => format!("{}%", render.scale()),
             Choice::Scale(_) => continue,
