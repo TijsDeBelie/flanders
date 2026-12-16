@@ -22,6 +22,10 @@ pub(crate) struct BattleControls {
 }
 
 impl BattleControls {
+    pub(crate) fn waiting_for_point(&self) -> bool {
+        self.point.is_some()
+    }
+
     /// Opens the command screen (the start panel `battle`, for captures).
     pub(crate) fn open_screen(&mut self) {
         self.screen = true;

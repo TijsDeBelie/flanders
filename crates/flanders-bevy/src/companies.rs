@@ -324,6 +324,24 @@ pub(crate) struct CompanyControl {
 }
 
 impl CompanyControl {
+    pub(crate) fn waiting_for_point(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn select_in_rectangle(
+        &mut self,
+        bounds: Rect,
+        project: impl Fn(Vec2) -> Option<Vec2>,
+        add: bool,
+    ) {
+        let ids: Vec<_> = self.cos.iter()
+            .filter(|company| company.side == self.side && company.alive > 0)
+            .filter(|company| project(company.at).is_some_and(|point| bounds.contains(point)))
+            .map(|company| company.id)
+            .collect();
+        self.select(&ids, add);
+    }
+
     /// Whether a right-drag should draw a line rather than turn the camera.
     pub(crate) fn wants_right(&self) -> bool {
         !self.selected.is_empty()

@@ -1,0 +1,169 @@
+use bevy::{input::InputSystems, prelude::*, ui::FocusPolicy};
+
+use crate::{
+    battle_controls::{BattleControls, BattleInput},
+    companies::CompanyControl,
+    confirm::Confirm,
+    construction::{ConstructionInput, ConstructionMenu},
+    help::HelpState,
+    intro::Intro,
+    menu::GameMenu,
+    scene::WorldScene,
+    session::Session,
+    settings::SettingsScreen,
+};
+
+const DRAG_DISTANCE: f32 = 8.0;
+
+pub(crate) struct SelectionBoxPlugin;
+
+impl Plugin for SelectionBoxPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, layout).add_systems(
+            PreUpdate,
+            input
+                .after(InputSystems)
+                .after(ConstructionInput)
+                .after(BattleInput)
+                .run_if(crate::close_camera::strategy_controls),
+        );
+    }
+}
+
+#[derive(Component)]
+struct SelectionBox;
+
+#[derive(Default)]
+struct PointerGesture {
+    left: Option<Vec2>,
+    right: Option<Vec2>,
+    right_dragged: bool,
+}
+
+fn layout(mut commands: Commands) {
+    commands.spawn((
+        SelectionBox,
+        FocusPolicy::Pass,
+        GlobalZIndex(12),
+        BackgroundColor(Color::srgba_u8(232, 199, 110, 30)),
+        BorderColor::all(Color::srgba_u8(232, 199, 110, 225)),
+        Node {
+            display: Display::None,
+            position_type: PositionType::Absolute,
+            border: UiRect::all(Val::Px(1.0)),
+            ..default()
+        },
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Single<&Window>,
+    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+    scene: Res<WorldScene>,
+    help: Res<HelpState>,
+    intro: Res<Intro>,
+    settings: Res<SettingsScreen>,
+    game_menu: Res<GameMenu>,
+    confirm: Res<Confirm>,
+    mut menu: ResMut<ConstructionMenu>,
+    session: Option<NonSendMut<Session>>,
+    battle: Res<BattleControls>,
+    mut companies: ResMut<CompanyControl>,
+    mut selection: Single<&mut Node, With<SelectionBox>>,
+    mut gesture: Local<PointerGesture>,
+) {
+    let (Some(mut session), Some(cursor)) = (session, window.cursor_position()) else {
+        *gesture = PointerGesture::default();
+        selection.display = Display::None;
+        return;
+    };
+    if !window.focused || intro.is_open() || settings.is_open()
+        || game_menu.is_open() || confirm.is_open() || help.captures_input()
+        || menu.captures_input() || session.is_placing() || keys.just_pressed(KeyCode::Escape)
+    {
+        *gesture = PointerGesture::default();
+        selection.display = Display::None;
+        return;
+    }
+    let in_battle = session.world().battle_active();
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let control = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let origin = scene.ground().origin();
+    let project = |position: Vec2, lift: f32| {
+        let local = position - origin;
+        let y = scene.ground().height(local).unwrap_or_default().max(0.0) + lift;
+        camera.0.world_to_viewport(camera.1, Vec3::new(local.x, y, local.y)).ok()
+    };
+
+    if mouse.just_pressed(MouseButton::Left)
+        && !battle.consumed_click && !battle.waiting_for_point() && !companies.waiting_for_point()
+        && (!shift || in_battle)
+    {
+        gesture.left = Some(cursor);
+    }
+    if let Some(start) = gesture.left {
+        let bounds = Rect::from_corners(start, cursor);
+        let moved = start.distance(cursor) >= DRAG_DISTANCE;
+        if mouse.pressed(MouseButton::Left) && moved {
+            selection.display = Display::Flex;
+            selection.left = Val::Px(bounds.min.x);
+            selection.top = Val::Px(bounds.min.y);
+            selection.width = Val::Px(bounds.width());
+            selection.height = Val::Px(bounds.height());
+        } else if !mouse.pressed(MouseButton::Left) {
+            gesture.left = None;
+            selection.display = Display::None;
+            if in_battle {
+                if moved {
+                    companies.select_in_rectangle(bounds, |at| project(at, 1.5), control || shift);
+                }
+            } else {
+                let world = session.world();
+                let screen_armies = world.det_flat().chunks_exact(17).zip(world.det_ally_flat())
+                    .filter(|(_, ally)| *ally == 0)
+                    .filter_map(|(army, _)| {
+                        let at = project(Vec2::new(army[1], army[2]), 1.5)?;
+                        Some((army[0] as u32, at))
+                    })
+                    .collect::<Vec<_>>();
+                if moved {
+                    let ids: Vec<_> = screen_armies.iter().filter(|(_, at)| bounds.contains(*at))
+                        .map(|(id, _)| *id).collect();
+                    menu.select_armies(&mut session, &ids, control, false);
+                } else if let Some((id, _)) = screen_armies.into_iter()
+                    .map(|(id, at)| (id, at.distance_squared(cursor)))
+                    .filter(|(_, distance)| *distance <= 17.0_f32.powi(2))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                {
+                    menu.select_armies(&mut session, &[id], control, true);
+                }
+            }
+        }
+    }
+
+    if in_battle || menu.army_selection().next().is_none() {
+        gesture.right = None;
+        return;
+    }
+    if mouse.just_pressed(MouseButton::Right) {
+        gesture.right = Some(cursor);
+        gesture.right_dragged = false;
+    }
+    if let Some(start) = gesture.right {
+        gesture.right_dragged |= cursor.distance(start) >= DRAG_DISTANCE;
+    }
+    if mouse.just_released(MouseButton::Right)
+        && gesture.right.take().is_some() && !gesture.right_dragged
+        && let Ok(ray) = camera.0.viewport_to_world(camera.1, cursor)
+        && let Some(at) = scene.ground().pick(ray)
+    {
+        if control {
+            menu.march_preserving_spacing(&mut session, at + origin);
+        } else {
+            menu.order_march(&mut session, at + origin);
+        }
+    }
+}

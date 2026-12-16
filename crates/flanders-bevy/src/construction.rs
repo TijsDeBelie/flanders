@@ -202,7 +202,23 @@ impl ConstructionMenu {
     }
 
     pub(crate) fn order_march(&mut self, session: &mut Session, at: Vec2) {
-        self.army.apply(session, ArmyAction::March(at));
+        self.army.march_group(session, at, false);
+    }
+
+    pub(crate) fn army_selection(&self) -> impl Iterator<Item = u32> + '_ {
+        self.army.selection()
+    }
+
+    pub(crate) fn select_armies(&mut self, session: &mut Session, ids: &[u32], add: bool, toggle: bool) {
+        self.army.select(ids, add, toggle);
+        if self.army.selected.is_some() {
+            session.clear_building_selection();
+            self.show(Pane::Military, session);
+        }
+    }
+
+    pub(crate) fn march_preserving_spacing(&mut self, session: &mut Session, at: Vec2) {
+        self.army.march_group(session, at, true);
     }
 
     fn close_panels(&mut self) {

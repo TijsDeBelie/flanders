@@ -88,6 +88,7 @@ pub(super) struct ArmyMenu {
     studies: Vec<Study>,
     pub(super) open: bool,
     pub(super) selected: Option<u32>,
+    additional: Vec<u32>,
     pub(super) notice: &'static str,
     /// The muster box's counts per kind.
     pub(super) muster: [u32; 8],
@@ -107,6 +108,7 @@ impl ArmyMenu {
             studies,
             open: false,
             selected: None,
+            additional: Vec::new(),
             notice: "",
             muster: [0; 8],
             split: [0; 6],
@@ -121,7 +123,50 @@ impl ArmyMenu {
             .find(|id| self.selected.is_none_or(|old| *id > old))
             .or_else(|| armies.first().copied());
         self.notice = "";
+        self.additional.clear();
         self.split = [0; 6];
+    }
+
+    pub(super) fn selection(&self) -> impl Iterator<Item = u32> + '_ {
+        self.selected.into_iter().chain(self.additional.iter().copied())
+    }
+
+    pub(super) fn select(&mut self, ids: &[u32], add: bool, toggle: bool) {
+        let mut group: Vec<_> = if add { self.selection().collect() } else { Vec::new() };
+        for &id in ids {
+            if let Some(position) = group.iter().position(|&selected| selected == id) {
+                if toggle {
+                    group.remove(position);
+                }
+            } else {
+                group.push(id);
+            }
+        }
+        self.selected = group.first().copied();
+        self.additional = group.into_iter().skip(1).collect();
+        self.notice = "";
+        self.split = [0; 6];
+    }
+
+    pub(super) fn march_group(&mut self, session: &mut Session, at: Vec2, keep_spacing: bool) {
+        let positions = session.world().det_flat();
+        let armies: Vec<_> = self.selection().filter_map(|id| {
+            let row = positions.chunks_exact(17).find(|row| row[0] as u32 == id)?;
+            Some((id, Vec2::new(row[1], row[2])))
+        }).collect();
+        if armies.len() <= 1 {
+            self.apply(session, ArmyAction::March(at));
+            return;
+        }
+        let centre = armies.iter().map(|(_, position)| *position).sum::<Vec2>() / armies.len() as f32;
+        for (index, (id, position)) in armies.iter().copied().enumerate() {
+            let offset = if keep_spacing {
+                position - centre
+            } else {
+                Vec2::new((index as f32 - (armies.len() - 1) as f32 * 0.5) * 7.0, 0.0)
+            };
+            self.notice = session.apply_army_order(ArmyAction::March(at + offset), Some(id)).0;
+        }
     }
 
     /// Every study of the village for the Library's page (main.ts `libraryHtml`).
@@ -159,9 +204,8 @@ impl ArmyMenu {
                 return;
             }
             ArmyAction::Pick(row) => {
-                self.selected = home_armies(session.world()).get(usize::from(row)).copied();
-                self.notice = "";
-                self.split = [0; 6];
+                let selected = home_armies(session.world()).get(usize::from(row)).copied();
+                self.select(selected.as_slice(), false, false);
                 return;
             }
             ArmyAction::SplitStep(kind, delta) => {
@@ -194,10 +238,18 @@ impl ArmyMenu {
         if matches!(order, ArmyAction::SplitOff(_)) {
             self.split = [0; 6];
         }
+        if matches!(order, ArmyAction::Recall | ArmyAction::Halt) && !self.additional.is_empty() {
+            let ids: Vec<_> = self.selection().collect();
+            for id in ids {
+                self.notice = session.apply_army_order(order, Some(id)).0;
+            }
+            return;
+        }
         let (notice, formed) = session.apply_army_order(order, self.selected);
         self.notice = notice;
         if formed.is_some() {
             self.selected = formed;
+            self.additional.clear();
             self.muster = [0; 8];
         }
     }
@@ -410,7 +462,7 @@ pub(super) fn layout(
                     });
                 muted(
                     field,
-                    "Click an army's banner (or press Tab) to select it, then Shift-click the ground to march. Armies walk round buildings, fell trees in their way and bridge or ferry over water.",
+                    "Click an army or press Tab to select it. Drag a box to select several. Right-click the ground to march, or Ctrl+right-click to keep their spacing. Shift-click also marches.",
                 );
                 field
                     .spawn(Node { flex_direction: FlexDirection::Column, ..default() })
@@ -611,7 +663,7 @@ pub(super) fn layout(
         });
 }
 
-type ViewState = (u64, bool, Option<u32>, &'static str);
+type ViewState = (u64, bool, Vec<u32>, &'static str);
 
 #[allow(clippy::type_complexity)]
 pub(super) fn update(
@@ -631,8 +683,8 @@ pub(super) fn update(
         return;
     };
     let army = &menu.army;
-    let state = (session.revision(), army.open, army.selected, army.notice);
-    if *previous == Some(state) {
+    let state = (session.revision(), army.open, army.selection().collect(), army.notice);
+    if previous.as_ref() == Some(&state) {
         return;
     }
     *previous = Some(state);
@@ -683,8 +735,10 @@ pub(super) fn update(
     }
     let active = home_armies(world);
     let selected = army.selected.filter(|id| active.contains(id));
+    let selected_count = army.selection().filter(|id| active.contains(id)).count();
     let summary = match (active.len(), selected) {
         (0, _) => "No field armies yet. Muster one below.".to_string(),
+        (count, _) if selected_count > 1 => format!("{count} in the field · {selected_count} selected"),
         (count, Some(id)) => format!("{count} in the field · army {id} selected"),
         (count, None) => format!("{count} in the field · none selected (Next army)"),
     };
@@ -727,15 +781,15 @@ pub(super) fn update_details(
             Without<SplitCount>,
         ),
     >,
-    mut previous: Local<Option<(u64, Option<u32>, [u32; 8], [u32; 6])>>,
+    mut previous: Local<Option<(u64, Vec<u32>, [u32; 8], [u32; 6])>>,
 ) {
     let Some(session) = session else { return };
     let army = &menu.army;
     if !army.open {
         return;
     }
-    let state = (session.revision(), army.selected, army.muster, army.split);
-    if *previous == Some(state) {
+    let state = (session.revision(), army.selection().collect(), army.muster, army.split);
+    if previous.as_ref() == Some(&state) {
         return;
     }
     *previous = Some(state);
@@ -808,7 +862,7 @@ pub(super) fn update_details(
                 .collect::<Vec<_>>()
                 .join(", ");
             let id = d[0] as u32;
-            let mark = if army.selected == Some(id) {
+            let mark = if army.selection().any(|selected| selected == id) {
                 "▶ "
             } else {
                 ""

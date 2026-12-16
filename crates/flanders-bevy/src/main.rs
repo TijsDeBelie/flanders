@@ -58,6 +58,7 @@ mod royal_siege;
 mod ruins;
 mod scatter;
 mod scene;
+mod selection_box;
 mod session;
 mod settings;
 mod ships;
@@ -744,6 +745,7 @@ fn run() -> Result<(), String> {
             (
                 battle_controls::BattleControlsPlugin,
                 companies::CompaniesPlugin,
+                selection_box::SelectionBoxPlugin,
             ),
             projectiles::ProjectilePlugin,
             help::HelpPlugin,

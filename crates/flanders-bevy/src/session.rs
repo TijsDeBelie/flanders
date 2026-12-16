@@ -692,6 +692,16 @@ impl Session {
         self.build.is_some() || self.brush.is_some() || self.selected.is_some()
     }
 
+    pub(crate) fn is_placing(&self) -> bool {
+        self.build.is_some() || self.brush.is_some() || self.rally_pick.is_some()
+    }
+
+    pub(crate) fn clear_building_selection(&mut self) {
+        self.selected = None;
+        self.ruin = None;
+        self.building_notice = "";
+    }
+
     /// Saves the village now. False when it has no save file.
     pub(crate) fn save_now(&mut self) -> bool {
         if self.save.is_none() {
