@@ -4482,7 +4482,42 @@ export function buildStoneRuin(kit: BuildingParts) {
 
 // Park: gravel paths, trees, benches and a fountain.
 const park: Model = b => {
-  if (b.nativeParts) { plantedCourt(b); return; }
+  if (b.nativeParts) {
+    plantedCourt(b);
+    const m = M(), art = landmarkMats(), tier = b.t;
+    for (const sign of [-1, 1]) {
+      const x = sign * 2.64, z = 1.70;
+      for (const edge of [-1, 1]) {
+        b.box(.119, .106, 2.86, art.limestone, x + edge * .666, .327, z);
+        b.box(1.235, .107, .119, art.limestone, x, .327, z + edge * 1.37);
+      }
+      for (let i = 0; i < 7; i++) {
+        b.underplant(x + sign * .45, .343, z - 1.10 + i * .355, .156,
+          .20 + (i % 3) * .044, 113 + sign * i, [0x9086b4, 0xd5ccab, 0xb48773][i % 3]);
+      }
+      b.yew(sign * 3.42, -2.22, 532 + sign, .675 + tier * .067);
+      for (let i = 0; i < 5; i++) {
+        const along = -1.65 + i * .43;
+        const spread = 3.76 + .061 * Math.sin(i * 5.26);
+        b.underplant(sign * spread, .097, along, .251, .252 + .105 * (i % 3), 912 + sign * i, 0xa39ab8);
+        b.rubble(sign * (spread + .19), .061, along + .11, .26, .129, .247, 514 + i + sign);
+      }
+      const benchX = sign * 1.69, benchZ = 2.72;
+      for (const dx of [-.40, .40]) {
+        b.box(.076, .43, .082, m.castmetal, benchX + dx, .568, benchZ + .177).rotation.x = .085;
+        b.box(.083, .064, .344, m.darkwood, benchX + dx, .708, benchZ + .009);
+      }
+      for (const y of [.759, .899]) b.box(.988, .097, .087, m.wood, benchX, y, benchZ + .181);
+      if (tier >= 1) {
+        b.ivy({
+          width: .43, height: 2.32,
+          at: (s, h) => [sign * 2.70 - .215 + s, h + .12, -1.27],
+          out: () => [0, 1],
+        }, tier * 4.1 + sign * 1.8);
+      }
+    }
+    return;
+  }
   const t = b.t, m = M(), pale = new THREE.MeshStandardMaterial({ color: 0xcfc3a4, roughness: 1 });
   b.cyl(4.6, 4.8, 0.06, groundMaterial(0x6f9a4a), 0, 0, 0, 24);
   b.box(8.6, 0.08, 1.1, pale, 0, 0.04, 0); b.box(1.1, 0.08, 8.6, pale, 0, 0.04, 0);
