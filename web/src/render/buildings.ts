@@ -2859,19 +2859,65 @@ function hallWall(b: B, t: number, r: number) {
   for (const sx of [-1, 1]) { const a = Math.PI / 2 + sx * (gap + 0.04); b.cyl(0.22, 0.26, [2.9, 3.2, 2.0][t], m.darkwood, Math.cos(a) * r, 0, Math.sin(a) * r, 8); b.sphere(0.2, m.iron, Math.cos(a) * r, [2.9, 3.2, 2.0][t] + 0.15, Math.sin(a) * r); }
 }
 
+function nativeGuildHall(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const w = tier === 0 ? 9 : 9.4, d = tier === 0 ? 5.4 : 5.6;
+  const h = tier === 0 ? 3 : 3.6, face = d / 2, material = tier === 0 ? m.wood : m.plaster;
+  const openings = [-.34, -.167, .167, .34].map(part => part * w);
+  b.box(w + .223, .211, d + .195, m.darkstone, 0, -.107, 0);
+  b.box(w, .071, d, m.wood, 0, .023, -.014);
+  b.box(w, h, .215, material, 0, .081, -face + .069);
+  b.piercedWall(w, h, .268, material, 0, .081, face - .092,
+    [[0, 0, 1.49, 2.26 + .131 * tier], ...openings.map(x => [x, 1.167, .765, 1.010] as const)]);
+  for (const sign of [-1, 1]) {
+    b.box(.227, h, d - .187, material, sign * w * .50, .081, 0);
+    for (const x of [sign * .82, sign * w * .242, sign * w * .492]) {
+      b.rubble(x, -.036, face + .028, .348, .211, .317, 812 + x);
+      b.box(.211, h - .11, .219, m.darkwood, x, .172, face + .009);
+    }
+    b.brace(sign * .82, h - .672, sign * 1.35, h -.086, face + .109, .112, m.wood);
+    b.brace(sign * w * .24, .225, sign * w * .304, .981, face + .104, .134, m.darkwood);
+    b.box(.19, .152, d + .11, m.darkwood, sign * w * .50, h -.113, -.006);
+  }
+  for (const x of openings) {
+    b.window(x, 1.754, face - .055, 0, .725, .978);
+    if (tier === 1) b.shutters(x, 1.744, face + .074, m.shutterBlue, 0, .498);
+  }
+  b.box(w + .137, .188, .22, m.darkwood, 0, h -.103, face + .031);
+  b.box(1.43, 2.22 + .105 * tier, .127, m.door, 0, .079, face + .05);
+  b.box(1.84, .131, .417, m.stone, 0, -.013, face + .211);
+  b.box(1.88, .159, .25, m.darkwood, 0, 2.293 + .13 * tier, face + .048);
+  b.pitchedCover(w, d, tier === 0 ? 3.2 : 3.1, 0, h + .076, 0, tier === 0 ? .66 : .62,
+    tier === 0 ? 'thatch' : 'tile', material);
+  const az = face + .58;
+  for (const sign of [-1, 1]) {
+    const x = sign * 2.13;
+    b.table(x, az - .034, 1.12, .356, .437);
+    b.cyl(.224, .155, .307, m.clay, sign * 3.13, .021, az, 16);
+    b.underplant(sign * 3.13, .31, az, .249, .383, 911 + sign, 0xb5a497, false);
+  }
+  b.box(2.21, .061, 1.87, art.gravel, 0, -.025, az + .749);
+}
+
 const townhall: Model = b => {
   const t = b.t, m = M();
   if (t === 0) {
-    b.room(9, 3, 5.4, m.wood, 0, 0, 0, 1.4, 2.2); b.gable(9, 5.4, 3.2, m.thatch, 0, 3, 0, 0.8);
-    b.box(1.4, 2.2, 0.15, m.door, 0, 0, 2.75); for (const x of [-3, -1.5, 1.5, 3]) b.window(x, 1.8, 2.75);
+    if (b.nativeParts) nativeGuildHall(b);
+    else {
+      b.room(9, 3, 5.4, m.wood, 0, 0, 0, 1.4, 2.2); b.gable(9, 5.4, 3.2, m.thatch, 0, 3, 0, 0.8);
+      b.box(1.4, 2.2, 0.15, m.door, 0, 0, 2.75); for (const x of [-3, -1.5, 1.5, 3]) b.window(x, 1.8, 2.75);
+    }
     b.smoke.push(new THREE.Vector3(2.5, 6.2, -0.5)); b.smoke.push(new THREE.Vector3(-2.5, 6.2, -0.5));
     hallWall(b, 0, 7.0);
     for (const x of [-5.3, 5.3]) b.cyl(0.7, 0.8, 0.9, m.hay, x * 0.85, 0, -3.8, 10);
     b.flag(-2.8, 6.05, 0, 3.3, 2.3);
   } else if (t === 1) {
-    b.room(9.4, 3.6, 5.6, m.timber, 0, 0, 0, 1.4, 2.3); b.box(9.5, 0.25, 5.7, m.darkwood, 0, 3.4, 0); b.joists(9.4, 3.2, 2.95, 9, 1); b.joists(9.4, 3.2, 2.95, 9, -1); b.gable(9.4, 5.6, 3.1, m.tile, 0, 3.6, 0, 0.7);
+    if (b.nativeParts) nativeGuildHall(b);
+    else {
+      b.room(9.4, 3.6, 5.6, m.timber, 0, 0, 0, 1.4, 2.3); b.box(9.5, 0.25, 5.7, m.darkwood, 0, 3.4, 0); b.joists(9.4, 3.2, 2.95, 9, 1); b.joists(9.4, 3.2, 2.95, 9, -1); b.gable(9.4, 5.6, 3.1, m.tile, 0, 3.6, 0, 0.7);
+      b.box(1.4, 2.3, 0.15, m.door, 0, 0, 2.85); for (const x of [-3.2, -1.6, 1.6]) { b.window(x, 2.0, 2.88); b.shutters(x, 2.0, 2.9, m.shutterBlue, 0, 0.5); }
+    }
     b.box(4, 3.1, 4.6, m.timber, 3.8, 0, 4.4); b.gable(4.6, 4, 2.4, m.tile, 3.8, 3.1, 4.4, 0.5);
-    b.box(1.4, 2.3, 0.15, m.door, 0, 0, 2.85); for (const x of [-3.2, -1.6, 1.6]) { b.window(x, 2.0, 2.88); b.shutters(x, 2.0, 2.9, m.shutterBlue, 0, 0.5); }
     b.cyl(1.3, 1.4, 5.8, m.stone, -4.2, 0, 2.8, 14); b.cone(1.7, 2.7, m.slate, -4.2, 5.8, 2.8, 14);
     b.chimney(2.4, 5.6, -1.2, 1.6); b.flag(-4.2, 8.5, 2.8, 2.8, 2.3);
     hallWall(b, 1, 9.2);
@@ -2905,7 +2951,8 @@ const townhall: Model = b => {
     }
     b.box(11.2, 0.5, 1.2, m.stoneMat, 0, 3.6, 2.5); b.box(11.2, 0.3, 1.3, m.stoneMat, 0, 0.4, 2.55).visible = false;
     for (let i = 0; i < 6; i++) { const x = -3.75 + i * 1.5; b.window(x, 2.4, 2.35, 0, 0.7, 1.5); b.window(x, 4.6, 2.43, 0, 0.55, 1.0); }
-    b.gable(11, 5.4, 2.8, m.slate, 0, 5.6, -0.3, 0.45);
+    if (b.nativeParts) b.pitchedCover(11, 5.4, 2.8, 0, 5.6, -.3, .42, 'shingle', m.flemish);
+    else b.gable(11, 5.4, 2.8, m.slate, 0, 5.6, -0.3, 0.45);
     for (const sx of [-1, 1]) b.stepGable(5.4, 0.6, 5.6, sx * 5.4, m.flemish, 4, -0.3, 'x');
     // belfry
     b.box(3.2, 6.8, 3.2, m.flemish, 0, 4.0, -0.3); b.box(3.5, 0.4, 3.5, m.stoneMat, 0, 10.8, -0.3);
@@ -2963,16 +3010,36 @@ const townhall: Model = b => {
     // the gatehouse: two big towers, a dark passage under a heavy lintel, a portcullis
     for (const sx of [-1, 1]) round(sx * 3.7, Z + 0.4, 2.1, wh + 4.6, 3.4);
     b.box(5.4, 2.6, 2.6, m.darkstone, 0, wh - 1.6, Z + 0.2); merlons(-2.6, Z + 1.4, 2.6, Z + 1.4, wh + 1.0, 1.8);
-    b.box(3.2, 4.0, 0.3, black, 0, 0, Z + 1.55); for (const x of [-1.2, -0.4, 0.4, 1.2]) b.box(0.12, 4.0, 0.2, m.iron, x, 0, Z + 1.7);
+    if (b.nativeParts) {
+      const art = landmarkMats();
+      b.archSpandrel(0, 2.64, Z + 1.08, 1.54, 4.61, 2.18, 1.69, m.stone);
+      b.arcadeArch(0, 2.64, Z + 1.93, 1.48, .48, art.limestone);
+      for (const sign of [-1, 1]) {
+        b.box(.594, 2.66, 1.67, m.stone, sign * 1.824, -.016, Z + 1.08);
+        for (let i = 0; i < 7; i++) b.rubble(sign * 1.64, .375 * i, Z + 1.94,
+          .416, .354, .441, 693 + sign + i);
+      }
+      for (const x of [-1.2, -.8, -.4, 0, .4, .8, 1.2]) b.box(.093, 1.21, .121, m.iron, x, 3.49, Z + 1.71);
+    } else {
+      b.box(3.2, 4.0, 0.3, black, 0, 0, Z + 1.55);
+      for (const x of [-1.2, -0.4, 0.4, 1.2]) b.box(0.12, 4.0, 0.2, m.iron, x, 0, Z + 1.7);
+    }
     // ---- the barbican: two walls run out from the gate to an outer arch, and a plank bridge crosses the ditch in front
     for (const sx of [-1, 1]) { b.box(1.0, wh - 1.0, 5.2, m.stone, sx * 2.7, 0, Z + 3.0); merlons(sx * 2.7, Z + 0.6, sx * 2.7, Z + 5.4, wh - 1.0, 1.9); round(sx * 2.7, Z + 5.4, 1.2, wh + 1.0, 1.8, false); }
     b.box(5.4, 1.5, 1.0, m.darkstone, 0, wh - 2.0, Z + 5.4); leaves(1.6, Z + 5.1, 3.8, 0.3, m.door, [-1.2, 0, 1.2]);
     b.box(3.4, 0.25, 3.4, m.darkwood, 0, 0, Z + 7.3); for (const sx of [-1, 1]) b.box(0.16, 1.0, 3.4, m.darkwood, sx * 1.6, 0, Z + 7.3);
     // ---- the inner screen wall and its gate, between the outer ward and the palace court
     const iz = 2.6;
-    b.box(30, 4.4, 1.0, m.stone, 0, 0, iz); merlons(-15, iz, 15, iz, 4.4, 2.0);
+    if (b.nativeParts) {
+      for (const sign of [-1, 1]) b.box(13.87, 4.4, 1.0, m.stone, sign * 8.071, 0, iz);
+      b.archSpandrel(0, 1.91, iz, 1.10, 2.44, 2.49, 1.01, m.stone);
+      b.arcadeArch(0, 1.91, iz + .534, 1.065, .38);
+    } else b.box(30, 4.4, 1.0, m.stone, 0, 0, iz);
+    merlons(-15, iz, 15, iz, 4.4, 2.0);
     for (const sx of [-1, 1]) { round(sx * 2.4, iz + 0.4, 1.3, 7.2, 2.6); round(sx * 15, iz, 1.7, 7.6, 3.0); }
-    b.box(3.0, 2.8, 1.6, m.darkstone, 0, 3.6, iz); b.box(2.2, 3.0, 0.3, black, 0, 0, iz + 0.6); leaves(1.05, iz + 0.62, 2.8, 0.18, m.door);
+    b.box(3.0, 2.8, 1.6, m.darkstone, 0, 3.6, iz);
+    if (!b.nativeParts) b.box(2.2, 3.0, 0.3, black, 0, 0, iz + 0.6);
+    leaves(1.05, iz + 0.62, 2.8, 0.18, m.door);
     // ---- the palace: great hall pavilion between two wings, a back range, corner pavilions and a donjon behind
     b.box(28, 7, 6, m.stone, 0, 0, -14.2); b.gable(28, 6, 2.6, m.slate, 0, 7, -14.2, 0.5);
     for (const sx of [-1, 1]) { b.box(4.2, 5.6, 12.7, m.stone, sx * 11.9, 0, -4.85); b.gableZ(12.7, 4.2, 2.0, m.slate, sx * 11.9, 5.6, -4.85, 0.45); }
@@ -3004,7 +3071,20 @@ const townhall: Model = b => {
       for (const [w, d, x, z] of [[4.2, 0.4, 0, -1.2], [4.2, 0.4, 0, 1.2], [0.4, 2.0, -2.1, 0], [0.4, 2.0, 2.1, 0]] as const) b.box(w, 0.5, d, hedge, cx + x, Y, cz + z);
       for (let k = 0; k < 4; k++) b.sphere(0.2, new THREE.MeshStandardMaterial({ color: bloom[(k + (sx > 0 ? 1 : 0) + (sz > 0 ? 2 : 0)) % 4], roughness: 0.8 }), cx - 1.0 + (k % 2) * 2.0, Y + 0.3, cz - 0.4 + Math.floor(k / 2) * 0.8);
     }
-    b.cyl(1.5, 1.6, 0.5, m.stone, 0, Y, -2.3, 16); b.cyl(1.2, 1.2, 0.2, m.glass, 0, Y + 0.45, -2.3, 16); b.cyl(0.22, 0.3, 1.5, m.stoneMat, 0, Y, -2.3, 8); b.sphere(0.3, m.stoneMat, 0, Y + 1.6, -2.3);
+    if (b.nativeParts) {
+      stoneBasin(b, 0, Y + .05, -2.3, 1.49, true);
+      for (const sign of [-1, 1]) {
+        b.yew(sign * 8.254, -.881, 588 + sign, 1.27);
+        for (let i = 0; i < 31; i++) {
+          const x = sign * (3.64 + .295 * (i % 12));
+          const z = i < 16 ? .7 + Math.sin(i * 6.85) * .823 : -5.3 + Math.sin(i * 7.19) * .799;
+          b.underplant(x, Y + .134, z, .309 + .041 * (i % 4), .251 + .073 * (i % 5), 514 + i * 7 + sign,
+            bloom[(i + 1) % bloom.length]);
+        }
+      }
+    } else {
+      b.cyl(1.5, 1.6, 0.5, m.stone, 0, Y, -2.3, 16); b.cyl(1.2, 1.2, 0.2, m.glass, 0, Y + 0.45, -2.3, 16); b.cyl(0.22, 0.3, 1.5, m.stoneMat, 0, Y, -2.3, 8); b.sphere(0.3, m.stoneMat, 0, Y + 1.6, -2.3);
+    }
     // ---- the west ward: a chapel with its bell tower, and the granary
     b.box(4.4, 4.6, 9.0, m.stone, -18, 0, -11.5); b.gableZ(9.0, 4.4, 2.4, m.slate, -18, 4.6, -11.5, 0.3);
     for (const z of [-14.5, -11.5, -8.5]) for (const sx of [-1, 1]) b.box(0.1, 2.0, 0.6, m.stained, -18 + sx * 2.22, 1.4, z);
