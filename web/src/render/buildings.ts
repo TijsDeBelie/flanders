@@ -3144,7 +3144,97 @@ const lodge: Model = b => {
 };
 
 // Barracks: a timber drill yard that grows into a stone fortress.
+function nativeBarracks(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const width = 8.2, front = 4.55, back = -3.60;
+  const base = .153, hallZ = -2.57, hallFace = -.932, hallBack = -4.18, high = 2.67 + .69 * tier;
+  const wall = tier >= 2 ? m.stone : tier === 1 ? m.plaster : m.wood;
+  b.box(width, .05, front - back, art.soil, 0, -.048, (front + back) / 2);
+  b.box(2.94, .037, 5.34, art.gravel, 0, -.019, 1.816);
+  b.box(6.26, .242, 3.32, m.darkstone, 0, -.084, hallZ);
+  b.box(6.13, .066, 3.25, m.cobble, 0, base - .04, hallZ);
+  b.box(6.26, high, .237, wall, 0, base, hallBack);
+  b.piercedWall(6.25, high, .239, wall, 0, base, hallFace,
+    [[0, 0, 1.255, 1.929], [-1.912, .855, .603, .814], [1.912, .855, .603, .814]]);
+  for (const sign of [-1, 1]) {
+    const side = sign * 3.05;
+    b.box(.237, high, 3.23, wall, side, base, hallZ);
+    b.window(sign * 1.912, base + 1.262, hallFace + .043, 0, .555, .77);
+    b.box(.192, high + .044, .200, tier >= 2 ? art.limestone : m.darkwood, side, base, hallFace + .064);
+    b.box(.166, 2.076, .188, tier >= 2 ? art.limestone : m.darkwood, sign * .666, base, hallFace + .067);
+  }
+  b.box(1.237, 1.929, .143, m.door, 0, base, hallFace + .031);
+  b.box(1.598, .158, .239, tier >= 2 ? art.limestone : m.darkwood, 0, 2.083, hallFace + .061);
+  b.box(1.492, .121, .358, m.stone, 0, -.013, hallFace + .223);
+  b.pitchedCover(6.29, 3.32, 1.62 + .27 * tier, 0, base + high, hallZ, .381,
+    tier === 0 ? 'thatch' : tier === 1 ? 'tile' : 'shingle', wall);
+
+  const fenceH = 1.38 + tier * .38;
+  for (const side of [-1, 1]) {
+    const x = side * width * .50, span = front - back;
+    if (tier < 2) {
+      for (let i = 0; i < 24; i++) {
+        const z = back + i * span / 23;
+        const h = fenceH + .103 * Math.sin(i * 5.71);
+        b.box(.133, h, span / 23 - .012, i % 4 ? m.wood : m.darkwood, x, .01, z);
+      }
+      for (const y of [.365, fenceH - .249]) b.box(.147, .112, span + .04, m.darkwood, x, y, (front + back) / 2);
+    } else {
+      b.box(.379, fenceH, span, m.stone, x, -.025, (front + back) / 2);
+      for (let i = 0; i < 11; i++) {
+        const z = back + (i + .5) * span / 11;
+        b.box(.484, .133, span / 11 - .013, m.darkstone, x, fenceH - .068, z);
+        if (tier >= 3 && i % 2 === 0) b.box(.493, .375, .432, m.stone, x, fenceH + .044, z);
+      }
+    }
+    b.box(1.55, fenceH, .173, tier >= 2 ? m.stone : m.wood, side * 3.34, -.021, front);
+    b.rubble(side * 1.507, -.034, front, .436, .210, .422, 680 + side);
+    b.box(.274, fenceH + .263, .276, tier >= 2 ? m.darkstone : m.darkwood, side * 1.507, .133, front);
+    b.pyramid(.345, .345, .127, tier >= 2 ? art.limestone : m.wood, side * 1.507, fenceH + .386, front);
+  }
+  for (const x of [-3.61, -2.31]) b.box(.121, 1.407, .121, m.darkwood, x, -.014, 1.249);
+  b.box(1.48, .091, .124, m.darkwood, -2.96, 1.19, 1.247);
+  for (let i = 0; i < 6; i++) {
+    b.cyl(.034, .032, 1.47 + .058 * (i % 3), m.wood, -3.47 + .199 * i, .044, 1.301, 8).rotation.x = .096;
+    b.cone(.041, .174, m.iron, -3.47 + .199 * i, 1.514 + .058 * (i % 3), 1.37, 7);
+  }
+  for (const x of [2.41, 3.22]) {
+    b.box(.094, 1.59, .094, m.wood, x, .012, 2.105);
+    const target = b.cyl(.331, .321, .122, m.hay, x, 0, 2.099, 23);
+    target.rotation.x = Math.PI / 2;
+    target.position.y = 1.205;
+    const bull = b.cyl(.109, .109, .017, m.shutterRed, x, 0, 2.163, 16);
+    bull.rotation.x = Math.PI / 2;
+    bull.position.y = 1.205;
+    b.brace(x - .241, .103, x, .596, 2.093, .074, m.darkwood);
+  }
+  if (tier >= 2) for (const sign of [-1, 1]) {
+    const x = sign * 4.05, z = -3.50;
+    b.cyl(.94, 1.082, 4.57, m.stone, x, -.052, z, 23);
+    b.cyl(1.095, 1.032, .207, m.darkstone, x, 4.412, z, 22);
+    b.cone(1.21, 1.869 + .249 * (tier - 2), m.slate, x, 4.589, z, 21);
+    b.window(x, 3.21, z + .911, 0, .273, .593);
+  }
+  if (tier === 3) {
+    const towerZ = -2.626, top = high + 3.29;
+    b.box(2.19, 2.26, 2.20, m.stone, 0, top - 2.26, towerZ);
+    b.window(0, top - .782, towerZ + 1.104, 0, .341, .682);
+    b.box(2.43, .143, 2.44, art.limestone, 0, top - .076, towerZ);
+    const parapet = new THREE.Group(), world = b.g;
+    parapet.position.z = towerZ;
+    world.add(parapet);
+    b.g = parapet;
+    b.battlements(2.39, 2.39, top + .059, m.stone, .372, 4);
+    b.g = world;
+    b.flag(0, top + .19, towerZ, 1.48, .98);
+  }
+  b.flag(-3.77, .063, 4.48, 3.44 + .34 * tier, 1.14);
+  if (tier >= 1) b.chimney(2.21, high + 1.26, hallZ -.49, 1.23, m.stone);
+  b.tileSurface(m.stone, 1.51, 1.70);
+}
+
 const barracks: Model = b => {
+  if (b.nativeParts) { nativeBarracks(b); return; }
   const t = b.t, m = M(), W = 8.2;
   const wall = t >= 2 ? m.stone : t >= 1 ? m.timber : m.wood;
   // drill yard with weapon racks and straw dummies
