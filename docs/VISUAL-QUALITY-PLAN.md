@@ -453,6 +453,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Fishing Hut.** Recessed doors and windows on the bank, pegged jetty planks and mooring posts, a rowboat and framed fish and net racks.
 - **Storehouse.** Open loading doors, braced crates, a recessed warehouse floor and a timber hoist clear of the eaves.
 - **Market.** Sagging striped canvas, braced timber stalls and crates of produce around a clear central aisle.
+- **Watermill.** Recessed windows and entrance, a furnished millstone, a double-rimmed paddle wheel and a timber flume with a visible water channel.
 
 ## 16. Decisions made
 

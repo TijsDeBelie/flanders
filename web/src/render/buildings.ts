@@ -3756,23 +3756,78 @@ const market: Model = b => {
 const waterwheel: Model = b => {
   const t = b.t, m = M(), W = 4.2 + t * 0.5, D = 3.6, h = 2.5 + t * 0.4, wm = t >= 2 ? m.stone : t >= 1 ? m.timber : m.wood;
   // the stone footing only covers the land side: from behind the house to the bank (FOOT, as the core's WHEEL_FOOT); the wheel hangs beyond it over the water
-  const FOOT = 3.2, back = -(W / 2 + 0.2), footing = b.box(FOOT - back, 0.4, D + 0.4, m.stone, (FOOT + back) / 2, -0.1, 0); footing.name = 'footing'; b.box(W, h, D, wm, 0, 0.3, 0); b.gable(W, D, 1.6 + t * 0.3, t >= 1 ? m.tile : m.thatch, 0, h + 0.3, 0, 0.5);
-  b.box(0.9, 1.6, 0.14, m.door, 0, 0.3, D / 2 + 0.03); b.window(W * 0.28, 1.6, D / 2 + 0.02); b.chimney(-W * 0.3, h + 1.2, -0.4, 1.2);
+  const FOOT = 3.2, back = -(W / 2 + 0.2), footing = b.box(FOOT - back, 0.4, D + 0.4, m.stone, (FOOT + back) / 2, -0.1, 0);
+  footing.name = 'footing';
+  if (b.nativeParts) {
+    const face = D / 2, shell = t >= 2 ? m.stone : t === 1 ? m.plaster : m.wood;
+    b.piercedWall(W, h, .226, shell, 0, .30, face - .061,
+      [[0, 0, .965, 1.70], [-W * .286, .871, .591, .719], [W * .286, .871, .591, .719]]);
+    b.box(W, h, .223, shell, 0, .30, -face + .069);
+    for (const sign of [-1, 1]) {
+      b.box(.227, h, D - .251, shell, sign * W / 2, .30, 0);
+      b.box(.14, h + .027, .18, m.darkwood, sign * W * .485, .30, face + .023);
+      b.window(sign * W * .286, 1.53, face - .005, 0, .57, .69);
+      if (t <= 1) b.brace(sign * W * .47, .439, sign * W * .206, 1.12, face + .063, .105, m.darkwood);
+    }
+    b.box(W, .071, D, m.wood, 0, .245, 0);
+    b.box(1.34, .134, .364, m.darkstone, 0, .06, face + .242);
+    b.box(1.18, .111, .279, m.stone, 0, .176, face + .108);
+    b.box(1.24, .141, .221, m.darkwood, 0, 1.95, face + .063);
+    b.pitchedCover(W, D, 1.6 + t * .30, 0, h + .30, 0, .416, t === 0 ? 'thatch' : t === 3 ? 'shingle' : 'tile', shell);
+    b.furnish(() => {
+      b.table(-W * .277, -.931, 1.09, .588, .86);
+      b.cyl(.604, .643, .211, m.stone, .824, .302, -.117, 18);
+      b.cyl(.556, .593, .169, m.darkstone, .824, .513, -.117, 18);
+      b.cyl(.060, .067, .647, m.iron, .824, .651, -.117, 12);
+      b.logH(.88, .046, m.wood, .824, 1.286, -.117);
+    });
+  } else {
+    b.box(W, h, D, wm, 0, 0.3, 0);
+    b.gable(W, D, 1.6 + t * 0.3, t >= 1 ? m.tile : m.thatch, 0, h + 0.3, 0, 0.5);
+    b.window(W * 0.28, 1.6, D / 2 + 0.02);
+  }
+  b.box(0.9, b.nativeParts ? 1.70 : 1.60, 0.14, m.door, 0, 0.3, D / 2 + 0.03);
+  b.chimney(-W * 0.3, h + 1.2, -0.4, 1.2);
   // the wheel hangs out over the water on a long axle (the core snaps the house to the bank so the point WHEEL_REACH out from its middle is over the water) and dips below the pad
   const R = 1.7 + t * 0.15, AX = 5.2, DIP = 0.9;
   b.slot('millrace', {}, () => {
     const pivot = new THREE.Group(); pivot.position.set(AX, R - DIP, 0); pivot.rotation.y = Math.PI / 2; pivot.name = 'wheel'; b.g.add(pivot);
     const wheel = new THREE.Group(); pivot.add(wheel);
     const part = (geo: THREE.BufferGeometry, mat: THREE.Material) => { const q = new THREE.Mesh(geo, mat); q.castShadow = true; return q; };
-    for (const s of [-0.5, 0.5]) { const rim = part(new THREE.TorusGeometry(R, 0.1, 6, 20), m.darkwood); rim.position.z = s; wheel.add(rim); }
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2, arm = part(new THREE.BoxGeometry(0.12, R * 2, 0.12), m.darkwood); arm.rotation.z = a; wheel.add(arm);
-      const pad = part(new THREE.BoxGeometry(0.2, 0.5, 1.1), m.wood); pad.position.set(Math.cos(a) * R, Math.sin(a) * R, 0); pad.rotation.z = a; wheel.add(pad);
+    const detail = b.nativeParts?.level === 0, paddles = b.nativeParts ? 16 : 8;
+    for (const s of [-0.5, 0.5]) {
+      const rim = part(new THREE.TorusGeometry(R, 0.1, 6, detail ? 44 : b.nativeParts ? 24 : 20), m.darkwood);
+      rim.position.z = s;
+      wheel.add(rim);
+    }
+    for (let i = 0; i < paddles; i++) {
+      const a = (i / paddles) * Math.PI * 2;
+      if (!b.nativeParts) {
+        const arm = part(new THREE.BoxGeometry(.12, R * 2, .12), m.darkwood);
+        arm.rotation.z = a;
+        wheel.add(arm);
+      } else if (i % 2 === 0) for (const z of [-.386, .386]) {
+        const spoke = part(new THREE.BoxGeometry(.145, R, .116), m.wood);
+        spoke.position.set(-Math.sin(a) * R / 2, Math.cos(a) * R / 2, z);
+        spoke.rotation.z = a;
+        wheel.add(spoke);
+      }
+      const padGeometry = b.nativeParts ? new THREE.BoxGeometry(.288, .075, 1.12) : new THREE.BoxGeometry(.2, .5, 1.1);
+      const pad = part(padGeometry, m.wood);
+      pad.position.set(Math.cos(a) * R, Math.sin(a) * R, 0);
+      pad.rotation.z = a + (b.nativeParts ? Math.PI / 2 : 0);
+      wheel.add(pad);
     }
     wheel.add(part(new THREE.CylinderGeometry(0.22, 0.22, 1.3, 8).rotateX(Math.PI / 2), m.iron));
     b.spin.push(wheel);
     b.box(AX - W / 2 + 0.2, 0.22, 0.22, m.iron, (AX + W / 2) / 2 - 0.1, R - DIP - 0.11, 0);   // the axle running back into the mill house
-    b.box(0.8, 0.5, 2.6, new THREE.MeshStandardMaterial({ color: 0x4a7fa0, roughness: 0.2 }), AX - 0.3, R * 2 - DIP + 0.4, 0);   // the flume that feeds the wheel
+    const flume = R * 2 - DIP + .41;
+    if (b.nativeParts) {
+      const art = landmarkMats();
+      b.box(.67, .075, 2.63, m.darkwood, AX, flume, -.501);
+      for (const x of [AX - .326, AX + .326]) b.box(.083, .21, 2.63, m.wood, x, flume + .064, -.501);
+      b.box(.552, .023, 2.61, art.basin, AX, flume + .095, -.495);
+    } else b.box(0.8, 0.5, 2.6, new THREE.MeshStandardMaterial({ color: 0x4a7fa0, roughness: 0.2 }), AX - 0.3, flume, 0);
     for (const z of [-1.4, 1.4]) { b.box(0.14, R * 2 + 0.6, 0.14, m.darkwood, AX, -DIP, z); b.box(0.14, R * 2 + 0.6, 0.14, m.darkwood, W / 2 + 0.3, -DIP, z); b.box(AX - W / 2 - 0.1, 0.12, 0.14, m.darkwood, (AX + W / 2) / 2 + 0.1, R * 2 - DIP + 0.1, z); }
   });
   b.box(0.6, 0.6, 0.6, m.wood, -W / 2 - 0.7, 0, 0.8); b.box(0.5, 0.5, 0.5, m.wood, -W / 2 - 0.6, 0, -0.4);
