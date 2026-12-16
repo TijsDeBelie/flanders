@@ -456,6 +456,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Watermill.** Recessed windows and entrance, a furnished millstone, a double-rimmed paddle wheel and a timber flume with a visible water channel.
 - **Toll Post.** A road-facing keeper’s hut, a raised timber barrier with a counterweight, and a lantern beside the approach.
 - **Port.** A warehouse with deep openings, a pegged plank pier on round piles, and a braced cargo crane with a suspended crate.
+- **Pasture.** Worn sod, a braced shelter and feed trough, and timber rails with an open approach for livestock.
 
 ## 16. Decisions made
 

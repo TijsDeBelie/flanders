@@ -151,6 +151,8 @@ function makeLandmarkMats() {
       .88 + .54 * wear + .53 * grit + .036 * wave(u * 7 - v * 3)), 0xffffff, 2.45),
     limestone: relief(grainTile([157, 145, 122], (u, v, wear, grit) =>
       .88 + .33 * wear + .25 * grit + .028 * wave(u * 4 + v * 3)), 0xffffff, 1.35),
+    pastureSod: relief(grainTile([101, 111, 66], (u, v, wear, grit) =>
+      .88 + .53 * wear + .38 * grit + .029 * wave(u * 5 + v * 7)), 0xffffff, 1.0),
     rawIron: relief(grainTile([99, 73, 59], (u, v, wear, grit) =>
       .88 + .35 * wear + .35 * grit + .14 * wave(u * 3 - v * 5)), 0xffffff, 2.2),
     basin,
@@ -4309,7 +4311,65 @@ const plaza: Model = b => {
 };
 
 const pastureGrass = groundMaterial(0x788d4b, { vertexColors: true });
+function nativePasture(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const width = PEN_HALF_WIDTH, depth = PEN_HALF_DEPTH, gap = .9;
+  b.box(width * 2.013, .045, depth * 2.013, art.pastureSod, 0, -.044, 0);
+  b.pavedDisc(1.13, .028, art.soil, .033, -.011, depth - .793, 27, .164).scale.z = 1.16;
+  for (let i = 0; i < 13; i++) {
+    const side = i % 2 ? -1 : 1, x = side * (2.03 + .76 * Math.sin(i * 3.483));
+    const z = .79 + 1.76 * Math.cos(i * 6.831);
+    b.underplant(x, .009, z, .180 + .035 * (i % 5), .126 + .029 * (i % 3), 891 + i, 0xa59f78, i % 3 !== 0);
+  }
+  const rail = (x: number, z: number, length: number, turn: number) => {
+    for (const y of [.394, .749]) b.box(length, .132, .105, m.wood, x, y, z, turn);
+    const intervals = Math.ceil(length / 1.65);
+    for (let i = 0; i <= intervals; i++) {
+      if (turn !== 0 && (i === 0 || i === intervals)) continue;
+      const step = length * (i / intervals - .5), px = x + step * Math.cos(turn), pz = z + step * Math.sin(turn);
+      b.box(.193, 1.101 + .048 * Math.sin(i * 5.37), .203, tier >= 2 ? m.stone : m.darkwood, px, -.023, pz);
+      b.pyramid(.206, .209, .083, tier >= 2 ? art.limestone : m.wood, px, 1.066 + .048 * Math.sin(i * 5.37), pz);
+    }
+  };
+  rail(0, -depth, 2 * width, 0);
+  for (const sign of [-1, 1]) {
+    rail(sign * width, 0, 2 * depth, Math.PI / 2);
+    rail(sign * (width + gap) * .5, depth, width - gap, 0);
+    b.rubble(sign * gap, -.034, depth, .321, .154, .329, 718 + sign);
+    b.box(.247, .252, .246, m.darkwood, sign * gap, 1.01, depth);
+    for (let i = 0; i < 9; i++) b.underplant(sign * (width - .339), .007,
+      -depth + .47 + (2 * depth - .94) * i / 8, .211, .181 + .076 * (i % 3), 718 + sign + i * 7, 0xa59f78, i % 4 === 1);
+  }
+  const sx = -2.52, sz = -3.08, shedW = 2.53 + tier * .444, roofH = 1.70 + tier * .14;
+  b.box(shedW, .049, 1.47, art.soil, sx, -.015, sz);
+  b.box(shedW, roofH - .10, .145, m.wood, sx, .021, sz - .759);
+  for (const dx of [-shedW * .463, shedW * .463]) for (const dz of [-.708, .708]) {
+    b.rubble(sx + dx, -.037, sz + dz, .261, .152, .267, 681 + dx + dz);
+    b.box(.152, roofH - .079, .166, m.darkwood, sx + dx, .103, sz + dz);
+    b.brace(sx + dx, roofH - .493, sx + dx * .691, roofH - .017, sz + dz, .086, m.wood);
+  }
+  b.pitchedCover(shedW + .104, 1.64, .70 + .131 * tier, sx, roofH, sz, .293,
+    tier >= 2 ? 'tile' : 'thatch');
+  for (let i = 0; i < (b.nativeParts?.level === 0 ? 23 : 12); i++) {
+    b.box(.121 + .079 * (i % 3), .018, .028, m.straw,
+      sx + .87 * Math.sin(i * 8.19), .037, sz + .613 * Math.cos(i * 7.67), i * 1.66);
+  }
+  const tx = 2.52, tz = -3.67;
+  b.box(2.42, .12, .636, m.wood, tx, .141, tz);
+  for (const dx of [-1.13, 1.13]) {
+    b.box(.179, .181, .606, m.darkwood, tx + dx, .019, tz);
+    b.box(.096, .273, .622, m.wood, tx + dx, .226, tz);
+  }
+  for (const dz of [-.289, .289]) b.box(2.43, .258, .079, m.wood, tx, .258, tz + dz);
+  b.box(2.107, .061, .485, m.hay, tx, .305, tz);
+  if (tier >= 1) {
+    b.cyl(.285, .244, .444, m.wood, tx + .699, .019, tz + .779, 16);
+    for (const y of [.11, .38]) b.cyl(.292, .292, .038, m.iron, tx + .699, y, tz + .779, 16);
+    b.pavedDisc(.232, .015, art.basin, tx + .699, .455, tz + .779, 18);
+  }
+}
 const livestockPen = (pigs: boolean): Model => b => {
+  if (b.nativeParts && !pigs) { nativePasture(b); return; }
   const m = M(), x = PEN_HALF_WIDTH, z = PEN_HALF_DEPTH;
   const post = b.t === 2 ? m.stone : m.darkwood;
   b.box(2 * x, 0.07, 2 * z, pigs ? m.trampled : pastureGrass, 0, 0.025, 0);
