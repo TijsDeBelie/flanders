@@ -459,6 +459,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Pasture.** Worn sod, a braced shelter and feed trough, and timber rails with an open approach for livestock.
 - **Pigsty.** A muddy wallow with a shallow water surface, a boarded shelter, feed troughs and a clear enclosure entrance.
 - **Barracks.** A framed hall entrance, an open drill yard with equipment racks, and upgraded masonry walls and towers.
+- **Watchtower.** Braced timber legs and a side ladder, stone courses around the upper-tier entrances, and dressed corbels beneath the lookout.
 
 ## 16. Decisions made
 

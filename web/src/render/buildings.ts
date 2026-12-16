@@ -1076,6 +1076,24 @@ const wall: Model = b => {
 const tower: Model = b => {
   // every tier has an open walkway on top (archers stand on it: see TOWER_TOP / TOWER_RING in army.ts) and a door at the foot
   const t = b.t, m = M();
+  const nativeShaft = (radius: number, height: number, opening: number, stone: THREE.Material) => {
+    const courses = Math.ceil(height / (b.nativeParts?.level === 0 ? .401 : .598));
+    const count = b.nativeParts?.level === 0 ? 20 : 13, step = Math.PI * 2 / count;
+    for (let course = 0; course < courses; course++) {
+      const y = -.17 + height * course / courses;
+      const outer = radius + .18 * (1 - course / courses);
+      const a = y < opening ? -.5 * Math.PI + .36 : -.5 * Math.PI;
+      const sweep = y < opening ? Math.PI * 2 - .72 : Math.PI * 2;
+      const stagger = y >= opening ? .5 * step * (course % 2) : 0;
+      for (let i = 0; i < count; i++) {
+        const from = a + stagger + sweep * i / count, to = a + stagger + sweep * (i + 1) / count;
+        const tint = .88 + .13 * (Math.sin((i + course * 9.16) * 13.61) * .5 + .5);
+        b.voussoir(0, y, 0, outer - .29, outer + .014 * Math.sin(i * 5.86 + course),
+          from + .006, to - .006, height / courses - .009, stone, true, tint);
+      }
+    }
+    b.pavedDisc(radius - .29, .094, m.cobble, 0, -.031, 0, 24);
+  };
   const door = (z: number, w = 1.0, h = 1.9) => { b.box(w, h, 0.35, m.door, 0, 0, z); b.box(w + 0.35, 0.25, 0.45, m.darkstone, 0, h, z); for (const s of [-1, 1]) b.box(0.15, h, 0.42, m.darkstone, s * (w / 2 + 0.08), 0, z); };
   const parapet = (r: number, y: number, mat: THREE.Material, n = 10) => { for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2; b.box(0.55, 0.6, 0.45, mat, Math.cos(a) * r, y, Math.sin(a) * r, -a); } };
   // a tower standing in a wall (b.inWall) is its top alone: the platform or walkway, its parapet and roof, at the same heights; the wall's own masonry rises under it
@@ -1089,11 +1107,28 @@ const tower: Model = b => {
     for (const [x, z] of [[-1.3, -1.3], [1.3, -1.3], [-1.3, 1.3], [1.3, 1.3]]) b.box(0.15, 1.6, 0.15, m.log, x, 5.2, z);
     if (low) {
       b.box(1.8, 1.9, 0.12, m.door, 0, 0, 0.98);                                            // boarded door between the front legs
-      for (const s of [-0.35, 0.35]) b.box(0.08, 5.0, 0.08, m.darkwood, s, 0, 1.6);         // ladder up to the platform
-      for (let y = 0.4; y < 4.9; y += 0.5) b.box(0.7, 0.06, 0.06, m.darkwood, 0, y, 1.6);
+      for (const s of [-0.35, 0.35]) {
+        b.box(.08, 5.0, .08, m.darkwood, b.nativeParts ? 1.47 : s, 0, b.nativeParts ? s + .25 : 1.6);
+      }
+      for (let y = .4; y < 4.9; y += .5) {
+        b.box(.7, .06, .06, m.darkwood, b.nativeParts ? 1.47 : 0, y, b.nativeParts ? .25 : 1.6,
+          b.nativeParts ? Math.PI / 2 : 0);
+      }
+      if (b.nativeParts) {
+        for (const s of [-1, 1]) for (const z of [-1, 1]) {
+          b.rubble(s, -.027, z, .433, .156, .418, 681 + s + z);
+          b.brace(s, 2.45, s * .18, 4.86, z, .151, m.darkwood);
+        }
+        b.box(1.944, 1.736, .139, m.wood, 0, .027, -.929);
+        for (const x of [-.918, .918]) b.box(.131, 1.736, 1.93, m.wood, x, .027, .031);
+        b.box(2.07, .147, 2.06, m.darkwood, 0, 1.793, .015);
+      }
     }
   } else if (t === 1) {
-    if (low) b.cyl(1.7, 1.9, 4.6, m.stone, 0, -0.2, 0, 14);
+    if (low) {
+      if (b.nativeParts) nativeShaft(1.70, 4.47, 1.83, landmarkMats().limestone);
+      else b.cyl(1.7, 1.9, 4.6, m.stone, 0, -0.2, 0, 14);
+    }
     b.cyl(2.1, 2.1, 0.4, m.darkwood, 0, 4.2, 0, 14);
     parapet(1.95, 4.6, m.wood, 12);
     for (const [x, z] of [[-1.5, -1.5], [1.5, -1.5], [-1.5, 1.5], [1.5, 1.5]]) b.box(0.16, 1.8, 0.16, m.log, x, 4.6, z);
@@ -1101,12 +1136,34 @@ const tower: Model = b => {
     if (low) { door(2.0); b.window(0, 3.0, 1.74, 0, 0.3, 0.6); }
   } else {
     const r = t === 2 ? 1.8 : 2.2, H = t === 2 ? 7.2 : 9;
-    if (low) b.cyl(r, r + 0.35, H, m.stone, 0, -0.3, 0, 16);
+    if (low) {
+      if (b.nativeParts) nativeShaft(r, H - .1, 1.96, landmarkMats().limestone);
+      else b.cyl(r, r + 0.35, H, m.stone, 0, -0.3, 0, 16);
+    }
     b.cyl(r + 0.35, r + 0.45, 0.5, m.darkstone, 0, H - 0.4, 0, 16);
     parapet(r + 0.3, H + 0.1, m.stone);
     b.cyl(r * 0.6, r * 0.7, 1.2, m.stone, 0, H, 0, 12);   // a stair turret in the middle; the ring round it is the walkway
     b.slot('roof', { shape: 'cone', r: r * 0.75, y: H + 1.2, h: 2.2, flag: t === 3 ? 1 : 0 }, () => { b.cone(r * 0.75, 2.2, m.slate, 0, H + 1.2, 0, 12); if (t === 3) b.flag(0, H + 3, 0, 2.2); });
     if (low) { door(r + 0.3, 1.1, 2.1); for (const y of [3.6, 5.2]) b.window(0, y, r + 0.12, 0, 0.35, 0.8); }
+  }
+  if (b.nativeParts) {
+    const art = landmarkMats();
+    const top = [5.20, 4.60, 7.30, 9.10][t], rim = [1.32, 1.79, 1.99, 2.39][t];
+    for (let i = 0; i < 12; i++) {
+      const angle = Math.PI * i / 6;
+      b.box(.202, .237, .402, t >= 2 ? art.limestone : m.wood, Math.sin(angle) * rim,
+        top - .381, Math.cos(angle) * rim, angle);
+    }
+    if (low) {
+      const front = [1.0, 2.0, 2.1, 2.5][t];
+      b.box(1.43, .119, .412, m.darkstone, 0, -.012, front + .115);
+      if (t >= 1) {
+        const archY = t === 1 ? 1.64 : 1.826;
+        b.arcadeArch(0, archY, front + .179, t === 1 ? .515 : .580, .252, art.limestone);
+        for (const sign of [-1, 1]) b.box(.175, archY, .339, art.limestone, sign * .644, .013, front + .041);
+        b.underplant(.861, .011, front - .041, .231, .244, 781, 0xad9a7a, false);
+      }
+    }
   }
 };
 
