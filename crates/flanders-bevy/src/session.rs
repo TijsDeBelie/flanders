@@ -1241,6 +1241,11 @@ impl Session {
         let (Some(key), Some((index, tier))) = (self.selected, self.inspect_building()) else {
             return;
         };
+        if key.kind == 37 {
+            let result = self.world.upgrade_road(index);
+            self.road_result(result, json!({"op":"upgrade","idx":index,"kind":1}), "Road stretch resurfaced");
+            return;
+        }
         let result = self.world.upgrade(index);
         self.building_notice = match result {
             0 if !self.world.construction_status(index).is_empty() => "Upgrade queued",
@@ -1870,6 +1875,11 @@ impl Session {
         let Some((index, _)) = self.inspect_building() else {
             return;
         };
+        if self.world.planned_kind(index) == Some(37) {
+            let result = self.world.set_road_option(index, bit, on);
+            self.road_result(result, json!({"op":"option","idx":index,"kind":bit,"x":u8::from(on),"y":1}), "Road stretch design updated");
+            return;
+        }
         match self.world.set_option(index, bit, on) {
             0 => {
                 self.record(json!({"op":"option","idx":index,"kind":bit,"x":i32::from(on)}));
@@ -1888,6 +1898,29 @@ impl Session {
             ),
             _ => self.tell("Cannot do that.".to_string(), Tone::Bad),
         }
+    }
+
+    pub(crate) fn resurface_roads(&mut self, tier: u8) {
+        let result = self.world.upgrade_all_roads(tier);
+        self.road_result(result, json!({"op":"upgrade","idx":tier,"kind":2}), "Kingdom roads resurfaced");
+    }
+
+    pub(crate) fn set_all_road_options(&mut self, bit: u8, on: bool) {
+        let result = self.world.set_all_road_options(bit, on);
+        self.road_result(result, json!({"op":"option","idx":0,"kind":bit,"x":u8::from(on),"y":2}), "Kingdom road design updated");
+    }
+
+    fn road_result(&mut self, result: i32, order: Value, notice: &'static str) {
+        self.building_notice = match result {
+            0 => {
+                self.record(order);
+                self.revision += 1;
+                notice
+            }
+            -6 => "Not enough resources",
+            -10 => "No road pieces can take this change",
+            _ => "Road action unavailable",
+        };
     }
 
     /// Takes a lord into service (main.ts `hero`).

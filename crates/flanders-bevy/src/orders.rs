@@ -921,7 +921,21 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
                     if x.unsigned_abs() <= 3000 && y.unsigned_abs() <= 3000)
                 })
         }
-        Order::Upgrade { idx, kind } => index(*idx) && kind.is_none(),
+        Order::Upgrade { idx, kind } => match kind {
+            None | Some(1) => index(*idx),
+            Some(2) => (1..=3).contains(idx),
+            _ => false,
+        },
+        Order::Option {
+            idx: Some(idx),
+            kind: Some(bit),
+            x: Some(0 | 1),
+            y: Some(scope),
+        } => *bit < 4 && match scope {
+            1 => index(*idx),
+            2 => *idx == 0,
+            _ => false,
+        },
         Order::Repair { idx } | Order::Recall { idx } | Order::Halt { idx } => index(*idx),
         Order::Workers { idx, kind } => {
             index(*idx) && kind.is_some_and(|count| (-1..=1000).contains(&count))

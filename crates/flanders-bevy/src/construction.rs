@@ -670,6 +670,8 @@ enum Action {
     WorkGo(u32),
     /// Add (true) or remove a design option of the selected building (main.ts `opt:`).
     DesignOption(u8, bool),
+    ResurfaceRoads(u8),
+    AllRoadOptions(u8, bool),
     /// Take a lord into the barracks' service (main.ts `hero`).
     HireLord,
     /// Its rally point back to the default.
@@ -784,6 +786,9 @@ fn button_marked(
             | Action::Demolish
             | Action::Rebuild
             | Action::ToggleGate
+            | Action::ToggleDrawbridge
+            | Action::ResurfaceRoads(_)
+            | Action::AllRoadOptions(_, _)
             | Action::Workers(_)
             | Action::Field(_)
     );
@@ -1791,6 +1796,8 @@ fn input(
             }
             Some(Action::ToggleGate) => session.toggle_gate(),
             Some(Action::ToggleDrawbridge) => session.toggle_drawbridge(),
+            Some(Action::ResurfaceRoads(tier)) => session.resurface_roads(*tier),
+            Some(Action::AllRoadOptions(bit, on)) => session.set_all_road_options(*bit, *on),
             Some(Action::Workers(order)) => session.adjust_workers(*order),
             Some(Action::WorkFilter(filter)) => menu.work_filter = *filter,
             Some(Action::WorkSort(sort)) => menu.work_sort = *sort,

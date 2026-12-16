@@ -23,7 +23,8 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 ## Implementation phases
 
 - [x] Add manual drawbridge controls and raid payments, including their journal and peer replay commands.
-- [ ] Match construction workflows for roads, connected walls and the wall design brush.
+- [x] Add road-stretch and kingdom-wide resurfacing and design controls.
+- [ ] Complete connected-wall construction and the wall design brush.
 - [ ] Add field army and battle company box selection, group march and the map action menu.
 - [ ] Bring keyboard bindings, remaining settings and testing controls across.
 - [ ] Add saved-world management, backup workflows and a replay viewer.

@@ -4,6 +4,8 @@
 //! changes; the condition and production bars move every frame without a rebuild.
 #![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
 
+use std::collections::BTreeMap;
+
 use bevy::{prelude::*, ui::FocusPolicy};
 
 use super::{
@@ -115,6 +117,8 @@ pub(super) struct Facts {
     gate: Option<bool>,
     drawbridge: Option<bool>,
     road: bool,
+    road_stretch: Option<(usize, bool)>,
+    kingdom_roads: Option<KingdomRoads>,
     repair: Option<Vec<(usize, i32, bool)>>,
     upgrade: Option<Vec<(usize, i32, bool)>>,
     construction: Option<[u32; 5]>,
@@ -133,7 +137,29 @@ pub(super) struct Facts {
     hero: Option<Option<(String, Vec<u32>)>>,
 }
 
-fn costs(flat: &[i32], stocks: &[i32]) -> Vec<(usize, i32, bool)> {
+type MaterialCost = Vec<(usize, i32, bool)>;
+
+#[derive(PartialEq, Clone, Debug)]
+struct KingdomRoads {
+    counts: Vec<u32>,
+    surfaces: Vec<(u8, MaterialCost)>,
+    designs: Vec<(String, bool, bool)>,
+}
+
+fn resurfacing_cost(tiers: &[u8], target: u8, stocks: &[i32]) -> MaterialCost {
+    let mut total = BTreeMap::new();
+    for &tier in tiers.iter().filter(|&&tier| tier < target) {
+        for pair in game_core::road_resurface_cost_flat(tier, target).chunks_exact(2) {
+            *total.entry(pair[0] as usize).or_insert(0) += pair[1];
+        }
+    }
+    total
+        .into_iter()
+        .map(|(resource, amount)| (resource, amount, stocks[resource] >= amount))
+        .collect()
+}
+
+fn costs(flat: &[i32], stocks: &[i32]) -> MaterialCost {
     flat.chunks_exact(2)
         .map(|pair| {
             let resource = pair[0] as usize;
@@ -199,6 +225,8 @@ fn gather(
             .road_access_flat()
             .get(index as usize)
             .is_none_or(|&access| access != 0),
+        road_stretch: None,
+        kingdom_roads: None,
         repair: (hp[0] < hp[1] * 0.995 && !burning)
             .then(|| costs(&world.repair_cost(index), &stocks)),
         upgrade: (tier < max_tier && construction.is_none())
@@ -252,6 +280,7 @@ pub(super) fn update_details(
     >,
     mut cycle_bars: Query<&mut Node, (With<CycleFill>, Without<HealthFill>)>,
     mut seen: Local<Option<Facts>>,
+    mut roads_read: Local<Option<(u64, u32, &'static str)>>,
 ) {
     let (Some(session), Some(atlas), Some(details)) = (session, atlas, details) else {
         return;
@@ -311,13 +340,45 @@ pub(super) fn update_details(
     for mut bar in &mut cycle_bars {
         bar.width = Val::Percent(progress);
     }
+    let road_key = (session.revision(), index, session.building_notice());
+    if matches!(kind, ROAD | TOWN_HALL) {
+        if *roads_read == Some(road_key) && node.display == Display::Flex
+            && seen.as_ref().is_some_and(|facts| facts.index == index && facts.kind == kind)
+        {
+            return;
+        }
+        *roads_read = Some(road_key);
+    } else {
+        *roads_read = None;
+    }
     let Some(mut facts) = gather(&session, &choices, index, tier, definition.max_tier) else {
         return;
     };
     if facts.kind == LIBRARY {
         facts.library = Some(menu.army.library_rows(session.world()));
     }
-    if facts.kind != ROAD {
+    if facts.kind == ROAD {
+        let pieces = world.road_stretch(index);
+        let buildings = world.buildings_flat();
+        let tiers: Vec<_> = pieces.iter().map(|&piece| buildings[piece as usize * 10 + 1] as u8).collect();
+        let low = tiers.iter().min().copied().unwrap_or(tier);
+        let joined = world.road_joined_flat().get(index as usize) == Some(&1);
+        let stocks = world.stocks();
+        let designs = world.options_flat();
+        facts.road_stretch = Some((pieces.len(), joined));
+        if tier < definition.max_tier {
+            facts.upgrade = Some(resurfacing_cost(&tiers, tier + 1, &stocks));
+        }
+        facts.options = definition.opts.iter().enumerate().map(|(bit, option)| {
+            let mask = 1 << bit;
+            let missing = pieces.iter().filter(|&&piece| designs[piece as usize] & mask == 0).count() as i32;
+            let cost: Vec<_> = game_core::World::option_cost_for_flat(ROAD, bit as u8)
+                .chunks_exact(2)
+                .flat_map(|pair| [pair[0], pair[1] * missing])
+                .collect();
+            (missing == 0, low >= option.t, 0, costs(&cost, &stocks))
+        }).collect();
+    } else {
         let world = session.world();
         let have = world
             .options_flat()
@@ -350,6 +411,25 @@ pub(super) fn update_details(
                 (on, reached, blocker, cost)
             })
             .collect();
+    }
+    if facts.kind == TOWN_HALL && let Some(roads) = menu.definitions.get(ROAD as usize) {
+        let buildings = world.buildings_flat();
+        let tiers: Vec<_> = buildings.chunks_exact(10)
+            .filter(|building| building[0] as u8 == ROAD)
+            .map(|building| building[1] as u8)
+            .collect();
+        if let Some(lowest) = tiers.iter().min().copied() {
+            let counts = world.road_summary_flat();
+            let stocks = world.stocks();
+            let surfaces = (lowest + 1..=roads.max_tier)
+                .map(|target| (target, resurfacing_cost(&tiers, target, &stocks)))
+                .collect();
+            let designs = roads.opts.iter().enumerate().map(|(bit, option)| {
+                let on = counts[4 + bit] == counts[9];
+                (option.n.clone(), on, on || tiers.iter().any(|&tier| tier >= option.t))
+            }).collect();
+            facts.kingdom_roads = Some(KingdomRoads { counts, surfaces, designs });
+        }
     }
     if seen.as_ref() == Some(&facts) && node.display == Display::Flex {
         return;
@@ -574,6 +654,30 @@ pub(super) fn update_details(
         if let Some((realm, focus)) = &facts.realm {
             realm_page(body, &fonts, realm, focus.as_ref());
         }
+        if let Some(roads) = &facts.kingdom_roads {
+            heading(body, &fonts, "Kingdom roads");
+            let counts = &roads.counts;
+            muted(body, &format!("{} of {} road pieces reach the castle.", counts[8], counts[9]));
+            for (tier, cost) in &roads.surfaces {
+                let name = village_report::tier_name(ROAD, *tier);
+                cost_row(body, &icons, cost);
+                let affordable = cost.iter().all(|(_, _, have)| *have);
+                button_row(body, |row| {
+                    act(row, &format!("Resurface all roads as {name}"), affordable.then_some(Action::ResurfaceRoads(*tier)), false);
+                });
+            }
+            for (bit, (name, on, ready)) in roads.designs.iter().enumerate() {
+                let verb = if *on { "Remove" } else { "Add" };
+                button_row(body, |row| {
+                    act(row, &format!("{verb} {name} on kingdom roads"), ready.then_some(Action::AllRoadOptions(bit as u8, !on)), false);
+                });
+            }
+        }
+        if let Some((pieces, joined)) = facts.road_stretch {
+            heading(body, &fonts, "Road stretch");
+            let access = if joined { "reaches the castle" } else { "needs a connection to the castle" };
+            muted(body, &format!("{pieces} road pieces · {access}. Changes apply up to the next junction."));
+        }
         if !facts.options.is_empty() {
             heading(body, &fonts, if matches!(facts.kind, 47 | 49) { "Upgrades" } else { "Design options" });
             for ((on, reached, blocker, cost), option) in facts.options.iter().zip(&options) {
@@ -672,10 +776,15 @@ pub(super) fn update_details(
                 &format!("Upgrade to {}", village_report::tier_name(facts.kind, facts.tier + 1)),
             );
             cost_row(body, &icons, upgrade);
-            gains_table(body, facts, &name, cycle, jobs, housing, &recipe);
+            let label = if facts.kind == ROAD {
+                "Resurface the stretch"
+            } else {
+                gains_table(body, facts, &name, cycle, jobs, housing, &recipe);
+                "Upgrade"
+            };
             let ok = upgrade.iter().all(|(_, _, have)| *have);
             button_row(body, |row| {
-                act(row, if ok { "Upgrade" } else { "Not enough resources" }, ok.then_some(Action::Upgrade), true);
+                act(row, if ok { label } else { "Not enough resources" }, ok.then_some(Action::Upgrade), true);
             });
         } else if facts.construction.is_none() {
             paragraph(body, "Fully upgraded.");
