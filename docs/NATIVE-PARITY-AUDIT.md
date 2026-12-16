@@ -26,7 +26,7 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [x] Add road-stretch and kingdom-wide resurfacing and design controls.
 - [ ] Complete connected-wall construction and the wall design brush.
 - [x] Add field army and battle company box selection and right-click group march with spacing.
-- [ ] Add the general right-click map action menu.
+- [x] Add right-click actions for buildings, ruins, and terrain.
 - [x] Add persistent keyboard rebinding, reset keys, and keyboard turn, tilt, and zoom.
 - [ ] Bring the remaining settings and testing controls across.
 - [x] Add multiple save slots, native backup export and graphical import for native snapshots and compatible browser backups.

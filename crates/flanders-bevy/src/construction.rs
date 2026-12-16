@@ -165,6 +165,14 @@ pub(crate) struct ConstructionMenu {
     sections: [bool; 6],
     /// The resource the Stock pane's breakdown shows.
     flow_resource: usize,
+    map_context: Option<MapContext>,
+    map_context_revision: u64,
+}
+
+struct MapContext {
+    anchor: Vec2,
+    title: String,
+    actions: Vec<(&'static str, Action)>,
 }
 
 impl ConstructionMenu {
@@ -219,6 +227,72 @@ impl ConstructionMenu {
 
     pub(crate) fn march_preserving_spacing(&mut self, session: &mut Session, at: Vec2) {
         self.army.march_group(session, at, true);
+    }
+
+    pub(crate) fn open_map_context(
+        &mut self,
+        session: &mut Session,
+        anchor: Vec2,
+        at: Vec2,
+        ray: Ray3d,
+        origin: Vec2,
+    ) {
+        session.select_building(at + origin, ray, origin);
+        let mut actions = vec![("Look here", Action::LookAt(at))];
+        let title = if let Some((index, tier)) = session.inspect_building()
+            && let Some(kind) = session.world().planned_kind(index)
+        {
+            let world = session.world();
+            if self.definitions.get(kind as usize).is_some_and(|definition| tier < definition.max_tier) {
+                actions.push(("Upgrade", Action::Upgrade));
+            }
+            if world.building_health().get(index as usize * 3..index as usize * 3 + 3)
+                .is_some_and(|health| health[0] < health[1] * 0.995 && health[2] == 0.0)
+            {
+                actions.push(("Repair", Action::Repair));
+            }
+            if kind == 22 && tier >= 2 {
+                let label = if world.gates_shut_flat().contains(&index) { "Open the gate" } else { "Close the gate" };
+                actions.push((label, Action::ToggleGate));
+            }
+            if let Some(raised) = world.drawbridge_raised(index) {
+                let label = if raised { "Lower the drawbridge" } else { "Raise the drawbridge" };
+                actions.push((label, Action::ToggleDrawbridge));
+            }
+            if matches!(kind, 2 | 3 | 26) && world.garrison_cap(index) > 0 {
+                actions.push(("Fill the garrison", Action::Garrison(selected::GarrisonOrder::Fill)));
+                actions.push(("Empty the garrison", Action::Garrison(selected::GarrisonOrder::Empty)));
+            }
+            if matches!(kind, 15 | 49) {
+                actions.push(("Open diplomacy", Action::Pane(Pane::Embassy)));
+            }
+            if kind != 15 {
+                actions.push(("Demolish…", Action::Demolish));
+            }
+            crate::village_report::tier_name(kind, tier).to_string()
+        } else if session.selected_ruin().is_some() {
+            actions.push(("Rebuild", Action::Rebuild));
+            "Ruins".to_string()
+        } else {
+            actions.push(("Build here…", Action::Pane(Pane::Build)));
+            if session.world().army().iter().any(|&count| count > 0) {
+                actions.push(("Muster everyone", Action::Army(ArmyAction::Form)));
+            }
+            "The land".to_string()
+        };
+        self.map_context = Some(MapContext { anchor, title, actions });
+        self.map_context_revision += 1;
+    }
+
+    pub(crate) fn close_map_context(&mut self) {
+        if self.map_context.is_some() {
+            self.map_context = None;
+            self.map_context_revision += 1;
+        }
+    }
+
+    pub(crate) fn has_map_context(&self) -> bool {
+        self.map_context.is_some()
     }
 
     fn close_panels(&mut self) {
@@ -580,10 +654,12 @@ impl Plugin for ConstructionPlugin {
             before_selection: None,
             sections: [false; 6],
             flow_resource: 10,
+            map_context: None,
+            map_context_revision: 0,
         })
         .init_resource::<StartPanel>()
         .insert_resource(village_choices::Definitions::load())
-        .add_systems(Startup, layout)
+        .add_systems(Startup, (layout, map_context_layout))
         .add_systems(
             PreUpdate,
             input
@@ -611,6 +687,7 @@ impl Plugin for ConstructionPlugin {
                 ledger::update_sheets,
                 market::update_market,
                 market::market_clicks,
+                map_context_view,
             ),
         );
     }
@@ -618,6 +695,65 @@ impl Plugin for ConstructionPlugin {
 
 #[derive(Component)]
 struct PalettePanel;
+
+#[derive(Component)]
+struct MapContextPanel;
+
+fn map_context_layout(mut commands: Commands) {
+    commands.spawn((
+        MapContextPanel,
+        Interaction::None,
+        FocusPolicy::Block,
+        GlobalZIndex(16),
+        BackgroundColor(Color::srgba_u8(40, 31, 22, 248)),
+        BorderColor::all(Color::srgb_u8(143, 111, 65)),
+        Node {
+            display: Display::None,
+            position_type: PositionType::Absolute,
+            width: Val::Px(202.0),
+            padding: UiRect::all(Val::Px(8.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            row_gap: Val::Px(3.0),
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
+    ));
+}
+
+fn map_context_view(
+    mut commands: Commands,
+    menu: Res<ConstructionMenu>,
+    window: Single<&Window>,
+    scale: Res<UiScale>,
+    panel: Single<(Entity, &mut Node), With<MapContextPanel>>,
+    mut drawn: Local<Option<u64>>,
+) {
+    if *drawn == Some(menu.map_context_revision) {
+        return;
+    }
+    *drawn = Some(menu.map_context_revision);
+    let (entity, mut panel) = panel.into_inner();
+    commands.entity(entity).despawn_children();
+    let Some(context) = &menu.map_context else {
+        panel.display = Display::None;
+        return;
+    };
+    let cursor = context.anchor / scale.0;
+    let height = 41.0 + context.actions.len() as f32 * 33.0;
+    panel.display = Display::Flex;
+    panel.left = Val::Px(cursor.x.min((window.width() / scale.0 - 204.0).max(0.0)));
+    panel.top = Val::Px(cursor.y.min((window.height() / scale.0 - height).max(0.0)));
+    commands.entity(entity).with_children(|panel| {
+        panel.spawn((
+            Text::new(context.title.clone()),
+            TextFont::from_font_size(16.0),
+            TextColor(INK),
+        ));
+        for &(name, action) in &context.actions {
+            button(panel, name.to_string(), action);
+        }
+    });
+}
 #[derive(Component)]
 struct PaletteEntries;
 #[derive(Component)]
@@ -655,6 +791,7 @@ enum Action {
     Search,
     Playback(u8),
     Home,
+    LookAt(Vec2),
     Category(u8),
     Select(u8),
     Paint(u8),
@@ -1509,6 +1646,7 @@ fn input(
             With<crate::map_layers::Layer>,
             With<crate::pen::PenBar>,
             With<crate::pen::Shape>,
+            With<MapContextPanel>,
         )>,
     >,
     mut session: Option<NonSendMut<Session>>,
@@ -1519,7 +1657,7 @@ fn input(
     >,
     mut decision: Option<Single<&mut DecisionPanel>>,
     mut clock: ResMut<Time<Fixed>>,
-    camera: Option<Single<&mut Orbit, With<Camera3d>>>,
+    mut camera: Option<Single<&mut Orbit, With<Camera3d>>>,
     scene: Res<WorldScene>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut together: ResMut<crate::together::Together>,
@@ -1691,6 +1829,12 @@ fn input(
             menu.villager_typing = false;
         }
         match action {
+            Some(Action::LookAt(at)) => {
+                if let Some(camera) = camera.as_mut() {
+                    let y = scene.ground().height(*at).unwrap_or(scene.centre_height());
+                    camera.recenter(Vec3::new(at.x, y, at.y));
+                }
+            }
             Some(Action::Search) => {
                 menu.searching = true;
                 menu.villager_typing = false;

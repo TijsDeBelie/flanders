@@ -39,12 +39,20 @@ pub(crate) const BINDINGS: &[(KeyCode, &str)] = &[
 ];
 
 const EXTRA_KEYS: &[KeyCode] = &[
-    KeyCode::KeyI, KeyCode::KeyX, KeyCode::KeyY, KeyCode::KeyZ,
-    KeyCode::Semicolon, KeyCode::Quote, KeyCode::Comma,
+    KeyCode::KeyI,
+    KeyCode::KeyX,
+    KeyCode::KeyY,
+    KeyCode::KeyZ,
+    KeyCode::Semicolon,
+    KeyCode::Quote,
+    KeyCode::Comma,
 ];
 
 fn available() -> impl Iterator<Item = KeyCode> {
-    BINDINGS.iter().map(|(key, _)| *key).chain(EXTRA_KEYS.iter().copied())
+    BINDINGS
+        .iter()
+        .map(|(key, _)| *key)
+        .chain(EXTRA_KEYS.iter().copied())
 }
 
 fn code(key: KeyCode) -> String {
@@ -71,7 +79,11 @@ pub(crate) fn assigned(map: &BTreeMap<String, String>, action: KeyCode) -> KeyCo
 }
 
 /// Swap the previous binding with the requested key so another action stays reachable.
-pub(crate) fn assign(map: &mut BTreeMap<String, String>, action: KeyCode, physical: KeyCode) -> bool {
+pub(crate) fn assign(
+    map: &mut BTreeMap<String, String>,
+    action: KeyCode,
+    physical: KeyCode,
+) -> bool {
     if !available().any(|key| key == physical) {
         return false;
     }
@@ -104,8 +116,13 @@ pub(crate) struct KeyBindingsPlugin;
 
 impl Plugin for KeyBindingsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<StrategyKeys>()
-            .add_systems(PreUpdate, project.after(InputSystems).after(crate::confirm::ModalInput).in_set(BindingsInput));
+        app.init_resource::<StrategyKeys>().add_systems(
+            PreUpdate,
+            project
+                .after(InputSystems)
+                .after(crate::confirm::ModalInput)
+                .in_set(BindingsInput),
+        );
     }
 }
 
@@ -128,10 +145,17 @@ fn project(
         blocked.extend(raw.get_pressed().copied());
         Vec::new()
     } else {
-        raw.get_pressed().filter(|key| !blocked.contains(key))
-            .map(|key| lookup.get(key).copied().unwrap_or(*key)).collect()
+        raw.get_pressed()
+            .filter(|key| !blocked.contains(key))
+            .map(|key| lookup.get(key).copied().unwrap_or(*key))
+            .collect()
     };
-    let released: Vec<_> = keys.0.get_pressed().filter(|key| !down.contains(key)).copied().collect();
+    let released: Vec<_> = keys
+        .0
+        .get_pressed()
+        .filter(|key| !down.contains(key))
+        .copied()
+        .collect();
     for key in released {
         keys.0.release(key);
     }

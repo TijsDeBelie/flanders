@@ -1204,7 +1204,7 @@ impl Session {
             .map(|(index, building)| (index as u32, building[1] as u8))
     }
 
-    fn select_building(&mut self, at: Vec2, ray: Ray3d, origin: Vec2) {
+    pub(crate) fn select_building(&mut self, at: Vec2, ray: Ray3d, origin: Vec2) {
         let buildings = self.world.buildings_flat();
         let spans = self.world.bridge_spans_flat();
         let bridge = spans

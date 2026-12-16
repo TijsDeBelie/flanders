@@ -80,12 +80,24 @@ fn input(
         selection.display = Display::None;
         return;
     };
-    if !window.focused || intro.is_open() || settings.is_open()
-        || game_menu.is_open() || confirm.is_open() || help.captures_input()
-        || menu.captures_input() || session.is_placing() || keys.just_pressed(KeyCode::Escape)
+    if mouse.just_pressed(MouseButton::Left) || keys.just_pressed(KeyCode::Escape) {
+        menu.close_map_context();
+    }
+    if !window.focused
+        || intro.is_open()
+        || settings.is_open()
+        || game_menu.is_open()
+        || confirm.is_open()
+        || help.captures_input()
+        || menu.captures_input()
+        || session.is_placing()
+        || keys.just_pressed(KeyCode::Escape)
     {
         *gesture = PointerGesture::default();
         selection.display = Display::None;
+        if !window.focused || settings.is_open() || game_menu.is_open() || confirm.is_open() {
+            menu.close_map_context();
+        }
         return;
     }
     let in_battle = session.world().battle_active();
@@ -95,11 +107,16 @@ fn input(
     let project = |position: Vec2, lift: f32| {
         let local = position - origin;
         let y = scene.ground().height(local).unwrap_or_default().max(0.0) + lift;
-        camera.0.world_to_viewport(camera.1, Vec3::new(local.x, y, local.y)).ok()
+        camera
+            .0
+            .world_to_viewport(camera.1, Vec3::new(local.x, y, local.y))
+            .ok()
     };
 
     if mouse.just_pressed(MouseButton::Left)
-        && !battle.consumed_click && !battle.waiting_for_point() && !companies.waiting_for_point()
+        && !battle.consumed_click
+        && !battle.waiting_for_point()
+        && !companies.waiting_for_point()
         && (!shift || in_battle)
     {
         gesture.left = Some(cursor);
@@ -122,7 +139,10 @@ fn input(
                 }
             } else {
                 let world = session.world();
-                let screen_armies = world.det_flat().chunks_exact(17).zip(world.det_ally_flat())
+                let screen_armies = world
+                    .det_flat()
+                    .chunks_exact(17)
+                    .zip(world.det_ally_flat())
                     .filter(|(_, ally)| *ally == 0)
                     .filter_map(|(army, _)| {
                         let at = project(Vec2::new(army[1], army[2]), 1.5)?;
@@ -130,21 +150,27 @@ fn input(
                     })
                     .collect::<Vec<_>>();
                 if moved {
-                    let ids: Vec<_> = screen_armies.iter().filter(|(_, at)| bounds.contains(*at))
-                        .map(|(id, _)| *id).collect();
+                    let ids: Vec<_> = screen_armies
+                        .iter()
+                        .filter(|(_, at)| bounds.contains(*at))
+                        .map(|(id, _)| *id)
+                        .collect();
                     menu.select_armies(&mut session, &ids, control, false);
-                } else if let Some((id, _)) = screen_armies.into_iter()
+                } else if let Some((id, _)) = screen_armies
+                    .into_iter()
                     .map(|(id, at)| (id, at.distance_squared(cursor)))
                     .filter(|(_, distance)| *distance <= 17.0_f32.powi(2))
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                 {
                     menu.select_armies(&mut session, &[id], control, true);
+                } else if !control {
+                    menu.select_armies(&mut session, &[], false, false);
                 }
             }
         }
     }
 
-    if in_battle || menu.army_selection().next().is_none() {
+    if in_battle {
         gesture.right = None;
         return;
     }
@@ -156,11 +182,14 @@ fn input(
         gesture.right_dragged |= cursor.distance(start) >= DRAG_DISTANCE;
     }
     if mouse.just_released(MouseButton::Right)
-        && gesture.right.take().is_some() && !gesture.right_dragged
+        && gesture.right.take().is_some()
+        && !gesture.right_dragged
         && let Ok(ray) = camera.0.viewport_to_world(camera.1, cursor)
         && let Some(at) = scene.ground().pick(ray)
     {
-        if control {
+        if menu.army_selection().next().is_none() {
+            menu.open_map_context(&mut session, cursor, at, ray, origin);
+        } else if control {
             menu.march_preserving_spacing(&mut session, at + origin);
         } else {
             menu.order_march(&mut session, at + origin);

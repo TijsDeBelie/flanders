@@ -167,7 +167,7 @@ fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
 pub(crate) fn escape(
     keys: Res<ButtonInput<KeyCode>>,
     mut menu: ResMut<GameMenu>,
-    construction: Option<Res<ConstructionMenu>>,
+    construction: Option<ResMut<ConstructionMenu>>,
     help: Option<Res<HelpState>>,
     session: Option<NonSend<Session>>,
     together: Option<ResMut<crate::together::Together>>,
@@ -188,6 +188,11 @@ pub(crate) fn escape(
         && together.is_open()
     {
         together.close();
+        return;
+    }
+    let mut construction = construction;
+    if let Some(context) = construction.as_mut().filter(|menu| menu.has_map_context()) {
+        context.close_map_context();
         return;
     }
     if menu.open {
