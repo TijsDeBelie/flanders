@@ -465,8 +465,9 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Embassy.** An open masonry gateway, a recessed great-hall frontage with a columned porch, and planted court beds framed by yews.
 - **Curtain Wall.** Timber battens, low foundation courses and projecting coping, with the same relief on the connected wall meshes.
 - **Palisade.** Irregular sharpened timber stakes with cut ends and backing rails on the placed fence runs.
-
 - **Gate.** Timber braces and iron teeth at the first tier, then dressed arch stones, capped piers and a raised portcullis. Connected native gates show boarded leaves when closed.
+
+- **Drawbridge.** Pegged planks, timber stringers and guard rails on the hinged deck, with stone post shoes and a rope drum on the winch frame.
 
 ## 16. Decisions made
 

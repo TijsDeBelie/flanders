@@ -3576,6 +3576,56 @@ const gate: Model = b => {
 // Drawbridge: a plank deck hinged at the inner end, with a winch frame; it is drawn up (swung to the vertical) while raiders attack.
 const drawbridge: Model = b => {
   const m = M();
+  if (b.nativeParts) {
+    const art = landmarkMats(), frameZ = -6.60;
+    for (const sign of [-1, 1]) {
+      const x = sign * 1.77;
+      b.box(.68, .21, .76, m.darkstone, x, -.07, frameZ);
+      b.box(.58, .22, .61, art.limestone, x, .14, frameZ);
+      b.box(.39, 3.25, .42, m.darkwood, x, .36, frameZ);
+      b.box(.446, .118, .476, m.iron, x, .44, frameZ);
+      b.box(.39, .223, 1.22, m.wood, x, 3.35, frameZ + .42);
+      b.brace(sign * 1.23, 3.46, x, 2.64, frameZ + .14, .146, m.wood);
+      for (const y of [.44, 2.94, 3.39]) b.cyl(.039, .039, .04, m.iron, x, y, frameZ + .24, 8).rotation.x = Math.PI / 2;
+    }
+    b.box(4.0, .34, .41, m.darkwood, 0, 3.43, frameZ);
+    const axle = (r: number, width: number, mat: THREE.Material, x: number) => {
+      const drum = b.cyl(r, r, width, mat, x, 1.55 - width / 2, frameZ, 16);
+      drum.rotation.z = Math.PI / 2;
+    };
+    axle(.112, .83, m.iron, 1.96);
+    axle(.199, .34, m.wood, 2.03);
+    for (let i = 0; i < 7; i++) axle(.219, .034, m.straw, 1.914 + i * .039);
+    for (const x of [1.84, 2.22]) axle(.249, .075, m.darkwood, x);
+    b.box(.069, .39, .077, m.iron, 2.375, 1.17, frameZ);
+    b.box(.17, .086, .091, m.darkwood, 2.44, 1.158, frameZ);
+
+    const frame = b.g, deck = new THREE.Group();
+    deck.position.set(0, -.10, -6.40);
+    deck.userData.deck = true;
+    b.g = deck;
+    for (let i = 0; i < 29; i++) {
+      const z = .30 + i * .44, width = 3.00 + .033 * Math.sin(i * 5.79);
+      b.box(width, .22, .421, i % 7 === 2 ? m.darkwood : m.wood, 0, -.11, z);
+      for (const sign of [-1, 1]) {
+        b.cyl(.025, .025, .017, m.iron, sign * 1.11, .108, z, 7);
+      }
+    }
+    for (const sign of [-1, 1]) {
+      b.box(.208, .272, 12.63, m.darkwood, sign * 1.10, -.37, 6.42);
+      b.box(.138, .151, 12.66, m.darkwood, sign * 1.56, .125, 6.42);
+      b.box(.143, .102, 12.33, m.wood, sign * 1.56, .596, 6.42);
+      for (let i = 0; i <= 6; i++) {
+        const z = .30 + i * 2.04;
+        b.box(.143, .575, .148, m.darkwood, sign * 1.56, .089, z);
+        b.box(.174, .058, .172, m.wood, sign * 1.56, .669, z);
+      }
+    }
+    b.g = frame;
+    frame.add(deck);
+    b.deck.push(deck);
+    return;
+  }
   for (const s of [-1, 1]) { b.box(0.5, 3.6, 0.5, m.darkwood, s * 1.7, 0, -6.6); b.box(0.3, 0.3, 1.5, m.darkwood, s * 1.7, 3.4, -5.9); }
   b.box(4.0, 0.4, 0.4, m.darkwood, 0, 3.5, -6.6);
   const deck = new THREE.Group(); deck.position.set(0, -0.1, -6.4); deck.userData.deck = true;   // (its top lies flush with the levelled ground at both ends)
