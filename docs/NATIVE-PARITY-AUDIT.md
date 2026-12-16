@@ -27,7 +27,8 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [ ] Complete connected-wall construction and the wall design brush.
 - [x] Add field army and battle company box selection and right-click group march with spacing.
 - [ ] Add the general right-click map action menu.
-- [ ] Bring keyboard bindings, remaining settings and testing controls across.
+- [x] Add persistent keyboard rebinding, reset keys, and keyboard turn, tilt, and zoom.
+- [ ] Bring the remaining settings and testing controls across.
 - [ ] Add saved-world management, backup workflows and a replay viewer.
 - [ ] Complete the missing feudal, diplomacy and regional-map actions.
 - [ ] Add browser multiplayer interoperability and the live automation bridge.

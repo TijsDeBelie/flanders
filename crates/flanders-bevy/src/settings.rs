@@ -30,6 +30,7 @@ const BUTTON_HOVER: Color = Color::srgb_u8(248, 240, 216);
 #[derive(Resource, Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub(crate) struct Prefs {
+    pub(crate) key_bindings: std::collections::BTreeMap<String, String>,
     pub fullscreen: bool,
     /// Draw as fast as the card can instead of at the screen's rate.
     pub unlimited_frames: bool,
@@ -45,6 +46,7 @@ pub(crate) struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            key_bindings: Default::default(),
             fullscreen: false,
             unlimited_frames: false,
             ui_scale: 1.0,
@@ -123,6 +125,8 @@ enum Choice {
     MuteBackground,
     PauseBackground,
     CameraSpeed(i8),
+    BindKey(KeyCode),
+    ResetKeys,
     SaveNow,
     CheckUpdates,
     AutoUpdate,
@@ -156,6 +160,7 @@ pub(crate) struct SettingsScreen {
     open: bool,
     tab: Tab,
     notice: String,
+    binding: Option<KeyCode>,
 }
 
 impl SettingsScreen {
@@ -175,6 +180,7 @@ impl SettingsScreen {
 
     pub(crate) fn close(&mut self) {
         self.open = false;
+        self.binding = None;
     }
 }
 
@@ -206,6 +212,7 @@ impl Plugin for SettingsPlugin {
                 open: false,
                 tab: Tab::Display,
                 notice: String::new(),
+                binding: None,
             })
             .add_systems(Startup, (layout, apply_window_at_start))
             .add_systems(
@@ -488,6 +495,12 @@ fn layout(
                         heading(body, &fonts, "Camera");
                         row(body, &fonts, "Camera speed", "How fast the keys move the camera.", &[(Choice::CameraSpeed(-1), "−"), (Choice::CameraSpeed(0), ""), (Choice::CameraSpeed(1), "+")]);
                         heading(body, &fonts, "Controls and keys");
+                        muted(body, "Select a key to change it. Choosing a key in use swaps the two bindings.");
+                        for &(key, action) in crate::key_bindings::BINDINGS {
+                            row(body, &fonts, action, "", &[(Choice::BindKey(key), "")]);
+                        }
+                        row(body, &fonts, "Default keys", "", &[(Choice::ResetKeys, "Reset keys")]);
+                        heading(body, &fonts, "Default shortcuts");
                         for (keys, what) in KEYS {
                             body.spawn((
                                 Node {
@@ -620,6 +633,21 @@ fn press(
     if !screen.open || transition.active() {
         return;
     }
+    if let Some(action) = screen.binding
+        && let Some(&key) = keys.get_just_pressed().next()
+    {
+        if key == KeyCode::Escape {
+            screen.binding = None;
+            screen.notice.clear();
+        } else if crate::key_bindings::assign(&mut prefs.key_bindings, action, key) {
+            screen.binding = None;
+            prefs.save();
+            screen.notice = format!("Key set to {}.", crate::key_bindings::label(key));
+        } else {
+            screen.notice = "Choose a letter, a supported function key, or Esc to cancel.".into();
+        }
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) || done.iter().any(|i| *i == Interaction::Pressed) {
         screen.close();
         return;
@@ -627,6 +655,7 @@ fn press(
     for (tab, interaction) in &tabs {
         if *interaction == Interaction::Pressed {
             screen.tab = tab.0;
+            screen.binding = None;
         }
     }
     let mut sound = sound;
@@ -640,6 +669,16 @@ fn press(
             { ((value + f32::from(delta) * by) / by).round() * by }.clamp(low, high)
         };
         match choice.0 {
+            Choice::BindKey(key) => {
+                screen.binding = Some(key);
+                screen.notice = "Press a key, or Esc to cancel.".into();
+            }
+            Choice::ResetKeys => {
+                prefs.key_bindings.clear();
+                prefs.save();
+                screen.binding = None;
+                screen.notice = "Default keys restored.".into();
+            }
             Choice::Preset(preset) => {
                 if graphics.software {
                     screen.notice = "Software rendering stays on Low.".into();
@@ -823,9 +862,11 @@ fn press(
                 renderer_options::persist(&mut commands);
                 let keep = (prefs.pause_in_background, prefs.mute_in_background);
                 let name = std::mem::take(&mut prefs.name);
+                let keys = std::mem::take(&mut prefs.key_bindings);
                 *prefs = Prefs::default();
                 (prefs.pause_in_background, prefs.mute_in_background) = keep;
                 prefs.name = name;
+                prefs.key_bindings = keys;
             }
         }
     }
@@ -920,6 +961,8 @@ fn refresh(
     let on_off = |on: bool| if on { "On" } else { "Off" }.to_string();
     for (value, mut text) in &mut values {
         let next = match value.0 {
+            Choice::BindKey(key) if screen.binding == Some(key) => "Press a key…".into(),
+            Choice::BindKey(key) => crate::key_bindings::label(crate::key_bindings::assigned(&prefs.key_bindings, key)),
             Choice::Preset(preset) => format!(
                 "{}{}",
                 if preset == *quality && !render.custom() {

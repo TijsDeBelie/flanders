@@ -1,7 +1,7 @@
 #![allow(deprecated)] // Bevy 0.20 still provides Interaction for pointer input without a picking backend.
 
 use bevy::{
-    input::{ButtonState, InputSystems, keyboard::KeyboardInput},
+    input::{ButtonState, keyboard::KeyboardInput},
     prelude::*,
     ui::{FocusPolicy, UiSystems},
 };
@@ -108,7 +108,7 @@ impl Plugin for HelpPlugin {
             PreUpdate,
             input
                 .in_set(HelpInput)
-                .after(InputSystems)
+                .after(crate::key_bindings::BindingsInput)
                 .after(UiSystems::Focus),
         )
         .add_systems(Update, refresh);
@@ -230,7 +230,7 @@ fn spawn_help(
 }
 
 fn input(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     mut messages: MessageReader<KeyboardInput>,
     button: Option<Single<Ref<Interaction>, With<HelpButton>>>,
     mut help: ResMut<HelpState>,

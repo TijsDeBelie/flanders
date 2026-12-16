@@ -33,6 +33,7 @@ mod harbor;
 mod help;
 mod intro;
 mod journal;
+mod key_bindings;
 mod landmarks;
 mod map_layers;
 mod menu;
@@ -685,7 +686,7 @@ fn run() -> Result<(), String> {
         })
         .add_plugins(render_scale::RenderScalePlugin)
         .add_plugins(landmarks::LandmarkPlugin)
-        .add_plugins(ultra_render::UltraRenderPlugin)
+        .add_plugins((ultra_render::UltraRenderPlugin, key_bindings::KeyBindingsPlugin))
         .add_plugins((
             ui_fonts::UiFontsPlugin,
             roads::RoadPlugin,

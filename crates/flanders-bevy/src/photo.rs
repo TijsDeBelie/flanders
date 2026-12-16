@@ -121,7 +121,7 @@ enum Act {
 }
 
 fn keys(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     session: Option<NonSend<Session>>,
     gallery: Option<Res<crate::landmarks::LandmarkShot>>,
     mut photo: ResMut<Photo>,

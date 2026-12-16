@@ -779,7 +779,7 @@ fn company_at(session: &Session, side: u8, p: Vec2, reach: f32) -> Option<u16> {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn input(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,

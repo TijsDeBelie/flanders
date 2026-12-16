@@ -3,7 +3,6 @@
 use bevy::{
     asset::RenderAssetUsages,
     image::ImageSampler,
-    input::InputSystems,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     ui::{FocusPolicy, RelativeCursorPosition, UiSystems},
@@ -30,7 +29,7 @@ impl Plugin for MinimapPlugin {
             .add_systems(
                 PreUpdate,
                 recenter
-                    .after(InputSystems)
+                    .after(crate::key_bindings::BindingsInput)
                     .after(UiSystems::Focus)
                     .after(ConstructionInput),
             )
@@ -57,7 +56,7 @@ struct MapChevron;
 #[allow(clippy::type_complexity)]
 fn fold(
     caption: Query<&Interaction, (Changed<Interaction>, With<MapCaption>)>,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     menu: Res<ConstructionMenu>,
     help: Res<HelpState>,
     mut map: Query<&mut Node, (With<MapArea>, Without<MapHint>)>,

@@ -239,12 +239,12 @@ fn orbit(
     photo: Res<crate::photo::Photo>,
     help: Res<crate::help::HelpState>,
     menu: Res<crate::construction::ConstructionMenu>,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     smoothing: Res<CameraSmoothing>,
-    prefs: Res<crate::settings::Prefs>,
+    (prefs, session): (Res<crate::settings::Prefs>, Option<NonSend<crate::session::Session>>),
     mut cameras: Query<(&mut Orbit, &mut Transform)>,
     companies: Option<Res<crate::companies::CompanyControl>>,
 ) {
@@ -267,13 +267,23 @@ fn orbit(
             bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y * 0.12,
             bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y * 0.002,
         };
+        let direction = |a, b| f32::from(keys.pressed(a)) - f32::from(keys.pressed(b));
+        let dt = time.delta_secs();
+        let zoom = zoom + direction(KeyCode::Equal, KeyCode::Minus) * dt;
         goal.distance = (goal.distance * (-zoom).exp()).clamp(18.0, 1150.0);
+        goal.yaw += direction(KeyCode::KeyE, KeyCode::KeyQ) * dt;
+        if !session.is_some_and(|session| session.is_placing()) {
+            goal.pitch = (goal.pitch + direction(KeyCode::PageUp, KeyCode::PageDown) * dt)
+                .clamp(0.03, 1.45);
+        }
         let forward = Vec3::new(-goal.yaw.sin(), 0.0, -goal.yaw.cos());
         let right = forward.cross(Vec3::Y);
         let speed = goal.distance * 0.62 * prefs.camera_speed * time.delta_secs();
-        let along = keys.pressed(KeyCode::KeyW) as i32 - keys.pressed(KeyCode::KeyS) as i32;
-        let across = keys.pressed(KeyCode::KeyD) as i32 - keys.pressed(KeyCode::KeyA) as i32;
-        goal.centre += (forward * along as f32 + right * across as f32) * speed;
+        let along = f32::from(keys.any_pressed([KeyCode::KeyW, KeyCode::ArrowUp]))
+            - f32::from(keys.any_pressed([KeyCode::KeyS, KeyCode::ArrowDown]));
+        let across = f32::from(keys.any_pressed([KeyCode::KeyD, KeyCode::ArrowRight]))
+            - f32::from(keys.any_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]));
+        goal.centre += (forward * along + right * across) * speed;
         if buttons.pressed(MouseButton::Middle) {
             let scale = goal.distance * 0.0016;
             goal.centre += (-right * delta.x + forward * delta.y) * scale;

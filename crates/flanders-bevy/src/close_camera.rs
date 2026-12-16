@@ -17,7 +17,7 @@ impl Plugin for CloseCameraPlugin {
         app.init_resource::<CloseCamera>()
             .add_systems(
                 PreUpdate,
-                mode.after(bevy::input::InputSystems)
+                mode.after(crate::key_bindings::BindingsInput)
                     .after(crate::menu::escape)
                     .before(crate::construction::ConstructionInput),
             )
@@ -74,7 +74,7 @@ struct WalkUi;
 fn mode(
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     photo: Res<Photo>,
     gallery: Option<Res<crate::landmarks::LandmarkShot>>,
     help: Res<HelpState>,
@@ -236,7 +236,7 @@ fn travel(
     scene: Res<WorldScene>,
     forest: Option<Res<Forest>>,
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     motion: Res<AccumulatedMouseMotion>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     roster: Res<Roster>,

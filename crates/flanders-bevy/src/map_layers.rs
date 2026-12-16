@@ -261,6 +261,7 @@ fn keys_free(
 #[allow(clippy::too_many_arguments)]
 fn keys(
     mut keyboard: ResMut<ButtonInput<KeyCode>>,
+    prefs: Res<crate::settings::Prefs>,
     menu: Res<ConstructionMenu>,
     help: Res<HelpState>,
     settings: Res<crate::settings::SettingsScreen>,
@@ -281,19 +282,20 @@ fn keys(
     if !keys_free(&menu, &help, &settings, &game_menu) {
         return;
     }
+    let pressed = |key| keyboard.just_pressed(crate::key_bindings::assigned(&prefs.key_bindings, key));
     // V orders a fall-back while a battle is on (battle_controls.rs).
     let battle = session
         .world()
         .steward_status()
         .first()
         .is_some_and(|flags| flags & 1 != 0);
-    if keyboard.just_pressed(KeyCode::KeyM) {
+    if pressed(KeyCode::KeyM) {
         layers.map = !layers.map;
     }
-    if keyboard.just_pressed(KeyCode::KeyC) {
+    if pressed(KeyCode::KeyC) {
         toggle(&mut layers, Layer::Reach, &session, &mut news);
     }
-    if !battle && keyboard.just_pressed(KeyCode::KeyV) {
+    if !battle && pressed(KeyCode::KeyV) {
         toggle(&mut layers, Layer::Deposits, &session, &mut news);
     }
 }

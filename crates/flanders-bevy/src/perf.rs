@@ -220,7 +220,7 @@ fn spawn(mut commands: Commands, fonts: Res<UiFonts>) {
 }
 
 fn keys(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     session: Option<NonSend<Session>>,
     mut perf: ResMut<Perf>,
 ) {

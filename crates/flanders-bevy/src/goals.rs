@@ -197,7 +197,7 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update(
     mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     mut shown: ResMut<GoalsShown>,
     session: Option<NonSend<Session>>,
     header: Query<&Interaction, (Changed<Interaction>, With<GoalsHeader>)>,

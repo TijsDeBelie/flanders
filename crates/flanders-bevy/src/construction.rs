@@ -4,7 +4,7 @@ use bevy::{
     asset::RenderAssetUsages,
     image::{CompressedImageFormats, ImageSampler, ImageType},
     input::{
-        ButtonState, InputSystems,
+        ButtonState,
         keyboard::KeyboardInput,
         mouse::{AccumulatedMouseScroll, MouseScrollUnit},
     },
@@ -590,7 +590,7 @@ impl Plugin for ConstructionPlugin {
                 .in_set(ConstructionInput)
                 .run_if(crate::close_camera::strategy_controls)
                 .after(HelpInput)
-                .after(InputSystems)
+                .after(crate::key_bindings::BindingsInput)
                 .after(UiSystems::Focus),
         )
         .add_systems(
@@ -1489,7 +1489,7 @@ fn available(id: u8) -> bool {
 }
 
 fn input(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     mut keyboard: MessageReader<KeyboardInput>,
     help: Res<HelpState>,
     mut menu: ResMut<ConstructionMenu>,
@@ -1629,6 +1629,16 @@ fn input(
     }
     // Tab selects the next field army, F musters everyone in the barracks (the browser's keys).
     if !menu.is_open() && !session.world().battle_active() {
+        if menu.pane == Pane::Military && menu.army.selected.is_some() {
+            if keys.just_pressed(KeyCode::KeyB) {
+                menu.army.apply(session, ArmyAction::Recall);
+                return;
+            }
+            if keys.just_pressed(KeyCode::KeyG) {
+                menu.army.apply(session, ArmyAction::Halt);
+                return;
+            }
+        }
         for (key, order) in [
             (KeyCode::Tab, army_menu::ArmyAction::Select),
             (KeyCode::KeyF, army_menu::ArmyAction::Form),

@@ -4,7 +4,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use bevy::{gltf::Gltf, input::InputSystems, prelude::*};
+use bevy::{gltf::Gltf, prelude::*};
 use game_core::{World, footprint_of};
 use serde_json::{Value, json};
 
@@ -2375,7 +2375,7 @@ impl Plugin for SessionPlugin {
                 PreUpdate,
                 (controls, build_controls)
                     .chain()
-                    .after(InputSystems)
+                    .after(crate::key_bindings::BindingsInput)
                     .after(crate::battle_controls::BattleInput)
                     .run_if(crate::close_camera::strategy_controls),
             )
@@ -2413,7 +2413,7 @@ fn poll_background_jobs(session: Option<NonSendMut<Session>>, mut news: ResMut<c
 }
 
 fn controls(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     session: Option<NonSendMut<Session>>,
     help: Res<crate::help::HelpState>,
     menu: Res<crate::construction::ConstructionMenu>,
@@ -2437,7 +2437,7 @@ fn controls(
 }
 
 fn build_controls(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,

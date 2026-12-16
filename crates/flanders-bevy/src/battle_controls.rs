@@ -1,6 +1,6 @@
 #![allow(deprecated)] // Interaction gives the HUD a pointer hit area without a picking backend.
 
-use bevy::{input::InputSystems, prelude::*, ui::FocusPolicy};
+use bevy::{prelude::*, ui::FocusPolicy};
 
 use crate::{
     construction::{ConstructionInput, ConstructionMenu},
@@ -59,7 +59,7 @@ impl Plugin for BattleControlsPlugin {
                     .in_set(BattleInput)
                     .run_if(crate::close_camera::strategy_controls)
                     .after(ConstructionInput)
-                    .after(InputSystems),
+                    .after(crate::key_bindings::BindingsInput),
             )
             .add_systems(Update, (draw, draw_bribe, command_screen));
     }
@@ -208,7 +208,7 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
 }
 
 pub(crate) fn input(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
     mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
