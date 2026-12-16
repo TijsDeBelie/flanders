@@ -3554,16 +3554,79 @@ const storehouse: Model = b => {
 const keep: Model = b => {
   const t = b.t, m = M(), parapet = (w: number, y: number, mat: THREE.Material) => b.battlements(w, w, y, mat, 0.7, 6);
   if (t === 0) {
-    b.cone(6.4, 2.6, m.mound, 0, -0.3, 0, 18); b.box(4.6, 3.9, 4.6, m.wood, 0, 2.3, 0);
+    if (b.nativeParts) {
+      const art = landmarkMats();
+      b.cyl(3.49, 6.24, 2.57, art.clampEarth, 0, -.27, 0, 36);
+      b.piercedWall(4.6, 3.9, .234, m.wood, 0, 2.3, 2.279,
+        [[0, 0, 1.08, 1.94], [-1.46, 2.37, .392, .574], [1.46, 2.37, .392, .574]]);
+      b.box(4.6, 3.9, .228, m.wood, 0, 2.3, -2.302);
+      for (const sign of [-1, 1]) {
+        b.box(.238, 3.90, 4.58, m.wood, sign * 2.31, 2.3, 0);
+        b.box(.19, 3.87, .21, m.darkwood, sign * 2.241, 2.3, 2.355);
+        b.brace(sign * 2.246, 2.5, sign * .722, 5.967, 2.382, .133, m.darkwood);
+        b.window(sign * 1.46, 4.956, 2.315, 0, .35, .543);
+        for (let i = 0; i < 13; i++) {
+          const x = sign * (1.51 + .228 * i), z = 2.80 + 1.33 * Math.sin(i * 5.72);
+          const r = Math.hypot(x, z);
+          const ground = Math.min(2.30, -.27 + (6.24 - r) / 2.75 * 2.57);
+          b.underplant(x, ground, z, .136, .175 + .058 * (i % 3), 927 + i * 7 + sign, 0x9f9368, i % 4 !== 0);
+        }
+      }
+      for (let i = 0; i < 11; i++) {
+        const z = 5.79 - .316 * i, y = Math.min(2.141, .127 + .286 * i);
+        b.box(1.663, .191, .335, m.darkwood, 0, y, z);
+        b.box(1.766, .051, .349, m.wood, 0, y + .167, z);
+      }
+    } else {
+      b.cone(6.4, 2.6, m.mound, 0, -0.3, 0, 18);
+      b.box(4.6, 3.9, 4.6, m.wood, 0, 2.3, 0);
+      for (let i = 0; i < 4; i++) b.box(1.6 - i * 0.1, 0.18, 0.7, m.wood, 0, 0.5 + i * 0.5, 3.1 - i * 0.18);
+    }
     b.box(5.2, 0.25, 5.2, m.darkwood, 0, 6.2, 0); for (const [x, z, w, d] of [[0, 2.5, 5.2, 0.2], [0, -2.5, 5.2, 0.2], [2.5, 0, 0.2, 5.2], [-2.5, 0, 0.2, 5.2]] as const) b.box(w, 0.9, d, m.wood, x, 6.4, z);
-    b.box(1.0, 1.9, 0.2, m.door, 0, 2.3, 2.35); for (let i = 0; i < 4; i++) b.box(1.6 - i * 0.1, 0.18, 0.7, m.wood, 0, 0.5 + i * 0.5, 3.1 - i * 0.18);
+    b.box(1.0, 1.9, 0.2, m.door, 0, 2.3, 2.35);
   } else {
     const w = [0, 7.2, 8.4, 9.4][t], H = [0, 8.2, 10.6, 13.2][t];
-    b.box(w + 1.6, 1.0, w + 1.6, m.darkstone, 0, -0.3, 0); b.box(w, H, w, t >= 3 ? m.stone : m.stone, 0, 0.4, 0);
+    b.box(w + 1.6, b.nativeParts ? .70 : 1.0, w + 1.6, m.darkstone, 0, -0.3, 0);
+    if (b.nativeParts) {
+      const art = landmarkMats(), face = w / 2;
+      const openings: WallOpening[] = [.35, .65].flatMap(level => [-1, 1].map(sign =>
+        [sign * w / 4, H * level - .89, .518, 1.00] as const));
+      for (const x of [-face + .109, face - .109]) b.box(.346, H, w - .332, m.stone, x, .4, 0);
+      for (const sign of [-1, 1]) {
+        const gaps: WallOpening[] = sign > 0 ? [[0, 0, 1.484, 2.762], ...openings] : openings;
+        b.piercedWall(w, H, .408, m.stone, 0, .4, sign * (face - .151), gaps);
+        for (const y of [.35, .65]) for (const x of [-w / 4, w / 4]) {
+          b.window(x, H * y, sign * (face - .211), sign < 0 ? Math.PI : 0, .475, .92);
+        }
+        for (const y of [H * .30, H * .595, H - .1]) {
+          b.box(w + .083, .149, .252, art.limestone, 0, y, sign * (face + .027));
+        }
+      }
+      b.box(w - .322, .259, w - .321, m.cobble, 0, H + .332, 0);
+      for (let i = 0; i < 11; i++) {
+        const across = (i / 10 - .50) * (w - .50);
+        for (const sign of [-1, 1]) {
+          b.box(.269, .353, .386, m.darkstone, across, H + .123, sign * face);
+          b.box(.388, .353, .263, m.darkstone, sign * face, H + .123, across);
+        }
+      }
+      for (const sign of [-1, 1]) for (let i = 0; i < 7; i++) {
+        b.rubble(sign * .842, .39 + i * .336, face + .15, .271 + .11 * (i % 2), .314, .446, 736 + sign + i);
+      }
+      b.arcadeArch(0, 2.536, face + .212, .750, .354, art.limestone);
+      for (let i = 0; i < 4; i++) b.box(2.398, .113, .556, art.limestone, 0, .046 + i * .114, face + 1.16 - .207 * i);
+      if (t >= 2) for (const x of [-face, face]) for (const z of [-face, face]) {
+        for (const y of [.081, H * .54, H + 1.729]) b.cyl(1.565, 1.612, .121, m.darkstone, x, y, z, 22);
+      }
+      b.tileSurface(m.stone, 1.61, 1.87);
+    } else {
+      b.box(w, H, w, m.stone, 0, 0.4, 0);
+      b.box(2.0, 0.3, 0.5, m.darkstone, 0, 3.0, w / 2 + 0.05);
+      for (let i = 0; i < 5; i++) b.box(2.4, 0.2, 0.7, m.stoneMat, 0, 0.2 + i * 0.2, w / 2 + 1.2 - i * 0.2);
+      for (const y of [H * 0.35, H * 0.65]) for (const x of [-w / 4, w / 4]) b.window(x, y, w / 2 + 0.02, 0, 0.45, 1.0);
+    }
     b.box(w + 0.8, 0.5, w + 0.8, m.darkstone, 0, H + 0.4, 0); parapet(w + 0.6, H + 0.9, m.stone);
-    b.box(1.4, 2.6, 0.3, m.door, 0, 0.4, w / 2 + 0.05); b.box(2.0, 0.3, 0.5, m.darkstone, 0, 3.0, w / 2 + 0.05);
-    for (let i = 0; i < 5; i++) b.box(2.4, 0.2, 0.7, m.stoneMat, 0, 0.2 + i * 0.2, w / 2 + 1.2 - i * 0.2);
-    for (const y of [H * 0.35, H * 0.65]) for (const x of [-w / 4, w / 4]) b.window(x, y, w / 2 + 0.02, 0, 0.45, 1.0);
+    b.box(1.4, 2.6, 0.3, m.door, 0, 0.4, w / 2 + 0.05);
     if (t >= 2) for (const sx of [-1, 1]) for (const sz of [-1, 1]) { b.cyl(1.5, 1.7, H + 2.2, m.stone, sx * (w / 2), -0.3, sz * (w / 2), 14); b.cone(1.8, 2.4, m.slate, sx * (w / 2), H + 1.9, sz * (w / 2), 14); }
     if (t === 3) { b.box(3.0, 3.6, 3.0, m.stone, 0, H + 0.4, 0); b.cone(2.4, 3.2, m.copper, 0, H + 4.0, 0, 4).rotation.y = Math.PI / 4; b.flag(0, H + 7, 0, 3.0); }
   }
