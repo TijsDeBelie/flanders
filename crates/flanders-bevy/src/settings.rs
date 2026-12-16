@@ -39,6 +39,9 @@ pub(crate) struct Prefs {
     pub camera_speed: f32,
     pub mute_in_background: bool,
     pub pause_in_background: bool,
+    pub(crate) pause_for_raids: bool,
+    pub(crate) jump_to_raiders: bool,
+    pub(crate) classic_campaign: bool,
     /// Your name, over your town hall and to other players (the browser's "Your name").
     pub name: String,
 }
@@ -54,6 +57,9 @@ impl Default for Prefs {
             camera_speed: 1.0,
             mute_in_background: true,
             pause_in_background: false,
+            pause_for_raids: true,
+            jump_to_raiders: false,
+            classic_campaign: false,
             name: "Traveller".into(),
         }
     }
@@ -65,7 +71,7 @@ fn prefs_path() -> Option<std::path::PathBuf> {
 }
 
 impl Prefs {
-    fn load() -> Self {
+    pub(crate) fn load() -> Self {
         prefs_path()
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -124,6 +130,9 @@ enum Choice {
     Sound,
     MuteBackground,
     PauseBackground,
+    PauseForRaids,
+    JumpToRaiders,
+    CampaignRules(bool),
     CameraSpeed(i8),
     BindKey(KeyCode),
     ResetKeys,
@@ -496,6 +505,10 @@ fn layout(
                         row(body, &fonts, "Pause village", "Pause while the game's window is not in front, and carry on when you come back.", &[(Choice::PauseBackground, "")]);
                         heading(body, &fonts, "Tutorial");
                         muted(body, "The feudal chapters (all five at once or one by one as the days pass) are set in the Realm pane of the ledger.");
+                        row(body, &fonts, "Rules for new villages", "Classic follows the browser's instant construction and starting ration rules. This choice applies when you found a village.", &[(Choice::CampaignRules(false), "Native"), (Choice::CampaignRules(true), "Classic")]);
+                        heading(body, &fonts, "Raids");
+                        row(body, &fonts, "Pause at bandit warnings", "Gives you time to check defences before the raid arrives.", &[(Choice::PauseForRaids, "")]);
+                        row(body, &fonts, "Jump to raiders", "Moves the camera to the attackers when a raid starts.", &[(Choice::JumpToRaiders, "")]);
                     });
                     sheet.spawn(section(Tab::Controls)).with_children(|body| {
                         heading(body, &fonts, "Camera");
@@ -790,6 +803,9 @@ fn press(
             }
             Choice::MuteBackground => prefs.mute_in_background = !prefs.mute_in_background,
             Choice::PauseBackground => prefs.pause_in_background = !prefs.pause_in_background,
+            Choice::PauseForRaids => prefs.pause_for_raids = !prefs.pause_for_raids,
+            Choice::JumpToRaiders => prefs.jump_to_raiders = !prefs.jump_to_raiders,
+            Choice::CampaignRules(classic) => prefs.classic_campaign = classic,
             Choice::CameraSpeed(delta) => {
                 prefs.camera_speed = step(
                     prefs.camera_speed,
@@ -907,10 +923,12 @@ fn press(
                 *render = RendererOptions::default();
                 renderer_options::persist(&mut commands);
                 let keep = (prefs.pause_in_background, prefs.mute_in_background);
+                let campaign = (prefs.pause_for_raids, prefs.jump_to_raiders, prefs.classic_campaign);
                 let name = std::mem::take(&mut prefs.name);
                 let keys = std::mem::take(&mut prefs.key_bindings);
                 *prefs = Prefs::default();
                 (prefs.pause_in_background, prefs.mute_in_background) = keep;
+                (prefs.pause_for_raids, prefs.jump_to_raiders, prefs.classic_campaign) = campaign;
                 prefs.name = name;
                 prefs.key_bindings = keys;
             }
@@ -1020,7 +1038,8 @@ fn refresh(
     }
     for (button, interaction, mut background, mut border) in &mut buttons {
         let selected =
-            matches!(button.0, Choice::Preset(preset) if preset == *quality && !render.custom());
+            matches!(button.0, Choice::Preset(preset) if preset == *quality && !render.custom())
+                || matches!(button.0, Choice::CampaignRules(classic) if classic == prefs.classic_campaign);
         background.0 = if selected || *interaction != Interaction::None {
             BUTTON_HOVER
         } else {
@@ -1069,6 +1088,8 @@ fn refresh(
                 .map_or("–".into(), |sound| on_off(!sound.muted())),
             Choice::MuteBackground => on_off(prefs.mute_in_background),
             Choice::PauseBackground => on_off(prefs.pause_in_background),
+            Choice::PauseForRaids => on_off(prefs.pause_for_raids),
+            Choice::JumpToRaiders => on_off(prefs.jump_to_raiders),
             Choice::CameraSpeed(0) => format!("{:.1}×", prefs.camera_speed),
             Choice::CheckUpdates => updates
                 .as_ref()

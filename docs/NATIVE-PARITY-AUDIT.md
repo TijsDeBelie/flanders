@@ -29,6 +29,7 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [x] Add field army and battle company box selection and right-click group march with spacing.
 - [x] Add right-click actions for buildings, ruins, and terrain.
 - [x] Add persistent keyboard rebinding, reset keys, and keyboard turn, tilt, and zoom.
+- [x] Add clickable raid warnings, raid camera and pause preferences, and Classic rules for new villages.
 - [ ] Bring the remaining settings and testing controls across.
 - [x] Add multiple save slots, native backup export and graphical import for native snapshots and compatible browser backups.
 - [ ] Add a seekable replay viewer.

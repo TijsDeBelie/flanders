@@ -1651,6 +1651,7 @@ fn input(
             With<crate::pen::PenBar>,
             With<crate::pen::Shape>,
             With<MapContextPanel>,
+            With<crate::raid_alert::RaidAlert>,
         )>,
     >,
     mut session: Option<NonSendMut<Session>>,

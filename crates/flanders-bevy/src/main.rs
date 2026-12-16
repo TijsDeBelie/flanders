@@ -51,6 +51,7 @@ mod physics_cloth;
 mod physics_motion;
 mod physics_ragdoll;
 mod projectiles;
+mod raid_alert;
 mod rain;
 mod render_scale;
 mod renderer_options;
@@ -449,11 +450,15 @@ impl Options {
                 .ok_or_else(|| format!("invalid Crown castle layout {}", path.display()))?
         } else if let Some(index) = self.village {
             let (x, y) = village_origin(seed, index)?;
-            let mut world = World::new(seed, x, y);
-            if self.play {
-                world.enable_build_time();
+            if self.play && settings::Prefs::load().classic_campaign {
+                World::new_legacy(seed, x, y)
+            } else {
+                let mut world = World::new(seed, x, y);
+                if self.play {
+                    world.enable_build_time();
+                }
+                world
             }
-            world
         } else {
             World::royal_city(seed)
         };
@@ -687,7 +692,11 @@ fn run() -> Result<(), String> {
         })
         .add_plugins(render_scale::RenderScalePlugin)
         .add_plugins(landmarks::LandmarkPlugin)
-        .add_plugins((ultra_render::UltraRenderPlugin, key_bindings::KeyBindingsPlugin))
+        .add_plugins((
+            ultra_render::UltraRenderPlugin,
+            key_bindings::KeyBindingsPlugin,
+            raid_alert::RaidAlertPlugin,
+        ))
         .add_plugins((
             ui_fonts::UiFontsPlugin,
             roads::RoadPlugin,
