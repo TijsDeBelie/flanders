@@ -9,7 +9,7 @@
 //! keeps its palette and gains the detail of real stone, brick and thatch.
 //! Low keeps the painted textures, as the browser draws them.
 //!
-//! The sources stay in main memory only; what reaches the GPU is the processed set,
+//! Source maps are read on demand and released as each processed map is prepared. The GPU gets the result,
 //! block-compressed (texture_compression.rs) once a compressed copy exists on disk.
 
 use std::{
@@ -21,7 +21,7 @@ use std::{
 
 use bevy::{
     asset::{AssetEvent, LoadState, RenderAssetUsages},
-    image::{CompressedImageFormats, ImageLoaderSettings, ImageSampler},
+    image::{CompressedImageFormats, ImageLoaderSettings, ImageSampler, ImageType},
     math::Affine2,
     pbr::ParallaxMappingMethod,
     prelude::*,
@@ -176,7 +176,7 @@ pub(crate) struct AssetDirectory(pub PathBuf);
 /// The loaded photo sets and the material changes made with them.
 #[derive(Resource, Default)]
 pub(crate) struct PhotoSets {
-    loading: Vec<(usize, [Handle<Image>; 3])>,
+    loading: Vec<usize>,
     /// Painted base-colour texture → set index, once the model library is known.
     painted: HashMap<AssetId<Image>, usize>,
     /// Processed sets by (set, edge length).
@@ -189,7 +189,7 @@ pub(crate) struct PhotoSets {
     originals: HashMap<AssetId<BuildingMaterial>, Original>,
     applied: Option<u32>,
     /// The ground's grass, earth and rock layers, each as albedo, normal and arm.
-    ground: Option<[[Handle<Image>; 3]; crate::ground_material::GROUND_LAYERS]>,
+    ground: Option<[&'static str; crate::ground_material::GROUND_LAYERS]>,
     ground_heights: [Option<Handle<Image>>; crate::ground_material::GROUND_LAYERS],
     /// The ground layers stacked into arrays, by edge length.
     ground_ready: HashMap<u32, [Handle<Image>; 3]>,
@@ -245,25 +245,10 @@ fn load_sets(
     if graphics.software {
         return;
     }
-    let load = |name: &str| -> Option<[Handle<Image>; 3]> {
+    let available = |name: &str| {
         let folder = directory.0.join("textures").join(name);
-        if !MAPS
-            .iter()
+        MAPS.iter()
             .all(|map| folder.join(format!("{map}.jpg")).is_file())
-        {
-            return None;
-        }
-        Some(MAPS.map(|map| {
-            let srgb = map == "albedo";
-            server
-                .load_builder()
-                .with_settings(move |settings: &mut ImageLoaderSettings| {
-                    settings.is_srgb = srgb;
-                    // Only the processed copies are drawn: the full-size sources stay off the GPU.
-                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
-                })
-                .load(format!("textures/{name}/{map}.jpg"))
-        }))
     };
     let height = |name: &str| {
         let path = format!("textures/{name}/height.jpg");
@@ -278,8 +263,8 @@ fn load_sets(
         })
     };
     for (index, spec) in SETS.iter().enumerate() {
-        if let Some(handles) = load(spec.name) {
-            sets.loading.push((index, handles));
+        if available(spec.name) {
+            sets.loading.push(index);
             if matches!(
                 spec.name,
                 "stone" | "darkstone" | "brick" | "cobble" | "tile" | "slate" | "thatch"
@@ -289,18 +274,19 @@ fn load_sets(
             }
         }
     }
-    let ground = crate::ground_material::PHOTO_LAYERS.map(load);
-    if ground[..3].iter().all(Option::is_some) {
+    let names = crate::ground_material::PHOTO_LAYERS;
+    let ground = names.map(available);
+    if ground[..3].iter().all(|found| *found) {
         let fallback = [0, 1, 2, 1, 1, 2, 1];
         sets.ground = Some(std::array::from_fn(|i| {
-            ground[i]
-                .clone()
-                .unwrap_or_else(|| ground[fallback[i]].clone().expect("core ground set"))
+            names[if ground[i] { i } else { fallback[i] }]
         }));
-        sets.ground_heights = crate::ground_material::PHOTO_LAYERS.map(height);
+        for (i, name) in names.into_iter().take(3).enumerate() {
+            sets.ground_heights[i] = height(name);
+        }
     }
     if !sets.loading.is_empty() {
-        info!("Loading {} photo texture sets", sets.loading.len());
+        info!("Found {} photo texture sets", sets.loading.len());
     }
 }
 
@@ -469,18 +455,6 @@ fn apply(
         Quality::Ultra => Some(24),
         _ => None,
     };
-    if wanted.is_some()
-        && sets.loading.iter().any(|(_, handles)| {
-            handles.iter().any(|handle| {
-                matches!(
-                    server.load_state(handle),
-                    LoadState::Loading | LoadState::NotLoaded
-                )
-            })
-        })
-    {
-        return;
-    }
     if relief_steps.is_some()
         && sets
             .relief
@@ -620,7 +594,6 @@ fn apply_ground(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
-    server: Res<AssetServer>,
     blank: Res<crate::ground_material::BlankLayers>,
     mut sets: ResMut<PhotoSets>,
     mut images: ResMut<Assets<Image>>,
@@ -632,7 +605,7 @@ fn apply_ground(
     let new = added
         .read()
         .any(|event| matches!(event, AssetEvent::Added { .. }));
-    let Some(layers) = sets.ground.clone() else {
+    let Some(layers) = sets.ground else {
         return;
     };
     let effective = options.resolve(
@@ -649,17 +622,6 @@ fn apply_ground(
         sets.ground_job = None;
     }
     if !new && !quality.is_changed() && !options.is_changed() && sets.ground_applied == Some(wanted)
-    {
-        return;
-    }
-    if wanted.is_some()
-        && (!loaded(&server, layers.as_flattened())
-            || sets.ground_heights.iter().flatten().any(|handle| {
-                matches!(
-                    server.load_state(handle),
-                    LoadState::NotLoaded | LoadState::Loading
-                )
-            }))
     {
         return;
     }
@@ -683,21 +645,6 @@ fn apply_ground(
                         }
                     }
                 } else {
-                    let mut inputs = Assets::<Image>::default();
-                    let copy = |input: &Handle<Image>, store: &mut Assets<Image>| {
-                        Some(store.add(images.get(input)?.clone()))
-                    };
-                    let maps = layers.map(|layer| layer.map(|map| copy(&map, &mut inputs)));
-                    if maps.iter().flatten().any(Option::is_none) {
-                        warn!("A required ground texture could not be loaded");
-                        sets.ground = None;
-                        return;
-                    }
-                    let maps = maps.map(|layer| layer.map(Option::unwrap));
-                    let heights = sets
-                        .ground_heights
-                        .each_ref()
-                        .map(|height| height.as_ref().and_then(|input| copy(input, &mut inputs)));
                     let root = directory.as_ref().map(|directory| directory.0.clone());
                     let compressed =
                         formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC));
@@ -706,9 +653,7 @@ fn apply_ground(
                         AsyncComputeTaskPool::get().spawn(async move {
                             let time = std::time::Instant::now();
                             let result = ground_arrays(
-                                &maps,
-                                &heights,
-                                &inputs,
+                                &layers,
                                 size,
                                 &Upload {
                                     directory: root.as_deref(),
@@ -743,9 +688,7 @@ fn apply_ground(
 /// Stacks the ground layers of each map into a mipmapped array texture.
 /// Balances the scans around a common brightness and retains some of their colour.
 fn ground_arrays(
-    layers: &[[Handle<Image>; 3]; crate::ground_material::GROUND_LAYERS],
-    heights: &[Option<Handle<Image>>; crate::ground_material::GROUND_LAYERS],
-    images: &Assets<Image>,
+    layers: &[&str; crate::ground_material::GROUND_LAYERS],
     size: u32,
     upload: &Upload,
 ) -> Option<[Image; 3]> {
@@ -754,18 +697,21 @@ fn ground_arrays(
     for (map, kind) in kinds.into_iter().enumerate() {
         let mut stacked: Option<Image> = None;
         let mut key = Vec::new();
-        for (layer_index, layer) in layers.iter().enumerate() {
-            let mut image = images.get(&layer[map])?.clone();
+        for layer in layers {
+            let mut image = read_scan(upload.directory?, layer, MAPS[map])?;
             let mut gain = Vec3::ONE;
             if map == 2 {
-                let effect = heights[layer_index].as_ref().and_then(|id| images.get(id));
-                pack_height(&mut image, effect);
-                key.push(source_key(
-                    upload.directory,
-                    crate::ground_material::PHOTO_LAYERS[layer_index],
-                    "height",
-                    Vec3::ONE,
-                ));
+                let path = upload
+                    .directory?
+                    .join("textures")
+                    .join(layer)
+                    .join("height.jpg");
+                let height = path
+                    .is_file()
+                    .then(|| read_scan(upload.directory?, layer, "height"))
+                    .flatten();
+                pack_height(&mut image, height.as_ref());
+                key.push(source_key(upload.directory, layer, "height", Vec3::ONE));
             }
             if !crate::building_textures::mipmapped_at(&mut image, kind, size) {
                 return None;
@@ -777,12 +723,7 @@ fn ground_arrays(
                 gain = Vec3::splat(0.214) / balance.max(Vec3::splat(1e-4));
                 recolour(&mut image, gain);
             }
-            key.push(source_key(
-                upload.directory,
-                crate::ground_material::PHOTO_LAYERS[layer_index],
-                MAPS[map],
-                gain,
-            ));
+            key.push(source_key(upload.directory, layer, MAPS[map], gain));
             match &mut stacked {
                 None => stacked = Some(image),
                 Some(array) => {
@@ -868,20 +809,10 @@ fn prepare_buildings(
         sets.attempted.insert((*set, size));
         sets.building_job = None;
     }
-    for (set, handles) in &sets.loading {
-        let set = *set;
+    for &set in &sets.loading {
         if sets.attempted.contains(&(set, size)) {
             continue;
         }
-        let Some(maps) = handles
-            .iter()
-            .map(|h| images.get(h).cloned())
-            .collect::<Option<Vec<_>>>()
-        else {
-            warn!("Could not load the {} photo texture set", SETS[set].name);
-            sets.attempted.insert((set, size));
-            continue;
-        };
         let painted = sets.painted.iter().find_map(|(id, index)| {
             (*index == set)
                 .then(|| images.get(*id))
@@ -890,14 +821,12 @@ fn prepare_buildings(
         });
         let root = upload.directory.map(Path::to_path_buf);
         let compressed = upload.compressed;
-        let maps: [Image; 3] = maps.try_into().expect("three maps per set");
         sets.building_job = Some((
             set,
             size,
             AsyncComputeTaskPool::get().spawn(async move {
                 prepare_building(
                     set,
-                    maps,
                     painted,
                     size,
                     &Upload {
@@ -914,22 +843,30 @@ fn prepare_buildings(
 
 fn prepare_building(
     set: usize,
-    maps: [Image; 3],
     painted: Option<Vec3>,
     size: u32,
     upload: &Upload,
 ) -> Option<[Image; 3]> {
     let time = std::time::Instant::now();
-    let [mut albedo, mut normal, mut arm] = maps;
     let name = SETS[set].name;
-    for (image, kind) in [
-        (&mut albedo, Kind::Colour),
-        (&mut normal, Kind::Normal),
-        (&mut arm, Kind::Data),
-    ] {
-        if !crate::building_textures::mipmapped_at(image, kind, size) {
+    let mut result = Vec::with_capacity(3);
+    for (i, ((map, kind), target)) in MAPS
+        .into_iter()
+        .zip([Kind::Colour, Kind::Normal, Kind::Data])
+        .zip([Target::Bc7, Target::Bc5, Target::Bc7])
+        .enumerate()
+    {
+        let mut image = read_scan(upload.directory?, name, map)?;
+        if !crate::building_textures::mipmapped_at(&mut image, kind, size) {
             warn!("The {name} photo texture set has an unexpected format");
             return None;
+        }
+        let mut gain = Vec3::ONE;
+        if i == 0
+            && let (Some(target), Some(photo)) = (painted, mean_linear(&image))
+        {
+            gain = target / photo.max(Vec3::splat(1e-4));
+            recolour(&mut image, gain);
         }
         let mut sampler = bevy::image::ImageSamplerDescriptor {
             address_mode_u: bevy::image::ImageAddressMode::Repeat,
@@ -938,31 +875,34 @@ fn prepare_building(
         };
         sampler.set_anisotropic_filter(16);
         image.sampler = ImageSampler::Descriptor(sampler);
+        let key = source_key(upload.directory, name, map, gain);
+        result.push(upload.finish(image, name, map, size, key, target));
     }
-    let mut gain = Vec3::ONE;
-    if let (Some(target), Some(photo)) = (painted, mean_linear(&albedo)) {
-        gain = target / photo.max(Vec3::splat(1e-4));
-        recolour(&mut albedo, gain);
-    }
-    let out = [
-        (albedo, 0, Target::Bc7),
-        (normal, 1, Target::Bc5),
-        (arm, 2, Target::Bc7),
-    ]
-    .map(|(image, map, target)| {
-        let key = source_key(
-            upload.directory,
-            name,
-            MAPS[map],
-            if map == 0 { gain } else { Vec3::ONE },
-        );
-        upload.finish(image, name, MAPS[map], size, key, target)
-    });
     info!(
         "Prepared {size}px {name} maps in {:.0} ms",
         time.elapsed().as_secs_f64() * 1000.0
     );
-    Some(out)
+    result.try_into().ok()
+}
+
+fn read_scan(root: &Path, name: &str, map: &str) -> Option<Image> {
+    let path = root.join("textures").join(name).join(format!("{map}.jpg"));
+    let decoded = std::fs::read(&path)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            Image::from_buffer(
+                &bytes,
+                ImageType::Extension("jpg"),
+                CompressedImageFormats::NONE,
+                map == "albedo",
+                ImageSampler::Default,
+                RenderAssetUsages::MAIN_WORLD,
+            )
+            .map_err(|error| error.to_string())
+        });
+    decoded
+        .map_err(|error| warn!("Could not read {}: {error}", path.display()))
+        .ok()
 }
 
 fn srgb_to_linear(code: u8) -> f32 {
