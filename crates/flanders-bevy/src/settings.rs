@@ -128,6 +128,11 @@ enum Choice {
     BindKey(KeyCode),
     ResetKeys,
     SaveNow,
+    ExportBackup,
+    ImportBackup,
+    BrowseSaves(i32),
+    OpenSavedVillage,
+    NewSaveSlot,
     CheckUpdates,
     AutoUpdate,
     Reset,
@@ -208,6 +213,7 @@ impl Plugin for SettingsPlugin {
         let prefs = Prefs::load();
         app.insert_resource(UiScale(prefs.ui_scale))
             .insert_resource(prefs)
+            .init_resource::<crate::save_library::SaveLibrary>()
             .insert_resource(SettingsScreen {
                 open: false,
                 tab: Tab::Display,
@@ -217,7 +223,7 @@ impl Plugin for SettingsPlugin {
             .add_systems(Startup, (layout, apply_window_at_start))
             .add_systems(
                 Update,
-                (press, refresh, scroll, apply, background, frame_rate).chain(),
+                (press, backup_files, refresh, scroll, apply, background, frame_rate).chain(),
             );
     }
 }
@@ -529,6 +535,11 @@ fn layout(
                     sheet.spawn(section(Tab::Data)).with_children(|body| {
                         heading(body, &fonts, "Your village");
                         row(body, &fonts, "Save now", "The village is also saved as you play and when you quit (Ctrl+S).", &[(Choice::SaveNow, "Save")]);
+                        row(body, &fonts, "Saved villages", "Browse local saves or found a separate village.", &[(Choice::BrowseSaves(-1), "‹"), (Choice::BrowseSaves(0), ""), (Choice::BrowseSaves(1), "›")]);
+                        row(body, &fonts, "Open a village", "The current village is saved when you switch.", &[(Choice::OpenSavedVillage, "Open selected village"), (Choice::NewSaveSlot, "Found another village")]);
+                        heading(body, &fonts, "Backups");
+                        row(body, &fonts, "Export a backup", "Save a file with your village and its computer neighbours.", &[(Choice::ExportBackup, "Export")]);
+                        row(body, &fonts, "Import a backup", "Choose Import, then drop a Flanders backup file or snapshot into this window.", &[(Choice::ImportBackup, "Import")]);
                         heading(body, &fonts, "Updates");
                         row(body, &fonts, "Check for updates", "Looks for a newer signed release of the native game.", &[(Choice::CheckUpdates, "")]);
                         row(body, &fonts, "Update automatically", "Downloads and verifies new releases by itself; they apply at the next start.", &[(Choice::AutoUpdate, "")]);
@@ -622,9 +633,11 @@ fn press(
     sound: Option<ResMut<crate::audio::Sound>>,
     updates: Option<ResMut<crate::update::Updates>>,
     session: Option<NonSendMut<Session>>,
-    (mut confirm, mut lineup): (
+    (mut confirm, mut lineup, mut saves, mut exit): (
         ResMut<crate::confirm::Confirm>,
         ResMut<crate::session::Lineup>,
+        ResMut<crate::save_library::SaveLibrary>,
+        MessageWriter<AppExit>,
     ),
     done: Query<&Interaction, (Changed<Interaction>, With<Done>)>,
     tabs: Query<(&TabButton, &Interaction), Changed<Interaction>>,
@@ -669,6 +682,39 @@ fn press(
             { ((value + f32::from(delta) * by) / by).round() * by }.clamp(low, high)
         };
         match choice.0 {
+            Choice::ExportBackup => {
+                if let Some(session) = session.as_deref() && !saves.busy() {
+                    saves.export(session);
+                    screen.notice = "Saving your backup…".into();
+                }
+            }
+            Choice::ImportBackup => {
+                if !saves.busy() {
+                    saves.waiting_for_file = true;
+                    screen.notice = "Drop your Flanders backup file into this window.".into();
+                }
+            }
+            Choice::BrowseSaves(delta) => {
+                screen.notice = saves.step(delta).err().unwrap_or_default();
+            }
+            Choice::OpenSavedVillage | Choice::NewSaveSlot => {
+                if saves.busy() {
+                    screen.notice = "Wait for the backup operation to finish.".into();
+                    return;
+                }
+                let result = if matches!(choice.0, Choice::NewSaveSlot) {
+                    saves.new_village()
+                } else if let Some(session) = session.as_deref() {
+                    saves.open_selected(session)
+                } else {
+                    Err("Open a village from the game first.".into())
+                };
+                match result {
+                    Ok(()) => { exit.write(AppExit::Success); }
+                    Err(error) => screen.notice = error,
+                }
+                return;
+            }
             Choice::BindKey(key) => {
                 screen.binding = Some(key);
                 screen.notice = "Press a key, or Esc to cancel.".into();
@@ -875,6 +921,29 @@ fn press(
     }
 }
 
+fn backup_files(
+    mut screen: ResMut<SettingsScreen>,
+    mut saves: ResMut<crate::save_library::SaveLibrary>,
+    mut drops: MessageReader<bevy::window::FileDragAndDrop>,
+) {
+    if !screen.open || screen.tab != Tab::Data {
+        saves.waiting_for_file = false;
+        drops.clear();
+        return;
+    }
+    for event in drops.read() {
+        if let bevy::window::FileDragAndDrop::DroppedFile { path_buf, .. } = event
+            && saves.waiting_for_file && !saves.busy()
+        {
+            saves.import(path_buf.clone());
+            screen.notice = "Importing and checking the backup…".into();
+        }
+    }
+    if let Some(notice) = saves.poll() {
+        screen.notice = notice;
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn refresh(
     screen: Res<SettingsScreen>,
@@ -884,6 +953,7 @@ fn refresh(
     sound: Option<Res<crate::audio::Sound>>,
     updates: Option<Res<crate::update::Updates>>,
     lineup: Res<crate::session::Lineup>,
+    saves: Res<crate::save_library::SaveLibrary>,
     mut root: Query<&mut Node, (With<Screen>, Without<Section>)>,
     mut sections: Query<(&Section, &mut Node), Without<Screen>>,
     mut tabs: Query<
@@ -961,6 +1031,10 @@ fn refresh(
     let on_off = |on: bool| if on { "On" } else { "Off" }.to_string();
     for (value, mut text) in &mut values {
         let next = match value.0 {
+            Choice::BrowseSaves(0) => saves.label(),
+            Choice::ImportBackup if saves.waiting_for_file => "Drop file here".into(),
+            Choice::ImportBackup if saves.busy() => "Working…".into(),
+            Choice::ImportBackup => "Import".into(),
             Choice::BindKey(key) if screen.binding == Some(key) => "Press a key…".into(),
             Choice::BindKey(key) => crate::key_bindings::label(crate::key_bindings::assigned(&prefs.key_bindings, key)),
             Choice::Preset(preset) => format!(

@@ -29,7 +29,8 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [ ] Add the general right-click map action menu.
 - [x] Add persistent keyboard rebinding, reset keys, and keyboard turn, tilt, and zoom.
 - [ ] Bring the remaining settings and testing controls across.
-- [ ] Add saved-world management, backup workflows and a replay viewer.
+- [x] Add multiple save slots, native backup export and graphical import for native snapshots and compatible browser backups.
+- [ ] Add a seekable replay viewer.
 - [ ] Complete the missing feudal, diplomacy and regional-map actions.
 - [ ] Add browser multiplayer interoperability and the live automation bridge.
 - [ ] Recheck fresh campaign defaults, migration and the complete feature matrix.

@@ -59,6 +59,7 @@ mod royal_siege;
 mod ruins;
 mod scatter;
 mod scene;
+mod save_library;
 mod selection_box;
 mod session;
 mod settings;

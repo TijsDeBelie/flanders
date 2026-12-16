@@ -2140,7 +2140,11 @@ impl Session {
     }
 
     /// The player's snapshot and, in a solo game, the neighbours saved beside it.
-    fn checkpoint(&self) -> (u64, Vec<u8>, Option<Vec<u8>>) {
+    pub(crate) fn checkpoint_path(&self) -> Option<&std::path::Path> {
+        self.save.as_deref()
+    }
+
+    pub(crate) fn checkpoint(&self) -> (u64, Vec<u8>, Option<Vec<u8>>) {
         let tick = self.world.tick();
         (
             tick,
@@ -2267,7 +2271,7 @@ impl Drop for Session {
 
 /// Writes the neighbours first: a checkpoint is never newer than the neighbours beside it
 /// unless the second write fails, and then they are grown again on the next start.
-fn write_all(path: &std::path::Path, snapshot: &[u8], rivals: Option<&[u8]>) -> io::Result<()> {
+pub(crate) fn write_all(path: &std::path::Path, snapshot: &[u8], rivals: Option<&[u8]>) -> io::Result<()> {
     if let Some(rivals) = rivals {
         crate::campaign::write_rivals(path, rivals)?;
     }
