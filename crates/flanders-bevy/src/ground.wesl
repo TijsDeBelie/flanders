@@ -37,26 +37,32 @@ struct Photo {
     arm: vec4<f32>,
 }
 
-// One photo layer at two scales: close up the fine scan, further out a larger
-// repeat, so neither the tiling nor a blur shows at map height.
-fn photo_layer(uv: vec2<f32>, layer: u32, far: f32) -> Photo {
-    let near_uv = uv * 0.32;
-    let far_uv = uv * 0.071 + vec2(0.37, 0.11);
+// Repeat lengths start near each scan's real footprint. A rotated, coarser
+// copy breaks up repeating blades and stones and stays readable at map height.
+const PHOTO_SCALE = array<f32, 7>(0.40, 0.32, 0.29, 0.43, 0.36, 0.78, 0.32);
+
+fn photo_layer(uv: vec2<f32>, layer: u32, coarse: f32) -> Photo {
+    let scale = PHOTO_SCALE[layer];
+    let rotation = mat2x2(vec2(0.819152, 0.573576), vec2(-0.573576, 0.819152));
+    let near_uv = uv * scale;
+    let far_uv = (rotation * uv) * (scale * 0.38) + vec2(0.37, 0.11);
     var result: Photo;
     result.albedo = mix(
         textureSample(photo_albedo, photo_sampler, near_uv, layer).rgb,
         textureSample(photo_albedo, photo_sampler, far_uv, layer).rgb,
-        far,
+        coarse,
     );
+    let near_normal = textureSample(photo_normal, photo_sampler, near_uv, layer).xy * 2.0 - vec2(1.0);
+    let far_normal = textureSample(photo_normal, photo_sampler, far_uv, layer).xy * 2.0 - vec2(1.0);
     result.normal = mix(
-        textureSample(photo_normal, photo_sampler, near_uv, layer).xyz,
-        textureSample(photo_normal, photo_sampler, far_uv, layer).xyz,
-        far,
-    ) * 2.0 - vec3(1.0);
+        vec3(near_normal, 0.0),
+        vec3(transpose(rotation) * far_normal, 0.0),
+        coarse,
+    );
     result.arm = mix(
         textureSample(photo_arm, photo_sampler, near_uv, layer),
         textureSample(photo_arm, photo_sampler, far_uv, layer),
-        far,
+        coarse,
     );
     return result;
 }
@@ -107,12 +113,14 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         blades = textureSampleGrad(detail, detail_sampler, blade_uv * ground, blade_uv * dx, blade_uv * dy).r;
         clump = textureSampleGrad(detail, detail_sampler, ground * 0.55 + vec2(0.19, 0.83), dx * 0.55, dy * 0.55).g;
     }
+    let scan = map_offset.z > 0.5;
+    let base = pbr.material.base_color.rgb;
     let grain = textureSample(detail, detail_sampler, vec2(ground.x, -ground.y) * 0.22915).a;
-    var color = pbr.material.base_color.rgb * grain;
-    let grass = smoothstep(0.0, 0.05, color.g - max(color.r, color.b) + 0.02);
+    var color = base * mix(grain, 0.76, select(0.0, 0.65, scan));
+    let grass = smoothstep(-0.007, 0.045, base.g - max(base.r, base.b));
     let patch_strength = (0.9 + 0.2 * broad.g) * (0.94 + 0.12 * middle.g);
     color *= patch_strength * mix(1.0, (0.84 + 0.32 * fine.r) * (0.9 + 0.2 * blades * grass), near);
-    color = mix(color, color * vec3(1.08, 1.04, 0.82), grass * smoothstep(0.55, 0.85, middle.g) * 0.6);
+    color = mix(color, color * vec3(1.12, 1.02, 0.81), grass * smoothstep(0.55, 0.85, middle.g) * 0.57);
     color = mix(color, color * vec3(1.26, 0.98, 0.5), grass * climate[0].z * (0.45 + 0.35 * middle.g));
     color = mix(color, color * vec3(0.84, 0.95, 0.88), grass * (1.0 - smoothstep(0.1, 0.45, middle.g)) * 0.5);
     color *= mix(1.0, 0.8 + 0.3 * fine.b, near * (1.0 - grass) * 0.7);
@@ -122,30 +130,28 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let snow = climate[0].w;
     let wet = climate[1].x;
     let upward = pbr.N.y;
-    let photos = map_offset.z > 0.5;
-    if photos {
-        // Scanned grass, earth and rock, weighted by the terrain's own
-        // colour and slope. The layers are recoloured to mid grey when loaded, so they
-        // add detail without changing the map's palette.
-        let far = smoothstep(18.0, 90.0, range);
-        let steep = 1.0 - smoothstep(0.62, 0.86, upward);
-        let g = photo_layer(ground, 0u, far);
-        var e = photo_layer(ground, 1u, far);
+    if scan {
+        let far = smoothstep(18.0, 108.0, range);
+        let coarse = mix(smoothstep(0.22, 0.79, middle.g) * 0.40, 0.94, far);
+        let steep = 1.0 - smoothstep(0.60, 0.84, upward + (middle.b - 0.5) * 0.10);
+        let g = photo_layer(ground, 0u, coarse);
+        var e = photo_layer(ground, 1u, coarse);
         var r: Photo;
         if map_offset.w > 0.5 {
-            r = cliff_photo(vec3(ground.x, pos.y, ground.y), pbr.N, far);
+            r = cliff_photo(vec3(ground.x, pos.y, ground.y), pbr.N, coarse);
             let sands = 1.0 - smoothstep(0.65, 1.85, pos.y + broad.r * 0.2);
             let gravel = smoothstep(0.52, 0.82, middle.b) * (1.0 - sands) * 0.72;
             let mud = wet * smoothstep(0.38, 0.72, 1.0 - broad.r) * (1.0 - sands);
-            e = mix_photo(e, photo_layer(ground, 5u, far), gravel);
-            e = mix_photo(e, photo_layer(ground, 3u, far), mud);
-            e = mix_photo(e, photo_layer(ground, 4u, far), sands);
+            e = mix_photo(e, photo_layer(ground, 5u, coarse), gravel);
+            e = mix_photo(e, photo_layer(ground, 3u, coarse), mud);
+            e = mix_photo(e, photo_layer(ground, 4u, coarse), sands);
         } else {
-            r = photo_layer(ground, 2u, far);
+            r = photo_layer(ground, 2u, coarse);
             r.normal = vec3(r.normal.x, 0.0, r.normal.y);
         }
-        let masks = vec3(grass * (1.0 - steep), (1.0 - grass) * (1.0 - steep), steep);
-        let height = masks + vec3(g.arm.a, e.arm.a, r.arm.a) * 0.35;
+        let turf = grass * mix(0.68, 0.98, smoothstep(0.25, 0.71, broad.g + (middle.g - 0.5) * 0.42));
+        let masks = vec3(turf * (1.0 - steep), (1.0 - turf) * (1.0 - steep), steep);
+        let height = masks * 0.72 + vec3(g.arm.a, e.arm.a, r.arm.a) * 0.22;
         let crest = max(height.x, max(height.y, height.z));
         let surfaces = max(height - crest + 0.32, vec3(0.0)) * masks;
         let blend = surfaces / max(dot(surfaces, vec3(1.0)), 1e-4);
@@ -154,13 +160,14 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         let detail_normal = vec3(flat_normal.x, 0.0, flat_normal.y) + r.normal * blend.z;
         let arm = g.arm * blend.x + e.arm * blend.y + r.arm * blend.z;
         let fade = 1.0 - smoothstep(150.0, 420.0, range);
-        color *= mix(vec3(1.0), albedo / 0.2140, fade);
+        let scan_colour = clamp(albedo / 0.214, vec3(0.48), vec3(1.86));
+        color *= mix(vec3(1.0), scan_colour, fade * mix(0.83, 0.57, far));
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, arm.g, fade);
         pbr.diffuse_occlusion *= mix(1.0, arm.r, fade);
-        // The scans lie flat on the map: u runs along +x and v along +z.
-        pbr.N = normalize(pbr.N + detail_normal * fade);
+        let tangent = detail_normal - pbr.N * dot(pbr.N, detail_normal);
+        pbr.N = normalize(pbr.N + tangent * fade * mix(0.82, 0.31, far));
     }
-    if bump > 0.0 && !photos && dot(surface_x, surface_x) > 1e-14 && dot(surface_y, surface_y) > 1e-14 {
+    if bump > 0.0 && !scan && dot(surface_x, surface_x) > 1e-14 && dot(surface_y, surface_y) > 1e-14 {
         let uv = ground * 1.15;
         let gx = dx * 1.15;
         let gy = dy * 1.15;
@@ -186,7 +193,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
             * (0.86 + 0.14 * smoothstep(0.25, 0.5, flecks)) * smoothstep(0.0, 0.12, snow);
         let baked_tone = mix(1.0, dot(vertex.color.rgb, vec3(0.333)), 0.55);
         var snow_color = vec3(0.95, 0.96, 0.98) * (0.93 + 0.09 * flecks) * baked_tone;
-        if photos {
+        if scan {
             let detail = textureSample(photo_albedo, photo_sampler, ground * 0.32, 6u).rgb;
             snow_color *= mix(vec3(1.0), detail / 0.214, near * 0.38);
         }

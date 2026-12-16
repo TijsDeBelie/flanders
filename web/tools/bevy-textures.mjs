@@ -1,5 +1,5 @@
-// Downloads the CC0 photo-scanned PBR texture sets that the native game's High
-// and Ultra presets lay over the painted building textures and the ground, and
+// Downloads the CC0 photo-scanned PBR texture sets that the native game's
+// higher presets use for buildings and the ground, and
 // use for the villagers' and soldiers' clothes, leather and iron.
 //
 // Usage: node web/tools/bevy-textures.mjs ASSET_DIRECTORY [1k|2k|4k] [BUILDING_MAP_SIZE]
@@ -26,12 +26,12 @@ export const TEXTURE_SETS = {
   plaster: 'plastered_wall',
   mud: 'clay_plaster',
   // The ground: grass, bare earth and rock, blended by the terrain's own colours.
-  'ground-grass': 'sparse_grass',
-  'ground-earth': 'brown_mud_02',
+  'ground-grass': 'grass_ground',
+  'ground-earth': 'forest_ground_04',
   'ground-rock': 'rock_ground',
   'ground-mud': 'mud_forest',
   'ground-sand': 'coast_sand_01',
-  'ground-gravel': 'rocky_trail',
+  'ground-gravel': 'grass_path_2',
   'ground-snow': 'snow_02',
   // Villagers and soldiers (figure.rs): their clothes, hose, leather and iron.
   'figure-linen': 'rough_linen',
@@ -68,7 +68,7 @@ async function download(url, file) {
 const root = join(output, 'textures');
 await mkdir(root, { recursive: true });
 const sources = [
-  'High-resolution textures for the native game\'s High and Ultra presets.',
+  'Photo-scanned textures for the native game\'s Medium, High and Ultra presets.',
   'All are from Poly Haven (https://polyhaven.com) and are CC0 (public domain).',
   '',
 ];

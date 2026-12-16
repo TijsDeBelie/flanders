@@ -1040,13 +1040,13 @@ impl Palette {
         let rgb =
             |hex: u32| Color::srgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8).to_linear();
         Self {
-            grass: [0x5f8a3a, 0x7a9a45, 0x9a9a52, 0x6f8446].map(rgb),
-            forest: rgb(0x3f6a33),
-            sand: rgb(0xa58c60),
-            wet: rgb(0x8f8363),
-            rock: [0x5d5a56, 0x7d7872].map(rgb),
+            grass: [0x5e733f, 0x75844d, 0x90905e, 0x6e7954].map(rgb),
+            forest: rgb(0x475637),
+            sand: rgb(0xb09a75),
+            wet: rgb(0x81735d),
+            rock: [0x666059, 0x8b8175].map(rgb),
             snow: rgb(0xf2f5f8),
-            dirt: rgb(0x8a6b45),
+            dirt: rgb(0x8a765b),
             scorch: [0x15110e, 0x3a3430].map(rgb),
             painted: [
                 0x4c8a30, 0xa9a24a, 0xc99a64, 0x9c968b, 0xdcc58e, 0x6a9a3a, 0x5b5330, 0x6a4f34,
@@ -1055,7 +1055,7 @@ impl Palette {
         }
     }
 
-    // The browser's terrain vertex palette (terrain.ts), evaluated on the same world grid.
+    // Broad terrain colours, evaluated on the same world grid as the browser.
     fn color(
         &self,
         at: Vec2,

@@ -581,7 +581,7 @@ fn loaded(server: &AssetServer, handles: &[Handle<Image>]) -> bool {
     })
 }
 
-/// Puts the photo ground layers on the terrain for High and Ultra.
+/// Puts the photo ground layers on the terrain for Medium, High and Ultra.
 fn apply_ground(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
@@ -654,9 +654,8 @@ fn apply_ground(
     sets.ground_applied = Some(wanted);
 }
 
-/// Stacks the three ground layers of each map into one mipmapped array texture.
-/// The albedo is recoloured to a neutral mid grey on average, so the photos add
-/// detail without changing the colours the map gives each patch of ground.
+/// Stacks the ground layers of each map into a mipmapped array texture.
+/// Balances the scans around a common brightness and retains some of their colour.
 fn ground_arrays(
     layers: &[[Handle<Image>; 3]; crate::ground_material::GROUND_LAYERS],
     heights: &[Option<Handle<Image>>; crate::ground_material::GROUND_LAYERS],
@@ -674,7 +673,9 @@ fn ground_arrays(
             let mut gain = Vec3::ONE;
             if map == 0 {
                 let mean = mean_linear(&image)?;
-                gain = Vec3::splat(0.214) / mean.max(Vec3::splat(1e-4));
+                let luminance = mean.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+                let balance = mean.lerp(Vec3::splat(luminance), 0.24);
+                gain = Vec3::splat(0.214) / balance.max(Vec3::splat(1e-4));
                 recolour(&mut image, gain);
             }
             if map == 2 {

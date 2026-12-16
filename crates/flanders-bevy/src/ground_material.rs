@@ -22,8 +22,7 @@ pub struct GroundDetail {
     offset: Vec4,
     #[storage(103, read_only)]
     climate: Handle<ShaderBuffer>,
-    /// Photo grass, earth and rock for High and Ultra, as three-layer arrays; the
-    /// shader draws them only while `offset.z` is 1.
+    /// Arrays of photo ground maps. The shader samples them while `offset.z` is 1.
     #[texture(104, dimension = "2d_array")]
     #[sampler(105)]
     photo_albedo: Handle<Image>,
