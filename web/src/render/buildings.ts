@@ -3665,7 +3665,78 @@ const library: Model = b => {
   if (t >= 3) { b.cyl(1.5, 1.6, 0.6, m.stone, 0, h + 1.7, 0, 16); b.dome(1.5, m.copper, 0, h + 2.3, 0, 1.0); b.cyl(0.25, 0.3, 0.7, m.gold, 0, h + 3.7, 0, 8); b.sphere(0.25, m.gold, 0, h + 4.5, 0); }
 };
 // Market: stalls with striped awnings round a market cross and a well.
+function nativeMarket(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  b.pavedDisc(5.18, .088, art.gravel, 0, -.076, .011, 52, .10);
+  b.box(1.37, .042, 9.81, art.gravel, 0, .003, .072);
+  if (tier >= 1) {
+    for (const x of [-2.92, 2.92]) b.box(2.31, .068, 7.59, m.cobble, x, -.003, .013);
+  }
+  const positions = [[-2.67, -2.57], [2.67, -.07], [-2.67, 2.54], [2.67, -2.68],
+    [2.67, 2.54], [-2.67, -.02]];
+  const world = b.g;
+  for (const [i, [x, z]] of positions.slice(0, 3 + tier).entries()) {
+    const stall = new THREE.Group();
+    stall.position.set(x, .012, z);
+    stall.rotation.y = Math.sign(-x) * Math.PI / 2;
+    world.add(stall);
+    b.g = stall;
+    const high = 1.98 + .083 * (i % 3), length = 2.09 + .157 * (i % 2);
+    for (const dx of [-length * .5, length * .5]) for (const dz of [-.581, .581]) {
+      b.rubble(dx, -.031, dz, .236, .171, .262, 484 + dx + dz);
+      b.box(.109, high - .112, .117, m.darkwood, dx, .110, dz);
+      b.brace(dx, high -.428, dx * .717, high -.051, dz, .085, m.wood);
+    }
+    b.box(length + .211, .118, .115, m.darkwood, 0, high -.084, .628);
+    b.box(length + .211, .119, .139, m.darkwood, 0, high -.084, -.613);
+    const clothLength = length + .296, clothSpan = 1.414;
+    const shade = new THREE.PlaneGeometry(clothLength, clothSpan, 18, 8).rotateX(-Math.PI / 2);
+    const positions = shade.getAttribute('position');
+    for (let k = 0; k < positions.count; k++) {
+      const x = positions.getX(k), z = positions.getZ(k), v = z * 2 / clothSpan;
+      const fold = Math.sin(x * 13.42) * .023;
+      positions.setY(k, high + .065 + .225 * (1 - v * v) - .067 * v + fold * v * v);
+    }
+    shade.computeVertexNormals();
+    const cloth = new THREE.Mesh(shade, m.canvas[i % 4]);
+    cloth.name = 'market-awning';
+    cloth.userData.fixed = true;
+    cloth.castShadow = true;
+    cloth.receiveShadow = true;
+    stall.add(cloth);
+    const trim = b.box(clothLength, .125, .021, m.canvas[i % 4], 0, high - .123, clothSpan * .50);
+    trim.userData.fixed = true;
+    b.table(0, .388, length, .524, .782);
+    for (let k = 0; k < 12; k++) b.box(.151, .543, .085, k % 5 ? m.wood : m.darkwood,
+      -.959 + .174 * k, .143, .608);
+    b.box(length + .009, .067, .141, m.darkwood, 0, .691, .637);
+    for (let box = 0; box < 3; box++) {
+      const hx = -.65 + .65 * box, hz = .396;
+      for (const dz of [-.162, .162]) b.box(.489, .114, .046, m.wood, hx, .881, hz + dz);
+      for (const dx of [-.228, .228]) b.box(.038, .114, .352, m.wood, hx + dx, .881, hz);
+      for (let k = 0; k < 8; k++) {
+        const px = hx -.163 + .105 * (k % 4), pz = hz -.094 + .164 * Math.floor(k / 4);
+        const fruit = [m.shutterRed, m.hay, m.shutter, m.clay][(i + box) % 4];
+        b.sphere(.042 + .011 * Math.sin(k * 8.19) ** 2, fruit, px, .951, pz).scale.set(.91, .78, 1.12);
+      }
+    }
+    for (const dx of [-.712, .471]) {
+      b.sphere(.193, SACK, dx, .197, -.471).scale.set(.84, 1.07, .848);
+      b.cyl(.052, .057, .109, SACK, dx, .342, -.471, 9);
+    }
+    b.g = world;
+  }
+  if (tier >= 2) {
+    b.pavedDisc(.858, .136, art.limestone, 0, .024, -1.83, 14, .02);
+    b.cyl(.171, .241, 1.19, m.stone, 0, .142, -1.83, 12);
+    b.box(.584, .129, .180, art.limestone, 0, 1.198, -1.83);
+    b.cyl(.136, .143, .192, art.limestone, 0, 1.314, -1.83, 11);
+    if (tier === 3) b.flag(0, 1.421, -1.83, 1.35, .91);
+  }
+}
+
 const market: Model = b => {
+  if (b.nativeParts) { nativeMarket(b); return; }
   const t = b.t, m = M(), awn = m.canvas, goods = [0xb8402f, 0x2f6aa8, 0x4f8a3a, 0xd0a030].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 })), n = 3 + t;   // striped canvas (painted.ts) over the stalls, fruit and cloth in flat colours
   b.cyl(5.2, 5.4, 0.12, t >= 1 ? m.cobble : m.earth, 0, -0.05, 0, 24);
   for (let i = 0; i < n; i++) {

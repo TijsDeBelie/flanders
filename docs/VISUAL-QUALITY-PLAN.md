@@ -452,6 +452,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Stable.** Separate stalls with braced gates and feed troughs, a cobbled central passage, water buckets and a framed tile roof.
 - **Fishing Hut.** Recessed doors and windows on the bank, pegged jetty planks and mooring posts, a rowboat and framed fish and net racks.
 - **Storehouse.** Open loading doors, braced crates, a recessed warehouse floor and a timber hoist clear of the eaves.
+- **Market.** Sagging striped canvas, braced timber stalls and crates of produce around a clear central aisle.
 
 ## 16. Decisions made
 
