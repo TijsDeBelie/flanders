@@ -48,6 +48,7 @@ jobs:
       - name: Bake the building kit and export the shared model library
         working-directory: web
         run: |
+          trap 'echo "--- vite.log"; cat vite.log' ERR
           npx vite --host 127.0.0.1 --port 5173 --strictPort > vite.log 2>&1 &
           for i in $(seq 60); do curl -sf http://127.0.0.1:5173/ >/dev/null && break; [ "$i" = 60 ] && { cat vite.log; exit 1; }; sleep 2; done
           export PLAYWRIGHT_MODULE="$PWD/node_modules/playwright"

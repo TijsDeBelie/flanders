@@ -25,6 +25,9 @@ export default defineConfig({
     // three.js and the networking library change rarely: in their own files a visitor's browser keeps them cached across game updates
     rollupOptions: { input: { game: 'index.html', crownEditor: 'crown-editor.html' }, output: { manualChunks: (id: string) => (id.includes('/node_modules/three/') ? 'three' : /\/node_modules\/(trystero|@trystero-p2p)\//.test(id) ? 'p2p' : undefined) } },
   },
+  // the dev server bundles dependencies up front from these pages; without the tools page here it found the exporter's imports only once that page opened
+  // and then reloaded it, which could land after an export had started (the asset workflow then timed out waiting for the download)
+  optimizeDeps: { entries: ['index.html', 'crown-editor.html', 'tools/*.html'] },
   base: './',   // relative links, so the build works from a sub-path such as https://user.github.io/flanders/
   preview: { host: '127.0.0.1', port: 4173, allowedHosts: ['.trycloudflare.com', ...extra] },
 });
