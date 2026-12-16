@@ -927,7 +927,10 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
             index(*idx) && kind.is_some_and(|count| (-1..=1000).contains(&count))
         }
         Order::Field { idx, kind } => index(*idx) && matches!(kind, Some(0..=2)),
-        Order::Gate { idx, kind } => index(*idx) && matches!(kind, Some(0 | 1)),
+        Order::Gate { idx, kind } | Order::Bridge { idx, kind } => {
+            index(*idx) && matches!(kind, Some(0 | 1))
+        }
+        Order::Bribe => true,
         Order::Paint {
             kind,
             x,
@@ -1078,6 +1081,25 @@ pub fn replay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defence_actions_from_native_players_can_be_replayed() {
+        let bridge = r#"{"tick":0,"n":0,"op":"bridge","idx":1,"kind":1}"#;
+        assert!(parse_peer(bridge, 0).is_ok());
+        assert!(parse_peer(&bridge.replace("\"kind\":1", "\"kind\":2"), 0).is_err());
+
+        let pay = r#"{"tick":0,"n":0,"op":"bribe"}"#;
+        let mut world = World::new(1337, 0, 0);
+        assert!(world.cheat(3, 0, 0));
+        assert!(world.cheat(4, 90, 200));
+        let price = world.bribe_price();
+        assert!(price > 0);
+        let before = world.stocks()[8];
+        let order = parse_peer(pay, 0).unwrap();
+        replay(&mut world, WorldKind::Village, 0, vec![order], false).unwrap();
+        assert_eq!(world.stocks()[8], before - price);
+        assert!(world.bribe_greed() > 0);
+    }
 
     #[test]
     fn replay_applies_orders_at_each_boundary_and_rejects_repeated_sequences() {

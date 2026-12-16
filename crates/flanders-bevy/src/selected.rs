@@ -113,6 +113,7 @@ pub(super) struct Facts {
     pace: Vec<u32>,
     winter: bool,
     gate: Option<bool>,
+    drawbridge: Option<bool>,
     road: bool,
     repair: Option<Vec<(usize, i32, bool)>>,
     upgrade: Option<Vec<(usize, i32, bool)>>,
@@ -193,6 +194,7 @@ fn gather(
         pace: world.work_pace(index),
         winter: world.season() == 3,
         gate: (kind == GATE).then(|| tier >= 2 && world.gates_shut_flat().contains(&index)),
+        drawbridge: world.drawbridge_raised(index),
         road: world
             .road_access_flat()
             .get(index as usize)
@@ -445,6 +447,17 @@ pub(super) fn update_details(
             } else {
                 muted(body, "A wooden gate has no doors. Upgrade it to a stone gatehouse to get doors that can be closed.");
             }
+        }
+        if let Some(raised) = facts.drawbridge {
+            heading(body, &fonts, "Drawbridge");
+            button_row(body, |row| {
+                act(
+                    row,
+                    if raised { "Lower the drawbridge" } else { "Raise the drawbridge" },
+                    Some(Action::ToggleDrawbridge),
+                    true,
+                );
+            });
         }
         if let Some((soil, mode, resting)) = facts.field {
             heading(body, &fonts, "The field");

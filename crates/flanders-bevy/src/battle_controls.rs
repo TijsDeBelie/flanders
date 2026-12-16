@@ -57,12 +57,18 @@ impl Plugin for BattleControlsPlugin {
                     .after(ConstructionInput)
                     .after(InputSystems),
             )
-            .add_systems(Update, (draw, command_screen));
+            .add_systems(Update, (draw, draw_bribe, command_screen));
     }
 }
 
 #[derive(Component)]
 pub(crate) struct OrdersHud;
+
+#[derive(Component)]
+struct OrdersText;
+
+#[derive(Component)]
+pub(crate) struct BribeButton;
 
 /// The command screen's panel (commandscreen.ts `CommandScreen`).
 #[derive(Component)]
@@ -163,9 +169,6 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
         OrdersHud,
         Interaction::None,
         FocusPolicy::Block,
-        Text::new(""),
-        TextFont::from_font_size(15.0),
-        TextColor(Color::srgb_u8(238, 224, 193)),
         BackgroundColor(Color::srgb_u8(46, 37, 26)),
         Node {
             position_type: PositionType::Absolute,
@@ -174,10 +177,30 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
             right: Val::Px(400.0),
             padding: UiRect::all(Val::Px(10.0)),
             max_width: Val::Percent(40.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(6.0),
             display: Display::None,
             ..default()
         },
-    ));
+    )).with_children(|panel| {
+        panel.spawn((
+            OrdersText,
+            Text::new(""),
+            TextFont::from_font_size(15.0),
+            TextColor(CREAM),
+        ));
+        panel.spawn((
+            Interaction::None,
+            FocusPolicy::Block,
+            BribeButton,
+            BackgroundColor(Color::srgb_u8(104, 77, 41)),
+            Node {
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                display: Display::None,
+                ..default()
+            },
+        )).with_child((Text::new(""), TextFont::from_font_size(15.0), TextColor(CREAM)));
+    });
 }
 
 pub(crate) fn input(
@@ -189,6 +212,7 @@ pub(crate) fn input(
     help: Res<HelpState>,
     menu: Res<ConstructionMenu>,
     hud: Option<Single<&Interaction, With<OrdersHud>>>,
+    bribe: Option<Single<&Interaction, With<BribeButton>>>,
     session: Option<NonSendMut<Session>>,
     mut battle: ResMut<BattleControls>,
     companies: Res<crate::companies::CompanyControl>,
@@ -204,6 +228,14 @@ pub(crate) fn input(
         return;
     }
     if help.captures_input() || menu.captures_input() {
+        return;
+    }
+    if mouse.just_pressed(MouseButton::Left)
+        && bribe.is_some_and(|interaction| **interaction == Interaction::Pressed)
+    {
+        battle.notice = session.bribe_raiders();
+        battle.point = None;
+        battle.consumed_click = true;
         return;
     }
     if mouse.just_pressed(MouseButton::Left)
@@ -284,16 +316,17 @@ fn draw(
     battle: Res<BattleControls>,
     help: Res<HelpState>,
     menu: Res<ConstructionMenu>,
-    hud: Option<Single<(&mut Node, &mut Text), With<OrdersHud>>>,
+    hud: Option<Single<&mut Node, With<OrdersHud>>>,
+    text: Option<Single<&mut Text, With<OrdersText>>>,
     mut visible: Local<bool>,
 ) {
-    let (Some(session), Some(mut hud)) = (session, hud) else {
+    let (Some(session), Some(mut hud), Some(mut text)) = (session, hud, text) else {
         return;
     };
     let show = session.world().battle_active() && !help.is_open() && !menu.is_open();
     if *visible != show {
         *visible = show;
-        hud.0.display = if show { Display::Flex } else { Display::None };
+        hud.display = if show { Display::Flex } else { Display::None };
     } else if !battle.is_changed() {
         return;
     }
@@ -304,10 +337,32 @@ fn draw(
         || battle.notice.to_owned(),
         |(_, label)| format!("{label} | Click the battlefield"),
     );
-    hud.1.0 = format!(
+    text.0 = format!(
         "Battle orders | {}\nF2 all | F3 infantry | F4 archers\nF5 cavalry | F6 engines\nH hold | J focus | V fall back | L flank\nF7 aggressive | F8 defensive | F9 clear\n{status}",
         GROUPS[usize::from(battle.group)],
     );
+}
+
+fn draw_bribe(
+    session: Option<NonSend<Session>>,
+    button: Option<Single<(&mut Node, &Children), With<BribeButton>>>,
+    mut labels: Query<&mut Text>,
+) {
+    let (Some(session), Some(mut button)) = (session, button) else {
+        return;
+    };
+    let world = session.world();
+    let price = world.bribe_price();
+    button.0.display = if price >= 0 { Display::Flex } else { Display::None };
+    if price >= 0
+        && let Some(&child) = button.1.first()
+        && let Ok(mut text) = labels.get_mut(child)
+    {
+        let label = format!("Pay the raiders {price} gold  ·  Greed {}", world.bribe_greed());
+        if text.0 != label {
+            text.0 = label;
+        }
+    }
 }
 
 const CREAM: Color = Color::srgb_u8(238, 224, 193);

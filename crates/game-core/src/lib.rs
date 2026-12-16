@@ -3240,6 +3240,13 @@ impl World {
         }
         0
     }
+
+    /// The bridge's effective position, including automatic changes during a raid.
+    pub fn drawbridge_raised(&self, idx: u32) -> Option<bool> {
+        let bridge = self.buildings.get(idx as usize)?;
+        (bridge.kind == DRAWBRIDGE).then(|| self.drawn_up(bridge))
+    }
+
     /// A drawbridge's own states (`status`): 4 lowered, 5 drawn up by hand (`progress` counts down the seconds an army may not lower it), 6 lowered for an army (was drawn up), 7 lowered for an
     /// army during a battle (was lowered: every drawbridge counts as drawn up while a battle is on). `progress` of a lent one counts the seconds nobody has needed it.
     pub(crate) fn db_lent(b: &Building) -> bool { b.kind == DRAWBRIDGE && matches!(b.status, DB_LENT | DB_LENT_FIGHT) }

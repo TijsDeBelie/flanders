@@ -1,0 +1,52 @@
+# Flanders browser and native parity audit
+
+The native game at `a3ef9cb` (PR #171, tag `v0.2.1-rc.3`) still has gaps against the browser game. Both clients use the same Rust simulation and building catalogue, with different campaign defaults. A new native village uses timed construction and current ration rules from the start. The browser village builds immediately and begins with legacy ration rules, then switches on the first reserve command. The remaining gaps include player-facing controls, some in-game actions, saved-world workflows, and browser multiplayer and replay features. The audited baseline is the `web/` client at the same commit.
+
+## Feature inventory
+
+| Area | Native coverage and remaining differences | Main source paths |
+| --- | --- | --- |
+| Village and economy | The native ledger has housing and health, workforce assignment and filters, production chains and rates, stock reserves, markets, winter supplies, the chronicle, and a villager list with camera follow. Native worker rows use buttons for staffing and camera speed uses stepped controls. | `web/src/ui/ui.ts`, `crates/flanders-bevy/src/{village_report,ledger,market,steward}.rs` |
+| Construction and land | The shared catalogue feeds the native build menu. Native has search, tier upgrades, design options, placement previews, shaped construction, roads, planting, levelling, paint, repair, demolition, and ruin rebuilding. The browser also has connected-wall selection, batch wall upgrades, the wall design brush, road-stretch and kingdom-wide resurfacing, and manual drawbridge controls. Native has individual upgrade and design actions. Drawbridge commands are supported in order replay. | `web/src/{main,multiselect,wallbrush,roadtool}.ts`, `crates/flanders-bevy/src/{construction,pen,selected,session}.rs` |
+| Exploration and map | Minimap navigation, the enlarged map, reach and deposit overlays, wild places, and a separate Neighbours panel are available. The native enlarged map is centered on the current village, with less regional navigation than the browser map. | `web/src/{main,ui/minimap,pve}.ts`, `crates/flanders-bevy/src/{minimap,map_layers,neighbours_menu,session}.rs` |
+| Field armies and battles | Native has training, recruitment, research, rally points, muster, halt, recall, split, merge, field march, and battle command controls. Select an army by its banner or with Tab, then **Shift-click the ground** to march. For a company during battle, **right-click** to march or attack and **right-drag** to form a line. Browser drag-box selection of field armies and battle companies, group march preserving existing spacing, and the general right-click action menu are missing. The browser raid banner also offers a bribe button. The native replay engine can apply that action, but the live battle controls expose no corresponding button. | `web/src/{main,companyui,bribe}.ts`, `crates/flanders-bevy/src/{army_menu,companies,session,battle_controls,orders}.rs` |
+| Campaign, diplomacy and feudal play | AI neighbours grow, trade, send errands, and raid. Native provides diplomacy, Crown demands, the staged realm guide, and a royal siege with ransom or crown outcomes. Browser manor, bishop and fief panels expose a broader set of actions than the native Realm pane. Full late-campaign and multiplayer-feudal parity is open. | `web/src/{main,manor,pve,ui/ui}.ts`, `crates/flanders-bevy/src/{campaign,neighbours_menu,realm_guide,royal_siege}.rs` |
+| Saving and migration | Native provides autosave, manual save, restart and one archived village restore. `--import-backup` reads signed browser backup history. The start menu has no browser-style world picker. Native supports separate save paths by command line and has no in-game equivalent to the browser’s backup export and restore UI. | `web/src/{savestore,backup,ui/settingsui,ui/ui}.ts`, `crates/flanders-bevy/src/{intro,main,backup,session,settings}.rs` |
+| Replay and spectating | The browser has a playback bar to watch and seek through village history, including a world you are watching. Native has order replay and tracing by command line and replay for peer synchronization. There is no equivalent interactive playback and seeking UI. | `web/src/{main,replay,replayui}.ts`, `crates/flanders-bevy/src/{main,orders,peer}.rs` |
+| Multiplayer | Both clients have peer play. The browser discovers worlds with WebRTC and Nostr and shares join links. Native uses iroh invitations. Browser join links and browser/native cross-play are unsupported by the current transports. Native invitation and peer handling were source-reviewed. A live two-player network session remains to be verified. | `web/src/net/{p2p,room,sync}.ts`, `crates/flanders-bevy/src/{together,net,peer}.rs` |
+| Help and controls | Native has a goals checklist, first-five-days lessons, the searchable glossary, and staged feudal chapters. The browser offers per-action key rebinding and a reset-keys control. Native has a fixed key table. Some gestures and defaults differ, notably field army movement. | `web/src/{keys,tutorial,ui/ui}.ts`, `crates/flanders-bevy/src/{goals,help,realm_guide,settings,session}.rs` |
+| Presentation, camera and performance | Native has graphics presets, render scale, photo mode, lighting, seasons, sound, villagers, wildlife, and frame-time diagnostics. Browser settings include automatic render resolution, separate effect toggles, path overlays, raid camera/pause options, and a novelty animal-eyes toggle. Native has a different combination of adjustable settings. The browser’s automatic component cost profiler has no matching in-game diagnostic. Visual quality and laptop performance require their own sign-off. | `web/src/{main,perf,photo,ui/settingsui}.ts`, `crates/flanders-bevy/src/{camera,graphics,settings,perf,photo,atmosphere,audio,wildlife}.rs` |
+| Testing, editor and integration | Native has showcase and character lineups, stock and troop tools, raids, levelling and repair controls. Browser Model Village and the all-tiers Test Hall have no equivalent buttons in native settings. Native has a Crown layout editor via `--edit-castle`. The browser live-game automation bridge has no native entry point. | `web/src/{modelvillage,modelrunner,crown-editor,agent,ui/ui}.ts`, `crates/flanders-bevy/src/{castle_editor,settings,showcase}.rs` |
+
+PWA installation and offline caching, browser storage, and browser touch gestures belong to the browser client. Their desktop equivalents are a packaged application, local saves, and desktop input. The separate visual-quality plan governs the native art and renderer.
+
+## Implementation phases
+
+- [x] Add manual drawbridge controls and raid payments, including their journal and peer replay commands.
+- [ ] Match construction workflows for roads, connected walls and the wall design brush.
+- [ ] Add field army and battle company box selection, group march and the map action menu.
+- [ ] Bring keyboard bindings, remaining settings and testing controls across.
+- [ ] Add saved-world management, backup workflows and a replay viewer.
+- [ ] Complete the missing feudal, diplomacy and regional-map actions.
+- [ ] Add browser multiplayer interoperability and the live automation bridge.
+- [ ] Recheck fresh campaign defaults, migration and the complete feature matrix.
+
+## Runtime checks
+
+- Browser unit suite passed 84 test files. The four browser WebAssembly scenario test files also passed. Native suite passed 121 tests, and both normally ignored long scenarios passed when run separately. Those scenarios cover a raid by AI neighbours and an army storming the first ring of the royal city.
+- Compiled fresh browser WebAssembly and restored the same native snapshots in both runtimes. The normal village matched through tick 1,200. The 1,780-building royal siege also matched after 1,200 additional ticks using the royal city simulation step.
+- Checked actual starting rules by creating a normal native campaign and using the browser’s new-village constructor at the same site and seed. The native house required 116 builder-seconds and the newer ration rules were active. The browser house required zero builder-seconds and the legacy ration rules were active. Matching saved-world tests use the rules stored in each snapshot.
+- Replayed a march order for a 12-soldier army in the native executable and in WebAssembly. Both moved the army to the destination and produced the same tick-120 state hash. This exercises the simulation and native order replay. The native click binding was verified in source.
+- Imported a synthetic signed version-1 browser backup through the native executable and advanced it to the saved tick. This covers the supported import path. Migration of a long-running player save remains unverified.
+
+| Scenario | Tick | Matching state hash |
+| --- | ---: | ---: |
+| Village, restored | 0 | `2798251477531450309` |
+| Village | 120 | `6929901383935190363` |
+| Village | 1,200 | `16484548625043048269` |
+| Royal siege, restored | 8 | `7879123610940903515` |
+| Royal siege | 128 | `13304345295359576767` |
+| Royal siege | 1,208 | `4424014740810611093` |
+| Village with army march | 120 | `13242149826775789046` |
+
+This audit combined source inspection of both clients, existing tests, and targeted Linux headless checks. Every Windows UI path, GPU preset on physical hardware, and late-campaign or online combination was outside the runtime coverage. The inventory records the prerelease baseline. The checklist below tracks follow-up work on PR #171.

@@ -1,11 +1,13 @@
 //! Door hinges belong to the imported building scenes. Only the leaf rotates.
 use bevy::prelude::*;
+use std::collections::BTreeMap;
 
 use crate::{
     audio::{Sfx, Sound},
     figure::{Crowd, FillCrowd},
     graphics::Quality,
     scene::Graphics,
+    session::Session,
 };
 
 pub(crate) struct DoorMotionPlugin;
@@ -14,7 +16,14 @@ impl Plugin for DoorMotionPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (find_hinges, show_interiors, swing.after(FillCrowd)).chain(),
+            (
+                find_hinges,
+                find_drawbridge_decks,
+                move_drawbridge_decks,
+                show_interiors,
+                swing.after(FillCrowd),
+            )
+                .chain(),
         );
     }
 }
@@ -28,6 +37,86 @@ struct Hinge {
 
 #[derive(Component)]
 struct Interior;
+
+pub(crate) const DRAWBRIDGE: u8 = 23;
+
+#[derive(Component)]
+pub(crate) struct DrawbridgeRoot(pub Vec2);
+
+#[derive(Component)]
+struct DrawbridgeDeck {
+    at: Vec2,
+    rest: Quat,
+    angle: f32,
+}
+
+fn find_drawbridge_decks(
+    mut commands: Commands,
+    added: Query<(Entity, &Transform, &ChildOf), Added<Transform>>,
+    roots: Query<&DrawbridgeRoot>,
+    parents: Query<&ChildOf>,
+) {
+    for (entity, pose, parent) in &added {
+        // The GLB preserves the deck as a group at its hinge, including in older asset packs.
+        if pose.translation.distance_squared(Vec3::new(0.0, -0.1, -6.4)) > 1e-6 {
+            continue;
+        }
+        let mut ancestor = parent.parent();
+        loop {
+            if let Ok(root) = roots.get(ancestor) {
+                commands.entity(entity).insert(DrawbridgeDeck {
+                    at: root.0,
+                    rest: pose.rotation,
+                    angle: 0.0,
+                });
+                break;
+            }
+            let Ok(parent) = parents.get(ancestor) else { break };
+            ancestor = parent.parent();
+        }
+    }
+}
+
+fn move_drawbridge_decks(
+    scene: Res<crate::scene::WorldScene>,
+    session: Option<NonSend<Session>>,
+    time: Res<Time>,
+    mut decks: Query<(&mut Transform, &mut DrawbridgeDeck)>,
+    mut revision: Local<Option<u64>>,
+    mut raised: Local<BTreeMap<(u32, u32), bool>>,
+) {
+    let Some(session) = session else { return };
+    if decks.is_empty() {
+        return;
+    }
+    let origin = scene.ground().origin();
+    let key = |at: Vec2| (at.x.to_bits(), at.y.to_bits());
+    if *revision != Some(session.revision()) {
+        *revision = Some(session.revision());
+        let world = session.world();
+        raised.clear();
+        raised.extend(world.buildings_flat().chunks_exact(10).enumerate().filter_map(
+            |(index, building)| {
+                world.drawbridge_raised(index as u32).map(|up| {
+                    (key(Vec2::new(building[2], building[3]) - origin), up)
+                })
+            },
+        ));
+    }
+    let blend = 1.0 - (-2.0 * time.delta_secs()).exp();
+    for (mut transform, mut deck) in &mut decks {
+        let target = if raised.get(&key(deck.at)).copied().unwrap_or(false) {
+            -1.3
+        } else {
+            0.0
+        };
+        let delta = target - deck.angle;
+        if delta.abs() > 0.0001 {
+            deck.angle += delta * blend;
+            transform.rotation = deck.rest * Quat::from_rotation_x(deck.angle);
+        }
+    }
+}
 
 fn find_hinges(mut commands: Commands, names: Query<(Entity, &Name, &Transform), Added<Name>>) {
     for (entity, name, pose) in &names {

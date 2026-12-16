@@ -1724,6 +1724,36 @@ impl Session {
         };
     }
 
+    pub(crate) fn toggle_drawbridge(&mut self) {
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        let Some(raised) = self.world.drawbridge_raised(index) else {
+            return;
+        };
+        self.building_notice = match self.world.drawbridge_set(index, !raised) {
+            0 => {
+                self.record(json!({"op":"bridge","idx":index,"kind":u8::from(!raised)}));
+                self.revision += 1;
+                if raised { "Drawbridge lowered" } else { "Drawbridge raised" }
+            }
+            -3 => "Wait until your troops have crossed the drawbridge",
+            _ => "Drawbridge unavailable",
+        };
+    }
+
+    pub(crate) fn bribe_raiders(&mut self) -> &'static str {
+        match self.world.bribe() {
+            0 => {
+                self.record(json!({"op":"bribe"}));
+                self.revision += 1;
+                "The raiders accepted your payment"
+            }
+            -6 => "There is not enough gold in the treasury",
+            _ => "The raiders will no longer take payment",
+        }
+    }
+
     pub(crate) fn workforce(&self, index: u32) -> Option<[i32; 5]> {
         let staffing = self.world.staffing_flat();
         let row: [i32; 5] = staffing

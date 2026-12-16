@@ -680,6 +680,7 @@ enum Action {
     Flag(crate::flag::Edit),
     Repair,
     ToggleGate,
+    ToggleDrawbridge,
     Workers(WorkerOrder),
     Field(u8),
     /// A town hall decree or charter: `realm_act(act, value)`.
@@ -1789,6 +1790,7 @@ fn input(
                 }
             }
             Some(Action::ToggleGate) => session.toggle_gate(),
+            Some(Action::ToggleDrawbridge) => session.toggle_drawbridge(),
             Some(Action::Workers(order)) => session.adjust_workers(*order),
             Some(Action::WorkFilter(filter)) => menu.work_filter = *filter,
             Some(Action::WorkSort(sort)) => menu.work_sort = *sort,

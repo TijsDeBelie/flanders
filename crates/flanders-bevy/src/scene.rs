@@ -323,10 +323,9 @@ impl BuildingArt {
                 return Some(NativeBuildingArt {
                     dense: dense.clone(),
                     medium: medium.clone(),
-                    impostor: models
-                        .named_scenes
-                        .get(format!("{name}-far").as_str())
-                        .cloned(),
+                    impostor: (self.kind != crate::door_motion::DRAWBRIDGE)
+                        .then(|| models.named_scenes.get(format!("{name}-far").as_str()).cloned())
+                        .flatten(),
                 });
             }
         }
@@ -375,6 +374,9 @@ impl BuildingArt {
                 .native
                 .and_then(|models| self.select_native(models));
             let mut building = commands.spawn((WorldAssetRoot(full.clone()), shell, transform));
+            if self.kind == crate::door_motion::DRAWBRIDGE {
+                building.insert(crate::door_motion::DrawbridgeRoot(self.position.xz()));
+            }
             building.with_children(build_parts);
             if reduced.is_some() || native.is_some() {
                 building.insert(BuildingDetail {

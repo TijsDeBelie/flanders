@@ -4,6 +4,8 @@ The browser game (`web/`) is the reference. The native game (`crates/flanders-be
 styled the same way. It may add things (graphics presets, updates, iroh multiplayer); it drops only what no longer applies to a desktop game.
 Checked against the browser on 2026-12-13. `[x]` done natively, `[ ]` missing, `[~]` partly there.
 
+The [prerelease audit and implementation checklist](NATIVE-PARITY-AUDIT.md) records the current parity work.
+
 ## Look
 
 - [x] Fonts: IM Fell English (SC) for titles, Alegreya Sans for the interface (`ui_fonts.rs`).
