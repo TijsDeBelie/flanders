@@ -231,7 +231,7 @@ fn keys(
     }
 }
 
-fn measure(time: Res<Time>, mut perf: ResMut<Perf>) {
+fn measure(time: Res<Time<Real>>, mut perf: ResMut<Perf>) {
     let ms = time.delta_secs() * 1000.0;
     if ms <= 0.0 {
         return;

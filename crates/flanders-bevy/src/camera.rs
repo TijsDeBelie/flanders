@@ -347,6 +347,12 @@ pub(crate) fn sample_benchmark(
     forest: Option<Res<crate::forest::PendingForest>>,
     ships: Option<Res<crate::ships::PendingShips>>,
     time: Res<Time<Real>>,
+    (quality, graphics, options, photos): (
+        Res<crate::graphics::Quality>,
+        Res<crate::scene::Graphics>,
+        Res<crate::renderer_options::RendererOptions>,
+        Res<crate::pbr_textures::PhotoSets>,
+    ),
     server: Res<AssetServer>,
     scenes: Query<(&WorldAssetRoot, Option<&WorldInstance>)>,
     spawner: Res<WorldInstanceSpawner>,
@@ -365,6 +371,11 @@ pub(crate) fn sample_benchmark(
         || native.is_some()
         || forest.is_some()
         || ships.is_some()
+        || !photos.ready_for(options.resolve(
+            *quality,
+            &graphics,
+            crate::renderer_options::Group::Textures,
+        ))
         || gallery.as_ref().is_some_and(|view| !view.ready())
         || benchmark.samples.len() == benchmark.frames
     {
@@ -398,6 +409,9 @@ pub(crate) fn sample_benchmark(
     if benchmark.warmup > 0 {
         benchmark.warmup -= 1;
         return;
+    }
+    if benchmark.samples.is_empty() {
+        println!("benchmark_ready_ms={:.0}", time.elapsed_secs_f64() * 1000.0);
     }
     benchmark.samples.push(time.delta_secs_f64() * 1000.0);
     if !benchmark.still && gallery.is_none() {
