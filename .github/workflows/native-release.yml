@@ -5,7 +5,7 @@ name: Native release
 # web/tools/bevy-update-key.mjs.
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', '!v*-rc.*']
 
 permissions:
   contents: read

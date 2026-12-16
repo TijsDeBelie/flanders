@@ -1,0 +1,90 @@
+name: Windows tester prerelease
+
+on:
+  push:
+    tags: ['v*-rc.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-prerelease-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish Windows x64
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-tester-fast
+      - name: Build tester executable
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+-rc\.[1-9]\d*$') {
+            throw "Expected a tag like v0.2.1-rc.1"
+          }
+          $env:FLANDERS_VERSION = $env:GITHUB_REF_NAME.Substring(1)
+          cargo build --locked --profile fast -p flanders-bevy
+      - name: Verify and package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Path dist, 'stage/Flanders' | Out-Null
+          gh release download assets --pattern 'flanders-assets.tar.gz*' --dir dist
+          $pack = 'dist/flanders-assets.tar.gz'
+          $digest = (Get-Content "$pack.sha256" -Raw).Trim()
+          if ($digest -cnotmatch '^[a-f0-9]{64}$' -or
+              (Get-FileHash $pack -Algorithm SHA256).Hash -ine $digest) {
+            throw 'The downloaded asset pack failed SHA-256 verification'
+          }
+          tar.exe -xzf $pack -C stage/Flanders
+          foreach ($file in @('flanders-models.glb', 'flanders-buildings.glb', 'people/people.glb',
+                              'textures/SOURCES.txt', 'vegetation/trees.glb', 'fx/smoke.png')) {
+            if (!(Test-Path "stage/Flanders/assets/$file" -PathType Leaf)) {
+              throw "The asset pack is missing $file"
+            }
+          }
+          Copy-Item target/fast/flanders-bevy.exe stage/Flanders/
+          Copy-Item stage/Flanders/flanders-bevy.exe dist/
+          New-Item -ItemType Directory -Path stage/Flanders/licenses | Out-Null
+          Copy-Item crates/flanders-bevy/fonts/*-OFL.txt stage/Flanders/licenses/
+          @(
+            'Extract the whole Flanders folder before starting the game.'
+            'Open flanders-bevy.exe. Keep the assets folder beside it.'
+            'This is a Windows x64 tester build.'
+          ) | Set-Content 'stage/Flanders/Start Flanders.txt'
+          Push-Location stage/Flanders
+          try {
+            $result = & .\flanders-bevy.exe --inspect --village 1 2>&1 | Out-String
+            Write-Output $result
+            if ($result -cnotmatch 'state_hash=') { throw 'The Windows smoke test did not inspect a village' }
+          } finally {
+            Pop-Location
+          }
+          Compress-Archive -Path stage/Flanders -DestinationPath dist/flanders-windows-x86_64.zip -CompressionLevel Fastest
+          @('flanders-bevy.exe', 'flanders-windows-x86_64.zip') | ForEach-Object {
+            $hash = (Get-FileHash "dist/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $_"
+          } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+      - name: Publish tester prerelease
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          @'
+          **Windows x64 tester build.** Download `flanders-windows-x86_64.zip`, extract the whole Flanders folder, then run `flanders-bevy.exe`. The ZIP includes the model, texture, animation, and scenery assets.
+
+          For a smaller download, place the standalone `flanders-bevy.exe` in a fresh writable folder and run it. The game downloads the rolling asset pack on first launch.
+
+          This build includes the revised animals, scanned terrain and direct graphics preset controls. **F10** opens Display settings.
+          '@ | Set-Content tester-notes.md
+          gh release create $env:GITHUB_REF_NAME dist/flanders-bevy.exe dist/flanders-windows-x86_64.zip dist/SHA256SUMS.txt --verify-tag --prerelease --latest=false --title "Flanders ${env:GITHUB_REF_NAME} Windows tester build" --notes-file tester-notes.md
