@@ -1065,6 +1065,31 @@ const farm: Model = b => {
 };
 
 const wall: Model = b => {
+  if (b.nativeParts) {
+    const m = M(), art = landmarkMats(), tier = b.t;
+    const height = [2.4, 3.0, 3.8, 4.4][tier], width = [.8, 1.2, 2.2, 2.6][tier], length = 5.4;
+    const wall = tier === 0 ? m.wood : m.stone;
+    b.box(length, 2.9, width, tier === 0 ? m.earth : m.darkstone, 0, -2.9, 0);
+    b.box(length, height, width, wall, 0, 0, 0);
+    if (tier === 0) {
+      for (let i = 0; i < 15; i++) for (const sign of [-1, 1]) {
+        b.box(.061, height - .24, .085, m.darkwood, -.5 * length + (i + .5) * length / 15,
+          .146, sign * width * .50);
+      }
+      b.box(length + .06, .147, width + .124, m.darkwood, 0, height -.093, 0);
+    } else {
+      for (const sign of [-1, 1]) {
+        b.box(length, .238, .138, m.darkstone, 0, .068, sign * width * .50);
+        b.box(length, .132, .134, art.limestone, 0, height - .318, sign * width * .50);
+        if (tier === 3) {
+          for (let i = 0; i < 5; i++) b.box(.632, .954, .273, m.stone, -.5 * length + (i + .5) * length / 5,
+            height -.042, sign * (width * .50 -.076));
+        } else b.box(length, tier === 1 ? .51 : .71, .256, m.stone, 0, height -.051, sign * (width * .50 -.073));
+      }
+      b.tileSurface(m.stone, 1.42, 1.61);
+    }
+    return;
+  }
   const t = b.t, h = 2.3 + t * 1.0, L = 5.4, m = M();
   b.box(L, 3, 1.5, t >= 2 ? m.stone : m.earth, 0, -3, 0); // foundation hides uneven ground
   if (t === 0) {   // the basic wall: plain upright planks

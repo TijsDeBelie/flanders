@@ -614,6 +614,56 @@ impl WallDraw<'_> {
                 if level == 0 { WHITE } else { WALK },
             );
             if level == 0 {
+                if t - s > 0.35 {
+                    let middle = (s + t) * 0.5;
+                    let deck = (high + next_high) * 0.5;
+                    for side in [-1.0, 1.0] {
+                        mesh.block(
+                            sample(middle, side * (half + 0.028)),
+                            axis,
+                            Vec2::new(0.055, 0.043),
+                            [deck - HEIGHT[level] + 0.15, deck - 0.09],
+                            [0.78, 0.70, 0.58, 1.0],
+                        );
+                    }
+                }
+            } else {
+                for side in [-1.0, 1.0] {
+                    let (a, b, ya, yb, ua, ub) = if side < 0.0 {
+                        (s, t, high, next_high, u, v)
+                    } else {
+                        (t, s, next_high, high, v, u)
+                    };
+                    for (below, height, relief, tint) in [
+                        (HEIGHT[level] - 0.10, 0.24, 0.052, [0.83, 0.79, 0.72, 1.0]),
+                        (0.32, 0.13, 0.035, CAP),
+                    ] {
+                        let a_out = sample(a, side * (half + relief));
+                        let b_out = sample(b, side * (half + relief));
+                        mesh.side(
+                            a_out,
+                            b_out,
+                            [ya - below, yb - below],
+                            [ya - below + height, yb - below + height],
+                            [ua, ub],
+                            tint,
+                        );
+                        let a_in = sample(a, side * half);
+                        let b_in = sample(b, side * half);
+                        mesh.face(
+                            [
+                                vertex(a_out, ya - below + height),
+                                vertex(a_in, ya - below + height),
+                                vertex(b_in, yb - below + height),
+                                vertex(b_out, yb - below + height),
+                            ],
+                            [[ua, 0.0], [ua, relief], [ub, relief], [ub, 0.0]],
+                            tint,
+                        );
+                    }
+                }
+            }
+            if level == 0 {
                 continue;
             }
             for side in [-1.0, 1.0] {
