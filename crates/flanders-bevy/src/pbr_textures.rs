@@ -207,6 +207,26 @@ impl PhotoSets {
         buildings_ready && ground_ready
     }
 
+    pub(crate) fn fraction_prepared(&self, quality: Quality) -> f32 {
+        if self.ready_for(quality) {
+            return 1.0;
+        }
+        let size = building_size(quality);
+        let buildings =
+            if self.loading.is_empty() || self.painted.is_empty() || self.applied == size {
+                1.0
+            } else {
+                let complete = self
+                    .attempted
+                    .iter()
+                    .filter(|(_, edge)| Some(*edge) == size)
+                    .count();
+                complete as f32 / self.loading.len() as f32
+            };
+        let ground = self.ground.is_none() || self.ground_applied == Some(ground_size(quality));
+        (0.7 * buildings + if ground { 0.3 } else { 0.0 }).min(0.99)
+    }
+
     pub(crate) fn relief_images<'a>(&self, images: &'a Assets<Image>) -> Option<[&'a Image; 3]> {
         Some([
             images.get(self.ground_heights[0].as_ref()?)?,
@@ -961,6 +981,25 @@ pub(crate) fn recolour(image: &mut Image, gain: Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loading_progress_waits_for_the_materials_to_be_applied() {
+        let mut sets = PhotoSets {
+            loading: vec![0, 1],
+            painted: [(AssetId::default(), 0)].into(),
+            ground: Some(crate::ground_material::PHOTO_LAYERS),
+            ..default()
+        };
+        let quality = Quality::Medium;
+        assert_eq!(sets.fraction_prepared(quality), 0.0);
+        sets.attempted.insert((0, 512));
+        assert_eq!(sets.fraction_prepared(quality), 0.35);
+        sets.attempted.insert((1, 512));
+        sets.ground_applied = Some(Some(512));
+        assert!(sets.fraction_prepared(quality) < 1.0);
+        sets.applied = Some(512);
+        assert_eq!(sets.fraction_prepared(quality), 1.0);
+    }
 
     #[test]
     fn colour_conversions_round_trip() {

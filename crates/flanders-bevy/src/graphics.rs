@@ -11,6 +11,8 @@
 //! reflected in still water), and Bevy's filmic tonemapper replaces the
 //! browser's colour grade. Ultra adds contact shadows and fog with light shafts.
 
+mod loading;
+
 use std::{fs, path::PathBuf};
 
 use bevy::{
@@ -180,6 +182,7 @@ pub struct GraphicsPlugin;
 
 impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
+        loading::register(app);
         app.add_plugins(AutoExposurePlugin)
             .init_resource::<PhysicalSky>()
             .init_resource::<QualityTransition>()
@@ -190,6 +193,7 @@ impl Plugin for GraphicsPlugin {
                 (
                     open_display_settings,
                     switch_quality,
+                    loading::paint,
                     apply_quality.run_if(
                         resource_changed::<Quality>.or_else(resource_changed::<RendererOptions>),
                     ),
@@ -217,6 +221,7 @@ enum Switch {
     Requested(Quality, bool),
     Covered(Quality, bool, Entity, u8),
     Applying(Entity, u8),
+    Settled(Entity, u8),
 }
 
 impl QualityTransition {
@@ -239,6 +244,7 @@ fn switch_quality(
     graphics: Res<Graphics>,
     photos: Res<crate::pbr_textures::PhotoSets>,
     fonts: Res<UiFonts>,
+    backdrop: Res<loading::Backdrop>,
     native: Option<Res<crate::scene::PendingNativeBuildings>>,
 ) {
     let Some(switch) = transition.0.take() else {
@@ -246,26 +252,7 @@ fn switch_quality(
     };
     transition.0 = match switch {
         Switch::Requested(target, reset) => {
-            let overlay = commands
-                .spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                    bevy::ui::FocusPolicy::Block,
-                    BackgroundColor(Color::srgb(0.10, 0.085, 0.065)),
-                    GlobalZIndex(100),
-                    children![(
-                        Text::new(format!("Preparing {} graphics…", target.name())),
-                        TextFont::from_font_size(26.0).with_font(fonts.display.clone()),
-                        TextColor(Color::srgb(0.96, 0.91, 0.8)),
-                    )],
-                ))
-                .id();
+            let overlay = loading::spawn(&mut commands, &fonts, &backdrop, target);
             Some(Switch::Covered(target, reset, overlay, 2))
         }
         Switch::Covered(target, reset, overlay, frames) if frames > 0 => {
@@ -289,7 +276,11 @@ fn switch_quality(
         {
             Some(Switch::Applying(overlay, 0))
         }
-        Switch::Applying(overlay, _) => {
+        Switch::Applying(overlay, _) => Some(Switch::Settled(overlay, 2)),
+        Switch::Settled(overlay, frames) if frames > 0 => {
+            Some(Switch::Settled(overlay, frames - 1))
+        }
+        Switch::Settled(overlay, _) => {
             commands.entity(overlay).despawn();
             None
         }

@@ -85,6 +85,6 @@ jobs:
 
           For a smaller download, place the standalone `flanders-bevy.exe` in a fresh writable folder and run it. The game downloads the rolling asset pack on first launch.
 
-          This build includes the revised animals, scanned terrain and direct graphics preset controls. **F10** opens Display settings.
+          This build includes the revised animals, scanned terrain and an illustrated loading screen when applying a graphics preset. **F10** opens Display settings. For laptop testing, start on Low. The full catalogue can use substantial memory on Medium.
           '@ | Set-Content tester-notes.md
           gh release create $env:GITHUB_REF_NAME dist/flanders-bevy.exe dist/flanders-windows-x86_64.zip dist/SHA256SUMS.txt --verify-tag --prerelease --latest=false --title "Flanders ${env:GITHUB_REF_NAME} Windows tester build" --notes-file tester-notes.md
