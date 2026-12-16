@@ -244,7 +244,7 @@ def body(level, armature, materials):
     art.make_object(f"person-lod-{level}", armature, materials)
 
 
-def animation(armature, name, stride=0, activity=0, lean=0, quadruped=False):
+def animation(armature, name, stride=0, activity=0, lean=0, quadruped=False, hopper=False):
     action = bpy.data.actions.new(name)
     armature.animation_data_create()
     armature.animation_data.action = action
@@ -264,9 +264,11 @@ def animation(armature, name, stride=0, activity=0, lean=0, quadruped=False):
                 x = -(abs(stride * wave) * .32 + activity * .5)
             elif bone.name == "torso":
                 x = lean + activity * math.cos(phase) * .08
-            elif bone.name.startswith("leg-"):
+            elif bone.name.startswith(("leg-", "ankle-")):
                 leg = int(bone.name[-1])
-                x = stride * math.sin(phase + math.pi * (1 if leg in (1, 2) else 0))
+                offset = (math.pi if leg >= 2 else 0) if hopper else (0, math.pi, math.pi * .78, math.pi * 1.78)[leg]
+                swing = math.sin(phase + offset)
+                x = stride * (swing if bone.name.startswith("leg-") else .78 * max(0, -swing))
             elif bone.name == "head" and quadruped:
                 x = activity * (.42 + math.cos(phase * 2) * .09) + stride * math.sin(phase) * .08
             bone.rotation_mode = "XYZ"
@@ -279,12 +281,17 @@ def animation(armature, name, stride=0, activity=0, lean=0, quadruped=False):
 
 
 ANIMALS = {
-    # body centre, body radii, neck pivot, leg mounts (height, lateral and fore/aft offsets)
-    "horse": ((0, 1.05, -.03), (.27, .33, .71), (0, 1.33, .52), (.88, .18, .45, -.46)),
-    "ox": ((0, .98, -.02), (.32, .35, .68), (0, 1.12, .53), (.77, .19, .40, -.45)),
-    "sheep": ((0, .56, -.03), (.28, .30, .49), (0, .72, .36), (.43, .14, .26, -.28)),
-    "pig": ((0, .48, -.10), (.26, .28, .54), (0, .58, .34), (.42, .16, .24, -.39)),
-    "chicken": ((0, .27, -.04), (.105, .13, .18), (0, .36, .12), (.20, .051, 0, 0)),
+    # Body centre and radii, neck pivot, hip positions, and muzzle proportions.
+    # The last two colours are linear coat and underside tones.
+    "horse": ((0, 1.06, -.03), (.288, .36, .72), (0, 1.32, .53), (.91, .18, .45, -.46), (1.61, .77, .135, .166, .30), (.32, .18, .096), (.44, .29, .16)),
+    "ox": ((0, .98, -.02), (.36, .39, .68), (0, 1.15, .54), (.78, .192, .42, -.45), (1.27, .73, .181, .166, .23), (.31, .173, .093), (.44, .32, .20)),
+    "sheep": ((0, .55, -.03), (.288, .288, .47), (0, .70, .37), (.43, .14, .26, -.28), (.78, .49, .105, .111, .133), (.65, .57, .43), (.81, .73, .59)),
+    "pig": ((0, .47, -.10), (.263, .276, .53), (0, .57, .35), (.42, .165, .24, -.39), (.57, .49, .124, .112, .198), (.56, .28, .23), (.70, .41, .32)),
+    "chicken": ((0, .27, -.04), (.109, .132, .18), (0, .36, .12), (.20, .051, 0, 0), (.43, .166, .048, .052, .050), (.36, .119, .038), (.47, .24, .10)),
+    "deer": ((0, 1.02, -.03), (.25, .276, .59), (0, 1.15, .45), (.92, .14, .38, -.40), (1.39, .60, .112, .130, .161), (.37, .196, .104), (.62, .47, .32)),
+    "boar": ((0, .57, -.03), (.243, .336, .55), (0, .64, .39), (.47, .16, .31, -.31), (.65, .53, .133, .127, .217), (.137, .108, .08), (.21, .156, .11)),
+    "wolf": ((0, .78, -.046), (.19, .237, .53), (0, .92, .43), (.73, .12, .34, -.34), (1.013, .57, .111, .106, .206), (.28, .244, .184), (.56, .49, .37)),
+    "rabbit": ((0, .18, -.07), (.114, .148, .221), (0, .269, .11), (.156, .071, .09, -.16), (.306, .176, .060, .062, .083), (.34, .229, .147), (.61, .53, .405)),
 }
 
 VAT_CLIPS = ("idle", "walk", "run", "carry", "hammer", "slash", "shoot", "reap")
@@ -329,54 +336,187 @@ def bake_motion(output, armature):
 
 
 def animal(name, materials):
-    centre, radii, neck, mounts = ANIMALS[name]
-    h, x, front, back = mounts
-    legs = [(side * x, h, z) for z in ([front] if name == "chicken" else [front, back]) for side in [1, -1]]
+    centre, radii, neck, mounts, head, coat, underside = ANIMALS[name]
+    height, spread, front, back = mounts
+    bird = name == "chicken"
+    hopper = name == "rabbit"
+    feet = [(side * spread, height, z) for z in ([front] if bird else [front, back]) for side in [1, -1]]
     joints = {"body": (None, (0, 0, 0)), "head": ("body", neck)}
-    for i, spot in enumerate(legs):
+    knees = []
+    for i, spot in enumerate(feet):
+        x, y, z = spot
+        knee = (x, y * (.52 if i < 2 else .46), z + y * (-.15 if i < 2 else .17))
         joints[f"leg-{i}"] = ("body", spot)
+        joints[f"ankle-{i}"] = (f"leg-{i}", knee)
+        knees.append(knee)
     armature = rig(name, joints)
     body_weight, head_weight = {"body": 1.0}, {"head": 1.0}
-    for level, radial in enumerate((16, 10, 6)):
+    cx, cy, cz = centre
+    width, rise, length = radii
+    nx, ny, nz = neck
+    head_y, head_z, cheek, jaw, muzzle = head
+    dark = (.16, .105, .078)
+    tip = (.52, .43, .35) if name in ("ox", "sheep", "deer", "boar") else dark
+    if name == "chicken":
+        tip = (.76, .35, .065)
+    # The rider's coat colour comes from the game. Keep its vertex colours relative.
+    if name == "horse":
+        coat, underside, tip = (.91, .88, .82), (.96, .91, .82), (.54, .49, .43)
+    for level, radial in enumerate((28, 16, 8)):
         mesh = FigureMesh()
-        mesh.ellipsoid(centre, radii, radial, radial // 2, 0, body_weight)
-        nx, ny, nz = neck
-        scale = max(radii[0] * .64, .06)
-        raise_head = scale * (.9 if name in ("horse", "chicken") else .23)
-        mesh.ellipsoid((nx, ny + raise_head * .3, nz + .06), (scale, scale * 1.28, scale * 1.07), radial, radial // 2, 0, head_weight)
-        mx, my, mz = nx, ny + raise_head, nz + scale * .78
-        mesh.ellipsoid((mx, my, mz), (scale * .83, scale * .86, scale * 1.51), radial, radial // 2, 0, head_weight)
-        mesh.ellipsoid((mx, my - scale * .2, mz + scale * 1.24),
-                       (scale * .63, scale * .45, scale * .42), radial, 3, 3 if name != "pig" else 2, head_weight)
+
+        def loft(points, material, weights, shade, horizontal=False, rings=radial, texture=0):
+            if horizontal:
+                sections = [(x, z, -y, w, d, weights) for x, y, z, w, d in sorted(points, key=lambda p: p[2])]
+            else:
+                sections = [(x, y, z, w, d, weights) for x, y, z, w, d in points]
+            def finish(p, turn):
+                x, y, z = (p[0], -p[2], p[1]) if horizontal else p
+                grain = math.sin(89 * z + 6.0 * math.cos(turn * 5 + y * 42))
+                grain *= math.cos(turn * 7 - y * 101 + z * 17)
+                pale = max(0, min(1, .52 - (y - cy) / max(rise, .06) * .75))
+                belly = tuple(a + (b - a) * pale for a, b in zip(coat, underside))
+                color = belly if shade is None else shade
+                mottling = 1 + .11 * grain + .09 * math.sin(x * 14 + z * 9.0 - y * 4)
+                adjusted = tuple(max(0, min(1, c * mottling)) for c in color)
+                if texture and level < 2:
+                    x *= 1 + texture * grain
+                    y += texture * rise * grain * .47
+                return (x, y, z), adjusted
+            mesh.add_profile(sections, rings, material, finish)
+
+        def oval(pos, dims, mat, weights, shade, rings=None):
+            x, y, z = pos
+            w, h, d = dims
+            steps = (8, 5, 3)[level]
+            points = []
+            for j in range(steps + 1):
+                a = (j / steps - .5) * math.pi
+                points.append((x, y + h * math.sin(a), z, max(.0001, w * math.cos(a)), max(.0001, d * math.cos(a))))
+            loft(points, mat, weights, shade, rings=rings or radial)
+
+        # Rump, flank, rib cage, shoulder and brisket are distinct sections of the same skin.
+        body_sections = [
+            (-1.0, .30, .055, .074), (-.88, .11, .65, .64), (-.68, -.045, .92, .91),
+            (-.45, -.065, .91, .97), (-.21, -.12, .85, .92), (.02, -.09, .92, .99),
+            (.27, -.03, 1, 1), (.46, .06, .95, .96), (.61, .10, .89, .86),
+            (.79, .13, .70, .73), (.96, .20, .43, .49), (1.05, .26, .12, .20),
+        ]
+        if level == 2:
+            body_sections = body_sections[::2] + [body_sections[-1]]
+        loft([(cx, cy + dy * rise, cz + z * length, w * width, h * rise)
+              for z, dy, w, h in body_sections], 0, body_weight, None, horizontal=True,
+              texture=.09 if name == "sheep" else .019 if not bird else .036)
+        loft([(0, cy + rise * .29, nz - cheek * .48, cheek * 1.24, cheek * 1.12),
+              (0, ny, nz, cheek * 1.18, cheek * 1.04),
+              (0, (ny + head_y) * .5, (nz + head_z) * .5, cheek * .93, cheek * .87),
+              (0, head_y + jaw * .23, head_z, cheek * .62, cheek * .59)],
+             0, head_weight, coat)
+        if name in ("sheep", "rabbit", "wolf", "deer"):
+            face = tuple((a * .53 + b * .47) for a, b in zip(coat, underside))
+        else:
+            face = coat
+        loft([(0, head_y + jaw * .13, head_z - muzzle * .57, cheek * .48, jaw * .76),
+              (0, head_y + jaw * .085, head_z - muzzle * .28, cheek * .91, jaw),
+              (0, head_y, head_z, cheek, jaw * .97),
+              (0, head_y - jaw * .16, head_z + muzzle * .38, cheek * .76, jaw * .69),
+              (0, head_y - jaw * .32, head_z + muzzle * .80, cheek * .56, jaw * .47),
+              (0, head_y - jaw * .36, head_z + muzzle, cheek * .51, jaw * .45)],
+             0, head_weight, face, horizontal=True)
+        if bird:
+            my, mz = head_y - jaw * .23, head_z + muzzle * .72
+            loft([(0, my, mz, cheek * .65, jaw * .45),
+                  (0, my - jaw * .13, mz + .041, cheek * .33, jaw * .24),
+                  (0, my - jaw * .28, mz + .070, .001, .001)],
+                 4, head_weight, tip, horizontal=True)
+            red = (.53, .038, .025)
+            for i in range(4 if level == 0 else 2):
+                oval((0, head_y + jaw * 1.07 + (i % 2) * .009, head_z - .027 + .018 * i),
+                     (.012, .023 - i * .0025, .012), 2, head_weight, red, 6)
+            oval((0, head_y - jaw * 1.13, mz), (.015, .034, .019), 2, head_weight, red, 6)
+        else:
+            oval((0, head_y - jaw * .36, head_z + muzzle * .98),
+                 (cheek * .49, jaw * .39, muzzle * .135), 3, head_weight,
+                 (.45, .21, .17) if name in ("pig", "boar") else dark)
         for side in (-1, 1):
-            mesh.ellipsoid((mx + side * scale * .58, my + scale * .73, mz - scale * .45),
-                           (scale * .26, scale * .74, scale * .19), radial, 4, 0, head_weight)
-            mesh.ellipsoid((mx + side * scale * .83, my + scale * .18, mz + scale * .26),
-                           (scale * .14, scale * .12, scale * .15), radial, 3, 5, head_weight)
-            if name == "ox":
-                mesh.add_profile([
-                    (mx + side * scale * .62, my + scale * .56, mz - scale * .55, scale * .2, scale * .23, head_weight),
-                    (mx + side * scale * 1.16, my + scale * .92, mz - scale * .54, scale * .13, scale * .15, head_weight),
-                    (mx + side * scale * 1.36, my + scale * 1.32, mz - scale * .58, .003, .005, head_weight),
-                ], 6, 2)
-        if name == "chicken":
-            mesh.ellipsoid((0, my + scale * 1.1, mz - .024), (.026, .035, .043), radial, 4, 4, head_weight)
-        for i, (x, y, z) in enumerate(legs):
-            foot = {"leg-" + str(i): 1.0}
-            width = max(radii[0] * (.16 if name == "chicken" else .25), .011)
-            mesh.add_profile([(x, y * t, z, width * girth, width * depth, foot)
-                              for t, girth, depth in ((.05, .67, .81), (.46, .71, .76), (.72, .88, 1.1), (1.04, 1.23, 1.31))], radial, 0)
-            mesh.ellipsoid((x, .045, z + width * .28), (width * .84, .041, width * 1.23), radial, 3, 3, foot)
-        tail_y = centre[1] + radii[1] * .68
-        tail_z = -radii[2] * .85
-        mesh.add_profile([
-            (0, tail_y - radii[1] * .91, tail_z - radii[2] * .44, .016, .018, body_weight),
-            (0, tail_y - radii[1] * .35, tail_z - radii[2] * .4, .037, .032, body_weight),
-            (0, tail_y, tail_z - radii[2] * .04, .052, .050, body_weight),
-        ], radial, 4)
+            ex, ey, ez = side * cheek * .9, head_y + jaw * .24, head_z + muzzle * .09
+            eye = max(.008, cheek * .159)
+            oval((ex, ey, ez), (eye * .46, eye, eye), 5, head_weight, (.027, .015, .010), 6)
+            if not bird:
+                ear_length = cheek * {"rabbit": 2.85, "deer": 1.50, "wolf": 1.28, "sheep": .75, "ox": .73, "boar": 1.16, "pig": .96}.get(name, 1.24)
+                sweep = cheek * (.88 if name in ("ox", "sheep", "deer") else .34)
+                points = [(side * cheek * .54, head_y + jaw * .58, head_z - muzzle * .26, cheek * .24, cheek * .20),
+                          (side * (cheek * .64 + sweep * .48), head_y + jaw * .65 + ear_length * .45, head_z - muzzle * .31, cheek * .32, cheek * .11),
+                          (side * (cheek * .68 + sweep), head_y + jaw * .65 + ear_length, head_z - muzzle * .45, .001, .002)]
+                loft(points, 0, head_weight, coat, rings=max(6, radial // 2))
+                mid = points[1]
+                if level < 2:
+                    oval((mid[0], mid[1], mid[2] + cheek * .072),
+                         (cheek * .166, ear_length * .34, cheek * .074), 2, head_weight,
+                         tuple((a + b) * .42 for a, b in zip(face, (.42, .16, .145))), 8)
+            if name in ("ox", "deer", "boar"):
+                if name == "boar":
+                    bx, by, bz = side * cheek * .52, head_y - jaw * .70, head_z + muzzle * .72
+                    horn = [(bx, by, bz, .015, .015), (bx + side * .023, by + .027, bz + .010, .013, .013),
+                            (bx + side * .029, by + .071, bz - .009, .002, .003)]
+                else:
+                    bx, by, bz = side * cheek * .63, head_y + jaw * .68, head_z - muzzle * .41
+                    horn = [(bx, by, bz, cheek * .29, cheek * .23),
+                            (bx + side * cheek * .55, by + cheek * .73, bz - cheek * .37, cheek * .17, cheek * .14),
+                            (bx + side * cheek * (.8 if name == "ox" else 1.11), by + cheek * (1.33 if name == "ox" else 2.54), bz - cheek * .73, .003, .004)]
+                loft(horn, 4, head_weight, tip, rings=6)
+                if name == "deer" and level < 2:
+                    x, y, z = horn[1][:3]
+                    loft([(x, y, z, .017, .015), (x + side * .017, y + .083, z + .061, .012, .010),
+                          (x + side * .041, y + .145, z + .077, .003, .003)], 4, head_weight, tip, rings=6)
+        for i, ((x, y, z), (kx, ky, kz)) in enumerate(zip(feet, knees)):
+            upper, lower = {f"leg-{i}": 1.0}, {f"ankle-{i}": 1.0}
+            w = max(width * (.19 if bird else .27), .007)
+            if hopper and i >= 2:
+                w *= 1.34
+            fx, fz = x, z + w * (.91 if hopper else .31)
+            leg_tone = tip if bird else coat
+            loft([(kx, ky - .012, kz, w * .53, w * .64),
+                  (x, (y + ky) * .54, (z + kz) * .49, w * .82, w * .98),
+                  (x, y + .06, z, w * 1.21, w * 1.40)], 0, upper, leg_tone, rings=max(6, radial // 2))
+            loft([(fx, .021, fz, w * .42, w * .54), (fx, ky * .49, fz - .01, w * .42, w * .53),
+                  (kx, ky + .024, kz, w * .63, w * .69)], 0, lower, leg_tone, rings=max(6, radial // 2))
+            if bird and level < 2:
+                for toe in (-1, 0, 1):
+                    oval((fx + toe * .012, .013, fz + .023 - .004 * abs(toe)),
+                         (.006, .012, .028), 4, lower, tip, 6)
+            else:
+                paw = name in ("rabbit", "wolf")
+                for toe in (-1, 1) if name in ("ox", "sheep", "pig", "boar", "deer") and level < 2 else (0,):
+                    oval((fx + toe * w * .28, w * .44, fz + w * (.65 if paw else .27)),
+                         (w * (.31 if toe else .66), w * .44, w * (1.32 if paw else .87)),
+                         3, lower, leg_tone if paw else dark, 6)
+        rear = cz - length * .84
+        if bird:
+            for side in (-1, 1):
+                for i in range(3 if level < 2 else 1):
+                    oval((side * (width * .71 - i * .009), cy + rise * (.04 + i * .10), cz - .022 - i * .026),
+                         (.046, .069, .135 - i * .022), 0, body_weight, coat, max(6, radial // 2))
+            loft([(0, cy + rise * .61, rear + .034, .050, .047),
+                  (0, cy + rise * .96, rear - .057, .044, .079),
+                  (0, cy + rise * 1.38, rear - .15, .005, .029)], 0, body_weight,
+                 (.11, .041, .023), horizontal=True, rings=max(6, radial // 2))
+        elif hopper or name in ("sheep", "deer", "pig", "boar"):
+            oval((0, cy + rise * .40, rear - .059), (width * .25, rise * .26, length * .13),
+                 0, body_weight, underside, max(6, radial // 2))
+        else:
+            loft([(0, cy + rise * .22, rear, width * .23, width * .24),
+                  (0, cy + rise * .09, rear - length * .34, width * .20, width * .26),
+                  (0, cy - rise * .57, rear - length * (.79 if name == "wolf" else .32), .009, .015)],
+                 4, body_weight, coat if name == "wolf" else dark, rings=max(6, radial // 2))
+        if name in ("horse", "boar", "wolf") and level < 2:
+            for j in range(5):
+                oval((0, ny + cheek * (.65 - .15 * j), nz - cheek * (.24 + j * .24)),
+                     (cheek * .37, cheek * (.56 - .035 * j), cheek * .53), 4, head_weight,
+                     tuple(c * .62 for c in coat), max(6, radial // 2))
         mesh.make_object(f"{name}-lod-{level}", armature, materials, joints)
-    for suffix, stride, activity in (("idle", 0, .76), ("walk", .52, .13), ("run", .94, 0)):
-        animation(armature, f"{name}-{suffix}", stride, activity, quadruped=True)
+    for suffix, stride, activity in (("idle", 0, .76), ("walk", .48, .13), ("run", .86, 0)):
+        animation(armature, f"{name}-{suffix}", stride, activity, quadruped=True, hopper=hopper)
 
 
 def main(output):

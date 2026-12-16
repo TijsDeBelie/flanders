@@ -323,7 +323,9 @@ pub(crate) fn prepare(
     if art.person.is_none() {
         warn!("{PERSON_PACK} is missing the model or part of its skeleton");
     }
-    for species in ["horse", "ox", "sheep", "pig", "chicken"] {
+    for species in [
+        "horse", "ox", "sheep", "pig", "chicken", "deer", "boar", "wolf", "rabbit",
+    ] {
         if let Some(animal) = make_art(species) {
             art.animals.insert(species, animal);
         }

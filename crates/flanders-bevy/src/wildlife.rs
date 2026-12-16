@@ -1254,28 +1254,34 @@ fn draw(
         }
         .with_scale(Vec3::splat(size));
         let native = match a.species {
-            SHEEP => Some(("sheep", 0)),
-            COW => Some(("ox", 1)),
-            CHICKEN => Some(("chicken", 2)),
-            PIG => Some(("pig", 3)),
-            _ => None,
+            DEER => ("deer", 0),
+            BOAR => ("boar", 0),
+            RABBIT => ("rabbit", 0),
+            WOLF => ("wolf", 0),
+            SHEEP => ("sheep", 0),
+            COW => ("ox", 1),
+            CHICKEN => ("chicken", 2),
+            PIG => ("pig", 3),
+            _ => unreachable!("wildlife species has a model"),
         };
         let tier = options.resolve(*quality, &graphics, crate::renderer_options::Group::People);
-        let wanted = native.and_then(|(name, coat)| {
-            let distance = a.at.distance(centre);
-            let level = if tier != Quality::Medium && distance < 29.0 {
+        let distance = a.at.distance(centre);
+        let margin = if body.1.is_some() { 7.0 } else { 0.0 };
+        let skinned_range = if tier == Quality::Medium { 48.0 } else { 105.0 };
+        let wanted = if tier != Quality::Low && distance < skinned_range + margin {
+            let level = if distance < 19.0 || tier != Quality::Medium && distance < 29.0 {
                 0
-            } else if distance < 75.0 {
+            } else if distance < 40.0 || tier != Quality::Medium && distance < 75.0 {
                 1
             } else {
                 2
             };
-            if tier == Quality::Low {
-                None
-            } else {
-                Some((art.animals.get(name)?, coat, level))
-            }
-        });
+            art.animals
+                .get(native.0)
+                .map(|model| (model, native.1, level))
+        } else {
+            None
+        };
         if body.1.as_ref().map(|actor| actor.level) != wanted.as_ref().map(|(_, _, level)| *level) {
             if let Some(actor) = body.1.take() {
                 commands.entity(actor.root).despawn();
@@ -1290,9 +1296,14 @@ fn draw(
                         Fabric::Eyes | Fabric::Sclera => 6,
                         Fabric::Leather | Fabric::Hair => 4,
                     };
+                    let material = if art.animals.contains_key("deer") {
+                        &parts.material
+                    } else {
+                        &parts.coats[color]
+                    };
                     commands
                         .entity(part)
-                        .insert(MeshMaterial3d(parts.coats[color].clone()));
+                        .insert(MeshMaterial3d(material.clone()));
                 }
                 body.1 = Some(actor);
                 commands.entity(entity).remove::<Mesh3d>();
