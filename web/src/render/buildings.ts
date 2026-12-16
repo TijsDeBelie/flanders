@@ -4791,6 +4791,7 @@ export const EMBASSY_HALL_SLOTS: [number, number][] = [[-12, 2.2], [12, 2.2], [-
  *  plot, so nothing overlaps. Upgrades raise the walls, make the roofs slate and gild the great hall's dome. */
 const embassy: Model = b => {
   const m = M(), t = b.t, X = 16, ZB = -18, ZF = 18, wh = 1.7 + 0.3 * t, roof = t >= 2 ? m.slate : m.tile;
+  const art = landmarkMats();
   const lawn = groundMaterial(0x6f8a45), hedge = new THREE.MeshStandardMaterial({ color: 0x2f5a2f, roughness: 0.95 });
   const bloom = [0xe04a5a, 0xf2c14e, 0xf0f0f0, 0xd070d0], sack = new THREE.MeshStandardMaterial({ color: 0xcdb98a, roughness: 1 });
   b.box(2 * X + 1.4, 0.2, ZF - ZB + 1.4, lawn, 0, 0, 0);   // the ground of the compound: its top is at 0.2, and everything flat on it starts there
@@ -4799,7 +4800,15 @@ const embassy: Model = b => {
   for (const sx of [-1, 1]) b.box(X - 2.9, wh, 0.6, m.stone, sx * (X + 2.9) / 2, 0, ZF);
   for (const sx of [-1, 1]) for (const z of [ZB, ZF]) { b.cyl(1.4, 1.55, wh + 2.4, m.stone, sx * X, 0, z, 14); b.cone(1.7, 1.8, m.slate, sx * X, wh + 2.4, z, 14); }
   for (const sx of [-1, 1]) { b.cyl(1.0, 1.15, wh + 2.0, m.stone, sx * 1.9, 0, ZF, 12); b.cone(1.3, 1.5, m.slate, sx * 1.9, wh + 2.0, ZF, 12); }
-  b.box(2.8, 0.35, 0.6, m.darkwood, 0, wh + 1.2, ZF);
+  if (b.nativeParts) {
+    const spring = wh + .183;
+    b.archSpandrel(0, spring, ZF, .904, 2.43, 1.112, .683, m.stone);
+    b.arcadeArch(0, spring, ZF + .333, .874, .426, art.limestone);
+    b.box(2.51, .124, .824, m.darkstone, 0, spring + 1.09, ZF);
+    for (const sign of [-1, 1]) for (let i = 0; i < 7; i++) {
+      b.rubble(sign * 1.102, i * spring / 7, ZF + .241, .319 + .044 * (i % 2), spring / 7, .428, 626 + sign + i);
+    }
+  } else b.box(2.8, 0.35, 0.6, m.darkwood, 0, wh + 1.2, ZF);
   // the keep, across the back (each building 4.6 wide, 5.5 deep, 0.6 apart)
   const hz = -13.2, D = 5.5, Y = 0.2;
   const block = (x: number, w: number, h: number, wall: THREE.Material, rf: THREE.Material, rise = 1.7) => { b.box(w, h, D, wall, x, Y, hz); b.gable(w, D, rise, rf, x, Y + h, hz, 0.35); };
@@ -4811,12 +4820,47 @@ const embassy: Model = b => {
   b.box(1.3, 3.0, 1.3, m.stone, -8.0, Y, hz - 1.4); b.box(1.3, 1.3, 1.3, m.stone, -8.0, Y + 3.0, hz - 1.4);
   b.pyramid(1.7, 1.7, 1.5, m.slate, -8.0, Y + 4.3, hz - 1.4); b.box(0.1, 0.7, 0.1, m.gold, -8.0, Y + 5.8, hz - 1.4); b.box(0.45, 0.1, 0.1, m.gold, -8.0, Y + 6.3, hz - 1.4);
   // the great hall, with its porch and the door that the road from the door leaves by
-  b.box(7.0, 4.0, D, m.plaster, 0, Y, hz); b.gable(7.0, D, 2.0, roof, 0, Y + 4.0, hz, 0.45);
+  const hallFace = hz + D / 2;
+  if (b.nativeParts) {
+    const wall = t >= 2 ? m.stone : m.plaster;
+    const windows = [-2.64, -1.60, 1.60, 2.64];
+    b.box(7.18, .171, D + .194, m.darkstone, 0, Y - .121, hz);
+    b.box(7.0, 4.0, .246, wall, 0, Y, hz - D / 2 + .071);
+    for (const sign of [-1, 1]) b.box(.227, 4.0, D - .203, wall, sign * 3.47, Y, hz);
+    b.piercedWall(7, 4, .254, wall, 0, Y, hallFace - .107,
+      [[0, 0, 1.298, 2.224], ...windows.map(x => [x, 1.322, .747, 1.37] as const)]);
+    for (const x of windows) {
+      b.window(x, Y + 2.037, hallFace - .039, 0, .719, 1.297);
+      if (t <= 1) b.shutters(x, Y + 2.037, hallFace + .057, m.shutterBlue, 0, .499);
+      else b.arcadeArch(x, Y + 2.498, hallFace + .109, .380, .213, art.limestone);
+    }
+    b.pitchedCover(7.02, D, 2.0, 0, Y + 4.0, hz, .392, t >= 2 ? 'shingle' : 'tile', wall);
+    const porchZ = hallFace + 1.12, spring = Y + 2.084, arch = .803;
+    for (const sign of [-1, 1]) {
+      b.box(.367, .137, .361, art.limestone, sign * 1.015, Y + .025, porchZ);
+      b.cyl(.131, .168, 1.701, art.limestone, sign * 1.015, Y + .176, porchZ, 18);
+      b.box(.324, .114, .324, art.limestone, sign * 1.015, spring - .097, porchZ);
+      b.box(.178, 2.42, 1.15, wall, sign * 1.256, Y, hallFace + .517);
+    }
+    b.arcadeArch(0, spring, porchZ, arch, .226, art.limestone);
+    b.archSpandrel(0, spring, porchZ - .078, arch + .052, 2.58, arch + .175, .201, wall);
+    b.box(2.68, .132, 1.419, art.limestone, 0, spring + arch + .151, hallFace + .732);
+    b.pitchedCover(2.515, 1.36, .558, 0, spring + arch + .28, hallFace + .742, .221,
+      t >= 2 ? 'shingle' : 'tile');
+  } else {
+    b.box(7.0, 4.0, D, m.plaster, 0, Y, hz);
+    b.gable(7.0, D, 2.0, roof, 0, Y + 4.0, hz, 0.45);
+    b.box(2.6, 2.6, 1.5, m.plaster, 0, Y, hz + D / 2 + 0.6);
+    b.gable(2.6, 1.5, 0.9, roof, 0, Y + 2.6, hz + D / 2 + 0.6, 0.3);
+    for (const x of [-2.6, -1.6, 1.6, 2.6]) b.box(0.6, 0.9, 0.06, m.glass, x, Y + 1.8, hz + D / 2 + 0.04);
+  }
   for (const x of [-3.5, 3.5]) { b.box(0.3, 4.0, 0.3, m.darkwood, x, Y, hz + D / 2); b.box(0.3, 4.0, 0.3, m.darkwood, x, Y, hz - D / 2); }
-  b.box(2.6, 2.6, 1.5, m.plaster, 0, Y, hz + D / 2 + 0.6); b.gable(2.6, 1.5, 0.9, roof, 0, Y + 2.6, hz + D / 2 + 0.6, 0.3);
   b.box(1.1, 1.9, 0.12, m.door, 0, Y, hz + D / 2 + 1.38);
-  for (const x of [-2.6, -1.6, 1.6, 2.6]) b.box(0.6, 0.9, 0.06, m.glass, x, Y + 1.8, hz + D / 2 + 0.04);
-  if (t >= 3) { b.cyl(1.4, 1.5, 0.8, m.stone, 0, Y + 6.0, hz, 14); b.sphere(1.1, m.gold, 0, Y + 6.9, hz); }
+  if (t >= 3) {
+    b.cyl(1.4, 1.5, 0.8, m.stone, 0, Y + 6.0, hz, 14);
+    if (b.nativeParts) b.dome(1.29, m.copper, 0, Y + 6.74, hz, .931);
+    else b.sphere(1.1, m.gold, 0, Y + 6.9, hz);
+  }
   b.flag(0, t >= 3 ? Y + 7.95 : Y + 6.0, hz, 2.4, 1.4);   // (on the middle of the roof, on top of the orb from the top tier: it used to stand behind it)
   // armoury: stone, with racks of spears and shields at the door
   block(6.6, 4.6, 3.0, m.stone, m.slate); b.box(1.2, 1.7, 0.1, m.door, 6.6, Y, hz + D / 2 + 0.03);
@@ -4834,7 +4878,11 @@ const embassy: Model = b => {
     const gx = sx * 4.75, gz = -3.0;
     b.box(5.5, 0.12, 9.0, m.earth, gx, Y, gz);
     b.box(5.5, 0.45, 0.25, hedge, gx, Y, gz - 4.5); b.box(5.5, 0.45, 0.25, hedge, gx, Y, gz + 4.5); b.box(0.25, 0.45, 9.0, hedge, sx * 2.0, Y, gz); b.box(0.25, 0.45, 9.0, hedge, sx * 7.5, Y, gz);
-    for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) b.sphere(0.13, new THREE.MeshStandardMaterial({ color: bloom[(r + c + (sx > 0 ? 1 : 0)) % 4] }), gx - 1.9 + c * 1.25, Y + 0.4, gz - 3.0 + r * 2.0);
+    if (b.nativeParts) for (let r = 0; r < 8; r++) for (let c = 0; c < 5; c++) {
+      b.underplant(gx - 1.94 + c * .98 + .083 * Math.sin(c + r * 6.75), Y + .12,
+        gz - 3.59 + r * 1.02 + .11 * Math.sin(r * 6.8 + c), .296 + .042 * ((r + c) % 4),
+        .235 + .066 * (r % 4), 844 + r * 11 + c * 7 + sx, bloom[(r + c + (sx > 0 ? 1 : 0)) % 4]);
+    } else for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) b.sphere(0.13, new THREE.MeshStandardMaterial({ color: bloom[(r + c + (sx > 0 ? 1 : 0)) % 4] }), gx - 1.9 + c * 1.25, Y + 0.4, gz - 3.0 + r * 2.0);
   }
   // the well, to one side of the way, on a paved ring
   b.cyl(2.0, 2.0, 0.06, m.stone, -5.0, Y, 6.5, 20); b.cyl(0.9, 1.0, 0.8, m.stone, -5.0, Y + 0.06, 6.5, 14);
@@ -4891,13 +4939,19 @@ const embassy: Model = b => {
     for (const dx of [-0.9, 0.9]) b.box(0.18, 1.0, 0.18, m.stone, cx + dx, Y, cz + 1.3);
   }
   // cypress trees down the two strips between the gardens and the little halls
-  for (const sx of [-1, 1]) for (const z of [-6, -2, 2]) { b.cyl(0.14, 0.2, 0.9, m.log, sx * 8.9, Y, z, 6); b.cone(0.75, 3.0, hedge, sx * 8.9, Y + 0.7, z, 8); }
+  for (const sx of [-1, 1]) for (const z of [-6, -2, 2]) {
+    if (b.nativeParts) b.yew(sx * 8.9, z, 702 + z + sx, 1.16);
+    else {
+      b.cyl(0.14, 0.2, 0.9, m.log, sx * 8.9, Y, z, 6);
+      b.cone(0.75, 3.0, hedge, sx * 8.9, Y + 0.7, z, 8);
+    }
+  }
   // lamp posts along the cobbled way, just off it
   for (const sx of [-1, 1]) for (const z of [-6, -1, 4, 9]) { b.cyl(0.07, 0.09, 1.6, m.iron, sx * 1.5, Y, z, 6); b.box(0.3, 0.32, 0.3, m.glow, sx * 1.5, Y + 1.6, z); }
   // the steps up to the great hall's porch
   b.box(2.8, 0.2, 0.9, m.stone, 0, Y, hz + D / 2 + 1.95); b.box(2.4, 0.2, 0.6, m.stone, 0, Y + 0.2, hz + D / 2 + 1.85);
   // the guards at the front gate: a spearman with a shield either side of it, outside the wall, and another pair inside, all facing out
-  {
+  if (!b.nativeParts) {
     const tabard = new THREE.MeshStandardMaterial({ color: b.banner, roughness: 0.8 }), skin = new THREE.MeshStandardMaterial({ color: 0xd9a77e, roughness: 0.9 });
     const guard = (gx: number, gz: number, y0: number) => {
       for (const dx of [-0.11, 0.11]) b.cyl(0.09, 0.1, 0.8, m.darkwood, gx + dx, y0, gz, 6);

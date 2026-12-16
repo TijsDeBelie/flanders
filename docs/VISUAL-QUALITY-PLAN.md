@@ -462,6 +462,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Watchtower.** Braced timber legs and a side ladder, stone courses around the upper-tier entrances, and dressed corbels beneath the lookout.
 - **Keep.** A timber motte with a stepped approach, recessed stone entrances and windows, dressed corbels and a paved parapet walk.
 - **Town Hall.** A timber-framed guild hall with deep openings, a slate cloth hall roof, and a palace court with open masonry gates, a stone fountain and planted beds.
+- **Embassy.** An open masonry gateway, a recessed great-hall frontage with a columned porch, and planted court beds framed by yews.
 
 ## 16. Decisions made
 
