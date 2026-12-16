@@ -4123,7 +4123,53 @@ const port: Model = b => {
 /** A toll post: a keeper's hut beside the road and a striped barrier pole across it; better tiers add a stone gatehouse and a flag. */
 // Toll post: the road runs through it. Two posts stand either side of the road (along the model's z axis; the core snaps the building onto a road so that this axis lies along it, see toll_snap),
 // a striped barrier arm is swung up over the road, and the toll keeper's hut stands beside it. The ground between the posts is left bare: the road is drawn through (crates/game-core/src/lib.rs).
+function nativeToll(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const home = 2.39, door = 1.50, depth = 1.61, width = 1.81, z = -.20;
+  const base = .123, high = 1.83 + .191 * tier, wall = tier >= 2 ? m.stone : m.wood;
+  b.box(width + .169, .182, depth + .163, m.darkstone, home, -.056, z);
+  b.box(width, .062, depth, m.wood, home, base - .044, z);
+  b.box(.152, high, depth, wall, home + width / 2, base, z);
+  b.box(width, high, .153, wall, home, base, z - depth * .50);
+  b.piercedWall(width, high, .153, wall, home, base, z + depth * .50, [[0, .834, .478, .49]]);
+  b.window(home, base + 1.078, z + depth * .50, 0, .439, .473);
+  for (const sign of [-1, 1]) b.box(.148, high, .522, wall, door, base, z + sign * .544);
+  b.box(.151, high - 1.473, .575, wall, door, base + 1.473, z);
+  b.box(.114, 1.47, .553, m.door, door - .037, base, z);
+  b.box(.269, .092, .651, m.stone, door - .173, .012, z);
+  b.box(.219, .103, .734, tier >= 2 ? art.limestone : m.darkwood, door - .059, base + 1.439, z);
+  b.pitchedCover(width + .069, depth, .87 + .106 * tier, home, base + high, z, .227,
+    tier === 0 ? 'thatch' : tier === 3 ? 'shingle' : 'tile', wall);
+  for (const sign of [-1, 1]) {
+    const x = sign * 1.27;
+    b.rubble(x, -.043, -.06, .403, .178, .416, 774 + sign);
+    b.box(.216, 1.299, .221, m.darkwood, x, .098, -.06);
+    b.box(.265, .099, .268, m.iron, x, 1.184, -.06);
+    b.box(.262, .105, .256, m.wood, x, 1.394, -.06);
+  }
+  const pivot = -1.27, angle = .76, pivotY = 1.32;
+  for (let i = 0; i < 10; i++) {
+    const d = -.589 + (i + .5) * .321;
+    const beam = b.box(.326, .094, .117, i % 2 ? art.fireDoor : m.wood,
+      pivot + Math.cos(angle) * d, pivotY + Math.sin(angle) * d - .045, -.07);
+    beam.rotation.z = angle;
+  }
+  b.rubble(pivot - .403, .746, -.073, .288, .239, .277, 813);
+  b.logH(.292, .087, m.iron, pivot, pivotY, -.060, 'z');
+  b.box(.452, .339, .071, m.darkwood, 1.41, .704, .275);
+  for (const y of [.774, .841, .923]) b.box(.303, .023, .017, art.limestone, 1.41, y, .316);
+  if (tier >= 2) {
+    b.cyl(.074, .089, 1.50, m.darkwood, -1.27, .019, -.81, 10);
+    b.box(.211, .252, .204, m.iron, -1.27, 1.514, -.81);
+    b.box(.151, .164, .212, m.straw, -1.27, 1.553, -.81);
+    b.pyramid(.237, .228, .128, m.iron, -1.27, 1.761, -.81);
+  }
+  if (tier === 3) b.flag(home + .48, base + high + .84, z, 1.44, .86);
+  b.tileSurface(m.stone, 1.43, 1.70);
+}
+
 const toll: Model = b => {
+  if (b.nativeParts) { nativeToll(b); return; }
   const t = b.t, m = M();
   b.box(1.8, 1.9, 1.6, t >= 2 ? m.stone : m.wood, 2.4, 0.1, -0.2); b.gable(2.0, 1.8, 0.9, t >= 1 ? m.tile : m.thatch, 2.4, 2.0, -0.2, 0.25);
   b.box(0.1, 1.4, 0.5, m.door, 1.5, 0.1, -0.2);   // the keeper's door looks onto the road
