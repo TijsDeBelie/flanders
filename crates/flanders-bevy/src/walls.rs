@@ -35,6 +35,56 @@ const WHITE: [f32; 4] = [1.0; 4];
 const WALK: [f32; 4] = [0.74, 0.68, 0.60, 1.0];
 const CAP: [f32; 4] = [1.12, 1.10, 1.06, 1.0];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum WallBrush {
+    Stone,
+    Option(u8),
+    Crossbowman,
+}
+
+pub(crate) const BRUSHES: &[(WallBrush, &str)] = &[
+    (WallBrush::Stone, "Stone"),
+    (WallBrush::Option(0), "Stairs"),
+    (WallBrush::Option(4), "Rampart"),
+    (WallBrush::Crossbowman, "Crossbowman"),
+    (WallBrush::Option(2), "Hoarding"),
+    (WallBrush::Option(1), "Banners"),
+    (WallBrush::Option(3), "Braziers"),
+];
+
+/// The connected run edited as a group. Towers meet a run without joining two selections.
+pub(crate) fn connected_run(world: &World, selected: u32) -> Vec<WallPiece> {
+    let pieces: Vec<_> = world.wall_pieces().into_iter()
+        .filter(|piece| matches!(piece.kind, WALL | GATE | FENCE))
+        .collect();
+    let Some(start) = pieces.iter().position(|piece| piece.b == selected as usize) else {
+        return Vec::new();
+    };
+    let (_, adjacent) = link_wall_pieces(&pieces);
+    let mut pending = vec![start];
+    let mut visited = BTreeSet::from([start]);
+    while let Some(index) = pending.pop() {
+        pending.extend(adjacent[index].iter().copied().filter(|&next| visited.insert(next)));
+    }
+    visited.into_iter().map(|index| pieces[index]).collect()
+}
+
+pub(crate) fn pieces_along(world: &World, start: Vec2, end: Vec2) -> Vec<WallPiece> {
+    let segment = end - start;
+    let mut pieces: Vec<_> = world.wall_pieces().into_iter()
+        .filter(|piece| matches!(piece.kind, WALL | GATE))
+        .filter_map(|piece| {
+            let at = Vec2::new(piece.x, piece.y);
+            let distance = (at - start).dot(segment) / segment.length_squared().max(0.001);
+            let fraction = distance.clamp(0.0, 1.0);
+            (at.distance_squared(start + segment * fraction) <= 2.6_f32.powi(2))
+                .then_some((fraction, piece))
+        })
+        .collect();
+    pieces.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.b.cmp(&b.1.b)));
+    pieces.into_iter().map(|(_, piece)| piece).collect()
+}
+
 type Batch = (i32, i32, usize);
 type Batches = BTreeMap<Batch, Builder>;
 

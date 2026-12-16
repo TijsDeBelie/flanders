@@ -825,6 +825,8 @@ enum Action {
     DesignOption(u8, bool),
     ResurfaceRoads(u8),
     AllRoadOptions(u8, bool),
+    UpgradeWallRun(bool),
+    WallBrush(Option<crate::walls::WallBrush>),
     /// Take a lord into the barracks' service (main.ts `hero`).
     HireLord,
     /// Its rally point back to the default.
@@ -942,6 +944,8 @@ fn button_marked(
             | Action::ToggleDrawbridge
             | Action::ResurfaceRoads(_)
             | Action::AllRoadOptions(_, _)
+            | Action::UpgradeWallRun(_)
+            | Action::WallBrush(_)
             | Action::Workers(_)
             | Action::Field(_)
     );
@@ -1968,6 +1972,8 @@ fn input(
             Some(Action::ToggleDrawbridge) => session.toggle_drawbridge(),
             Some(Action::ResurfaceRoads(tier)) => session.resurface_roads(*tier),
             Some(Action::AllRoadOptions(bit, on)) => session.set_all_road_options(*bit, *on),
+            Some(Action::UpgradeWallRun(stone)) => session.upgrade_wall_run(*stone),
+            Some(Action::WallBrush(brush)) => session.choose_wall_brush(*brush),
             Some(Action::Workers(order)) => session.adjust_workers(*order),
             Some(Action::WorkFilter(filter)) => menu.work_filter = *filter,
             Some(Action::WorkSort(sort)) => menu.work_sort = *sort,

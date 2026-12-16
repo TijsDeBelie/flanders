@@ -936,6 +936,13 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
             2 => *idx == 0,
             _ => false,
         },
+        Order::Option {
+            idx: Some(idx),
+            kind: Some(0..=7),
+            x: Some(0 | 1),
+            y: None,
+        } => index(*idx),
+        Order::Garrison { idx, kind: Some(0..=100) } => index(*idx),
         Order::Repair { idx } | Order::Recall { idx } | Order::Halt { idx } => index(*idx),
         Order::Workers { idx, kind } => {
             index(*idx) && kind.is_some_and(|count| (-1..=1000).contains(&count))

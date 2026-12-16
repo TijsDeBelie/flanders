@@ -116,6 +116,8 @@ pub(super) struct Facts {
     winter: bool,
     gate: Option<bool>,
     drawbridge: Option<bool>,
+    wall_run: Option<(usize, bool)>,
+    wall_brush: Option<crate::walls::WallBrush>,
     road: bool,
     road_stretch: Option<(usize, bool)>,
     kingdom_roads: Option<KingdomRoads>,
@@ -203,7 +205,7 @@ fn gather(
         residents: row[9] as u32,
         workforce: session.workforce(index),
         totals: (totals.workers, totals.jobs, totals.promised),
-        garrison: matches!(kind, TOWER | KEEP).then(|| {
+        garrison: (matches!(kind, TOWER | KEEP) || (kind == 2 && tier >= 2)).then(|| {
             (
                 world
                     .garrison_flat()
@@ -221,6 +223,8 @@ fn gather(
         winter: world.season() == 3,
         gate: (kind == GATE).then(|| tier >= 2 && world.gates_shut_flat().contains(&index)),
         drawbridge: world.drawbridge_raised(index),
+        wall_run: None,
+        wall_brush: session.wall_brush(),
         road: world
             .road_access_flat()
             .get(index as usize)
@@ -341,9 +345,9 @@ pub(super) fn update_details(
         bar.width = Val::Percent(progress);
     }
     let road_key = (session.revision(), index, session.building_notice());
-    if matches!(kind, ROAD | TOWN_HALL) {
+    if matches!(kind, ROAD | TOWN_HALL | 2 | 21 | 22) {
         if *roads_read == Some(road_key) && node.display == Display::Flex
-            && seen.as_ref().is_some_and(|facts| facts.index == index && facts.kind == kind)
+            && seen.as_ref().is_some_and(|facts| facts.index == index && facts.kind == kind && facts.wall_brush == session.wall_brush())
         {
             return;
         }
@@ -354,6 +358,13 @@ pub(super) fn update_details(
     let Some(mut facts) = gather(&session, &choices, index, tier, definition.max_tier) else {
         return;
     };
+    if matches!(kind, 2 | 21 | 22) {
+        let run = crate::walls::connected_run(world, index);
+        facts.wall_run = Some((
+            run.len(),
+            run.iter().any(|piece| piece.kind != 21 && piece.tier < 2),
+        ));
+    }
     if facts.kind == LIBRARY {
         facts.library = Some(menu.army.library_rows(session.world()));
     }
@@ -490,16 +501,20 @@ pub(super) fn update_details(
         bar(body, HealthFill, share, if share < 0.4 || facts.burning { BAD } else { GOLD });
         if let Some((inside, cap, free)) = facts.garrison {
             heading(body, &fonts, "Garrison");
-            stat_row(body, &[(format!("{inside} / {cap}"), "archers inside"), (free.to_string(), "archers free in the barracks")]);
+            let wall = facts.kind == 2;
+            let posted = if wall { "crossbowmen on the wall" } else { "archers inside" };
+            stat_row(body, &[(format!("{inside} / {cap}"), posted), (free.to_string(), "archers free in the barracks")]);
             button_row(body, |row| {
-                act(row, "+ Archer", (inside < cap && free > 0).then_some(Action::Garrison(GarrisonOrder::More)), false);
-                act(row, "− Archer", (inside > 0).then_some(Action::Garrison(GarrisonOrder::Fewer)), false);
+                act(row, if wall { "+ Crossbowman" } else { "+ Archer" }, (inside < cap && free > 0).then_some(Action::Garrison(GarrisonOrder::More)), false);
+                act(row, if wall { "− Crossbowman" } else { "− Archer" }, (inside > 0).then_some(Action::Garrison(GarrisonOrder::Fewer)), false);
                 act(row, "Fill", (inside < cap && free > 0).then_some(Action::Garrison(GarrisonOrder::Fill)), false);
                 act(row, "Empty", (inside > 0).then_some(Action::Garrison(GarrisonOrder::Empty)), false);
             });
             muted(
                 body,
-                if inside == 0 {
+                if wall {
+                    "Each crossbowman takes one archer, one iron and one tool. Standing them down returns the equipment."
+                } else if inside == 0 {
                     "The tower is empty — it only defends once you station archers in it. Train archers at a barracks."
                 } else {
                     "Archers fire from the walkway at the top. They come from the barracks and go back when you empty the tower."
@@ -538,6 +553,34 @@ pub(super) fn update_details(
                     true,
                 );
             });
+        }
+        if let Some((count, timber)) = facts.wall_run {
+            heading(body, &fonts, "Connected fortifications");
+            muted(body, &format!("{count} connected pieces."));
+            if count > 1 {
+                button_row(body, |row| {
+                    act(row, "Upgrade connected pieces", Some(Action::UpgradeWallRun(false)), false);
+                });
+            }
+            if timber {
+                button_row(body, |row| {
+                    act(row, "Raise the run to stone", Some(Action::UpgradeWallRun(true)), false);
+                });
+            }
+            if facts.kind != 21 {
+                heading(body, &fonts, "Wall designer");
+                if facts.wall_brush.is_some() {
+                    muted(body, "Click or drag along the wall. Hold Shift to remove an option or crossbowman. Esc finishes.");
+                }
+                for tools in crate::walls::BRUSHES.chunks(3) {
+                    button_row(body, |row| {
+                        for &(brush, name) in tools {
+                            let selected = facts.wall_brush == Some(brush);
+                            act(row, name, Some(Action::WallBrush((!selected).then_some(brush))), selected);
+                        }
+                    });
+                }
+            }
         }
         if let Some((soil, mode, resting)) = facts.field {
             heading(body, &fonts, "The field");

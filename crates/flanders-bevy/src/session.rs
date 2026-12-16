@@ -60,6 +60,7 @@ pub struct Session {
     revision: u64,
     build: Option<BuildSelection>,
     brush: Option<Brush>,
+    wall_brush: Option<crate::walls::WallBrush>,
     placement_result: Option<i32>,
     selected: Option<BuildingKey>,
     /// A ruin clicked in the world (selected in place of a building).
@@ -117,6 +118,7 @@ impl Session {
             revision: 0,
             build: None,
             brush: None,
+            wall_brush: None,
             placement_result: None,
             selected: None,
             ruin: None,
@@ -689,11 +691,11 @@ impl Session {
 
     /// Whether Escape has something to cancel here: a building tool, a brush or a selection.
     pub(crate) fn has_tool(&self) -> bool {
-        self.build.is_some() || self.brush.is_some() || self.selected.is_some()
+        self.is_placing() || self.selected.is_some()
     }
 
     pub(crate) fn is_placing(&self) -> bool {
-        self.build.is_some() || self.brush.is_some() || self.rally_pick.is_some()
+        self.build.is_some() || self.brush.is_some() || self.rally_pick.is_some() || self.wall_brush.is_some()
     }
 
     pub(crate) fn clear_building_selection(&mut self) {
@@ -1147,10 +1149,92 @@ impl Session {
     pub(crate) fn choose_building(&mut self, kind: u8) {
         self.build = Some(BuildSelection { kind, rotation: 0 });
         self.brush = None;
+        self.wall_brush = None;
         self.placement_result = None;
         self.selected = None;
         self.ruin = None;
         self.building_notice = "";
+    }
+
+    pub(crate) fn wall_brush(&self) -> Option<crate::walls::WallBrush> {
+        self.wall_brush
+    }
+
+    pub(crate) fn choose_wall_brush(&mut self, brush: Option<crate::walls::WallBrush>) {
+        self.wall_brush = brush;
+        if brush.is_some() {
+            self.build = None;
+            self.brush = None;
+            self.rally_pick = None;
+            self.placement_result = None;
+        }
+    }
+
+    pub(crate) fn upgrade_wall_run(&mut self, stone: bool) {
+        let Some((index, _)) = self.inspect_building() else { return };
+        let pieces = crate::walls::connected_run(&self.world, index);
+        let mut done = 0;
+        for round in 0..if stone { 2 } else { 1 } {
+            for piece in &pieces {
+                if (!stone || (piece.kind != 21 && piece.tier + round < 2))
+                    && self.upgrade_wall_piece(piece.b as u32)
+                {
+                    done += 1;
+                }
+            }
+        }
+        self.building_notice = if done > 0 {
+            "Connected fortifications upgraded"
+        } else {
+            "No upgrades were possible. Check the supplies and whether a battle is active."
+        };
+    }
+
+    fn upgrade_wall_piece(&mut self, index: u32) -> bool {
+        if self.world.upgrade(index) != 0 {
+            return false;
+        }
+        self.record(json!({"op":"upgrade","idx":index}));
+        self.revision += 1;
+        true
+    }
+
+    fn paint_wall_segment(&mut self, start: Vec2, end: Vec2, visited: &mut Vec<usize>, remove: bool) {
+        use crate::walls::WallBrush;
+        let Some(brush) = self.wall_brush else { return };
+        for piece in crate::walls::pieces_along(&self.world, start, end) {
+            if visited.contains(&piece.b) {
+                continue;
+            }
+            visited.push(piece.b);
+            let index = piece.b as u32;
+            let order = match brush {
+                WallBrush::Stone if !remove => {
+                    for _ in piece.tier..2 {
+                        if !self.upgrade_wall_piece(index) { break }
+                    }
+                    continue;
+                }
+                WallBrush::Option(bit) if piece.kind == 2 => {
+                    let on = !remove;
+                    if (piece.options & (1 << bit) != 0) == on || self.world.set_option(index, bit, on) != 0 {
+                        continue;
+                    }
+                    json!({"op":"option","idx":index,"kind":bit,"x":u8::from(on)})
+                }
+                WallBrush::Crossbowman if piece.kind == 2 && piece.tier >= 2 => {
+                    let current = self.world.garrison_flat().get(piece.b).copied().unwrap_or(0);
+                    let want = if remove { current.saturating_sub(1) } else { current + 1 };
+                    if want == current || self.world.garrison_set(index, want) != 0 {
+                        continue;
+                    }
+                    json!({"op":"garrison","idx":index,"kind":want})
+                }
+                _ => continue,
+            };
+            self.record(order);
+            self.revision += 1;
+        }
     }
 
     pub(crate) fn choose_paint(&mut self, kind: u8) {
@@ -1166,6 +1250,7 @@ impl Session {
     }
 
     fn choose_brush(&mut self, kind: BrushKind, radius: i32) {
+        self.wall_brush = None;
         self.brush = Some(Brush { kind, radius });
         self.build = None;
         self.selected = None;
@@ -2452,12 +2537,52 @@ fn build_controls(
     session: Option<NonSendMut<Session>>,
     mut pen: ResMut<crate::pen::Pen>,
     time: Res<Time<Real>>,
+    mut wall_stroke: Local<Option<(Vec2, Vec<usize>)>>,
 ) {
     let Some(mut session) = session else { return };
     if help.captures_input() || menu.captures_input() || !session.is_village() {
         pen.start = None;
+        *wall_stroke = None;
         return;
     }
+    if session.wall_brush.is_some() {
+        if keys.just_pressed(KeyCode::Escape) {
+            session.choose_wall_brush(None);
+            *wall_stroke = None;
+            return;
+        }
+        for (index, key) in [
+            KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4,
+            KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7,
+        ].into_iter().enumerate() {
+            if keys.just_pressed(key) {
+                session.choose_wall_brush(Some(crate::walls::BRUSHES[index].0));
+                *wall_stroke = None;
+            }
+        }
+        if !mouse.pressed(MouseButton::Left) {
+            *wall_stroke = None;
+            return;
+        }
+        let at = window.cursor_position()
+            .and_then(|cursor| camera.0.viewport_to_world(camera.1, cursor).ok())
+            .and_then(|ray| scene.ground().pick(ray))
+            .map(|at| at + scene.ground().origin());
+        if let Some(at) = at {
+            if mouse.just_pressed(MouseButton::Left) && !battle.consumed_click {
+                *wall_stroke = Some((at, Vec::new()));
+            }
+            if let Some((previous, visited)) = wall_stroke.as_mut()
+                && (mouse.just_pressed(MouseButton::Left) || previous.distance_squared(at) > 0.01)
+            {
+                let remove = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+                session.paint_wall_segment(*previous, at, visited, remove);
+                *previous = at;
+            }
+        }
+        return;
+    }
+    *wall_stroke = None;
     let drawing = session
         .build
         .filter(|build| crate::pen::spacing(build.kind).is_some());
