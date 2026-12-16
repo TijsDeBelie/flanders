@@ -3299,7 +3299,93 @@ const moat: Model = b => {
 };
 
 // Storehouse: a long timber warehouse with a loading door, crates and barrels; it grows into a stone warehouse with a hoist.
+function nativeStorehouse(b: B) {
+  const m = M(), art = landmarkMats(), tier = b.t;
+  const width = 6.4 + .7 * tier, depth = 4.4 + .30 * tier;
+  const high = 2.38 + tier * .41, floor = .229, front = depth / 2;
+  const entry = [2.2, 2.4, 2.5, 2.7][tier], opening = 1.99 + tier * .07, doorH = high - .427;
+  const cladding = tier >= 2 ? m.stone : tier === 1 ? m.plaster : m.wood;
+  b.box(width + .283, .321, depth + .323, m.darkstone, 0, -.087, 0);
+  b.box(width, .070, depth, tier >= 2 ? m.cobble : m.wood, 0, floor - .039, 0);
+  b.box(width, high, .23, cladding, 0, floor, -front + .082);
+  const vents = [-width * .327, width * .327], ventY = high - .83;
+  b.piercedWall(width, high, .21, cladding, 0, floor, front - .074, [
+    [0, 0, opening, doorH], ...vents.map(x => [x, ventY, .636, .490] as const),
+  ]);
+  for (const x of vents) {
+    b.window(x, floor + ventY + .229, front - .061, 0, .591, .452);
+    for (const dx of [-.205, 0, .205]) b.box(.068, .534, .07, m.iron, x + dx, floor + ventY - .03, front + .066);
+  }
+  for (const sign of [-1, 1]) {
+    const side = sign * width / 2;
+    b.box(.229, high, depth - .208, cladding, side, floor, 0);
+    for (const y of [floor + .068, floor + high - .213]) {
+      b.box(.169, .157, depth + .04, tier >= 2 ? m.stoneMat : m.darkwood, side, y, -.01);
+    }
+    if (tier < 2) {
+      for (const z of [-front, -front * .31, front * .31, front]) {
+        b.box(.177, high + .042, .183, m.darkwood, side, floor, z - .008);
+      }
+      for (const x of [sign * width * .491, sign * width * .365, sign * opening * .548]) {
+        b.box(.14, high + .054, .187, m.darkwood, x, floor, front + .027);
+      }
+      b.brace(sign * width * .372, floor + .479, sign * opening * .55, floor + high - .121, front + .078, .116, m.wood);
+    } else for (let i = 0; i < Math.floor(high / .348); i++) {
+      b.rubble(side - sign * .049, floor + .348 * i, front -.077, .32 + .139 * (i % 2), .33, .322, 641 + i + sign);
+    }
+    const gateZ = entry + .029;
+    const gateW = opening * .484, gateDepth = .13, yaw = sign * -.873;
+    b.box(gateW, doorH, gateDepth, m.wood, sign * opening * .788, floor, gateZ + .356, yaw);
+    for (const y of [floor + .472, floor + doorH - .438]) {
+      b.box(gateW + .047, .089, .052, m.iron, sign * opening * .775, y, gateZ + .423, yaw);
+    }
+  }
+  b.box(opening + .33, .168, .301, tier >= 2 ? m.stoneMat : m.darkwood, 0, floor + doorH - .006, front + .012);
+  b.box(opening + .57, .086, .79, m.cobble, 0, .059, entry + .234);
+  b.box(opening + .62, .072, .853, art.gravel, 0, -.014, entry + .848);
+  b.pitchedCover(width, depth + .055, 1.64 + tier * .31, 0, floor + high + .013, 0, .47,
+    tier === 0 ? 'thatch' : tier < 3 ? 'tile' : 'shingle', cladding);
+  const crate = (x: number, y: number, z: number, size: number) => {
+    b.box(size, size * .72, size * .89, m.wood, x, y, z);
+    for (const dx of [-size * .40, size * .40]) {
+      b.box(.082, size * .737, size * .93, m.darkwood, x + dx, y, z);
+    }
+    b.brace(x - .38 * size, y + .064, x + .367 * size, y + size * .632, z + size * .46, .076, m.darkwood);
+  };
+  for (const [x, z, size] of [[-width * .35, front + .78, .65], [-width * .473, front + .247, .82],
+    [width * .37, front - .31, .75], [width * .39, front + .39, .59]] as const) {
+    crate(x, .031, z, size);
+  }
+  for (const z of [1.01, .268, -.543]) {
+    const x = width * .50 + .39;
+    b.cyl(.242, .266, .631, m.wood, x, .011, z, 15);
+    for (const y of [.133, .478]) b.cyl(.269, .266, .049, m.iron, x, y, z, 15);
+    b.pavedDisc(.232, .015, m.darkwood, x, .644, z, 16);
+  }
+  if (tier >= 2) {
+    const hoistX = width * .357, hoistZ = front + .78, beam = floor + high + .441;
+    b.rubble(hoistX, -.046, hoistZ, .451, .189, .427, 499);
+    b.box(.182, beam, .199, m.darkwood, hoistX, .03, hoistZ);
+    b.box(1.69, .188, .194, m.wood, hoistX -.599, beam, hoistZ);
+    b.brace(hoistX, beam - .79, hoistX - .844, beam + .007, hoistZ + .088, .133, m.wood);
+    b.logH(.224, .123, m.iron, hoistX - 1.353, beam + .071, hoistZ, 'z');
+    b.cyl(.019, .019, 1.303, m.straw, hoistX - 1.353, beam - 1.258, hoistZ + .06, 8);
+    crate(hoistX - 1.353, beam - 1.791, hoistZ + .068, .52);
+    for (const sign of [-1, 1]) b.brace(hoistX - 1.353 + .207 * sign, beam - 1.428,
+      hoistX - 1.353, beam - 1.249, hoistZ + .067, .026, m.straw);
+    if (tier === 3) b.flag(-width * .367, high + 1.755, -.046, 1.81, .947);
+  }
+  b.furnish(() => {
+    for (const x of [-width * .386, width * .385]) for (const z of [-.75, -.034, .801]) {
+      crate(x, floor, z, .575);
+      crate(x, floor + .420, z, .501);
+    }
+  });
+  b.tileSurface(m.stone, 1.51, 1.71);
+}
+
 const storehouse: Model = b => {
+  if (b.nativeParts) { nativeStorehouse(b); return; }
   const t = b.t, m = M(), W = 6.4 + t * 0.7, D = 4.4 + t * 0.3, h = 2.3 + t * 0.4, wm = t >= 2 ? m.stone : t >= 1 ? m.timber : m.wood;
   b.box(W + 0.4, 0.4, D + 0.4, t >= 1 ? m.stone : m.earth, 0, -0.1, 0);
   b.box(W, h, D, wm, 0, 0.3, 0); b.gable(W, D, 1.7 + t * 0.3, t >= 1 ? m.tile : m.thatch, 0, h + 0.3, 0, 0.55);
