@@ -464,6 +464,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Town Hall.** A timber-framed guild hall with deep openings, a slate cloth hall roof, and a palace court with open masonry gates, a stone fountain and planted beds.
 - **Embassy.** An open masonry gateway, a recessed great-hall frontage with a columned porch, and planted court beds framed by yews.
 - **Curtain Wall.** Timber battens, low foundation courses and projecting coping, with the same relief on the connected wall meshes.
+- **Palisade.** Irregular sharpened timber stakes with cut ends and backing rails on the placed fence runs.
 
 ## 16. Decisions made
 

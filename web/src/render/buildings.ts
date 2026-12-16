@@ -3529,6 +3529,17 @@ const builders: Model = b => {
 // Spiked logs: a short row of sharpened logs (the placed fence is drawn by the Walls renderer; this is the preview).
 const fence: Model = b => {
   const m = M();
+  if (b.nativeParts) {
+    for (let i = 0; i < 6; i++) {
+      const x = -1.60 + .64 * i, radius = .209 + .023 * Math.sin(i * 5.19);
+      const height = 1.94 + .24 * (1 + Math.cos(i * 3.71));
+      const stake = b.cyl(radius * .967, radius * 1.06, height, m.bark, x, -.25, -.04, 12);
+      stake.rotation.z = .024 * Math.sin(i * 6.93);
+      b.cone(radius * 1.054, .51 + .078 * Math.sin(i * 6.14), m.wood, x, height - .25, -.04, 12).rotation.z = stake.rotation.z;
+    }
+    for (const y of [.61, 1.29]) b.box(3.57, .111, .126, m.darkwood, 0, y, -.219);
+    return;
+  }
   for (let i = 0; i < 6; i++) { const x = -1.6 + i * 0.64, h = 2.0 + ((i * 37) % 7) * 0.1; b.cyl(0.23, 0.25, h, m.log, x, -0.3, 0, 7); b.cone(0.23, 0.6, m.log, x, h - 0.3, 0, 7); }
 };
 // Gate: two pillars and a lintel (preview; the placed gate is drawn by the Walls renderer in line with the wall).

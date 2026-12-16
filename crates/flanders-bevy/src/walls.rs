@@ -887,34 +887,69 @@ impl WallDraw<'_> {
 
     fn fence(&mut self, a: Vec2, b: Vec2, id: usize) {
         let count = (a.distance(b) / 0.62).round().max(2.0) as usize;
-        let normal = (b - a).normalize_or_zero().perp();
+        let axis = (b - a).normalize_or_zero();
+        let normal = axis.perp();
+        let step = a.distance(b) / count as f32;
+        let interior = if (self.origin - (a + b) * 0.5).dot(normal) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
         for i in 0..=count {
             let hash = ((id as f64 * 12.9898 + i as f64 * 78.233).sin() * 43758.5453)
                 .rem_euclid(1.0) as f32;
             self.log(
                 a.lerp(b, i as f32 / count as f32) + normal * ((hash - 0.5) * 0.14),
                 1.9 + hash * 0.7,
-                0.23,
+                0.209 + hash * 0.051,
+                hash,
             );
+            if i < count && step > 0.05 {
+                let rail = a + axis * (step * (i as f32 + 0.5)) + normal * interior * 0.196;
+                let y = self.height(rail);
+                let origin = self.origin;
+                for offset in [0.61, 1.29] {
+                    self.batch(rail, WOOD).block(
+                        rail - origin,
+                        axis,
+                        Vec2::new(step * 0.51, 0.057),
+                        [y + offset, y + offset + 0.105],
+                        [0.75, 0.65, 0.53, 1.0],
+                    );
+                }
+            }
         }
     }
 
-    fn log(&mut self, at: Vec2, height: f32, radius: f32) {
+    fn log(&mut self, at: Vec2, height: f32, radius: f32, variation: f32) {
         if (at - self.origin).abs().max_element() > RADIUS {
             return;
         }
         let ground = self.height(at);
         let local = at - self.origin;
         let mesh = self.batch(at, WOOD);
-        let ring =
-            |i: usize| local + Vec2::from_angle(std::f32::consts::TAU * i as f32 / 7.0) * radius;
+        let sides = 9;
+        let ring = |i: usize| {
+            let angle = std::f32::consts::TAU * (i % sides) as f32 / sides as f32;
+            let grain = 1.0 + (angle * 4.0 + variation * 9.0).sin() * 0.065;
+            local + Vec2::from_angle(angle + variation) * radius * grain
+        };
         let top = ground + height;
-        for i in 0..7 {
+        let tip = local + Vec2::from_angle(variation * std::f32::consts::TAU) * radius * 0.25;
+        for i in 0..sides {
             let (a, b) = (ring(i), ring(i + 1));
-            let (u, v) = (i as f32 / 7.0, (i + 1) as f32 / 7.0);
-            mesh.side(a, b, [ground - 0.5; 2], [top; 2], [u, v], WHITE);
+            let (u, v) = (i as f32 / sides as f32, (i + 1) as f32 / sides as f32);
+            let tint = 0.85 + ((i as f32 * 4.74 + variation * 10.1).sin() + 1.0) * 0.09;
+            mesh.side(
+                a,
+                b,
+                [ground - 0.5; 2],
+                [top; 2],
+                [u, v],
+                [tint, tint * 0.95, tint * 0.88, 1.0],
+            );
             mesh.face(
-                [vertex(b, top), vertex(a, top), vertex(local, top + 0.6)],
+                [vertex(b, top), vertex(a, top), vertex(tip, top + 0.42 + variation * 0.26)],
                 [[v, 0.0], [u, 0.0], [(u + v) * 0.5, 0.3]],
                 CAP,
             );
