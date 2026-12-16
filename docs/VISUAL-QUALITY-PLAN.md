@@ -468,8 +468,11 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Gate.** Timber braces and iron teeth at the first tier, then dressed arch stones, capped piers and a raised portcullis. Connected native gates show boarded leaves when closed.
 - **Drawbridge.** Pegged planks, timber stringers and guard rails on the hinged deck, with stone post shoes and a rope drum on the winch frame.
 - **Bridge.** Timber stringers under the plank decks, then shaped masonry arches and capped parapets. Placed spans follow the two bank heights and share their tier widths with the catalogue models.
-
 - **Park.** A planted arcade court with limestone bed coping, layered ground cover and yews, and backed timber benches around the fountain.
+
+- **Moat.** The placement model shows an irregular sod bank, damp soil, shallow water and sparse planting. Dug moats use the terrain and water from Phase 5.
+
+The front and oblique model review covers all building tiers. Roads, rivers and grading use the road and terrain renderers. The remaining acceptance checks are live comparisons across all four presets and frame-time measurements on target hardware.
 
 ## 16. Decisions made
 

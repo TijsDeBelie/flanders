@@ -3637,6 +3637,18 @@ const drawbridge: Model = b => {
 };
 // Moat: a patch of water marks where a ditch will be dug (the ditch itself is part of the terrain).
 const moat: Model = b => {
+  if (b.nativeParts) {
+    const art = landmarkMats();
+    b.pavedDisc(2.27, .114, art.pastureSod, 0, -.076, 0, 40, .11).scale.z = .92;
+    b.pavedDisc(2.00, .033, art.clayBank, .013, .001, -.028, 38, .11).scale.z = .89;
+    b.pavedDisc(1.81, .026, art.wet, .02, .03, -.036, 38, .092).scale.z = .88;
+    b.pavedDisc(1.65, .025, art.basin, .027, .054, -.039, 38, .08).scale.z = .87;
+    for (const [x, z, seed] of [[-1.6, -.70, 32], [-.83, -1.42, 46], [.58, -1.52, 94], [1.71, .28, 73]]) {
+      b.rubble(x + .145, .032, z + .147, .276, .135, .23, seed);
+      b.underplant(x, .066, z, .217, .29 + .058 * Math.sin(seed), seed, 0xaaa271);
+    }
+    return;
+  }
   const g = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.3, 0.1, 18), new THREE.MeshStandardMaterial({ color: 0x3f7fa0, roughness: 0.2, metalness: 0.1 }));
   g.position.y = 0.06; b.g.add(g);
 };
