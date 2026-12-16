@@ -455,6 +455,7 @@ Start with houses, farms and the everyday workshops before moving on to civic bu
 - **Market.** Sagging striped canvas, braced timber stalls and crates of produce around a clear central aisle.
 - **Watermill.** Recessed windows and entrance, a furnished millstone, a double-rimmed paddle wheel and a timber flume with a visible water channel.
 - **Toll Post.** A road-facing keeper’s hut, a raised timber barrier with a counterweight, and a lantern beside the approach.
+- **Port.** A warehouse with deep openings, a pegged plank pier on round piles, and a braced cargo crane with a suspended crate.
 
 ## 16. Decisions made
 

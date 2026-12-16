@@ -4104,19 +4104,64 @@ const port: Model = b => {
   const t = b.t, m = M(), { width: W, depth: D, x, z } = portWarehouse(t);
   const h = 2.6 + t * 0.4, wm = t >= 2 ? m.stone : t >= 1 ? m.timber : m.wood;
   b.slot('warehouseFooting', {}, () => portFooting(b, t >= 1 ? m.stone : m.earth));
-  b.box(W, h, D, wm, x, 0.35, z); b.gable(W, D, 1.6 + t * 0.3, t >= 1 ? m.tile : m.thatch, x, h + 0.35, z, 0.5);
-  b.box(1.8, h - 0.4, 0.14, m.door, -1.5, 0.35, D / 2 - 0.9); b.box(2.2, 0.2, 0.3, m.darkwood, -1.5, h - 0.05, D / 2 - 0.85);
+  if (b.nativeParts) {
+    const art = landmarkMats(), front = z + D / 2, shell = t === 1 ? m.plaster : wm;
+    b.box(W, .059, D, m.wood, x, .318, z);
+    b.box(W, h, .203, shell, x, .35, z - D / 2);
+    b.piercedWall(W, h, .248, shell, x, .35, front,
+      [[0, 0, 1.81, h - .44], [-W * .324, h - 1.218, .594, .597], [W * .324, h - 1.218, .594, .597]]);
+    for (const sign of [-1, 1]) {
+      b.box(.217, h, D - .206, shell, x + sign * W / 2, .35, z);
+      b.box(.136, h + .028, .179, m.darkwood, x + sign * W * .492, .35, front + .036);
+      b.window(x + sign * W * .324, h - .578, front + .015, 0, .557, .567);
+      b.box(.676, .145, .716, m.wood, x + sign * W * .38, .053, front + .64);
+      b.rubble(x + sign * W * .423, -.017, front + .66, .344, .181, .479, 491 + sign);
+    }
+    b.pitchedCover(W, D, 1.60 + t * .3, x, h + .35, z, .43,
+      t === 0 ? 'thatch' : t === 3 ? 'shingle' : 'tile', shell);
+    b.box(2.07, .109, .383, m.stone, x, .186, front + .189);
+    b.box(2.18, .046, .54, art.gravel, x, .018, front + .438);
+    b.box(2.31, .154, .183, m.darkwood, x, h - .09, front + .073);
+    b.tileSurface(m.stone, 1.43, 1.61);
+  } else {
+    b.box(W, h, D, wm, x, 0.35, z);
+    b.gable(W, D, 1.6 + t * 0.3, t >= 1 ? m.tile : m.thatch, x, h + 0.35, z, 0.5);
+    b.box(2.2, 0.2, 0.3, m.darkwood, -1.5, h - 0.05, D / 2 - 0.85);
+  }
+  b.box(1.8, h - 0.4, 0.14, m.door, -1.5, 0.35, D / 2 - 0.9);
   for (const [x, z, s] of [[1.8, -2.4, 0.9], [2.8, -1.4, 0.7], [-5.2, 0.4, 0.8]] as const) b.box(s, s, s, m.wood, x, 0, z);
   b.cyl(0.45, 0.45, 0.9, m.wood, 2.4, 0, 0.6, 10);
   // the pier: planks on posts, running out over the water
   const L = 11;
-  for (let i = 0; i < 22; i++) b.box(2.8, 0.2, 0.49, i % 4 === 0 ? m.log : m.wood, 2.2, 0.5, 2.25 + i * 0.5);
+  const boards = b.nativeParts ? 42 : 22, interval = L / boards;
+  for (let i = 0; i < boards; i++) {
+    const z = 2 + (i + .5) * interval;
+    b.box(2.8, .2, interval - .01, i % 4 === 0 ? m.log : m.wood, 2.2, .5, z);
+    if (b.nativeParts?.level === 0) for (const x of [1.01, 3.36]) {
+      b.box(.031, .012, .032, m.iron, x, .698, z);
+    }
+  }
   for (let z = 2.5; z < L + 2; z += 2.2) for (const x of [0.9, 3.5]) {
-    b.slot(`port-pile-${x}-${z}`, { x, z }, () => b.box(0.28, 2.6, 0.28, m.darkwood, x, -2.1, z));
+    b.slot(`port-pile-${x}-${z}`, { x, z }, () => {
+      if (b.nativeParts) {
+        b.cyl(.16, .197, 2.6, m.bark, x, -2.1, z, 12);
+        b.cyl(.186, .185, .091, m.darkwood, x, .315, z, 12);
+      } else b.box(0.28, 2.6, 0.28, m.darkwood, x, -2.1, z);
+    });
   }
   for (const x of [0.98, 3.42]) b.cyl(0.14, 0.17, 0.57, m.darkwood, x, 0.7, 12.65, 8);
   // a crane at the quayside
-  b.box(0.3, 4.0 + t * 0.6, 0.3, m.darkwood, 3.2, 0.5, 2.6); b.box(3.0, 0.25, 0.25, m.darkwood, 1.9, 4.2 + t * 0.6, 2.6); b.box(0.05, 1.6, 0.05, m.iron, 0.6, 2.7 + t * 0.6, 2.6);
+  const craneY = 4.2 + t * .60;
+  b.box(0.3, 4.0 + t * 0.6, 0.3, m.darkwood, 3.2, 0.5, 2.6);
+  b.box(3.0, 0.25, 0.25, m.darkwood, 1.9, craneY, 2.6);
+  b.box(.034, 1.59, .035, b.nativeParts ? m.straw : m.iron, .60, craneY - 1.50, 2.60);
+  if (b.nativeParts) {
+    b.brace(3.2, craneY - 1.326, 1.71, craneY + .082, 2.617, .179, m.wood);
+    b.logH(.231, .193, m.wood, .593, craneY + .126, 2.61, 'z');
+    b.box(.61, .319, .593, m.wood, .60, craneY - 2.013, 2.61);
+    for (const offset of [-.236, .236]) b.brace(.60 + offset, craneY - 1.71, .60, craneY - 1.496, 2.626, .028, m.straw);
+    for (const x of [1.014, 3.385]) b.box(.158, .154, L, m.darkwood, x, .363, 7.5);
+  }
   if (t >= 2) { b.cyl(1.0, 1.2, 5.5, m.stone, -4.8, -0.2, 1.4, 12); b.cone(1.3, 1.8, m.slate, -4.8, 5.3, 1.4, 12); b.flag(-4.8, 7.0, 1.4, 2.2); }
 };
 
