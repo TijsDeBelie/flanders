@@ -38,25 +38,11 @@ impl Plugin for PhotoPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FreeCameraPlugin)
             .init_resource::<Photo>()
-            .add_systems(Startup, window_ui_camera)
             .add_systems(
                 Update,
                 (keys, toggle, buttons, motion, focus, labels, shoot).chain(),
             );
     }
-}
-
-fn window_ui_camera(mut commands: Commands) {
-    // Keep UI layout at window size while the world camera renders into the photo image.
-    commands.spawn((
-        Camera2d,
-        Camera {
-            order: 1,
-            clear_color: ClearColorConfig::None,
-            ..default()
-        },
-        bevy::ui::IsDefaultUiCamera,
-    ));
 }
 
 #[derive(Resource, Default)]
@@ -72,6 +58,7 @@ pub(crate) struct Photo {
     path: Vec<Transform>,
     playing: Option<f32>,
     saved_target: Option<RenderTarget>,
+    capture_ui_camera: Option<Entity>,
     output: Option<Handle<Image>>,
     capture_start: Option<f32>,
     /// Frames until the picture is taken (the bar hidden meanwhile), and after it until the
@@ -576,13 +563,16 @@ fn shoot(
         || photo
             .capture_start
             .is_some_and(|start| time.elapsed_secs() - start > 20.0))
-        && let Some(old) = photo.saved_target.take()
+        && photo.saved_target.is_some()
     {
-        *camera = old;
+        restore_window_target(&mut commands, &mut camera, &mut photo);
         photo.shot = None;
         photo.output = None;
         photo.capture_start = None;
         photo.notice = "Capture ended".into();
+    }
+    if !photo.on {
+        photo.shot = None;
     }
     let hidden = photo.shot.is_some() || photo.saved_target.is_some();
     for mut visible in &mut bars {
@@ -605,6 +595,17 @@ fn shoot(
         target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         let handle = images.add(target);
         photo.saved_target = Some(std::mem::replace(&mut *camera, handle.clone().into()));
+        // The normal HUD is composed by the 3D camera. A separate window camera is
+        // only needed while that camera renders to the photo image.
+        photo.capture_ui_camera = Some(commands.spawn((
+            Camera2d,
+            Camera {
+                order: 1,
+                clear_color: ClearColorConfig::Custom(Color::srgb_u8(29, 21, 13)),
+                ..default()
+            },
+            bevy::ui::IsDefaultUiCamera,
+        )).id());
         photo.output = Some(handle);
         photo.capture_start = Some(time.elapsed_secs());
     }
@@ -613,6 +614,7 @@ fn shoot(
             photo.notice = "Saving…".into();
             commands.spawn(Screenshot::image(image)).observe(
                 move |capture: On<ScreenshotCaptured>,
+                      mut commands: Commands,
                       mut photo: ResMut<Photo>,
                       mut camera: Single<&mut RenderTarget, With<Camera3d>>| {
                     let saved = capture
@@ -621,9 +623,7 @@ fn shoot(
                         .try_into_dynamic()
                         .map_err(|error| error.to_string())
                         .and_then(|image| image.save(&path).map_err(|error| error.to_string()));
-                    if let Some(old) = photo.saved_target.take() {
-                        **camera = old;
-                    }
+                    restore_window_target(&mut commands, &mut camera, &mut photo);
                     photo.output = None;
                     photo.capture_start = None;
                     photo.notice = match saved {
@@ -632,14 +632,23 @@ fn shoot(
                     };
                 },
             );
-        } else if let Some(old) = photo.saved_target.take() {
-            *camera = old;
+        } else if photo.saved_target.is_some() {
+            restore_window_target(&mut commands, &mut camera, &mut photo);
             photo.output = None;
             photo.capture_start = None;
             photo.notice = "No folder to save the picture in.".into();
         }
     }
     photo.shot = (left > 1).then_some(left - 1);
+}
+
+fn restore_window_target(commands: &mut Commands, target: &mut RenderTarget, photo: &mut Photo) {
+    if let Some(old) = photo.saved_target.take() {
+        *target = old;
+    }
+    if let Some(camera) = photo.capture_ui_camera.take() {
+        commands.entity(camera).despawn();
+    }
 }
 
 #[cfg(test)]
