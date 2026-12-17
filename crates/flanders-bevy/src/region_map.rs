@@ -5,7 +5,7 @@ use bevy::{
     image::ImageSampler,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-    ui::FocusPolicy,
+    ui::{FocusPolicy, RelativeCursorPosition},
 };
 use game_core::{FOG_CELL, FOG_NX, FOG_NY, World};
 
@@ -129,6 +129,7 @@ pub(crate) fn render(
                     map.spawn((
                         pin.destination,
                         Interaction::None,
+                    RelativeCursorPosition::default(),
                         FocusPolicy::Block,
                         crate::audio::ClickSound,
                         UiTransform::from_translation(Val2::percent(-50.0, -135.0)),

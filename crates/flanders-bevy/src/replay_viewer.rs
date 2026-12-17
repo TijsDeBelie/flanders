@@ -117,8 +117,28 @@ mod tests {
         write_frame(&mut encoded, 1, &end).unwrap();
         fs::write(&path, encoded).unwrap();
         let mut tape = Tape::open(&path).unwrap();
+        assert!(tape.for_village("Test village".into()).is_err());
         assert_eq!(tape.snapshot(1).unwrap(), end);
         assert_eq!(tape.snapshot(0).unwrap(), start);
+        drop(tape);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn village_inspection_preserves_the_world_in_its_single_snapshot() {
+        let world = game_core::World::new(1337, 0, 0);
+        let path = std::env::temp_dir().join(format!(
+            "flanders-village-view-test-{}.partial",
+            std::process::id()
+        ));
+        let mut file = File::create(&path).unwrap();
+        file.write_all(MAGIC).unwrap();
+        write_frame(&mut file, world.tick(), &world.snapshot()).unwrap();
+        drop(file);
+        let mut tape = Tape::open(&path).unwrap();
+        tape.for_village("A neighbouring town".into()).unwrap();
+        let viewed = game_core::world_restore(&tape.snapshot(0).unwrap()).unwrap();
+        assert_eq!(viewed.state_hash(), world.state_hash());
         drop(tape);
         fs::remove_file(path).unwrap();
     }
@@ -199,6 +219,36 @@ pub(crate) fn open_latest() -> Result<(), String> {
         .map_err(|error| format!("Could not open the replay ({error})."))
 }
 
+pub(crate) fn open_village(world: &game_core::World, name: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let (_, path, mut file) = new_replay_file()?;
+    let result = file.write_all(MAGIC)
+        .and_then(|()| write_frame(&mut file, world.tick(), &world.snapshot()));
+    drop(file);
+    if let Err(error) = result {
+        let _ = fs::remove_file(&path);
+        return Err(format!("Could not prepare the village view ({error})."));
+    }
+    let mut launch = std::process::Command::new(exe);
+    launch.arg("--watch-replay").arg(&path).arg("--view-village").arg(name);
+    for option in std::env::args_os().filter(|arg| arg == "--software" || arg == "--mute") {
+        launch.arg(option);
+    }
+    match launch.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+                let _ = fs::remove_file(path);
+            });
+            Ok(())
+        }
+        Err(error) => {
+            let _ = fs::remove_file(path);
+            Err(format!("Could not open the village view ({error})."))
+        }
+    }
+}
+
 fn write_frame(output: &mut impl Write, tick: u64, snapshot: &[u8]) -> std::io::Result<()> {
     if snapshot.len() > MAX_SNAPSHOT {
         return Err(std::io::Error::other(
@@ -230,6 +280,7 @@ pub(crate) struct Tape {
     playing: bool,
     delay: f32,
     error: Option<String>,
+    village_name: Option<String>,
 }
 
 impl Tape {
@@ -274,9 +325,18 @@ impl Tape {
                 playing: false,
                 delay: 0.0,
                 error: None,
+                village_name: None,
             })
         };
         read().map_err(|error| format!("Could not open {} ({error}).", path.display()))
+    }
+
+    pub(crate) fn for_village(&mut self, name: String) -> Result<(), String> {
+        if self.frames.len() != 1 {
+            return Err("A village inspection requires a single snapshot.".into());
+        }
+        self.village_name = Some(name);
+        Ok(())
     }
 
     pub(crate) fn snapshot(&mut self, position: usize) -> Result<Vec<u8>, String> {
@@ -301,7 +361,12 @@ pub(crate) struct ReplayViewerPlugin;
 impl Plugin for ReplayViewerPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, layout.run_if(resource_exists::<Tape>))
-            .add_systems(Update, playback.run_if(resource_exists::<Tape>));
+            .add_systems(Update, playback.run_if(|tape: Option<Res<Tape>>| {
+                tape.is_some_and(|tape| tape.village_name.is_none())
+            }))
+            .add_systems(Update, close_village.run_if(|tape: Option<Res<Tape>>| {
+                tape.is_some_and(|tape| tape.village_name.is_some())
+            }));
     }
 }
 
@@ -320,7 +385,7 @@ struct PositionText;
 #[derive(Component)]
 struct PlayText;
 
-fn layout(mut commands: Commands) {
+fn layout(mut commands: Commands, tape: Res<Tape>) {
     commands
         .spawn((
             GlobalZIndex(22),
@@ -338,6 +403,14 @@ fn layout(mut commands: Commands) {
             },
         ))
         .with_children(|panel| {
+            if let Some(name) = &tape.village_name {
+                panel.spawn((
+                    Text::new(format!("{name} · Village inspection")),
+                    TextFont::from_font_size(15.0),
+                ));
+                replay_button(panel, Control::Close, "Close village view");
+                return;
+            }
             panel.spawn((
                 PositionText,
                 Text::new("Replay"),
@@ -376,6 +449,20 @@ fn layout(mut commands: Commands) {
                     replay_button(row, Control::Close, "Close replay");
                 });
         });
+}
+
+fn close_village(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    buttons: Query<(&Control, &RelativeCursorPosition)>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if keys.just_pressed(KeyCode::Escape)
+        || (mouse.just_pressed(MouseButton::Left)
+            && buttons.iter().any(|(action, cursor)| matches!(action, Control::Close) && cursor.cursor_over))
+    {
+        exit.write(AppExit::Success);
+    }
 }
 
 #[derive(Component)]

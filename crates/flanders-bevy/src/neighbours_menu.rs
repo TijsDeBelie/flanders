@@ -64,6 +64,7 @@ impl NeighboursMenu {
                 },
             ),
             NeighbourAction::Feudal(order) => session.feudal_order(self.selected, order),
+            NeighbourAction::Inspect => session.inspect_neighbour(self.selected),
             NeighbourAction::Attack => session.attack_neighbour(army, self.selected),
         };
         self.notice = result.unwrap_or_else(|refusal| refusal);
@@ -77,6 +78,7 @@ pub(crate) enum NeighbourAction {
     Send(Errand),
     Goods(u8, i32),
     Feudal(FeudalOrder),
+    Inspect,
     Attack,
 }
 
@@ -120,6 +122,7 @@ pub(super) fn layout(commands: &mut Commands) {
                 panel,
                 &[
                     ("Next neighbour".into(), NeighbourAction::Next),
+                    ("Inspect village".into(), NeighbourAction::Inspect),
                     (
                         "Envoy (20 gold)".into(),
                         NeighbourAction::Send(Errand::Envoy),

@@ -559,6 +559,18 @@ impl Session {
         self.campaign.as_ref().map(|campaign| &campaign.royal.world)
     }
 
+    pub(crate) fn inspect_neighbour(&self, index: usize) -> Result<String, String> {
+        let rival = self.rivals().get(index).ok_or("Choose a neighbour first.")?;
+        crate::replay_viewer::open_village(&rival.world, rival.name)?;
+        Ok(format!("Opened a view of {}'s village.", rival.name))
+    }
+
+    pub(crate) fn inspect_royal_city(&self) -> Result<String, String> {
+        let royal = self.royal_city().ok_or("The royal city is not part of this game.")?;
+        crate::replay_viewer::open_village(royal, "Royal city")?;
+        Ok("Opened a view of the royal city.".into())
+    }
+
     /// This player's tag among the villages (treaties and journeys name villages by it).
     pub(crate) fn my_tag(&self) -> i32 {
         crate::campaign::Campaign::local_tag()

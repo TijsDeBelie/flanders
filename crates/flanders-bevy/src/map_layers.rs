@@ -231,7 +231,7 @@ fn setup(
                             TextColor(GOLD),
                         ));
                         head.spawn((
-                            Text::new("Select a settlement or travel near home · Esc to close"),
+                            Text::new("Click to travel near home · Right-click a settlement to inspect"),
                             TextFont::from_font_size(13.0),
                             TextColor(Color::srgb_u8(185, 168, 136)),
                             Node {
@@ -474,13 +474,32 @@ fn travel(
     mouse: Res<ButtonInput<MouseButton>>,
     maps: Query<(&RelativeCursorPosition, &Interaction, Has<RegionSurface>), Or<(With<FullMapImage>, With<RegionSurface>)>>,
     pins: Query<(&Destination, &Interaction), Changed<Interaction>>,
+    pin_hover: Query<(&Destination, &RelativeCursorPosition)>,
     scene: Res<WorldScene>,
     mut orbit: Single<&mut Orbit>,
     mut layers: ResMut<Layers>,
     mut menu: ResMut<ConstructionMenu>,
     session: Option<NonSendMut<Session>>,
+    mut news: ResMut<News>,
 ) {
-    if !layers.map || !mouse.just_pressed(MouseButton::Left) {
+    if !layers.map {
+        return;
+    }
+    if !layers.local_map && mouse.just_pressed(MouseButton::Right)
+        && let Some(session) = session.as_ref()
+        && let Some((&pin, _)) = pin_hover.iter().find(|(_, pointer)| pointer.cursor_over)
+    {
+        let result = match pin {
+            Destination::Home => return,
+            Destination::Neighbour(index) => session.inspect_neighbour(index),
+            Destination::Crown => session.inspect_royal_city(),
+        };
+        if let Err(why) = result {
+            news.notice(why, Tone::Bad);
+        }
+        return;
+    }
+    if !mouse.just_pressed(MouseButton::Left) {
         return;
     }
     if !layers.local_map

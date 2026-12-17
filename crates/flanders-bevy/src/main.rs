@@ -113,6 +113,7 @@ struct Options {
     orders: Option<PathBuf>,
     record_orders: Option<PathBuf>,
     watch_replay: Option<PathBuf>,
+    view_village: Option<String>,
     test_hall: bool,
     reference: Option<String>,
     write_snapshot: Option<PathBuf>,
@@ -156,6 +157,9 @@ impl Options {
                 "--test-hall" => options.test_hall = true,
                 "--watch-replay" => {
                     options.watch_replay = Some(args.next().ok_or("--watch-replay needs a path")?.into());
+                }
+                "--view-village" => {
+                    options.view_village = Some(args.next().ok_or("--view-village needs a name")?);
                 }
                 "--seed" => {
                     let seed = args.next().ok_or("--seed needs a number")?;
@@ -335,6 +339,11 @@ impl Options {
             || options.benchmark_frames.is_some();
         if !chooses_a_view {
             options.play = true;
+        }
+        if options.view_village.is_some()
+            && (options.watch_replay.is_none() || options.panel.is_some() || options.ghost.is_some())
+        {
+            return Err("--view-village requires a replay snapshot and its own display.".into());
         }
         if options.test_hall && (options.play || options.seed.is_some() || options.village.is_some()
             || options.snapshot.is_some() || options.backup.is_some() || options.layout.is_some()
@@ -593,6 +602,11 @@ fn run() -> Result<(), String> {
 
     let start = Instant::now();
     let mut tape = options.watch_replay.as_deref().map(replay_viewer::Tape::open).transpose()?;
+    if let Some(name) = options.view_village.clone()
+        && let Some(tape) = &mut tape
+    {
+        tape.for_village(name)?;
+    }
     let (mut world, mut bytes) = if let Some(tape) = &mut tape {
         let bytes = tape.snapshot(0)?;
         let world = game_core::world_restore(&bytes).ok_or("The replay starts with an invalid village.")?;
