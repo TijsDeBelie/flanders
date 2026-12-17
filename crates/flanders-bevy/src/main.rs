@@ -55,6 +55,7 @@ mod raid_alert;
 mod rain;
 mod render_scale;
 mod replay_viewer;
+mod region_map;
 mod renderer_options;
 mod roads;
 mod royal_siege;

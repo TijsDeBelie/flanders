@@ -102,7 +102,7 @@ fn fold(
 pub(crate) struct MapPixels {
     pub(crate) image: Handle<Image>,
     base: Vec<u8>,
-    revision: Option<u64>,
+    revision: Option<(u64, bool)>,
 }
 
 fn layout(
@@ -287,6 +287,7 @@ fn update_map(
     scene: Res<WorldScene>,
     help: Res<HelpState>,
     menu: Res<ConstructionMenu>,
+    layers: Res<crate::map_layers::Layers>,
     panel: Option<Single<&mut Node, With<MapPanel>>>,
 ) {
     let (Some(session), Some(mut pixels), Some(mut panel)) = (session, pixels, panel) else {
@@ -301,7 +302,8 @@ fn update_map(
     if panel.display != display {
         panel.display = display;
     }
-    if !visible || pixels.revision == Some(session.revision()) {
+    let revision = (session.revision(), layers.deposits);
+    if (!visible && !layers.map) || pixels.revision == Some(revision) {
         return;
     }
     let Some(mut image) = images.get_mut(&pixels.image) else {
@@ -311,15 +313,15 @@ fn update_map(
         return;
     };
     data.copy_from_slice(&pixels.base);
-    draw_world(data, session.world(), scene.ground().origin());
-    pixels.revision = Some(session.revision());
+    draw_world(data, session.world(), scene.ground().origin(), layers.deposits);
+    pixels.revision = Some(revision);
 }
 
 fn point_for_pixel(column: usize, row: usize) -> Vec2 {
     (Vec2::new(column as f32 + 0.5, row as f32 + 0.5) / SIDE as f32 - Vec2::splat(0.5)) * DIAMETER
 }
 
-fn terrain_colour(height: f32, relief: f32) -> [u8; 4] {
+pub(crate) fn terrain_colour(height: f32, relief: f32) -> [u8; 4] {
     let colour = if height < 0.0 {
         Vec3::new(46.0, 104.0, 140.0) - Vec3::new(14.0, 26.0, 26.0) * (-height / 4.0).min(1.0)
     } else if height < 1.4 {
@@ -335,7 +337,20 @@ fn terrain_colour(height: f32, relief: f32) -> [u8; 4] {
     [lit.x as u8, lit.y as u8, lit.z as u8, 255]
 }
 
-fn draw_world(image: &mut [u8], world: &World, origin: Vec2) {
+pub(crate) fn deposit_markers(deposits: &[f32]) -> impl Iterator<Item = (Vec2, [u8; 3])> + '_ {
+    let colors = [[212, 202, 184], [199, 125, 90], [175, 186, 203], [251, 204, 65]];
+    deposits.chunks_exact(5).filter_map(move |deposit| {
+        let color = *colors.get(deposit[0] as usize)?;
+        (deposit[3] > 0.0).then_some((Vec2::new(deposit[1], deposit[2]), color))
+    })
+}
+
+fn draw_world(image: &mut [u8], world: &World, origin: Vec2, show_deposits: bool) {
+    if show_deposits {
+        for (at, color) in deposit_markers(&world.deposits_flat()) {
+            mark(image, at - origin, 1, color);
+        }
+    }
     for building in world.buildings_flat().chunks_exact(10) {
         let colour = match building[0] as u8 {
             15 => [255, 211, 77],

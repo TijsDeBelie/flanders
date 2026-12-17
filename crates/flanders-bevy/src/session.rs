@@ -555,6 +555,10 @@ impl Session {
         self.campaign.as_ref().map_or(&[], |c| c.rivals.as_slice())
     }
 
+    pub(crate) fn royal_city(&self) -> Option<&World> {
+        self.campaign.as_ref().map(|campaign| &campaign.royal.world)
+    }
+
     /// This player's tag among the villages (treaties and journeys name villages by it).
     pub(crate) fn my_tag(&self) -> i32 {
         crate::campaign::Campaign::local_tag()

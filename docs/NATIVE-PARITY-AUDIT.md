@@ -33,13 +33,14 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [x] Add the walking-path debug overlay and optional adaptive render scale.
 - [x] Add a read-only building Test Hall for browsing the base models at every tier.
 - [x] Add the concentric Model Village testing layout and confirmation prompt.
+- [x] Add a realm-wide map with army and deposit markers, a village view, and shortcuts from settlement markers to diplomacy and the siege chapter.
 - [ ] Bring the remaining settings and testing controls across.
 - [x] Add multiple save slots, native backup export and graphical import for native snapshots and compatible browser backups.
 - [x] Add opt-in native replay recording and a read-only viewer with playback and seeking.
 - [x] Import signed browser backup history into the native replay viewer.
 - [ ] Bring live peer spectating into the replay viewer.
 - [x] Expose manorial dues, bishop decisions, and building and upgrading fief holdings.
-- [ ] Complete the missing feudal, diplomacy and regional-map actions.
+- [ ] Complete the missing feudal and diplomacy actions, and add remote village inspection. Native camera travel currently covers the loaded area around the player.
 - [ ] Add browser multiplayer interoperability and the live automation bridge.
 - [ ] Recheck fresh campaign defaults, migration and the complete feature matrix.
 

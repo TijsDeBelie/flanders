@@ -17,6 +17,7 @@ use crate::{
     ghost::{Ring, ring_mesh},
     help::HelpState,
     news::{News, Tone},
+    region_map::{Destination, RegionSurface},
     scene::WorldScene,
     session::Session,
     ui_fonts::UiFonts,
@@ -46,7 +47,10 @@ impl Plugin for MapLayersPlugin {
             .add_systems(PreUpdate, keys.after(crate::confirm::ModalInput))
             .add_systems(
                 Update,
-                (press, look, full_map, travel, reach, deposit_labels, walking_paths),
+                (
+                    (press, map_scope, travel, full_map, crate::region_map::render).chain(),
+                    look, reach, deposit_labels, walking_paths,
+                ),
             );
     }
 }
@@ -55,6 +59,7 @@ impl Plugin for MapLayersPlugin {
 #[derive(Resource, Default)]
 pub(crate) struct Layers {
     pub(crate) map: bool,
+    pub(crate) local_map: bool,
     pub(crate) reach: bool,
     pub(crate) deposits: bool,
 }
@@ -72,6 +77,8 @@ pub(crate) struct LayerRow;
 struct FullMap;
 #[derive(Component)]
 struct FullMapImage;
+#[derive(Component)]
+struct MapScope(bool);
 #[derive(Component)]
 struct CloseMap;
 #[derive(Component)]
@@ -224,7 +231,7 @@ fn setup(
                             TextColor(GOLD),
                         ));
                         head.spawn((
-                            Text::new("Click anywhere to travel there · Esc to close"),
+                            Text::new("Select a settlement or travel near home · Esc to close"),
                             TextFont::from_font_size(13.0),
                             TextColor(Color::srgb_u8(185, 168, 136)),
                             Node {
@@ -257,11 +264,56 @@ fn setup(
                         RelativeCursorPosition::default(),
                         FocusPolicy::Block,
                         Node {
-                            width: Val::Vh(78.0),
-                            height: Val::Vh(78.0),
+                            width: Val::VMin(76.0),
+                            height: Val::VMin(76.0),
+                            display: Display::None,
                             ..default()
                         },
                     ));
+                    card.spawn((
+                        RegionSurface,
+                        Interaction::None,
+                        RelativeCursorPosition::default(),
+                        FocusPolicy::Block,
+                        Node {
+                            width: Val::VMin(88.0),
+                            height: Val::VMin(88.0 / crate::region_map::ASPECT),
+                            ..default()
+                        },
+                    ));
+                    card.spawn(Node {
+                        column_gap: Val::Px(6.0),
+                        ..default()
+                    }).with_children(|row| {
+                        for (scope, label) in [(false, "Realm"), (true, "Village")] {
+                            row.spawn((
+                                MapScope(scope),
+                                Interaction::None,
+                                FocusPolicy::Block,
+                                crate::audio::ClickSound,
+                                BackgroundColor(WOOD_3),
+                                Node {
+                                    padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                                    ..default()
+                                },
+                                children![(Text::new(label), TextFont::from_font_size(13.0), TextColor(INK))],
+                            ));
+                        }
+                        row.spawn((
+                            Layer::Deposits,
+                            Interaction::None,
+                            FocusPolicy::Block,
+                            crate::audio::ClickSound,
+                            BackgroundColor(WOOD_3),
+                            BorderColor::all(EDGE),
+                            Node {
+                                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                ..default()
+                            },
+                            children![(Text::new("Deposits"), TextFont::from_font_size(13.0), TextColor(INK))],
+                        ));
+                    });
                 });
         });
 }
@@ -378,52 +430,87 @@ fn look(
     }
 }
 
-fn full_map(
-    layers: Res<Layers>,
-    pixels: Option<Res<crate::minimap::MapPixels>>,
-    mut overlay: Query<&mut Node, With<FullMap>>,
-    mut image: Query<(Entity, Option<&ImageNode>), With<FullMapImage>>,
-    mut commands: Commands,
+fn map_scope(
+    mut layers: ResMut<Layers>,
+    mut tabs: Query<(&MapScope, &Interaction, &mut BackgroundColor)>,
 ) {
-    if !layers.is_changed() {
+    if !layers.map {
         return;
     }
-    let display = if layers.map {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    for mut node in &mut overlay {
-        node.display = display;
-    }
-    if let Some(pixels) = pixels {
-        for (entity, shown) in &mut image {
-            if shown.is_none() {
-                commands
-                    .entity(entity)
-                    .insert(ImageNode::new(pixels.image.clone()));
-            }
+    for (scope, interaction, _) in &mut tabs {
+        if *interaction == Interaction::Pressed && scope.0 != layers.local_map {
+            layers.local_map = scope.0;
         }
+    }
+    for (scope, _, mut background) in &mut tabs {
+        background.set_if_neq(BackgroundColor(if scope.0 == layers.local_map {
+            Color::srgb_u8(92, 70, 40)
+        } else {
+            WOOD_3
+        }));
     }
 }
 
-/// A click on the full map travels there and closes it.
+fn full_map(
+    layers: Res<Layers>,
+    pixels: Option<Res<crate::minimap::MapPixels>>,
+    mut overlay: Single<&mut Node, (With<FullMap>, Without<FullMapImage>, Without<RegionSurface>)>,
+    mut image: Single<(Entity, Option<&ImageNode>, &mut Node), (With<FullMapImage>, Without<RegionSurface>)>,
+    mut region: Single<&mut Node, (With<RegionSurface>, Without<FullMapImage>)>,
+    mut commands: Commands,
+) {
+    if !layers.is_changed() && !pixels.as_ref().is_some_and(|pixels| pixels.is_added()) {
+        return;
+    }
+    overlay.display = if layers.map { Display::Flex } else { Display::None };
+    image.2.display = if layers.local_map { Display::Flex } else { Display::None };
+    region.display = if layers.local_map { Display::None } else { Display::Flex };
+    if let Some(pixels) = pixels && image.1.is_none() {
+        commands.entity(image.0).insert(ImageNode::new(pixels.image.clone()));
+    }
+}
+
 fn travel(
     mouse: Res<ButtonInput<MouseButton>>,
-    pointer: Query<&RelativeCursorPosition, With<FullMapImage>>,
+    maps: Query<(&RelativeCursorPosition, &Interaction, Has<RegionSurface>), Or<(With<FullMapImage>, With<RegionSurface>)>>,
+    pins: Query<(&Destination, &Interaction), Changed<Interaction>>,
     scene: Res<WorldScene>,
     mut orbit: Single<&mut Orbit>,
     mut layers: ResMut<Layers>,
+    mut menu: ResMut<ConstructionMenu>,
+    session: Option<NonSendMut<Session>>,
 ) {
     if !layers.map || !mouse.just_pressed(MouseButton::Left) {
         return;
     }
-    let Some(point) = pointer
+    if !layers.local_map
+        && let Some(mut session) = session
+        && let Some((&pin, _)) = pins.iter().find(|(_, interaction)| **interaction == Interaction::Pressed)
+    {
+        match pin {
+            Destination::Home => crate::minimap::travel_to(Vec2::ZERO, &scene, &mut orbit),
+            Destination::Neighbour(index) if index < session.rivals().len() => menu.open_neighbour(index, &mut session),
+            Destination::Crown if session.royal_city().is_some() => menu.open_siege_chapter(&mut session),
+            _ => return,
+        }
+        layers.map = false;
+        return;
+    }
+    let Some((point, regional)) = maps
         .iter()
-        .find(|pointer| pointer.cursor_over)
-        .and_then(|pointer| pointer.normalized)
+        .find(|(pointer, interaction, regional)| *regional != layers.local_map && pointer.cursor_over && **interaction == Interaction::Pressed)
+        .and_then(|(pointer, _, regional)| pointer.normalized.map(|point| (point, regional)))
     else {
         return;
+    };
+    let point = if regional {
+        let at = crate::region_map::world_position(point + Vec2::splat(0.5)) - scene.ground().origin();
+        if at.abs().max_element() > crate::terrain::RADIUS {
+            return;
+        }
+        at / (2.0 * crate::terrain::RADIUS)
+    } else {
+        point
     };
     crate::minimap::travel_to(point, &scene, &mut orbit);
     layers.map = false;

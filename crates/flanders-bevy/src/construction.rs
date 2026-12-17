@@ -213,6 +213,16 @@ impl ConstructionMenu {
         self.army.march_group(session, at, false);
     }
 
+    pub(crate) fn open_neighbour(&mut self, index: usize, session: &mut Session) {
+        self.neighbours.select(index);
+        self.show(Pane::Embassy, session);
+    }
+
+    pub(crate) fn open_siege_chapter(&mut self, session: &mut Session) {
+        self.guide.choose(realm_guide::SIEGE_CHAPTER);
+        self.show(Pane::Realm, session);
+    }
+
     pub(crate) fn army_selection(&self) -> impl Iterator<Item = u32> + '_ {
         self.army.selection()
     }

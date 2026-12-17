@@ -18,6 +18,11 @@ pub(super) struct NeighboursMenu {
 }
 
 impl NeighboursMenu {
+    pub(super) fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.notice.clear();
+    }
+
     pub(super) fn new() -> Self {
         Self {
             open: false,

@@ -8,7 +8,7 @@ use crate::{help::HelpState, session::Session, storage::replace_snapshot};
 
 const CHAPTERS: [&str; 5] = ["manor", "crown", "homage", "fiefs", "siege"];
 const CROWN_CHAPTER: usize = 1;
-const SIEGE_CHAPTER: usize = 4;
+pub(super) const SIEGE_CHAPTER: usize = 4;
 
 #[derive(Clone, Copy)]
 pub(crate) enum SiegeOrder {
