@@ -369,10 +369,10 @@ impl BuildingArt {
                 .with_children(build_parts)
                 .id();
         }
-        if let Some((full, reduced)) = libraries.browser.and_then(|models| self.select(models)) {
-            let native = libraries
-                .native
-                .and_then(|models| self.select_native(models));
+        let native = libraries.native.and_then(|models| self.select_native(models));
+        let model = libraries.browser.and_then(|models| self.select(models))
+            .or_else(|| native.as_ref().map(|kit| (kit.medium.clone(), None)));
+        if let Some((full, reduced)) = model {
             let mut building = commands.spawn((WorldAssetRoot(full.clone()), shell, transform));
             if self.kind == crate::door_motion::DRAWBRIDGE {
                 building.insert(crate::door_motion::DrawbridgeRoot(self.position.xz()));
@@ -867,6 +867,40 @@ fn append_bridge(world: &World, origin: Vec2, span: &[f32], structures: &mut Vec
 }
 
 impl WorldScene {
+    pub(crate) fn prepare_test_hall(&mut self, hall: &crate::test_hall::TestHall) {
+        self.ground.level_test_hall(crate::test_hall::FLOOR);
+        self.centre_height = crate::test_hall::FLOOR;
+        self.structures.clear();
+        self.fortifications = None;
+        self.roads = None;
+        self.harbor = None;
+        self.buildings.clear();
+        for (index, family) in hall.families.iter().enumerate() {
+            for tier in 0..=family.max_tier {
+                let at = crate::test_hall::TestHall::tier_position(index, tier);
+                self.buildings.push(BuildingArt {
+                    kind: family.id,
+                    tier,
+                    options: 0,
+                    variant: 0,
+                    damaged: false,
+                    damage_stage: 0,
+                    burning: false,
+                    charred: false,
+                    age: 0,
+                    occupied: false,
+                    stores: 0,
+                    work: None,
+                    simple_scaffold: false,
+                    icy_eaves: false,
+                    joined: false,
+                    position: Vec3::new(at.x, crate::test_hall::FLOOR, at.y),
+                    yaw: 0.0,
+                });
+            }
+        }
+    }
+
     pub fn from_world(
         world: &World,
         reference: Option<String>,
@@ -1222,6 +1256,7 @@ fn load_native_buildings(
     mut commands: Commands,
     directory: Res<crate::pbr_textures::AssetDirectory>,
     scene: Res<WorldScene>,
+    hall: Option<Res<crate::test_hall::TestHall>>,
     server: Res<AssetServer>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
@@ -1257,11 +1292,11 @@ fn load_native_buildings(
         commands.remove_resource::<PendingNativeBuildings>();
     } else if !*requested
         && scene.use_models
-        && options.resolve(
+        && (hall.is_some() || options.resolve(
             *quality,
             &graphics,
             crate::renderer_options::Group::Textures,
-        ) != Quality::Low
+        ) != Quality::Low)
     {
         *requested = true;
         if directory.0.join(NATIVE_BUILDINGS).is_file() {

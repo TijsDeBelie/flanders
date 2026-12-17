@@ -43,6 +43,14 @@ pub struct Ground {
 }
 
 impl Ground {
+    pub(crate) fn level_test_hall(&mut self, height: f32) {
+        self.heights.fill(height);
+        self.base_heights.fill(height);
+        self.colors.fill([0.49, 0.59, 0.32, 1.0]);
+        self.rivers.fill(0.0);
+        self.channels.clear();
+    }
+
     pub fn new(world: &World, origin: Vec2) -> Self {
         // Align the samples with the browser world's 2.5-unit grid.
         let corner = ((origin - Vec2::splat(RADIUS)) / STEP).floor() * STEP;

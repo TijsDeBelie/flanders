@@ -72,6 +72,7 @@ mod steward;
 mod storage;
 mod storm;
 mod terrain;
+mod test_hall;
 mod texture_compression;
 mod together;
 mod travellers;
@@ -111,6 +112,7 @@ struct Options {
     orders: Option<PathBuf>,
     record_orders: Option<PathBuf>,
     watch_replay: Option<PathBuf>,
+    test_hall: bool,
     reference: Option<String>,
     write_snapshot: Option<PathBuf>,
     save: Option<PathBuf>,
@@ -150,6 +152,7 @@ impl Options {
             match arg.as_str() {
                 "-h" | "--help" => return Ok(None),
                 "--play" => options.play = true,
+                "--test-hall" => options.test_hall = true,
                 "--watch-replay" => {
                     options.watch_replay = Some(args.next().ok_or("--watch-replay needs a path")?.into());
                 }
@@ -324,12 +327,21 @@ impl Options {
             || options.orders.is_some()
             || options.record_orders.is_some()
             || options.watch_replay.is_some()
+            || options.test_hall
             || options.save.is_some()
             || options.advance > 0
             || options.trace_replay
             || options.benchmark_frames.is_some();
         if !chooses_a_view {
             options.play = true;
+        }
+        if options.test_hall && (options.play || options.seed.is_some() || options.village.is_some()
+            || options.snapshot.is_some() || options.backup.is_some() || options.layout.is_some()
+            || options.siege || options.live || options.save.is_some() || options.reference.is_some()
+            || options.watch_replay.is_some() || options.orders.is_some() || options.advance > 0
+            || !matches!(options.room, together::StartRoom::None))
+        {
+            return Err("--test-hall already selects a read-only display.".into());
         }
         if options.watch_replay.is_some() {
             if options.play || options.seed.is_some() || options.village.is_some()
@@ -459,7 +471,9 @@ impl Options {
             return storage::load_checkpoint(path);
         }
         let seed = self.seed.unwrap_or(DEFAULT_SEED);
-        let mut world = if let Some(path) = self.layout.as_deref() {
+        let mut world = if self.test_hall {
+            World::new(seed, 0, 0)
+        } else if let Some(path) = self.layout.as_deref() {
             let file =
                 fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
             let layout: [i32; 9] = serde_json::from_reader(file)
@@ -564,6 +578,7 @@ fn run() -> Result<(), String> {
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              Without a world or view option, or with --play, play the local saved village.\n\
              flanders-bevy --watch-replay PATH\n\
+             flanders-bevy --test-hall\n\
              flanders-bevy --convert-browser-replay PATH [--backup-key KEY]\n\
              Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|intro|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              Fixed benchmark shots: --still [--focus-offset X Z]\n\
@@ -614,14 +629,14 @@ fn run() -> Result<(), String> {
     let name = format!("flanders-{:016x}.glb", snapshot_id(&bytes));
     let reference = options
         .reference
-        .or_else(|| (!options.live && assets.join(&name).is_file()).then_some(name.clone()));
+        .or_else(|| (!options.live && !options.test_hall && assets.join(&name).is_file()).then_some(name.clone()));
     if let Some(path) = &reference {
         if !assets.join(path).is_file() {
             return Err(format!("missing glTF reference {path}"));
         }
         println!("reference={path}");
     }
-    let needs_models = options.live && !options.inspect && !options.placeholder_art;
+    let needs_models = (options.live || options.test_hall) && !options.inspect && !options.placeholder_art;
     let mut fetch_error = None;
     if needs_models && let Err(error) = asset_pack::ensure(&assets) {
         fetch_error = Some(error);
@@ -638,7 +653,10 @@ fn run() -> Result<(), String> {
         ));
     }
     let mut scene = scene::WorldScene::from_world(&world, reference, !options.live, use_models);
-    if !options.inspect {
+    let hall = options.test_hall.then(test_hall::TestHall::load).transpose()?;
+    if let Some(hall) = &hall {
+        scene.prepare_test_hall(hall);
+    } else if !options.inspect {
         scene.extend_horizon(&world);
     }
     println!(
@@ -684,7 +702,11 @@ fn run() -> Result<(), String> {
     if let Some(tape) = tape {
         app.insert_resource(tape);
     }
-    if !options.play && !reviewing {
+    let showing_hall = hall.is_some();
+    if let Some(hall) = hall {
+        app.insert_resource(hall);
+    }
+    if !options.play && !reviewing && !showing_hall {
         app.init_resource::<session::DeveloperWindowTitle>();
     }
     let result = app
@@ -741,6 +763,7 @@ fn run() -> Result<(), String> {
             key_bindings::KeyBindingsPlugin,
             raid_alert::RaidAlertPlugin,
             replay_viewer::ReplayViewerPlugin,
+            test_hall::TestHallPlugin,
         ))
         .add_plugins((
             ui_fonts::UiFontsPlugin,

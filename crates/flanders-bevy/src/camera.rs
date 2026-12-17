@@ -321,12 +321,13 @@ fn hide_strategy_ui(
     photo: Res<crate::photo::Photo>,
     gallery: Option<Res<crate::landmarks::LandmarkShot>>,
     replay: Option<Res<crate::replay_viewer::Tape>>,
+    test_hall: Option<Res<crate::test_hall::TestHall>>,
     mut roots: Query<
         (Entity, &mut Visibility, Option<&mut HiddenStrategyUi>),
         (With<Node>, Without<ChildOf>, Without<CameraModeUi>),
     >,
 ) {
-    let hide = close.active() || photo.on || gallery.is_some() || replay.is_some();
+    let hide = close.active() || photo.on || gallery.is_some() || replay.is_some() || test_hall.is_some();
     for (entity, mut visibility, saved) in &mut roots {
         if hide {
             match saved {

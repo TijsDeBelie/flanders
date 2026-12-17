@@ -159,6 +159,7 @@ enum Choice {
     /// Level the ground round the hall to this radius.
     Level(u32),
     Showcase,
+    TestHall,
     Lineup,
     BurnSelected,
     Restart,
@@ -582,6 +583,7 @@ fn layout(
                         row(body, &fonts, "", "", &TEST_SOLDIERS[3..].iter().map(|&(kind, label)| (Choice::Cheat(2, kind, 10), label)).collect::<Vec<_>>());
                         heading(body, &fonts, "Village");
                         row(body, &fonts, "Showcase village", "A square wall with round bastions, ramparts with crossbows and guns, gun towers, and one of every building; every villager and soldier lined up before the gate.", &[(Choice::Showcase, "Build it")]);
+                        row(body, &fonts, "Building test hall", "Inspect building tiers in a separate window without editing this village.", &[(Choice::TestHall, "Open hall")]);
                         row(body, &fonts, "Figures lineup", "Every kind of villager and soldier in a row before the hall, to compare their looks.", &[(Choice::Lineup, "")]);
                         heading(body, &fonts, "Ground");
                         row(body, &fonts, "Level ground", "Levels the ground round your town hall to height 5. No materials required.", &[(Choice::Level(30), "Level 30"), (Choice::Level(50), "Level 50"), (Choice::Level(72), "Level 72")]);
@@ -901,6 +903,17 @@ fn press(
                     then: crate::confirm::Then::Showcase,
                 });
                 return;
+            }
+            Choice::TestHall => {
+                screen.notice = match crate::test_hall::launch() {
+                    Ok(()) => {
+                        if let Some(session) = session.as_mut() {
+                            session.set_running(false);
+                        }
+                        "Building test hall opened.".into()
+                    }
+                    Err(error) => error,
+                };
             }
             Choice::Restart => {
                 let Some(session) = session.as_mut() else {
