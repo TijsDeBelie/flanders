@@ -36,6 +36,8 @@ pub(crate) struct Prefs {
     pub unlimited_frames: bool,
     pub ui_scale: f32,
     pub show_fps: bool,
+    pub(crate) show_paths: bool,
+    pub(crate) adaptive_resolution: bool,
     pub camera_speed: f32,
     pub mute_in_background: bool,
     pub pause_in_background: bool,
@@ -54,6 +56,8 @@ impl Default for Prefs {
             unlimited_frames: false,
             ui_scale: 1.0,
             show_fps: false,
+            show_paths: false,
+            adaptive_resolution: false,
             camera_speed: 1.0,
             mute_in_background: true,
             pause_in_background: false,
@@ -119,6 +123,7 @@ enum Choice {
     Preset(Quality),
     Detail(Group),
     Scale(i8),
+    AdaptiveResolution,
     Meshlets,
     Dlss,
     RayLighting,
@@ -126,6 +131,7 @@ enum Choice {
     Frames,
     UiScale(i8),
     ShowFps,
+    ShowPaths,
     Volume(i8),
     Sound,
     MuteBackground,
@@ -476,6 +482,7 @@ fn layout(
                         heading(body, &fonts, "Performance");
                         row(body, &fonts, "Quality preset", "Choose a preset. F10 opens Display settings.", &Quality::ALL.map(|preset| (Choice::Preset(preset), preset.name())));
                         row(body, &fonts, "Render scale", "Changes the 3D resolution. Interface and text stay at the window resolution.", &[(Choice::Scale(-1), "−"), (Choice::Scale(0), ""), (Choice::Scale(1), "+")]);
+                        row(body, &fonts, "Adjust resolution automatically", "Lowers the 3D resolution during slower frames and restores it when performance recovers.", &[(Choice::AdaptiveResolution, "")]);
                         for group in Group::ALL {
                             row(body, &fonts, group.label(), "", &[(Choice::Detail(group), "")]);
                         }
@@ -495,6 +502,7 @@ fn layout(
                         row(body, &fonts, "Interface size", "Makes the panels, buttons and text bigger or smaller. The map is not affected.", &[(Choice::UiScale(-1), "−"), (Choice::UiScale(0), ""), (Choice::UiScale(1), "+")]);
                         heading(body, &fonts, "Overlays");
                         row(body, &fonts, "Show frame rate", "A small counter in the corner.", &[(Choice::ShowFps, "")]);
+                        row(body, &fonts, "Show walking paths", "Draws the route network in red. Roads are brighter.", &[(Choice::ShowPaths, "")]);
                         row(body, &fonts, "Back to defaults", "Display, sound and camera choices on this screen.", &[(Choice::Reset, "Reset")]);
                     });
                     sheet.spawn(section(Tab::Sound)).with_children(|body| {
@@ -784,6 +792,7 @@ fn press(
                 render.step_scale(*quality, delta);
                 renderer_options::persist(&mut commands);
             }
+            Choice::AdaptiveResolution => prefs.adaptive_resolution = !prefs.adaptive_resolution,
             Choice::Detail(_) | Choice::Scale(_) => {}
             Choice::Meshlets => {
                 render.meshlets = !render.meshlets;
@@ -815,6 +824,7 @@ fn press(
                 }
             }
             Choice::ShowFps => prefs.show_fps = !prefs.show_fps,
+            Choice::ShowPaths => prefs.show_paths = !prefs.show_paths,
             Choice::Volume(delta) => {
                 if let Some(sound) = sound.as_mut() {
                     let volume = sound.volume();
@@ -1110,7 +1120,9 @@ fn refresh(
                 preset.name()
             ),
             Choice::Detail(group) => render.level(*quality, group).name().to_string(),
+            Choice::Scale(0) if prefs.adaptive_resolution => format!("{}% limit", render.scale()),
             Choice::Scale(0) => format!("{}%", render.scale()),
+            Choice::AdaptiveResolution => on_off(prefs.adaptive_resolution),
             Choice::Scale(_) => continue,
             Choice::Meshlets => on_off(render.meshlets),
             Choice::Dlss => on_off(render.dlss),
@@ -1124,6 +1136,7 @@ fn refresh(
             .into(),
             Choice::UiScale(0) => format!("{:.0}%", prefs.ui_scale * 100.0),
             Choice::ShowFps => on_off(prefs.show_fps),
+            Choice::ShowPaths => on_off(prefs.show_paths),
             Choice::Volume(0) => sound.as_ref().map_or("–".into(), |sound| {
                 format!("{:.0}%", sound.volume() * 100.0)
             }),

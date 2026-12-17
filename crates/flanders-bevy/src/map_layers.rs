@@ -3,8 +3,10 @@
 //! and towers reach (C) and the ore and stone deposits with what is left in them (V).
 
 use bevy::{
+    asset::RenderAssetUsages,
     light::NotShadowCaster,
     prelude::*,
+    render::render_resource::PrimitiveTopology,
     ui::{FocusPolicy, RelativeCursorPosition},
 };
 use game_core::radii::{self, FX_FIRE_FULL, FX_FIRE_HALF, FX_SHOOT, FX_YARD_HELP};
@@ -44,7 +46,7 @@ impl Plugin for MapLayersPlugin {
             .add_systems(PreUpdate, keys.after(crate::confirm::ModalInput))
             .add_systems(
                 Update,
-                (press, look, full_map, travel, reach, deposit_labels),
+                (press, look, full_map, travel, reach, deposit_labels, walking_paths),
             );
     }
 }
@@ -74,6 +76,9 @@ struct FullMapImage;
 struct CloseMap;
 #[derive(Component)]
 struct ReachRings;
+
+#[derive(Component)]
+struct WalkingPaths;
 #[derive(Component)]
 struct DepositLabel(usize);
 
@@ -125,6 +130,19 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    commands.spawn((
+        WalkingPaths,
+        Mesh3d(meshes.add(path_lines(vec![[0.0; 3]; 2], vec![[0.0; 4]; 2]))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            depth_bias: 25.0,
+            ..default()
+        })),
+        Transform::default(),
+        NotShadowCaster,
+        Visibility::Hidden,
+    ));
     commands.spawn((
         ReachRings,
         Mesh3d(meshes.add(ring_mesh(&[(Vec2::ZERO, 1.0, [0.0; 4])], &|_| None))),
@@ -533,6 +551,67 @@ fn reach(
             ring_mesh(&list, &height)
         };
     }
+}
+
+fn path_lines(positions: Vec<[f32; 3]>, colours: Vec<[f32; 4]>) -> Mesh {
+    Mesh::new(PrimitiveTopology::LineList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+}
+
+fn walking_paths(
+    prefs: Res<crate::settings::Prefs>,
+    layers: Res<Layers>,
+    photo: Res<crate::photo::Photo>,
+    close: Res<crate::close_camera::CloseCamera>,
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    lines: Single<(&Mesh3d, &mut Visibility), With<WalkingPaths>>,
+    mut drawn: Local<Option<(u32, u32, u32, u64)>>,
+) {
+    let (mesh, mut visibility) = lines.into_inner();
+    let Some(session) = session.filter(|_| prefs.show_paths && !layers.map && !photo.on && !close.active()) else {
+        visibility.set_if_neq(Visibility::Hidden);
+        *drawn = None;
+        return;
+    };
+    let world = session.world();
+    let replay_revision = if session.is_replay() { session.revision() } else { 0 };
+    let state = (world.map_version(), world.terrain_version(), world.building_count(), replay_revision);
+    if *drawn == Some(state) {
+        return;
+    }
+    let graph = world.net_flat();
+    let count = graph.first().copied().unwrap_or_default() as usize;
+    let Some((nodes, edges)) = graph.get(2..).and_then(|body| body.split_at_checked(count * 2)) else {
+        visibility.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    let mut positions = Vec::new();
+    let mut colours = Vec::new();
+    let ground = scene.ground();
+    for edge in edges.chunks_exact(3) {
+        let a = edge[0] as usize * 2;
+        let b = edge[1] as usize * 2;
+        let (Some(a), Some(b)) = (nodes.get(a..a + 2), nodes.get(b..b + 2)) else {
+            continue;
+        };
+        let colour = if edge[2] > 0.5 { [1.0, 0.07, 0.035, 0.95] } else { [0.48, 0.018, 0.016, 0.85] };
+        for node in [a, b] {
+            let at = Vec2::new(node[0], node[1]) - ground.origin();
+            let y = ground.height(at).unwrap_or_default().max(0.0) + 0.5;
+            positions.push([at.x, y, at.y]);
+            colours.push(colour);
+        }
+    }
+    if positions.is_empty() {
+        visibility.set_if_neq(Visibility::Hidden);
+    } else if let Some(mut mesh) = meshes.get_mut(&mesh.0) {
+        *mesh = path_lines(positions, colours);
+        visibility.set_if_neq(Visibility::Inherited);
+    }
+    *drawn = Some(state);
 }
 
 fn deposit_text(kind: f32, remaining: f32, max: f32, asleep: bool) -> String {
