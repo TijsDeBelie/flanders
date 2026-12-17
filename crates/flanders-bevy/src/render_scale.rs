@@ -85,16 +85,17 @@ fn adjust_scale(
     }
     let ms = scale.elapsed * 1000.0 / scale.frames.max(1) as f32;
     let current = scale.percent.unwrap_or(ceiling);
-    let next = next_scale(current, ceiling, ms);
+    let cap_ms = prefs.frame_limit().interval().map_or(0.0, |time| time.as_secs_f32() * 1000.0);
+    let next = next_scale(current, ceiling, ms, cap_ms);
     scale.percent = (next < ceiling).then_some(next);
     scale.elapsed = 0.0;
     scale.frames = 0;
 }
 
-fn next_scale(current: u8, ceiling: u8, ms: f32) -> u8 {
-    if ms > 29.0 {
+fn next_scale(current: u8, ceiling: u8, ms: f32, cap_ms: f32) -> u8 {
+    if ms > 29.0_f32.max(cap_ms + 5.0) {
         current.saturating_sub(10).max(50)
-    } else if ms < 19.0 {
+    } else if ms < 19.0_f32.max(cap_ms + 1.5) {
         current.saturating_add(5).min(ceiling)
     } else {
         current
@@ -227,9 +228,11 @@ mod tests {
 
     #[test]
     fn adaptive_scale_has_a_stable_range_and_respects_the_manual_limit() {
-        assert_eq!(next_scale(80, 90, 50.0), 70);
-        assert_eq!(next_scale(50, 90, 50.0), 50);
-        assert_eq!(next_scale(70, 90, 24.0), 70);
-        assert_eq!(next_scale(88, 90, 15.0), 90);
+        assert_eq!(next_scale(80, 90, 50.0, 0.0), 70);
+        assert_eq!(next_scale(50, 90, 50.0, 0.0), 50);
+        assert_eq!(next_scale(70, 90, 24.0, 0.0), 70);
+        assert_eq!(next_scale(88, 90, 15.0, 0.0), 90);
+        assert_eq!(next_scale(90, 90, 33.6, 33.3), 90);
+        assert_eq!(next_scale(80, 90, 44.0, 33.3), 70);
     }
 }

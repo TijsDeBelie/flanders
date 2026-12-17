@@ -10,6 +10,7 @@ use bevy::{
     window::{MonitorSelection, PresentMode, WindowFocused, WindowMode},
 };
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 use crate::{
     graphics::Quality,
@@ -26,14 +27,52 @@ const INK_SOFT: Color = Color::srgb_u8(110, 90, 67);
 const BUTTON: Color = Color::srgb_u8(228, 213, 176);
 const BUTTON_HOVER: Color = Color::srgb_u8(248, 240, 216);
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FrameLimit {
+    Screen,
+    Sixty,
+    Thirty,
+    Unlimited,
+}
+
+impl FrameLimit {
+    const ALL: [Self; 4] = [Self::Screen, Self::Sixty, Self::Thirty, Self::Unlimited];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Screen => "Screen rate",
+            Self::Sixty => "60 fps",
+            Self::Thirty => "30 fps",
+            Self::Unlimited => "Unlimited",
+        }
+    }
+
+    pub(crate) fn interval(self) -> Option<Duration> {
+        match self {
+            Self::Sixty => Some(Duration::from_secs_f64(1.0 / 60.0)),
+            Self::Thirty => Some(Duration::from_secs_f64(1.0 / 30.0)),
+            Self::Screen | Self::Unlimited => None,
+        }
+    }
+
+    fn present_mode(self) -> PresentMode {
+        match self {
+            Self::Screen => PresentMode::AutoVsync,
+            Self::Sixty | Self::Thirty | Self::Unlimited => PresentMode::AutoNoVsync,
+        }
+    }
+}
+
 /// What the player chose; kept between runs.
 #[derive(Resource, Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub(crate) struct Prefs {
     pub(crate) key_bindings: std::collections::BTreeMap<String, String>,
     pub fullscreen: bool,
-    /// Draw as fast as the card can instead of at the screen's rate.
-    pub unlimited_frames: bool,
+    /// The older display preference, kept readable in existing settings files.
+    unlimited_frames: bool,
+    frame_limit: Option<FrameLimit>,
     pub ui_scale: f32,
     pub show_fps: bool,
     pub(crate) show_paths: bool,
@@ -54,6 +93,7 @@ impl Default for Prefs {
             key_bindings: Default::default(),
             fullscreen: false,
             unlimited_frames: false,
+            frame_limit: None,
             ui_scale: 1.0,
             show_fps: false,
             show_paths: false,
@@ -75,6 +115,14 @@ fn prefs_path() -> Option<std::path::PathBuf> {
 }
 
 impl Prefs {
+    pub(crate) fn frame_limit(&self) -> FrameLimit {
+        self.frame_limit.unwrap_or(if self.unlimited_frames {
+            FrameLimit::Unlimited
+        } else {
+            FrameLimit::Screen
+        })
+    }
+
     pub(crate) fn load() -> Self {
         prefs_path()
             .and_then(|path| std::fs::read(path).ok())
@@ -93,6 +141,41 @@ impl Prefs {
             .and_then(|()| crate::storage::replace_snapshot(&path, &bytes))
         {
             warn!("Could not save the settings: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_frame_preferences_and_explicit_limits_are_preserved() {
+        let legacy: Prefs = serde_json::from_str(r#"{"unlimited_frames":true}"#).unwrap();
+        assert_eq!(legacy.frame_limit(), FrameLimit::Unlimited);
+        assert_eq!(Prefs::default().frame_limit(), FrameLimit::Screen);
+        let fixed: Prefs = serde_json::from_str(r#"{"frame_limit":"thirty"}"#).unwrap();
+        let restored: Prefs = serde_json::from_str(&serde_json::to_string(&fixed).unwrap()).unwrap();
+        assert_eq!(restored.frame_limit(), FrameLimit::Thirty);
+        assert_eq!(
+            restored.frame_limit().interval(),
+            Some(Duration::from_secs_f64(1.0 / 30.0))
+        );
+    }
+
+    #[test]
+    fn fixed_limits_pace_the_native_update_loop() {
+        for limit in [FrameLimit::Thirty, FrameLimit::Sixty] {
+            let mut app = App::new();
+            app.insert_resource(Prefs {
+                frame_limit: Some(limit),
+                ..default()
+            })
+            .add_systems(First, pace_frames);
+            let start = Instant::now();
+            app.update();
+            app.update();
+            assert!(start.elapsed() >= limit.interval().unwrap());
         }
     }
 }
@@ -128,7 +211,7 @@ enum Choice {
     Dlss,
     RayLighting,
     Fullscreen,
-    Frames,
+    Frames(FrameLimit),
     UiScale(i8),
     ShowFps,
     ShowPaths,
@@ -241,6 +324,7 @@ impl Plugin for SettingsPlugin {
                 binding: None,
             })
             .add_systems(Startup, (layout, apply_window_at_start))
+            .add_systems(First, pace_frames.before(bevy::time::TimeSystems))
             .add_systems(
                 Update,
                 (press, backup_files, refresh, scroll, apply, background, frame_rate).chain(),
@@ -483,6 +567,7 @@ fn layout(
                     sheet.spawn(section(Tab::Display)).with_children(|body| {
                         heading(body, &fonts, "Performance");
                         row(body, &fonts, "Quality preset", "Choose a preset. F10 opens Display settings.", &Quality::ALL.map(|preset| (Choice::Preset(preset), preset.name())));
+                        row(body, &fonts, "Frame rate limit", "Lower limits can save battery and keep a laptop cool.", &FrameLimit::ALL.map(|limit| (Choice::Frames(limit), limit.label())));
                         row(body, &fonts, "Render scale", "Changes the 3D resolution. Interface and text stay at the window resolution.", &[(Choice::Scale(-1), "−"), (Choice::Scale(0), ""), (Choice::Scale(1), "+")]);
                         row(body, &fonts, "Adjust resolution automatically", "Lowers the 3D resolution during slower frames and restores it when performance recovers.", &[(Choice::AdaptiveResolution, "")]);
                         for group in Group::ALL {
@@ -497,7 +582,6 @@ fn layout(
                         if caps.ray_lighting {
                             row(body, &fonts, "Ultra RT", "Ray-traced lighting with NVIDIA Ray Reconstruction.", &[(Choice::RayLighting, "")]);
                         }
-                        row(body, &fonts, "Frame rate limit", "The screen's rate saves battery and keeps a laptop cool.", &[(Choice::Frames, "")]);
                         heading(body, &fonts, "Window");
                         row(body, &fonts, "Full screen", "Fills the whole screen.", &[(Choice::Fullscreen, "")]);
                         heading(body, &fonts, "Interface");
@@ -814,7 +898,10 @@ fn press(
                 renderer_options::persist(&mut commands);
             }
             Choice::Fullscreen => prefs.fullscreen = !prefs.fullscreen,
-            Choice::Frames => prefs.unlimited_frames = !prefs.unlimited_frames,
+            Choice::Frames(limit) => {
+                prefs.frame_limit = Some(limit);
+                prefs.unlimited_frames = limit == FrameLimit::Unlimited;
+            }
             Choice::UiScale(delta) => {
                 prefs.ui_scale = step(
                     prefs.ui_scale,
@@ -1109,7 +1196,8 @@ fn refresh(
     for (button, interaction, mut background, mut border) in &mut buttons {
         let selected =
             matches!(button.0, Choice::Preset(preset) if preset == *quality && !render.custom())
-                || matches!(button.0, Choice::CampaignRules(classic) if classic == prefs.classic_campaign);
+                || matches!(button.0, Choice::CampaignRules(classic) if classic == prefs.classic_campaign)
+                || matches!(button.0, Choice::Frames(limit) if limit == prefs.frame_limit());
         background.0 = if selected || *interaction != Interaction::None {
             BUTTON_HOVER
         } else {
@@ -1154,12 +1242,6 @@ fn refresh(
             Choice::Dlss => on_off(render.dlss),
             Choice::RayLighting => on_off(render.ray_lighting && *quality == Quality::Ultra),
             Choice::Fullscreen => on_off(prefs.fullscreen),
-            Choice::Frames => if prefs.unlimited_frames {
-                "Unlimited"
-            } else {
-                "Screen rate"
-            }
-            .into(),
             Choice::UiScale(0) => format!("{:.0}%", prefs.ui_scale * 100.0),
             Choice::ShowFps => on_off(prefs.show_fps),
             Choice::ShowPaths => on_off(prefs.show_paths),
@@ -1215,12 +1297,16 @@ fn scroll(
     }
 }
 
-fn apply_window_at_start(prefs: Res<Prefs>, mut window: Single<&mut Window>) {
+fn apply_window_at_start(
+    prefs: Res<Prefs>,
+    mut window: Single<&mut Window>,
+    benchmark: Option<Res<crate::camera::Benchmark>>,
+) {
     if prefs.fullscreen {
         window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
     }
-    if prefs.unlimited_frames {
-        window.present_mode = PresentMode::AutoNoVsync;
+    if benchmark.is_none() {
+        window.present_mode = prefs.frame_limit().present_mode();
     }
 }
 
@@ -1239,15 +1325,29 @@ fn apply(
         WindowMode::Windowed
     };
     if benchmark.is_none() {
-        window.present_mode = if prefs.unlimited_frames {
-            PresentMode::AutoNoVsync
-        } else {
-            PresentMode::AutoVsync
-        };
+        window.present_mode = prefs.frame_limit().present_mode();
     }
     if (scale.0 - prefs.ui_scale).abs() > 1e-4 {
         scale.0 = prefs.ui_scale;
     }
+}
+
+fn pace_frames(
+    prefs: Res<Prefs>,
+    benchmark: Option<Res<crate::camera::Benchmark>>,
+    mut previous: Local<Option<Instant>>,
+) {
+    let Some(interval) = prefs.frame_limit().interval().filter(|_| benchmark.is_none()) else {
+        *previous = None;
+        return;
+    };
+    if let Some(started) = *previous {
+        let remaining = interval.saturating_sub(started.elapsed());
+        if !remaining.is_zero() {
+            std::thread::sleep(remaining);
+        }
+    }
+    *previous = Some(Instant::now());
 }
 
 /// Pauses and silences the game while its window is behind others, when the settings ask.

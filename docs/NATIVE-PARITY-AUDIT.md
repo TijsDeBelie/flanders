@@ -13,7 +13,7 @@ The native game at `a3ef9cb` (PR #171, tag `v0.2.1-rc.3`) still has gaps against
 | Campaign, diplomacy and feudal play | AI neighbours grow, trade, send errands, and raid. Native provides diplomacy, Crown demands, the staged realm guide, and a royal siege with ransom or crown outcomes. Browser manor, bishop and fief panels expose a broader set of actions than the native Realm pane. Full late-campaign and multiplayer-feudal parity is open. | `web/src/{main,manor,pve,ui/ui}.ts`, `crates/flanders-bevy/src/{campaign,neighbours_menu,realm_guide,royal_siege}.rs` |
 | Saving and migration | Native provides autosave, manual save, restart and one archived village restore. `--import-backup` reads signed browser backup history. The start menu has no browser-style world picker. Native supports separate save paths by command line and has no in-game equivalent to the browser’s backup export and restore UI. | `web/src/{savestore,backup,ui/settingsui,ui/ui}.ts`, `crates/flanders-bevy/src/{intro,main,backup,session,settings}.rs` |
 | Replay and spectating | The browser has a playback bar to watch and seek through village history, including a world you are watching. Native has order replay and tracing by command line and replay for peer synchronization. There is no equivalent interactive playback and seeking UI. | `web/src/{main,replay,replayui}.ts`, `crates/flanders-bevy/src/{main,orders,peer}.rs` |
-| Multiplayer | Both clients have peer play. The browser discovers worlds with WebRTC and Nostr and shares join links. Native uses iroh invitations. Browser join links and browser/native cross-play are unsupported by the current transports. Native invitation and peer handling were source-reviewed. A live two-player network session remains to be verified. | `web/src/net/{p2p,room,sync}.ts`, `crates/flanders-bevy/src/{together,net,peer}.rs` |
+| Multiplayer | The browser discovers worlds with WebRTC and Nostr, shares join links, and synchronizes live village state. Native iroh invitations join a room whose players broadcast presence and village summaries. The native CLI can transfer and validate signed order histories between peers. Live village synchronization, browser join links, and browser/native cross-play are open. | `web/src/net/{p2p,room,sync}.ts`, `crates/flanders-bevy/src/{together,net,peer}.rs` |
 | Help and controls | Native has a goals checklist, first-five-days lessons, the searchable glossary, and staged feudal chapters. The browser offers per-action key rebinding and a reset-keys control. Native has a fixed key table. Some gestures and defaults differ, notably field army movement. | `web/src/{keys,tutorial,ui/ui}.ts`, `crates/flanders-bevy/src/{goals,help,realm_guide,settings,session}.rs` |
 | Presentation, camera and performance | Native has graphics presets, render scale, photo mode, lighting, seasons, sound, villagers, wildlife, and frame-time diagnostics. Browser settings include automatic render resolution, separate effect toggles, path overlays, raid camera/pause options, and a novelty animal-eyes toggle. Native has a different combination of adjustable settings. The browser’s automatic component cost profiler has no matching in-game diagnostic. Visual quality and laptop performance require their own sign-off. | `web/src/{main,perf,photo,ui/settingsui}.ts`, `crates/flanders-bevy/src/{camera,graphics,settings,perf,photo,atmosphere,audio,wildlife}.rs` |
 | Testing, editor and integration | Native has showcase and character lineups, stock and troop tools, raids, levelling and repair controls. Browser Model Village and the all-tiers Test Hall have no equivalent buttons in native settings. Native has a Crown layout editor via `--edit-castle`. The browser live-game automation bridge has no native entry point. | `web/src/{modelvillage,modelrunner,crown-editor,agent,ui/ui}.ts`, `crates/flanders-bevy/src/{castle_editor,settings,showcase}.rs` |
@@ -34,13 +34,14 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [x] Add a read-only building Test Hall for browsing the base models at every tier.
 - [x] Add the concentric Model Village testing layout and confirmation prompt.
 - [x] Add a realm-wide map with army and deposit markers, a village view, and shortcuts from settlement markers to diplomacy and the siege chapter.
-- [ ] Bring the remaining settings and testing controls across.
+- [x] Add fixed 30 and 60 fps limits, alongside screen rate and unlimited, and account for the selected limit when adjusting resolution.
+- [ ] Audit independent rendering toggles, miniature blur, and the per-component profiler. The Test Hall still needs the browser's design combinations and roof palette previews.
 - [x] Add multiple save slots, native backup export and graphical import for native snapshots and compatible browser backups.
 - [x] Add opt-in native replay recording and a read-only viewer with playback and seeking.
 - [x] Import signed browser backup history into the native replay viewer.
-- [ ] Bring live peer spectating into the replay viewer.
+- [ ] Stream live village state into a read-only peer viewer. Native rooms currently exchange presence and summary statistics, and signed peer history transfer runs separately from the room.
 - [x] Expose manorial dues, bishop decisions, and building and upgrading fief holdings.
-- [ ] Complete the missing feudal and diplomacy actions, and add remote village inspection. Native camera travel currently covers the loaded area around the player.
+- [ ] Add feudal service mustering, arbitration between vassals, and remote village inspection. Native campaign nobles already exchange homage, summons, scutage, and other heralded letters. Native camera travel currently covers the loaded area around the player.
 - [ ] Add browser multiplayer interoperability and the live automation bridge.
 - [ ] Recheck fresh campaign defaults, migration and the complete feature matrix.
 
@@ -51,6 +52,8 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - Checked actual starting rules by creating a normal native campaign and using the browser’s new-village constructor at the same site and seed. The native house required 116 builder-seconds and the newer ration rules were active. The browser house required zero builder-seconds and the legacy ration rules were active. Matching saved-world tests use the rules stored in each snapshot.
 - Replayed a march order for a 12-soldier army in the native executable and in WebAssembly. Both moved the army to the destination and produced the same tick-120 state hash. This exercises the simulation and native order replay. The native click binding was verified in source.
 - Imported a synthetic signed version-1 browser backup through the native executable and advanced it to the saved tick. This covers the supported import path. Migration of a long-running player save remains unverified.
+- Opened the native realm map on Linux, selected a neighbouring village and the Royal city, and confirmed that both buttons opened their corresponding panels. Switched to the local Village map from the same overlay.
+- Loaded a saved 30 fps setting and selected 60 fps in the native Display panel. The new value was written to the profile. The native update-loop tests exercise both target intervals. GPU performance on a Windows laptop remains unverified.
 
 | Scenario | Tick | Matching state hash |
 | --- | ---: | ---: |
@@ -62,4 +65,4 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 | Royal siege | 1,208 | `4424014740810611093` |
 | Village with army march | 120 | `13242149826775789046` |
 
-This audit combined source inspection of both clients, existing tests, and targeted Linux headless checks. Every Windows UI path, GPU preset on physical hardware, and late-campaign or online combination was outside the runtime coverage. The inventory records the prerelease baseline. The checklist below tracks follow-up work on PR #171.
+This audit combined source inspection of both clients, existing tests, and targeted Linux runtime checks. Windows UI coverage, GPU presets on physical hardware, and late-campaign online combinations remain open. The inventory records the prerelease baseline. The implementation checklist tracks follow-up work on PR #171.
