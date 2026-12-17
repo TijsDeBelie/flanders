@@ -139,6 +139,7 @@ enum Choice {
     SaveNow,
     ExportBackup,
     ImportBackup,
+    ImportBrowserReplay,
     BrowseSaves(i32),
     OpenSavedVillage,
     NewSaveSlot,
@@ -558,6 +559,7 @@ fn layout(
                         heading(body, &fonts, "Replays");
                         row(body, &fonts, "Record this village", "Records the village from this point as you play. Stop recording to save it.", &[(Choice::ToggleReplayRecording, "")]);
                         row(body, &fonts, "Watch the latest replay", "Opens a separate viewer with a timeline and playback controls.", &[(Choice::WatchLatestReplay, "Watch replay")]);
+                        row(body, &fonts, "Watch browser history", "Drop a browser backup to turn its signed history into a replay.", &[(Choice::ImportBrowserReplay, "Import history")]);
                         heading(body, &fonts, "Updates");
                         row(body, &fonts, "Check for updates", "Looks for a newer signed release of the native game.", &[(Choice::CheckUpdates, "")]);
                         row(body, &fonts, "Update automatically", "Downloads and verifies new releases by itself; they apply at the next start.", &[(Choice::AutoUpdate, "")]);
@@ -723,10 +725,15 @@ fn press(
                     screen.notice = "Saving your backup…".into();
                 }
             }
-            Choice::ImportBackup => {
+            Choice::ImportBackup | Choice::ImportBrowserReplay => {
                 if !saves.busy() {
-                    saves.waiting_for_file = true;
-                    screen.notice = "Drop your Flanders backup file into this window.".into();
+                    let (kind, label) = if matches!(choice.0, Choice::ImportBrowserReplay) {
+                        (crate::save_library::ImportKind::BrowserReplay, "Drop a browser backup into this window to convert its history.")
+                    } else {
+                        (crate::save_library::ImportKind::Village, "Drop your Flanders backup file into this window.")
+                    };
+                    saves.waiting_for_file = Some(kind);
+                    screen.notice = label.into();
                 }
             }
             Choice::BrowseSaves(delta) => {
@@ -967,16 +974,20 @@ fn backup_files(
     mut drops: MessageReader<bevy::window::FileDragAndDrop>,
 ) {
     if !screen.open || screen.tab != Tab::Data {
-        saves.waiting_for_file = false;
+        saves.waiting_for_file = None;
         drops.clear();
         return;
     }
     for event in drops.read() {
         if let bevy::window::FileDragAndDrop::DroppedFile { path_buf, .. } = event
-            && saves.waiting_for_file && !saves.busy()
+            && let Some(kind) = saves.waiting_for_file
+            && !saves.busy()
         {
             saves.import(path_buf.clone());
-            screen.notice = "Importing and checking the backup…".into();
+            screen.notice = match kind {
+                crate::save_library::ImportKind::Village => "Importing and checking the backup…",
+                crate::save_library::ImportKind::BrowserReplay => "Checking the backup and converting the browser history…",
+            }.into();
         }
     }
     if let Some(notice) = saves.poll() {
@@ -1081,9 +1092,12 @@ fn refresh(
                 }.into()
             }
             Choice::BrowseSaves(0) => saves.label(),
-            Choice::ImportBackup if saves.waiting_for_file => "Drop file here".into(),
+            Choice::ImportBackup if saves.waiting_for_file == Some(crate::save_library::ImportKind::Village) => "Drop file here".into(),
             Choice::ImportBackup if saves.busy() => "Working…".into(),
             Choice::ImportBackup => "Import".into(),
+            Choice::ImportBrowserReplay if saves.waiting_for_file == Some(crate::save_library::ImportKind::BrowserReplay) => "Drop file here".into(),
+            Choice::ImportBrowserReplay if saves.busy() => "Working…".into(),
+            Choice::ImportBrowserReplay => "Import history".into(),
             Choice::BindKey(key) if screen.binding == Some(key) => "Press a key…".into(),
             Choice::BindKey(key) => crate::key_bindings::label(crate::key_bindings::assigned(&prefs.key_bindings, key)),
             Choice::Preset(preset) => format!(

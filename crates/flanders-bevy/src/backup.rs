@@ -59,6 +59,18 @@ struct Epoch {
 }
 
 pub fn restore(path: &Path, selected: Option<&str>) -> Result<World, String> {
+    let (mut world, end, entries) = replay_source(path, selected)?;
+    orders::replay(&mut world, WorldKind::Village, end, entries, false)?;
+    if !world.estate_active() {
+        world.set_reserves(0, 0);
+    }
+    Ok(world)
+}
+
+pub(crate) fn replay_source(
+    path: &Path,
+    selected: Option<&str>,
+) -> Result<(World, u64, Vec<orders::Entry>), String> {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
@@ -125,12 +137,7 @@ pub fn restore(path: &Path, selected: Option<&str>) -> Result<World, String> {
         }
     }
     let (x, y) = village_origin(seed, save.site)?;
-    let mut world = World::new_legacy(seed, x, y);
-    orders::replay(&mut world, WorldKind::Village, end, entries, false)?;
-    if !world.estate_active() {
-        world.set_reserves(0, 0);
-    }
-    Ok(world)
+    Ok((World::new_legacy(seed, x, y), end, entries))
 }
 
 fn save_location(key: &str) -> Result<(&str, Option<&str>), String> {

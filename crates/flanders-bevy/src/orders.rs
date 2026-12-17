@@ -1062,6 +1062,21 @@ pub fn replay(
     entries: Vec<Entry>,
     trace: bool,
 ) -> Result<(), String> {
+    replay_observed(world, kind, end, entries, |world| {
+        if trace {
+            crate::session::print_hashes(world);
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn replay_observed(
+    world: &mut World,
+    kind: WorldKind,
+    end: u64,
+    entries: Vec<Entry>,
+    mut after_orders: impl FnMut(&World) -> Result<(), String>,
+) -> Result<(), String> {
     let first = world.tick();
     if entries
         .iter()
@@ -1091,9 +1106,7 @@ pub fn replay(
         while let Some(entry) = entries.next_if(|entry| entry.tick == world.tick()) {
             entry.order.apply(world);
         }
-        if trace {
-            crate::session::print_hashes(world);
-        }
+        after_orders(world)?;
         if world.tick() == end {
             return Ok(());
         }

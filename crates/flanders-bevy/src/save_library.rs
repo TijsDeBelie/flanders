@@ -17,11 +17,18 @@ const CHECKPOINT: &str = "village.snapshot";
 enum Transfer {
     Exported(PathBuf),
     Imported(PathBuf),
+    BrowserReplay,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImportKind {
+    Village,
+    BrowserReplay,
 }
 
 #[derive(Resource, Default)]
 pub(crate) struct SaveLibrary {
-    pub(crate) waiting_for_file: bool,
+    pub(crate) waiting_for_file: Option<ImportKind>,
     pub(crate) selected: Option<PathBuf>,
     job: Option<JoinHandle<Result<Transfer, String>>>,
 }
@@ -47,12 +54,17 @@ impl SaveLibrary {
     }
 
     pub(crate) fn import(&mut self, path: PathBuf) {
-        if self.busy() || !self.waiting_for_file {
+        if self.busy() {
             return;
         }
-        self.waiting_for_file = false;
-        self.job = Some(std::thread::spawn(move || {
-            import_file(&path).map(Transfer::Imported)
+        let Some(kind) = self.waiting_for_file.take() else {
+            return;
+        };
+        self.job = Some(std::thread::spawn(move || match kind {
+            ImportKind::Village => import_file(&path).map(Transfer::Imported),
+            ImportKind::BrowserReplay => {
+                crate::replay_viewer::convert_browser(&path, None).map(|_| Transfer::BrowserReplay)
+            }
         }));
     }
 
@@ -66,6 +78,9 @@ impl SaveLibrary {
                 self.selected = Some(path);
                 "Backup imported as a separate village. Choose Open selected village to play it."
                     .into()
+            }
+            Ok(Ok(Transfer::BrowserReplay)) => {
+                "Browser history is ready. Choose Watch replay to open it.".into()
             }
             Ok(Err(error)) => error,
             Err(_) => "The backup operation stopped unexpectedly.".into(),

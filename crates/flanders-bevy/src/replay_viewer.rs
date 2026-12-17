@@ -31,19 +31,7 @@ pub(crate) struct Recording {
 
 impl Recording {
     pub(crate) fn start() -> Result<Self, String> {
-        let directory = replay_directory()?;
-        fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = directory.join(format!("village-{stamp}.flanders-replay"));
-        let draft = path.with_extension("partial");
-        let file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&draft)
-            .map_err(|error| error.to_string())?;
+        let (path, draft, file) = new_replay_file()?;
         let (sender, receiver) = mpsc::sync_channel::<(u64, Vec<u8>)>(2);
         let worker = std::thread::spawn(move || {
             let write = || -> std::io::Result<()> {
@@ -140,6 +128,58 @@ fn replay_directory() -> Result<PathBuf, String> {
     storage::default_campaign_path()
         .and_then(|path| path.parent().map(|root| root.join("replays")))
         .ok_or_else(|| "The game could not find its replay directory.".into())
+}
+
+fn new_replay_file() -> Result<(PathBuf, PathBuf, File), String> {
+    let directory = replay_directory()?;
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = directory.join(format!("village-{stamp}.flanders-replay"));
+    let draft = path.with_extension("partial");
+    let file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&draft)
+        .map_err(|error| error.to_string())?;
+    Ok((path, draft, file))
+}
+
+pub(crate) fn convert_browser(history: &Path, selected: Option<&str>) -> Result<PathBuf, String> {
+    let (mut world, end, entries) = crate::backup::replay_source(history, selected)?;
+    let (path, draft, file) = new_replay_file()?;
+    let result = (|| {
+        let mut file = BufWriter::new(file);
+        file.write_all(MAGIC).map_err(|error| error.to_string())?;
+        // Keep the first and last states and distribute the remaining frames over the saved history.
+        let stride = end.div_ceil(MAX_FRAMES as u64 - 1).max(10);
+        crate::orders::replay_observed(
+            &mut world,
+            crate::session::WorldKind::Village,
+            end,
+            entries,
+            |village| {
+                let tick = village.tick();
+                if tick == end || tick.is_multiple_of(stride) {
+                    write_frame(&mut file, tick, &village.snapshot())
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            },
+        )?;
+        file.flush()
+            .and_then(|()| file.get_ref().sync_all())
+            .map_err(|error| error.to_string())?;
+        drop(file);
+        fs::rename(&draft, &path).map_err(|error| error.to_string())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(draft);
+        return Err(error);
+    }
+    Ok(path)
 }
 
 pub(crate) fn open_latest() -> Result<(), String> {

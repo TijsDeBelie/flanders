@@ -540,6 +540,16 @@ fn run() -> Result<(), String> {
     if let Some(result) = peer::dispatch(&arguments) {
         return result;
     }
+    if arguments.first().is_some_and(|argument| argument == "--convert-browser-replay") {
+        let (path, key) = match arguments.as_slice() {
+            [_, path] => (path, None),
+            [_, path, flag, key] if flag == "--backup-key" => (path, Some(key.as_str())),
+            _ => return Err("Usage: flanders-bevy --convert-browser-replay PATH [--backup-key KEY]".into()),
+        };
+        let recording = replay_viewer::convert_browser(Path::new(path), key)?;
+        println!("{}", recording.display());
+        return Ok(());
+    }
     if arguments
         .first()
         .is_some_and(|argument| argument == "--edit-castle")
@@ -554,6 +564,7 @@ fn run() -> Result<(), String> {
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              Without a world or view option, or with --play, play the local saved village.\n\
              flanders-bevy --watch-replay PATH\n\
+             flanders-bevy --convert-browser-replay PATH [--backup-key KEY]\n\
              Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|intro|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              Fixed benchmark shots: --still [--focus-offset X Z]\n\
              flanders-bevy --edit-castle PATH\n\
