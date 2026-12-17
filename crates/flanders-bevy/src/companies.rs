@@ -793,7 +793,7 @@ pub(crate) fn input(
     hovered: Query<&Interaction, With<CoButton>>,
 ) {
     let Some(mut session) = session else { return };
-    if !session.world().battle_active() {
+    if session.is_replay() || !session.world().battle_active() {
         return;
     }
     let add = keys.any_pressed([

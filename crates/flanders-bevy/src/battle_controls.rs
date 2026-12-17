@@ -225,6 +225,9 @@ pub(crate) fn input(
         battle.consumed_click = false;
     }
     let Some(mut session) = session else { return };
+    if session.is_replay() {
+        return;
+    }
     if !session.world().battle_active() {
         if battle.point.is_some() || !battle.notice.is_empty() || battle.group != 4 {
             *battle = BattleControls::default();
@@ -327,7 +330,7 @@ fn draw(
     let (Some(session), Some(mut hud), Some(mut text)) = (session, hud, text) else {
         return;
     };
-    let show = session.world().battle_active() && !help.is_open() && !menu.is_open();
+    let show = !session.is_replay() && session.world().battle_active() && !help.is_open() && !menu.is_open();
     if *visible != show {
         *visible = show;
         hud.display = if show { Display::Flex } else { Display::None };

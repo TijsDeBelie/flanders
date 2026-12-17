@@ -142,6 +142,8 @@ enum Choice {
     BrowseSaves(i32),
     OpenSavedVillage,
     NewSaveSlot,
+    ToggleReplayRecording,
+    WatchLatestReplay,
     CheckUpdates,
     AutoUpdate,
     Reset,
@@ -553,6 +555,9 @@ fn layout(
                         heading(body, &fonts, "Backups");
                         row(body, &fonts, "Export a backup", "Save a file with your village and its computer neighbours.", &[(Choice::ExportBackup, "Export")]);
                         row(body, &fonts, "Import a backup", "Choose Import, then drop a Flanders backup file or snapshot into this window.", &[(Choice::ImportBackup, "Import")]);
+                        heading(body, &fonts, "Replays");
+                        row(body, &fonts, "Record this village", "Records the village from this point as you play. Stop recording to save it.", &[(Choice::ToggleReplayRecording, "")]);
+                        row(body, &fonts, "Watch the latest replay", "Opens a separate viewer with a timeline and playback controls.", &[(Choice::WatchLatestReplay, "Watch replay")]);
                         heading(body, &fonts, "Updates");
                         row(body, &fonts, "Check for updates", "Looks for a newer signed release of the native game.", &[(Choice::CheckUpdates, "")]);
                         row(body, &fonts, "Update automatically", "Downloads and verifies new releases by itself; they apply at the next start.", &[(Choice::AutoUpdate, "")]);
@@ -695,6 +700,23 @@ fn press(
             { ((value + f32::from(delta) * by) / by).round() * by }.clamp(low, high)
         };
         match choice.0 {
+            Choice::ToggleReplayRecording => {
+                screen.notice = match session.as_mut() {
+                    Some(session) => session.toggle_replay_recording().unwrap_or_else(|error| error),
+                    None => "Open a playable village first.".into(),
+                };
+            }
+            Choice::WatchLatestReplay => {
+                screen.notice = match crate::replay_viewer::open_latest() {
+                    Ok(()) => {
+                        if let Some(session) = session.as_mut() {
+                            session.set_running(false);
+                        }
+                        "Replay viewer opened.".into()
+                    }
+                    Err(error) => error,
+                };
+            }
             Choice::ExportBackup => {
                 if let Some(session) = session.as_deref() && !saves.busy() {
                     saves.export(session);
@@ -972,6 +994,7 @@ fn refresh(
     updates: Option<Res<crate::update::Updates>>,
     lineup: Res<crate::session::Lineup>,
     saves: Res<crate::save_library::SaveLibrary>,
+    session: Option<NonSend<Session>>,
     mut root: Query<&mut Node, (With<Screen>, Without<Section>)>,
     mut sections: Query<(&Section, &mut Node), Without<Screen>>,
     mut tabs: Query<
@@ -1050,6 +1073,13 @@ fn refresh(
     let on_off = |on: bool| if on { "On" } else { "Off" }.to_string();
     for (value, mut text) in &mut values {
         let next = match value.0 {
+            Choice::ToggleReplayRecording => {
+                if session.as_ref().is_some_and(|session| session.is_recording_replay()) {
+                    "Stop recording"
+                } else {
+                    "Start recording"
+                }.into()
+            }
             Choice::BrowseSaves(0) => saves.label(),
             Choice::ImportBackup if saves.waiting_for_file => "Drop file here".into(),
             Choice::ImportBackup if saves.busy() => "Working…".into(),

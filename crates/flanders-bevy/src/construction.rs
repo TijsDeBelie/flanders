@@ -1678,7 +1678,7 @@ fn input(
         ResMut<crate::steward::Watch>,
     ),
 ) {
-    let Some(session) = session.as_mut().filter(|session| session.is_village()) else {
+    let Some(session) = session.as_mut().filter(|session| session.is_village() && !session.is_replay()) else {
         return;
     };
     // An open Settings sheet or full map covers the world: nothing under it reacts to the pointer.

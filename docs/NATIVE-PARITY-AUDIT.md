@@ -32,7 +32,9 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [x] Add clickable raid warnings, raid camera and pause preferences, and Classic rules for new villages.
 - [ ] Bring the remaining settings and testing controls across.
 - [x] Add multiple save slots, native backup export and graphical import for native snapshots and compatible browser backups.
-- [ ] Add a seekable replay viewer.
+- [x] Add opt-in native replay recording and a read-only viewer with playback and seeking.
+- [ ] Bring browser history and peer spectating into the replay viewer.
+- [x] Expose manorial dues, bishop decisions, and building and upgrading fief holdings.
 - [ ] Complete the missing feudal, diplomacy and regional-map actions.
 - [ ] Add browser multiplayer interoperability and the live automation bridge.
 - [ ] Recheck fresh campaign defaults, migration and the complete feature matrix.

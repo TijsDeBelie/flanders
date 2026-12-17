@@ -64,7 +64,7 @@ fn refresh(
     mut previous: Local<Previous>,
 ) {
     let (mut node, interaction) = alert.into_inner();
-    let Some(mut session) = session.filter(|session| session.is_village()) else {
+    let Some(mut session) = session.filter(|session| session.is_village() && !session.is_replay()) else {
         node.display = Display::None;
         return;
     };

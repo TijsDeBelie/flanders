@@ -84,6 +84,7 @@ fn input(
         menu.close_map_context();
     }
     if !window.focused
+        || session.is_replay()
         || intro.is_open()
         || settings.is_open()
         || game_menu.is_open()

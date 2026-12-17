@@ -54,6 +54,7 @@ mod projectiles;
 mod raid_alert;
 mod rain;
 mod render_scale;
+mod replay_viewer;
 mod renderer_options;
 mod roads;
 mod royal_siege;
@@ -109,6 +110,7 @@ struct Options {
     layout: Option<PathBuf>,
     orders: Option<PathBuf>,
     record_orders: Option<PathBuf>,
+    watch_replay: Option<PathBuf>,
     reference: Option<String>,
     write_snapshot: Option<PathBuf>,
     save: Option<PathBuf>,
@@ -148,6 +150,9 @@ impl Options {
             match arg.as_str() {
                 "-h" | "--help" => return Ok(None),
                 "--play" => options.play = true,
+                "--watch-replay" => {
+                    options.watch_replay = Some(args.next().ok_or("--watch-replay needs a path")?.into());
+                }
                 "--seed" => {
                     let seed = args.next().ok_or("--seed needs a number")?;
                     options.seed = Some(seed.parse().map_err(|_| "invalid seed")?);
@@ -318,12 +323,25 @@ impl Options {
             || options.write_snapshot.is_some()
             || options.orders.is_some()
             || options.record_orders.is_some()
+            || options.watch_replay.is_some()
             || options.save.is_some()
             || options.advance > 0
             || options.trace_replay
             || options.benchmark_frames.is_some();
         if !chooses_a_view {
             options.play = true;
+        }
+        if options.watch_replay.is_some() {
+            if options.play || options.seed.is_some() || options.village.is_some()
+                || options.snapshot.is_some() || options.backup.is_some() || options.layout.is_some()
+                || options.siege || options.reference.is_some() || options.save.is_some()
+                || options.orders.is_some() || options.record_orders.is_some() || options.advance > 0
+                || !matches!(options.room, together::StartRoom::None)
+            {
+                return Err("--watch-replay already selects a read-only village".into());
+            }
+            options.live = !options.inspect;
+            options.no_rivals = true;
         }
         if options.play {
             options.select_local_campaign()?;
@@ -535,6 +553,7 @@ fn run() -> Result<(), String> {
         println!(
             "flanders-bevy [--seed NUMBER] [--siege | --village SITE] | [--snapshot PATH] | [--import-backup PATH [--backup-key KEY]]\n\
              Without a world or view option, or with --play, play the local saved village.\n\
+             flanders-bevy --watch-replay PATH\n\
              Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|intro|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              Fixed benchmark shots: --still [--focus-offset X Z]\n\
              flanders-bevy --edit-castle PATH\n\
@@ -546,7 +565,14 @@ fn run() -> Result<(), String> {
     };
 
     let start = Instant::now();
-    let (mut world, mut bytes) = options.load_world()?;
+    let mut tape = options.watch_replay.as_deref().map(replay_viewer::Tape::open).transpose()?;
+    let (mut world, mut bytes) = if let Some(tape) = &mut tape {
+        let bytes = tape.snapshot(0)?;
+        let world = game_core::world_restore(&bytes).ok_or("The replay starts with an invalid village.")?;
+        (world, bytes)
+    } else {
+        options.load_world()?
+    };
     if options.advance > 0 || options.trace_replay || options.orders.is_some() {
         let history = options
             .orders
@@ -626,6 +652,9 @@ fn run() -> Result<(), String> {
     }
     if options.live {
         let mut session = session::Session::new(world, options.save);
+        if tape.is_some() {
+            session.enter_replay();
+        }
         if options.play {
             session.save_on_close();
         }
@@ -640,7 +669,11 @@ fn run() -> Result<(), String> {
         }
         app.insert_non_send(session);
     }
-    if !options.play {
+    let reviewing = tape.is_some();
+    if let Some(tape) = tape {
+        app.insert_resource(tape);
+    }
+    if !options.play && !reviewing {
         app.init_resource::<session::DeveloperWindowTitle>();
     }
     let result = app
@@ -696,6 +729,7 @@ fn run() -> Result<(), String> {
             ultra_render::UltraRenderPlugin,
             key_bindings::KeyBindingsPlugin,
             raid_alert::RaidAlertPlugin,
+            replay_viewer::ReplayViewerPlugin,
         ))
         .add_plugins((
             ui_fonts::UiFontsPlugin,

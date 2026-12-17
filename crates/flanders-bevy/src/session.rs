@@ -76,6 +76,8 @@ pub struct Session {
     save_job: Option<JoinHandle<SaveResult>>,
     queued_save: Option<(u64, Vec<u8>, Option<Vec<u8>>)>,
     journal: Option<Journal>,
+    replay_recording: Option<crate::replay_viewer::Recording>,
+    replay_only: bool,
     frame: Option<Vec<Option<TroopPose>>>,
     units: Vec<Option<Entity>>,
     projectiles: Vec<f32>,
@@ -132,6 +134,8 @@ impl Session {
             save_job: None,
             queued_save: None,
             journal: None,
+            replay_recording: None,
+            replay_only: false,
             units: Vec::new(),
             projectiles: Vec::new(),
             navigation: None,
@@ -140,6 +144,9 @@ impl Session {
     }
 
     fn step(&mut self) {
+        if self.replay_only {
+            return;
+        }
         self.install_navigation();
         let previous_tick = self.world.tick();
         let previous_terrain = self.world.terrain_version();
@@ -219,6 +226,55 @@ impl Session {
 
     pub(crate) fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub(crate) fn is_replay(&self) -> bool {
+        self.replay_only
+    }
+
+    pub(crate) fn is_recording_replay(&self) -> bool {
+        self.replay_recording.is_some()
+    }
+
+    pub(crate) fn enter_replay(&mut self) {
+        self.replay_only = true;
+        self.running = false;
+        self.loaded_events.clear();
+    }
+
+    pub(crate) fn seek_replay(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let mut world = game_core::world_restore(bytes).ok_or("The replay frame is invalid.")?;
+        if !self.replay_only || world.map_seed() != self.world.map_seed()
+            || world.origin_x() != self.world.origin_x() || world.origin_y() != self.world.origin_y()
+        {
+            return Err("The replay frame belongs to a different village.".into());
+        }
+        let redraw_ground = world.terrain_version() != self.world.terrain_version()
+            || world.paint_version() != self.world.paint_version();
+        world.take_terrain_box();
+        world.take_events();
+        self.world = world;
+        self.frame = Some(live_troop_poses(&self.world));
+        self.projectiles.clear();
+        self.revision += 1;
+        if redraw_ground {
+            self.ground_changed_everywhere();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn toggle_replay_recording(&mut self) -> Result<String, String> {
+        if !self.is_village() || self.replay_only {
+            return Err("Open a playable village first.".into());
+        }
+        if let Some(recording) = self.replay_recording.take() {
+            return recording.finish_at(&self.world, self.revision)
+                .map(|path| format!("Replay saved to {}", path.display()));
+        }
+        let mut recording = crate::replay_viewer::Recording::start()?;
+        recording.capture(&self.world, self.revision);
+        self.replay_recording = Some(recording);
+        Ok("Recording the village. Choose Stop recording to save the replay.".into())
     }
 
     pub(crate) fn apply_decree(
@@ -2353,6 +2409,11 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if let Some(recording) = self.replay_recording.take()
+            && let Err(error) = recording.finish_at(&self.world, self.revision)
+        {
+            warn!("{error}");
+        }
         if let Some(journal) = &self.journal
             && let Err(error) = journal.sync()
         {
@@ -2510,6 +2571,10 @@ impl Plugin for SessionPlugin {
 
 fn poll_background_jobs(session: Option<NonSendMut<Session>>, mut news: ResMut<crate::news::News>) {
     if let Some(mut session) = session {
+        let session = &mut *session;
+        if let Some(recording) = &mut session.replay_recording {
+            recording.capture(&session.world, session.revision);
+        }
         session.install_navigation();
         session.poll_save();
         if !session.loaded_events.is_empty() {
@@ -2537,6 +2602,9 @@ fn controls(
         return;
     }
     let Some(mut session) = session else { return };
+    if session.is_replay() {
+        return;
+    }
     if keys.just_pressed(KeyCode::Space) {
         session.running = !session.running;
     }
@@ -2565,7 +2633,7 @@ fn build_controls(
     mut wall_stroke: Local<Option<(Vec2, Vec<usize>)>>,
 ) {
     let Some(mut session) = session else { return };
-    if help.captures_input() || menu.captures_input() || !session.is_village() {
+    if help.captures_input() || menu.captures_input() || !session.is_village() || session.is_replay() {
         pen.start = None;
         *wall_stroke = None;
         return;
