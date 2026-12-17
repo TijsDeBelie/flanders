@@ -358,6 +358,10 @@ impl StartPanel {
         Self(Some(23))
     }
 
+    pub(crate) fn model_village() -> Self {
+        Self(Some(35))
+    }
+
     pub(crate) fn parse(name: &str) -> Option<Self> {
         // select:KIND: a building of that kind goes up beside the hall and its page opens.
         if let Some(kind) = name.strip_prefix("select:") {
@@ -400,6 +404,7 @@ impl StartPanel {
             "shaded-lane",
             "ruined-arch",
             "ruin-basin",
+            "model-village",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -452,6 +457,21 @@ fn open_start_panel(
     }
     if panel >= 100 {
         session.preview_building(panel - 100);
+        return;
+    }
+    if panel == 35 {
+        let origin = scene.ground().origin();
+        match session.model_village(origin) {
+            Ok(at) => {
+                commands.insert_resource(crate::session::Lineup(false, None));
+                if let Some(camera) = camera {
+                    camera.into_inner().recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+                }
+                let count = session.world().building_count();
+                session.tell(format!("Your model village is ready with {count} buildings."), crate::news::Tone::Good);
+            }
+            Err(why) => session.tell(why, crate::news::Tone::Bad),
+        }
         return;
     }
     if panel == 29 {

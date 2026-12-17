@@ -16,6 +16,8 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use game_core::{World, natural_river_level};
 use serde_json::{Value, json};
 
+mod model;
+
 const HOUSE: u8 = 0;
 const FARM: u8 = 1;
 const WALL: u8 = 2;
@@ -320,6 +322,33 @@ pub(crate) fn build(world: &mut World) -> Option<(Vec<Value>, Vec<u8>)> {
     if world.battle_active() {
         return None;
     }
+    let mut api = prepare(world);
+    let placed = plan(&mut api);
+    Some((api.orders, placed))
+}
+
+pub(crate) fn build_model(world: &mut World) -> Result<Vec<Value>, String> {
+    if world.battle_active() {
+        return Err("The model village cannot be built during a battle.".into());
+    }
+    if !world.construction_status(0).is_empty() {
+        return Err("Wait for the town hall upgrade to finish before building the model village.".into());
+    }
+    let mut api = prepare(world);
+    let timed = api.world.build_time();
+    if timed {
+        api.world.set_build_time(false);
+        api.orders.push(json!({"op": "constructionmode", "enabled": false}));
+    }
+    model::plan(&mut api);
+    if timed {
+        api.world.set_build_time(true);
+        api.orders.push(json!({"op": "constructionmode", "enabled": true}));
+    }
+    Ok(api.orders)
+}
+
+fn prepare(world: &mut World) -> Api<'_> {
     let mut api = Api {
         world,
         orders: Vec::new(),
@@ -344,8 +373,7 @@ pub(crate) fn build(world: &mut World) -> Option<(Vec<Value>, Vec<u8>)> {
         api.orders
             .push(json!({"op": "flatten", "x": FLAT_RADIUS, "y": tenths}));
     }
-    let placed = plan(&mut api);
-    Some((api.orders, placed))
+    api
 }
 
 /// The plan itself (showcasevillage.ts `buildShowcaseVillage`); gives the kinds it could not
@@ -809,5 +837,39 @@ mod tests {
         }
         assert_eq!(built.buildings_flat(), replayed.buildings_flat());
         assert_eq!(built.stocks(), replayed.stocks());
+    }
+
+    #[test]
+    fn model_village_builds_two_wards_and_replays_with_timed_construction() {
+        let mut built = World::new(1337, 0, 0);
+        built.enable_build_time();
+        let mut replayed = game_core::world_restore(&built.snapshot()).unwrap();
+        let orders = build_model(&mut built).unwrap();
+        let buildings = built.buildings_flat();
+        let count = |kind| {
+            buildings
+                .chunks_exact(10)
+                .filter(|b| b[0] == f32::from(kind))
+                .count()
+        };
+        assert_eq!(buildings[1], 3.0);
+        assert_eq!(count(GATE), 2);
+        assert_eq!(count(DRAWBRIDGE), 1);
+        assert!(count(WALL) >= 100);
+        assert!(count(HOUSE) >= 20);
+        assert!(count(MOAT) >= 80);
+        let gates: Vec<_> = buildings
+            .chunks_exact(10)
+            .enumerate()
+            .filter(|(_, b)| b[0] == f32::from(GATE))
+            .map(|(index, _)| crate::walls::connected_run(&built, index as u32))
+            .collect();
+        assert!(gates.iter().all(|ring| ring.len() >= 24));
+        assert_eq!(gates.iter().map(Vec::len).sum::<usize>(), count(WALL) + 2);
+        assert!(built.build_time());
+        for order in orders {
+            crate::orders::apply_value(&mut replayed, order).expect("a known order");
+        }
+        assert_eq!(built.state_hash(), replayed.state_hash());
     }
 }

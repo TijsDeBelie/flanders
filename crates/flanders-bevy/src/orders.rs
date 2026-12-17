@@ -327,6 +327,9 @@ enum Order {
         x: Option<u32>,
         y: Option<f32>,
     },
+    ConstructionMode {
+        enabled: bool,
+    },
     Demo {
         kind: Option<u8>,
         x: Option<i32>,
@@ -820,6 +823,7 @@ impl Order {
             Self::Flatten { x, y } => {
                 world.flatten(x.unwrap_or(60), y.map_or(-1.0, |y| y / 10.0));
             }
+            Self::ConstructionMode { enabled } => world.set_build_time(enabled),
             Self::Demo { kind, x, y, idx } => {
                 world.demo(
                     kind.unwrap_or_default(),

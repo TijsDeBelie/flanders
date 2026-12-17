@@ -46,6 +46,11 @@ impl Building {
 }
 
 impl World {
+    /// Change the rule for future work while applying a testing layout.
+    pub fn set_build_time(&mut self, enabled: bool) {
+        self.build_time.enabled = enabled;
+    }
+
     /// Oldest sites receive the village's shared builders first.
     fn pending_work(&self) -> Vec<usize> {
         let mut sites: Vec<_> = self
@@ -343,7 +348,7 @@ mod tests {
 impl World {
     /// New native villages opt into construction work. Older games keep instant building.
     pub fn enable_build_time(&mut self) {
-        self.build_time.enabled = true;
+        self.set_build_time(true);
     }
 
     pub fn build_time(&self) -> bool {

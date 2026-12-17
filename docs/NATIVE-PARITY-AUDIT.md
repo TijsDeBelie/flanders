@@ -32,6 +32,7 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [x] Add clickable raid warnings, raid camera and pause preferences, and Classic rules for new villages.
 - [x] Add the walking-path debug overlay and optional adaptive render scale.
 - [x] Add a read-only building Test Hall for browsing the base models at every tier.
+- [x] Add the concentric Model Village testing layout and confirmation prompt.
 - [ ] Bring the remaining settings and testing controls across.
 - [x] Add multiple save slots, native backup export and graphical import for native snapshots and compatible browser backups.
 - [x] Add opt-in native replay recording and a read-only viewer with playback and seeking.

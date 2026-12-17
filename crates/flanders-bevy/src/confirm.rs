@@ -25,6 +25,7 @@ pub(crate) enum Then {
     Demolish(BuildingKey, bool),
     /// Clear the village and build the showcase village (a testing tool).
     Showcase,
+    ModelVillage,
     /// Pull the whole village down and start again on the same ground.
     Restart,
     /// Bring back the village the last restart kept.
@@ -240,6 +241,7 @@ fn answer(
     match question.then {
         Then::Demolish(key, site) => session.demolish_building(key, site),
         Then::Showcase => *start = crate::construction::StartPanel::showcase(),
+        Then::ModelVillage => *start = crate::construction::StartPanel::model_village(),
         Then::Restart => {
             if let Err(why) = session.restart_village() {
                 session.tell(why, crate::news::Tone::Bad);

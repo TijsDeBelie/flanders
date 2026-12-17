@@ -159,6 +159,7 @@ enum Choice {
     /// Level the ground round the hall to this radius.
     Level(u32),
     Showcase,
+    ModelVillage,
     TestHall,
     Lineup,
     BurnSelected,
@@ -582,6 +583,7 @@ fn layout(
                         row(body, &fonts, "Soldiers", "Ten of a kind join the army at the barracks.", &TEST_SOLDIERS[..3].iter().map(|&(kind, label)| (Choice::Cheat(2, kind, 10), label)).collect::<Vec<_>>());
                         row(body, &fonts, "", "", &TEST_SOLDIERS[3..].iter().map(|&(kind, label)| (Choice::Cheat(2, kind, 10), label)).collect::<Vec<_>>());
                         heading(body, &fonts, "Village");
+                        row(body, &fonts, "Model village", "A concentric castle with two wards, a moat, a drawbridge, and outlying farms and workshops.", &[(Choice::ModelVillage, "Build it")]);
                         row(body, &fonts, "Showcase village", "A square wall with round bastions, ramparts with crossbows and guns, gun towers, and one of every building; every villager and soldier lined up before the gate.", &[(Choice::Showcase, "Build it")]);
                         row(body, &fonts, "Building test hall", "Inspect building tiers in a separate window without editing this village.", &[(Choice::TestHall, "Open hall")]);
                         row(body, &fonts, "Figures lineup", "Every kind of villager and soldier in a row before the hall, to compare their looks.", &[(Choice::Lineup, "")]);
@@ -901,6 +903,17 @@ fn press(
                     yes: "Build it",
                     no: "Cancel",
                     then: crate::confirm::Then::Showcase,
+                });
+                return;
+            }
+            Choice::ModelVillage => {
+                screen.close();
+                confirm.ask(crate::confirm::Question {
+                    title: "Build the model village?".into(),
+                    text: "This clears every building except the town hall and replaces the village with a concentric castle and its surrounding settlement.".into(),
+                    yes: "Build it",
+                    no: "Cancel",
+                    then: crate::confirm::Then::ModelVillage,
                 });
                 return;
             }
