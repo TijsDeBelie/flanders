@@ -231,6 +231,7 @@ impl Session {
                 Decree::Demesne => {
                     json!({"op":"realm","kind":6,"idx":(self.world.manor_flat()[3] + 1) % 4})
                 }
+                Decree::Dues(mask) => json!({"op":"realm","kind":7,"idx":self.world.manor_flat()[4] ^ i32::from(mask)}),
                 Decree::Harvest => json!({"op":"realm","kind":8,"idx":1}),
                 Decree::Manumission => json!({"op":"realm","kind":9,"idx":0}),
                 Decree::Licence => json!({"op":"crown","kind":2}),
@@ -243,6 +244,30 @@ impl Session {
         let result = decree.apply(&mut self.world);
         self.revision += 1;
         result
+    }
+
+    pub(crate) fn bishop_act(&mut self, action: u8) -> &'static str {
+        if self.world.bishop_act(action) {
+            self.record(json!({"op":"bishop","kind":action}));
+            self.revision += 1;
+            "The bishop acknowledged your decision"
+        } else {
+            "The bishop refuses. Check your standing and the cost of penance."
+        }
+    }
+
+    pub(crate) fn fief_act(&mut self, action: u8, site: u32) -> &'static str {
+        if self.world.fief_act(action, site) {
+            self.record(json!({"op":"fief","kind":action,"idx":site}));
+            self.revision += 1;
+            match action {
+                1 => "Manor House founded",
+                2 => "Tower House founded",
+                _ => "The knight and retainers joined your army",
+            }
+        } else {
+            "The holding cannot be changed. Check your supplies and whether a battle is active."
+        }
     }
 
     pub(crate) fn send_tribute(&mut self) -> &'static str {

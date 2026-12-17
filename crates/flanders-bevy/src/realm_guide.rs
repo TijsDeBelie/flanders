@@ -61,11 +61,13 @@ pub(super) struct Guide {
     chapter: usize,
     notice: String,
     march_armed: bool,
+    holding: usize,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Decree {
     Demesne,
+    Dues(u8),
     Harvest,
     Manumission,
     Licence,
@@ -75,7 +77,7 @@ pub(crate) enum Decree {
 impl Decree {
     fn chapter(self) -> usize {
         match self {
-            Self::Demesne | Self::Harvest | Self::Manumission => 0,
+            Self::Demesne | Self::Dues(_) | Self::Harvest | Self::Manumission => 0,
             Self::Licence => CROWN_CHAPTER,
             Self::Truce => 3,
         }
@@ -87,6 +89,7 @@ impl Decree {
                 let current = world.manor_flat()[3];
                 world.realm_act(6, (current + 1) % 4)
             }
+            Self::Dues(mask) => world.realm_act(7, world.manor_flat()[4] ^ i32::from(mask)),
             Self::Harvest => world.realm_act(8, 1),
             Self::Manumission => world.realm_act(9, 0),
             Self::Licence => world.buy_licence(),
@@ -100,6 +103,7 @@ impl Decree {
         };
         match (self, result) {
             (Self::Demesne, 0) => "Demesne updated",
+            (Self::Dues(_), 0) => "Manorial dues updated",
             (Self::Harvest, 0) => "Boon-work called",
             (Self::Harvest, -4) => "Available during harvest when no boon-work is active",
             (Self::Manumission, 0) => "Villeins freed",
@@ -136,6 +140,7 @@ impl Guide {
             chapter: 0,
             notice: String::new(),
             march_armed: false,
+            holding: 0,
         }
     }
 
@@ -175,6 +180,23 @@ impl Guide {
         if self.unlocked(decree.chapter(), session.world().tick()) {
             self.notice = session.apply_decree(decree).into();
         }
+    }
+
+    pub(super) fn bishop(&mut self, session: &mut Session, action: u8) {
+        if self.unlocked(3, session.world().tick()) {
+            self.notice = session.bishop_act(action).into();
+        }
+    }
+
+    pub(super) fn fief(&mut self, session: &mut Session, action: u8, site: u32) {
+        if self.unlocked(3, session.world().tick()) {
+            self.notice = session.fief_act(action, site).into();
+        }
+    }
+
+    pub(super) fn next_holding(&mut self, world: &game_core::World) {
+        let count = holding_sites(world).len().max(1);
+        self.holding = (self.holding + 1) % count;
     }
 
     pub(super) fn answer_crown(&mut self, session: &mut Session, demand: u8, option: u8) {
@@ -240,6 +262,8 @@ pub(super) struct RealmActions(usize);
 pub(super) struct CrownResponses(u8);
 #[derive(Component)]
 pub(super) struct SiegeChoice;
+#[derive(Component)]
+pub(super) struct DomainActions;
 
 pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
     commands
@@ -262,6 +286,15 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
                 Text::new(""),
                 TextFont::from_font_size(16.0),
                 TextColor(PAPER_INK),
+            ));
+            panel.spawn((
+                DomainActions,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(4.0),
+                    display: Display::None,
+                    ..default()
+                },
             ));
             for (chapter, decrees) in [
                 (
@@ -375,6 +408,116 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
                 )],
             ));
         });
+}
+
+fn holding_sites(world: &game_core::World) -> Vec<[f32; 4]> {
+    world.manor_sites_flat().chunks_exact(4)
+        .filter(|site| site[3] != 0.0 || world.fief_kind(site[0] as u32) != 0)
+        .filter_map(|site| site.try_into().ok())
+        .collect()
+}
+
+fn domain_text(parent: &mut ChildSpawnerCommands, text: impl Into<String>) {
+    parent.spawn((
+        Text::new(text.into()),
+        TextFont::from_font_size(15.0),
+        TextColor(PAPER_INK),
+    ));
+}
+
+pub(super) fn update_domain(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    menu: Res<super::ConstructionMenu>,
+    panel: Option<Single<(Entity, &mut Node), With<DomainActions>>>,
+    mut previous: Local<Option<(u64, usize, usize, bool)>>,
+) {
+    let (Some(session), Some(panel)) = (session, panel) else { return };
+    let (entity, mut panel) = panel.into_inner();
+    let guide = &menu.guide;
+    let world = session.world();
+    let chapter = guide.chapter;
+    let visible = guide.open && matches!(chapter, 0 | 3) && guide.unlocked(chapter, world.tick());
+    let state = (session.revision(), chapter, guide.holding, visible);
+    if *previous == Some(state) {
+        return;
+    }
+    *previous = Some(state);
+    panel.display = if visible { Display::Flex } else { Display::None };
+    commands.entity(entity).despawn_children();
+    if !visible {
+        return;
+    }
+    commands.entity(entity).with_children(|panel| {
+        let group = Node {
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: Val::Px(4.0),
+            row_gap: Val::Px(4.0),
+            ..default()
+        };
+        if chapter == 0 {
+            let dues = world.manor_flat()[4] as u8;
+            panel.spawn(group).with_children(|row| {
+                for (mask, name) in [(1, "Birth dues"), (2, "Death dues"), (4, "Mill fees"), (8, "Oven fees")] {
+                    let state = if dues & mask != 0 { "On" } else { "Off" };
+                    button(row, format!("{name} · {state}"), Action::Decree(Decree::Dues(mask)));
+                }
+            });
+            return;
+        }
+        let bishop = world.bishop_flat();
+        panel.spawn(group.clone()).with_children(|row| {
+            if world.bishop_vassal() {
+                button(row, "Leave the bishop's protection".into(), Action::BishopOrder(4));
+            } else if bishop[0] >= 20 && bishop[2] == 0 && world.liege_tag() == -1
+                && world.realm_flat().get(13..).is_some_and(|charters| charters.contains(&4))
+            {
+                button(row, "Do homage to the bishop".into(), Action::BishopOrder(3));
+            }
+            let (priority, text) = if world.crown_precedence() {
+                (5, "Prioritize local service")
+            } else {
+                (6, "Prioritize Crown service")
+            };
+            button(row, text.into(), Action::BishopOrder(priority));
+            if bishop[2] != 0 {
+                button(row, "Do penance (300 gold)".into(), Action::BishopOrder(2));
+            }
+        });
+        let sites = holding_sites(world);
+        if sites.is_empty() {
+            domain_text(panel, "Clear an outlaw camp to found a holding there.");
+            return;
+        }
+        let position = guide.holding % sites.len();
+        let [id, x, z, _] = sites[position];
+        let site = id as u32;
+        let at = Vec2::new(x - world.origin_x() as f32, z - world.origin_y() as f32);
+        let holding = world.fiefs_flat();
+        let record = holding.chunks_exact(3).find(|entry| entry[0] as u32 == site);
+        let title = match record {
+            Some([_, _, holder]) if *holder != 0 => "Granted to a vassal",
+            Some([_, 1, _]) => "Manor House",
+            Some([_, 2, _]) => "Tower House",
+            Some([_, 3, _]) => "Knight's fee",
+            _ => "Cleared camp",
+        };
+        domain_text(panel, format!("{title} · site {} of {}", position + 1, sites.len()));
+        panel.spawn(group.clone()).with_children(|row| {
+            button(row, "Look at the site".into(), Action::LookAt(at));
+            if sites.len() > 1 {
+                button(row, "Next holding".into(), Action::NextHolding);
+            }
+        });
+        panel.spawn(group).with_children(|row| match record {
+            None => {
+                button(row, "Manor House (100 gold, 60 stone)".into(), Action::FiefOrder(1, site));
+                button(row, "Tower House (150 gold, 60 stone)".into(), Action::FiefOrder(2, site));
+            }
+            Some([_, 1, 0]) => button(row, "Enfeoff a knight".into(), Action::FiefOrder(3, site)),
+            _ => {}
+        });
+    });
 }
 
 #[cfg(test)]

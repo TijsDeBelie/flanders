@@ -660,6 +660,7 @@ impl Plugin for ConstructionPlugin {
         .init_resource::<StartPanel>()
         .insert_resource(village_choices::Definitions::load())
         .add_systems(Startup, (layout, map_context_layout))
+        .add_systems(Update, realm_guide::update_domain)
         .add_systems(
             PreUpdate,
             input
@@ -846,6 +847,9 @@ enum Action {
     RealmToggle,
     Lesson(usize),
     Decree(Decree),
+    BishopOrder(u8),
+    FiefOrder(u8, u32),
+    NextHolding,
     SendTribute,
     CrownResponse {
         demand: u8,
@@ -2020,6 +2024,9 @@ fn input(
             }
             Some(Action::Lesson(chapter)) => menu.guide.choose(*chapter),
             Some(Action::Decree(decree)) => menu.guide.decree(session, *decree),
+            Some(Action::BishopOrder(action)) => menu.guide.bishop(session, *action),
+            Some(Action::FiefOrder(action, site)) => menu.guide.fief(session, *action, *site),
+            Some(Action::NextHolding) => menu.guide.next_holding(session.world()),
             Some(Action::SendTribute) => menu.guide.send_tribute(session),
             Some(Action::CrownResponse { demand, option }) => {
                 menu.guide.answer_crown(session, *demand, *option)

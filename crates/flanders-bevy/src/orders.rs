@@ -1001,11 +1001,13 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
             idx,
         } => match kind {
             6 => idx.is_some_and(|value| (0..=3).contains(&value)),
+            7 => idx.is_some_and(|value| (0..=15).contains(&value)),
             8 => *idx == Some(1),
             9 => *idx == Some(0),
             _ => false,
         },
-        Order::Bishop { kind } => *kind <= 1,
+        Order::Bishop { kind } => *kind <= 6,
+        Order::Fief { idx, kind } => index(*idx) && (1..=3).contains(kind),
         Order::Choose { kind } => matches!(kind, Some(0..=4)),
         Order::Battleorder {
             tag,
