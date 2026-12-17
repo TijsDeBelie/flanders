@@ -118,6 +118,8 @@ pub(super) struct Facts {
     drawbridge: Option<bool>,
     wall_run: Option<(usize, bool)>,
     wall_brush: Option<crate::walls::WallBrush>,
+    wall_group_selected: bool,
+    wall_undo: bool,
     road: bool,
     road_stretch: Option<(usize, bool)>,
     kingdom_roads: Option<KingdomRoads>,
@@ -225,6 +227,8 @@ fn gather(
         drawbridge: world.drawbridge_raised(index),
         wall_run: None,
         wall_brush: session.wall_brush(),
+        wall_group_selected: session.wall_group_selected(),
+        wall_undo: session.can_undo_wall_stroke(),
         road: world
             .road_access_flat()
             .get(index as usize)
@@ -347,7 +351,9 @@ pub(super) fn update_details(
     let road_key = (session.revision(), index, session.building_notice());
     if matches!(kind, ROAD | TOWN_HALL | 2 | 21 | 22) {
         if *roads_read == Some(road_key) && node.display == Display::Flex
-            && seen.as_ref().is_some_and(|facts| facts.index == index && facts.kind == kind && facts.wall_brush == session.wall_brush())
+            && seen.as_ref().is_some_and(|facts| facts.index == index && facts.kind == kind
+                && facts.wall_brush == session.wall_brush() && facts.wall_group_selected == session.wall_group_selected()
+                && facts.wall_undo == session.can_undo_wall_stroke())
         {
             return;
         }
@@ -559,6 +565,8 @@ pub(super) fn update_details(
             muted(body, &format!("{count} connected pieces."));
             if count > 1 {
                 button_row(body, |row| {
+                    let label = if facts.wall_group_selected { "Clear run selection" } else { "Select connected walls" };
+                    act(row, label, Some(Action::SelectWallRun), facts.wall_group_selected);
                     act(row, "Upgrade connected pieces", Some(Action::UpgradeWallRun(false)), false);
                 });
             }
@@ -579,6 +587,12 @@ pub(super) fn update_details(
                             act(row, name, Some(Action::WallBrush((!selected).then_some(brush))), selected);
                         }
                     });
+                }
+                if facts.wall_undo {
+                    button_row(body, |row| {
+                        act(row, "Undo the last stroke", Some(Action::UndoWallStroke), false);
+                    });
+                    muted(body, "Stone upgrades are permanent. Restoring a removed design option spends its materials again.");
                 }
             }
         }

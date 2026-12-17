@@ -827,6 +827,8 @@ enum Action {
     ResurfaceRoads(u8),
     AllRoadOptions(u8, bool),
     UpgradeWallRun(bool),
+    SelectWallRun,
+    UndoWallStroke,
     WallBrush(Option<crate::walls::WallBrush>),
     /// Take a lord into the barracks' service (main.ts `hero`).
     HireLord,
@@ -949,6 +951,8 @@ fn button_marked(
             | Action::ResurfaceRoads(_)
             | Action::AllRoadOptions(_, _)
             | Action::UpgradeWallRun(_)
+            | Action::SelectWallRun
+            | Action::UndoWallStroke
             | Action::WallBrush(_)
             | Action::Workers(_)
             | Action::Field(_)
@@ -1978,6 +1982,8 @@ fn input(
             Some(Action::ResurfaceRoads(tier)) => session.resurface_roads(*tier),
             Some(Action::AllRoadOptions(bit, on)) => session.set_all_road_options(*bit, *on),
             Some(Action::UpgradeWallRun(stone)) => session.upgrade_wall_run(*stone),
+            Some(Action::SelectWallRun) => session.toggle_wall_group(),
+            Some(Action::UndoWallStroke) => session.undo_wall_stroke(),
             Some(Action::WallBrush(brush)) => session.choose_wall_brush(*brush),
             Some(Action::Workers(order)) => session.adjust_workers(*order),
             Some(Action::WorkFilter(filter)) => menu.work_filter = *filter,

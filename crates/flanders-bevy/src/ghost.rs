@@ -31,7 +31,8 @@ impl Plugin for GhostPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup)
             .init_resource::<GhostPreview>()
-            .add_systems(Update, (preview, update_ghost, paint_ghost_parts).chain());
+            .add_systems(Update, (preview, update_ghost, paint_ghost_parts).chain())
+            .add_systems(Update, show_wall_group);
     }
 }
 
@@ -73,6 +74,9 @@ struct GhostModel(u8);
 struct GhostRings;
 
 #[derive(Component)]
+struct WallGroupRings;
+
+#[derive(Component)]
 struct GhostNote;
 
 fn setup(
@@ -89,19 +93,28 @@ fn setup(
         ..default()
     });
     commands.insert_resource(GhostMaterials { model });
+    let ring_material = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        depth_bias: 40.0,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    });
     commands.spawn((
         GhostRings,
         // A placeholder ring (hidden until used): an empty mesh would warn every frame.
         Mesh3d(meshes.add(ring_mesh(&[(Vec2::ZERO, 1.0, [0.0; 4])], &|_| None))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            depth_bias: 40.0,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        })),
+        MeshMaterial3d(ring_material.clone()),
+        NotShadowCaster,
+        Transform::default(),
+        Visibility::Hidden,
+    ));
+    commands.spawn((
+        WallGroupRings,
+        Mesh3d(meshes.add(ring_mesh(&[(Vec2::ZERO, 1.0, [0.0; 4])], &|_| None))),
+        MeshMaterial3d(ring_material),
         NotShadowCaster,
         Transform::default(),
         Visibility::Hidden,
@@ -121,6 +134,43 @@ fn setup(
         GlobalZIndex(5),
         Visibility::Hidden,
     ));
+}
+
+fn show_wall_group(
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    photo: Res<crate::photo::Photo>,
+    close: Res<crate::close_camera::CloseCamera>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    rings: Single<(&Mesh3d, &mut Visibility), With<WallGroupRings>>,
+    mut drawn: Local<Option<(u64, u32)>>,
+) {
+    let (mesh, mut visibility) = rings.into_inner();
+    let selection = session.as_ref().and_then(|session| {
+        (session.wall_group_selected() && !photo.on && !close.active())
+            .then(|| session.inspect_building()).flatten().map(|(index, _)| (session, index))
+    });
+    let Some((session, index)) = selection else {
+        visibility.set_if_neq(Visibility::Hidden);
+        *drawn = None;
+        return;
+    };
+    let revision = (session.revision(), index);
+    if *drawn == Some(revision) {
+        return;
+    }
+    let ground = scene.ground();
+    let pieces = crate::walls::connected_run(session.world(), index);
+    let outlines: Vec<_> = pieces.iter().map(|piece| {
+        (Vec2::new(piece.x, piece.y) - ground.origin(), 2.0, BRUSH_RING)
+    }).collect();
+    if outlines.is_empty() {
+        visibility.set_if_neq(Visibility::Hidden);
+    } else if let Some(mut mesh) = meshes.get_mut(&mesh.0) {
+        *mesh = ring_mesh(&outlines, &|at| ground.height(at));
+        visibility.set_if_neq(Visibility::Inherited);
+    }
+    *drawn = Some(revision);
 }
 
 /// One ring on the ground: centre and radius (village coordinates) and its colour. A ring of

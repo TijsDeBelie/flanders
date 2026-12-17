@@ -61,6 +61,8 @@ pub struct Session {
     build: Option<BuildSelection>,
     brush: Option<Brush>,
     wall_brush: Option<crate::walls::WallBrush>,
+    wall_group_selected: bool,
+    wall_undo: Vec<WallUndo>,
     placement_result: Option<i32>,
     selected: Option<BuildingKey>,
     /// A ruin clicked in the world (selected in place of a building).
@@ -121,6 +123,8 @@ impl Session {
             build: None,
             brush: None,
             wall_brush: None,
+            wall_group_selected: false,
+            wall_undo: Vec::new(),
             placement_result: None,
             selected: None,
             ruin: None,
@@ -1231,6 +1235,7 @@ impl Session {
         self.build = Some(BuildSelection { kind, rotation: 0 });
         self.brush = None;
         self.wall_brush = None;
+        self.wall_group_selected = false;
         self.placement_result = None;
         self.selected = None;
         self.ruin = None;
@@ -1239,6 +1244,18 @@ impl Session {
 
     pub(crate) fn wall_brush(&self) -> Option<crate::walls::WallBrush> {
         self.wall_brush
+    }
+
+    pub(crate) fn wall_group_selected(&self) -> bool {
+        self.wall_group_selected
+    }
+
+    pub(crate) fn toggle_wall_group(&mut self) {
+        self.wall_group_selected = !self.wall_group_selected;
+    }
+
+    pub(crate) fn can_undo_wall_stroke(&self) -> bool {
+        !self.wall_undo.is_empty()
     }
 
     pub(crate) fn choose_wall_brush(&mut self, brush: Option<crate::walls::WallBrush>) {
@@ -1289,7 +1306,7 @@ impl Session {
             }
             visited.push(piece.b);
             let index = piece.b as u32;
-            let order = match brush {
+            let (order, change) = match brush {
                 WallBrush::Stone if !remove => {
                     for _ in piece.tier..2 {
                         if !self.upgrade_wall_piece(index) { break }
@@ -1301,7 +1318,7 @@ impl Session {
                     if (piece.options & (1 << bit) != 0) == on || self.world.set_option(index, bit, on) != 0 {
                         continue;
                     }
-                    json!({"op":"option","idx":index,"kind":bit,"x":u8::from(on)})
+                    (json!({"op":"option","idx":index,"kind":bit,"x":u8::from(on)}), WallChange::Option(bit, !on))
                 }
                 WallBrush::Crossbowman if piece.kind == 2 && piece.tier >= 2 => {
                     let current = self.world.garrison_flat().get(piece.b).copied().unwrap_or(0);
@@ -1309,9 +1326,38 @@ impl Session {
                     if want == current || self.world.garrison_set(index, want) != 0 {
                         continue;
                     }
-                    json!({"op":"garrison","idx":index,"kind":want})
+                    (json!({"op":"garrison","idx":index,"kind":want}), WallChange::Garrison(current, want))
                 }
                 _ => continue,
+            };
+            let key = BuildingKey { kind: piece.kind, at: Vec2::new(piece.x, piece.y) };
+            let birth = self.world.birth_flat()[piece.b];
+            self.wall_undo.push(WallUndo { key, birth, change });
+            self.record(order);
+            self.revision += 1;
+        }
+    }
+
+    pub(crate) fn undo_wall_stroke(&mut self) {
+        let changes = std::mem::take(&mut self.wall_undo);
+        let buildings = self.world.buildings_flat();
+        let births = self.world.birth_flat();
+        for undo in changes.into_iter().rev() {
+            let Some(index) = buildings.chunks_exact(10).zip(&births)
+                .position(|(row, birth)| BuildingKey::of(row) == undo.key && *birth == undo.birth)
+            else { continue };
+            let index = index as u32;
+            let order = match undo.change {
+                WallChange::Option(bit, on) => {
+                    if self.world.set_option(index, bit, on) != 0 { continue }
+                    json!({"op":"option","idx":index,"kind":bit,"x":u8::from(on)})
+                }
+                WallChange::Garrison(before, after) => {
+                    if self.world.garrison_flat().get(index as usize) != Some(&after)
+                        || self.world.garrison_set(index, before) != 0
+                    { continue }
+                    json!({"op":"garrison","idx":index,"kind":before})
+                }
             };
             self.record(order);
             self.revision += 1;
@@ -1332,6 +1378,7 @@ impl Session {
 
     fn choose_brush(&mut self, kind: BrushKind, radius: i32) {
         self.wall_brush = None;
+        self.wall_group_selected = false;
         self.brush = Some(Brush { kind, radius });
         self.build = None;
         self.selected = None;
@@ -1371,6 +1418,7 @@ impl Session {
     }
 
     pub(crate) fn select_building(&mut self, at: Vec2, ray: Ray3d, origin: Vec2) {
+        let previous = self.selected;
         let buildings = self.world.buildings_flat();
         let spans = self.world.bridge_spans_flat();
         let bridge = spans
@@ -1411,6 +1459,9 @@ impl Session {
             None
         };
         self.building_notice = "";
+        if self.selected != previous {
+            self.wall_group_selected = false;
+        }
     }
 
     pub(crate) fn upgrade_building(&mut self) {
@@ -2480,6 +2531,17 @@ pub(crate) struct BuildingKey {
     at: Vec2,
 }
 
+struct WallUndo {
+    key: BuildingKey,
+    birth: u32,
+    change: WallChange,
+}
+
+enum WallChange {
+    Option(u8, bool),
+    Garrison(u32, u32),
+}
+
 impl BuildingKey {
     fn of(building: &[f32]) -> Self {
         Self {
@@ -2639,6 +2701,13 @@ fn build_controls(
         return;
     }
     if session.wall_brush.is_some() {
+        if keys.just_pressed(KeyCode::KeyZ)
+            && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
+        {
+            session.undo_wall_stroke();
+            *wall_stroke = None;
+            return;
+        }
         if keys.just_pressed(KeyCode::Escape) {
             session.choose_wall_brush(None);
             *wall_stroke = None;
@@ -2663,6 +2732,7 @@ fn build_controls(
             .map(|at| at + scene.ground().origin());
         if let Some(at) = at {
             if mouse.just_pressed(MouseButton::Left) && !battle.consumed_click {
+                session.wall_undo.clear();
                 *wall_stroke = Some((at, Vec::new()));
             }
             if let Some((previous, visited)) = wall_stroke.as_mut()

@@ -25,7 +25,7 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [x] Add manual drawbridge controls and raid payments, including their journal and peer replay commands.
 - [x] Add road-stretch and kingdom-wide resurfacing and design controls.
 - [x] Add connected-wall upgrades, stone conversion, garrisons, and the wall design brush.
-- [ ] Add selection highlighting and undo for the wall design brush.
+- [x] Add connected-wall selection highlighting and undo for reversible wall design strokes.
 - [x] Add field army and battle company box selection and right-click group march with spacing.
 - [x] Add right-click actions for buildings, ruins, and terrain.
 - [x] Add persistent keyboard rebinding, reset keys, and keyboard turn, tilt, and zoom.
