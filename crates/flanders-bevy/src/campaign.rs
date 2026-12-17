@@ -232,6 +232,7 @@ pub struct FeudalAction {
 pub enum FeudalOrder {
     Letter(u8, i32),
     MusterService,
+    OrderPeace(usize),
 }
 
 const TITLES: [&str; 4] = ["Lord", "Baron", "Count", "Duke"];
@@ -620,6 +621,9 @@ impl Campaign {
                 if kind == 9 {
                     other.homage_send(mine, 13, terms, distance);
                 }
+                if kind == 11 {
+                    other.homage_send(mine, 27, terms, distance);
+                }
                 if kind == 18 {
                     other.homage_send(mine, 19, 0, distance);
                 }
@@ -871,7 +875,39 @@ impl Campaign {
                 order: FeudalOrder::MusterService,
             });
         }
+        for (other, neighbour) in self.rivals.iter().enumerate() {
+            if self.vassal_dispute(player, index, other) {
+                actions.push(FeudalAction {
+                    label: format!("Order peace with {}", neighbour.name),
+                    order: FeudalOrder::OrderPeace(other),
+                });
+            }
+        }
         (description, actions)
+    }
+
+    fn vassal_dispute(&self, player: &World, first: usize, second: usize) -> bool {
+        let (Some(a), Some(b)) = (self.rivals.get(first), self.rivals.get(second)) else {
+            return false;
+        };
+        first != second
+            && bond(player, a.tag).is_some_and(|terms| terms[1] == 0)
+            && bond(player, b.tag).is_some_and(|terms| terms[1] == 0)
+            && ((a.world.war_lawful(b.tag) >= 0 && !a.world.has_treaty(b.tag, game_core::TREATY_PEACE))
+                || (b.world.war_lawful(a.tag) >= 0 && !b.world.has_treaty(a.tag, game_core::TREATY_PEACE)))
+    }
+
+    pub fn arbitrate(&self, player: &mut World, first: usize, second: usize) -> Result<String, String> {
+        if !self.vassal_dispute(player, first, second) {
+            return Err("Both villages must be your vassals and have an open dispute.".into());
+        }
+        let (a, b) = (&self.rivals[first], &self.rivals[second]);
+        let first_distance = self.road_to(player, first);
+        let second_distance = self.road_to(player, second);
+        if !player.homage_order_peace(a.tag, b.tag, first_distance, second_distance) {
+            return Err("The peace orders could not be sent. Check for an order already on its way.".into());
+        }
+        Ok(format!("Heralds set out to order peace between {} and {}.", a.name, b.name))
     }
 
     /// Sends a feudal letter to a neighbour (main.ts `sendFeudal`).
@@ -1666,6 +1702,24 @@ pub fn read_rivals(checkpoint: &Path) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
+    fn exchange_letter(
+        from: &mut World,
+        to: &mut World,
+        from_tag: i32,
+        to_tag: i32,
+        kind: u8,
+        arg: i32,
+    ) {
+        assert!(from.homage_send(to_tag, kind, arg, 0.0));
+        for _ in 0..30 {
+            from.step();
+            to.step();
+        }
+        for letter in from.homage_letters(to_tag, to.homage_seen(from_tag)).chunks_exact(3) {
+            assert!(to.homage_receive(from_tag, letter[0], letter[1] as u8, letter[2]));
+        }
+    }
+
     #[test]
     fn choices_match_the_browser_helpers() {
         // The same hashes as pve.ts and net/wire.ts.
@@ -1788,21 +1842,11 @@ mod tests {
         let mut campaign = Campaign::new(seed, &mut player, "seed-1337", "player");
         let lord = campaign.rivals[0].tag;
         let mine = campaign.my_tag;
-        let dispatch = |from: &mut World, to: &mut World, from_tag, to_tag, kind, arg| {
-            assert!(from.homage_send(to_tag, kind, arg, 0.0));
-            for _ in 0..30 {
-                from.step();
-                to.step();
-            }
-            for letter in from.homage_letters(to_tag, to.homage_seen(from_tag)).chunks_exact(3) {
-                assert!(to.homage_receive(from_tag, letter[0], letter[1] as u8, letter[2]));
-            }
-        };
         let rival = &mut campaign.rivals[0].world;
-        dispatch(&mut player, rival, mine, lord, 1, STANDARD_HOMAGE);
-        dispatch(rival, &mut player, lord, mine, 3, STANDARD_HOMAGE);
+        exchange_letter(&mut player, rival, mine, lord, 1, STANDARD_HOMAGE);
+        exchange_letter(rival, &mut player, lord, mine, 3, STANDARD_HOMAGE);
         assert_eq!(player.liege_tag(), lord);
-        dispatch(rival, &mut player, lord, mine, 5, 1 + 4 * 64);
+        exchange_letter(rival, &mut player, lord, mine, 5, 1 + 4 * 64);
         assert!(campaign.feudal(&player, 0).1.iter().any(|action| action.order == FeudalOrder::MusterService));
         assert!(campaign.muster_service(&mut player, 0).is_err());
         assert!(player.cheat(2, 0, 4));
@@ -1839,6 +1883,43 @@ mod tests {
         campaign.homage(&mut player, &mut |_, _| {});
         assert_eq!(player.army()[0], 4);
         assert!(!campaign.rivals[0].world.det_ally_flat().contains(&mine));
+    }
+
+    #[test]
+    fn arbitration_sends_two_orders_and_both_vassals_observe_peace() {
+        let seed = 1337;
+        let (x, z) = site_origin(sorted_sites(seed)[0]);
+        let mut player = World::new(seed, x, z);
+        let mut campaign = Campaign::new(seed, &mut player, "seed-1337", "player");
+        let mine = campaign.my_tag;
+        assert!(campaign.arbitrate(&mut player, 0, 1).is_err());
+        for rival in &mut campaign.rivals {
+            exchange_letter(&mut player, &mut rival.world, mine, rival.tag, 2, STANDARD_HOMAGE);
+            exchange_letter(&mut rival.world, &mut player, rival.tag, mine, 4, STANDARD_HOMAGE);
+        }
+        let first = campaign.rivals[0].tag;
+        let second = campaign.rivals[1].tag;
+        campaign.rivals[0].world.declare_war(second);
+        campaign.rivals[1].world.declare_war(first);
+        assert!(campaign.feudal(&player, 0).1.iter().any(|action| action.order == FeudalOrder::OrderPeace(1)));
+        let clean = player.snapshot();
+        assert!(player.homage_send(second, 11, first, 0.0));
+        let pending = player.snapshot();
+        assert!(campaign.arbitrate(&mut player, 0, 1).is_err());
+        assert_eq!(player.snapshot(), pending);
+        player = game_core::world_restore(&clean).unwrap();
+        campaign.arbitrate(&mut player, 0, 1).unwrap();
+        assert!(!campaign.rivals[0].world.has_treaty(second, game_core::TREATY_PEACE));
+        for _ in 0..800 {
+            player.step();
+            campaign.step(&mut player, &mut |_, _| {});
+            if !campaign.vassal_dispute(&player, 0, 1) {
+                break;
+            }
+        }
+        assert!(campaign.rivals[0].world.has_treaty(second, game_core::TREATY_PEACE));
+        assert!(campaign.rivals[1].world.has_treaty(first, game_core::TREATY_PEACE));
+        assert!(!campaign.feudal(&player, 0).1.iter().any(|action| action.order == FeudalOrder::OrderPeace(1)));
     }
 }
 

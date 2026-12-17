@@ -42,7 +42,8 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [ ] Stream live village state into a read-only peer viewer. Native rooms currently exchange presence and summary statistics, and signed peer history transfer runs separately from the room.
 - [x] Expose manorial dues, bishop decisions, and building and upgrading fief holdings.
 - [x] Muster a service army from a lord's summons, preserve its march through a save, and return the surviving soldiers after their term.
-- [ ] Add arbitration between vassals and remote village inspection. Native campaign nobles already exchange homage, summons, scutage, and other heralded letters. Native camera travel currently covers the loaded area around the player.
+- [x] Order peace between a pair of the player's AI vassals when they are at war. The two orders travel by herald and each peace takes effect on arrival.
+- [ ] Add remote village inspection. Native camera travel currently covers the loaded area around the player.
 - [ ] Add browser multiplayer interoperability and the live automation bridge.
 - [ ] Recheck fresh campaign defaults, migration and the complete feature matrix.
 

@@ -438,6 +438,20 @@ impl World {
             && self.host_guests(tag, units)
     }
 
+    /// Send reciprocal peace orders as one action. A peace order only changes the dispatch log.
+    pub fn homage_order_peace(&mut self, first: i32, second: i32, first_distance: f32, second_distance: f32) -> bool {
+        let sent = self.homage.sent.clone();
+        let sequence = self.homage.sequence;
+        if self.homage_send(first, 11, second, first_distance)
+            && self.homage_send(second, 11, first, second_distance)
+        {
+            return true;
+        }
+        self.homage.sent = sent;
+        self.homage.sequence = sequence;
+        false
+    }
+
     fn outstanding_demand(
         &self,
         tag: i32,

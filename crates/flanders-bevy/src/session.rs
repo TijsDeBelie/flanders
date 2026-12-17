@@ -614,6 +614,7 @@ impl Session {
                 campaign.send_letter(&mut self.world, index, kind, arg)
             }
             crate::campaign::FeudalOrder::MusterService => campaign.muster_service(&mut self.world, index),
+            crate::campaign::FeudalOrder::OrderPeace(other) => campaign.arbitrate(&mut self.world, index, other),
         };
         self.revision += 1;
         result
