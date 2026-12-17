@@ -84,14 +84,15 @@ pub const FORESTER: u8 = 48;
 pub const EMBASSY: u8 = 49;
 pub const FIRE_STATION: u8 = 50;
 pub const LIBRARY: u8 = 51;
+pub const SITE: u8 = 52;
 
 /// Highest upgrade tier of a building: simple fences, drawbridges and moats do not upgrade.
-pub fn max_tier(kind: u8) -> u8 { match kind { FENCE | DRAWBRIDGE | MOAT | RIVER | RAISE | LOWER | PLAZA | STABLE => 0, PASTURE | PIGSTY => 2, _ => 3 } }   // (a road has its four surfaces: dirt, gravel, cobbles, flagstones)
+pub fn max_tier(kind: u8) -> u8 { match kind { FENCE | DRAWBRIDGE | MOAT | RIVER | RAISE | LOWER | PLAZA | STABLE | SITE => 0, PASTURE | PIGSTY => 2, _ => 3 } }   // (a road has its four surfaces: dirt, gravel, cobbles, flagstones)
 
 /// Pieces that reshape the ground instead of standing on it.
 pub fn is_edit(kind: u8) -> bool { matches!(kind, MOAT | RIVER | RAISE | LOWER) }
 
-pub static DEFS: [Def; 52] = [
+pub static DEFS: [Def; 53] = [
     Def { name: "House", cat: 0, r: 3.2, weight: 1, cost: &[(W, 12)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 5, max_slope: 0.35, pad: true, desc: "Homes for your villagers: 5, then 12, 20 and 30 at each better tier." },
     Def { name: "Farm", cat: 1, r: 6.5, weight: 2, cost: &[(W, 25)], jobs: 2, inputs: &[], outputs: &[(GR, 10)], cycle: 8, req: 0, req_arg: 0, housing: 0, max_slope: 0.22, pad: true, desc: "Grows grain to feed the village. Needs flat ground." },
     Def { name: "Wall", cat: 4, r: 2.4, weight: 1, cost: &[(ST, 5)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 2.4, pad: true, desc: "A wall segment. Rotate with R and chain them into a curtain wall." },
@@ -144,6 +145,7 @@ pub static DEFS: [Def; 52] = [
     Def { name: "Embassy", cat: 5, r: 24.0, weight: 3, cost: &[(PL, 40), (ST, 40), (W, 20), (GD, 30)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "A vast walled castle-like compound: a keep with a great hall, chapel, granary, armoury and blacksmith; gardens, a well, guard houses, an archery range and a dungeon; and a little hall for every other city with that city's flag on its roof. Upgrade it to send more parties out at once. Open its Diplomacy tab to send caravans, envoys, treaties, wedding parties, heralds and armies to other villages. Its four upgrades make each kind of party travel faster." },
     Def { name: "Fire Station", cat: 5, r: 3.8, weight: 2, cost: &[(PL, 20), (ST, 15), (W, 10)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "A staffed fire brigade with its own water cart and ladders. Within its reach it fights any fire with or without a well, douses burning buildings faster and wets down the neighbours so sparks rarely take. Two stations in reach work together, and a staffed station beats back forest fires in its reach. A better station has more firefighters and reaches farther." },
     Def { name: "Library", cat: 5, r: 4.4, weight: 3, cost: &[(ST, 40), (PL, 30), (GD, 20)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "Scholars and scribes: every study of the village is made here, the armoury's and the library's own. A better library opens deeper studies (crop rotation, masonry, longbows, ballistics...)." },
+    Def { name: "Construction site", cat: u8::MAX, r: 0.0, weight: 0, cost: &[], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.0, pad: true, desc: "The village's builders are working here." },
 ];
 
 /// Resources needed to upgrade to `new_tier` (1..=3).
@@ -181,6 +183,7 @@ pub fn road_resurface_cost(from: u8, to: u8) -> Vec<Amount> {
 pub fn road_option_cost() -> Vec<Amount> { vec![(PL, 1), (ST, 1)] }
 
 /// Option bits 0-3 are open from the start of the game; bits 4-7 are the second tier, unlocked by the building's own tier (the `Opt` third field, 2 or 3).
+#[cfg(test)]
 pub const OPT_BITS: usize = 8;
 /// First bit of the second tier of options.
 pub const TIER2_BIT: u8 = 4;
@@ -274,7 +277,7 @@ fn options_json(kind: u8) -> String {
 
 pub fn catalog_json() -> String {
     let amt = |a: &[Amount]| a.iter().map(|(r, n)| format!("[{},{}]", r, n)).collect::<Vec<_>>().join(",");
-    let items: Vec<String> = DEFS.iter().enumerate().map(|(i, d)| {
+    let items: Vec<String> = DEFS[..SITE as usize].iter().enumerate().map(|(i, d)| {
         let alternate = match i as u8 {
             SMOKEHOUSE => format!(",\"alternateRecipe\":{{\"inputs\":[{}],\"outputs\":[{}]}}", amt(crate::SMOKE_MEAT_IN), amt(crate::SMOKE_MEAT_OUT)),
             PASTURE => format!(",\"winterRecipe\":{{\"inputs\":[{}],\"outputs\":[{}]}}", amt(crate::estate::WINTER_PASTURE_FEED), amt(d.outputs)),

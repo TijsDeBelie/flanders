@@ -1,0 +1,1202 @@
+use std::collections::HashMap;
+
+use bevy::{
+    asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
+};
+use game_core::World;
+
+use crate::{
+    ground_material::GroundMaterial,
+    scene::{Graphics, WorldScene},
+    session::Session,
+    water::{Channel, ChannelSurface},
+};
+
+const STEP: f32 = 2.5;
+const GRID: usize = 385;
+const TILE: usize = 32;
+const DISTANT_STEP: f32 = 4.0 * STEP;
+const DISTANT_INNER: usize = 4 * TILE;
+const DISTANT_END: usize = DISTANT_INNER + (GRID - 1) / 4;
+pub const RADIUS: f32 = (GRID - 1) as f32 * STEP * 0.5;
+
+#[derive(Resource)]
+pub(crate) struct WaterTiles {
+    surface: crate::water::Surface,
+    material: Handle<crate::water::WaterMaterial>,
+    entities: HashMap<(usize, usize), Entity>,
+    channels: Vec<Channel>,
+    basins: ChannelSurface,
+    channel_entity: Option<Entity>,
+}
+
+#[derive(Clone)]
+pub struct Ground {
+    origin: Vec2,
+    corner: Vec2,
+    step: f32,
+    heights: Vec<f32>,
+    base_heights: Vec<f32>,
+    colors: Vec<[f32; 4]>,
+    rivers: Vec<f32>,
+    channels: Vec<Channel>,
+}
+
+impl Ground {
+    pub(crate) fn level_test_hall(&mut self, height: f32) {
+        self.heights.fill(height);
+        self.base_heights.fill(height);
+        self.colors.fill([0.49, 0.59, 0.32, 1.0]);
+        self.rivers.fill(0.0);
+        self.channels.clear();
+    }
+
+    pub fn new(world: &World, origin: Vec2) -> Self {
+        // Align the samples with the browser world's 2.5-unit grid.
+        let corner = ((origin - Vec2::splat(RADIUS)) / STEP).floor() * STEP;
+        Self::sample(world, origin, corner, STEP)
+    }
+
+    fn sample(world: &World, origin: Vec2, corner: Vec2, step: f32) -> Self {
+        let heights = world.terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
+        let natural = world.natural_land_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
+        let paint = PaintIndex::new(&world.paints_flat());
+        let scorch = world.scorch_flat();
+        let palette = Palette::new();
+        let colors = heights
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let (x, z) = (i % GRID, i / GRID);
+                let normal = ground_normal(&heights, step, x, z);
+                let at = corner + Vec2::new(x as f32, z as f32) * step;
+                palette.color(
+                    at,
+                    *h,
+                    1.0 - normal.y,
+                    (*h - natural[i][0]).abs(),
+                    &paint,
+                    &scorch,
+                )
+            })
+            .collect();
+        Self {
+            origin,
+            corner,
+            step,
+            heights,
+            base_heights: natural.iter().map(|sample| sample[0]).collect(),
+            colors,
+            rivers: natural.iter().map(|sample| sample[1]).collect(),
+            channels: world.channel_surfaces().collect(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn tile_count(&self) -> usize {
+        Self::positions().count()
+    }
+
+    fn positions() -> impl Iterator<Item = (usize, usize)> {
+        (0..GRID - 1)
+            .step_by(TILE)
+            .flat_map(|z| (0..GRID - 1).step_by(TILE).map(move |x| (x, z)))
+    }
+
+    pub fn origin(&self) -> Vec2 {
+        self.origin
+    }
+
+    pub fn distant(&self, world: &World) -> Self {
+        let corner = self.corner - Vec2::splat(DISTANT_INNER as f32 * DISTANT_STEP);
+        Self::sample(world, self.origin, corner, DISTANT_STEP)
+    }
+
+    pub fn spawn_distant(
+        &self,
+        inner: &Ground,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        ground: Handle<GroundMaterial>,
+        water: Handle<crate::water::WaterMaterial>,
+    ) {
+        let surface = crate::water::Surface::new(GRID, &self.rivers);
+        let hole = DISTANT_INNER..DISTANT_END;
+        for (x, z) in Self::positions().filter(|(x, z)| !hole.contains(x) || !hole.contains(z)) {
+            commands.spawn((
+                Mesh3d(meshes.add(self.tile_mesh((x, z), 1, Some(inner)))),
+                MeshMaterial3d(ground.clone()),
+                bevy::light::NotShadowCaster,
+                Transform::IDENTITY,
+            ));
+            if let Some(mesh) = surface.tile(
+                self.corner - self.origin,
+                self.step,
+                &self.heights,
+                x..x + TILE,
+                z..z + TILE,
+                None,
+            ) {
+                commands.spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(water.clone()),
+                    bevy::light::NotShadowCaster,
+                    Transform::IDENTITY,
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn grass_sample(&self, point: Vec2) -> Option<(f32, Vec3)> {
+        let height = self.height(point)?;
+        let cell = ((point + self.origin - self.corner) / STEP)
+            .round()
+            .as_uvec2();
+        let (x, z) = (cell.x as usize, cell.y as usize);
+        let color = Vec4::from_array(self.colors[z * GRID + x]).truncate();
+        if height >= 0.9
+            && ground_normal(&self.heights, STEP, x, z).y > 0.55
+            && color.y - color.x.max(color.z) >= 0.015
+        {
+            Some((height, color))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn height(&self, point: Vec2) -> Option<f32> {
+        let grid = (point + self.origin - self.corner) / self.step;
+        if grid.min_element() < 0.0 || grid.max_element() >= (GRID - 1) as f32 {
+            return None;
+        }
+        let cell = grid.floor();
+        let delta = grid - cell;
+        let i = cell.y as usize * GRID + cell.x as usize;
+        let (a, b, c, d) = (
+            self.heights[i],
+            self.heights[i + 1],
+            self.heights[i + GRID],
+            self.heights[i + GRID + 1],
+        );
+        if follows_falling_diagonal(a, c, b, d) {
+            return Some(if delta.x >= delta.y {
+                a + (b - a) * delta.x + (d - b) * delta.y
+            } else {
+                a + (c - a) * delta.y + (d - c) * delta.x
+            });
+        }
+        Some(if delta.x + delta.y <= 1.0 {
+            a + (b - a) * delta.x + (c - a) * delta.y
+        } else {
+            d + (c - d) * (1.0 - delta.x) + (b - d) * (1.0 - delta.y)
+        })
+    }
+
+    pub fn pick(&self, ray: Ray3d) -> Option<Vec2> {
+        let on_ray = |distance: f32| ray.origin + *ray.direction * distance;
+        let above_ground = |distance| {
+            let point = on_ray(distance);
+            self.height(point.xz()).map(|ground| point.y > ground)
+        };
+        let mut previous = None;
+        for i in 0..=1280 {
+            let distance = i as f32 * (STEP * 0.5);
+            let above = above_ground(distance);
+            if let Some(mut near) = previous
+                && above == Some(false)
+            {
+                let mut far = distance;
+                for _ in 0..12 {
+                    let middle = (near + far) * 0.5;
+                    if above_ground(middle) == Some(true) {
+                        near = middle;
+                    } else {
+                        far = middle;
+                    }
+                }
+                return Some(on_ray(far).xz());
+            }
+            previous = (above == Some(true)).then_some(distance);
+        }
+        None
+    }
+
+    fn refresh_foundation(
+        &mut self,
+        world: &World,
+        low: Vec2,
+        high: Vec2,
+    ) -> Option<(UVec2, UVec2, bool)> {
+        let limit = Vec2::splat((GRID - 1) as f32);
+        let lower = ((low + self.origin - self.corner) / STEP).floor();
+        let upper = ((high + self.origin - self.corner) / STEP).ceil();
+        if lower.max_element() > limit.x || upper.min_element() < 0.0 {
+            return None;
+        }
+        let start = lower.clamp(Vec2::ZERO, limit).as_uvec2();
+        let end = upper.clamp(Vec2::ZERO, limit).as_uvec2();
+        let point = self.corner + start.as_vec2() * STEP;
+        let size = end - start + UVec2::ONE;
+        let patch = world.terrain_region(point.x, point.y, size.x, size.y, STEP);
+        let mut height_changed = false;
+        for (row, heights) in patch.chunks_exact(size.x as usize).enumerate() {
+            let offset = (start.y as usize + row) * GRID + start.x as usize;
+            let cells = &mut self.heights[offset..offset + size.x as usize];
+            height_changed |= cells != heights;
+            cells.copy_from_slice(heights);
+        }
+        // Normals and slope colors also depend on adjacent height samples.
+        let first = start.saturating_sub(UVec2::ONE);
+        let last = (end + UVec2::ONE).min(UVec2::splat((GRID - 1) as u32));
+        let paint = PaintIndex::new(&world.paints_flat());
+        let scorch = world.scorch_flat();
+        let palette = Palette::new();
+        for z in first.y as usize..=last.y as usize {
+            for x in first.x as usize..=last.x as usize {
+                let i = z * GRID + x;
+                let point = self.corner + Vec2::new(x as f32, z as f32) * STEP;
+                self.colors[i] = palette.color(
+                    point,
+                    self.heights[i],
+                    1.0 - ground_normal(&self.heights, STEP, x, z).y,
+                    (self.heights[i] - self.base_heights[i]).abs(),
+                    &paint,
+                    &scorch,
+                );
+            }
+        }
+        Some((first, last, height_changed))
+    }
+
+    pub fn spawn_water(
+        &mut self,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        material: Handle<crate::water::WaterMaterial>,
+        channels_in_reference: bool,
+    ) {
+        let channels = std::mem::take(&mut self.channels);
+        let channels = if channels_in_reference {
+            Vec::new()
+        } else {
+            channels
+        };
+        let basins = ChannelSurface::new(&channels, self.corner, STEP, GRID);
+        let mut tiles = WaterTiles {
+            surface: crate::water::Surface::new(GRID, &self.rivers),
+            material,
+            entities: HashMap::new(),
+            channels,
+            basins,
+            channel_entity: None,
+        };
+        for tile in Self::positions() {
+            tiles.refresh(tile, self, commands, meshes);
+        }
+        tiles.refresh_channels(self, commands, meshes);
+        commands.insert_resource(tiles);
+    }
+
+    pub fn spawn(
+        &self,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        material: Handle<GroundMaterial>,
+    ) {
+        for at in Self::positions() {
+            let mesh = meshes.add(self.tile(at, 1));
+            let centre = self.corner - self.origin
+                + Vec2::new((at.0 + TILE / 2) as f32, (at.1 + TILE / 2) as f32) * STEP;
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::IDENTITY,
+                TileLod {
+                    at,
+                    centre,
+                    current: 0,
+                    levels: [Some(mesh), None, None],
+                    detail: None,
+                    showing_detail: false,
+                },
+            ));
+        }
+    }
+
+    fn tile(&self, (x0, z0): (usize, usize), stride: usize) -> Mesh {
+        self.tile_mesh((x0, z0), stride, None)
+    }
+
+    fn near_tile(
+        &self,
+        (x0, z0): (usize, usize),
+        subdivisions: usize,
+        height_maps: Option<[&Image; 3]>,
+    ) -> (Mesh, Vec<[f32; 2]>) {
+        let edge = TILE * subdivisions;
+        let side = edge + 1;
+        let mut positions = Vec::with_capacity(side * side);
+        let mut normals = Vec::with_capacity(side * side);
+        let mut colors = Vec::with_capacity(side * side);
+        let mut relief = Vec::with_capacity(side * side);
+        let mut indices = Vec::with_capacity(edge * edge * 6);
+        for z in 0..side {
+            for x in 0..side {
+                let cx = (x / subdivisions).min(TILE - 1);
+                let cz = (z / subdivisions).min(TILE - 1);
+                let (gx, gz) = (x0 + cx, z0 + cz);
+                let delta = Vec2::new(
+                    (x - cx * subdivisions) as f32,
+                    (z - cz * subdivisions) as f32,
+                ) / subdivisions as f32;
+                let northwest = gz * GRID + gx;
+                let corners = [
+                    northwest,
+                    northwest + GRID,
+                    northwest + 1,
+                    northwest + GRID + 1,
+                ];
+                let heights = corners.map(|index| self.heights[index]);
+                let weights = triangle_weights(heights, delta);
+                let height = Vec4::from_array(heights).dot(weights);
+                let color = corners
+                    .into_iter()
+                    .zip(weights.to_array())
+                    .map(|(index, weight)| Vec4::from_array(self.colors[index]) * weight)
+                    .sum::<Vec4>();
+                let normal = Vec3::new(
+                    heights[0].lerp(heights[1], delta.y) - heights[2].lerp(heights[3], delta.y),
+                    STEP,
+                    heights[0].lerp(heights[2], delta.x) - heights[1].lerp(heights[3], delta.x),
+                )
+                .normalize();
+                let local = self.corner - self.origin
+                    + Vec2::new(gx as f32 + delta.x, gz as f32 + delta.y) * STEP;
+                let world = local + self.origin;
+                let seam = x.min(edge - x).min(z.min(edge - z)) as f32 / subdivisions as f32;
+                let grain =
+                    (world.x * 17.1 + world.y * 6.7).sin() * (world.x * 8.3 - world.y * 19.9).sin();
+                let grass = color.y > color.x.max(color.z) + 0.015;
+                let layer = if normal.y < 0.78 {
+                    2
+                } else if grass {
+                    0
+                } else {
+                    1
+                };
+                let amplitude = if grass { 0.055 } else { 0.16 };
+                let displacement = height_maps
+                    .and_then(|maps| sample_relief(maps[layer], world))
+                    .unwrap_or(grain * 0.35)
+                    * amplitude
+                    * crate::atmosphere::smooth(0.0, 1.0, seam);
+                positions.push([local.x, height, local.y]);
+                normals.push(normal.to_array());
+                colors.push(color.to_array());
+                relief.push([height, displacement]);
+            }
+        }
+        for z in 0..edge {
+            for x in 0..edge {
+                let i = (z * side + x) as u32;
+                let down = i + side as u32;
+                let grid_x = x0 + x / subdivisions;
+                let grid_z = z0 + z / subdivisions;
+                let nw = grid_z * GRID + grid_x;
+                let falling = follows_falling_diagonal(
+                    self.heights[nw],
+                    self.heights[nw + GRID],
+                    self.heights[nw + 1],
+                    self.heights[nw + GRID + 1],
+                );
+                if falling {
+                    indices.extend([i, down, down + 1, i, down + 1, i + 1]);
+                } else {
+                    indices.extend([i, down, i + 1, i + 1, down, down + 1]);
+                }
+            }
+        }
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_indices(Indices::U32(indices));
+        (mesh, relief)
+    }
+
+    fn tile_mesh(&self, (x0, z0): (usize, usize), stride: usize, inner: Option<&Ground>) -> Mesh {
+        let x1 = (x0 + TILE).min(GRID - 1);
+        let z1 = (z0 + TILE).min(GRID - 1);
+        let mut positions = Vec::new();
+        let mut colors = Vec::new();
+        let mut normals = Vec::new();
+        let mut indices = Vec::new();
+        let mut vertices = [u16::MAX; (TILE + 1) * (TILE + 1)];
+        let mut sample_vertex = |x4: usize, z4: usize| {
+            let (x, z) = (x4 / 4, z4 / 4);
+            let on_grid = x4 % 4 == 0 && z4 % 4 == 0;
+            let slot = (z - z0) * (TILE + 1) + x - x0;
+            if on_grid && vertices[slot] != u16::MAX {
+                return vertices[slot];
+            }
+            let at = self.corner + Vec2::new(x4 as f32, z4 as f32) * (self.step / 4.0);
+            let inside = (DISTANT_INNER * 4)..=(DISTANT_END * 4);
+            let on_seam = (inside.contains(&x4) && (z4 == *inside.start() || z4 == *inside.end()))
+                || (inside.contains(&z4) && (x4 == *inside.start() || x4 == *inside.end()));
+            let (height, color, normal) = if let Some(inner) = inner.filter(|_| on_seam) {
+                let fx = x4 - *inside.start();
+                let fz = z4 - *inside.start();
+                let i = fz * GRID + fx;
+                (
+                    inner.heights[i],
+                    inner.colors[i],
+                    ground_normal(&inner.heights, STEP, fx, fz),
+                )
+            } else {
+                let i = z * GRID + x;
+                (
+                    self.heights[i],
+                    self.colors[i],
+                    ground_normal(&self.heights, self.step, x, z),
+                )
+            };
+            let index = positions.len() as u16;
+            let local = at - self.origin;
+            positions.push([local.x, height, local.y]);
+            colors.push(color);
+            normals.push(normal.to_array());
+            if on_grid {
+                vertices[slot] = index;
+            }
+            index
+        };
+        for z in (z0..z1).step_by(stride) {
+            for x in (x0..x1).step_by(stride) {
+                let east = x + stride;
+                let south = z + stride;
+                if inner.is_some() {
+                    // Fan the coarse triangle against the inner patch's four short edges.
+                    let (nw, sw, ne, se) = ((x, z), (x, south), (east, z), (east, south));
+                    let seam = if (DISTANT_INNER..DISTANT_END).contains(&x) {
+                        match z {
+                            z if z + 1 == DISTANT_INNER => Some(([ne, sw, se], [nw, sw, ne])),
+                            DISTANT_END => Some(([sw, ne, nw], [sw, se, ne])),
+                            _ => None,
+                        }
+                    } else if (DISTANT_INNER..DISTANT_END).contains(&z) {
+                        match x {
+                            x if x + 1 == DISTANT_INNER => Some(([sw, se, ne], [nw, sw, ne])),
+                            DISTANT_END => Some(([ne, nw, sw], [sw, se, ne])),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(([apex, a, b], regular)) = seam {
+                        let mut edge = |i: usize| {
+                            sample_vertex(a.0 * (4 - i) + b.0 * i, a.1 * (4 - i) + b.1 * i)
+                        };
+                        let vertices = [edge(0), edge(1), edge(2), edge(3), edge(4)];
+                        let apex = sample_vertex(apex.0 * 4, apex.1 * 4);
+                        for pair in vertices.windows(2) {
+                            indices.extend([apex, pair[0], pair[1]]);
+                        }
+                        indices.extend(regular.map(|(x, z)| sample_vertex(x * 4, z * 4)));
+                        continue;
+                    }
+                }
+                let height = |x: usize, z: usize| self.heights[z * GRID + x];
+                let mut vertex = |x, z| sample_vertex(x * 4, z * 4);
+                if stride == 1 || (x != x0 && z != z0 && east != x1 && south != z1) {
+                    let (nw, sw, ne, se) = (
+                        vertex(x, z),
+                        vertex(x, south),
+                        vertex(east, z),
+                        vertex(east, south),
+                    );
+                    // Fold each cell along the diagonal whose corners are closest in height, so
+                    // banks and cuttings follow their contour instead of a sawtooth.
+                    if follows_falling_diagonal(
+                        height(x, z),
+                        height(x, south),
+                        height(east, z),
+                        height(east, south),
+                    ) {
+                        indices.extend([nw, sw, se, nw, se, ne]);
+                    } else {
+                        indices.extend([nw, sw, ne, sw, se, ne]);
+                    }
+                    continue;
+                }
+                // Every tile meets its neighbours at full grid resolution even when its
+                // interior draws coarse triangles. A small fan fills each perimeter cell.
+                let mut perimeter = Vec::with_capacity(2 * stride + 2);
+                perimeter.push(vertex(x, z));
+                if x == x0 {
+                    perimeter.extend((z + 1..south).map(|row| vertex(x, row)));
+                }
+                perimeter.push(vertex(x, south));
+                if south == z1 {
+                    perimeter.extend((x + 1..east).map(|col| vertex(col, south)));
+                }
+                perimeter.push(vertex(east, south));
+                if east == x1 {
+                    perimeter.extend((z + 1..south).rev().map(|row| vertex(east, row)));
+                }
+                perimeter.push(vertex(east, z));
+                if z == z0 {
+                    perimeter.extend((x + 1..east).rev().map(|col| vertex(col, z)));
+                }
+                let centre = vertex(x + stride / 2, z + stride / 2);
+                for i in 0..perimeter.len() {
+                    indices.extend([centre, perimeter[i], perimeter[(i + 1) % perimeter.len()]]);
+                }
+            }
+        }
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U16(indices))
+    }
+}
+
+/// Whether a grid cell should be split along its north-west to south-east diagonal.
+/// Ties keep the original south-west to north-east split.
+pub(crate) fn follows_falling_diagonal(nw: f32, sw: f32, ne: f32, se: f32) -> bool {
+    (nw - se).abs() + 1e-4 < (sw - ne).abs()
+}
+
+fn triangle_weights([nw, sw, ne, se]: [f32; 4], at: Vec2) -> Vec4 {
+    if follows_falling_diagonal(nw, sw, ne, se) {
+        if at.x >= at.y {
+            Vec4::new(1.0 - at.x, 0.0, at.x - at.y, at.y)
+        } else {
+            Vec4::new(1.0 - at.y, at.y - at.x, 0.0, at.x)
+        }
+    } else if at.x + at.y <= 1.0 {
+        Vec4::new(1.0 - at.x - at.y, at.y, at.x, 0.0)
+    } else {
+        Vec4::new(0.0, 1.0 - at.x, 1.0 - at.y, at.x + at.y - 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn cells_fold_along_the_bank_contour() {
+        // A bank running north-west to south-east: those two corners are on the same level.
+        assert!(follows_falling_diagonal(0.0, -3.0, 0.0, 0.0));
+        // The other way round, or flat ground, keeps the original fold.
+        assert!(!follows_falling_diagonal(0.0, 0.0, 0.0, -3.0));
+        assert!(!follows_falling_diagonal(1.0, 1.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn painting_ground_does_not_invalidate_water_but_levelling_does() {
+        let origin = Vec2::new(0.0, -300.0);
+        let mut world = World::new(24_718_116_680_949, 0, -300);
+        world.cheat(3, 0, 0);
+        let mut ground = Ground::new(&world, origin);
+        let bounds = (Vec2::new(8.0, 8.0), Vec2::new(24.0, 24.0));
+        assert_eq!(world.paint_ground(3, 16, 16, 4, 0, 0), 0);
+        let (_, _, height_changed) = ground
+            .refresh_foundation(&world, bounds.0, bounds.1)
+            .unwrap();
+        assert!(!height_changed);
+        assert_eq!(world.level_ground(16, 16, 5, 15.0), 0);
+        let (_, _, height_changed) = ground
+            .refresh_foundation(&world, bounds.0, bounds.1)
+            .unwrap();
+        assert!(height_changed);
+    }
+
+    #[test]
+    fn movement_across_paint_cells_preserves_layer_order_and_erasures() {
+        let paint = PaintIndex::new(&[
+            -32.0, 0.0, 12.0, 0.0, 0.0, 4.0, -32.0, 0.0, 8.0, 1.0, 45.0, 2.0, -30.0, 2.0, 1.0, 0.0,
+            0.0, 0.0,
+        ]);
+        assert_eq!(paint.kind_at(Vec2::new(-35.0, -3.0)), Some(2));
+        assert_eq!(paint.kind_at(Vec2::new(-28.0, 4.0)), Some(2));
+        assert_eq!(paint.kind_at(Vec2::new(-30.0, 2.0)), Some(0));
+        assert_eq!(paint.kind_at(Vec2::new(-22.0, 0.0)), Some(4));
+        assert_eq!(paint.kind_at(Vec2::new(-19.0, 0.0)), None);
+    }
+
+    #[test]
+    fn adjacent_levels_keep_identical_edge_samples() {
+        let ground = Ground {
+            origin: Vec2::ZERO,
+            corner: Vec2::ZERO,
+            step: STEP,
+            heights: (0..GRID * GRID).map(|i| (i % 7) as f32).collect(),
+            base_heights: Vec::new(),
+            colors: vec![[1.0; 4]; GRID * GRID],
+            rivers: Vec::new(),
+            channels: Vec::new(),
+        };
+        let samples = |mesh: Mesh| {
+            let Some(VertexAttributeValues::Float32x3(positions)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("ground mesh has no positions");
+            };
+            let mut seam: Vec<_> = positions
+                .iter()
+                .copied()
+                .filter(|position| position[0] == TILE as f32 * STEP)
+                .collect();
+            seam.sort_by(|a, b| a[2].total_cmp(&b[2]));
+            seam
+        };
+        let detailed = samples(ground.tile((0, 0), 1));
+        let coarse = samples(ground.tile((TILE, 0), 4));
+        assert_eq!(detailed.len(), TILE + 1);
+        assert_eq!(detailed, coarse);
+    }
+
+    #[test]
+    fn distant_tiles_match_every_inner_edge_without_backfacing_triangles() {
+        let patch = |step, corner, height| Ground {
+            origin: Vec2::ZERO,
+            corner,
+            step,
+            heights: vec![height; GRID * GRID],
+            base_heights: Vec::new(),
+            colors: vec![[1.0; 4]; GRID * GRID],
+            rivers: Vec::new(),
+            channels: Vec::new(),
+        };
+        let inner = patch(STEP, Vec2::ZERO, 4.0);
+        let outer = patch(
+            DISTANT_STEP,
+            -Vec2::splat(DISTANT_INNER as f32 * DISTANT_STEP),
+            7.0,
+        );
+        let extent = 2.0 * RADIUS;
+        let inner_tiles = DISTANT_INNER;
+        for (tile, axis, coordinate) in [
+            ((inner_tiles - TILE, inner_tiles), 0, 0.0),
+            ((DISTANT_END, inner_tiles), 0, extent),
+            ((inner_tiles, inner_tiles - TILE), 2, 0.0),
+            ((inner_tiles, DISTANT_END), 2, extent),
+        ] {
+            let mesh = outer.tile_mesh(tile, 1, Some(&inner));
+            let Some(VertexAttributeValues::Float32x3(positions)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("distant mesh has no positions");
+            };
+            let mut seam: Vec<_> = positions
+                .iter()
+                .filter(|position| position[axis] == coordinate)
+                .map(|position| {
+                    assert_eq!(position[1], 4.0);
+                    position[2 - axis]
+                })
+                .collect();
+            seam.sort_by(f32::total_cmp);
+            assert_eq!(
+                seam,
+                (0..=4 * TILE).map(|i| i as f32 * STEP).collect::<Vec<_>>(),
+            );
+            let Some(Indices::U16(indices)) = mesh.indices() else {
+                panic!("distant mesh has no indices");
+            };
+            for triangle in indices.chunks_exact(3) {
+                let at = |i: usize| Vec3::from_array(positions[triangle[i] as usize]);
+                assert!((at(1) - at(0)).cross(at(2) - at(0)).y > 0.0);
+            }
+        }
+    }
+}
+
+impl WaterTiles {
+    pub(crate) fn shore_field(&self, ground: &Ground) -> (Vec<u8>, Vec4) {
+        let data = self
+            .surface
+            .shore_distances(&self.basins, &ground.heights, STEP);
+        let first = ground.corner - ground.origin - Vec2::splat(STEP * 0.5);
+        (
+            data,
+            Vec4::new(first.x, first.y, GRID as f32 * STEP, GRID as f32),
+        )
+    }
+
+    pub(crate) fn level_at(&self, ground: &Ground, local: Vec2, tide: f32) -> f32 {
+        let grid = (local + ground.origin - ground.corner) / ground.step;
+        let channel = self.basins.level(grid, GRID, &ground.heights);
+        if channel.is_finite() {
+            channel
+        } else {
+            self.surface.level(grid, tide, &ground.heights)
+        }
+    }
+
+    fn refresh_channels(
+        &mut self,
+        ground: &Ground,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+    ) {
+        let next = self
+            .basins
+            .mesh(ground.corner - ground.origin, STEP, GRID, &ground.heights);
+        self.channel_entity =
+            Self::replace(self.channel_entity, next, &self.material, commands, meshes);
+    }
+
+    fn refresh(
+        &mut self,
+        at: (usize, usize),
+        ground: &Ground,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+    ) {
+        let (x, z) = at;
+        let next = self.surface.tile(
+            ground.corner - ground.origin,
+            STEP,
+            &ground.heights,
+            x..x + TILE,
+            z..z + TILE,
+            Some(&self.basins),
+        );
+        if let Some(entity) = Self::replace(
+            self.entities.get(&at).copied(),
+            next,
+            &self.material,
+            commands,
+            meshes,
+        ) {
+            self.entities.insert(at, entity);
+        } else {
+            self.entities.remove(&at);
+        }
+    }
+
+    fn replace(
+        existing: Option<Entity>,
+        next: Option<Mesh>,
+        material: &Handle<crate::water::WaterMaterial>,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+    ) -> Option<Entity> {
+        match (existing, next) {
+            (Some(entity), Some(mesh)) => {
+                commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
+                Some(entity)
+            }
+            (None, Some(mesh)) => Some(
+                commands
+                    .spawn((
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(material.clone()),
+                        bevy::light::NotShadowCaster,
+                        Transform::IDENTITY,
+                    ))
+                    .id(),
+            ),
+            (Some(entity), None) => {
+                commands.entity(entity).despawn();
+                None
+            }
+            (None, None) => None,
+        }
+    }
+}
+
+#[derive(Message)]
+pub(crate) struct GroundHeightChange {
+    pub lower: Vec2,
+    pub upper: Vec2,
+}
+
+pub(crate) fn refresh_foundations(
+    mut commands: Commands,
+    session: Option<NonSendMut<Session>>,
+    mut scene: ResMut<WorldScene>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut tiles: Query<(&mut Mesh3d, &mut TileLod)>,
+    mut water: ResMut<WaterTiles>,
+    mut height_changes: MessageWriter<GroundHeightChange>,
+) {
+    let Some(mut session) = session else { return };
+    let Some((lower, upper)) = session.take_foundation() else {
+        return;
+    };
+    let ground = scene.ground_mut();
+    let updated = ground.refresh_foundation(session.world(), lower, upper);
+    let height_changed = updated.is_some_and(|(_, _, changed)| changed);
+    if height_changed || updated.is_none() {
+        height_changes.write(GroundHeightChange {
+            lower: lower + ground.origin(),
+            upper: upper + ground.origin(),
+        });
+    }
+    let channels: Vec<_> = session.world().channel_surfaces().collect();
+    let channels_changed = water.channels != channels;
+    if channels_changed {
+        water.basins = ChannelSurface::new(&channels, ground.corner, STEP, GRID);
+        water.channels = channels;
+        // The channel may claim or release cells on either side of the edit box.
+        for tile in Ground::positions() {
+            water.refresh(tile, ground, &mut commands, &mut meshes);
+        }
+    }
+    if channels_changed
+        || updated
+            .is_some_and(|(first, last, changed)| changed && water.basins.touches(first, last))
+    {
+        water.refresh_channels(ground, &mut commands, &mut meshes);
+    }
+    let Some((first, last, _)) = updated else {
+        return;
+    };
+    for (mut mesh, mut tile) in &mut tiles {
+        let (x, z) = (tile.at.0 as u32, tile.at.1 as u32);
+        let edge = TILE as u32;
+        if x > last.x || z > last.y || x + edge < first.x || z + edge < first.y {
+            continue;
+        }
+        let current = tile.current;
+        let updated = meshes.add(ground.tile(tile.at, 1 << current));
+        tile.levels = [None, None, None];
+        tile.levels[current] = Some(updated.clone());
+        tile.detail = None;
+        tile.showing_detail = false;
+        mesh.0 = updated;
+        if height_changed && !channels_changed {
+            water.refresh(tile.at, ground, &mut commands, &mut meshes);
+        }
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct TileLod {
+    at: (usize, usize),
+    centre: Vec2,
+    current: usize,
+    levels: [Option<Handle<Mesh>>; 3],
+    detail: Option<NearTile>,
+    showing_detail: bool,
+}
+
+struct NearTile {
+    subdivisions: usize,
+    handle: Handle<Mesh>,
+    relief: Vec<[f32; 2]>,
+    strength: f32,
+    scanned: bool,
+}
+
+fn sample_relief(image: &Image, position: Vec2) -> Option<f32> {
+    let size = image.texture_descriptor.size;
+    let uv =
+        (position * 0.32).rem_euclid(Vec2::ONE) * Vec2::new(size.width as f32, size.height as f32);
+    let data = image.data.as_ref()?;
+    let x = uv.x as usize % size.width as usize;
+    let z = uv.y as usize % size.height as usize;
+    data.get((z * size.width as usize + x) * 4)
+        .map(|height| f32::from(*height) / 255.0 - 0.5)
+}
+
+pub(crate) fn update_lod(
+    scene: Res<WorldScene>,
+    graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
+    quality: Res<crate::graphics::Quality>,
+    water: Option<Res<WaterTiles>>,
+    photos: Res<crate::pbr_textures::PhotoSets>,
+    images: Res<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<&Transform, With<Camera3d>>,
+    mut tiles: Query<(&mut Mesh3d, &mut TileLod)>,
+) {
+    let Ok(camera) = cameras.single() else { return };
+    let at = camera.translation.xz();
+    let quality = options.resolve(
+        *quality,
+        &graphics,
+        crate::renderer_options::Group::Textures,
+    );
+    let detail = if graphics.software {
+        1.0 / 3.0
+    } else {
+        quality.terrain_detail()
+    };
+    let (subdivisions, reach) = match quality {
+        crate::graphics::Quality::Low => (1, 0.0),
+        crate::graphics::Quality::Medium => (2, 22.0),
+        crate::graphics::Quality::High => (4, 32.0),
+        crate::graphics::Quality::Ultra => (8, 40.0),
+    };
+    let ground = scene.ground();
+    let height_maps = if subdivisions >= 4 {
+        photos.relief_images(&images)
+    } else {
+        None
+    };
+    let altitude = camera.translation.y - ground.height(at).unwrap_or(0.0);
+    for (mut mesh, mut tile) in &mut tiles {
+        let tile_edge = ((at - tile.centre).abs() - TILE as f32 * STEP * 0.5).max(Vec2::ZERO);
+        let local_distance = Vec2::new(tile_edge.length(), altitude.max(0.0)).length();
+        if subdivisions > 1 && local_distance < reach {
+            let key = tile.at;
+            if tile.detail.as_ref().is_none_or(|near| {
+                near.subdivisions != subdivisions || near.scanned != height_maps.is_some()
+            }) {
+                let (dense, relief) = ground.near_tile(key, subdivisions, height_maps);
+                tile.detail = Some(NearTile {
+                    subdivisions,
+                    handle: meshes.add(dense),
+                    relief,
+                    strength: 0.0,
+                    scanned: height_maps.is_some(),
+                });
+            }
+            let near = tile.detail.as_mut().expect("near mesh created");
+            let strength = 1.0 - crate::atmosphere::smooth(reach * 0.52, reach, local_distance);
+            if (strength - near.strength).abs() >= 0.04
+                && let Some(mut target) = meshes.get_mut(&near.handle)
+                && let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+                    target.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+            {
+                for (vertex, &[base, offset]) in positions.iter_mut().zip(&near.relief) {
+                    vertex[1] = base + offset * strength;
+                }
+                near.strength = strength;
+            }
+            if mesh.0 != near.handle {
+                mesh.0 = near.handle.clone();
+            }
+            tile.showing_detail = true;
+            continue;
+        }
+        let replacing_detail = std::mem::take(&mut tile.showing_detail);
+        if replacing_detail {
+            // Only near tiles retain their dense mesh data.
+            tile.detail = None;
+        }
+        let distance = at.distance(tile.centre);
+        let scaled = distance / detail;
+        // Keep near shores on the same triangles as the water's interpolated bed.
+        let near_water = !graphics.software
+            && distance < 380.0
+            && scaled >= 350.0
+            && water.as_ref().is_some_and(|water| {
+                let (x, z) = tile.at;
+                let first = UVec2::new(x as u32, z as u32);
+                water.entities.contains_key(&tile.at)
+                    || water
+                        .basins
+                        .touches(first, first + UVec2::splat(TILE as u32))
+            });
+        let level = if scaled < 380.0 || near_water {
+            0
+        } else if scaled < 800.0 {
+            1
+        } else {
+            2
+        };
+        if !replacing_detail
+            && (level == tile.current
+                || (level < tile.current
+                    && !near_water
+                    && scaled > [0.0, 350.0, 760.0][tile.current]))
+        {
+            continue;
+        }
+        let key = tile.at;
+        let lod_mesh = tile.levels[level]
+            .get_or_insert_with(|| meshes.add(scene.ground().tile(key, 1 << level)));
+        mesh.0 = lod_mesh.clone();
+        tile.current = level;
+    }
+}
+
+fn ground_normal(heights: &[f32], step: f32, x: usize, z: usize) -> Vec3 {
+    let dx = heights[z * GRID + x.saturating_sub(1)] - heights[z * GRID + (x + 1).min(GRID - 1)];
+    let dz = heights[z.saturating_sub(1) * GRID + x] - heights[(z + 1).min(GRID - 1) * GRID + x];
+    Vec3::new(dx, step * 2.0, dz).normalize()
+}
+
+struct Palette {
+    grass: [LinearRgba; 4],
+    forest: LinearRgba,
+    sand: LinearRgba,
+    wet: LinearRgba,
+    rock: [LinearRgba; 2],
+    snow: LinearRgba,
+    dirt: LinearRgba,
+    scorch: [LinearRgba; 2],
+    painted: [LinearRgba; 8],
+}
+
+impl Palette {
+    fn new() -> Self {
+        let rgb =
+            |hex: u32| Color::srgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8).to_linear();
+        Self {
+            grass: [0x5e733f, 0x75844d, 0x90905e, 0x6e7954].map(rgb),
+            forest: rgb(0x475637),
+            sand: rgb(0xb09a75),
+            wet: rgb(0x81735d),
+            rock: [0x666059, 0x8b8175].map(rgb),
+            snow: rgb(0xf2f5f8),
+            dirt: rgb(0x8a765b),
+            scorch: [0x15110e, 0x3a3430].map(rgb),
+            painted: [
+                0x4c8a30, 0xa9a24a, 0xc99a64, 0x9c968b, 0xdcc58e, 0x6a9a3a, 0x5b5330, 0x6a4f34,
+            ]
+            .map(rgb),
+        }
+    }
+
+    // Broad terrain colours, evaluated on the same world grid as the browser.
+    fn color(
+        &self,
+        at: Vec2,
+        h: f32,
+        slope: f32,
+        edit: f32,
+        paint: &PaintIndex,
+        scorch: &[f32],
+    ) -> [f32; 4] {
+        let smooth = |v: f32, lo: f32, hi: f32| {
+            let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let (x, z) = (at.x, at.y);
+        let noise = (x * 0.11).sin() * (z * 0.13).cos() * 0.5
+            + (x * 0.31 + z * 0.23).sin() * 0.25
+            + (x * 0.047 - z * 0.061).sin() * 0.5;
+        let mut color = self.grass[0].mix(&self.grass[1], (0.5 + noise * 0.5).clamp(0.0, 1.0));
+        color = color.mix(&self.grass[2], smooth(noise, 0.2, 1.0) * 0.45);
+        color = color.mix(&self.grass[3], smooth(h, 10.0, 30.0) * 0.7);
+        if h > 1.5 {
+            let canopy = (x * 0.018 + 1.0).sin() * (z * 0.021).cos() + noise * 0.15;
+            color = color.mix(&self.forest, smooth(canopy, 0.25, 0.7) * 0.35);
+        }
+        color = color.mix(&self.sand, 1.0 - smooth(h, 0.5, 1.7));
+        color = color.mix(&self.wet, (1.0 - smooth(h, -0.4, 0.5)) * 0.9);
+        let rock = (smooth(slope, 0.1, 0.24) + smooth(h, 40.0, 62.0) * 0.5).clamp(0.0, 1.0);
+        color = color.mix(&self.rock[(noise > 0.2) as usize], rock * 0.92);
+        color = color.mix(
+            &self.snow,
+            smooth(h + noise * 6.0 - slope * 30.0, 66.0, 82.0),
+        );
+        for (i, mark) in scorch.chunks_exact(3).enumerate() {
+            let d = at - Vec2::new(mark[0], mark[1]);
+            if d.abs().max_element() > mark[2] {
+                continue;
+            }
+            let edge = mark[2] * (0.8 + 0.2 * (d.y.atan2(d.x) * 5.0 + (i * 3) as f32).sin());
+            let distance = d.length();
+            if distance < edge {
+                color = color.mix(
+                    &self.scorch[(distance >= edge * 0.5) as usize],
+                    ((1.0 - smooth(distance, edge * 0.45, edge)) * 1.3).min(1.0) * 0.92,
+                );
+            }
+        }
+        if edit > 0.04 {
+            color = color.mix(&self.dirt, smooth(edit + noise * 0.25, 0.3, 1.4) * 0.8);
+        }
+        if let Some(painted) = paint
+            .kind_at(at)
+            .and_then(|kind| kind.checked_sub(1))
+            .and_then(|i| self.painted.get(i))
+        {
+            return painted.to_f32_array();
+        }
+        color.to_f32_array()
+    }
+}
+
+const PAINT_CELL: f32 = 32.0;
+
+struct PaintStroke {
+    centre: Vec2,
+    half_size: Vec2,
+    rotation: Vec2,
+    kind: usize,
+}
+
+struct PaintIndex {
+    strokes: Vec<PaintStroke>,
+    cells: HashMap<IVec2, Vec<usize>>,
+}
+
+impl PaintIndex {
+    fn new(raw: &[f32]) -> Self {
+        let mut index = Self {
+            strokes: Vec::with_capacity(raw.len() / 6),
+            cells: HashMap::new(),
+        };
+        for stroke in raw.chunks_exact(6) {
+            let centre = Vec2::new(stroke[0], stroke[1]);
+            let half_size = Vec2::new(stroke[2], stroke[3]);
+            let (sin, cos) = stroke[4].to_radians().sin_cos();
+            let rotation = Vec2::new(cos, sin);
+            let size = if half_size.y <= 0.0 {
+                Vec2::splat(half_size.x)
+            } else {
+                let absolute = rotation.abs();
+                Vec2::new(half_size.dot(absolute), half_size.dot(absolute.yx()))
+            };
+            let min = ((centre - size - Vec2::splat(0.001)) / PAINT_CELL)
+                .floor()
+                .as_ivec2();
+            let max = ((centre + size + Vec2::splat(0.001)) / PAINT_CELL)
+                .floor()
+                .as_ivec2();
+            for z in min.y..=max.y {
+                for x in min.x..=max.x {
+                    index
+                        .cells
+                        .entry(IVec2::new(x, z))
+                        .or_default()
+                        .push(index.strokes.len());
+                }
+            }
+            index.strokes.push(PaintStroke {
+                centre,
+                half_size,
+                rotation,
+                kind: stroke[5] as usize,
+            });
+        }
+        index
+    }
+
+    fn kind_at(&self, point: Vec2) -> Option<usize> {
+        if self.strokes.is_empty() {
+            return None;
+        }
+        let cell = (point / PAINT_CELL).floor().as_ivec2();
+        self.cells.get(&cell)?.iter().rev().find_map(|&id| {
+            let stroke = &self.strokes[id];
+            let delta = point - stroke.centre;
+            let contains = if stroke.half_size.y <= 0.0 {
+                delta.length_squared() <= stroke.half_size.x * stroke.half_size.x
+            } else {
+                let Vec2 { x: cos, y: sin } = stroke.rotation;
+                let u = delta.x * cos + delta.y * sin;
+                let v = -delta.x * sin + delta.y * cos;
+                u.abs() <= stroke.half_size.x && v.abs() <= stroke.half_size.y
+            };
+            contains.then_some(stroke.kind)
+        })
+    }
+}

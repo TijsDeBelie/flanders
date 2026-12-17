@@ -9,7 +9,9 @@ pub mod ai;
 #[cfg(test)]
 mod ai_tests;
 mod bribe;
+mod build_time;
 mod catalog;
+pub use catalog::SITE;
 mod lend;
 mod ledger;
 mod market;
@@ -17,6 +19,7 @@ mod march;
 mod members;
 mod military;
 mod tactics;
+pub use tactics::military_upgrades;
 mod raid_objective;
 #[cfg(test)]
 mod army_tests;
@@ -37,6 +40,7 @@ mod forestry;
 mod plague;
 pub mod radii;
 mod wallnet;
+pub use wallnet::{Door as WallDoor, GATE_HALF, Piece as WallPiece, Seg as WallSegment, link as link_wall_pieces};
 #[cfg(test)]
 mod roadcheck;
 #[cfg(test)]
@@ -59,6 +63,9 @@ mod snapshot_tests;
 mod siege;
 mod terrain;
 mod wilds;
+mod world_math;
+pub use forestry::{BRUSH_MAX as PLANT_BRUSH_MAX, GROW_TICKS as TREE_GROW_TICKS};
+pub use flatten::{FLAT_MAX_H, FLAT_MAX_R, FLAT_MIN_H, FLAT_MIN_R};
 mod realm;
 mod feudal;
 mod crown;
@@ -230,6 +237,7 @@ const EV_RAID_OBJECTIVE: i32 = 28; // a = objective kind, b = 0 lost or 1 + any 
 const EV_LAIR: i32 = 26;   // the army went into a lair: a = place
 const EV_BOSS: i32 = 25;   // a boss fell: a = boss * 16 + name, b = 1
 const EV_MANOR: i32 = 32;  // the manor (manor.rs): a = what (see manor::M_*), b = a number
+const EV_BUILT: i32 = 33;
 /// Causes of death, for the village's ledger.
 pub const DIED_OLD: usize = 0;
 pub const DIED_PLAGUE: usize = 1;
@@ -426,6 +434,7 @@ pub struct World {
     flow: [i32; N_RES],
     meal_credit: i32,             // ration units left over from the last item eaten
     #[serde(skip)] estate: estate::Estate,
+    #[serde(skip)] build_time: build_time::BuildTime,
     #[serde(skip)] emergency_tools: [u64; 2], // sold, next restock tick
     ledger: ledger::Ledger,       // where each resource came from and went to over the last day (derived display data: never read by the rules, never hashed)
     levels: Vec<[f32; 4]>,        // [x, y, radius, height] ground levelled flat (a village site, the banks of a drawbridge)
@@ -506,6 +515,7 @@ pub struct World {
 
 /// Start of every world snapshot: a name and the layout version. Bump the version when a field of the world is added, removed or changes type (a snapshot of another layout is refused).
 const HOMAGE_SNAP_MAGIC: &[u8; 8] = b"FLWORLDN";
+const BUILD_TIME_SNAP_MAGIC: &[u8; 8] = b"FLWORLDO";
 const MANOR_SNAP_MAGIC: &[u8; 8] = b"FLWORLDM";   // + the manor: villeins, demesne, dues, custom, grievances, runaways, the revolt (manor.rs)
 const SIEGE_CROWN_SNAP_MAGIC: &[u8; 8] = b"FLWORLDL";   // + the war with the Crown, the royal city's siege and the weighted soldiers (siege_crown.rs)
 const CROWN_SNAP_MAGIC: &[u8; 8] = b"FLWORLDK";   // + the Crown's dealings with the village (crown.rs)
@@ -552,7 +562,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
         w.crown = crown::Crown { licence: w.crenellated(), ..Default::default() };   // (the stone walls it built under the old rules are licensed)
         w.ruin_extra = vec![RUIN_PLAIN; w.ruins.len()];
         w.wilds = wilds::Wilds::new(w.seed);
-        w.ledger.ensure_kinds(DEFS.len());
+        w.ledger.ensure_kinds(SITE as usize);
         w.moat_water = w.compute_moat_water();
         if !w.restorable() { return None; }
         return Some(w);
@@ -583,6 +593,13 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
     // layout M: a layout L body, then a block with the manor (manor.rs), then that block's length
     let mut manor_state: Option<manor::Manor> = None;
     let mut homage_state: Option<homage::Homage> = None;
+    let mut construction = build_time::BuildTime::default();
+    let (magic, payload) = if magic == BUILD_TIME_SNAP_MAGIC {
+        let (rest, len) = payload.split_at_checked(payload.len().checked_sub(4)?)?;
+        let (body, block) = rest.split_at_checked(rest.len().checked_sub(u32::from_le_bytes(len.try_into().ok()?) as usize)?)?;
+        construction = bincode::deserialize(block).ok()?;
+        (HOMAGE_SNAP_MAGIC as &[u8], body)
+    } else { (magic, payload) };
     let (magic, payload) = if magic == HOMAGE_SNAP_MAGIC {
         let (rest, len) = payload.split_at_checked(payload.len().checked_sub(4)?)?;
         let (body, block) = rest.split_at_checked(rest.len().checked_sub(u32::from_le_bytes(len.try_into().ok()?) as usize)?)?;
@@ -738,20 +755,45 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
         Some(m) => { if m.revolt.is_some() && w.battle.is_none() { return None; } w.manor = m; }
         None => w.manor = manor::Manor::default(),   // (saved before the manor: 70% villeins, no demesne and no dues; the custom is fixed at the next day, as nothing)
     }
+    w.build_time = construction;
     if !w.restorable() { return None; }
-    w.ledger.ensure_kinds(DEFS.len());
+    w.ledger.ensure_kinds(SITE as usize);
     Some(w)
 }
 
 impl World {
+    /// The map seed used by generators alongside this world.
+    pub fn map_seed(&self) -> u64 { self.seed }
+
+    /// What can change a presentation of road geometry or paving, including a resurface.
+    pub fn road_render_revision(&self) -> (u64, u32, u32, u32) {
+        let tiers = self.road_tier.iter().fold(0x811c9dc5u32, |hash, &tier| (hash ^ u32::from(tier)).wrapping_mul(0x01000193));
+        (self.road_sig, self.terrain_ver, self.map_ver, tiers)
+    }
+
+    /// Water pieces and whether each belongs to a carved river rather than a standing moat.
+    pub fn channel_surfaces(&self) -> impl Iterator<Item = ([f32; 4], bool)> + '_ {
+        self.moat_water.iter().copied().zip(self.buildings.iter()
+            .filter(|b| matches!(b.kind, MOAT | RIVER)).map(|b| b.kind == RIVER))
+    }
+
+    /// Natural height and signed river stage at each vertex, before pads and earthworks.
+    pub fn natural_land_region(&self, x0: f32, y0: f32, nx: u32, ny: u32, step: f32) -> Vec<[f32; 2]> {
+        (0..ny).flat_map(|j| (0..nx).map(move |i| {
+            let (height, stage) = terrain::land_ext::<true>(self.seed, &self.sites, x0 + i as f32 * step, y0 + j as f32 * step);
+            [height, stage]
+        })).collect()
+    }
+
     /// After a snapshot is read: every field the rules use as an index (or as a place) holds something they can use, so a corrupt snapshot
     /// is refused instead of restoring a world that panics on its first tick. A shorter list of wild places visited (saved before newer
     /// places were added) is filled up with "not yet", as a replay from the start would have it.
     fn restorable(&mut self) -> bool {
         let fin = |v: f32| v.is_finite();
+        if !self.validate_construction() { return false; }
         if self.buildings.iter().any(|b| b.kind as usize >= DEFS.len() || b.tier > max_tier(b.kind) || !fin(b.x) || !fin(b.y) || !fin(b.hp) || !fin(b.burning) || !fin(b.pad_h)
-            || (DEFS[b.kind as usize].req == 1 && b.aux >= self.deposits.len() as i32)) { return false; }
-        if self.ruins.iter().any(|r| r.iter().any(|v| !v.is_finite()) || r[3] < 0.0 || r[3].fract() != 0.0 || r[3] as usize >= DEFS.len() || r[4] < 0.0 || r[4] > max_tier(r[3] as u8) as f32) { return false; }
+            || (DEFS[b.size_kind() as usize].req == 1 && b.aux >= self.deposits.len() as i32)) { return false; }
+        if self.ruins.iter().any(|r| r.iter().any(|v| !v.is_finite()) || r[3] < 0.0 || r[3].fract() != 0.0 || r[3] as u8 >= SITE || r[4] < 0.0 || r[4] > max_tier(r[3] as u8) as f32) { return false; }
         self.widen_fog();
         if self.explored.len() != (FOG_NX * FOG_NY) as usize { return false; }
         let places = terrain::neutrals(self.seed).len();
@@ -819,6 +861,21 @@ pub fn warm_navigation(seed: u64) { let _ = march::nav_static(seed); }
 /// letting the page breathe in between. Returns the progress, 0..1. The grid it ends with is identical to the one `warm_navigation` builds.
 #[wasm_bindgen]
 pub fn warm_navigation_step(seed: u64, rows: u32) -> f32 { march::nav_build_step(seed, rows) }
+
+/// A native renderer may build this seed-only grid off-thread and install it on the simulation thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct PreparedNavigation(march::NavStatic);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PreparedNavigation {
+    pub fn build(seed: u64) -> Self {
+        Self(march::build_navigation(seed))
+    }
+
+    pub fn install(self) {
+        march::cache_navigation(self.0);
+    }
+}
 
 #[wasm_bindgen]
 pub fn village_sites(seed: u64) -> Vec<f32> { terrain::sites(seed).into_iter().flat_map(|(x, y)| [x, y]).collect() }
@@ -903,6 +960,7 @@ fn b_kind_is_wall_rampart(kind: u8, bit: u8) -> bool { kind == WALL && bit == RA
 /// What demolishing this very building gives back: half its base cost, except for a building on fire (pulling it down still stops the blaze, but the flames have the timber:
 /// it paid back more than the ruin costs to rebuild, audit A5) and a bridge an army built (it cost the army a few planks a span and paid back the full half of a bridge's price).
 fn demolition_refund_of(b: &Building) -> Vec<Amount> {
+    if b.kind == SITE { return DEFS[b.mode as usize].cost.to_vec(); }
     if b.burning > 0.0 || (b.kind == BRIDGE && b.mode == 1) { return vec![]; }
     demolition_refund(b.kind).collect()
 }
@@ -911,7 +969,7 @@ fn demolition_refund_of(b: &Building) -> Vec<Amount> {
 impl World {
     /// The whole state of the village as bytes (the caches are not in it: they are rebuilt on demand). `world_restore` turns it back into the same world, to the last bit.
     pub fn snapshot(&self) -> Vec<u8> {
-        let mut v = HOMAGE_SNAP_MAGIC.to_vec();
+        let mut v = if self.build_time.enabled { BUILD_TIME_SNAP_MAGIC } else { HOMAGE_SNAP_MAGIC }.to_vec();
         let marches: Vec<_> = self.dets.iter().map(march::Det::save_march).collect();
         let battle = self.battle.as_ref();
         let tactical_state = (self, marches, self.military_tech, self.auto_bridge, battle.map(|b| &b.tactics));
@@ -944,6 +1002,11 @@ impl World {
         let n = bincode::serialize(&self.homage).expect("a world can be written");
         v.extend(&n);
         v.extend((n.len() as u32).to_le_bytes());
+        if self.build_time.enabled {
+            let o = bincode::serialize(&self.build_time).expect("construction can be written");
+            v.extend(&o);
+            v.extend((o.len() as u32).to_le_bytes());
+        }
         v
     }
 
@@ -952,7 +1015,7 @@ impl World {
         let mut w = World {
             seed, ox, oy, tick: 0, rng: Rng(seed ^ 0x9E3779B97F4A7C15 ^ ((ox as i64 as u64) << 20) ^ (oy as i64 as u64)),
             buildings: vec![], deposits: terrain::deposits(seed), stock: [0; N_RES], population: 10, sick: 0, children: 3, elders: 0, born: 0, arrived: 0, enlisted: 0, left: 0, died: [0; 5], unburied: 0, buried: 0, graves_used: 0, devotion: 0, old_relations: vec![], opinions: vec![], honour: feudal::HONOUR_START, defied: vec![], wars: vec![], crown: crown::Crown::default(), crown_siege: Default::default(), royal: None, homage: Default::default(), manor: manor::Manor::default(), married: vec![], last_envoy: vec![], market_sold: [0; market::MARKET_GOODS.len()], style: 0, hero: None, defer_roads: false, neutral_done: vec![], explored: vec![0; (FOG_NX * FOG_NY) as usize], choice: None, mood: 0, mood_until: 0, quarantine_until: 0, plague_start: 0, plague_end: 0, plague_camp: None, share_until: 0, caravans: vec![], journeys: vec![], arrivals: vec![], awaiting: vec![], delivered: vec![], treaties: vec![], warm: true, cold_days: 0, eff: 100, eff_first: 100, eff_rest: 100, jobs: 0,
-            events: vec![], sites: terrain::sites(seed), flow: [0; N_RES], meal_credit: 0, emergency_tools: [0; 2], estate: estate::Estate { active: true, ..Default::default() }, ledger: ledger::Ledger::new(DEFS.len()), levels: vec![], flats: vec![], roads: vec![], road_links: vec![], road_tier: vec![], road_conn: vec![], military_tech: 0, auto_bridge: false, rally: [None; 2], vets: [0; NK], train_acc: [0; NK], last_battle_frame: vec![], wilds: wilds::Wilds::default(), realm: realm::Realm::default(),
+            events: vec![], sites: terrain::sites(seed), flow: [0; N_RES], meal_credit: 0, emergency_tools: [0; 2], estate: estate::Estate { active: true, ..Default::default() }, build_time: Default::default(), ledger: ledger::Ledger::new(SITE as usize), levels: vec![], flats: vec![], roads: vec![], road_links: vec![], road_tier: vec![], road_conn: vec![], military_tech: 0, auto_bridge: false, rally: [None; 2], vets: [0; NK], train_acc: [0; NK], last_battle_frame: vec![], wilds: wilds::Wilds::default(), realm: realm::Realm::default(),
             army: [0; NK], queue: [0; NK], train_prog: 0, away: [0; NK], away_to: vec![], battle: None, raid_warning_ticks: 0, raid_warning_angle: 0.0, raid_warning_rf: 0.0, raid_warning_boss: false, raid_warning_name: 0, wildfires: vec![], craters: vec![], scorch: vec![], ruins: vec![], ruin_extra: vec![], shots: vec![], terrain_ver: 0, report: vec![], report_seq: 0, report_bought: false, greed: 0, dets: vec![], next_det: 0, felled: vec![], paints: vec![], paint_ver: 0, planted: vec![], groves: vec![], ov_cache: Default::default(), march_heights: Default::default(), march_routes: Default::default(), mem_cache: Default::default(), deposit_layout: Default::default(), links: vec![], moat_water: vec![], bridges: vec![], db_want: vec![], map_ver: 0, road_sig: 0, net_base: Default::default(), link_stamp: Default::default(), ground_cache: Default::default(), tree_memo: Default::default(), terrain_box: no_box(), terrain_box_n: 0, height_cache: Default::default(), battle_heights: Default::default(),
         };
         w.stock[W as usize] = 160;
@@ -977,9 +1040,11 @@ impl World {
     pub fn restart(&mut self) {
         let style = self.style;
         let active = self.estate.active;
+        let build_time = self.build_time.enabled;
         *self = World::new(self.seed, self.ox, self.oy);
         self.style = style;
         self.estate.active = active;
+        self.build_time.enabled = build_time;
     }
 
     /// Lift the fog in a circle.
@@ -1024,13 +1089,13 @@ impl World {
         let (ox, oy) = (self.ox as f32, self.oy as f32);
         let mut live: Vec<(f32, f32, f32)> = terrain::neutrals(self.seed).iter().enumerate()
             .filter(|(i, n)| n.0 >= 2 && !self.neutral_done.get(*i).copied().unwrap_or(false))
-            .map(|(_, n)| ((n.1 - ox).hypot(n.2 - oy), n.1, n.2)).collect();
+            .map(|(_, n)| (world_math::hypot(n.1 - ox, n.2 - oy), n.1, n.2)).collect();
         if live.is_empty() { return None; }
         live.sort_by(|a, b| a.0.total_cmp(&b.0));
         let k = self.rng.range(live.len().min(3) as u32) as usize;
         let (_, x, y) = live[k];
         self.wilds.raid_from = terrain::neutrals(self.seed).iter().position(|n| n.1 == x && n.2 == y).map_or(-1, |i| i as i32);
-        Some((y - oy).atan2(x - ox))
+        Some(world_math::atan2(y - oy, x - ox))
     }
     /// Raiders can only be seen coming if a watchtower (tower or keep) stands: otherwise there is no warning, they are simply noticed when they reach the fields.
     pub fn raid_spotted(&self) -> bool { self.buildings.iter().any(|b| matches!(b.kind, TOWER | KEEP)) }
@@ -1224,6 +1289,7 @@ impl World {
     }
 
     /// Is a straight leg of a route over dry, ordinary ground (not water and not a drawbridge deck)?
+    #[cfg(test)]
     pub(crate) fn leg_is_dry(&self, a: (f32, f32), b: (f32, f32)) -> bool { self.leg_is_dry_in(&self.decks(), a, b) }
 
     /// `leg_is_dry` against decks already gathered with `decks()`: the road rebuild asks about thousands of legs, and must not walk the whole building list for every sample point.
@@ -1312,6 +1378,9 @@ impl World {
 
     fn river_surface_at(&self, x: f32, y: f32) -> f32 { terrain::river_surface_at(self.seed, &self.sites, x, y) }
 
+    /// Local standing or flowing water height for presentation and camera collision.
+    pub fn walk_water_level(&self, x: f32, y: f32) -> f32 { self.water_surface_at(x, y) }
+
     fn water_surface_at(&self, x: f32, y: f32) -> f32 { self.moat_level_at(x, y).max(self.river_surface_at(x, y)) }
 
     fn river_covers(&self, x: f32, y: f32, ground: f32) -> bool {
@@ -1363,6 +1432,7 @@ impl World {
         self.children = self.children.min(self.population); self.elders = self.elders.min(self.population - self.children);
         let available = self.adults().saturating_sub(self.sick) * 7 / 10;
         let workers = available.saturating_sub(self.fief_workers()) * if self.tick < self.quarantine_until { 7 } else { 10 } / 10;
+        let (workers, crews) = self.reserve_builders(workers);
         self.eff = if self.jobs == 0 { 100 } else { (workers * 100 / self.jobs).min(100) };
         // buildings the player gave a set number of workers are filled first (scaled down together when the hands do not suffice), the rest share what is left:
         // food and wood first, then everything else
@@ -1396,6 +1466,7 @@ impl World {
             left -= r;
         }
         for b in self.buildings.iter_mut() { if left == 0 { break; } let c = beds(b.kind, b.tier); if c > b.residents { b.residents += 1; left -= 1; } }
+        self.assign_builders(crews);
     }
 
     /// Terrain height including graded paths and the levelled pads under buildings.
@@ -1419,8 +1490,8 @@ impl World {
         let mut shore = Vec::new();
         for i in 0..self.buildings.len() {
             let b = &self.buildings[i];
-            if is_edit(b.kind) || b.kind == ROAD || !(DEFS[b.kind as usize].pad || b.kind == DRAWBRIDGE) || (b.x - cx).hypot(b.y - cy) > rr { continue; }
-            if matches!(b.kind, WATERWHEEL | FISHING_HUT | DRAWBRIDGE) { shore.push(i); }
+            if is_edit(b.kind) || b.kind == ROAD || !(DEFS[b.size_kind() as usize].pad || b.kind == DRAWBRIDGE) || (b.x - cx).hypot(b.y - cy) > rr { continue; }
+            if matches!(b.size_kind(), WATERWHEEL | FISHING_HUT | DRAWBRIDGE) { shore.push(i); }
             self.buildings[i].pad_h = h;
         }
         if !shore.is_empty() {
@@ -1529,14 +1600,14 @@ impl World {
             }
         }
         for b in lay.pads {
-            let d = &DEFS[b.kind as usize];
+            let d = &DEFS[b.size_kind() as usize];
             if is_edit(b.kind) { continue; }   // ditches and earthworks were applied above, before roads and pads
             if !d.pad { continue; }
             let r0 = if b.kind == TOWN_HALL && b.tier >= 3 { footprint(TOWN_HALL, 3) } else { pad_inner(d) };
             let r1 = r0 + 3.5;
             let (dx, dy) = (x - b.x, y - b.y);
             // a farm's fields reach far past its circle once it is upgraded (up to 15 from its middle, and to one side): the ground is levelled under all of them, not just the circle
-            if b.kind == FARM && dx.abs() <= FARM_PAD_REACH && dy.abs() <= FARM_PAD_REACH {
+            if b.size_kind() == FARM && dx.abs() <= FARM_PAD_REACH && dy.abs() <= FARM_PAD_REACH {
                 let fd = (pathnet::field_distance(b, x, y) - FARM_YARD).max(0.0);
                 if fd < FARM_PAD_BLEND { h = lerp(h, b.pad_h, 1.0 - smoothstep(FARM_PAD_FLAT, FARM_PAD_BLEND, fd)); }
             }
@@ -1580,10 +1651,10 @@ impl World {
             near(b.x, b.y, bank)
         }).cloned().collect();
         let pads = self.buildings.iter().filter(|b| {
-            let d = &DEFS[b.kind as usize];
+            let d = &DEFS[b.size_kind() as usize];
             if is_edit(b.kind) || !d.pad { return false; }
             let r0 = if b.kind == TOWN_HALL && b.tier >= 3 { footprint(TOWN_HALL, 3) } else { pad_inner(d) };
-            near(b.x, b.y, (r0 + 3.5).max(if b.kind == FARM { FARM_PAD_REACH } else { 0.0 }))
+            near(b.x, b.y, (r0 + 3.5).max(if b.size_kind() == FARM { FARM_PAD_REACH } else { 0.0 }))
         }).cloned().collect();
         (levels, flats, roads, edits, pads, craters)
     }
@@ -1654,10 +1725,10 @@ impl World {
     }
 
     /// `can_place` at a world position (road pieces snapped onto a node are not on the whole-number grid).
-    fn building_blocks_placement(kind: u8, x: f32, y: f32, b: &Building) -> bool {
+    fn building_blocks_placement(kind: u8, x: f32, y: f32, b: &Building, footprint: f32) -> bool {
         if (matches!(kind, DRAWBRIDGE | BRIDGE) && matches!(b.kind, MOAT | RIVER)) || (matches!(kind, MOAT | RIVER) && matches!(b.kind, DRAWBRIDGE | BRIDGE)) { return false; }
         if is_edit(kind) && is_edit(b.kind) && kind != b.kind { return false; }
-        (b.x - x).powi(2) + (b.y - y).powi(2) < (footprint(b.kind, b.tier) + DEFS[kind as usize].r - 0.4).powi(2)
+        (b.x - x).powi(2) + (b.y - y).powi(2) < (footprint + DEFS[kind as usize].r - 0.4).powi(2)
     }
 
     /// World-space [x, y, radius] marks for the objects blocking a placement.
@@ -1665,8 +1736,9 @@ impl World {
         let Some(d) = DEFS.get(kind as usize) else { return vec![] };
         let (x, y) = (self.ox as f32 + dx as f32, self.oy as f32 + dy as f32);
         let mut marks = Vec::new();
-        for b in &self.buildings {
-            if Self::building_blocks_placement(kind, x, y, b) { marks.extend([b.x, b.y, footprint(b.kind, b.tier) + 0.6]); }
+        for (i, b) in self.buildings.iter().enumerate() {
+            let foot = self.placed_foot(i);
+            if Self::building_blocks_placement(kind, x, y, b, foot) { marks.extend([b.x, b.y, foot + 0.6]); }
         }
         if d.req != 1 {
             let clear = if is_edit(kind) { 2.6 } else if matches!(kind, WALL | FENCE | GATE) { 0.6 } else { d.r + 1.6 };
@@ -1717,6 +1789,7 @@ impl World {
 
     fn can_place_skip(&self, kind: u8, x: f32, y: f32, skip: Option<usize>) -> i32 {
         let Some(d) = DEFS.get(kind as usize) else { return -1 };
+        if kind == SITE { return -1; }
         if matches!(kind, PASTURE | PIGSTY | STABLE) && !self.estate.active { return -1; }
         if kind == TOWN_HALL { return -9; }
         let allowed = if matches!(kind, ROAD | BRIDGE | DRAWBRIDGE | MOAT | PORT) {
@@ -1736,7 +1809,9 @@ impl World {
         }
         let others = || self.buildings.iter().enumerate().filter(move |&(i, _)| Some(i) != skip).map(|(_, b)| b);
         if kind == GATE && !others().any(|b| b.kind == WALL && (b.x - x).hypot(b.y - y) <= 9.0) { return -20; }   // a gate only ever stands in a wall
-        if others().any(|b| Self::building_blocks_placement(kind, x, y, b)) { return -3; }
+        if self.buildings.iter().enumerate().any(|(i, b)| Some(i) != skip
+            && Self::building_blocks_placement(kind, x, y, b, self.placed_foot(i))
+        ) { return -3; }
         let fr = d.r * 0.9;
         let pts = [(0.0, 0.0), (fr, 0.0), (-fr, 0.0), (0.0, fr), (0.0, -fr)];
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
@@ -1871,7 +1946,9 @@ impl World {
         let aux = if d.req == 1 { self.nearest_deposit(x, y, d.req_arg, true).map_or(-1, |i| i as i32) } else { earthwork_height };
         let mut status = if d.cycle > 0 { 1 } else { 4 };
         if kind == ROAD { let t = tgts.unwrap_or_else(|| self.road_tgts_near(x, y)); status = if self.road_piece_attached(x, y, &t) { 4 } else { 2 }; self.road_conn.push(roadline::RoadConn { x, y, to: t }); }
-        self.buildings.push(Building { kind, tier: 0, x, y, rot: rot & 7, pad_h, progress: 0, status, aux, staff: 0, residents: 0, hp: battle::max_hp(kind, 0), burning: 0.0, garrison: 0, born: self.tick as u32, opts: 0, fert: FERT_MAX, mode: 0, target: -1, beff: 100 });
+        let building_kind = if self.build_time.enabled && build_time::takes_time(kind) { SITE } else { kind };
+        let mode = if building_kind == SITE { kind } else { 0 };
+        self.buildings.push(Building { kind: building_kind, tier: 0, x, y, rot: rot & 7, pad_h, progress: 0, status, aux, staff: 0, residents: 0, hp: battle::max_hp(building_kind, 0), burning: 0.0, garrison: 0, born: self.tick as u32, opts: 0, fert: FERT_MAX, mode, target: -1, beff: 100 });
         if d.req != 1 { let clear = if is_edit(kind) { 2.6 } else if matches!(kind, WALL | FENCE | GATE) { 0.6 } else { d.r + 1.6 }; self.clear_deposits_within(x, y, clear); }   // the building takes the ore or stone in its way off the land, as it does the trees
         if is_edit(kind) { self.terrain_ver += 1; }   // the ground changed: everything standing on it must be re-fitted
         if kind == DRAWBRIDGE {   // clear a way through the trees on the far side so a path can run out from the gate
@@ -2147,7 +2224,7 @@ impl World {
         if ends.iter().any(|&(x, y)| { let h = self.height_ground(x, y); h < 0.4 || self.ground_is_wet(x, y, h) }) || (ha - hb).abs() > 2.6 { return (-5, snap); }
         let steps = (l / 1.5).ceil() as i32;
         for k in 0..=steps { let t = k as f32 * 1.5 - l / 2.0; let (sx, sy) = (cx + ux * t, cy + uy * t);
-            for b in &self.buildings { if matches!(b.kind, MOAT | RIVER | RAISE | LOWER | ROAD | DRAWBRIDGE) { continue; } let r = if b.kind == BRIDGE { 1.8 } else { DEFS[b.kind as usize].r }; if (b.x - sx).powi(2) + (b.y - sy).powi(2) < (r + 1.6).powi(2) { return (-3, snap); } } }
+            for b in &self.buildings { if matches!(b.kind, MOAT | RIVER | RAISE | LOWER | ROAD | DRAWBRIDGE) { continue; } let r = if b.kind == BRIDGE { 1.8 } else { DEFS[b.size_kind() as usize].r }; if (b.x - sx).powi(2) + (b.y - sy).powi(2) < (r + 1.6).powi(2) { return (-3, snap); } } }
         if !self.can_afford(&Self::bridge_cost(span)) { return (-6, snap); }
         (0, snap)
     }
@@ -2222,31 +2299,41 @@ impl World {
         if new <= old { return vec![]; }
         self.buildings.iter().enumerate().filter(|(i, o)| {
             if *i == idx as usize || matches!(o.kind, MOAT | RIVER | RAISE | LOWER | ROAD | DRAWBRIDGE | BRIDGE) { return false; }
-            let d2 = (o.x - b.x).powi(2) + (o.y - b.y).powi(2); let r = footprint(o.kind, o.tier);
+            let d2 = (o.x - b.x).powi(2) + (o.y - b.y).powi(2); let r = self.placed_foot(*i);
             d2 < (r + new - 0.4).powi(2) && d2 >= (r + old - 0.4).powi(2)
         }).map(|(i, _)| i as u32).collect()
     }
 
     pub fn upgrade(&mut self, idx: u32) -> i32 {
         let Some(b) = self.buildings.get(idx as usize) else { return -1 };
-        if b.tier >= max_tier(b.kind) { return -10; }
+        if b.tier >= max_tier(b.kind) || self.build_time.upgrades.iter().any(|work| work.building == idx as usize) { return -10; }
         if self.battle.is_some() { return -104; }   // an upgrade is no repair: never in the middle of a fight (audit A1.5)
         if b.burning > 0.0 { return -14; }   // nor a fire brigade: Repair refuses a burning building too
-        let frac = (b.hp / battle::max_hp(b.kind, b.tier).max(1.0)).clamp(0.0, 1.0);   // a damaged building stays as damaged, in proportion
         if !self.upgrade_blockers(idx).is_empty() { return -3; }   // the bigger building would run into its neighbours: they must be demolished first
         if b.kind == HOUSE && !self.needs_met(b.tier + 1) { return -31; }   // a better house wants more of the village (see realm.rs)
         let cost = upgrade_cost_for(b.kind, b.tier + 1);
+        let scheduled = self.build_time.enabled && build_time::takes_time(b.kind);
         if cost.iter().any(|&(r, n)| self.stock[r as usize] < n) { return -6; }
         for &(r, n) in &cost { self.stock[r as usize] -= n; }
-        self.buildings[idx as usize].tier += 1;
-        let (k, t) = (self.buildings[idx as usize].kind, self.buildings[idx as usize].tier);
-        self.buildings[idx as usize].hp = battle::max_hp(k, t) * frac;
-        // a bigger building clears the trees that stand in the room it now takes (the felled ring is drawn as cleared ground and the woodcutters no longer count those trees)
-        let (bx, by, fp) = (self.buildings[idx as usize].x, self.buildings[idx as usize].y, footprint(k, t));
-        if fp > footprint(k, t - 1) { self.felled.push([bx, by, fp + 2.0]); self.map_ver += 1; if DEFS[k as usize].req != 1 { self.clear_deposits_within(bx, by, fp + 1.0); } }
-        if k == FARM { self.terrain_ver += 1; }   // a bigger farm works more fields: the ground is levelled under them too, so everything standing near must be fitted to it again
+        if scheduled {
+            self.build_time.upgrades.push(build_time::UpgradeWork { building: idx as usize, done: 0, workers: 0 });
+        } else {
+            self.finish_upgrade(idx as usize);
+        }
         self.after_change();
         0
+    }
+
+    fn finish_upgrade(&mut self, index: usize) {
+        let b = &mut self.buildings[index];
+        let frac = (b.hp / battle::max_hp(b.kind, b.tier).max(1.0)).clamp(0.0, 1.0);
+        b.tier += 1;
+        let (k, t, bx, by) = (b.kind, b.tier, b.x, b.y);
+        b.hp = battle::max_hp(k, t) * frac;
+        // a bigger building clears the trees that stand in the room it now takes (the felled ring is drawn as cleared ground and the woodcutters no longer count those trees)
+        let fp = footprint(k, t);
+        if fp > footprint(k, t - 1) { self.felled.push([bx, by, fp + 2.0]); self.map_ver += 1; if DEFS[k as usize].req != 1 { self.clear_deposits_within(bx, by, fp + 1.0); } }
+        if k == FARM { self.terrain_ver += 1; }   // a bigger farm works more fields: the ground is levelled under them too, so everything standing near must be fitted to it again
     }
 
     /// Upgrade several buildings in the order given: what `upgrade` returns for each. The roads are worked out once at the end instead of after every one, which keeps upgrading a whole
@@ -2302,7 +2389,7 @@ impl World {
 
     /// Switch one optional design upgrade of a building on (or off again, without refund). 0 ok, -1 invalid, -6 cannot afford, -10 not available yet (needs a better tier).
     /// Is a mine or quarry working this deposit? Such a deposit is never cleared away by a building.
-    fn deposit_in_use(&self, i: usize) -> bool { self.buildings.iter().any(|b| b.aux == i as i32 && DEFS[b.kind as usize].req == 1) }
+    fn deposit_in_use(&self, i: usize) -> bool { self.buildings.iter().any(|b| b.aux == i as i32 && DEFS[b.size_kind() as usize].req == 1) }
     /// Take every deposit within `r` of (x, y) off the land (not one a mine works): a building going up or growing clears the stone and ore in its way, as it clears the trees.
     fn clear_deposits_within(&mut self, x: f32, y: f32, r: f32) {
         let gone: Vec<usize> = (0..self.deposits.len()).filter(|&i| { let d = &self.deposits[i]; d.max > 0 && (d.x - x).hypot(d.y - y) < r && !self.deposit_in_use(i) }).collect();
@@ -2316,7 +2403,7 @@ impl World {
         let Some(d) = self.deposits.get(i as usize).copied() else { return -1 };
         if d.max == 0 { return -3; }
         if !self.in_territory(d.x, d.y) { return -2; }
-        if self.buildings.iter().any(|b| b.aux == i as i32 && DEFS[b.kind as usize].req == 1) { return -4; }
+        if self.deposit_in_use(i as usize) { return -4; }
         if self.stock[W as usize] < 40 || self.stock[TL as usize] < 10 { return -6; }
         self.stock[W as usize] -= 40; self.stock[TL as usize] -= 10;
         let dep = &mut self.deposits[i as usize]; dep.rem = 0; dep.max = 0; dep.asleep = false;
@@ -2376,11 +2463,14 @@ impl World {
         match self.buildings.get(idx as usize) {
             Some(b) if b.kind != TOWN_HALL => {
                 let cap = self.storage_cap();   // (a refund fills the stores up to what they hold, like any income: audit A1.10)
-                for (r, n) in demolition_refund_of(b) { self.stock[r as usize] = Self::add_capped(self.stock[r as usize], n, cap); }
+                for (r, n) in demolition_refund_of(b) {
+                    let stored = &mut self.stock[r as usize];
+                    *stored = if b.kind == SITE { stored.saturating_add(n) } else { Self::add_capped(*stored, n, cap) };
+                }
                 let (back, crossbows) = (b.garrison as u32, b.kind == WALL);
                 let was_edit = is_edit(b.kind);
                 self.stand_down(back, crossbows);
-                self.buildings.remove(idx as usize);
+                self.remove_building(idx as usize);
                 if was_edit { self.terrain_ver += 1; }
                 self.after_change();
                 true
@@ -2399,6 +2489,7 @@ impl World {
         let cap = self.storage_cap();
 
         self.staffing();
+        self.advance_build_work();
 
         // production
         let reach = self.road_reach();   // which buildings the roads join to the castle: a workplace with no road to it works at half pace (see roadnet.rs)
@@ -3033,7 +3124,7 @@ impl World {
         // What changed is in the village (a building, a road, a ditch): only the stretch of each path from the gate out past the last building is worked out again, and
         // the rest, out in the open land, is kept. Working out the whole way to a far village each time took about a second for every building put up.
         let (hx, hy) = (self.buildings[0].x, self.buildings[0].y);
-        let reach = self.buildings.iter().map(|b| (b.x - hx).hypot(b.y - hy) + footprint(b.kind, b.tier)).fold(0.0f32, f32::max) + 30.0;
+        let reach = self.buildings.iter().map(|b| (b.x - hx).hypot(b.y - hy) + b.foot()).fold(0.0f32, f32::max) + 30.0;
         let fresh: Vec<Vec<(f32, f32)>> = old.iter().map(|pl| {
             let Some(&(tx, ty)) = pl.last() else { return pl.clone() };
             let full = || self.link_route(tx, ty).unwrap_or_else(|_| pl.clone());
@@ -3149,6 +3240,13 @@ impl World {
         }
         0
     }
+
+    /// The bridge's effective position, including automatic changes during a raid.
+    pub fn drawbridge_raised(&self, idx: u32) -> Option<bool> {
+        let bridge = self.buildings.get(idx as usize)?;
+        (bridge.kind == DRAWBRIDGE).then(|| self.drawn_up(bridge))
+    }
+
     /// A drawbridge's own states (`status`): 4 lowered, 5 drawn up by hand (`progress` counts down the seconds an army may not lower it), 6 lowered for an army (was drawn up), 7 lowered for an
     /// army during a battle (was lowered: every drawbridge counts as drawn up while a battle is on). `progress` of a lent one counts the seconds nobody has needed it.
     pub(crate) fn db_lent(b: &Building) -> bool { b.kind == DRAWBRIDGE && matches!(b.status, DB_LENT | DB_LENT_FIGHT) }
@@ -3504,7 +3602,7 @@ impl World {
     /// Burning things: [kind (0 building, 1 forest fire), x, y, radius] (stride 4).
     pub fn fires_flat(&self) -> Vec<f32> {
         let mut v: Vec<f32> = vec![];
-        for b in &self.buildings { if b.burning > 0.0 { v.extend_from_slice(&[0.0, b.x, b.y, DEFS[b.kind as usize].r]); } }
+        for b in &self.buildings { if b.burning > 0.0 { v.extend_from_slice(&[0.0, b.x, b.y, DEFS[b.size_kind() as usize].r]); } }
         for w in &self.wildfires { v.extend_from_slice(&[1.0, w.x, w.y, w.r]); }
         v
     }
@@ -3559,7 +3657,7 @@ impl World {
                 self.wildfires.clear(); true
             }
             8 => {   // reset the terrain: remove rivers, moats and earthworks, fill the craters and clear the scorch marks
-                self.buildings.retain(|b| !is_edit(b.kind));
+                self.retain_buildings(|b| !is_edit(b.kind));
                 self.craters.clear(); self.scorch.clear(); self.ruins.clear(); self.ruin_extra.clear(); self.levels.clear(); self.flats.clear(); self.terrain_ver += 1; self.map_ver += 1;
                 self.after_change(); true
             }
@@ -3712,6 +3810,7 @@ impl World {
         let mut v = vec![d.x, d.y, 0.0]; for w in d.path.iter().skip(d.wi) { v.extend_from_slice(&[w.x, w.y, w.mode as f32]); } v
     }
     pub fn map_version(&self) -> u32 { self.map_ver }
+
     /// Choose what a farm does with its field: 0 always sow, 1 let it lie fallow, 2 rotate (rest when the soil is worn, sow again when it is restored). 0 ok, -1 not a farm, -2 bad mode.
     pub fn set_field_mode(&mut self, idx: u32, mode: u8) -> i32 {
         let Some(b) = self.buildings.get_mut(idx as usize) else { return -1 };
@@ -3997,11 +4096,15 @@ impl World {
                 if self.emergency_tools[0] > 0 { mix(2); mix(self.emergency_tools[0]); mix(self.emergency_tools[1]); }
             }),
             part(&|mix| {   // buildings: what stands, where, how built and how hurt
+                if self.build_time.enabled {
+                    mix(0x6275_696c_64);
+                    for upgrade in &self.build_time.upgrades { mix(upgrade.building as u64); mix(upgrade.done as u64); }
+                }
                 for b in &self.buildings {
                     mix(b.kind as u64); mix(b.tier as u64); mix(b.x.to_bits() as u64); mix(b.y.to_bits() as u64);
                     mix(b.rot as u64); mix(b.progress as u64); mix(b.pad_h.to_bits() as u64); mix(b.garrison as u64); mix(b.born as u64); mix(b.opts as u64); mix(b.fert as u64); mix(b.mode as u64); mix(b.target as i64 as u64);
                     if matches!(b.kind, DRAWBRIDGE | GATE) { mix(b.status as u64); }
-                    if matches!(b.kind, RAISE | LOWER | FORESTER) && b.aux >= 0 { mix(b.aux as u64); }
+                    if matches!(b.kind, RAISE | LOWER | FORESTER | SITE) && b.aux >= 0 { mix(b.aux as u64); }
                 }
                 for b in &self.buildings { mix(b.hp.to_bits() as u64); mix(b.burning.to_bits() as u64); }
                 for c in &self.road_conn { mix(c.x.to_bits() as u64); mix(c.y.to_bits() as u64); for t in &c.to { mix(t.x.to_bits() as u64); mix(t.y.to_bits() as u64); mix(t.k as u64); } }   // how the roads the player laid are joined

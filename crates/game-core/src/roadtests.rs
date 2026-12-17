@@ -412,8 +412,8 @@ fn the_drawn_lines_change_the_moment_a_road_is_laid_or_taken_away() {
 
 // ---------- anchor nodes: every building has one, the passages have two ----------
 
-/// The kinds that have no node by design: edit pieces, the walls and fences (a wall is a line, a road runs up to its gate), and the road piece itself.
-fn nodeless(kind: u8) -> bool { matches!(kind, WALL | FENCE | MOAT | RIVER | RAISE | LOWER | ROAD) }
+/// Edit pieces, walls, fences, road pieces and unfinished sites have no building node.
+fn nodeless(kind: u8) -> bool { matches!(kind, WALL | FENCE | MOAT | RIVER | RAISE | LOWER | ROAD | SITE) }
 
 /// A bridge of length 24 at 30 degrees, as `place_bridge` stores it.
 fn bridge_b(x: f32, y: f32) -> Building { let mut b = bld(BRIDGE, 0, 0, x, y); b.aux = 30 + 360 * 240; b }
@@ -431,7 +431,7 @@ fn every_kind_has_a_node_except_walls_fences_and_edit_pieces() {
             if is_passage(kind) { assert!(n >= 2, "{} tier {tier} rot {rot}: a passage has two nodes, found {n}", DEFS[kind as usize].name); }
         } } }
     }
-    assert_eq!(without.len(), 7, "nodeless kinds: {without:?}");
+    assert_eq!(without.len(), 8, "nodeless kinds: {without:?}");
 }
 
 /// The two nodes of a passage lie on its axis, one at each end, either side of the middle and well apart, turning with the building.

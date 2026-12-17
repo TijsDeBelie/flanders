@@ -1,0 +1,2336 @@
+//! Articulated people, as the browser's `Crowd` (render/crowd.ts): a figure is a root entity with
+//! a joint hierarchy under it (pelvis and thighs, shins; torso, head and hat; upper arms,
+//! forearms, the tool in the right hand and a shield on the left; a horse under a rider). Every
+//! frame the villagers and the soldiers hand the plugin a list of [`Draw`]s; each is shown by
+//! one pooled figure, whose joints are turned by the same gait and poses as the browser's, so feet
+//! never slide and fast walkers take longer strides. Bevy batches the parts that share a mesh and
+//! a material into one draw.
+//!
+//! Clothes, hose, leather and iron have their own surfaces. Low and Medium weave a small cloth
+//! texture into the clothes, as the browser's 'linen'. High and Ultra use Poly Haven's CC0
+//! photo-scanned linen, wool, leather and metal (`web/tools/bevy-textures.mjs` puts them in
+//! `assets/textures/figure-*`): albedo, normal and occlusion/roughness/metal maps. Each albedo is
+//! turned to a neutral grey on average first, so it adds the weave and wear while each person
+//! keeps the colours they wear.
+
+use std::collections::HashMap;
+
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    light::NotShadowCaster,
+    math::Affine2,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
+
+use crate::{
+    building_textures::{Kind, mipmapped_at},
+    character_art::{self, Actor, CharacterArt, Fabric, MotionMaterial},
+    graphics::Quality,
+    pbr_textures::{AssetDirectory, mean_linear, recolour},
+    scene::Graphics,
+};
+
+const TORSO_ROUND: f32 = 1.0;
+const WOOD: u32 = 0x6b4a2e;
+const IRON: u32 = 0xaab0b8;
+const DARK: u32 = 0x3a3a40;
+const LEATHER: u32 = 0x5a3b22;
+const HORSE_COAT: u32 = 0x896044;
+const HORSE_HIP: f32 = 0.83;
+/// Where a horse's legs hang from its body (x, z), and each gait's phase per leg.
+const HORSE_LEGS: [(f32, f32); 4] = [(0.16, 0.45), (-0.16, 0.45), (0.16, -0.45), (-0.16, -0.45)];
+const GALLOP: [f32; 4] = [0.0, 0.25, 2.3, 2.55];
+const TROT: [f32; 4] = [0.0, std::f32::consts::PI, std::f32::consts::PI, 0.0];
+const WALK: [f32; 4] = [
+    0.0,
+    std::f32::consts::PI,
+    std::f32::consts::FRAC_PI_2,
+    std::f32::consts::PI * 1.5,
+];
+
+pub(crate) mod hat {
+    pub const STRAW: u8 = 0;
+    pub const HOOD: u8 = 1;
+    pub const CAP: u8 = 2;
+    pub const HELM: u8 = 3;
+    pub const KETTLE: u8 = 4;
+    pub const GREAT: u8 = 5;
+    pub const COIF: u8 = 6;
+    pub const BANDIT: u8 = 7;
+}
+
+pub(crate) mod tool {
+    pub const AXE: u8 = 1;
+    pub const PICK: u8 = 2;
+    pub const HAMMER: u8 = 3;
+    pub const FORK: u8 = 4;
+    pub const SPEAR: u8 = 5;
+    pub const BOW: u8 = 6;
+    pub const SWORD: u8 = 7;
+    pub const STAFF: u8 = 8;
+    pub const BUCKET: u8 = 10;
+    pub const CLUB: u8 = 11;
+    pub const HOE: u8 = 12;
+    pub const CROSSBOW: u8 = 13;
+    pub const SACK: u8 = 14;
+    pub const LOG: u8 = 15;
+    pub const BASKET: u8 = 16;
+
+    pub fn carried(tool: u8) -> bool {
+        matches!(tool, BUCKET | SACK | LOG | BASKET)
+    }
+}
+
+const TOOL_ROT: [f32; 14] = [
+    0.0, -0.2, -0.2, -0.3, -0.1, -0.15, 0.0, -0.9, -0.1, -0.2, 0.0, -0.3, 0.0, 0.0,
+];
+
+/// What each hat is made of (straw, hood, feathered cap, helmet, kettle hat, great helm, coif,
+/// skullcap).
+const HAT_SURFACES: [Surface; 8] = [
+    Surface::Plain,
+    Surface::Wool,
+    Surface::Wool,
+    Surface::Iron,
+    Surface::Iron,
+    Surface::Iron,
+    Surface::Linen,
+    Surface::Wool,
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Pose {
+    #[default]
+    Idle,
+    Walk,
+    Work,
+    Fight,
+}
+
+/// One person to show this frame, in scene coordinates.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Draw {
+    pub at: Vec3,
+    pub yaw: f32,
+    pub pose: Pose,
+    /// Walking: the gait angle (advances with the distance walked); otherwise a clock in seconds.
+    pub phase: f32,
+    pub speed: f32,
+    pub look: Look,
+    pub scale: f32,
+    /// 0..1 of a swing still to come (a blow struck, a bucket thrown), or none.
+    pub swing: Option<f32>,
+}
+
+/// What a person wears and carries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Look {
+    pub body: u32,
+    pub legs: u32,
+    pub skin: u32,
+    pub hat: Option<u8>,
+    /// 0 for empty hands.
+    pub tool: u8,
+    pub dress: bool,
+    /// Mail or plate: the body and arms are iron.
+    pub armor: bool,
+    /// A shield on the left arm: round (0) or kite (1), and its colour.
+    pub shield: Option<(u8, u32)>,
+    /// Riding a horse.
+    pub mounted: bool,
+    /// Only the horse (with `mounted`): a pack or cart horse led by nobody on its back.
+    pub riderless: bool,
+    /// The horse's coat, or 0 for the usual bay.
+    pub coat: u32,
+}
+
+/// The people to draw this frame, filled by whoever moves them (villagers.rs and the soldiers
+/// in session.rs).
+#[derive(Resource, Default)]
+pub(crate) struct Crowd {
+    pub people: Vec<Draw>,
+}
+
+/// The systems that fill the crowd each frame run in this set; the figures are posed after it.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FillCrowd;
+
+pub(crate) struct FigurePlugin;
+
+impl Plugin for FigurePlugin {
+    fn build(&self, app: &mut App) {
+        character_art::register(app);
+        app.init_resource::<Crowd>()
+            .init_resource::<FigureTextures>()
+            .init_resource::<CharacterArt>()
+            .add_systems(Startup, (prepare, load_photos, character_art::load))
+            .add_systems(Update, character_art::prepare)
+            .add_systems(First, |mut crowd: ResMut<Crowd>| crowd.people.clear())
+            .add_systems(
+                PostUpdate,
+                (texture_figures, pose)
+                    .chain()
+                    .before(bevy::app::AnimationSystems)
+                    .before(TransformSystems::Propagate),
+            )
+            .add_systems(
+                PostUpdate,
+                fit_feet
+                    .after(bevy::app::AnimationSystems)
+                    .before(TransformSystems::Propagate),
+            );
+    }
+}
+
+// ---- surfaces ---------------------------------------------------------------------------------
+
+/// What a part is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Surface {
+    /// Skin, straw and wood: vertex colours only.
+    Plain,
+    Linen,
+    Wool,
+    Leather,
+    Iron,
+}
+
+impl Surface {
+    /// Its photo set (High and Ultra), in the order of `PHOTO_SETS`.
+    fn photo(self) -> Option<usize> {
+        match self {
+            Surface::Plain => None,
+            Surface::Linen => Some(0),
+            Surface::Wool => Some(1),
+            Surface::Leather => Some(2),
+            Surface::Iron => Some(3),
+        }
+    }
+    /// How many times its texture repeats over a metre of the figure.
+    fn repeats(self) -> f32 {
+        match self {
+            Surface::Plain => 1.0,
+            Surface::Linen => 2.2,
+            Surface::Wool => 1.6,
+            Surface::Leather => 1.2,
+            Surface::Iron => 1.0,
+        }
+    }
+}
+
+pub(crate) const PHOTO_SETS: [&str; 4] = [
+    "figure-linen",
+    "figure-wool",
+    "figure-leather",
+    "figure-iron",
+];
+
+/// The average brightness (linear) the textures are brought to; the colours are raised by as
+/// much, so a textured part keeps its colour on average.
+const MEAN: f32 = 0.6;
+
+#[derive(Resource, Default)]
+struct FigureTextures {
+    /// A small woven texture for the clothes on Low and Medium.
+    weave: Option<Handle<Image>>,
+    /// The photo sets as loaded (albedo, normal, arm), if they are on disk.
+    sources: Option<Vec<[Handle<Image>; 3]>>,
+    /// The processed photo sets by edge length.
+    ready: HashMap<u32, Vec<[Handle<Image>; 3]>>,
+    /// What the materials use now: the edge length of the photo sets, or none for the weave.
+    applied: Option<Option<u32>>,
+}
+
+fn load_photos(
+    server: Res<AssetServer>,
+    directory: Option<Res<AssetDirectory>>,
+    graphics: Res<Graphics>,
+    mut textures: ResMut<FigureTextures>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    textures.weave = Some(images.add(weave()));
+    let Some(directory) = directory else { return };
+    if graphics.software {
+        return;
+    }
+    let maps = ["albedo", "normal", "arm"];
+    let found = PHOTO_SETS.iter().all(|set| {
+        maps.iter().all(|map| {
+            directory
+                .0
+                .join("textures")
+                .join(set)
+                .join(format!("{map}.jpg"))
+                .is_file()
+        })
+    });
+    if !found {
+        return;
+    }
+    textures.sources = Some(
+        PHOTO_SETS
+            .iter()
+            .map(|set| {
+                maps.map(|map| {
+                    let srgb = map == "albedo";
+                    server
+                        .load_builder()
+                        .with_settings(move |settings: &mut ImageLoaderSettings| {
+                            settings.is_srgb = srgb;
+                            settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                        })
+                        .load(format!("textures/{set}/{map}.jpg"))
+                })
+            })
+            .collect(),
+    );
+}
+
+fn repeating(image: &mut Image) {
+    let mut sampler = ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    };
+    sampler.set_anisotropic_filter(16);
+    image.sampler = ImageSampler::Descriptor(sampler);
+}
+
+/// A plain weave of coarse thread, 64 pixels square (eight threads each way), its brightness
+/// `MEAN` on average.
+fn weave() -> Image {
+    const SIZE: usize = 64;
+    let mut values = vec![0.0f32; SIZE * SIZE];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (cx, cy) = (x / 8, y / 8);
+            let (fx, fy) = ((x % 8) as f32 + 0.5, (y % 8) as f32 + 0.5);
+            // which thread is on top here: warp and weft take turns
+            let warp = (cx + cy) % 2 == 0;
+            let across = if warp { fx } else { fy } / 8.0;
+            let along = if warp { fy } else { fx } / 8.0;
+            let thread = (std::f32::consts::PI * across).sin();
+            let dip = 0.82 + 0.18 * (std::f32::consts::PI * along).sin();
+            let noise = ((x as f32 * 12.9898 + y as f32 * 78.233).sin() * 43758.547).fract() * 0.08;
+            values[y * SIZE + x] = 0.35 + 0.55 * thread * dip + noise;
+        }
+    }
+    let mean = values.iter().sum::<f32>() / values.len() as f32;
+    let data: Vec<u8> = values
+        .iter()
+        .flat_map(|v| {
+            let c = Color::LinearRgba(LinearRgba::gray((v * MEAN / mean).min(1.0))).to_srgba();
+            let g = (c.red * 255.0).round() as u8;
+            [g, g, g, 255]
+        })
+        .collect();
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE as u32,
+            height: SIZE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mipmapped_at(&mut image, Kind::Colour, SIZE as u32);
+    repeating(&mut image);
+    image
+}
+
+/// The edge length of the photo sets for a preset, or none for the woven look.
+fn photo_size(quality: Quality, graphics: &Graphics) -> Option<u32> {
+    match quality {
+        _ if graphics.software => None,
+        Quality::High => Some(512),
+        Quality::Ultra => Some(1024),
+        Quality::Low | Quality::Medium => None,
+    }
+}
+
+/// The textures a material is made with now.
+#[derive(Clone, Default)]
+struct InUse {
+    weave: Option<Handle<Image>>,
+    photos: Option<Vec<[Handle<Image>; 3]>>,
+}
+
+fn material(hex: u32, surface: Surface, textures: &InUse) -> StandardMaterial {
+    let colour = rgb(hex).to_linear();
+    let mut m = StandardMaterial {
+        base_color: Color::LinearRgba(colour),
+        perceptual_roughness: 0.85,
+        metallic: 0.05,
+        reflectance: 0.3,
+        uv_transform: Affine2::from_scale(Vec2::splat(surface.repeats())),
+        ..default()
+    };
+    if surface == Surface::Iron {
+        m.metallic = 0.6;
+        m.perceptual_roughness = 0.45;
+        m.reflectance = 0.5;
+    }
+    if surface == Surface::Leather {
+        m.perceptual_roughness = 0.7;
+    }
+    let raised = |c: LinearRgba| {
+        Color::LinearRgba(LinearRgba::rgb(c.red / MEAN, c.green / MEAN, c.blue / MEAN))
+    };
+    if let (Some(set), Some(photos)) = (surface.photo(), textures.photos.as_ref()) {
+        let [albedo, normal, arm] = photos[set].clone();
+        m.base_color = raised(colour);
+        m.base_color_texture = Some(albedo);
+        m.normal_map_texture = Some(normal);
+        m.metallic_roughness_texture = Some(arm.clone());
+        m.occlusion_texture = Some(arm);
+        m.perceptual_roughness = 1.0;
+        m.metallic = if surface == Surface::Iron { 1.0 } else { 0.0 };
+    } else if matches!(surface, Surface::Linen | Surface::Wool)
+        && let Some(weave) = &textures.weave
+    {
+        m.base_color = raised(colour);
+        m.base_color_texture = Some(weave.clone());
+        if surface == Surface::Wool {
+            m.uv_transform = Affine2::from_scale(Vec2::splat(surface.repeats() * 2.5));
+        } else {
+            m.uv_transform = Affine2::from_scale(Vec2::splat(surface.repeats() * 3.0));
+        }
+    }
+    m
+}
+
+/// Brings the photo sets to the preset's size when they are loaded, and gives every figure
+/// material the textures of the preset.
+fn texture_figures(
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    mut textures: ResMut<FigureTextures>,
+    parts: Option<ResMut<Parts>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(mut parts) = parts else { return };
+    let size = photo_size(*quality, &graphics);
+    if let (Some(size), Some(sources)) = (size, textures.sources.clone())
+        && !textures.ready.contains_key(&size)
+    {
+        let loaded: Option<Vec<[Image; 3]>> = sources
+            .iter()
+            .map(|set| {
+                Some([
+                    images.get(&set[0])?.clone(),
+                    images.get(&set[1])?.clone(),
+                    images.get(&set[2])?.clone(),
+                ])
+            })
+            .collect();
+        if let Some(loaded) = loaded {
+            let mut processed = Vec::new();
+            for [mut albedo, mut normal, mut arm] in loaded {
+                if let Some(mean) = mean_linear(&albedo) {
+                    recolour(&mut albedo, Vec3::splat(MEAN) / mean.max(Vec3::splat(1e-4)));
+                }
+                let mut ok = true;
+                for (image, kind) in [
+                    (&mut albedo, Kind::Colour),
+                    (&mut normal, Kind::Normal),
+                    (&mut arm, Kind::Data),
+                ] {
+                    ok &= mipmapped_at(image, kind, size);
+                    repeating(image);
+                    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                }
+                if !ok {
+                    warn!("Could not prepare the figures' photo textures");
+                    textures.sources = None;
+                    return;
+                }
+                processed.push([images.add(albedo), images.add(normal), images.add(arm)]);
+            }
+            info!("Prepared the figures' photo textures at {size} pixels");
+            textures.ready.insert(size, processed);
+        }
+    }
+    let using = size.filter(|s| textures.ready.contains_key(s));
+    if textures.applied == Some(using) && parts.using.weave.is_some() {
+        return;
+    }
+    textures.applied = Some(using);
+    parts.using = InUse {
+        weave: textures.weave.clone(),
+        photos: using.and_then(|s| textures.ready.get(&s).cloned()),
+    };
+    let using = parts.using.clone();
+    for (&(hex, surface), handle) in &parts.materials {
+        if let Some(mut m) = materials.get_mut(handle) {
+            *m = material(hex, surface, &using);
+        }
+    }
+}
+
+// ---- the parts --------------------------------------------------------------------------------
+
+#[derive(Resource)]
+pub(crate) struct Parts {
+    torso: Handle<Mesh>,
+    tabard: Handle<Mesh>,
+    bucket_water: Handle<Mesh>,
+    head: Handle<Mesh>,
+    thigh: Handle<Mesh>,
+    shin: Handle<Mesh>,
+    upper_arm: Handle<Mesh>,
+    fore: Handle<Mesh>,
+    dress: Handle<Mesh>,
+    horse: Handle<Mesh>,
+    horse_leg: Handle<Mesh>,
+    hats: Vec<Handle<Mesh>>,
+    tools: Vec<Handle<Mesh>>,
+    shields: Vec<Handle<Mesh>>,
+    materials: HashMap<(u32, Surface), Handle<StandardMaterial>>,
+    using: InUse,
+}
+
+impl Parts {
+    pub(crate) fn dress_body(
+        &mut self,
+        commands: &mut Commands,
+        materials: &mut Assets<StandardMaterial>,
+        actor: &Actor,
+        look: &Look,
+    ) {
+        for &(entity, fabric) in &actor.parts {
+            let (tint, surface) = skin_tint(fabric, look);
+            commands
+                .entity(entity)
+                .insert(MeshMaterial3d(self.material(materials, tint, surface)));
+        }
+    }
+
+    fn material(
+        &mut self,
+        materials: &mut Assets<StandardMaterial>,
+        hex: u32,
+        surface: Surface,
+    ) -> Handle<StandardMaterial> {
+        let using = &self.using;
+        self.materials
+            .entry((hex, surface))
+            .or_insert_with(|| materials.add(material(hex, surface, using)))
+            .clone()
+    }
+}
+
+fn rgb(hex: u32) -> Color {
+    Color::srgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// The entities of one pooled figure.
+#[derive(Component)]
+pub(crate) struct Figure {
+    look: Option<Look>,
+    actor: Option<Actor>,
+    mounted_actor: Option<Actor>,
+    pelvis: Entity,
+    torso: Entity,
+    head: Entity,
+    hat: Entity,
+    dress: Entity,
+    thigh: [Entity; 2],
+    shin: [Entity; 2],
+    arm: [Entity; 2],
+    fore: [Entity; 2],
+    tool: Entity,
+    bucket_water: Entity,
+    shield: Entity,
+    horse: Entity,
+    horse_legs: [Entity; 4],
+}
+
+fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+    let tabard = meshes.add(Rectangle::new(0.37, 0.78));
+    let mut add = |g: Geo| meshes.add(g.mesh());
+    let hats = hats().into_iter().map(&mut add).collect();
+    let tools = tools().into_iter().map(&mut add).collect();
+    let shields = shields().into_iter().map(&mut add).collect();
+    commands.insert_resource(Parts {
+        torso: add(torso()),
+        tabard,
+        bucket_water: add(Geo::cylinder(0.13, 0.13, 0.015, 12, 0x4a8ac8)),
+        head: add(head()),
+        thigh: add(limb(&[
+            (0.069, -0.41),
+            (0.077, -0.32),
+            (0.091, -0.15),
+            (0.093, 0.01),
+        ])),
+        shin: add(limb(&[
+            (0.047, -0.37),
+            (0.059, -0.29),
+            (0.073, -0.15),
+            (0.070, 0.014),
+        ])
+        .with(Geo::ellipsoid(
+            Vec3::new(0.068, 0.048, 0.126),
+            0x362b24,
+            Vec3::new(0.0, -0.357, 0.051),
+            0.0,
+            1,
+        ))),
+        upper_arm: add(limb(&[
+            (0.044, -0.31),
+            (0.055, -0.22),
+            (0.064, -0.086),
+            (0.072, -0.015),
+            (0.054, 0.037),
+            (0.016, 0.053),
+        ])),
+        fore: add(limb(&[
+            (0.031, -0.271),
+            (0.035, -0.22),
+            (0.046, -0.103),
+            (0.047, 0.021),
+        ])
+        .with(Geo::ellipsoid(
+            Vec3::new(0.031, 0.046, 0.027),
+            0xdfbc9e,
+            Vec3::new(0.0, -0.302, 0.012),
+            0.0,
+            1,
+        ))),
+        dress: add(dress()),
+        horse: add(horse()),
+        horse_leg: add(Geo::cylinder(0.069, 0.038, HORSE_HIP, 6, 0xe8d9c0)
+            .moved(Vec3::Y * (-HORSE_HIP / 2.0))
+            .with(Geo::boxed(
+                Vec3::new(0.116, 0.09, 0.16),
+                0x4a4037,
+                Vec3::new(0.0, -HORSE_HIP + 0.045, 0.026),
+            ))),
+        hats,
+        tools,
+        shields,
+        materials: HashMap::new(),
+        using: InUse::default(),
+    });
+}
+
+fn limb(profile: &[(f32, f32)]) -> Geo {
+    let bottom = profile[0];
+    let top = profile[profile.len() - 1];
+    Geo::lathe(
+        &[&[(0.0, bottom.1), bottom], profile, &[top, (0.0, top.1)]],
+        14,
+        0xffffff,
+    )
+    .scaled(Vec3::new(1.0, 1.0, 1.06))
+}
+
+// ---- the joints -------------------------------------------------------------------------------
+
+/// A joint `(x, y, z)` from its parent, turned by these angles in the browser's 'YXZ' order.
+fn joint(x: f32, y: f32, z: f32, rx: f32, ry: f32, rz: f32) -> Transform {
+    Transform::from_xyz(x, y, z).with_rotation(Quat::from_euler(EulerRot::YXZ, ry, rx, rz))
+}
+
+fn positive(v: f32) -> f32 {
+    v.max(0.0)
+}
+
+/// The local transforms of every joint of a figure in this pose, as crowd.ts `add`.
+#[derive(Debug, PartialEq)]
+struct Rig {
+    root: Transform,
+    pelvis: Transform,
+    torso: Transform,
+    head: Transform,
+    thigh: [Transform; 2],
+    shin: [Transform; 2],
+    arm: [Transform; 2],
+    fore: [Transform; 2],
+    tool: Transform,
+    shield: Transform,
+    horse: Transform,
+    horse_legs: [Transform; 4],
+}
+
+fn rig(d: &Draw) -> Rig {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let (phase, speed) = (d.phase, d.speed);
+    let walk = d.pose == Pose::Walk;
+    let fast = (speed / 4.0).clamp(0.0, 1.3);
+    let stride = if walk {
+        (0.26 + 0.17 * speed).clamp(0.3, 1.0)
+    } else {
+        0.0
+    };
+    let s = if walk { phase.sin() } else { 0.0 };
+    let bob = if walk {
+        phase.sin().abs() * (0.02 + 0.014 * speed.clamp(0.0, 5.0))
+    } else {
+        0.0
+    };
+    let lean = if walk { 0.03 + 0.13 * fast } else { 0.0 }
+        + if d.pose == Pose::Fight { 0.1 } else { 0.0 }
+        + if d.pose == Pose::Work {
+            0.14 + 0.07 * (phase * 6.0).sin()
+        } else {
+            0.0
+        };
+    let twist = if walk { 0.12 * s * (0.6 + fast) } else { 0.0 };
+    let idle = if d.pose == Pose::Idle {
+        (phase * 1.5).sin()
+    } else {
+        0.0
+    };
+    let mounted = d.look.mounted;
+    let lift = if mounted { 0.6 } else { 0.0 };
+
+    let root = Transform::from_translation(d.at + Vec3::Y * lift * d.scale)
+        .with_rotation(Quat::from_rotation_y(d.yaw))
+        .with_scale(Vec3::splat(d.scale));
+    // the horse under a rider: it bobs and pitches with its gait
+    let (gallop, trot) = (speed > 5.0, speed > 2.2);
+    let horse_bob = if walk {
+        (phase * if gallop { 1.0 } else { 2.0 }).sin().abs()
+            * if gallop {
+                0.14
+            } else if trot {
+                0.06
+            } else {
+                0.03
+            }
+    } else {
+        0.0
+    };
+    let horse = joint(
+        0.0,
+        -lift + horse_bob,
+        0.0,
+        if walk {
+            phase.sin() * if gallop { 0.07 } else { 0.03 }
+        } else {
+            0.0
+        },
+        0.0,
+        0.0,
+    )
+    .with_scale(Vec3::splat(1.05));
+    let offsets = if gallop {
+        GALLOP
+    } else if trot {
+        TROT
+    } else {
+        WALK
+    };
+    let amplitude = if walk {
+        if gallop {
+            0.95
+        } else if trot {
+            0.6
+        } else {
+            0.42
+        }
+    } else {
+        0.0
+    };
+    let horse_legs = std::array::from_fn(|k| {
+        let (x, z) = HORSE_LEGS[k];
+        joint(
+            x,
+            HORSE_HIP,
+            z,
+            -(amplitude * (phase + offsets[k]).sin()),
+            0.0,
+            0.0,
+        )
+    });
+
+    let hip = 0.8;
+    let pelvis = joint(0.0, hip + bob, 0.0, 0.0, 0.0, -twist * 0.6);
+    let torso = joint(0.0, hip + bob + idle * 0.012, 0.0, lean, twist, 0.0);
+    let head = joint(
+        0.0,
+        0.62,
+        0.0,
+        if d.pose == Pose::Fight {
+            -0.08
+        } else {
+            -lean * 0.5
+        },
+        if d.pose == Pose::Idle {
+            0.45 * (phase * 0.5).sin()
+        } else {
+            -twist * 0.8
+        },
+        0.0,
+    );
+
+    // legs: the thigh swings at the hip, the shin folds at the knee
+    let knee = (0.45 + 0.22 * speed).clamp(0.4, 1.5);
+    let (fl, fr, kl, kr) = if mounted {
+        (1.15, 1.15, 1.25, 1.25)
+    } else if walk {
+        (
+            stride * s,
+            -stride * s,
+            knee * positive((phase - 0.3).cos()).powf(1.4) + 0.05,
+            knee * positive(-(phase - 0.3).cos()).powf(1.4) + 0.05,
+        )
+    } else if d.pose == Pose::Fight {
+        (0.4, -0.28, 0.25, 0.45)
+    } else {
+        let w = (phase * 0.35).sin() * 0.05;
+        (w, -w, 0.04, 0.04 + positive((phase * 0.35).sin()) * 0.06)
+    };
+    let spread = if mounted {
+        0.25
+    } else if d.pose == Pose::Fight {
+        0.08
+    } else {
+        0.0
+    };
+    let thigh = [
+        joint(0.11, 0.0, 0.0, -fl, 0.0, spread),
+        joint(-0.11, 0.0, 0.0, -fr, 0.0, -spread),
+    ];
+    let shin = [
+        joint(0.0, -0.4, 0.0, kl, 0.0, 0.0),
+        joint(0.0, -0.4, 0.0, kr, 0.0, 0.0),
+    ];
+
+    // arms swing opposite to the leg on the same side; elbows flex
+    let t = d.look.tool;
+    let swing = if d.pose == Pose::Fight {
+        d.swing.unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let mut ur = stride * 0.85 * s;
+    let mut ul = -stride * 0.85 * s;
+    let mut er = -(0.2 + 0.1 * speed + 0.3 * positive(ur));
+    let mut el = -(0.2 + 0.1 * speed + 0.3 * positive(ul));
+    match d.pose {
+        Pose::Idle => {
+            ur = 0.04 * idle;
+            ul = -0.04 * idle;
+            er = -0.12;
+            el = -0.12;
+        }
+        Pose::Work => {
+            let sw = (phase * 6.0).sin();
+            ur = 0.9 + 0.7 * sw;
+            er = -(0.5 + 0.9 * positive((phase * 6.0 + 1.0).sin()));
+            ul = 0.5;
+            el = -0.6;
+        }
+        Pose::Fight => {
+            if t == tool::SPEAR {
+                ur = 0.68 + 0.60 * (swing * PI).sin();
+                er = -0.48;
+            } else if swing > 0.0 {
+                let k = ((1.0 - swing) * FRAC_PI_2).sin();
+                ur = 2.4 - 2.3 * k;
+                er = -0.9 * (1.0 - k);
+            } else {
+                ur = 1.0 + 0.1 * (phase * 4.0).sin();
+                er = -0.9;
+            }
+            ul = 0.8;
+            el = -0.8;
+        }
+        Pose::Walk => {}
+    }
+    if (t == tool::SPEAR || t == tool::FORK || t == tool::STAFF) && d.pose != Pose::Fight {
+        ur = 0.25;
+        er = -0.9;
+    }
+    if t == tool::BOW {
+        ur = 1.45;
+        ul = 1.45;
+        er = -0.1;
+        el = -0.1;
+    }
+    if t == tool::CROSSBOW {
+        if walk {
+            // shouldered on the march
+            (ur, er, ul, el) = (0.5, -1.0, 0.35, -0.9);
+        } else {
+            // levelled
+            (ur, er, ul, el) = (1.3, -0.15, 1.25, -0.4);
+        }
+    }
+    if tool::carried(t) && d.pose != Pose::Fight {
+        ur = 0.75;
+        er = -0.85;
+        ul = 0.35;
+        el = -0.5;
+    }
+    let wrist = match t {
+        tool::SPEAR => {
+            ur - er
+                + if d.pose == Pose::Fight {
+                    1.25 + 0.30 * (swing * PI).sin()
+                } else {
+                    0.18
+                }
+        }
+        tool::SWORD => {
+            ur - er
+                + if swing > 0.0 {
+                    1.85 - 2.5 * swing
+                } else {
+                    0.32
+                }
+        }
+        tool::HOE => {
+            ur - er
+                + if d.pose == Pose::Work {
+                    2.3 + 0.26 * (phase * 6.0).sin()
+                } else {
+                    0.28
+                }
+        }
+        tool::CROSSBOW => ur - er + if walk { 0.25 } else { 1.57 },
+        _ => {
+            TOOL_ROT[usize::from(t).min(TOOL_ROT.len() - 1)]
+                + match t {
+                    tool::AXE | tool::CLUB => -0.6,
+                    tool::FORK => -0.9,
+                    tool::BOW => -1.2,
+                    _ => 0.0,
+                }
+        }
+    };
+    let arm_y = 0.56;
+    Rig {
+        root,
+        pelvis,
+        torso,
+        head,
+        thigh,
+        shin,
+        arm: [
+            joint(0.29, arm_y, 0.0, -ur, 0.0, 0.0),
+            joint(-0.29, arm_y, 0.0, -ul, 0.0, 0.0),
+        ],
+        fore: [
+            joint(0.0, -0.29, 0.0, er, 0.0, 0.0),
+            joint(0.0, -0.29, 0.0, el, 0.0, 0.0),
+        ],
+        tool: joint(0.0, -0.3, 0.04, wrist, 0.0, 0.0),
+        shield: Transform::from_xyz(-0.08, -0.12, 0.2),
+        horse,
+        horse_legs,
+    }
+}
+
+// ---- the pool ---------------------------------------------------------------------------------
+
+fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
+    let mut part = |mesh: Option<&Handle<Mesh>>, shadow: bool| {
+        let mut e = commands.spawn((Transform::default(), Visibility::Inherited));
+        if let Some(mesh) = mesh {
+            e.insert((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d::<StandardMaterial>::default(),
+            ));
+        }
+        if !shadow {
+            e.insert(NotShadowCaster);
+        }
+        e.id()
+    };
+    let pelvis = part(None, true);
+    let torso = part(Some(&parts.torso), true);
+    let head = part(Some(&parts.head), false);
+    let hat = part(Some(&parts.hats[0]), false);
+    let dress = part(Some(&parts.dress), true);
+    let thigh = [
+        part(Some(&parts.thigh), true),
+        part(Some(&parts.thigh), true),
+    ];
+    let shin = [
+        part(Some(&parts.shin), false),
+        part(Some(&parts.shin), false),
+    ];
+    let arm = [
+        part(Some(&parts.upper_arm), true),
+        part(Some(&parts.upper_arm), true),
+    ];
+    let fore = [
+        part(Some(&parts.fore), false),
+        part(Some(&parts.fore), false),
+    ];
+    let tool = part(Some(&parts.tools[0]), false);
+    let bucket_water = part(Some(&parts.bucket_water), false);
+    let shield = part(Some(&parts.shields[0]), true);
+    let horse = part(Some(&parts.horse), true);
+    let horse_legs = std::array::from_fn(|_| part(Some(&parts.horse_leg), false));
+    commands.entity(head).add_child(hat);
+    commands.entity(torso).add_children(&[head, arm[0], arm[1]]);
+    commands.entity(arm[0]).add_child(fore[0]);
+    commands.entity(arm[1]).add_child(fore[1]);
+    commands.entity(fore[0]).add_child(tool);
+    commands.entity(tool).add_child(bucket_water);
+    commands.entity(fore[1]).add_child(shield);
+    commands.entity(thigh[0]).add_child(shin[0]);
+    commands.entity(thigh[1]).add_child(shin[1]);
+    commands.entity(pelvis).add_children(&thigh);
+    commands.entity(horse).add_children(&horse_legs);
+    commands
+        .spawn((
+            Name::new("Person"),
+            Transform::default(),
+            Visibility::Hidden,
+            Figure {
+                look: None,
+                actor: None,
+                mounted_actor: None,
+                pelvis,
+                torso,
+                head,
+                hat,
+                dress,
+                thigh,
+                shin,
+                arm,
+                fore,
+                tool,
+                bucket_water,
+                shield,
+                horse,
+                horse_legs,
+            },
+        ))
+        .add_children(&[pelvis, torso, dress, horse])
+        .id()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pose(
+    mut commands: Commands,
+    crowd: Res<Crowd>,
+    parts: Option<ResMut<Parts>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut figures: Query<&mut Figure>,
+    mut transforms: Query<&mut Transform>,
+    mut visibility: Query<&mut Visibility>,
+    mut looks: Query<(&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut pool: Local<Vec<Entity>>,
+    art: Res<CharacterArt>,
+    (quality, graphics, options): (
+        Res<Quality>,
+        Res<Graphics>,
+        Res<crate::renderer_options::RendererOptions>,
+    ),
+    camera: Option<Single<&GlobalTransform, With<Camera3d>>>,
+    mut players: Query<&mut AnimationPlayer>,
+    mut motion_materials: ResMut<Assets<MotionMaterial>>,
+    mut motion_cache: Local<HashMap<(u8, u32, bool), Handle<MotionMaterial>>>,
+) {
+    let Some(mut parts) = parts else {
+        return;
+    };
+    // grow the pool (new figures are posed from the next frame on)
+    while pool.len() < crowd.people.len() {
+        let figure = spawn_figure(&mut commands, &parts);
+        pool.push(figure);
+    }
+    for (index, &entity) in pool.iter().enumerate() {
+        let Ok(mut figure) = figures.get_mut(entity) else {
+            continue;
+        };
+        let Some(draw) = crowd.people.get(index) else {
+            if let Ok(mut v) = visibility.get_mut(entity) {
+                v.set_if_neq(Visibility::Hidden);
+            }
+            continue;
+        };
+        if let Ok(mut v) = visibility.get_mut(entity) {
+            v.set_if_neq(Visibility::Inherited);
+        }
+        let profile = options.resolve(*quality, &graphics, crate::renderer_options::Group::People);
+        let distance = camera
+            .as_ref()
+            .map_or(0.0, |camera| camera.translation().distance(draw.at));
+        let wanted = art.person.as_ref().and_then(|person| {
+            if profile == Quality::Low || draw.look.mounted {
+                return None;
+            }
+            let last = figure.actor.as_ref().map(|actor| actor.level);
+            let close = match (profile, last) {
+                (Quality::Medium, Some(0)) => 19.0,
+                (Quality::Medium, _) => 16.0,
+                (_, Some(0)) => 40.0,
+                _ => 35.0,
+            };
+            let middle = if last == Some(2) { 75.0 } else { 82.0 };
+            let level = if distance < close {
+                0
+            } else if distance < middle {
+                1
+            } else {
+                2
+            };
+            Some((
+                person,
+                level,
+                level == 2 && art.motion.is_some() && person.has_motion_mesh(),
+            ))
+        });
+        let mut restored_rigid = false;
+        if figure
+            .actor
+            .as_ref()
+            .map(|actor| (actor.level, actor.distant))
+            != wanted.as_ref().map(|(_, level, far)| (*level, *far))
+        {
+            let was_skinned = figure.actor.is_some();
+            if let Some(actor) = figure.actor.take() {
+                commands.entity(figure.head).add_child(figure.hat);
+                commands.entity(figure.fore[0]).add_child(figure.tool);
+                commands.entity(figure.fore[1]).add_child(figure.shield);
+                commands.entity(actor.root).despawn();
+            }
+            if let Some((person, level, far)) = wanted {
+                let actor = if far {
+                    person.spawn_distant(&mut commands, entity)
+                } else {
+                    let actor = person.spawn(&mut commands, entity, level);
+                    commands.entity(actor.head).add_child(figure.hat);
+                    commands.entity(actor.hand).add_child(figure.tool);
+                    commands.entity(actor.shield_arm).add_child(figure.shield);
+                    actor
+                };
+                figure.actor = Some(actor);
+                if !was_skinned {
+                    for (piece, _) in rigid_meshes(&figure, &parts) {
+                        commands.entity(piece).remove::<Mesh3d>();
+                    }
+                }
+            } else if was_skinned {
+                for (piece, mesh) in rigid_meshes(&figure, &parts) {
+                    commands.entity(piece).insert(Mesh3d(mesh.clone()));
+                }
+                restored_rigid = true;
+            }
+            figure.look = None;
+        }
+        let horse = art
+            .animals
+            .get("horse")
+            .filter(|_| draw.look.mounted && profile != Quality::Low);
+        let horse_level = horse.map(|_| {
+            if profile != Quality::Medium && distance < 35.0 {
+                0
+            } else if distance < 82.0 {
+                1
+            } else {
+                2
+            }
+        });
+        if figure.mounted_actor.as_ref().map(|actor| actor.level) != horse_level {
+            if let Some(actor) = figure.mounted_actor.take() {
+                commands.entity(actor.root).despawn();
+            }
+            if let Some((horse, level)) = horse.zip(horse_level) {
+                figure.mounted_actor = Some(horse.spawn(&mut commands, figure.horse, level));
+                for piece in std::iter::once(figure.horse).chain(figure.horse_legs) {
+                    commands.entity(piece).remove::<Mesh3d>();
+                }
+            } else {
+                commands
+                    .entity(figure.horse)
+                    .insert(Mesh3d(parts.horse.clone()));
+                for piece in figure.horse_legs {
+                    commands
+                        .entity(piece)
+                        .insert(Mesh3d(parts.horse_leg.clone()));
+                }
+                restored_rigid = true;
+            }
+            figure.look = None;
+        }
+        let appearance_changed = figure.look != Some(draw.look);
+        if appearance_changed {
+            figure.look = Some(draw.look);
+            dress_figure(
+                &figure,
+                &draw.look,
+                &mut parts,
+                &mut materials,
+                &mut looks,
+                &mut visibility,
+            );
+            if let Some(actor) = &figure.actor
+                && !actor.distant
+            {
+                for &(piece, fabric) in &actor.parts {
+                    let (colour, surface) = skin_tint(fabric, &draw.look);
+                    let material = parts.material(&mut materials, colour, surface);
+                    commands.entity(piece).insert(MeshMaterial3d(material));
+                }
+            }
+            if let Some(actor) = &figure.mounted_actor {
+                let coat = if draw.look.coat == 0 {
+                    HORSE_COAT
+                } else {
+                    draw.look.coat
+                };
+                for &(piece, fabric) in &actor.parts {
+                    let tint = match fabric {
+                        Fabric::Linen | Fabric::Hose | Fabric::Trim => coat,
+                        Fabric::Skin => 0x997662,
+                        Fabric::Leather | Fabric::Hair | Fabric::Eyes | Fabric::Sclera => DARK,
+                    };
+                    let material = parts.material(&mut materials, tint, Surface::Leather);
+                    commands.entity(piece).insert(MeshMaterial3d(material));
+                }
+            }
+        }
+        if let Some(actor) = &mut figure.actor {
+            let wants_tabard = profile == Quality::Ultra && draw.look.armor && !actor.distant;
+            match (wants_tabard, actor.tabard) {
+                (true, None) => {
+                    if let Some((bone, transform)) = art
+                        .person
+                        .as_ref()
+                        .and_then(|person| person.tabard_anchor(actor))
+                    {
+                        let linen = parts.material(&mut materials, draw.look.body, Surface::Linen);
+                        let tabard = commands
+                            .spawn((
+                                Mesh3d(parts.tabard.clone()),
+                                MeshMaterial3d(linen),
+                                transform,
+                                crate::physics_cloth::ClothPin::Line,
+                                NotShadowCaster,
+                            ))
+                            .id();
+                        commands.entity(bone).add_child(tabard);
+                        actor.tabard = Some(tabard);
+                    }
+                }
+                (false, Some(tabard)) => {
+                    commands.entity(tabard).despawn();
+                    actor.tabard = None;
+                }
+                (true, Some(tabard)) if appearance_changed => {
+                    let linen = parts.material(&mut materials, draw.look.body, Surface::Linen);
+                    commands.entity(tabard).insert(MeshMaterial3d(linen));
+                }
+                _ => {}
+            }
+        }
+        if let Some((person, _, false)) = wanted
+            && let Some(actor) = &mut figure.actor
+            && let Ok(mut player) = players.get_mut(actor.root)
+        {
+            person.animate(actor, &mut player, draw);
+        }
+        if let Some(actor) = &mut figure.actor
+            && actor.distant
+            && let Some(atlas) = &art.motion
+        {
+            let clip = match draw.pose {
+                Pose::Idle => 0,
+                Pose::Walk if tool::carried(draw.look.tool) => 3,
+                Pose::Walk if draw.speed > 3.6 => 2,
+                Pose::Walk => 1,
+                Pose::Work if matches!(draw.look.tool, tool::HOE | tool::FORK) => 7,
+                Pose::Work => 4,
+                Pose::Fight if matches!(draw.look.tool, tool::BOW | tool::CROSSBOW) => 6,
+                Pose::Fight => 5,
+            };
+            if appearance_changed || actor.motion_clip != Some(clip) {
+                actor.motion_clip = Some(clip);
+                for &(piece, fabric) in &actor.parts {
+                    let (colour, surface) = skin_tint(fabric, &draw.look);
+                    let metal = surface == Surface::Iron;
+                    let material = motion_cache
+                        .entry((clip, colour, metal))
+                        .or_insert_with(|| {
+                            motion_materials.add(character_art::motion_material(
+                                atlas.clone(),
+                                rgb(colour),
+                                clip,
+                                metal,
+                            ))
+                        });
+                    commands
+                        .entity(piece)
+                        .insert(MeshMaterial3d(material.clone()));
+                }
+            }
+        }
+        if restored_rigid {
+            figure.look = None;
+        }
+        if let Some(horse) = horse
+            && let Some(actor) = &mut figure.mounted_actor
+            && let Ok(mut player) = players.get_mut(actor.root)
+        {
+            horse.animate_animal(
+                actor,
+                &mut player,
+                draw.speed * 0.62,
+                draw.phase,
+                draw.phase,
+                false,
+            );
+        }
+        let carrying_bucket = draw.look.tool == tool::BUCKET;
+        if let Ok(mut surface) = visibility.get_mut(figure.bucket_water) {
+            surface.set_if_neq(if carrying_bucket {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+        if carrying_bucket && appearance_changed {
+            let water = parts.material(&mut materials, 0xffffff, Surface::Plain);
+            commands
+                .entity(figure.bucket_water)
+                .insert(MeshMaterial3d(water));
+        }
+        let rig = rig(draw);
+        let mut set = |e: Entity, t: Transform| {
+            if let Ok(mut transform) = transforms.get_mut(e) {
+                *transform = t;
+            }
+        };
+        set(entity, rig.root);
+        set(figure.pelvis, rig.pelvis);
+        set(figure.torso, rig.torso);
+        set(figure.head, rig.head);
+        set(figure.tool, rig.tool);
+        if carrying_bucket {
+            let phase = draw.phase * 1.65;
+            let slosh = if draw.pose == Pose::Walk {
+                (draw.speed * 0.037).min(0.14)
+            } else {
+                0.03
+            };
+            set(
+                figure.bucket_water,
+                Transform::from_xyz(0.0, -0.015, 0.12).with_rotation(Quat::from_euler(
+                    EulerRot::XYZ,
+                    phase.sin() * slosh,
+                    0.0,
+                    phase.cos() * slosh * 0.73,
+                )),
+            );
+        }
+        set(figure.shield, rig.shield);
+        for side in 0..2 {
+            set(figure.thigh[side], rig.thigh[side]);
+            set(figure.shin[side], rig.shin[side]);
+            set(figure.arm[side], rig.arm[side]);
+            set(figure.fore[side], rig.fore[side]);
+        }
+        if draw.look.mounted {
+            set(figure.horse, rig.horse);
+            for k in 0..4 {
+                set(figure.horse_legs[k], rig.horse_legs[k]);
+            }
+        }
+    }
+}
+
+fn skin_tint(fabric: Fabric, look: &Look) -> (u32, Surface) {
+    match fabric {
+        Fabric::Linen => (
+            look.body,
+            if look.armor {
+                Surface::Iron
+            } else {
+                Surface::Linen
+            },
+        ),
+        Fabric::Hose => (look.legs, Surface::Wool),
+        Fabric::Skin => (look.skin, Surface::Plain),
+        Fabric::Leather => (LEATHER, Surface::Leather),
+        Fabric::Hair => (
+            if look.skin > 0xdeb99c {
+                0x775236
+            } else {
+                0x4b3426
+            },
+            Surface::Plain,
+        ),
+        Fabric::Eyes => (0x4d392f, Surface::Plain),
+        Fabric::Sclera => (0xc3b4a1, Surface::Plain),
+        Fabric::Trim => (look.body, Surface::Wool),
+    }
+}
+
+fn rigid_meshes<'a>(figure: &Figure, parts: &'a Parts) -> [(Entity, &'a Handle<Mesh>); 10] {
+    [
+        (figure.torso, &parts.torso),
+        (figure.head, &parts.head),
+        (figure.thigh[0], &parts.thigh),
+        (figure.thigh[1], &parts.thigh),
+        (figure.shin[0], &parts.shin),
+        (figure.shin[1], &parts.shin),
+        (figure.arm[0], &parts.upper_arm),
+        (figure.arm[1], &parts.upper_arm),
+        (figure.fore[0], &parts.fore),
+        (figure.fore[1], &parts.fore),
+    ]
+}
+
+fn fit_feet(
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
+    scene: Res<crate::scene::WorldScene>,
+    figures: Query<(&Figure, &Transform, &Visibility)>,
+    mut transforms: Query<&mut Transform, Without<Figure>>,
+) {
+    if !matches!(
+        options.resolve(*quality, &graphics, crate::renderer_options::Group::People),
+        Quality::High | Quality::Ultra
+    ) {
+        return;
+    }
+    for (figure, transform, visibility) in &figures {
+        if *visibility != Visibility::Hidden
+            && let Some(actor) = &figure.actor
+            && actor.level < 2
+        {
+            actor.fit_feet(*transform, &mut transforms, scene.ground());
+        }
+    }
+}
+
+fn dress_figure(
+    figure: &Figure,
+    look: &Look,
+    parts: &mut Parts,
+    materials: &mut Assets<StandardMaterial>,
+    meshes: &mut Query<(&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
+    visibility: &mut Query<&mut Visibility>,
+) {
+    let clothes = if look.armor {
+        Surface::Iron
+    } else {
+        Surface::Linen
+    };
+    let body = parts.material(materials, look.body, clothes);
+    let skirt = parts.material(materials, look.body, Surface::Linen);
+    let legs = parts.material(materials, look.legs, Surface::Wool);
+    let skin = parts.material(materials, look.skin, Surface::Plain);
+    let hat = look.hat.map(|h| {
+        let surface = HAT_SURFACES[usize::from(h).min(HAT_SURFACES.len() - 1)];
+        parts.material(materials, 0xffffff, surface)
+    });
+    let wood = parts.material(materials, 0xffffff, Surface::Plain);
+    let shield = look
+        .shield
+        .map(|(_, colour)| parts.material(materials, colour, Surface::Leather));
+    let coat = parts.material(
+        materials,
+        if look.coat == 0 {
+            HORSE_COAT
+        } else {
+            look.coat
+        },
+        Surface::Leather,
+    );
+    let mut paint = |e: Entity, material: &Handle<StandardMaterial>| {
+        if let Ok((_, mut m)) = meshes.get_mut(e)
+            && m.0 != *material
+        {
+            m.0 = material.clone();
+        }
+    };
+    paint(figure.torso, &body);
+    paint(figure.dress, &skirt);
+    paint(figure.head, &skin);
+    paint(figure.tool, &wood);
+    if let Some(hat) = &hat {
+        paint(figure.hat, hat);
+    }
+    if let Some(shield) = &shield {
+        paint(figure.shield, shield);
+    }
+    paint(figure.horse, &coat);
+    for leg in figure.horse_legs {
+        paint(leg, &coat);
+    }
+    for side in 0..2 {
+        paint(figure.thigh[side], &legs);
+        paint(figure.shin[side], &legs);
+        paint(figure.arm[side], &body);
+        paint(figure.fore[side], &body);
+    }
+    let mut show = |e: Entity, on: bool| {
+        if let Ok(mut v) = visibility.get_mut(e) {
+            v.set_if_neq(if on {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+    };
+    let rider = !(look.mounted && look.riderless);
+    show(figure.pelvis, rider);
+    show(figure.torso, rider);
+    show(figure.dress, look.dress && rider);
+    show(figure.hat, look.hat.is_some());
+    show(figure.tool, look.tool > 0);
+    show(figure.shield, look.shield.is_some());
+    show(figure.horse, look.mounted);
+    let mut mesh = |e: Entity, handle: &Handle<Mesh>| {
+        if let Ok((mut m, _)) = meshes.get_mut(e)
+            && m.0 != *handle
+        {
+            m.0 = handle.clone();
+        }
+    };
+    if let Some(h) = look.hat {
+        mesh(
+            figure.hat,
+            &parts.hats[usize::from(h).min(parts.hats.len() - 1)],
+        );
+    }
+    if look.tool > 0 {
+        mesh(
+            figure.tool,
+            &parts.tools[usize::from(look.tool - 1).min(parts.tools.len() - 1)],
+        );
+    }
+    if let Some((kind, _)) = look.shield {
+        mesh(
+            figure.shield,
+            &parts.shields[usize::from(kind).min(parts.shields.len() - 1)],
+        );
+    }
+}
+
+// ---- geometry ---------------------------------------------------------------------------------
+
+/// A small mesh with vertex colours and texture coordinates in metres, built from boxes and
+/// lathed shapes as the browser builds its parts (the colour of a part multiplies the person's
+/// colour).
+#[derive(Default, Clone)]
+pub(crate) struct Geo {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    colours: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+}
+
+fn linear(hex: u32) -> [f32; 4] {
+    rgb(hex).to_linear().to_f32_array()
+}
+
+impl Geo {
+    /// A box of this size centred at `at`.
+    pub(crate) fn boxed(size: Vec3, hex: u32, at: Vec3) -> Self {
+        let mut g = Geo::default();
+        let h = size * 0.5;
+        let c = linear(hex);
+        for (normal, u, v) in [
+            (Vec3::X, Vec3::Z, Vec3::Y),
+            (Vec3::NEG_X, Vec3::Z, Vec3::Y),
+            (Vec3::Y, Vec3::X, Vec3::Z),
+            (Vec3::NEG_Y, Vec3::X, Vec3::Z),
+            (Vec3::Z, Vec3::X, Vec3::Y),
+            (Vec3::NEG_Z, Vec3::X, Vec3::Y),
+        ] {
+            let base = g.positions.len() as u32;
+            for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let p = (normal + u * a + v * b) * h + at;
+                g.positions.push(p.to_array());
+                g.normals.push(normal.to_array());
+                g.uvs.push([p.dot(u), -p.dot(v)]);
+                g.colours.push(c);
+            }
+            g.quad(base, base + 1, base + 2, base + 3, normal);
+        }
+        g
+    }
+
+    /// Turns a profile of (radius, height) polylines round the y axis. Each polyline gets its own
+    /// smooth normals, so a cylinder's caps keep a sharp edge. The texture wraps round at the
+    /// profile's mean radius and runs up with the height (out from the axis on a flat cap).
+    fn lathe(profiles: &[&[(f32, f32)]], segments: u32, hex: u32) -> Self {
+        let mut g = Geo::default();
+        let c = linear(hex);
+        let all: Vec<f32> = profiles
+            .iter()
+            .flat_map(|p| p.iter().map(|q| q.0))
+            .collect();
+        let around = (all.iter().sum::<f32>() / all.len().max(1) as f32).max(0.02);
+        for profile in profiles {
+            let base = g.positions.len() as u32;
+            let n = profile.len();
+            let flat = profile.iter().all(|q| (q.1 - profile[0].1).abs() < 1e-5);
+            for s in 0..=segments {
+                let a = s as f32 / segments as f32 * std::f32::consts::TAU;
+                let (sin, cos) = a.sin_cos();
+                for i in 0..n {
+                    let (r, y) = profile[i];
+                    let prev = profile[i.saturating_sub(1)];
+                    let next = profile[(i + 1).min(n - 1)];
+                    let (dr, dy) = (next.0 - prev.0, next.1 - prev.1);
+                    let along = Vec2::new(dy, -dr).normalize_or(Vec2::Y);
+                    g.positions.push([r * sin, y, r * cos]);
+                    g.normals
+                        .push(Vec3::new(along.x * sin, along.y, along.x * cos).to_array());
+                    g.uvs.push([a * around, if flat { r } else { -y }]);
+                    g.colours.push(c);
+                }
+            }
+            for s in 0..segments {
+                for i in 0..n as u32 - 1 {
+                    let a = base + s * n as u32 + i;
+                    let b = a + n as u32;
+                    let outward =
+                        Vec3::from(g.normals[a as usize]) + Vec3::from(g.normals[b as usize + 1]);
+                    g.quad(a, b, b + 1, a + 1, outward);
+                }
+            }
+        }
+        g
+    }
+
+    /// A tapered cylinder (radius on top, at the bottom), centred, with caps.
+    pub(crate) fn cylinder(top: f32, bottom: f32, height: f32, segments: u32, hex: u32) -> Self {
+        let h = height * 0.5;
+        Self::lathe(
+            &[
+                &[(0.0, -h), (bottom, -h)],
+                &[(bottom, -h), (top, h)],
+                &[(top, h), (0.0, h)],
+            ],
+            segments,
+            hex,
+        )
+    }
+
+    pub(crate) fn cone(radius: f32, height: f32, segments: u32, hex: u32) -> Self {
+        let h = height * 0.5;
+        Self::lathe(
+            &[&[(0.0, -h), (radius, -h)], &[(radius, -h), (0.0, h)]],
+            segments,
+            hex,
+        )
+    }
+
+    /// A sphere, or with `upto` < π only its cap down to that angle from the top.
+    pub(crate) fn dome(radius: f32, segments: u32, rings: u32, upto: f32, hex: u32) -> Self {
+        let profile: Vec<(f32, f32)> = (0..=rings)
+            .rev()
+            .map(|k| {
+                let a = k as f32 / rings as f32 * upto;
+                (radius * a.sin(), radius * a.cos())
+            })
+            .collect();
+        Self::lathe(&[&profile], segments, hex)
+    }
+
+    pub(crate) fn sphere(radius: f32, segments: u32, rings: u32, hex: u32) -> Self {
+        Self::dome(radius, segments, rings, std::f32::consts::PI, hex)
+    }
+
+    /// Two triangles over this quad, wound to face `outward`.
+    fn quad(&mut self, a: u32, b: u32, c: u32, d: u32, outward: Vec3) {
+        let p = |i: u32| Vec3::from(self.positions[i as usize]);
+        let face = (p(b) - p(a)).cross(p(c) - p(a)) + (p(c) - p(a)).cross(p(d) - p(a));
+        if face.dot(outward) >= 0.0 {
+            self.indices.extend([a, b, c, a, c, d]);
+        } else {
+            self.indices.extend([a, c, b, a, d, c]);
+        }
+    }
+
+    pub(crate) fn with(mut self, other: Geo) -> Self {
+        let base = self.positions.len() as u32;
+        self.positions.extend(other.positions);
+        self.normals.extend(other.normals);
+        self.uvs.extend(other.uvs);
+        self.colours.extend(other.colours);
+        self.indices
+            .extend(other.indices.into_iter().map(|i| i + base));
+        self
+    }
+
+    pub(crate) fn moved(mut self, by: Vec3) -> Self {
+        for p in &mut self.positions {
+            *p = (Vec3::from(*p) + by).to_array();
+        }
+        self
+    }
+
+    pub(crate) fn scaled(mut self, by: Vec3) -> Self {
+        for (p, n) in self.positions.iter_mut().zip(&mut self.normals) {
+            *p = (Vec3::from(*p) * by).to_array();
+            *n = (Vec3::from(*n) / by).normalize_or_zero().to_array();
+        }
+        self
+    }
+
+    pub(crate) fn turned(mut self, by: Quat) -> Self {
+        for (p, n) in self.positions.iter_mut().zip(&mut self.normals) {
+            *p = (by * Vec3::from(*p)).to_array();
+            *n = (by * Vec3::from(*n)).to_array();
+        }
+        self
+    }
+
+    /// An ellipsoid of these half-sizes, pitched about x, centred at `at` (the browser's
+    /// icosahedron `detail` 0, 1 or 2 as a coarser or finer sphere).
+    pub(crate) fn ellipsoid(size: Vec3, hex: u32, at: Vec3, pitch: f32, detail: u32) -> Self {
+        let (segments, rings) = match detail {
+            0 => (6, 4),
+            1 => (10, 6),
+            _ => (14, 9),
+        };
+        Self::sphere(1.0, segments, rings, hex)
+            .scaled(size)
+            .turned(Quat::from_rotation_x(pitch))
+            .moved(at)
+    }
+
+    /// A five-sided tapering limb from `from` (radius `foot`) to `to` (radius `tip`).
+    pub(crate) fn taper(from: Vec3, to: Vec3, foot: f32, tip: f32, hex: u32) -> Self {
+        let axis = to - from;
+        Self::cylinder(tip, foot, axis.length(), 5, hex)
+            .turned(Quat::from_rotation_arc(Vec3::Y, axis.normalize_or(Vec3::Y)))
+            .moved(from.lerp(to, 0.5))
+    }
+
+    /// Recolours the vertices between `base` and `mark` by `amount(position)`, with faint
+    /// flecks (the browser's animal `coat`).
+    pub(crate) fn coat(mut self, base: u32, mark: u32, amount: impl Fn(Vec3) -> f32) -> Self {
+        let (light, dark) = (Vec4::from(linear(base)), Vec4::from(linear(mark)));
+        for (p, c) in self.positions.iter().zip(&mut self.colours) {
+            let p = Vec3::from(*p);
+            let flecks =
+                0.94 + 0.06 * (39.0 * p.x + 57.0 * p.y).cos() * (38.0 * p.z - 17.0 * p.y).sin();
+            let mixed = light.lerp(dark, amount(p).clamp(0.0, 1.0)) * flecks;
+            *c = [mixed.x, mixed.y, mixed.z, 1.0];
+        }
+        self
+    }
+
+    /// Darkens (or lightens) the vertex colours by `f(position)`, as the browser's shadeVertices.
+    pub(crate) fn shaded(mut self, f: impl Fn(Vec3) -> f32) -> Self {
+        for (p, c) in self.positions.iter().zip(&mut self.colours) {
+            let k = f(Vec3::from(*p));
+            c[0] *= k;
+            c[1] *= k;
+            c[2] *= k;
+        }
+        self
+    }
+
+    /// The mesh, with tangents for the normal maps.
+    /// The raw vertices, normals and triangles (for meshes rebuilt every frame from many
+    /// copies of one part, as travellers.rs does).
+    pub(crate) fn raw(&self) -> (&[[f32; 3]], &[[f32; 3]], &[[f32; 4]], &[u32]) {
+        (&self.positions, &self.normals, &self.colours, &self.indices)
+    }
+
+    pub(crate) fn mesh(self) -> Mesh {
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colours)
+        .with_inserted_indices(Indices::U32(self.indices));
+        match mesh.clone().with_generated_tangents() {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                warn!("Could not work out a figure part's tangents: {error}");
+                mesh
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bounds(&self) -> (Vec3, Vec3) {
+        self.positions.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(lo, hi), p| (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p))),
+        )
+    }
+}
+
+fn cloth_folds(p: Vec3) -> f32 {
+    let around = p.x.atan2(p.z);
+    0.92 + 0.07 * (around * 5.0 + p.y * 3.0).cos() + 0.03 * (p.y * 15.0 + around).sin()
+}
+
+fn torso() -> Geo {
+    Geo::cylinder(0.205, 0.255, 0.62, 8, 0xffffff)
+        .scaled(Vec3::new(1.0, 1.0, 0.75))
+        .moved(Vec3::Y * 0.31)
+        .shaded(cloth_folds)
+        .with(
+            Geo::cylinder(0.249, 0.254, 0.062, 8, 0x868078)
+                .scaled(Vec3::new(1.0, 1.0, 0.78))
+                .moved(Vec3::Y * 0.12),
+        )
+        .with(
+            Geo::cylinder(0.148, 0.165, 0.048, 8, 0xe4d9c7)
+                .scaled(Vec3::new(1.0, 1.0, 0.94))
+                .moved(Vec3::Y * 0.599),
+        )
+        .with(Geo::boxed(
+            Vec3::new(0.088, 0.074, 0.027),
+            0xba9b69,
+            Vec3::new(0.0, 0.12, 0.194),
+        ))
+        .with(Geo::boxed(
+            Vec3::new(0.04, 0.12, 0.018),
+            0xada395,
+            Vec3::new(0.0, 0.53, 0.145),
+        ))
+        .scaled(Vec3::new(TORSO_ROUND, 1.0, TORSO_ROUND))
+}
+
+fn head() -> Geo {
+    // Shared neutral head dimensions, in metres above the neck socket at y = 1.42.
+    let mut face = Geo::lathe(
+        &[&[
+            (0.008, 0.102),
+            (0.044, 0.113),
+            (0.068, 0.132),
+            (0.083, 0.158),
+            (0.094, 0.185),
+            (0.096, 0.223),
+            (0.097, 0.252),
+            (0.089, 0.278),
+            (0.068, 0.299),
+            (0.035, 0.315),
+            (0.001, 0.320),
+        ]],
+        22,
+        0xffffff,
+    )
+    .scaled(Vec3::new(1.0, 1.0, 0.98))
+    .shaded(|p| {
+        if p.z < -0.035 && p.y > 0.208 {
+            0.43
+        } else {
+            0.91 + 0.08 * (p.y * 3.2).min(1.0)
+        }
+    })
+    .with(Geo::ellipsoid(
+        Vec3::new(0.055, 0.082, 0.056),
+        0xf2e5df,
+        Vec3::new(0.0, 0.055, 0.0),
+        0.0,
+        1,
+    ))
+    .with(Geo::ellipsoid(
+        Vec3::new(0.017, 0.026, 0.025),
+        0xf2e5df,
+        Vec3::new(0.0, 0.184, 0.092),
+        0.22,
+        2,
+    ))
+    .with(Geo::ellipsoid(
+        Vec3::new(0.028, 0.003, 0.0045),
+        0x997772,
+        Vec3::new(0.0, 0.146, 0.079),
+        0.0,
+        1,
+    ));
+    for side in [-1.0, 1.0] {
+        face = face
+            .with(Geo::ellipsoid(
+                Vec3::new(0.016, 0.006, 0.010),
+                0xdbcec1,
+                Vec3::new(side * 0.039, 0.205, 0.086),
+                0.0,
+                1,
+            ))
+            .with(Geo::ellipsoid(
+                Vec3::new(0.0058, 0.0056, 0.0038),
+                0x504139,
+                Vec3::new(side * 0.039, 0.205, 0.096),
+                0.0,
+                1,
+            ))
+            .with(Geo::ellipsoid(
+                Vec3::new(0.017, 0.030, 0.019),
+                0xe7d2c3,
+                Vec3::new(side * 0.094, 0.166, -0.003),
+                0.0,
+                1,
+            ));
+    }
+    face
+}
+
+fn dress() -> Geo {
+    Geo::cylinder(0.22, 0.37, 0.65, 10, 0xe2dbd0)
+        .scaled(Vec3::new(1.0, 1.0, 0.8))
+        .moved(Vec3::Y * 0.453)
+        .shaded(|p| if p.y < 0.15 { 0.54 } else { cloth_folds(p) })
+}
+
+/// A horse (origin on the ground under its middle, facing +z), as crowd.ts horseGeo.
+fn horse() -> Geo {
+    let mut g = Geo::sphere(0.5, 12, 8, 0xffffff)
+        .scaled(Vec3::new(0.59, 0.61, 1.48))
+        .moved(Vec3::Y * 0.94)
+        .shaded(|p| 0.65 + 0.3 * ((p.y - 0.61) * 1.6).clamp(0.0, 1.0) + 0.05 * (p.z * 20.0).cos())
+        .with(
+            Geo::cylinder(0.13, 0.22, 0.65, 7, 0xf5e8d6)
+                .turned(Quat::from_rotation_x(0.47))
+                .moved(Vec3::new(0.0, 1.19, 0.56)),
+        )
+        .with(
+            Geo::sphere(0.21, 8, 6, 0xffffff)
+                .scaled(Vec3::new(0.61, 0.69, 1.24))
+                .turned(Quat::from_rotation_x(0.25))
+                .moved(Vec3::new(0.0, 1.44, 0.85)),
+        )
+        .with(Geo::boxed(
+            Vec3::new(0.12, 0.55, 0.1),
+            0x5e5247,
+            Vec3::new(0.0, 0.88, -0.69),
+        ))
+        .with(Geo::boxed(
+            Vec3::new(0.09, 0.38, 0.16),
+            0x766759,
+            Vec3::new(0.0, 1.39, 0.48),
+        ))
+        .with(Geo::boxed(
+            Vec3::new(0.15, 0.14, 0.11),
+            0xb0a094,
+            Vec3::new(0.0, 1.38, 1.06),
+        ));
+    for side in [-1.0, 1.0] {
+        g = g
+            .with(Geo::cone(0.055, 0.22, 5, 0xdecbbb).moved(Vec3::new(side * 0.08, 1.65, 0.67)))
+            .with(Geo::boxed(
+                Vec3::new(0.028, 0.035, 0.05),
+                0x372c24,
+                Vec3::new(side * 0.109, 1.49, 0.87),
+            ));
+    }
+    g
+}
+
+/// A fabric shell down the back and temples. The cut edges leave a broad opening
+/// around the eyes, cheekbones and jaw, even when the head turns.
+fn hood_sides(hem: f32, colour: u32) -> Geo {
+    let sections = [(0.117, hem), (0.118, 0.155), (0.116, 0.207), (0.112, 0.256)];
+    let mut out = Geo::default();
+    let tint = linear(colour);
+    let segments = 20;
+    for (row, (r, y)) in sections.into_iter().enumerate() {
+        let opening = [1.32, 1.11, 0.94, 0.70][row];
+        for i in 0..=segments {
+            let u = i as f32 / segments as f32;
+            let turn = opening + (std::f32::consts::TAU - 2.0 * opening) * u;
+            let (sin, cos) = turn.sin_cos();
+            let fold = 1.0 + 0.035 * (turn * 6.0).sin();
+            out.positions
+                .push([r * sin * fold, y, 1.06 * r * cos - 0.013]);
+            out.normals.push([sin, 0.0, cos]);
+            out.uvs.push([u * 0.62, -y]);
+            out.colours.push(tint);
+        }
+    }
+    let stride = segments + 1;
+    for row in 0..3 {
+        for i in 0..segments {
+            let a = row * stride + i;
+            let b = a + stride;
+            let normal = Vec3::from(out.normals[a as usize]);
+            out.quad(a, a + 1, b + 1, b, normal);
+        }
+    }
+    out
+}
+
+fn hats() -> Vec<Geo> {
+    // The cranium is roughly 0.19 m wide and 0.21 m deep. Open crowns sit at the
+    // brow or above it, with their rear edge offset towards the back of the head.
+    let oval = |g: Geo| {
+        g.scaled(Vec3::new(1.0, 1.0, 1.10))
+            .moved(Vec3::NEG_Z * 0.011)
+    };
+    let shell = |profile: &[(f32, f32)], colour| oval(Geo::lathe(&[profile], 28, colour));
+    let brim = |inner: f32, outer: f32, seat: f32, drop: f32, colour| {
+        oval(Geo::lathe(
+            &[&[
+                (inner, seat - 0.005),
+                (outer - 0.006, seat - drop - 0.004),
+                (outer, seat - drop),
+                (outer - 0.006, seat - drop + 0.004),
+                (inner, seat + 0.003),
+            ]],
+            28,
+            colour,
+        ))
+    };
+    let rounded = |colour| {
+        shell(
+            &[
+                (0.110, 0.242),
+                (0.111, 0.266),
+                (0.103, 0.293),
+                (0.081, 0.322),
+                (0.045, 0.341),
+                (0.000, 0.349),
+            ],
+            colour,
+        )
+    };
+    let brass = 0xa48960;
+    let rivets = |count: u32, radius: f32, y: f32, colour| {
+        (0..count).fold(Geo::default(), |mesh, k| {
+            let a = std::f32::consts::TAU * k as f32 / count as f32;
+            mesh.with(Geo::sphere(0.005, 8, 4, colour).moved(Vec3::new(
+                radius * a.sin(),
+                y,
+                1.10 * radius * a.cos() - 0.011,
+            )))
+        })
+    };
+    vec![
+        // Woven sun hat with an upturned edge and a separate ribbon.
+        shell(
+            &[
+                (0.109, 0.265),
+                (0.112, 0.285),
+                (0.100, 0.322),
+                (0.077, 0.342),
+                (0.0, 0.345),
+            ],
+            0xc3a372,
+        )
+        .with(brim(0.106, 0.205, 0.268, 0.018, 0xc9ae7a))
+        .with(shell(
+            &[
+                (0.111, 0.272),
+                (0.114, 0.273),
+                (0.114, 0.285),
+                (0.111, 0.286),
+            ],
+            0x776048,
+        )),
+        // Wool hood, with a folded crown and open front.
+        hood_sides(0.059, 0x57644e).with(shell(
+            &[
+                (0.111, 0.252),
+                (0.115, 0.277),
+                (0.096, 0.315),
+                (0.062, 0.345),
+                (0.016, 0.369),
+            ],
+            0x627058,
+        )),
+        // Rolled cap with a sweeping feather.
+        rounded(0x824e42)
+            .with(brim(0.107, 0.124, 0.249, 0.004, 0x594139))
+            .with(Geo::ellipsoid(
+                Vec3::new(0.011, 0.063, 0.008),
+                0xd7cbb0,
+                Vec3::new(0.091, 0.339, -0.034),
+                -0.48,
+                2,
+            )),
+        // Open nasal helmet. The slim nasal protects the bridge and leaves both eyes unobstructed.
+        shell(
+            &[
+                (0.110, 0.242),
+                (0.115, 0.255),
+                (0.111, 0.283),
+                (0.091, 0.318),
+                (0.047, 0.349),
+                (0.0, 0.373),
+            ],
+            0x90959a,
+        )
+        .with(brim(0.107, 0.117, 0.244, 0.003, 0x6f7478))
+        .with(Geo::ellipsoid(
+            Vec3::new(0.010, 0.040, 0.008),
+            0x90959a,
+            Vec3::new(0.0, 0.223, 0.124),
+            0.13,
+            2,
+        ))
+        .with(rivets(8, 0.117, 0.247, brass)),
+        // Infantry kettle hat with a pressed, rolled brim.
+        rounded(0x969da4)
+            .with(brim(0.105, 0.171, 0.265, 0.018, 0x818891))
+            .with(rivets(8, 0.111, 0.270, 0xa9aeb3)),
+        // A rounded bascinet with the visor raised above the face.
+        shell(
+            &[
+                (0.111, 0.244),
+                (0.119, 0.263),
+                (0.113, 0.293),
+                (0.090, 0.326),
+                (0.050, 0.351),
+                (0.0, 0.364),
+            ],
+            0x8e979e,
+        )
+        .with(hood_sides(0.075, 0x6b7276))
+        .with(Geo::ellipsoid(
+            Vec3::new(0.088, 0.038, 0.025),
+            0xa6aeb5,
+            Vec3::new(0.0, 0.301, 0.097),
+            -0.46,
+            2,
+        ))
+        .with(rivets(9, 0.120, 0.261, brass)),
+        // Close linen coif, with a shaped crown and a wide face opening.
+        hood_sides(0.096, 0xbeaf96).with(rounded(0xd0c3aa)),
+        // Close-fitting wool skullcap.
+        rounded(0x515254).with(brim(0.108, 0.114, 0.248, 0.002, 0x3e4144)),
+    ]
+}
+
+fn tools() -> Vec<Geo> {
+    let shaft = |r: f32, h: f32, y: f32| Geo::cylinder(r, r, h, 6, WOOD).moved(Vec3::Y * y);
+    let b = |w, h, d, hex, x, y, z| Geo::boxed(Vec3::new(w, h, d), hex, Vec3::new(x, y, z));
+    let point = |r, h, x, y| Geo::cone(r, h, 4, IRON).moved(Vec3::new(x, y, 0.0));
+    // a bent stave and its string
+    let bow = (0..7).fold(b(0.01, 0.9, 0.01, 0xd8d0b8, 0.0, 0.0, 0.0), |g, k| {
+        let a = (k as f32 / 6.0 - 0.5) * std::f32::consts::PI * 0.9;
+        g.with(
+            b(0.04, 0.2, 0.04, WOOD, 0.0, 0.0, 0.0)
+                .turned(Quat::from_rotation_x(-a))
+                .moved(Vec3::new(0.0, a.sin() * 0.46, a.cos() * 0.2)),
+        )
+    });
+    vec![
+        // 1 axe
+        shaft(0.03, 0.9, 0.3)
+            .with(b(0.26, 0.2, 0.035, IRON, 0.13, 0.66, 0.0))
+            .with(b(0.06, 0.06, 0.05, IRON, 0.01, 0.6, 0.0)),
+        // 2 pickaxe
+        shaft(0.03, 0.95, 0.3)
+            .with(b(0.55, 0.06, 0.06, IRON, 0.0, 0.76, 0.0))
+            .with(point(0.03, 0.12, 0.3, 0.76))
+            .with(point(0.03, 0.12, -0.3, 0.76)),
+        // 3 hammer
+        shaft(0.03, 0.55, 0.18).with(b(0.2, 0.13, 0.13, DARK, 0.0, 0.5, 0.0)),
+        // 4 pitchfork
+        shaft(0.025, 1.5, 0.5)
+            .with(b(0.28, 0.04, 0.04, IRON, 0.0, 1.25, 0.0))
+            .with(b(0.03, 0.22, 0.03, IRON, -0.12, 1.36, 0.0))
+            .with(b(0.03, 0.22, 0.03, IRON, 0.0, 1.36, 0.0))
+            .with(b(0.03, 0.22, 0.03, IRON, 0.12, 1.36, 0.0)),
+        // 5 spear
+        shaft(0.025, 1.9, 0.7).with(Geo::cone(0.05, 0.28, 5, IRON).moved(Vec3::Y * 1.78)),
+        // 6 bow
+        bow,
+        // 7 sword
+        b(0.073, 0.71, 0.025, 0xd6dae0, 0.0, 0.48, 0.0)
+            .with(Geo::cone(0.043, 0.17, 4, 0xd6dae0).moved(Vec3::Y * 0.91))
+            .with(b(0.26, 0.04, 0.055, 0xb49a59, 0.0, 0.1, 0.0))
+            .with(Geo::cylinder(0.026, 0.026, 0.18, 6, LEATHER))
+            .with(Geo::cylinder(0.042, 0.038, 0.05, 8, IRON).moved(Vec3::Y * -0.12)),
+        // 8 staff
+        shaft(0.025, 1.7, 0.5).with(Geo::sphere(0.07, 6, 5, 0xc8b070).moved(Vec3::Y * 1.38)),
+        // 9 torch
+        shaft(0.025, 1.0, 0.3).with(Geo::sphere(0.09, 6, 5, 0xff9a2a).moved(Vec3::Y * 0.85)),
+        // 10 water bucket
+        Geo::cylinder(0.15, 0.11, 0.26, 10, 0x6a4a2e)
+            .moved(Vec3::new(0.0, -0.16, 0.12))
+            .with(Geo::cylinder(0.155, 0.155, 0.03, 10, IRON).moved(Vec3::new(0.0, -0.05, 0.12)))
+            .with(b(0.3, 0.025, 0.025, IRON, 0.0, 0.0, 0.12)),
+        // 11 club
+        Geo::cylinder(0.05, 0.05, 0.5, 7, WOOD)
+            .moved(Vec3::Y * 0.1)
+            .with(Geo::cylinder(0.2, 0.07, 0.62, 8, 0x5a3b22).moved(Vec3::Y * 0.62)),
+        // 12 hoe
+        Geo::cylinder(0.03, 0.025, 1.45, 6, WOOD)
+            .moved(Vec3::Y * 0.5)
+            .with(b(0.26, 0.065, 0.24, IRON, 0.0, 1.2, 0.105))
+            .with(b(0.07, 0.12, 0.08, DARK, 0.0, 1.17, 0.0)),
+        // 13 crossbow: the stock along the arm, a steel prod across its head, string and bolt
+        b(0.07, 0.82, 0.08, WOOD, 0.0, 0.24, 0.0)
+            .with(b(0.09, 0.2, 0.11, LEATHER, 0.0, -0.1, 0.0))
+            .with(b(0.6, 0.035, 0.035, IRON, 0.0, 0.45, 0.02))
+            .with(b(0.6, 0.012, 0.012, 0xd8d0b8, 0.0, 0.42, 0.0))
+            .with(b(0.025, 0.5, 0.025, 0x6a4a2e, 0.0, 0.5, 0.05))
+            .with(b(0.16, 0.035, 0.035, IRON, 0.0, 0.7, 0.0)),
+        // 14 linen sack, gathered above the hand
+        Geo::sphere(0.20, 10, 7, 0xb9a376)
+            .scaled(Vec3::new(0.88, 1.25, 0.72))
+            .moved(Vec3::new(0.0, -0.22, 0.06))
+            .with(b(0.07, 0.08, 0.07, LEATHER, 0.0, 0.0, 0.06)),
+        // 15 split wood
+        Geo::cylinder(0.12, 0.095, 0.71, 7, WOOD)
+            .turned(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))
+            .moved(Vec3::new(-0.15, -0.11, 0.10)),
+        // 16 wicker basket
+        Geo::cylinder(0.17, 0.13, 0.20, 10, 0xa07846)
+            .moved(Vec3::new(0.0, -0.18, 0.12))
+            .with(b(0.34, 0.026, 0.027, WOOD, 0.0, 0.025, 0.12))
+            .with(b(0.026, 0.11, 0.027, WOOD, 0.15, -0.026, 0.12))
+            .with(b(0.026, 0.11, 0.027, WOOD, -0.15, -0.026, 0.12)),
+    ]
+}
+
+fn shields() -> Vec<Geo> {
+    vec![
+        // 0 round, with an iron boss
+        Geo::cylinder(0.32, 0.32, 0.05, 14, 0xffffff)
+            .turned(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))
+            .with(Geo::sphere(0.07, 6, 5, IRON).moved(Vec3::Z * 0.05)),
+        // 1 kite: a tall board tapering to a point
+        Geo::boxed(Vec3::new(0.52, 0.35, 0.05), 0xffffff, Vec3::Y * 0.125).with(
+            Geo::cone(0.3, 0.45, 4, 0xffffff)
+                .turned(Quat::from_rotation_x(std::f32::consts::PI))
+                .scaled(Vec3::new(1.0, 1.0, 0.12))
+                .moved(Vec3::Y * -0.2),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_standing_person_stands_on_the_ground_and_reaches_head_height() {
+        let d = Draw {
+            scale: 1.0,
+            ..default()
+        };
+        let rig = rig(&d);
+        // the sole of a foot: through the hip, thigh, shin and the shoe's bottom
+        let foot = rig.root.to_matrix()
+            * rig.pelvis.to_matrix()
+            * rig.thigh[0].to_matrix()
+            * rig.shin[0].to_matrix();
+        let sole = foot.transform_point3(Vec3::new(0.0, -0.405, 0.05));
+        assert!(sole.y.abs() < 0.06, "the feet stand on the ground: {sole}");
+        let crown = (rig.root.to_matrix() * rig.torso.to_matrix() * rig.head.to_matrix())
+            .transform_point3(Vec3::Y * head().bounds().1.y);
+        assert!((1.70..1.80).contains(&crown.y), "a head's height: {crown}");
+    }
+
+    #[test]
+    fn a_rider_sits_on_a_horse_standing_on_the_ground() {
+        let mut d = Draw {
+            scale: 1.0,
+            ..default()
+        };
+        d.look.mounted = true;
+        let rig = rig(&d);
+        let horse = rig.root.to_matrix() * rig.horse.to_matrix();
+        let hoof = (horse * rig.horse_legs[0].to_matrix()).transform_point3(Vec3::Y * -HORSE_HIP);
+        assert!(hoof.y.abs() < 0.08, "hooves on the ground: {hoof}");
+        let back = horse.transform_point3(Vec3::Y * horse_geo_top());
+        let seat = (rig.root.to_matrix() * rig.pelvis.to_matrix()).transform_point3(Vec3::ZERO);
+        assert!(
+            (seat.y - back.y).abs() < 0.35,
+            "sits on its back: {seat} {back}"
+        );
+    }
+
+    fn horse_geo_top() -> f32 {
+        // the top of the body (not the head)
+        0.94 + 0.5 * 0.61
+    }
+
+    #[test]
+    fn walkers_swing_their_legs_in_turn() {
+        let at = |phase: f32| {
+            rig(&Draw {
+                pose: Pose::Walk,
+                phase,
+                speed: 1.4,
+                scale: 1.0,
+                ..default()
+            })
+        };
+        let (a, b) = (
+            at(std::f32::consts::FRAC_PI_2),
+            at(-std::f32::consts::FRAC_PI_2),
+        );
+        let forward = |rig: &Rig, side: usize| (rig.thigh[side].rotation * Vec3::NEG_Y).z;
+        assert!(forward(&a, 0) > 0.1 && forward(&a, 1) < -0.1);
+        assert!(forward(&b, 0) < -0.1 && forward(&b, 1) > 0.1);
+    }
+
+    #[test]
+    fn shapes_face_outward_and_take_textures() {
+        for g in [
+            Geo::boxed(Vec3::ONE, 0xffffff, Vec3::ZERO),
+            Geo::cylinder(0.5, 0.5, 1.0, 8, 0xffffff),
+            Geo::sphere(0.5, 8, 6, 0xffffff),
+        ] {
+            assert_eq!(g.uvs.len(), g.positions.len());
+            for tri in g.indices.chunks(3) {
+                let p = |i: u32| Vec3::from(g.positions[i as usize]);
+                let n = (p(tri[1]) - p(tri[0])).cross(p(tri[2]) - p(tri[0]));
+                let centre = (p(tri[0]) + p(tri[1]) + p(tri[2])) / 3.0;
+                if n.length() > 1e-6 && centre.length() > 1e-3 {
+                    assert!(n.dot(centre) >= -1e-5, "a face turned inward at {centre}");
+                }
+            }
+        }
+        for g in [torso(), head(), dress(), horse()]
+            .into_iter()
+            .chain(hats())
+            .chain(tools())
+            .chain(shields())
+        {
+            let mesh = g.mesh();
+            assert!(
+                mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(),
+                "every part has tangents for its normal map"
+            );
+        }
+    }
+
+    #[test]
+    fn headgear_leaves_both_eye_lines_open() {
+        for (kind, hat) in hats().iter().enumerate() {
+            for x in [-0.047, -0.035, 0.035, 0.047] {
+                let eye = Vec2::new(x, 0.205);
+                for indices in hat.indices.chunks_exact(3) {
+                    let a = Vec3::from(hat.positions[indices[0] as usize]);
+                    let b = Vec3::from(hat.positions[indices[1] as usize]);
+                    let c = Vec3::from(hat.positions[indices[2] as usize]);
+                    let ab = b.xy() - a.xy();
+                    let ac = c.xy() - a.xy();
+                    let det = ab.perp_dot(ac);
+                    if det.abs() < 1e-8 {
+                        continue;
+                    }
+                    let offset = eye - a.xy();
+                    let u = offset.perp_dot(ac) / det;
+                    let v = ab.perp_dot(offset) / det;
+                    if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
+                        let depth = a.z + u * (b.z - a.z) + v * (c.z - a.z);
+                        assert!(depth < 0.075, "headgear {kind} covers an eye");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_weave_is_a_neutral_grey_of_the_given_brightness() {
+        let image = weave();
+        let mean = mean_linear(&image).expect("an RGBA8 image");
+        assert!((mean.x - MEAN).abs() < 0.05, "{mean}");
+        assert!((mean.x - mean.y).abs() < 1e-3 && (mean.y - mean.z).abs() < 1e-3);
+    }
+}

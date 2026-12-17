@@ -25,24 +25,49 @@ export function planSpan(i: SpanIn): Prim[] {
   const t = Math.min(3, Math.max(0, i.tier)), W = WIDTH[t], pal = PALETTE[t], out: Prim[] = [], L = i.length;
   const box = (s: number, tt: number, y: number, ls: number, lt: number, lh: number, color: number, pitch = 0) => out.push({ s, t: tt, y, ls, lt, lh, pitch, color });
   const stone = t >= 2, step = stone ? 1.0 : 0.5;
+  const supports = supportPositions(L, t), water = Math.max(0, L - 2 * BANK), bay = water / (supports.length + 1);
+  const deck = (s: number) => deckHeight(i, s);
+  const pitch = (from: number, to: number) => Math.atan2(deck(to) - deck(from), to - from);
+  const soffit = (s: number) => {
+    const along = Math.max(0, Math.min(water, s + water / 2));
+    const arch = bay > 0 ? Math.sin(Math.PI * ((along / bay) % 1)) : 0;
+    return deck(s) - 0.72 - (1 - arch) * Math.min(1.7, bay * 0.24);
+  };
   // the deck: planks across a wooden bridge, slabs on a stone one (with a thick underside)
   for (let s = -L / 2 + step / 2, k = 0; s < L / 2; s += step, k++) {
-    const top = deckHeight(i, s);
+    const top = deck(s);
     box(s, 0, top - (stone ? 0.2 : 0.07), step * 0.96, W, stone ? 0.4 : 0.14, pal.deck[k % 2]);
-    if (stone) box(s, 0, top - 0.7, step, W - 0.5, 0.6, pal.post);
+    if (stone) {
+      const bottom = soffit(s);
+      box(s, 0, (top - 0.398 + bottom) / 2, step, W - 0.42, top - 0.398 - bottom, pal.post);
+    }
   }
   // the sides: posts and a rail on wood, a continuous parapet on stone
   for (const side of [-1, 1]) {
     const tt = side * (W / 2 - 0.1);
-    if (stone) { for (let s = -L / 2 + 0.5; s < L / 2; s += 1.0) box(s, side * (W / 2 + 0.1), deckHeight(i, s) + 0.4, 1.0, 0.36, 0.8, pal.rail); }
-    else {
-      for (let s = -L / 2 + 0.2; s <= L / 2 + 0.01; s += 2.4) box(s, tt, deckHeight(i, s) + 0.55, 0.2, 0.2, 1.1, pal.post);
-      for (let s = -L / 2 + 1.4; s < L / 2; s += 2.4) box(s, tt, deckHeight(i, s) + 0.95, 2.4, 0.12, 0.12, pal.rail);
+    if (stone) {
+      for (let s = -L / 2 + 0.25; s < L / 2; s += 0.5) {
+        const rise = soffit(s + 0.25) - soffit(s - 0.25);
+        box(s, side * (W / 2 - 0.21), soffit(s) + 0.12, Math.hypot(0.495, rise), 0.21, 0.32, pal.rail, Math.atan2(rise, 0.5));
+      }
+      for (let s = -L / 2 + 0.5; s < L / 2; s += 1.0) {
+        const edge = side * (W / 2 + 0.1), slope = pitch(s - 0.5, s + 0.5);
+        box(s, edge, deck(s) + 0.335, 0.986, 0.36, 0.71, pal.post, slope);
+        box(s, edge, deck(s) + 0.756, 0.993, 0.48, 0.14, pal.rail, slope);
+      }
+    } else {
+      const segments = Math.ceil(L / 4.8), beam = L / segments;
+      for (let k = 0; k < segments; k++) {
+        const s = -L / 2 + (k + 0.5) * beam, rise = deck(s + beam / 2) - deck(s - beam / 2);
+        box(s, side * W * 0.34, deck(s) - 0.263, Math.hypot(beam, rise), 0.21, 0.25, pal.post, Math.atan2(rise, beam));
+      }
+      for (let s = -L / 2 + 0.2; s <= L / 2 + 0.01; s += 2.4) box(s, tt, deck(s) + 0.55, 0.2, 0.2, 1.1, pal.post);
+      for (let s = -L / 2 + 1.4; s < L / 2; s += 2.4) box(s, tt, deck(s) + 0.95, 2.4, 0.12, 0.12, pal.rail, pitch(s - 1.2, s + 1.2));
     }
   }
   // the supports: where the water is too wide for the deck alone, pairs of posts (wood), trestles (timber) or piers with cutwaters (stone)
-  for (const s of supportPositions(L, t)) {
-    const top = deckHeight(i, s), bed = i.bed(s) - 0.3, h = top - bed;
+  for (const s of supports) {
+    const top = deck(s), bed = i.bed(s) - 0.3, h = Math.max(0.1, top - bed);
     if (t === 0) { for (const side of [-1, 1]) box(s, side * (W / 2 - 0.3), bed + h / 2, 0.32, 0.32, h, pal.post); box(s, 0, top - 0.45, 0.3, W, 0.22, pal.rail); }
     else if (t === 1) { for (const side of [-1, 1]) { box(s, side * (W / 2 - 0.2), bed + h / 2, 0.4, 0.4, h, pal.post); box(s + side * 0.5, side * (W / 2 - 0.2), bed + h / 2, 0.14, 0.14, h * 1.04, pal.rail, side * 0.1); } box(s, 0, top - 0.5, 0.5, W, 0.3, pal.rail); box(s, 0, bed + h * 0.4, 0.3, W - 0.4, 0.2, pal.rail); }
     else { box(s, 0, bed + h / 2, t === 3 ? 2.2 : 1.6, W - 0.6, h, pal.post); box(s - (t === 3 ? 1.4 : 1.1), 0, bed + h / 2, 0.8, W - 1.2, h, pal.post, 0); box(s + (t === 3 ? 1.4 : 1.1), 0, bed + h / 2, 0.8, W - 1.2, h, pal.post, 0); }

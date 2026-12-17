@@ -37,6 +37,19 @@ jobs:
         run: cargo test --release -p game-core --test hostile_input
         env: { CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true', CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
 
+  native:
+    name: Native game (Bevy tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: native }
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libxcursor-dev libxrandr-dev libxi-dev pkg-config
+      # The same tests a release build runs, without fat LTO (that only slows the compile); no GPU is needed for them.
+      - run: cargo test --release -p flanders-bevy
+        env: { CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
+
   web:
     name: Web (types, tests, build)
     runs-on: ubuntu-latest

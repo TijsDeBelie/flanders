@@ -5959,6 +5959,12 @@ if (DEBUG_HOOKS) (window as any).__game = {
   get renderer() { return renderer; }, get forest() { return forest; }, get atmo() { return atmo; }, get post() { return post; }, toggleShowroom, setSnow(v: number | null) { snowOverride = v; }, setAutumn(v: number | null) { autumnOverride = v; }, setRain(v: number | null) { rainOverride = v; }, get scene() { return scene; }, get terrain() { return terrain; }, get rig() { return rig; },
   get paintTool() { return paintTool; }, syncPaint, get grass() { return grass; }, get birds() { return birds; }, get sound() { return sound; }, hear, cloudShadows,
   get perf() { return perf; }, get world() { return lv.world; }, get lv() { return lv; }, get rivals() { return rivals; }, get wildlife() { return wildlife; }, get fx() { return fx; }, get crowd() { return crowd; }, ui, afterLocalChange, refreshTerrain,
+  setPhotoPhase(phase: number | null) { photoPhase = phase; lastPhase = -1; },
+  captureFrame() {
+    if (renderer.getContext().isContextLost()) throw new Error('The WebGL context was lost before capture');
+    drawScene();
+    return renderer.domElement.toDataURL('image/png');
+  },
   /** (testing) run n whole ticks of the live game at once: your village and, in a PVE game, the computer's. */
   stepTicks(n: number) { for (let i = 0; i < n; i++) stepLocal(); lv.afterTick(); },
   raid(angle = 0.6, u = [8, 4, 2, 0, 0]) { const ok = lv.world.start_raid(angle, Uint32Array.from(u), 0); lv.afterTick(); return ok; },

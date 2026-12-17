@@ -54,7 +54,7 @@ impl World {
         let rr = r as f32;
         for (res, n) in level_cost(r) { self.stock[res as usize] -= n; }
         // whatever dug or heaped the ground here is taken away: ditches and earthworks whose middle is in the patch, and the scars of battle
-        self.buildings.retain(|b| !(is_edit(b.kind) && (b.x - x).hypot(b.y - y) < rr));
+        self.retain_buildings(|b| !(is_edit(b.kind) && (b.x - x).hypot(b.y - y) < rr));
         self.craters.retain(|c| (c[0] - x).hypot(c[1] - y) >= rr + c[2]);
         self.flats.push([x, y, rr, h]);
         self.terrain_ver += 1; self.map_ver += 1;
@@ -104,7 +104,7 @@ impl World {
             let d = (b.x - x).hypot(b.y - y);
             if d >= rr + FLAT_SHOULDER { continue; }
             let w = 1.0 - smoothstep(rr, rr + FLAT_SHOULDER, d);
-            if w > 0.5 && DEFS[b.kind as usize].pad && (b.pad_h - h).abs() > FLAT_TOLERANCE { return Err(-26); }
+            if w > 0.5 && DEFS[b.size_kind() as usize].pad && (b.pad_h - h).abs() > FLAT_TOLERANCE { return Err(-26); }
         }
         for (res, n) in level_cost(r) { if self.stock[res as usize] < n { return Err(-6); } }
         Ok((x, y, h))

@@ -129,7 +129,7 @@ pub use royal_march::{march, ROYAL_CITY};
 
 /// The land with the Royal March: the old land (`land_sample`, the edge of the old map sinking into the sea) wherever the March does not rise above it. The March only
 /// ever raises ground that the old land left under the sea (below height 1), so nothing that was land changes, and nothing west of `royal_march::JOIN` is even looked at.
-fn land_ext<const SURFACE: bool>(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> (f32, f32) {
+pub(crate) fn land_ext<const SURFACE: bool>(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> (f32, f32) {
     if x < royal_march::JOIN { return land_sample::<SURFACE>(seed, sites, x, y, true); }
     let old = if x > HALF { (-9.0, 0.0) } else { land_sample::<SURFACE>(seed, sites, x, y, true) };   // (east of the old edge the old land is the sea floor, exactly)
     let Some((hm, sm)) = royal_march::sample(seed, x, y) else { return old };

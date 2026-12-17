@@ -69,7 +69,7 @@ impl World {
                 let (dy, dx) = (angle + offset).sin_cos();
                 let (px, py) = (x + radius * dx, y + radius * dy);
                 if !Self::infrastructure_in_bounds(px, py) || self.buildings.iter().any(|b| {
-                    !is_edit(b.kind) && b.kind != ROAD && (b.x - px).hypot(b.y - py) < footprint(b.kind, b.tier) + 4.0
+                    !is_edit(b.kind) && b.kind != ROAD && (b.x - px).hypot(b.y - py) < b.foot() + 4.0
                 }) { continue; }
                 if [(0.0, 0.0), (2.0, 0.0), (-2.0, 0.0), (0.0, 2.0), (0.0, -2.0)].into_iter().all(|(ox, oy)| {
                     let (ax, ay) = (px + ox, py + oy);

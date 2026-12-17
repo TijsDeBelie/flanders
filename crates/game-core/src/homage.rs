@@ -407,29 +407,49 @@ impl World {
     }
 
     pub(crate) fn observe_service(&mut self, tag: i32, soldiers: u32) {
-        let Some(dispatch) = self.homage.sent.iter().rposition(|l| {
+        let Some((dispatch, bond)) = self.dispatch_for_service(tag, soldiers) else {
+            return;
+        };
+        let days = (self.homage.sent[dispatch].arg & 63) as u16;
+        let b = &mut self.homage.bonds[bond];
+        b.release = self.tick + u64::from(days) * DAY;
+        b.served += days;
+        self.homage.sent.remove(dispatch);
+    }
+
+    fn dispatch_for_service(&self, tag: i32, soldiers: u32) -> Option<(usize, usize)> {
+        let dispatch = self.homage.sent.iter().rposition(|l| {
             l.tag == tag && l.kind == 5 && l.at <= self.tick && self.tick - l.at < TERM
-        }) else {
-            return;
-        };
-        let request = self.homage.sent[dispatch];
-        let Some(b) = self
-            .homage
-            .bonds
-            .iter_mut()
-            .find(|b| b.tag == tag && !b.lord)
-        else {
-            return;
-        };
-        let days = (request.arg & 63) as u16;
-        if soldiers >= (request.arg >> 6) as u32
+        })?;
+        let bond = self.homage.bonds.iter().position(|b| b.tag == tag && !b.lord)?;
+        let b = &self.homage.bonds[bond];
+        let terms = self.homage.sent[dispatch].arg;
+        (soldiers >= (terms >> 6) as u32
             && b.release == 0
-            && b.served + days <= (b.terms & 63) as u16
+            && b.served + (terms & 63) as u16 <= (b.terms & 63) as u16)
+            .then_some((dispatch, bond))
+    }
+
+    /// Host a contingent only if it can fulfil the specific summons it marched to answer.
+    pub fn host_service_guests(&mut self, tag: i32, summons: i32, units: &[u32]) -> bool {
+        let soldiers = units.iter().copied().fold(0, u32::saturating_add);
+        self.dispatch_for_service(tag, soldiers)
+            .is_some_and(|(dispatch, _)| self.homage.sent[dispatch].id == summons)
+            && self.host_guests(tag, units)
+    }
+
+    /// Send reciprocal peace orders as one action. A peace order only changes the dispatch log.
+    pub fn homage_order_peace(&mut self, first: i32, second: i32, first_distance: f32, second_distance: f32) -> bool {
+        let sent = self.homage.sent.clone();
+        let sequence = self.homage.sequence;
+        if self.homage_send(first, 11, second, first_distance)
+            && self.homage_send(second, 11, first, second_distance)
         {
-            b.release = self.tick + u64::from(days) * DAY;
-            b.served += days;
-            self.homage.sent.remove(dispatch);
+            return true;
         }
+        self.homage.sent = sent;
+        self.homage.sequence = sequence;
+        false
     }
 
     fn outstanding_demand(

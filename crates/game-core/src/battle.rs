@@ -265,7 +265,7 @@ impl FoeGrid {
         let c = Self::key(from.0, from.1);
         let reach = (c.0 - self.lo.0).abs().max((self.hi.0 - c.0).abs()).max((c.1 - self.lo.1).abs()).max((self.hi.1 - c.1).abs());
         let (lo, hi) = (self.lo, self.hi);
-        let mut look = |cell: (i32, i32), best: &mut usize, bd: &mut f32| {
+        let look = |cell: (i32, i32), best: &mut usize, bd: &mut f32| {
             if cell.0 < lo.0 || cell.0 > hi.0 || cell.1 < lo.1 || cell.1 > hi.1 { return; }   // (no one was ever put outside the box: nothing to look up)
             let Some(v) = self.bins.get(&cell) else { return };
             for &q in v {
@@ -614,7 +614,7 @@ impl World {
             if wf.scorch < self.scorch.len() { self.scorch[wf.scorch][2] = wf.r; }
             for (i, b) in self.buildings.iter().enumerate() {
                 let d = ((b.x - wf.x).powi(2) + (b.y - wf.y).powi(2)).sqrt();
-                if d < wf.r + DEFS[b.kind as usize].r * 0.6 && b.burning <= 0.0 { ig2.push(i); }
+                if d < wf.r + DEFS[b.size_kind() as usize].r * 0.6 && b.burning <= 0.0 { ig2.push(i); }
             }
             self.wildfires[k] = wf;
         }
@@ -637,13 +637,17 @@ impl World {
         while i > 1 {
             i -= 1;
             if self.buildings[i].hp <= 0.0 {
-                let b = self.buildings.remove(i);
-                self.ruins.push([b.x, b.y, DEFS[b.kind as usize].r, b.kind as f32, b.tier as f32, b.rot as f32]);
-                self.ruin_extra.push([b.aux, b.mode as i32, b.opts as i32, b.target as i32]);   // what the player set up, put back by a rebuild (audit A1.6)
-                if self.scorch.len() < 80 { self.scorch.push([b.x, b.y, DEFS[b.kind as usize].r * 1.2]); }
-                self.terrain_local(b.x, b.y, footprint(b.kind, b.tier).max(DEFS[b.kind as usize].r) * 1.6 + 4.0);   // the scorch, the ruin, and the ground its pad no longer holds level
+                let b = self.remove_building(i);
+                let kind = b.size_kind();
+                let radius = DEFS[kind as usize].r;
+                if b.kind != SITE {
+                    self.ruins.push([b.x, b.y, radius, b.kind as f32, b.tier as f32, b.rot as f32]);
+                    self.ruin_extra.push([b.aux, b.mode as i32, b.opts as i32, b.target as i32]);
+                }
+                if self.scorch.len() < 80 { self.scorch.push([b.x, b.y, radius * 1.2]); }
+                self.terrain_local(b.x, b.y, b.foot().max(radius) * 1.6 + 4.0);
                 if let Some(bt) = self.battle.as_mut() { bt.bld_lost += 1; }
-                self.push_event(EV_DESTROYED, b.kind as i32, 0);
+                self.push_event(EV_DESTROYED, kind as i32, 0);
                 any = true;
             }
         }
@@ -1283,6 +1287,7 @@ impl World {
 
     /// Move an attacker one step. Walls, fences and gates stop it (it may only move away from them). A moat or river does not: raiders wade or float across on rafts and ladders laid
     /// over the water, but only at a crawl (see WADE_SPEED), unable to fight, and hit twice as hard. A bridge or lowered drawbridge is a dry way over. Returns what stopped it.
+    #[cfg(test)]
     pub(crate) fn attacker_step(b: &mut Battle, i: usize, mx: f32, my: f32, step: f32, bars: &[(usize, f32, f32, f32, u8)], wet: &[(f32, f32, f32)], seed: u64, felled: &mut Vec<[f32; 3]>) -> Option<Block> {
         Self::attacker_step_memo(b, i, mx, my, step, bars, wet, seed, felled, None)
     }
@@ -1331,7 +1336,11 @@ impl World {
         match blk {
             Block::Bar(bi) => {
                 let (k, bx, by, r, bk) = bars[bi];
-                let ang = (b.units[i].y - by).atan2(b.units[i].x - bx);
+                let dy = b.units[i].y - by;
+                let dx = b.units[i].x - bx;
+                // This angle determines collision detours and ladder coordinates. Match the
+                // browser's atan2f implementation across native system math libraries.
+                let ang = crate::world_math::atan2(dy, dx);
                 if kind == RAM {   // a ram batters whatever bars its way, doors best of all
                     if b.units[i].cd <= 0.0 { dmg_b.push((k, ud.dmg * ram_mult(bk))); b.units[i].cd = ud.cd; b.units[i].anim = 0.5; }
                     return;
@@ -1723,7 +1732,7 @@ impl World {
     }
 
     pub(crate) fn rebuild_site_clear(&self, x: f32, y: f32, radius: f32) -> bool {
-        self.buildings.iter().all(|b| (b.x - x).powi(2) + (b.y - y).powi(2) >= (crate::footprint(b.kind, b.tier) + radius - 0.4).powi(2))
+        self.buildings.iter().all(|b| (b.x - x).powi(2) + (b.y - y).powi(2) >= (b.foot() + radius - 0.4).powi(2))
     }
 
     /// Rebuild a ruin where it stood. 0 ok, -1 invalid, -3 something else was built there, -6 cannot afford.

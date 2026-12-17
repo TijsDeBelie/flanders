@@ -1,0 +1,452 @@
+use bevy::{
+    camera::Exposure,
+    light::{FogVolume, SunDisk},
+    pbr::{DistanceFog, FogFalloff},
+    prelude::*,
+    render::storage::ShaderBuffer,
+    shader::load_shader_library,
+};
+
+use crate::{
+    colour_grade::SceneExposure,
+    graphics::{DAY_EV100, NIGHT_EV100, PhysicalSky},
+    session::Session,
+};
+
+/// Direct sunlight above the atmosphere, in lux, for the physical sky.
+const SUNLIGHT: f32 = 128_000.0;
+/// Moonlight for the physical sky. Far brighter than a real moon, so a night village stays playable.
+const MOONLIGHT: f32 = 2_400.0;
+
+const DAY: u64 = 240;
+const SEASON: u64 = 10 * DAY;
+const YEAR: u64 = 4 * SEASON;
+pub(crate) const NOON_SUN: f32 = 12_400.0;
+const NOON_SKY: f32 = 560.0;
+
+pub(crate) fn noon_ambient() -> GlobalAmbientLight {
+    GlobalAmbientLight {
+        color: color(sun_at(0.5).sky),
+        brightness: NOON_SKY,
+        ..default()
+    }
+}
+
+pub struct AtmospherePlugin;
+
+impl Plugin for AtmospherePlugin {
+    fn build(&self, app: &mut App) {
+        load_shader_library!(app, "surface_weather.wesl");
+        app.add_plugins(crate::sky::SkyPlugin)
+            .init_resource::<WeatherState>()
+            .add_systems(PreStartup, setup_scene_motion)
+            .add_systems(Update, (weather, animate_scene).chain());
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct SceneMotion {
+    pub buffer: Handle<ShaderBuffer>,
+    elapsed: f32,
+    snowfall: f32,
+    conditions: [f32; 5],
+    wakes: Vec<[f32; 4]>,
+}
+
+impl SceneMotion {
+    pub(crate) fn snow_cover(&self) -> f32 {
+        self.conditions[1]
+    }
+    pub(crate) fn snowfall(&self) -> f32 {
+        self.snowfall
+    }
+    pub(crate) fn autumn_leaves(&self) -> f32 {
+        self.conditions[0]
+    }
+    pub(crate) fn wetness(&self) -> f32 {
+        self.conditions[2]
+    }
+    pub(crate) fn night(&self) -> f32 {
+        1.0 - self.conditions[3]
+    }
+
+    pub(crate) fn rain(&self) -> f32 {
+        self.conditions[4]
+    }
+
+    pub(crate) fn elapsed_seconds(&self) -> f32 {
+        self.elapsed
+    }
+}
+
+fn setup_scene_motion(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
+    let mut initial = vec![[0.0; 4]; 14];
+    initial[0][1] = crate::water::tide(0.0);
+    let buffer = buffers.add(ShaderBuffer::from(initial));
+    commands.insert_resource(SceneMotion {
+        buffer,
+        elapsed: 0.0,
+        snowfall: 0.0,
+        conditions: [0.0, 0.0, 0.0, 1.0, 0.0],
+        wakes: Vec::new(),
+    });
+}
+
+fn animate_scene(
+    session: Option<NonSend<Session>>,
+    time: Res<Time>,
+    weather: Res<WeatherState>,
+    mut motion: ResMut<SceneMotion>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    vessels: Query<(&Transform, &Visibility), With<crate::water::Wake>>,
+    camera: Option<Single<&Transform, With<Camera3d>>>,
+    quality: Res<crate::graphics::Quality>,
+) {
+    let Some(session) = session else { return };
+    let conditions = [
+        weather.autumn,
+        weather.snow,
+        weather.wetness,
+        weather.cloud_light,
+        weather.rain,
+    ];
+    let elapsed = if session.is_running() {
+        motion.elapsed + time.delta_secs().min(0.1)
+    } else {
+        motion.elapsed
+    };
+    let mut wakes = Vec::new();
+    if matches!(
+        *quality,
+        crate::graphics::Quality::High | crate::graphics::Quality::Ultra
+    ) && let Some(camera) = camera
+    {
+        let world = session.world();
+        let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        let eye = camera.translation.xz();
+        let mut sources = Vec::new();
+        for (transform, visibility) in &vessels {
+            if *visibility != Visibility::Hidden {
+                let at = transform.translation.xz();
+                let direction = (transform.rotation * Vec3::Z).xz().normalize_or_zero();
+                sources.push((at, direction));
+            }
+        }
+        for bridge in world.bridge_spans_flat().chunks_exact(10) {
+            let centre = Vec2::new(bridge[1], bridge[2]) - origin;
+            let span = Vec2::from_angle(bridge[3]) * (bridge[4] * 0.21);
+            sources.extend([(centre - span, Vec2::ZERO), (centre + span, Vec2::ZERO)]);
+        }
+        sources.retain(|(at, _)| at.distance_squared(eye) < 120.0 * 120.0);
+        sources
+            .sort_by(|(a, _), (b, _)| a.distance_squared(eye).total_cmp(&b.distance_squared(eye)));
+        wakes.extend(
+            sources
+                .into_iter()
+                .take(12)
+                .map(|(at, direction)| [at.x, at.y, direction.x, direction.y]),
+        );
+    }
+    if elapsed == motion.elapsed && conditions == motion.conditions && wakes == motion.wakes {
+        return;
+    }
+    motion.elapsed = elapsed;
+    motion.snowfall = weather.snowfall;
+    motion.conditions = conditions;
+    motion.wakes = wakes;
+    if let Some(mut buffer) = buffers.get_mut(&motion.buffer) {
+        buffer.clear();
+        let [autumn, snow, wetness, cloud_light, rain] = conditions;
+        buffer.extend([
+            [elapsed, crate::water::tide(elapsed), autumn, snow],
+            [wetness, cloud_light, rain, motion.wakes.len() as f32],
+        ]);
+        buffer.extend(motion.wakes.iter().copied());
+        buffer.extend(std::iter::repeat_n([0.0; 4], 12 - motion.wakes.len()));
+    }
+}
+
+pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub(crate) fn snow(tick: u64) -> f32 {
+    let season = (tick % YEAR) as f32 / SEASON as f32;
+    let winter = if season < 1.0 { season + 4.0 } else { season };
+    smooth(3.0, 3.15, winter) * (1.0 - smooth(3.8, 4.015, winter))
+}
+
+pub(crate) fn autumn(tick: u64) -> f32 {
+    let season = (tick % YEAR) as f32 / SEASON as f32;
+    smooth(2.05, 2.5, season) * (1.0 - smooth(3.05, 3.3, season))
+}
+
+pub(crate) fn rain(tick: u64) -> f32 {
+    let time = tick % YEAR;
+    let day = time / DAY;
+    let season = (time / SEASON) as usize;
+    let random = |n: f64| {
+        let value = (day as f64 * 127.1 + n * 311.7).sin() * 43_758.5453;
+        (value - value.floor()) as f32
+    };
+    if season == 3 || random(1.0) > [0.45, 0.25, 0.5][season] {
+        return 0.0;
+    }
+    let start = 0.1 + random(2.0) * 0.6;
+    let end = start + 0.1 + random(3.0) * 0.18;
+    let time_in_day = (time % DAY) as f32 / DAY as f32;
+    (0.55 + 0.45 * random(4.0))
+        * smooth(start, start + 0.04, time_in_day)
+        * (1.0 - smooth(end, end + 0.05, time_in_day))
+}
+
+#[derive(Resource, Default)]
+struct WeatherState {
+    phase: Option<f32>,
+    snow: f32,
+    snowfall: f32,
+    autumn: f32,
+    rain: f32,
+    wetness: f32,
+    cloud_light: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn weather(
+    session: Option<NonSend<Session>>,
+    time: Res<Time>,
+    fixed: Res<Time<Fixed>>,
+    physical: Res<PhysicalSky>,
+    mut state: ResMut<WeatherState>,
+    mut light: Single<(&mut DirectionalLight, &mut Transform, Option<&mut SunDisk>)>,
+    mut fog: Single<&mut DistanceFog>,
+    mut grade: Query<&mut SceneExposure>,
+    mut exposure: Query<&mut Exposure>,
+    mut haze: Query<&mut FogVolume, With<crate::graphics::GroundHaze>>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut clear: ResMut<ClearColor>,
+    mut backdrop: ResMut<crate::sky::SkyLight>,
+) {
+    let Some(session) = session else { return };
+    let tick = session.world().tick();
+    let fraction = if session.is_running() {
+        fixed.overstep_fraction()
+    } else {
+        0.0
+    };
+    let phase = day_phase(tick, fraction);
+    let mut rain = rain(tick);
+    state.snow = snow(tick);
+    let snowfall_time = (tick % (DAY * 3)) as f32 / DAY as f32;
+    state.snowfall = state.snow
+        * (smooth(0.13, 0.41, snowfall_time) * (1.0 - smooth(0.8, 1.15, snowfall_time))
+            + 0.66 * smooth(1.63, 1.86, snowfall_time) * (1.0 - smooth(2.08, 2.45, snowfall_time)));
+    match PHOTO_WEATHER.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => {
+            rain = 0.0;
+            state.snowfall = 0.0;
+        }
+        2 => {
+            rain = 1.0;
+            state.snowfall = 0.0;
+        }
+        3 => {
+            rain = 0.0;
+            state.snow = 1.0;
+            state.snowfall = 0.9;
+        }
+        _ => {}
+    }
+    state.autumn = autumn(tick);
+    let wet_rate = if rain > state.wetness { 0.35 } else { 0.02 };
+    state.wetness += (rain - state.wetness) * (time.delta_secs() * wet_rate).clamp(0.0, 1.0);
+    if !physical.is_changed()
+        && state
+            .phase
+            .is_some_and(|previous| (previous - phase).abs() < 0.0008)
+        && (state.rain - rain).abs() < 0.01
+        && (rain != 0.0 || state.rain == 0.0)
+    {
+        return;
+    }
+    state.phase = Some(phase);
+    state.rain = rain;
+    let Sun {
+        ray,
+        sky_sun,
+        daylight,
+        warm,
+        night,
+        sky,
+    } = sun_at(phase);
+    state.cloud_light = 1.0 - night;
+    for mut grade in &mut grade {
+        grade.multiplier = SceneExposure::from_night(night).multiplier;
+    }
+    if physical.0 {
+        // Bevy's atmosphere reddens and dims a low sun by itself, so the light stays white
+        // at real strength. Once the sun is well below the horizon the moon takes over,
+        // opposite it in the sky; the swap happens while both are dark.
+        let sun_up = smooth(-0.07, 0.03, sky_sun.y);
+        let (toward, illuminance, tint) = if sky_sun.y > -0.07 {
+            (sky_sun, SUNLIGHT * sun_up * (1.0 - 0.8 * rain), Vec3::ONE)
+        } else {
+            let moon_up = smooth(-0.07, -0.25, sky_sun.y);
+            (
+                -sky_sun,
+                MOONLIGHT * moon_up * (1.0 - 0.6 * rain),
+                Vec3::new(0.78, 0.86, 1.0),
+            )
+        };
+        light.0.color = color(tint);
+        light.0.illuminance = illuminance;
+        if let Some(disk) = light.2.as_mut() {
+            // The star layer paints the moon; the atmosphere only draws the sun's disc.
+            disk.intensity = if sky_sun.y > -0.07 { 1.0 } else { 0.0 };
+        }
+        *light.1 = Transform::from_translation(toward).looking_at(Vec3::ZERO, Vec3::Y);
+        for mut exposure in &mut exposure {
+            exposure.ev100 = DAY_EV100.lerp(NIGHT_EV100, night) - 1.3 * rain;
+        }
+        // Morning mist after sunrise, and rain, thicken the haze the light shafts shine through.
+        let mist = smooth(0.2, 0.26, phase) * (1.0 - smooth(0.3, 0.42, phase));
+        for mut volume in &mut haze {
+            volume.density_factor = 0.0004 + 0.006 * mist + 0.01 * rain;
+            volume.fog_color = color(Vec3::new(1.0, 0.97, 0.92).lerp(Vec3::splat(0.85), rain));
+        }
+    } else {
+        light.0.color = color(daylight);
+        light.0.illuminance =
+            (NOON_SUN - warm * 3_900.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
+        *light.1 = Transform::from_translation(ray).looking_at(Vec3::ZERO, Vec3::Y);
+    }
+    let night_fog = Vec3::new(0.04, 0.06, 0.13);
+    let haze = Vec3::new(0.58 + warm * 0.2, 0.67 - warm * 0.1, 0.78 - warm * 0.2)
+        .lerp(night_fog, night)
+        .lerp(
+            Vec3::new(0.52, 0.55, 0.58).lerp(night_fog, night),
+            0.65 * rain,
+        );
+    let moon = if physical.0 { -sky_sun } else { ray };
+    let backdrop_light = crate::sky::SkyLight::new(sky_sun, moon, night, haze, rain);
+    *backdrop = if physical.0 {
+        backdrop_light
+            .with_physical_clouds(light.0.color.to_linear().to_vec3() * light.0.illuminance)
+    } else {
+        backdrop_light
+    };
+    fog.color = color(haze);
+    // The physical sky adds its own aerial perspective, so its haze is lighter.
+    let haze_scale = if physical.0 { 0.55 } else { 1.0 };
+    fog.falloff = FogFalloff::ExponentialSquared {
+        density: (0.0016 + 0.0042 * rain) * haze_scale,
+    };
+    ambient.color = color(sky);
+    ambient.brightness = if physical.0 {
+        // The atmosphere's environment light does this job; keep a little fill for the darkest corners.
+        60.0
+    } else {
+        // The browser's sky environment and hemisphere light fill the faces turned away from the sun.
+        NOON_SKY.lerp(100.0, night) * (1.0 - 0.15 * rain)
+    };
+    clear.0 = fog.color;
+}
+
+/// The hour photo mode holds the light at (photo.rs), as f32 bits; NaN when the game's clock
+/// rules.
+static PHOTO_WEATHER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn set_photo_weather(weather: Option<u8>) {
+    PHOTO_WEATHER.store(
+        weather.map_or(0, |mode| mode + 1),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+static PHOTO_PHASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7fc0_0000);
+
+pub(crate) fn set_photo_phase(phase: Option<f32>) {
+    PHOTO_PHASE.store(
+        phase.unwrap_or(f32::NAN).to_bits(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+pub(crate) fn photo_phase() -> Option<f32> {
+    let p = f32::from_bits(PHOTO_PHASE.load(std::sync::atomic::Ordering::Relaxed));
+    (!p.is_nan()).then_some(p)
+}
+
+/// The time of day (0..1, 0.5 noon), or the hour photo mode holds.
+pub(crate) fn day_phase(tick: u64, fraction: f32) -> f32 {
+    photo_phase()
+        .unwrap_or_else(|| ((tick % DAY) as f32 / DAY as f32 + fraction / DAY as f32 + 0.3).fract())
+}
+
+pub(crate) struct Sun {
+    pub ray: Vec3,
+    pub sky_sun: Vec3,
+    pub daylight: Vec3,
+    pub night: f32,
+    pub warm: f32,
+    pub sky: Vec3,
+}
+
+pub(crate) fn sun_at(phase: f32) -> Sun {
+    let elevation = 52.0 * (std::f32::consts::TAU * (phase - 0.25)).sin();
+    let night = 1.0 - smooth(-9.0, 7.0, elevation);
+    let warm = 1.0 - (elevation / 40.0).clamp(0.0, 1.0);
+    let azimuth = (90.0 + (phase - 0.25) * 360.0).to_radians();
+    let sky_elevation = elevation.to_radians();
+    let sky_sun = Vec3::new(
+        azimuth.sin() * sky_elevation.cos(),
+        sky_elevation.sin(),
+        azimuth.cos() * sky_elevation.cos(),
+    );
+    let light_elevation = if elevation > 3.0 {
+        elevation
+    } else {
+        3.0 + (3.0 - elevation) * 0.5
+    }
+    .to_radians();
+    let ray = Vec3::new(
+        azimuth.sin() * light_elevation.cos(),
+        light_elevation.sin(),
+        azimuth.cos() * light_elevation.cos(),
+    );
+    let daylight =
+        Vec3::new(1.0, 0.965 - warm * 0.2, 0.9 - warm * 0.38).lerp(Vec3::new(0.5, 0.6, 1.0), night);
+
+    let sky = Vec3::new(0.66, 0.77, 0.93).lerp(Vec3::new(0.35, 0.44, 0.72), night);
+    Sun {
+        ray,
+        sky_sun,
+        daylight,
+        night,
+        warm,
+        sky,
+    }
+}
+
+fn color(rgb: Vec3) -> Color {
+    Color::linear_rgb(rgb.x, rgb.y, rgb.z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn winter_snow_melts_by_the_next_spring_day() {
+        assert!(snow(0) < 0.015);
+        assert_eq!(snow(DAY), 0.0);
+        assert!((rain(342) - 0.722_562_1).abs() < 0.000_1);
+        assert_eq!(snow(342), 0.0);
+        assert_eq!(snow(7950), 1.0);
+        assert_eq!(rain(7950), 0.0);
+        assert_eq!(autumn(4800), 0.0);
+        assert_eq!(autumn(6000), 1.0);
+        assert_eq!(autumn(8000), 0.0);
+    }
+}

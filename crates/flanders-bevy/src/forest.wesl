@@ -1,0 +1,179 @@
+import flanders_bevy::surface_weather::{cloud_shade, cloud_lighting};
+
+import bevy_pbr::render::{
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    mesh_functions,
+    mesh_view_bindings::{globals, view},
+    view_transformations::position_world_to_clip,
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
+var<uniform> seasons: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101)
+var<uniform> sun: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102)
+var<uniform> daylight: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103)
+var<uniform> sky: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104)
+var<uniform> map_origin: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105)
+var<storage, read> climate: array<vec4<f32>, 2>;
+
+fn hash3(p: vec3<f32>) -> f32 {
+    var q = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yzx + vec3(33.33));
+    return fract((q.x + q.y) * q.z);
+}
+
+fn value_noise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let x0 = mix(
+        mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), u.x),
+        mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), u.x),
+        u.y,
+    );
+    let x1 = mix(
+        mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), u.x),
+        mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), u.x),
+        u.y,
+    );
+    return mix(x0, x1, u.z);
+}
+
+// Clumps of leaves: two octaves of noise over the crown's surface, as a height for
+// bumping the normal and a shade for the leaves deeper in the clump.
+fn leaves(p: vec3<f32>) -> f32 {
+    return value_noise(p * 2.7) * 0.65 + value_noise(p * 7.9 + vec3(3.1)) * 0.35;
+}
+
+fn octahedral_frame(direction: vec3<f32>) -> vec2<f32> {
+    let n = direction / max(1e-4, abs(direction.x) + abs(direction.y) + abs(direction.z));
+    var xy = vec2(n.x, -n.z);
+    if n.y < 0.0 {
+        xy = (vec2(1.0) - abs(xy.yx)) * select(vec2(-1.0), vec2(1.0), xy >= vec2(0.0));
+    }
+    let tile = floor(clamp(xy * 0.5 + 0.5, vec2(0.0), vec2(0.999)) * 4.0);
+    return vec2(tile.x, 3.0 - tile.y);
+}
+
+@vertex
+fn vertex(input: Vertex) -> VertexOutput {
+    let v = decompress_vertex(input, input.instance_index);
+    let world = mesh_functions::get_world_from_local(input.instance_index);
+    var out: VertexOutput;
+    var position = v.position;
+    var normal = v.normal;
+    var color = v.color;
+    @if(VERTEX_UVS_A)
+    var uv = v.uv;
+    @if(VERTEX_UVS_A && VERTEX_UVS_B)
+    if map_origin.w >= 1.5 {
+        let centre = vec3(v.uv_b.x, v.color.a, v.uv_b.y);
+        let direction = normalize(view.world_position - centre);
+        let axis = cross(vec3(0.0, 1.0, 0.0), direction);
+        let right = normalize(select(vec3(1.0, 0.0, 0.0), axis, dot(axis, axis) > 1e-5));
+        let upward = cross(direction, right);
+        let horizontal = length(position.xz - centre.xz) * select(-1.0, 1.0, uv.x > 0.5);
+        position = centre + right * horizontal + upward * (position.y - centre.y);
+        normal = direction;
+        let tile = octahedral_frame(direction);
+        uv = (tile + mix(vec2(0.009), vec2(0.991), uv)) * 0.25;
+        color.a = 1.0;
+    }
+    @if(VERTEX_UVS_B)
+    if map_origin.w > 0.5 && map_origin.w < 1.5 && map_origin.z > 0.5 {
+        let height = v.uv_b.x;
+        let leaf = v.uv_b.y;
+        let time = climate[0].x;
+        let seed = v.color.a * 22.0;
+        let wind = vec2(0.9257, 0.3787);
+        let strength = pow(smoothstep(0.05, 7.0, height), 1.8);
+        let gust = 0.45 + 0.55 * sin(time * 0.8 - dot(position.xz, wind) * 0.11);
+        let near = 1.0 - smoothstep(25.0, 115.0, distance(view.world_position, position));
+        let rain = climate[1].z;
+        let storm = smoothstep(0.55, 0.92, rain);
+        let squall = 0.68 + 0.32 * sin(time * 1.65 + position.x * 0.037);
+        let trunk = wind * strength * gust * (0.18 + rain * 0.3 + storm * squall * 0.43);
+        let flutter = vec2(sin(time * 4.2 + seed + height * 2.4), cos(time * 3.6 + seed - height))
+            * near * strength * leaf * 0.045;
+        position += vec3(trunk.x + flutter.x, flutter.y * 0.25, trunk.y + flutter.y);
+    }
+    out.world_position = mesh_functions::mesh_position_local_to_world(world, vec4(position, 1.0));
+    out.position = position_world_to_clip(out.world_position.xyz);
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(normal, input.instance_index);
+    out.color = color;
+    @if(VERTEX_UVS_A)
+    out.uv = uv;
+    @if(VERTEX_UVS_B)
+    out.uv_b = v.uv_b;
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = input.instance_index;
+    @if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(input.instance_index, world[3]);
+    return out;
+}
+
+@fragment
+fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    var pbr = pbr_input_from_standard_material(vertex, front);
+    if map_origin.w >= 1.5 && pbr.material.base_color.a < 0.35 {
+        discard;
+    }
+    var color = pbr.material.base_color.rgb;
+    let seed = vertex.color.a;
+    if map_origin.w > 0.5 && seasons.z > 0.5 && sun.w > 0.001 {
+        let foliage = smoothstep(0.015, 0.15, color.g - color.r);
+        let clusters = smoothstep(0.64, 0.85, value_noise(vertex.world_position.xyz * 2.0));
+        color = mix(color, vec3(0.78, 0.54, 0.50), foliage * clusters * sun.w * 0.68);
+    }
+    if seasons.x > 0.001 && seasons.z > 0.5 {
+        let foliage = smoothstep(0.0, 0.04, color.g - color.r);
+        let luma = dot(color, vec3(0.3, 0.59, 0.11)) * 1.45;
+        let turned = mix(
+            mix(vec3(1.18, 0.98, 0.32), vec3(1.3, 0.62, 0.2), smoothstep(0.25, 0.7, seed)),
+            vec3(1.15, 0.4, 0.22),
+            smoothstep(0.75, 1.0, seed),
+        ) * luma;
+        color = mix(color, turned, seasons.x * foliage * (0.55 + 0.45 * fract(seed * 7.13)));
+    }
+    if seasons.y > 0.001 {
+        let flake = fract(seed * 15.83 + 0.31);
+        let cover = smoothstep(0.05, 0.6, pbr.N.y + (flake - 0.5) * 0.3)
+            * smoothstep(0.0, 0.5, seasons.y - flake * 0.3) * 0.85;
+        color = mix(color, vec3(0.93, 0.95, 0.98), cover);
+        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.7, cover);
+    }
+    if map_origin.z > 0.5 && color.g > color.r + 0.02 {
+        // High and Ultra: break each flat crown face into lit and shaded leaf clumps.
+        let p = vertex.world_position.xyz;
+        let range = length(p - view.world_position);
+        let detail = 1.0 - smoothstep(60.0, 260.0, range);
+        let h = leaves(p);
+        let e = 0.08;
+        let gradient = vec3(
+            leaves(p + vec3(e, 0.0, 0.0)) - h,
+            leaves(p + vec3(0.0, e, 0.0)) - h,
+            leaves(p + vec3(0.0, 0.0, e)) - h,
+        ) / e;
+        let along = gradient - pbr.N * dot(gradient, pbr.N);
+        pbr.N = normalize(pbr.N - along * 0.22 * detail);
+        color *= mix(1.0, 0.62 + 0.62 * h, detail);
+        pbr.diffuse_occlusion *= mix(1.0, 0.55 + 0.45 * smoothstep(0.2, 0.7, h), detail);
+    }
+    pbr.material.base_color = vec4(color, 1.0);
+    let shade = cloud_shade(vertex.world_position.xz + map_origin.xy, globals.time, climate[1].y);
+    var output: FragmentOutput;
+    if seasons.w > 0.5 {
+        let facing_sun = max(dot(sun.xyz, normalize(vertex.world_normal)), 0.0) * (1.0 - shade);
+        let illumination = (sky.xyz + daylight.xyz * (0.22 + 0.66 * facing_sun)) * (1.0 - 0.5 * shade);
+        output.color = main_pass_post_lighting_processing(pbr, vec4(color * illumination, 1.0));
+    } else {
+        output.color = main_pass_post_lighting_processing(pbr, cloud_lighting(apply_pbr_lighting(pbr), shade));
+    }
+    return output;
+}

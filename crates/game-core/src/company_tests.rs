@@ -72,6 +72,21 @@ fn every_soldier_gets_a_company_of_his_kind_and_army_and_none_is_too_big() {
 }
 
 #[test]
+fn defender_facing_keeps_the_browser_raid_checkpoint_bits() {
+    let mut w = village([0, 1, 0, 0, 0, 0]);
+    assert!(w.begin_battle([2, 0, 0, 0, 0, 0], std::f32::consts::PI, 0));
+    let battle = w.battle.as_mut().unwrap();
+    // Positions from the first divergent native and Wasm raid checkpoint.
+    battle.spawn = [f32::from_bits(0xc2d5_fbc1), f32::from_bits(0xc395_5588)];
+    let archer = battle.units.iter_mut().find(|unit| unit.side == 0 && unit.from_army && unit.kind == 1).unwrap();
+    archer.x = f32::from_bits(0x4059_76ce);
+    archer.y = f32::from_bits(0xc395_2c4c);
+    battle.ensure_companies();
+    let defenders = battle.tactics.companies.iter().find(|company| company.side == 0 && company.kind == 1).unwrap();
+    assert_eq!([defenders.fx.to_bits(), defenders.fy.to_bits()], [0xbf7f_ffb9, 0xbb3f_3fc7]);
+}
+
+#[test]
 fn a_line_ordered_through_a_row_of_houses_stands_round_them() {
     let mut w = village([26, 0, 0, 0, 0, 0]);
     let (hx, hy) = hall(&w);

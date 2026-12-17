@@ -89,6 +89,13 @@ export function makeShip(moored = false): THREE.Group {
   return merged.clone();
 }
 
+export function drawShipCrew(crowd: Crowd, x: number, y: number, z: number, yaw: number, time: number) {
+  const fx = Math.sin(yaw), fz = Math.cos(yaw);
+  ([[2.2, 0xb8342a, HAT.CAP], [-0.6, 0x3b5f8c, HAT.STRAW], [-1.8, 0x8a7a4a, HAT.CAP]] as const).forEach(([off, body, hat], i) => {
+    crowd.add({ x: x + fx * off, y: y + 0.58, z: z + fz * off, yaw, pose: 0, phase: time + i, body, skin: 0xd9a877, hat, tool: i === 0 ? TOOL.STAFF : undefined, scale: 0.95 });
+  });
+}
+
 /** Big ships sailing on the open lakes of the map. They follow loops through deep water and ride the tide. */
 export class WorldShips {
   group = new THREE.Group();
@@ -189,10 +196,7 @@ export class WorldShips {
     const r2 = radius * radius;
     for (const sh of this.ships) {
       const p = sh.mesh.position; if ((p.x - cx) ** 2 + (p.z - cz) ** 2 > r2) continue;
-      const fx = Math.sin(sh.yaw), fz = Math.cos(sh.yaw);
-      [[2.2, 0xb8342a, HAT.CAP], [-0.6, 0x3b5f8c, HAT.STRAW], [-1.8, 0x8a7a4a, HAT.CAP]].forEach(([off, body, hat], i) => {
-        crowd.add({ x: p.x + fx * (off as number), y: p.y + 0.58, z: p.z + fz * (off as number), yaw: sh.yaw, pose: 0, phase: this.t + i, body: body as number, skin: 0xd9a877, hat: hat as number, tool: i === 0 ? TOOL.STAFF : undefined, scale: 0.95 });
-      });
+      drawShipCrew(crowd, p.x, p.y, p.z, sh.yaw, this.t);
     }
   }
 }

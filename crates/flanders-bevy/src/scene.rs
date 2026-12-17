@@ -1,0 +1,1547 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use bevy::{
+    asset::{LoadState, RecursiveDependencyLoadState},
+    gltf::{Gltf, GltfMaterial},
+    prelude::*,
+};
+use game_core::{World, footprint_of};
+
+use crate::{
+    graphics::Quality,
+    grass::Clearance,
+    ground_material::{self, GroundMaterial},
+    roads::{self, PreparedRoads, RoadMaterial},
+    session::Session,
+    terrain::{Ground, RADIUS, refresh_foundations, update_lod},
+    walls::{self, WallViews},
+    water::{self, WaterMaterial},
+};
+
+pub struct ScenePlugin;
+
+impl Plugin for ScenePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<crate::terrain::GroundHeightChange>()
+            .add_systems(Startup, render_world)
+            .add_systems(
+                Update,
+                (
+                    refresh_foundations,
+                    update_lod,
+                    load_native_buildings,
+                    spawn_authored_buildings,
+                    walls::update,
+                    sync_live_buildings,
+                    update_building_detail,
+                    sync_connected_structures,
+                    roads::update_roads,
+                )
+                    .chain(),
+            );
+    }
+}
+
+#[derive(Resource)]
+pub struct Graphics {
+    pub software: bool,
+    pub full_building_detail: bool,
+}
+
+#[derive(Resource)]
+pub struct WorldScene {
+    ground: Ground,
+    distant_ground: Option<Ground>,
+    forest: Option<crate::forest::PendingForest>,
+    clearance: Clearance,
+    centre_height: f32,
+    royal: bool,
+    structures: Vec<Structure>,
+    fortifications: Option<(walls::Layout, walls::WallGeometry)>,
+    roads: Option<PreparedRoads>,
+    deposits: Option<crate::deposits::DepositLayout>,
+    ships: Option<crate::ships::PendingShips>,
+    harbor: Option<crate::harbor::HarborLayout>,
+    buildings: Vec<BuildingArt>,
+    reference: Option<String>,
+    use_models: bool,
+}
+
+pub const MODEL_LIBRARY: &str = "flanders-models.glb";
+pub(crate) const NATIVE_BUILDINGS: &str = "flanders-buildings.glb";
+
+#[derive(Resource)]
+pub(crate) struct PendingModels(Handle<Gltf>);
+
+#[derive(Resource)]
+pub(crate) struct PendingNativeBuildings(Handle<Gltf>);
+
+#[derive(Resource)]
+pub(crate) struct ModelLibrary(pub Handle<Gltf>);
+
+#[derive(Resource)]
+pub(crate) struct NativeBuildingLibrary(pub Handle<Gltf>);
+
+#[derive(Clone, Copy, Default)]
+struct BuildingLibraries<'a> {
+    browser: Option<&'a Gltf>,
+    native: Option<&'a Gltf>,
+    quality: Quality,
+}
+
+#[derive(Clone, PartialEq)]
+struct BuildingArt {
+    kind: u8,
+    tier: u8,
+    options: u32,
+    variant: u8,
+    damaged: bool,
+    damage_stage: u8,
+    burning: bool,
+    charred: bool,
+    age: u8,
+    occupied: bool,
+    stores: u8,
+    work: Option<crate::building_work::WorkArt>,
+    simple_scaffold: bool,
+    icy_eaves: bool,
+    joined: bool,
+    position: Vec3,
+    yaw: f32,
+}
+
+#[derive(Component)]
+struct BuildingDetail {
+    full: Handle<WorldAsset>,
+    reduced: Handle<WorldAsset>,
+    native: Option<NativeBuildingArt>,
+    switch_distance: f32,
+}
+
+struct NativeBuildingArt {
+    dense: Handle<WorldAsset>,
+    medium: Handle<WorldAsset>,
+    impostor: Option<Handle<WorldAsset>>,
+}
+
+impl BuildingDetail {
+    fn use_reduced(&self, distance_squared: f32, was_reduced: bool) -> bool {
+        let boundary = self.switch_distance + if was_reduced { -12.0 } else { 12.0 };
+        distance_squared > boundary * boundary
+    }
+
+    fn select(
+        &self,
+        quality: Quality,
+        distance_squared: f32,
+        full_detail: bool,
+        current: &Handle<WorldAsset>,
+    ) -> &Handle<WorldAsset> {
+        let far = !full_detail && self.use_reduced(distance_squared, *current == self.reduced);
+        if let Some(NativeBuildingArt {
+            dense,
+            medium,
+            impostor,
+        }) = &self.native
+            && quality != Quality::Low
+        {
+            if far {
+                if let Some(card) = impostor {
+                    let boundary =
+                        self.switch_distance + if *current == *card { 86.0 } else { 110.0 };
+                    if distance_squared > boundary * boundary {
+                        return card;
+                    }
+                }
+                return &self.reduced;
+            }
+            let near: f32 = if quality == Quality::Ultra {
+                135.0
+            } else {
+                92.0
+            };
+            let boundary = near + if *current == *dense { 9.0 } else { -9.0 };
+            return if quality != Quality::Medium
+                && (full_detail || distance_squared < boundary * boundary)
+            {
+                dense
+            } else {
+                medium
+            };
+        }
+        if far { &self.reduced } else { &self.full }
+    }
+}
+
+fn update_building_detail(
+    graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
+    quality: Res<Quality>,
+    camera: Single<&Transform, With<Camera3d>>,
+    mut models: Query<(&Transform, &BuildingDetail, &mut WorldAssetRoot), Without<Camera3d>>,
+    added: Query<(), Added<BuildingDetail>>,
+    mut previous: Local<Option<Vec3>>,
+) {
+    if !quality.is_changed()
+        && !options.is_changed()
+        && added.is_empty()
+        && previous.is_some_and(|at| at.distance_squared(camera.translation) < 4.0)
+    {
+        return;
+    }
+    *previous = Some(camera.translation);
+    for (transform, detail, mut root) in &mut models {
+        let distance = transform.translation.distance_squared(camera.translation);
+        let next = detail.select(
+            options.resolve(
+                *quality,
+                &graphics,
+                crate::renderer_options::Group::Textures,
+            ),
+            distance,
+            graphics.full_building_detail,
+            &root.0,
+        );
+        if root.0 != *next {
+            root.0 = next.clone();
+        }
+    }
+}
+
+impl BuildingArt {
+    fn from_world(
+        world: &World,
+        flat: &[f32],
+        origin: Vec2,
+        joined_towers: Option<&BTreeSet<usize>>,
+    ) -> Vec<Self> {
+        let mut buildings = Vec::new();
+        let options = world.options_flat();
+        let health = world.building_health();
+        let births = world.birth_flat();
+        let stocks = world.stocks();
+        for (index, b) in flat.chunks_exact(10).enumerate() {
+            let (raw_kind, tier) = (b[0] as u8, b[1] as u8);
+            let kind = if raw_kind == game_core::SITE {
+                world.planned_kind(index as u32).unwrap_or(raw_kind)
+            } else {
+                raw_kind
+            };
+            if matches!(kind, 2 | 21 | 22 | 24 | 32 | 33 | 34 | 37 | 38) {
+                continue;
+            }
+            let [hp, max, burning] = health[3 * index..3 * index + 3] else {
+                unreachable!("the health array has three values per building");
+            };
+            let variant = ((f64::from(b[2]) * 7.3 + f64::from(b[3]) * 13.1)
+                .abs()
+                .floor() as u64
+                % 4) as u8;
+            let at = Vec2::new(b[2], b[3]) - origin;
+            let damage_stage = if max > 0.0 {
+                [0.75, 0.50, 0.25]
+                    .into_iter()
+                    .filter(|share| hp < max * share)
+                    .count() as u8
+            } else {
+                0
+            };
+            let work = match world.construction_status(index as u32).as_slice() {
+                &[_, tier, done, total, _] => {
+                    Some(crate::building_work::WorkArt::new(tier, done, total))
+                }
+                _ => None,
+            };
+            buildings.push(Self {
+                kind,
+                tier,
+                options: options[index],
+                variant,
+                damaged: burning > 0.0 || (max > 0.0 && hp < max * 0.4),
+                damage_stage,
+                burning: burning > 0.0,
+                charred: burning > 0.0,
+                age: ((world.tick().saturating_sub(u64::from(births[index]))) / 1200).min(3) as u8,
+                occupied: b[8] + b[9] > 0.0,
+                stores: if matches!(kind, 15 | 25 | 28 | 35) {
+                    ((stocks[0] + stocks[1]) / 28).clamp(0, 4) as u8
+                } else {
+                    0
+                },
+                work,
+                simple_scaffold: false,
+                icy_eaves: kind == 0 && crate::atmosphere::snow(world.tick()) > 0.4,
+                joined: raw_kind != game_core::SITE
+                    && joined_towers.is_some_and(|towers| towers.contains(&index)),
+                position: Vec3::new(at.x, b[5], at.y),
+                yaw: b[4] * std::f32::consts::FRAC_PI_4,
+            });
+        }
+        buildings
+    }
+
+    fn select(&self, models: &Gltf) -> Option<(Handle<WorldAsset>, Option<Handle<WorldAsset>>)> {
+        let damage = u8::from(self.damaged);
+        let variants = [
+            (self.options, self.variant, damage),
+            (self.options, self.variant, 0),
+            (self.options, 0, 0),
+            (0, self.variant, 0),
+            (0, 0, 0),
+        ];
+        let styles: &[_] = if self.joined { &["-wall", ""] } else { &[""] };
+        for style in styles {
+            for (options, variant, damaged) in variants {
+                let name = format!(
+                    "building-{}-{}-{options}-{variant}-{damaged}{style}",
+                    self.kind, self.tier
+                );
+                if let Some(model) = models.named_scenes.get(name.as_str()) {
+                    let reduced = models
+                        .named_scenes
+                        .get(format!("{name}-lod").as_str())
+                        .cloned();
+                    return Some((model.clone(), reduced));
+                }
+            }
+        }
+        None
+    }
+
+    fn select_native(&self, models: &Gltf) -> Option<NativeBuildingArt> {
+        let damage = u8::from(self.damaged);
+        let style = if self.joined { "-wall" } else { "" };
+        for variant in [self.variant, 0] {
+            let name = format!(
+                "building-{}-{}-{}-{variant}-{damage}{style}-kit",
+                self.kind, self.tier, self.options
+            );
+            if let (Some(dense), Some(medium)) = (
+                models.named_scenes.get(format!("{name}-0").as_str()),
+                models.named_scenes.get(format!("{name}-1").as_str()),
+            ) {
+                return Some(NativeBuildingArt {
+                    dense: dense.clone(),
+                    medium: medium.clone(),
+                    impostor: (self.kind != crate::door_motion::DRAWBRIDGE)
+                        .then(|| models.named_scenes.get(format!("{name}-far").as_str()).cloned())
+                        .flatten(),
+                });
+            }
+        }
+        None
+    }
+
+    fn spawn(
+        &self,
+        commands: &mut Commands,
+        palette: &ScenePalette,
+        libraries: BuildingLibraries,
+    ) -> Entity {
+        let transform = Transform::from_translation(self.position)
+            .with_rotation(Quat::from_rotation_y(self.yaw));
+        let height = match self.kind {
+            3 => 5.0 + f32::from(self.tier) * 2.0,
+            15 | 17 | 26 => 5.0 + f32::from(self.tier) * 3.0,
+            1 | 23 | 30 | 31 | 38 | 44 => 0.45,
+            _ => 2.4 + f32::from(self.tier) * 0.9,
+        };
+        let width = footprint_of(self.kind, self.tier) * 1.45;
+        let shell = crate::building_surfaces::BuildingShell::at(self.position.xz())
+            .condition(self.damage_stage, self.burning, self.charred, self.age)
+            .occupied(self.occupied);
+        let build_parts = |parts: &mut ChildSpawnerCommands| {
+            if let Some(work) = self.work {
+                work.draw(parts, palette, width, height.max(2.1), self.simple_scaffold);
+            } else {
+                crate::building_work::stores(parts, palette, self.kind, self.tier, self.stores);
+            }
+            if self.damage_stage >= 2 {
+                crate::building_work::damage(parts, palette, width, self.damage_stage);
+            }
+            if self.icy_eaves && self.work.is_none() && self.damage_stage < 3 {
+                crate::building_work::icicles(parts, palette, self.tier);
+            }
+        };
+        if self.work.is_some_and(|work| !work.shows_building()) || self.damage_stage == 3 {
+            return commands
+                .spawn((transform, Visibility::default(), shell))
+                .with_children(build_parts)
+                .id();
+        }
+        let native = libraries.native.and_then(|models| self.select_native(models));
+        let model = libraries.browser.and_then(|models| self.select(models))
+            .or_else(|| native.as_ref().map(|kit| (kit.medium.clone(), None)));
+        if let Some((full, reduced)) = model {
+            let mut building = commands.spawn((WorldAssetRoot(full.clone()), shell, transform));
+            if self.kind == crate::door_motion::DRAWBRIDGE {
+                building.insert(crate::door_motion::DrawbridgeRoot(self.position.xz()));
+            }
+            building.with_children(build_parts);
+            if reduced.is_some() || native.is_some() {
+                building.insert(BuildingDetail {
+                    reduced: reduced.unwrap_or_else(|| full.clone()),
+                    full,
+                    native,
+                    switch_distance: (160.0 + footprint_of(self.kind, self.tier) * 5.0).min(310.0),
+                });
+            }
+            return building.id();
+        }
+        let surface = if self.tier >= 2 {
+            Surface::Stone
+        } else {
+            Surface::Timber
+        };
+        commands
+            .spawn((transform, Visibility::default(), shell))
+            .with_children(|parts| {
+                build_parts(parts);
+                parts.spawn((
+                    Mesh3d(palette.unit_box.clone()),
+                    MeshMaterial3d(palette.surfaces[surface as usize].clone()),
+                    Transform::from_xyz(0.0, (height - 0.22) * 0.5, 0.0).with_scale(Vec3::new(
+                        width,
+                        height + 0.22,
+                        width,
+                    )),
+                ));
+                if matches!(self.kind, 0 | 3) {
+                    parts.spawn((
+                        Mesh3d(palette.unit_box.clone()),
+                        MeshMaterial3d(palette.surfaces[Surface::Tile as usize].clone()),
+                        Transform::from_xyz(0.0, height + 0.325, 0.0).with_scale(Vec3::new(
+                            width * 1.13,
+                            0.65,
+                            width * 1.13,
+                        )),
+                    ));
+                }
+            })
+            .id()
+    }
+}
+
+#[derive(Resource, Default)]
+struct BuildingViews {
+    // Building indices shift after demolition. Keep views attached to their site and type.
+    by_location: BTreeMap<(u8, u32, u32), VecDeque<(BuildingArt, Entity)>>,
+    revision: Option<u64>,
+}
+
+impl BuildingViews {
+    fn update(
+        &mut self,
+        buildings: impl IntoIterator<Item = BuildingArt>,
+        commands: &mut Commands,
+        palette: &ScenePalette,
+        libraries: BuildingLibraries,
+    ) {
+        let mut previous = std::mem::take(&mut self.by_location);
+        for mut building in buildings {
+            building.simple_scaffold = building.work.is_some() && libraries.quality == Quality::Low;
+            building.icy_eaves &= libraries.quality == Quality::Ultra;
+            let key = (
+                building.kind,
+                building.position.x.to_bits(),
+                building.position.z.to_bits(),
+            );
+            let old = previous.get_mut(&key).and_then(VecDeque::pop_front);
+            if let Some((before, _)) = &old {
+                building.charred |= before.charred && building.damage_stage > 0;
+            }
+            let entity = match old {
+                Some((before, entity)) if before == building => entity,
+                Some((_, entity)) => {
+                    commands.entity(entity).despawn();
+                    building.spawn(commands, palette, libraries)
+                }
+                None => building.spawn(commands, palette, libraries),
+            };
+            self.by_location
+                .entry(key)
+                .or_default()
+                .push_back((building, entity));
+        }
+        for (_, entity) in previous.into_values().flatten() {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+#[derive(PartialEq)]
+struct Structure {
+    position: Vec3,
+    size: Vec3,
+    yaw: f32,
+    pitch: f32,
+    material: Surface,
+}
+
+impl Structure {
+    fn new(at: Vec2, height: f32, size: Vec3, yaw: f32, material: Surface) -> Self {
+        Self {
+            position: Vec3::new(at.x, height + size.y * 0.5, at.y),
+            size,
+            yaw,
+            pitch: 0.0,
+            material,
+        }
+    }
+
+    fn bundle(&self, palette: &ScenePalette) -> impl Bundle {
+        (
+            Mesh3d(palette.unit_box.clone()),
+            MeshMaterial3d(palette.surfaces[self.material as usize].clone()),
+            Transform::from_translation(self.position)
+                .with_rotation(Quat::from_rotation_y(self.yaw) * Quat::from_rotation_z(self.pitch))
+                .with_scale(self.size),
+        )
+    }
+
+    fn spawn(&self, commands: &mut Commands, palette: &ScenePalette) -> Entity {
+        commands.spawn(self.bundle(palette)).id()
+    }
+}
+
+#[derive(Resource)]
+struct StructureViews {
+    structures: Vec<Structure>,
+    entities: Vec<Entity>,
+    revision: Option<u64>,
+    state: Option<StructureState>,
+}
+
+#[derive(PartialEq)]
+struct StructureState {
+    buildings: u32,
+    terrain: u32,
+    map: u32,
+    bridges: Vec<f32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Surface {
+    Stone,
+    Timber,
+    Tile,
+    Defenders,
+    Attackers,
+}
+
+const BRIDGE_WIDTH: [f32; 4] = [2.4, 2.8, 3.4, 4.2];
+
+fn bridge_coordinates(span: &[f32], at: Vec2) -> Vec2 {
+    let delta = at - Vec2::new(span[1], span[2]);
+    let axis = Vec2::from_angle(span[3]);
+    Vec2::new(delta.dot(axis), delta.dot(axis.perp()))
+}
+
+pub(crate) fn bridge_hit(span: &[f32], ray: Ray3d, origin: Vec2) -> Option<f32> {
+    let length = span[4];
+    if !(0.1..=RADIUS * 2.0).contains(&length) {
+        return None;
+    }
+    let direction = *ray.direction;
+    let local = bridge_coordinates(span, ray.origin.xz() + origin);
+    let axis = Vec2::from_angle(span[3]);
+    let u = direction.xz().dot(axis);
+    let v = direction.xz().dot(axis.perp());
+    let width = BRIDGE_WIDTH[(span[5] as usize).min(3)];
+    let segments = (length * 0.5).ceil() as usize;
+    let step = length / segments as f32;
+    (0..segments)
+        .filter_map(|i| {
+            let start = -length * 0.5 + i as f32 * step;
+            let a = bridge_deck(span, start);
+            let b = bridge_deck(span, start + step);
+            let slope = (b - a) / step;
+            let denominator = direction.y - slope * u;
+            let distance = (a + slope * (local.x - start) - ray.origin.y) / denominator;
+            let along = local.x + u * distance;
+            let across = local.y + v * distance;
+            (distance.is_finite()
+                && distance >= 0.0
+                && along >= start - 0.001
+                && along <= start + step + 0.001
+                && across.abs() <= width * 0.5 + 0.3)
+                .then_some(distance)
+        })
+        .min_by(f32::total_cmp)
+}
+
+fn bridge_deck(span: &[f32], distance: f32) -> f32 {
+    let along = (distance + span[4] * 0.5) / span[4];
+    let tier = (span[5] as usize).min(3);
+    span[7]
+        + (span[8] - span[7]) * along
+        + 0.55
+        + (std::f32::consts::PI * along).sin() * [0.0, 0.0, 0.45, 0.7][tier]
+}
+
+/// The ground (or bridge deck) a person walks on at `at`.
+pub(crate) fn walk_ground(world: &World, bridges: &[f32], at: Vec2) -> f32 {
+    troop_ground(world, bridges, at, 0.0)
+}
+
+fn troop_ground(world: &World, bridges: &[f32], at: Vec2, elevation: f32) -> f32 {
+    let ground = world.height_at(at.x, at.y) + elevation;
+    bridges
+        .chunks_exact(10)
+        .filter_map(|span| {
+            let local = bridge_coordinates(span, at);
+            let width = BRIDGE_WIDTH[(span[5] as usize).min(3)];
+            (span[4] > 0.0 && local.x.abs() <= span[4] * 0.5 && local.y.abs() <= width * 0.5)
+                .then(|| bridge_deck(span, local.x))
+        })
+        .fold(ground, f32::max)
+}
+
+fn connected_structures(world: &World, origin: Vec2) -> Vec<Structure> {
+    connected_structures_with_bridges(world, origin, &world.bridge_spans_flat())
+}
+
+fn connected_structures_with_bridges(
+    world: &World,
+    origin: Vec2,
+    bridges: &[f32],
+) -> Vec<Structure> {
+    let mut structures = Vec::new();
+    for bridge in bridges.chunks_exact(10) {
+        let centre = Vec2::new(bridge[1], bridge[2]);
+        if (centre - origin).abs().max_element() <= RADIUS {
+            append_bridge(world, origin, bridge, &mut structures);
+        }
+    }
+    structures
+}
+
+fn append_bridge(world: &World, origin: Vec2, span: &[f32], structures: &mut Vec<Structure>) {
+    let centre = Vec2::new(span[1], span[2]);
+    let axis = Vec2::from_angle(span[3]);
+    let across = axis.perp();
+    let length = span[4];
+    if !(0.1..=RADIUS * 2.0).contains(&length) {
+        return;
+    }
+    let tier = (span[5] as usize).min(3);
+    let options = span[6] as u32;
+    let (a, b) = (span[7], span[8]);
+    let width = BRIDGE_WIDTH[tier];
+    let stone = tier >= 2;
+    let material = if stone {
+        Surface::Stone
+    } else {
+        Surface::Timber
+    };
+    let half = length * 0.5;
+    let deck = |s| bridge_deck(span, s);
+    let water = (length - 3.2).max(0.0);
+    let sections = if water > 7.0 {
+        (water / [5.5, 6.5, 8.5, 11.0][tier]).ceil() as usize
+    } else {
+        1
+    };
+    let bay = water / sections as f32;
+    let soffit = |s: f32| {
+        let along = (s + water * 0.5).clamp(0.0, water);
+        let arch = if bay > 0.0 {
+            (std::f32::consts::PI * (along / bay).fract()).sin()
+        } else {
+            0.0
+        };
+        deck(s) - 0.72 - (1.0 - arch) * (bay * 0.24).min(1.7)
+    };
+    let pitch = |start: f32, end: f32| ((deck(end) - deck(start)) / (end - start)).atan();
+    let mut add = |s, t, y, size: Vec3, pitch, surface| {
+        let at = centre + axis * s + across * t - origin;
+        let mut item = Structure::new(at, y - size.y * 0.5, size, -span[3], surface);
+        item.pitch = pitch;
+        structures.push(item);
+    };
+    let step = if stone { 1.0 } else { 0.5 };
+    let mut s = -half + step * 0.5;
+    while s < half {
+        let thickness = if stone { 0.4 } else { 0.14 };
+        add(
+            s,
+            0.0,
+            deck(s) - thickness * 0.5,
+            Vec3::new(step * 0.96, thickness, width),
+            0.0,
+            material,
+        );
+        if stone {
+            let top = deck(s) - 0.398;
+            let bottom = soffit(s);
+            let depth = top - bottom;
+            add(
+                s,
+                0.0,
+                (top + bottom) * 0.5,
+                Vec3::new(step, depth, width - 0.42),
+                0.0,
+                material,
+            );
+        }
+        s += step;
+    }
+    for side in [-1.0, 1.0] {
+        let t = side * (width * 0.5 - 0.1);
+        if stone {
+            let mut s = -half + 0.25;
+            while s < half {
+                let rise = soffit(s + 0.25) - soffit(s - 0.25);
+                add(
+                    s,
+                    side * (width * 0.5 - 0.21),
+                    soffit(s) + 0.12,
+                    Vec3::new(0.495_f32.hypot(rise), 0.32, 0.21),
+                    rise.atan2(0.5),
+                    material,
+                );
+                s += 0.5;
+            }
+            let mut s = -half + 0.5;
+            while s < half {
+                let parapet = side * (width * 0.5 + 0.1);
+                let slope = pitch(s - 0.5, s + 0.5);
+                add(
+                    s,
+                    parapet,
+                    deck(s) + 0.335,
+                    Vec3::new(0.986, 0.71, 0.36),
+                    slope,
+                    material,
+                );
+                add(
+                    s,
+                    parapet,
+                    deck(s) + 0.756,
+                    Vec3::new(0.993, 0.14, 0.48),
+                    slope,
+                    material,
+                );
+                s += 1.0;
+            }
+        } else {
+            let segments = (length / 4.8).ceil() as usize;
+            let beam = length / segments as f32;
+            for i in 0..segments {
+                let s = -half + (i as f32 + 0.5) * beam;
+                let rise = deck(s + beam * 0.5) - deck(s - beam * 0.5);
+                add(
+                    s,
+                    side * width * 0.34,
+                    deck(s) - 0.263,
+                    Vec3::new(beam.hypot(rise), 0.25, 0.21),
+                    rise.atan2(beam),
+                    material,
+                );
+            }
+            let mut s = -half + 0.2;
+            while s <= half + 0.01 {
+                add(
+                    s,
+                    t,
+                    deck(s) + 0.55,
+                    Vec3::new(0.2, 1.1, 0.2),
+                    0.0,
+                    material,
+                );
+                if s + 1.2 < half {
+                    add(
+                        s + 1.2,
+                        t,
+                        deck(s + 1.2) + 0.95,
+                        Vec3::new(2.4, 0.12, 0.12),
+                        pitch(s, s + 2.4),
+                        material,
+                    );
+                }
+                s += 2.4;
+            }
+        }
+    }
+    if sections > 1 {
+        for i in 1..sections {
+            let s = -half + 1.6 + i as f32 * water / sections as f32;
+            let at = centre + axis * s;
+            let top = deck(s);
+            let bed = world.height_at(at.x, at.y) - 0.3;
+            let height = (top - bed).max(0.1);
+            let mid = bed + height * 0.5;
+            if stone {
+                let pier = if tier == 3 { 2.2 } else { 1.6 };
+                add(
+                    s,
+                    0.0,
+                    mid,
+                    Vec3::new(pier, height, width - 0.6),
+                    0.0,
+                    material,
+                );
+                for side in [-1.0, 1.0] {
+                    add(
+                        s + side * (pier * 0.5 + 0.3),
+                        0.0,
+                        mid,
+                        Vec3::new(0.8, height, width - 1.2),
+                        0.0,
+                        material,
+                    );
+                }
+            } else {
+                let post = [0.32, 0.4][tier];
+                for side in [-1.0, 1.0] {
+                    let t = side * (width * 0.5 - [0.3, 0.2][tier]);
+                    add(s, t, mid, Vec3::new(post, height, post), 0.0, material);
+                    if tier == 1 {
+                        add(
+                            s + side * 0.5,
+                            t,
+                            mid,
+                            Vec3::new(0.14, height * 1.04, 0.14),
+                            side * 0.1,
+                            material,
+                        );
+                    }
+                }
+                add(
+                    s,
+                    0.0,
+                    top - 0.45,
+                    Vec3::new(post, 0.24, width),
+                    0.0,
+                    material,
+                );
+            }
+        }
+    }
+    for (end, bank) in [(-1.0, a), (1.0, b)] {
+        let s = end * (half - 0.5);
+        let h = deck(s);
+        add(
+            s,
+            0.0,
+            (bank + h - 0.1) * 0.5 - 0.3,
+            Vec3::new(1.0, (h - bank + 0.6).max(0.3), width + 0.2),
+            0.0,
+            material,
+        );
+        let s = end * (half - 0.3);
+        let top = deck(s);
+        if options & 1 != 0 {
+            for side in [-1.0, 1.0] {
+                let t = side * width * 0.5;
+                add(
+                    s,
+                    t,
+                    top + 1.0,
+                    Vec3::new(0.14, 2.0, 0.14),
+                    0.0,
+                    Surface::Timber,
+                );
+                add(s, t, top + 2.1, Vec3::splat(0.3), 0.0, Surface::Tile);
+            }
+        }
+        if options & 2 != 0 {
+            add(
+                s,
+                0.0,
+                top + 1.2,
+                Vec3::new(0.1, 2.4, 0.1),
+                0.0,
+                Surface::Timber,
+            );
+            add(
+                s + end * 0.4,
+                0.0,
+                top + 2.1,
+                Vec3::new(0.8, 0.5, 0.05),
+                0.0,
+                Surface::Attackers,
+            );
+        }
+    }
+}
+
+impl WorldScene {
+    pub(crate) fn prepare_test_hall(&mut self, hall: &crate::test_hall::TestHall) {
+        self.ground.level_test_hall(crate::test_hall::FLOOR);
+        self.centre_height = crate::test_hall::FLOOR;
+        self.structures.clear();
+        self.fortifications = None;
+        self.roads = None;
+        self.harbor = None;
+        self.buildings.clear();
+        for (index, family) in hall.families.iter().enumerate() {
+            for tier in 0..=family.max_tier {
+                let at = crate::test_hall::TestHall::tier_position(index, tier);
+                self.buildings.push(BuildingArt {
+                    kind: family.id,
+                    tier,
+                    options: 0,
+                    variant: 0,
+                    damaged: false,
+                    damage_stage: 0,
+                    burning: false,
+                    charred: false,
+                    age: 0,
+                    occupied: false,
+                    stores: 0,
+                    work: None,
+                    simple_scaffold: false,
+                    icy_eaves: false,
+                    joined: false,
+                    position: Vec3::new(at.x, crate::test_hall::FLOOR, at.y),
+                    yaw: 0.0,
+                });
+            }
+        }
+    }
+
+    pub fn from_world(
+        world: &World,
+        reference: Option<String>,
+        freeze_battle: bool,
+        use_models: bool,
+    ) -> Self {
+        let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        let ground = Ground::new(world, origin);
+        let roads = reference
+            .is_none()
+            .then(|| PreparedRoads::from_world(world, &ground));
+        let fortifications = reference.is_none().then(|| {
+            let layout = walls::Layout::from_world(world);
+            let geometry = layout.geometry(world, origin);
+            (layout, geometry)
+        });
+        let (mut structures, buildings) = if reference.is_none() {
+            (
+                connected_structures(world, origin),
+                BuildingArt::from_world(
+                    world,
+                    &world.buildings_flat(),
+                    origin,
+                    fortifications
+                        .as_ref()
+                        .map(|(_, geometry)| &geometry.joined_towers),
+                ),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if freeze_battle && reference.is_none() {
+            for pose in battle_poses(world).into_iter().flatten() {
+                structures.push(Structure::new(
+                    pose.position.xz() - origin,
+                    pose.position.y - TROOP_SIZE.y * 0.5,
+                    TROOP_SIZE,
+                    pose.yaw,
+                    pose.surface,
+                ));
+            }
+        }
+        Self {
+            ground,
+            distant_ground: None,
+            forest: None,
+            clearance: Clearance::new(world),
+            centre_height: world.height_at(origin.x, origin.y),
+            royal: !world.royal_status().is_empty(),
+            structures,
+            fortifications,
+            roads,
+            deposits: None,
+            ships: None,
+            harbor: use_models.then(|| crate::harbor::HarborLayout::from_world(world)),
+            buildings,
+            reference,
+            use_models,
+        }
+    }
+
+    pub fn centre_height(&self) -> f32 {
+        self.centre_height
+    }
+    pub fn ground(&self) -> &Ground {
+        &self.ground
+    }
+    pub fn extend_horizon(&mut self, world: &World) {
+        let distant = self.ground.distant(world);
+        self.deposits = Some(crate::deposits::DepositLayout::from_world(world));
+        if self.use_models {
+            self.ships = Some(crate::ships::PendingShips::new(world.map_seed()));
+            self.forest = Some(crate::forest::PendingForest::new(
+                world,
+                &self.ground,
+                &distant,
+            ));
+        }
+        self.distant_ground = Some(distant);
+    }
+    pub(crate) fn clearance(&self) -> &Clearance {
+        &self.clearance
+    }
+    pub(crate) fn ground_mut(&mut self) -> &mut Ground {
+        &mut self.ground
+    }
+    pub fn is_royal(&self) -> bool {
+        self.royal
+    }
+}
+
+pub(crate) const TROOP_SIZE: Vec3 = Vec3::new(0.65, 1.75, 0.5);
+
+pub(crate) struct TroopPose {
+    pub position: Vec3,
+    pub yaw: f32,
+    pub surface: Surface,
+    pub side: u8,
+    pub kind: u8,
+}
+
+pub(crate) fn battle_poses(world: &World) -> Vec<Option<TroopPose>> {
+    battle_poses_with_bridges(world, &world.bridge_spans_flat())
+}
+
+fn battle_poses_with_bridges(world: &World, bridges: &[f32]) -> Vec<Option<TroopPose>> {
+    world
+        .battle_units_flat()
+        .chunks_exact(14)
+        .map(|u| {
+            (u[6] != 0.0).then(|| TroopPose {
+                position: Vec3::new(
+                    u[2],
+                    troop_ground(world, bridges, Vec2::new(u[2], u[3]), u[9]) + TROOP_SIZE.y * 0.5,
+                    u[3],
+                ),
+                yaw: std::f32::consts::FRAC_PI_2 - u[8],
+                side: u[0] as u8,
+                kind: u[1] as u8,
+                surface: if u[0] == 0.0 {
+                    Surface::Defenders
+                } else {
+                    Surface::Attackers
+                },
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn live_troop_poses(world: &World) -> Vec<Option<TroopPose>> {
+    let bridges = world.bridge_spans_flat();
+    let mut poses = battle_poses_with_bridges(world, &bridges);
+    for (army, ally) in world.det_flat().chunks_exact(17).zip(world.det_ally_flat()) {
+        if army[8] == 8.0 || poses.len() >= 900 {
+            continue;
+        }
+        let centre = Vec2::new(army[1], army[2]);
+        let heading = army[14];
+        let forward = Vec2::from_angle(heading);
+        let side = forward.perp();
+        let counts = [army[3], army[4], army[5], army[6], army[7], army[16]];
+        let total: f32 = counts.iter().sum();
+        let fraction = (48.0 / total.max(1.0)).min(1.0);
+        let shown = counts.map(|count| {
+            if count > 0.0 {
+                (count * fraction).round().max(1.0) as usize
+            } else {
+                0
+            }
+        });
+        let size: usize = shown.iter().sum();
+        let mut slot = 0;
+        for (kind, count) in shown.into_iter().enumerate() {
+            for _ in 0..count {
+                let columns = (size - (slot / 6) * 6).min(6);
+                let column = (slot % 6) as f32 - (columns - 1) as f32 * 0.5;
+                let row = (slot / 6) as f32;
+                let at = centre + side * column * 1.65 - forward * row * 1.9;
+                poses.push(Some(TroopPose {
+                    position: Vec3::new(
+                        at.x,
+                        troop_ground(world, &bridges, at, 0.0) + TROOP_SIZE.y * 0.5,
+                        at.y,
+                    ),
+                    yaw: std::f32::consts::FRAC_PI_2 - heading,
+                    surface: if ally == 0 {
+                        Surface::Defenders
+                    } else {
+                        Surface::Attackers
+                    },
+                    side: u8::from(ally != 0),
+                    kind: kind as u8,
+                }));
+                slot += 1;
+            }
+        }
+    }
+    poses
+}
+
+#[derive(Resource)]
+pub(crate) struct ScenePalette {
+    pub unit_box: Handle<Mesh>,
+    pub icicle: Handle<Mesh>,
+    pub ice: Handle<StandardMaterial>,
+    pub surfaces: [Handle<StandardMaterial>; 5],
+}
+
+fn render_world(
+    mut commands: Commands,
+    mut scene: ResMut<WorldScene>,
+    graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
+    quality: Res<Quality>,
+    server: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut building_materials: ResMut<Assets<crate::building_surfaces::BuildingMaterial>>,
+    mut ground_materials: ResMut<Assets<GroundMaterial>>,
+    mut water_materials: ResMut<Assets<WaterMaterial>>,
+    mut road_materials: ResMut<Assets<RoadMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    motion: Res<crate::atmosphere::SceneMotion>,
+    blank: Res<ground_material::BlankLayers>,
+) {
+    let terrain = ground_materials.add(ground_material::material(
+        &mut images,
+        scene.ground.origin(),
+        motion.buffer.clone(),
+        &blank,
+    ));
+    scene
+        .ground
+        .spawn(&mut commands, &mut meshes, terrain.clone());
+    let origin = scene.ground.origin();
+    let ripples = images.add(water::normal_texture());
+    let water = water_materials.add(water::material(origin, ripples, motion.buffer.clone()));
+    let channels_in_reference = scene.reference.is_some();
+    scene.ground.spawn_water(
+        &mut commands,
+        &mut meshes,
+        water.clone(),
+        channels_in_reference,
+    );
+    if let Some(deposits) = scene.deposits.take() {
+        deposits.spawn(
+            &scene.ground,
+            scene.distant_ground.as_ref(),
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &mut building_materials,
+            &motion,
+        );
+    }
+    if let Some(distant) = scene.distant_ground.take() {
+        distant.spawn_distant(
+            &scene.ground,
+            &mut commands,
+            &mut meshes,
+            terrain.clone(),
+            water,
+        );
+    }
+    if let Some(roads) = scene.roads.take() {
+        let views = roads.spawn(
+            &scene.ground,
+            &mut commands,
+            &mut meshes,
+            &mut road_materials,
+            &mut images,
+            motion.buffer.clone(),
+        );
+        commands.insert_resource(views);
+    }
+
+    if let Some((layout, geometry)) = scene.fortifications.take() {
+        let views = WallViews::spawn(
+            layout,
+            geometry,
+            &mut commands,
+            &mut meshes,
+            &mut building_materials,
+            origin,
+            &motion,
+        );
+        commands.insert_resource(views);
+    }
+    let palette = [
+        Color::srgb(0.53, 0.50, 0.44),
+        Color::srgb(0.36, 0.26, 0.18),
+        Color::srgb(0.32, 0.19, 0.15),
+        Color::srgb(0.87, 0.64, 0.22),
+        Color::srgb(0.55, 0.13, 0.12),
+    ]
+    .map(|base_color| {
+        materials.add(StandardMaterial {
+            base_color,
+            perceptual_roughness: 0.92,
+            ..default()
+        })
+    });
+    let palette = ScenePalette {
+        unit_box: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        icicle: meshes.add(Cone::new(0.5, 1.0)),
+        ice: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.63, 0.83, 0.9),
+            perceptual_roughness: 0.21,
+            ..default()
+        }),
+        surfaces: palette,
+    };
+    let structures = std::mem::take(&mut scene.structures);
+    let entities = structures
+        .iter()
+        .map(|b| b.spawn(&mut commands, &palette))
+        .collect();
+    commands.insert_resource(StructureViews {
+        structures,
+        entities,
+        revision: None,
+        state: None,
+    });
+    if let Some(path) = &scene.reference {
+        commands.spawn(WorldAssetRoot(server.load(format!("{path}#Scene0"))));
+    }
+    let mut views = BuildingViews::default();
+    if scene.use_models {
+        if let Some(harbor) = scene.harbor.take() {
+            commands.insert_resource(harbor);
+        }
+        if let Some(ships) = scene.ships.take() {
+            commands.insert_resource(ships);
+        }
+        if let Some(forest) = scene.forest.take() {
+            commands.insert_resource(forest);
+        }
+        commands.insert_resource(PendingModels(server.load(MODEL_LIBRARY)));
+    } else {
+        views.update(
+            scene.buildings.iter().cloned(),
+            &mut commands,
+            &palette,
+            BuildingLibraries {
+                quality: options.resolve(
+                    *quality,
+                    &graphics,
+                    crate::renderer_options::Group::Textures,
+                ),
+                ..default()
+            },
+        );
+    }
+    commands.insert_resource(views);
+    commands.insert_resource(palette);
+    commands.spawn((
+        DirectionalLight {
+            color: Color::linear_rgb(1.0, 0.965, 0.9),
+            illuminance: crate::atmosphere::NOON_SUN,
+            shadow_maps_enabled: !graphics.software,
+            ..default()
+        },
+        Transform::from_xyz(
+            0.0,
+            52.0_f32.to_radians().sin(),
+            -52.0_f32.to_radians().cos(),
+        )
+        .looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+}
+
+fn load_native_buildings(
+    mut commands: Commands,
+    directory: Res<crate::pbr_textures::AssetDirectory>,
+    scene: Res<WorldScene>,
+    hall: Option<Res<crate::test_hall::TestHall>>,
+    server: Res<AssetServer>,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
+    pending: Option<Res<PendingNativeBuildings>>,
+    assets: Res<Assets<Gltf>>,
+    materials: Res<Assets<GltfMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut requested: Local<bool>,
+) {
+    if let Some(pending) = pending {
+        let handle = &pending.0;
+        match (
+            server.load_state(handle),
+            server.recursive_dependency_load_state(handle),
+        ) {
+            (LoadState::Loaded, RecursiveDependencyLoadState::Loaded) => {
+                if let Some(model) = assets.get(handle) {
+                    let textures =
+                        crate::building_textures::prepare(model, &materials, &mut images);
+                    info!(
+                        "Loaded {} native building scenes with {textures} filtered textures",
+                        model.named_scenes.len()
+                    );
+                    commands.insert_resource(NativeBuildingLibrary(handle.clone()));
+                }
+            }
+            (LoadState::Failed(error), _) | (_, RecursiveDependencyLoadState::Failed(error)) => {
+                warn!("Could not load {NATIVE_BUILDINGS}: {error}");
+            }
+            _ => return,
+        }
+        commands.remove_resource::<PendingNativeBuildings>();
+    } else if !*requested
+        && scene.use_models
+        && (hall.is_some() || options.resolve(
+            *quality,
+            &graphics,
+            crate::renderer_options::Group::Textures,
+        ) != Quality::Low)
+    {
+        *requested = true;
+        if directory.0.join(NATIVE_BUILDINGS).is_file() {
+            commands.insert_resource(PendingNativeBuildings(server.load(NATIVE_BUILDINGS)));
+        }
+    }
+}
+
+fn spawn_authored_buildings(
+    mut commands: Commands,
+    pending: Option<Res<PendingModels>>,
+    native_library: Option<Res<NativeBuildingLibrary>>,
+    browser_library: Option<Res<ModelLibrary>>,
+    session: Option<NonSend<Session>>,
+    server: Res<AssetServer>,
+    assets: Res<Assets<Gltf>>,
+    imported_materials: Res<Assets<GltfMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    scene: Res<WorldScene>,
+    palette: Res<ScenePalette>,
+    mut views: ResMut<BuildingViews>,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
+) {
+    let native = native_library
+        .as_ref()
+        .and_then(|library| assets.get(&library.0));
+    let Some(pending) = pending else {
+        if session.is_none()
+            && native_library
+                .as_ref()
+                .is_some_and(|library| library.is_added())
+        {
+            views.update(
+                scene.buildings.iter().cloned(),
+                &mut commands,
+                &palette,
+                BuildingLibraries {
+                    browser: browser_library
+                        .as_ref()
+                        .and_then(|library| assets.get(&library.0)),
+                    native,
+                    quality: options.resolve(
+                        *quality,
+                        &graphics,
+                        crate::renderer_options::Group::Textures,
+                    ),
+                },
+            );
+        }
+        return;
+    };
+    let id = pending.0.id();
+    let model = match (
+        server.load_state(id),
+        server.recursive_dependency_load_state(id),
+    ) {
+        (LoadState::Loaded, RecursiveDependencyLoadState::Loaded) => assets.get(&pending.0),
+        (LoadState::Failed(error), _) | (_, RecursiveDependencyLoadState::Failed(error)) => {
+            warn!("Could not load {MODEL_LIBRARY}: {error}");
+            None
+        }
+        _ => return,
+    };
+    if let Some(model) = model {
+        let texture_count =
+            crate::building_textures::prepare(model, &imported_materials, &mut images);
+        info!("Prepared filtered mipmaps for {texture_count} model textures");
+        commands.insert_resource(ModelLibrary(pending.0.clone()));
+    }
+    views.update(
+        scene.buildings.iter().cloned(),
+        &mut commands,
+        &palette,
+        BuildingLibraries {
+            browser: model,
+            native,
+            quality: options.resolve(
+                *quality,
+                &graphics,
+                crate::renderer_options::Group::Textures,
+            ),
+        },
+    );
+    commands.remove_resource::<PendingModels>();
+}
+
+fn sync_live_buildings(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    pending: Option<Res<PendingModels>>,
+    mut views: ResMut<BuildingViews>,
+    assets: Res<Assets<Gltf>>,
+    library: Option<Res<ModelLibrary>>,
+    native_library: Option<Res<NativeBuildingLibrary>>,
+    walls: Option<Res<WallViews>>,
+    scene: Res<WorldScene>,
+    palette: Res<ScenePalette>,
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    options: Res<crate::renderer_options::RendererOptions>,
+) {
+    let Some(session) = session else { return };
+    if pending.is_some()
+        || (views.revision == Some(session.revision())
+            && !quality.is_changed()
+            && !options.is_changed()
+            && !native_library
+                .as_ref()
+                .is_some_and(|library| library.is_added()))
+    {
+        return;
+    }
+    let world = session.world();
+    let buildings = BuildingArt::from_world(
+        world,
+        &world.buildings_flat(),
+        scene.ground.origin(),
+        walls.as_deref().map(|views| &views.joined_towers),
+    );
+    let libraries = BuildingLibraries {
+        quality: options.resolve(
+            *quality,
+            &graphics,
+            crate::renderer_options::Group::Textures,
+        ),
+        browser: library.as_ref().and_then(|library| assets.get(&library.0)),
+        native: native_library
+            .as_ref()
+            .and_then(|library| assets.get(&library.0)),
+    };
+    views.update(buildings, &mut commands, &palette, libraries);
+    views.revision = Some(session.revision());
+}
+
+fn sync_connected_structures(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    mut views: ResMut<StructureViews>,
+    scene: Res<WorldScene>,
+    palette: Res<ScenePalette>,
+) {
+    let Some(session) = session else { return };
+    if views.revision == Some(session.revision()) {
+        return;
+    }
+    views.revision = Some(session.revision());
+    let world = session.world();
+    let state = StructureState {
+        buildings: world.building_count(),
+        terrain: world.terrain_version(),
+        map: world.map_version(),
+        bridges: world.bridge_spans_flat(),
+    };
+    if views.state.as_ref() == Some(&state) {
+        return;
+    }
+    let next = connected_structures_with_bridges(world, scene.ground.origin(), &state.bridges);
+    views.state = Some(state);
+    if views.structures == next {
+        return;
+    }
+    let keep = next.len().min(views.entities.len());
+    for entity in views.entities.drain(keep..) {
+        commands.entity(entity).despawn();
+    }
+    for (i, structure) in next.iter().enumerate() {
+        if i >= keep {
+            views
+                .entities
+                .push(structure.spawn(&mut commands, &palette));
+        } else if structure != &views.structures[i] {
+            commands
+                .entity(views.entities[i])
+                .insert(structure.bundle(&palette));
+        }
+    }
+    views.structures = next;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn building_detail_stays_stable_near_the_switch_distance() {
+        let detail = BuildingDetail {
+            full: Handle::default(),
+            reduced: Handle::default(),
+            native: None,
+            switch_distance: 180.0,
+        };
+        assert!(!detail.use_reduced(180.0_f32.powi(2), false));
+        assert!(detail.use_reduced(180.0_f32.powi(2), true));
+        assert!(detail.use_reduced(193.0_f32.powi(2), false));
+        assert!(!detail.use_reduced(167.0_f32.powi(2), true));
+    }
+
+    #[test]
+    fn bridges_follow_both_banks_and_use_a_wider_cambered_stone_deck() {
+        let world = World::new(1337, 0, 0);
+        let mut span = [1.0, 20.0, 0.0, 0.0, 20.0, 0.0, 0.0, 4.0, 6.0, 5.0];
+        let mut wood = Vec::new();
+        append_bridge(&world, Vec2::ZERO, &span, &mut wood);
+        let deck = |part: &Structure| part.position.y + part.size.y * 0.5;
+        assert!((deck(&wood[0]) - 4.575).abs() < 0.0001);
+        assert!((deck(&wood[39]) - 6.525).abs() < 0.0001);
+        assert_eq!(wood[0].size.z, BRIDGE_WIDTH[0]);
+        span[5] = 2.0;
+        let mut stone = Vec::new();
+        append_bridge(&world, Vec2::ZERO, &span, &mut stone);
+        assert_eq!(stone[0].size.z, BRIDGE_WIDTH[2]);
+        assert!((deck(&stone[20]) - 6.04861).abs() < 0.0001);
+        assert!(stone.iter().all(|part| part.material == Surface::Stone));
+        let ray = Ray3d::new(
+            Vec3::new(0.0, 20.0, 10.0),
+            Dir3::new(Vec3::new(0.0, -14.0, -10.0)).unwrap(),
+        );
+        assert!(bridge_hit(&span, ray, Vec2::new(20.0, 0.0)).is_some());
+        let beside = Ray3d::new(ray.origin, Dir3::NEG_Y);
+        assert!(bridge_hit(&span, beside, Vec2::new(20.0, 0.0)).is_none());
+    }
+    use game_core::world_restore;
+
+    #[test]
+    fn royal_scene_reads_the_same_world_after_snapshot_restore() {
+        let mut world = World::royal_city(1337);
+        assert_eq!(world.royal_assault(&[24, 16, 20, 6, 2, 0], 1, 0), 0);
+        for _ in 0..8 {
+            world.royal_step();
+        }
+        let restored = world_restore(&world.snapshot()).unwrap();
+        let scene = WorldScene::from_world(&restored, None, true, false);
+        assert!(scene.is_royal());
+        assert!(scene.ground.tile_count() > 1);
+        assert!(
+            scene
+                .fortifications
+                .as_ref()
+                .is_some_and(|(_, walls)| !walls.meshes.is_empty())
+        );
+        for army in [Surface::Attackers, Surface::Defenders] {
+            assert!(scene.structures.iter().any(|b| b.material == army));
+        }
+        assert_eq!(world.state_hash(), restored.state_hash());
+    }
+}

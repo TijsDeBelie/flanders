@@ -1,0 +1,474 @@
+use std::path::PathBuf;
+
+use bevy::{
+    app::AppExit,
+    asset::LoadState,
+    camera::Hdr,
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    pbr::{DistanceFog, FogFalloff},
+    prelude::*,
+    render::view::screenshot::{Screenshot, ScreenshotCaptured},
+    world_serialization::WorldInstance,
+};
+
+use crate::{
+    colour_grade::SceneExposure,
+    scene::{Graphics, PendingModels, WorldScene},
+    terrain::Ground,
+};
+
+pub struct OrbitPlugin;
+
+impl Plugin for OrbitPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, spawn_camera)
+            .add_systems(Update, (orbit, sample_benchmark).chain())
+            .add_systems(
+                PostUpdate,
+                hide_strategy_ui
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            );
+    }
+}
+
+/// The camera pose shown this frame. Input moves `goal`, and the shown pose eases towards it,
+/// so pans, zooms and minimap jumps glide instead of stepping.
+#[derive(Component)]
+pub(crate) struct Orbit {
+    centre: Vec3,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    goal: Pose,
+}
+
+#[derive(Clone, Copy)]
+struct Pose {
+    centre: Vec3,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+}
+
+#[derive(Resource)]
+pub struct Benchmark {
+    frames: usize,
+    warmup: usize,
+    samples: Vec<f64>,
+    capture: Option<PathBuf>,
+    /// The view's direction when sampling began; the sweep turns on from there (keeps `--yaw`).
+    start_yaw: Option<f32>,
+    still: bool,
+    focus_offset: Vec2,
+}
+
+impl Benchmark {
+    pub fn new(
+        frames: usize,
+        warmup: usize,
+        capture: Option<PathBuf>,
+        still: bool,
+        focus_offset: Vec2,
+    ) -> Self {
+        Self {
+            frames,
+            warmup,
+            samples: Vec::with_capacity(frames),
+            capture,
+            start_yaw: None,
+            still,
+            focus_offset,
+        }
+    }
+}
+
+impl Orbit {
+    pub(crate) fn centre(&self) -> Vec3 {
+        self.centre
+    }
+
+    /// The distance from the camera to the point it orbits, as currently shown.
+    pub(crate) fn distance(&self) -> f32 {
+        self.distance
+    }
+
+    /// How far the view looks down, in radians above the horizon, as currently shown.
+    pub(crate) fn pitch(&self) -> f32 {
+        self.pitch
+    }
+
+    /// Glides the view to a new centre.
+    /// Where the camera is heading.
+    pub(crate) fn goal_centre(&self) -> Vec3 {
+        self.goal.centre
+    }
+
+    pub(crate) fn set_view_centre(&mut self, centre: Vec3) {
+        self.centre = centre;
+    }
+
+    pub(crate) fn recenter(&mut self, centre: Vec3) {
+        self.goal.centre = centre;
+    }
+
+    fn new(centre: Vec3, yaw: f32, pitch: f32, distance: f32) -> Self {
+        Self {
+            centre,
+            yaw,
+            pitch,
+            distance,
+            goal: Pose {
+                centre,
+                yaw,
+                pitch,
+                distance,
+            },
+        }
+    }
+
+    /// Moves the shown pose towards the goal; frame-rate independent.
+    fn ease(&mut self, seconds: f32) {
+        let follow = |rate: f32| 1.0 - (-rate * seconds).exp();
+        let turn = follow(22.0);
+        self.yaw += (self.goal.yaw - self.yaw) * turn;
+        self.pitch += (self.goal.pitch - self.pitch) * turn;
+        // Zoom eases in log space so it feels the same near the ground and at map height.
+        let zoom = follow(11.0);
+        self.distance *= (self.goal.distance / self.distance).powf(zoom);
+        let glide = follow(9.0);
+        self.centre += (self.goal.centre - self.centre) * glide;
+        if self.centre.distance_squared(self.goal.centre) < 1e-6 {
+            self.centre = self.goal.centre;
+        }
+    }
+
+    fn snap(&mut self) {
+        self.centre = self.goal.centre;
+        self.yaw = self.goal.yaw;
+        self.pitch = self.goal.pitch;
+        self.distance = self.goal.distance;
+    }
+
+    fn transform(&self, ground: &Ground) -> Transform {
+        let horizontal = self.distance * self.pitch.cos();
+        let offset = Vec3::new(
+            self.yaw.sin() * horizontal,
+            self.distance * self.pitch.sin(),
+            self.yaw.cos() * horizontal,
+        );
+        let mut eye = self.centre + offset;
+        let clearance = if self.pitch < 0.3 {
+            1.6 + self.pitch * 3.0
+        } else {
+            2.5
+        };
+        if let Some(height) = ground.height(eye.xz()) {
+            eye.y = eye.y.max(height.max(0.0) + clearance);
+        }
+        // At street level the view lifts toward the horizon, as in the browser camera.
+        let low = ((0.45 - self.pitch) / 0.4).clamp(0.0, 1.0);
+        let lift = low * low * (1.4 + self.distance * 0.06);
+        Transform::from_translation(eye).looking_at(self.centre + Vec3::Y * lift, Vec3::Y)
+    }
+}
+
+/// The starting orbit distance and angles (radians), when given on the command line.
+#[derive(Resource)]
+pub struct StartZoom {
+    pub distance: Option<f32>,
+    pub yaw: Option<f32>,
+    pub pitch: Option<f32>,
+}
+
+fn spawn_camera(
+    mut commands: Commands,
+    scene: Res<WorldScene>,
+    graphics: Res<Graphics>,
+    zoom: Res<StartZoom>,
+) {
+    let orbit = Orbit::new(
+        Vec3::Y * scene.centre_height(),
+        zoom.yaw.unwrap_or(-0.85),
+        zoom.pitch.unwrap_or(0.65),
+        zoom.distance
+            .unwrap_or(if scene.is_royal() { 590.0 } else { 145.0 }),
+    );
+    commands.spawn((
+        Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            fov: 45.0_f32.to_radians(),
+            near: 0.5,
+            far: 1600.0,
+            ..default()
+        }),
+        Hdr,
+        Tonemapping::None,
+        DebandDither::Disabled,
+        SceneExposure::from_night(0.0),
+        if graphics.software {
+            Msaa::Off
+        } else {
+            Msaa::default()
+        },
+        // The browser's warm vignette at the screen edges (style.css `.vignette`).
+        bevy::post_process::effect_stack::Vignette {
+            intensity: 0.34,
+            radius: 0.85,
+            smoothness: 1.5,
+            color: Color::srgb_u8(38, 27, 12),
+            ..default()
+        },
+        DistanceFog {
+            color: Color::srgb_u8(185, 205, 224),
+            falloff: FogFalloff::ExponentialSquared { density: 0.0016 },
+            ..default()
+        },
+        orbit.transform(scene.ground()),
+        bevy::audio::SpatialListener::new(0.20),
+        orbit,
+    ));
+}
+
+fn orbit(
+    time: Res<Time>,
+    scene: Res<WorldScene>,
+    benchmark: Option<Res<Benchmark>>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
+    close: Res<crate::close_camera::CloseCamera>,
+    photo: Res<crate::photo::Photo>,
+    help: Res<crate::help::HelpState>,
+    menu: Res<crate::construction::ConstructionMenu>,
+    keys: Res<crate::key_bindings::StrategyKeys>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    smoothing: Res<CameraSmoothing>,
+    (prefs, session): (Res<crate::settings::Prefs>, Option<NonSend<crate::session::Session>>),
+    mut cameras: Query<(&mut Orbit, &mut Transform)>,
+    companies: Option<Res<crate::companies::CompanyControl>>,
+) {
+    let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
+        return;
+    };
+    if benchmark.is_some() || gallery.is_some() || close.active() || photo.on {
+        return;
+    }
+    if !(help.captures_input() || menu.captures_input()) {
+        let goal = &mut orbit.goal;
+        let delta = motion.delta;
+        // with companies selected in a battle, a right-drag forms them up instead
+        let drawing = companies.as_ref().is_some_and(|c| c.wants_right());
+        if buttons.pressed(MouseButton::Right) && !drawing {
+            goal.yaw -= delta.x * 0.004;
+            goal.pitch = (goal.pitch + delta.y * 0.004).clamp(0.03, 1.45);
+        }
+        let zoom = match scroll.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y * 0.12,
+            bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y * 0.002,
+        };
+        let direction = |a, b| f32::from(keys.pressed(a)) - f32::from(keys.pressed(b));
+        let dt = time.delta_secs();
+        let zoom = zoom + direction(KeyCode::Equal, KeyCode::Minus) * dt;
+        goal.distance = (goal.distance * (-zoom).exp()).clamp(18.0, 1150.0);
+        goal.yaw += direction(KeyCode::KeyE, KeyCode::KeyQ) * dt;
+        if !session.is_some_and(|session| session.is_placing()) {
+            goal.pitch = (goal.pitch + direction(KeyCode::PageUp, KeyCode::PageDown) * dt)
+                .clamp(0.03, 1.45);
+        }
+        let forward = Vec3::new(-goal.yaw.sin(), 0.0, -goal.yaw.cos());
+        let right = forward.cross(Vec3::Y);
+        let speed = goal.distance * 0.62 * prefs.camera_speed * time.delta_secs();
+        let along = f32::from(keys.any_pressed([KeyCode::KeyW, KeyCode::ArrowUp]))
+            - f32::from(keys.any_pressed([KeyCode::KeyS, KeyCode::ArrowDown]));
+        let across = f32::from(keys.any_pressed([KeyCode::KeyD, KeyCode::ArrowRight]))
+            - f32::from(keys.any_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]));
+        goal.centre += (forward * along + right * across) * speed;
+        if buttons.pressed(MouseButton::Middle) {
+            let scale = goal.distance * 0.0016;
+            goal.centre += (-right * delta.x + forward * delta.y) * scale;
+        }
+        goal.centre.x = goal.centre.x.clamp(-480.0, 480.0);
+        goal.centre.z = goal.centre.z.clamp(-480.0, 480.0);
+    }
+    if let Some(height) = scene.ground().height(orbit.goal.centre.xz()) {
+        orbit.goal.centre.y = height.max(0.0);
+    }
+    if smoothing.0 {
+        orbit.ease(time.delta_secs().min(0.1));
+    } else {
+        orbit.snap();
+    }
+    let next = orbit.transform(scene.ground());
+    if *transform != next {
+        *transform = next;
+    }
+}
+
+/// Whether the camera eases towards its goal (on unless `--no-camera-smoothing`).
+#[derive(Resource)]
+pub struct CameraSmoothing(pub bool);
+
+#[derive(Component)]
+pub(crate) struct CameraModeUi;
+
+#[derive(Component)]
+struct HiddenStrategyUi(Visibility);
+
+fn hide_strategy_ui(
+    mut commands: Commands,
+    close: Res<crate::close_camera::CloseCamera>,
+    photo: Res<crate::photo::Photo>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
+    replay: Option<Res<crate::replay_viewer::Tape>>,
+    test_hall: Option<Res<crate::test_hall::TestHall>>,
+    mut roots: Query<
+        (Entity, &mut Visibility, Option<&mut HiddenStrategyUi>),
+        (With<Node>, Without<ChildOf>, Without<CameraModeUi>),
+    >,
+) {
+    let hide = close.active() || photo.on || gallery.is_some() || replay.is_some() || test_hall.is_some();
+    for (entity, mut visibility, saved) in &mut roots {
+        if hide {
+            match saved {
+                Some(mut previous) if *visibility != Visibility::Hidden => previous.0 = *visibility,
+                None => {
+                    commands
+                        .entity(entity)
+                        .insert(HiddenStrategyUi(*visibility));
+                }
+                _ => {}
+            }
+            visibility.set_if_neq(Visibility::Hidden);
+        } else if let Some(previous) = saved {
+            if *visibility == Visibility::Hidden {
+                visibility.set_if_neq(previous.0);
+            }
+            commands.entity(entity).remove::<HiddenStrategyUi>();
+        }
+    }
+}
+
+pub(crate) fn sample_benchmark(
+    mut commands: Commands,
+    benchmark: Option<ResMut<Benchmark>>,
+    scene: Res<WorldScene>,
+    models: Option<Res<PendingModels>>,
+    native: Option<Res<crate::scene::PendingNativeBuildings>>,
+    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
+    forest: Option<Res<crate::forest::PendingForest>>,
+    ships: Option<Res<crate::ships::PendingShips>>,
+    time: Res<Time<Real>>,
+    (quality, graphics, options, photos): (
+        Res<crate::graphics::Quality>,
+        Res<crate::scene::Graphics>,
+        Res<crate::renderer_options::RendererOptions>,
+        Res<crate::pbr_textures::PhotoSets>,
+    ),
+    server: Res<AssetServer>,
+    scenes: Query<(&WorldAssetRoot, Option<&WorldInstance>)>,
+    spawner: Res<WorldInstanceSpawner>,
+    mut cameras: Query<(&mut Orbit, &mut Transform)>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(mut benchmark) = benchmark else {
+        return;
+    };
+    if let Some(error) = gallery.as_ref().and_then(|view| view.error.as_ref()) {
+        eprintln!("{error}");
+        exit.write(AppExit::error());
+        return;
+    }
+    if models.is_some()
+        || native.is_some()
+        || forest.is_some()
+        || ships.is_some()
+        || !photos.ready_for(options.resolve(
+            *quality,
+            &graphics,
+            crate::renderer_options::Group::Textures,
+        ))
+        || gallery.as_ref().is_some_and(|view| !view.ready())
+        || benchmark.samples.len() == benchmark.frames
+    {
+        return;
+    }
+    for (scene, instance) in &scenes {
+        if let LoadState::Failed(error) = server.load_state(scene.0.id()) {
+            eprintln!("could not load benchmark reference: {error}");
+            exit.write(AppExit::error());
+            return;
+        }
+        if !instance.is_some_and(|id| spawner.instance_is_ready(**id)) {
+            return;
+        }
+    }
+    let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
+        return;
+    };
+    if benchmark.still && gallery.is_none() {
+        let centre =
+            orbit.goal.centre + Vec3::new(benchmark.focus_offset.x, 0.0, benchmark.focus_offset.y);
+        orbit.centre = centre;
+        if let Some(height) = scene.ground().height(centre.xz()) {
+            orbit.centre.y = height.max(0.0);
+        }
+        let next = orbit.transform(scene.ground());
+        if *transform != next {
+            *transform = next;
+        }
+    }
+    if benchmark.warmup > 0 {
+        benchmark.warmup -= 1;
+        return;
+    }
+    if benchmark.samples.is_empty() {
+        println!("benchmark_ready_ms={:.0}", time.elapsed_secs_f64() * 1000.0);
+    }
+    benchmark.samples.push(time.delta_secs_f64() * 1000.0);
+    if !benchmark.still && gallery.is_none() {
+        let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
+        let start = *benchmark.start_yaw.get_or_insert(orbit.yaw);
+        orbit.yaw = start + progress * 0.6;
+        orbit.goal.yaw = orbit.yaw;
+        // A start panel may have moved the view to what it shows.
+        orbit.centre = orbit.goal.centre;
+        if let Some(height) = scene.ground().height(orbit.centre.xz()) {
+            orbit.centre.y = height.max(0.0);
+        }
+        *transform = orbit.transform(scene.ground());
+    }
+    if benchmark.samples.len() == benchmark.frames {
+        benchmark.samples.sort_by(f64::total_cmp);
+        let percentile =
+            |p: f64| benchmark.samples[((benchmark.samples.len() - 1) as f64 * p).round() as usize];
+        println!(
+            "frames={} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2}",
+            benchmark.frames,
+            percentile(0.50),
+            percentile(0.95),
+            percentile(0.99)
+        );
+        if let Some(path) = benchmark.capture.take() {
+            commands.spawn(Screenshot::primary_window()).observe(
+                move |capture: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+                    let saved = capture
+                        .image
+                        .clone()
+                        .try_into_dynamic()
+                        .map_err(|error| error.to_string())
+                        .and_then(|image| image.save(&path).map_err(|error| error.to_string()));
+                    if let Err(error) = saved {
+                        eprintln!("{}: {error}", path.display());
+                        exit.write(AppExit::error());
+                    } else {
+                        println!("capture={}", path.display());
+                        exit.write(AppExit::Success);
+                    }
+                },
+            );
+        } else {
+            exit.write(AppExit::Success);
+        }
+    }
+}

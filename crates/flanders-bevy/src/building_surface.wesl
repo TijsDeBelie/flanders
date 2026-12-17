@@ -1,0 +1,77 @@
+import flanders_bevy::surface_weather::{snow_noise, cloud_shade, cloud_lighting};
+import bevy_pbr::decal::clustered::apply_decals;
+
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::globals,
+    pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
+var<uniform> map_origin: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101)
+var<storage, read> climate: array<vec4<f32>, 2>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102)
+var<uniform> condition: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103)
+var<uniform> window_light: f32;
+
+@fragment
+fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    var pbr = pbr_input_from_standard_material(vertex, front);
+    pbr.material.base_color = alpha_discard(
+        pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color,
+    );
+    apply_decals(&pbr);
+    let snow = climate[0].w;
+    let wet = climate[1].x * (1.0 - snow);
+    let up = pbr.N.y;
+    let ground = vertex.world_position.xz + map_origin.xy;
+    var rgb = pbr.material.base_color.rgb;
+    if window_light > 0.0 {
+        let night = 1.0 - climate[1].y;
+        let seed = dot(floor(ground * 2.0), vec2(0.71, 0.39));
+        let flicker = 0.85 + 0.10 * sin(globals.time * 14.0 + seed) + 0.05 * sin(globals.time * 25.0 - seed);
+        pbr.material.emissive += vec4(vec3(2.3, 0.96, 0.31) * flicker * window_light * night, 0.0);
+    }
+    if map_origin.w > 0.0 {
+        let stain = smoothstep(0.25, 0.74, snow_noise(ground * 1.35 + vertex.world_position.y * 0.35));
+        rgb *= vec3(1.0 + map_origin.z, 1.0, 1.0 - map_origin.z) * (1.0 - stain * map_origin.w);
+        pbr.material.perceptual_roughness = min(1.0, pbr.material.perceptual_roughness + stain * map_origin.w);
+    }
+    if condition.x > 0.0 || condition.z > 0.0 || condition.w > 0.0 {
+        let at = vertex.world_position;
+        let grain = snow_noise(ground * 1.4 + vec2(at.y * 2.7, -at.y * 1.8));
+        let cracks = 1.0 - smoothstep(0.008, 0.049, abs(grain - 0.47));
+        rgb *= 1.0 - cracks * 0.14 * condition.x;
+        rgb = mix(rgb, rgb * vec3(0.77, 0.82, 0.69), grain * condition.w * 0.32);
+        rgb *= 1.0 - smoothstep(0.25, 0.77, grain) * condition.z * 0.69;
+        let ember = smoothstep(0.82, 0.96, grain) * condition.y;
+        pbr.material.emissive += vec4(vec3(1.7, 0.30, 0.045) * ember * (0.65 + 0.35 * sin(globals.time * 8.0 + grain * 90.0)), 0.0);
+    }
+    if snow > 0.001 {
+        let flecks = snow_noise(ground * 0.45) * 0.6
+            + snow_noise(ground * 2.3 + vec2(7.0)) * 0.4;
+        let cover = smoothstep(0.38, 0.62, up + (flecks - 0.5) * 0.3)
+            * smoothstep(0.0, 0.35, snow - (1.0 - flecks) * 0.45 + 0.2)
+            * (0.86 + 0.14 * smoothstep(0.25, 0.5, flecks));
+        var snow_color = vec3(0.95, 0.96, 0.98) * (0.93 + 0.09 * flecks);
+        @if(VERTEX_COLORS)
+        snow_color *= mix(1.0, dot(vertex.color.rgb, vec3(0.333)), 0.55);
+        rgb = mix(rgb, snow_color, cover);
+        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.7, cover);
+    }
+    let flat = smoothstep(0.2, 0.9, up);
+    rgb *= 1.0 - wet * (0.22 + 0.18 * flat);
+    pbr.material.perceptual_roughness *= 1.0 - wet * flat * 0.65;
+    pbr.material.base_color = vec4(rgb, pbr.material.base_color.a);
+    var lit = pbr.material.base_color;
+    if (pbr.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        lit = cloud_lighting(apply_pbr_lighting(pbr), cloud_shade(ground, globals.time, climate[1].y));
+    }
+    var output: FragmentOutput;
+    output.color = main_pass_post_lighting_processing(pbr, lit);
+    return output;
+}

@@ -1,3 +1,4 @@
+import villageDecisions from './village-decisions.json';
 import { manorEventText } from './manor';
 import { icon, KIND_ICON_NAMES, UNIT_ICON_NAMES, CAT_ICON_NAMES } from './ui/icons';
 import init, { catalog, units as unitsJson, bosses as bossesJson } from './wasm/game_core.js';
@@ -103,21 +104,7 @@ export const DEPOSIT = [
 ];
 
 /** The decisions put to the player (see World.choose): a title, a line of story and the options. */
-export const CHOICES: { title: string; story: string; options: string[] }[] = [
-  { title: 'Plague in the village', story: 'The sick lie in every street, and it will be days before the worst is over. Your reeve asks what to do.', options: ['Quarantine the sick (they stop working for 7 days; a lower peak, fewer die)', 'Carry on as usual'] },
-  { title: 'A travelling preacher', story: 'A preacher with a worn cloak asks leave to speak in the square.', options: ['Welcome him (20 coins; spirits rise for 10 days)', 'Turn him away'] },
-  { title: 'A noble visits', story: 'A knight with a small train asks for hospitality.', options: ['Hold a feast (100 grain, 30 coins; he leaves 90 coins)', 'Decline politely'] },
-  { title: 'A hard winter', story: 'The first snow has fallen and the woodpiles are low.', options: ['Buy firewood (60 coins for 80 wood)', 'Share what there is (firewood lasts twice as long, people grumble)', 'Do nothing'] },
-  { title: 'A focus for the village', story: 'Your reeve proposes where to put the village\'s effort for the next eight days. Each costs something to take up.', options: [] },   // (options come from World.focus_offer: see FOCI)
-  // the Crown's demands (crown.rs): the prices are added from World.choice_cost
-  { title: 'The Crown\'s tribute', story: 'A royal clerk reads out what the village owes the Crown this season. It counts as paid when your carts reach the king, a few days east; every day it is late costs more of his favour.', options: ['Send the carts', 'Not now (pay later from the Crown card at the town hall)'] },
-  { title: 'A summons to the host', story: 'The king calls his tenants to war and asks for soldiers for forty days. They will march off the map and come back with a little experience and plunder.', options: ['Send the soldiers for forty days (they are paid as soldiers in the field)', 'Pay scutage instead (2 coins a soldier-day)', 'Refuse (the Crown thinks far worse of you, honour -15)'] },
-  { title: 'An aid for the king', story: 'The king asks his tenants for an aid: his ransom, the knighting of the prince or the wedding of a princess.', options: ['Pay the aid', 'Refuse (the Crown thinks worse of you, honour -5)'] },
-  { title: 'The royal progress', story: 'The king and his court are travelling the realm and will lodge with you. A plaza or a keep and full stores make a feast he remembers; anything less, a poor one.', options: ['Lodge the court (what the stores can give)', 'Turn the king away (a grave slight, honour -10)'] },
-  // the manor (manor.rs)
-  { title: 'Labour is scarce', story: 'The plague has thinned the village. The villeins ask for their week-work to be commuted to money rent; the free tenants ask for higher wages.', options: ['Grant it (week-work commuted for good: the demesne yields less; the free tenants are paid for a season; a good lord)', 'Impose a Statute of Labourers (no wages; three grievances, and unhappy villeins for a season)', 'Ignore them (one grievance)'] },
-  { title: 'The peasants\' revolt', story: 'Villeins with pitchforks and scythes have risen inside the village. They want their old customs back.', options: ['Meet their demands (they go home, nobody is hurt)', 'Refuse (it will be fought out: the rebels who fall are your own villagers)'] },
-];
+export const CHOICES = villageDecisions.choices;
 /** The Crown's opinion reasons, by the core's OP_* number (feudal.rs, crown.rs): names for the Crown card and the agent. */
 export const CROWN_REASONS: Record<number, string> = { 23: 'You kept their runaway villeins', 0: 'Old feelings and other dealings', 1: 'Gifts and envoys', 2: 'Honest trade', 9: 'At war', 10: 'Your honour', 11: 'Your fealty as a tenant-in-chief', 12: 'Tribute paid on time', 13: 'Tribute overdue', 14: 'Summons answered', 15: 'Summons refused', 16: 'Aid paid', 17: 'Aid refused', 18: 'The royal feast', 19: 'Turned the king away', 20: 'Licence bought', 21: 'Crown suspicion: stone works without a licence', 22: 'Rebellion: you besieged the royal city' };
 /** Why the Crown sent a cart back (crown.rs RF_*). */
@@ -126,16 +113,7 @@ export const CROWN_REFUSALS = ['', 'the Crown deals with you no more (its opinio
 export const WANT_LICENCE = 200;
 
 /** The focus areas the reeve may propose (ids from 1, see realm.rs): name and what it does for eight days. */
-export const FOCI: { name: string; effect: string }[] = [
-  { name: 'None', effect: '' },
-  { name: 'War', effect: 'soldiers train 50% faster and half again as many villagers take up arms in a raid' },
-  { name: 'Farming', effect: 'farms work 25% faster' },
-  { name: 'Diplomacy', effect: 'every village you know thinks a little better of you each day' },
-  { name: 'Trade', effect: 'taxes bring in 25% more and the market sells close to cost' },
-  { name: 'Faith', effect: 'happiness +8 and one sick villager is healed each day' },
-  { name: 'Industry', effect: 'workshops (sawmill, smelter, smithy, mint...) work 20% faster' },
-  { name: 'Mining', effect: 'mines, quarries and clay pits work 30% faster' },
-];
+export const FOCI = villageDecisions.foci;
 /** The charters a titled lord may grant, and the titles. */
 export const CHARTERS: { name: string; effect: string }[] = [
   { name: 'Market charter', effect: 'taxes +10%' },

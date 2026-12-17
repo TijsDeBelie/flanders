@@ -47,7 +47,7 @@ pub const BRIDGE_NODE_GAP: f32 = 1.0;
 pub fn is_passage(kind: u8) -> bool { matches!(kind, GATE | TOLL | BRIDGE | DRAWBRIDGE) }
 
 /// Does a building of this kind have a stub of its own (a door and a node)? Walls, earthworks, bridges, roads and the toll gate (which stands on a road) do not; a square has nodes but no door.
-pub fn has_stub(kind: u8) -> bool { !matches!(kind, WALL | FENCE | GATE | MOAT | RIVER | RAISE | LOWER | ROAD | BRIDGE | DRAWBRIDGE | TOLL | PLAZA) }
+pub fn has_stub(kind: u8) -> bool { !matches!(kind, WALL | FENCE | GATE | MOAT | RIVER | RAISE | LOWER | ROAD | BRIDGE | DRAWBRIDGE | TOLL | PLAZA | SITE) }
 
 /// The nodes of a building in its own frame: where its stub ends (one node, at the edge of its plot, on the side of the door), or the four sides of a square.
 pub fn nodes_local(kind: u8, tier: u8) -> Vec<(f32, f32)> {

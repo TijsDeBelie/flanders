@@ -70,7 +70,7 @@ impl World {
                 PLAZA => o.add(Solid::Circle(b.x, b.y, if b.opts & 4 != 0 { 1.3 } else { 0.4 })),
                 _ => {
                     if matches!(b.kind, FARM | GARDEN | PARK | MARKET) { o.add(Solid::Field(Rc::new(b.clone()))); }
-                    match crate::compound::compound(b.kind, b.tier) {
+                    match crate::compound::compound(b.size_kind(), b.tier) {
                         // a walled compound: its walls, towers and buildings as they are drawn, and (shut) the doors of its gates; the ground between them is open
                         Some(c) => {
                             let shut = self.compound_shut(b);
@@ -79,7 +79,7 @@ impl World {
                                 if a == e { o.add(Solid::Circle(a.0, a.1, p.r)); } else { o.add(Solid::Wall(a.0, a.1, e.0, e.1, p.r)); }
                             }
                         }
-                        None => o.add(Solid::Circle(b.x, b.y, crate::solid_radius(b.kind, b.tier))),
+                        None => o.add(Solid::Circle(b.x, b.y, crate::solid_radius(b.size_kind(), b.tier))),
                     }
                 }
             }

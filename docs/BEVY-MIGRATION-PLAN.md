@@ -4,6 +4,18 @@ Ship Flanders as a native desktop game. The Bevy executable owns the window, ren
 
 The first milestone is a native build that loads the Royal City and a saved siege, renders them with the new stone and timber materials, and shows a measured frame-time improvement at comparable settings. Start on Windows and Linux for the prototype. Confirm the full platform list before packaging a release.
 
+Visual parity is a release requirement. Use the same models, wall silhouettes, layout, material palette, lighting and weather as the browser reference. Compare the same snapshot at fixed camera poses, times of day and weather conditions. Review building and wall close-ups, the town from map height, and an active siege. Establish parity at matched settings before judging higher-resolution materials.
+
+## Status and engine choice (2026-12-12)
+
+Stages 1 and 3 are largely done. The native client plays a full local village: construction, terrain tools, walls, roads, bridges, armies, battles, the Crown chapters, saves, imported browser backups and direct signed peer replay. Open work: live networked play and discovery, the full offline campaign (computer rivals, the homage and siege chapters), unit animation, wall accessories, installers, and frame-time measurements on real GPUs.
+
+**Engine.** Stay on Bevy. It runs `game-core` in-process with no bindings, so the deterministic simulation, replay and state hashes stay exactly as they are. Its renderer already includes the effects the visual upgrade needs: physically based materials, cascaded shadows, SSAO, contact shadows, bloom, SMAA and TAA, depth of field, volumetric fog and screen-space reflections. These are used by the High and Ultra presets. Moving to Unreal or Godot would mean rewriting the 16,000-line native client and putting an FFI boundary in front of the simulation. It would not improve the look by itself, because the look depends mostly on the art.
+
+**Blender.** You do not need Blender to ship. The browser's procedural model code is the art source, and `web/tools/bevy-assets.mjs` bakes it into `flanders-models.glb` at build time. The browser is only a build tool, and the installed game runs fully native. Blender becomes the right tool for stage 2's hand-authored northern European castle set and close-up hero buildings. Bevy loads glTF directly, so Blender assets can replace templates in the model library one at a time, matched by kind and tier. Plan that as art production with an artist. Code changes alone will not produce it.
+
+**Next visual steps, by value.** (1) Re-export the model library with the authored PBR stone, timber and roof sets once they exist. (2) Animated units and crowds. (3) TAA in place of SMAA, once the grass and water shaders write motion vectors. (4) Volumetric light in mist and rain, and screen-space reflections on moats. (5) Smooth the water edge, which still follows the grid in steps.
+
 ## What to keep and what to split
 
 | Today | Native plan |

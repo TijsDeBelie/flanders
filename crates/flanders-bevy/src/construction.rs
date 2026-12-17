@@ -1,0 +1,2420 @@
+#![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
+
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{CompressedImageFormats, ImageSampler, ImageType},
+    input::{
+        ButtonState,
+        keyboard::KeyboardInput,
+        mouse::{AccumulatedMouseScroll, MouseScrollUnit},
+    },
+    prelude::*,
+    ui::{FocusPolicy, UiSystems},
+};
+use serde::Deserialize;
+
+#[path = "realm_guide.rs"]
+pub(crate) mod realm_guide;
+use realm_guide::{Decree, Guide, RealmPanel, SiegeOrder};
+#[path = "army_menu.rs"]
+pub(crate) mod army_menu;
+#[path = "neighbours_menu.rs"]
+pub(crate) mod neighbours_menu;
+use army_menu::{ArmyAction, ArmyMenu, ArmyPanel};
+use neighbours_menu::{NeighbourAction, NeighboursMenu};
+#[path = "ledger.rs"]
+pub(crate) mod ledger;
+use ledger::{LedgerArea, LedgerScroll, Pane};
+#[path = "market.rs"]
+mod market;
+#[path = "selected.rs"]
+mod selected;
+pub(crate) use selected::GarrisonOrder;
+pub(crate) use selected::option_block;
+#[path = "village_choices.rs"]
+mod village_choices;
+use village_choices::DecisionPanel;
+
+use crate::{
+    camera::Orbit,
+    help::{HelpInput, HelpState},
+    scene::WorldScene,
+    session::{Session, TICKS_PER_SECOND},
+    ui_fonts::UiFonts,
+};
+
+const INK: Color = Color::srgb_u8(238, 224, 193);
+const BUTTON: Color = Color::srgb_u8(67, 55, 39);
+const ACTIVE: Color = Color::srgb_u8(100, 79, 45);
+const PAPER: Color = Color::srgb_u8(239, 228, 200);
+const PAPER_EDGE: Color = Color::srgb_u8(205, 185, 141);
+const PAPER_INK: Color = Color::srgb_u8(56, 40, 26);
+const GOLD: Color = Color::srgb_u8(217, 181, 106);
+pub(crate) const RESOURCES: [&str; 17] = [
+    "Wood",
+    "Planks",
+    "Stone",
+    "Clay",
+    "Bricks",
+    "Iron ore",
+    "Iron",
+    "Gold ore",
+    "Gold",
+    "Charcoal",
+    "Grain",
+    "Tools",
+    "Fish",
+    "Smoked fish",
+    "Bread",
+    "Meat",
+    "Smoked meat",
+];
+const CATEGORIES: [&str; 8] = [
+    "Housing",
+    "Food",
+    "Gathering",
+    "Industry",
+    "Defence",
+    "Civic",
+    "Land",
+    "Roads",
+];
+const LAND_CATEGORY: u8 = 6;
+const ALL_CATEGORIES: u8 = u8::MAX;
+pub(crate) const PAINT_NAMES: [&str; 9] = [
+    "Erase paint",
+    "Lush grass",
+    "Dry meadow",
+    "Packed earth",
+    "Gravel",
+    "Sand",
+    "Flower meadow",
+    "Forest floor",
+    "Mud",
+];
+
+#[derive(Deserialize)]
+struct Definition {
+    id: u8,
+    cat: u8,
+    name: String,
+    desc: String,
+    cost: Vec<(usize, i32)>,
+    #[serde(rename = "maxTier")]
+    max_tier: u8,
+    #[serde(default)]
+    inputs: Vec<(usize, i32)>,
+    #[serde(default)]
+    outputs: Vec<(usize, i32)>,
+    #[serde(default)]
+    cycle: u32,
+    #[serde(default)]
+    jobs: u32,
+    #[serde(default)]
+    housing: u32,
+    /// Design options (main.ts `opts`): name, what it does, the tier it needs.
+    #[serde(default)]
+    opts: Vec<DesignOption>,
+    /// The smokehouse's meat recipe.
+    #[serde(default, rename = "alternateRecipe")]
+    alternate_recipe: Option<Recipe>,
+    /// The pasture's winter feed.
+    #[serde(default, rename = "winterRecipe")]
+    winter_recipe: Option<Recipe>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+struct DesignOption {
+    n: String,
+    d: String,
+    t: u8,
+}
+
+/// A building's inputs and outputs per cycle.
+#[derive(Deserialize, Clone, Default)]
+struct Recipe {
+    #[serde(default)]
+    inputs: Vec<(usize, i32)>,
+    #[serde(default)]
+    outputs: Vec<(usize, i32)>,
+}
+
+#[derive(Resource)]
+pub(crate) struct ConstructionMenu {
+    definitions: Vec<Definition>,
+    open: bool,
+    pointer_over: bool,
+    category: u8,
+    query: String,
+    searching: bool,
+    /// The Villagers sheet's search (main.ts `#villager-search`), and whether it takes the keys.
+    villager_query: String,
+    villager_typing: bool,
+    /// The Workers sheet's filter and order (`village_report::WORK_FILTERS`, `WORK_SORTS`).
+    work_filter: u8,
+    work_sort: u8,
+    guide: Guide,
+    army: ArmyMenu,
+    neighbours: NeighboursMenu,
+    /// Whether the ledger on the right is out (it folds away to the screen edge).
+    shown: bool,
+    pane: Pane,
+    /// The pane to go back to when the selection is cleared.
+    before_selection: Option<Pane>,
+    /// Which sheets of the Village pane are open (`ledger::Section`).
+    sections: [bool; 6],
+    /// The resource the Stock pane's breakdown shows.
+    flow_resource: usize,
+    map_context: Option<MapContext>,
+    map_context_revision: u64,
+}
+
+struct MapContext {
+    anchor: Vec2,
+    title: String,
+    actions: Vec<(&'static str, Action)>,
+}
+
+impl ConstructionMenu {
+    /// Whether the ledger takes the keyboard (typing a search). The ledger itself stays open
+    /// beside the game, as in the browser, and only the pointer over it is kept from the world.
+    pub(crate) fn is_open(&self) -> bool {
+        self.searching || self.villager_typing
+    }
+
+    pub(crate) fn captures_input(&self) -> bool {
+        self.is_open() || self.pointer_over
+    }
+
+    fn show(&mut self, pane: Pane, session: &mut Session) {
+        self.shown = true;
+        self.pane = pane;
+        if pane == Pane::Military {
+            session.prepare_navigation();
+        }
+        self.sync();
+    }
+
+    /// Mirrors the chosen pane into the flags the pane modules read.
+    fn sync(&mut self) {
+        self.open = self.shown && self.pane == Pane::Build;
+        self.guide.open = self.shown && self.pane == Pane::Realm;
+        self.army.open = self.shown && self.pane == Pane::Military;
+        self.neighbours.open = self.shown && self.pane == Pane::Embassy;
+        if !self.open {
+            self.searching = false;
+        }
+        if !(self.shown && self.pane == Pane::Village) {
+            self.villager_typing = false;
+        }
+    }
+
+    pub(crate) fn order_march(&mut self, session: &mut Session, at: Vec2) {
+        self.army.march_group(session, at, false);
+    }
+
+    pub(crate) fn open_neighbour(&mut self, index: usize, session: &mut Session) {
+        self.neighbours.select(index);
+        self.show(Pane::Embassy, session);
+    }
+
+    pub(crate) fn open_siege_chapter(&mut self, session: &mut Session) {
+        self.guide.choose(realm_guide::SIEGE_CHAPTER);
+        self.show(Pane::Realm, session);
+    }
+
+    pub(crate) fn army_selection(&self) -> impl Iterator<Item = u32> + '_ {
+        self.army.selection()
+    }
+
+    pub(crate) fn select_armies(&mut self, session: &mut Session, ids: &[u32], add: bool, toggle: bool) {
+        self.army.select(ids, add, toggle);
+        if self.army.selected.is_some() {
+            session.clear_building_selection();
+            self.show(Pane::Military, session);
+        }
+    }
+
+    pub(crate) fn march_preserving_spacing(&mut self, session: &mut Session, at: Vec2) {
+        self.army.march_group(session, at, true);
+    }
+
+    pub(crate) fn open_map_context(
+        &mut self,
+        session: &mut Session,
+        anchor: Vec2,
+        at: Vec2,
+        ray: Ray3d,
+        origin: Vec2,
+    ) {
+        session.select_building(at + origin, ray, origin);
+        let mut actions = vec![("Look here", Action::LookAt(at))];
+        let title = if let Some((index, tier)) = session.inspect_building()
+            && let Some(kind) = session.world().planned_kind(index)
+        {
+            let world = session.world();
+            if self.definitions.get(kind as usize).is_some_and(|definition| tier < definition.max_tier) {
+                actions.push(("Upgrade", Action::Upgrade));
+            }
+            if world.building_health().get(index as usize * 3..index as usize * 3 + 3)
+                .is_some_and(|health| health[0] < health[1] * 0.995 && health[2] == 0.0)
+            {
+                actions.push(("Repair", Action::Repair));
+            }
+            if kind == 22 && tier >= 2 {
+                let label = if world.gates_shut_flat().contains(&index) { "Open the gate" } else { "Close the gate" };
+                actions.push((label, Action::ToggleGate));
+            }
+            if let Some(raised) = world.drawbridge_raised(index) {
+                let label = if raised { "Lower the drawbridge" } else { "Raise the drawbridge" };
+                actions.push((label, Action::ToggleDrawbridge));
+            }
+            if matches!(kind, 2 | 3 | 26) && world.garrison_cap(index) > 0 {
+                actions.push(("Fill the garrison", Action::Garrison(selected::GarrisonOrder::Fill)));
+                actions.push(("Empty the garrison", Action::Garrison(selected::GarrisonOrder::Empty)));
+            }
+            if matches!(kind, 15 | 49) {
+                actions.push(("Open diplomacy", Action::Pane(Pane::Embassy)));
+            }
+            if kind != 15 {
+                actions.push(("Demolish…", Action::Demolish));
+            }
+            crate::village_report::tier_name(kind, tier).to_string()
+        } else if session.selected_ruin().is_some() {
+            actions.push(("Rebuild", Action::Rebuild));
+            "Ruins".to_string()
+        } else {
+            actions.push(("Build here…", Action::Pane(Pane::Build)));
+            if session.world().army().iter().any(|&count| count > 0) {
+                actions.push(("Muster everyone", Action::Army(ArmyAction::Form)));
+            }
+            "The land".to_string()
+        };
+        self.map_context = Some(MapContext { anchor, title, actions });
+        self.map_context_revision += 1;
+    }
+
+    pub(crate) fn close_map_context(&mut self) {
+        if self.map_context.is_some() {
+            self.map_context = None;
+            self.map_context_revision += 1;
+        }
+    }
+
+    pub(crate) fn has_map_context(&self) -> bool {
+        self.map_context.is_some()
+    }
+
+    fn close_panels(&mut self) {
+        self.shown = false;
+        self.sync();
+    }
+
+    /// A key or a tab: a tab always shows its pane; a key shows it, or folds the ledger away
+    /// when that pane is already showing.
+    fn toggle(&mut self, action: Action, session: &mut Session) {
+        let pane = match action {
+            Action::Toggle => Pane::Build,
+            Action::RealmToggle => Pane::Realm,
+            Action::NeighboursToggle => Pane::Embassy,
+            Action::Pane(pane) => pane,
+            Action::ShowLedger => self.pane,
+            Action::HideLedger => {
+                self.close_panels();
+                return;
+            }
+            _ => return,
+        };
+        if self.shown && self.pane == pane && !matches!(action, Action::Pane(_)) {
+            self.close_panels();
+        } else {
+            self.show(pane, session);
+        }
+    }
+
+    pub(crate) fn name(&self, kind: u8) -> &str {
+        &self.definitions[usize::from(kind)].name
+    }
+
+    /// The kind the number key `n` (1..9) chooses, as in the browser: the buildable kinds in
+    /// catalog order (category, then id).
+    pub(crate) fn hotkey_kind(&self, n: usize) -> Option<u8> {
+        let mut kinds: Vec<_> = self
+            .definitions
+            .iter()
+            .filter(|definition| definition.id != 15)
+            .map(|definition| (definition.cat, definition.id))
+            .collect();
+        kinds.sort_unstable();
+        let kind = kinds.get(n.checked_sub(1)?)?.1;
+        available(kind).then_some(kind)
+    }
+
+    fn hotkey_of(&self, kind: u8) -> Option<usize> {
+        (1..=9).find(|&n| self.hotkey_kind(n) == Some(kind))
+    }
+}
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ConstructionInput;
+
+/// A panel to open once the village has loaded (`--panel`), for screenshots and quick checks.
+#[derive(Resource, Default, Clone, Copy)]
+pub(crate) struct StartPanel(Option<u8>);
+
+impl StartPanel {
+    /// Builds the showcase village and lines up the villagers and soldiers inside its gate.
+    pub(crate) fn showcase() -> Self {
+        Self(Some(23))
+    }
+
+    pub(crate) fn model_village() -> Self {
+        Self(Some(35))
+    }
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        // select:KIND: a building of that kind goes up beside the hall and its page opens.
+        if let Some(kind) = name.strip_prefix("select:") {
+            let kind: u8 = kind.parse().ok()?;
+            return (kind < 100).then_some(Self(Some(100 + kind)));
+        }
+        let index = [
+            "build",
+            "realm",
+            "army",
+            "neighbours",
+            "menu",
+            "together",
+            "village",
+            "stock",
+            "settings",
+            "winter",
+            "workers",
+            "map",
+            "reach",
+            "deposits",
+            "flow",
+            "reserves",
+            "demolish",
+            "search",
+            "market",
+            "ruin",
+            "intro",
+            "people",
+            "figures",
+            "showcase",
+            "fire",
+            "animals",
+            "road",
+            "photo",
+            "villagers",
+            "battle",
+            "flag",
+            "courtyard",
+            "shaded-lane",
+            "ruined-arch",
+            "ruin-basin",
+            "model-village",
+        ]
+        .iter()
+        .position(|panel| *panel == name.to_ascii_lowercase())?;
+        Some(Self(Some(index as u8)))
+    }
+}
+
+fn open_start_panel(
+    mut commands: Commands,
+    mut start: ResMut<StartPanel>,
+    mut menu: ResMut<ConstructionMenu>,
+    mut game_menu: ResMut<crate::menu::GameMenu>,
+    mut together: ResMut<crate::together::Together>,
+    mut settings: ResMut<crate::settings::SettingsScreen>,
+    mut layers: ResMut<crate::map_layers::Layers>,
+    mut confirm: ResMut<crate::confirm::Confirm>,
+    mut intro: ResMut<crate::intro::Intro>,
+    (mut travellers, mut photo, mut battle): (
+        ResMut<crate::travellers::Travellers>,
+        ResMut<crate::photo::Photo>,
+        ResMut<crate::battle_controls::BattleControls>,
+    ),
+    session: Option<NonSendMut<Session>>,
+    (camera, scene, assets): (
+        Option<Single<&mut Orbit, With<Camera3d>>>,
+        Res<WorldScene>,
+        Res<AssetServer>,
+    ),
+) {
+    let (Some(panel), Some(mut session)) = (start.0, session) else {
+        return;
+    };
+    start.0 = None;
+    if (31..=34).contains(&panel) {
+        commands.insert_resource(crate::landmarks::LandmarkShot::new(
+            panel - 31,
+            session.world(),
+            &scene,
+            &assets,
+        ));
+        return;
+    }
+    if panel == 16 {
+        // The question before a building comes down, over its Selected page.
+        session.preview_building(0);
+        if let Some(question) = session.demolition_question() {
+            confirm.ask(question);
+        }
+        return;
+    }
+    if panel >= 100 {
+        session.preview_building(panel - 100);
+        return;
+    }
+    if panel == 35 {
+        let origin = scene.ground().origin();
+        match session.model_village(origin) {
+            Ok(at) => {
+                commands.insert_resource(crate::session::Lineup(false, None));
+                if let Some(camera) = camera {
+                    camera.into_inner().recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+                }
+                let count = session.world().building_count();
+                session.tell(format!("Your model village is ready with {count} buildings."), crate::news::Tone::Good);
+            }
+            Err(why) => session.tell(why, crate::news::Tone::Bad),
+        }
+        return;
+    }
+    if panel == 29 {
+        // A raid on the village and the command screen over it.
+        session.test_cheat(4, 200, 700);
+        battle.open_screen();
+        return;
+    }
+    if panel == 27 {
+        // Photo mode, the interface gone but for its bar, the light held at dusk.
+        photo.on = true;
+        crate::atmosphere::set_photo_phase(Some(0.74));
+        return;
+    }
+    if panel == 26 {
+        // One procession of every kind walking past the hall: caravans, envoys, heralds,
+        // the wedding party and the Crown's soldiers.
+        session.clear_for_preview(110);
+        let world = session.world();
+        let flat = world.buildings_flat();
+        let hall = Vec2::new(flat[2], flat[3]);
+        travellers.preview = Some(hall);
+        let origin = scene.ground().origin();
+        if let Some(camera) = camera {
+            let at = hall - origin + Vec2::new(0.0, 60.0);
+            camera
+                .into_inner()
+                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+        }
+        return;
+    }
+    if panel == 25 {
+        // Sheep, cows, pigs and hens about the farms, pasture and sty of the preview village.
+        if let Some(at) = session.preview_animals()
+            && let Some(camera) = camera
+        {
+            camera
+                .into_inner()
+                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+        }
+        return;
+    }
+    if panel == 24 {
+        // A burning house in the preview village: flames, smoke, firelight and the brigade.
+        if let Some(at) = session.preview_fire()
+            && let Some(camera) = camera
+        {
+            camera
+                .into_inner()
+                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+        }
+        return;
+    }
+    if panel == 23 {
+        // The showcase village, with every villager and soldier lined up before the gate.
+        let origin = scene.ground().origin();
+        if let Some((missing, hall)) = session.showcase_village(origin) {
+            if !missing.is_empty() {
+                let names: Vec<&str> = missing.iter().map(|&k| menu.name(k)).collect();
+                warn!("The showcase village has no {}", names.join(", "));
+            }
+            let at = hall + Vec2::new(0.0, crate::showcase::LINEUP);
+            commands.insert_resource(crate::session::Lineup(true, Some(at)));
+            if let Some(camera) = camera {
+                camera
+                    .into_inner()
+                    .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+            }
+        }
+        return;
+    }
+    if panel == 22 {
+        // Villagers and soldiers lined up before the hall.
+        commands.insert_resource(crate::session::Lineup(true, None));
+        return;
+    }
+    if panel == 21 {
+        // Villagers at home and at work in a settled preview village.
+        if let Some(at) = session.preview_village()
+            && let Some(camera) = camera
+        {
+            camera
+                .into_inner()
+                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+        }
+        return;
+    }
+    if panel == 20 {
+        intro.show();
+        return;
+    }
+    if panel == 19 {
+        // A ruin's page, with the rubble in view.
+        if let Some(at) = session.preview_ruin()
+            && let Some(camera) = camera
+        {
+            camera
+                .into_inner()
+                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+        }
+        return;
+    }
+    if panel == 18 {
+        // A market's stalls in the Selected pane (stores filled, so the buttons are live).
+        session.preview_building(28);
+        return;
+    }
+    if panel == 17 {
+        // A search with no matches shows the count and the "Search all categories" chip.
+        menu.show(Pane::Build, &mut session);
+        menu.query = "zzz".into();
+        return;
+    }
+    match panel {
+        11 => layers.map = true,
+        12 => layers.reach = true,
+        13 => layers.deposits = true,
+        _ => {}
+    }
+    if (11..=13).contains(&panel) {
+        return;
+    }
+    if panel == 4 {
+        game_menu.show();
+        return;
+    }
+    if panel == 5 {
+        together.show();
+        return;
+    }
+    if panel == 8 {
+        settings.show();
+        return;
+    }
+    let action = match panel {
+        0 => Action::Pane(Pane::Build),
+        1 => Action::Pane(Pane::Realm),
+        2 => Action::Pane(Pane::Military),
+        6 => Action::Pane(Pane::Village),
+        7 => Action::Pane(Pane::Stock),
+        9 => {
+            menu.sections[ledger::Section::Winter as usize] = true;
+            Action::Pane(Pane::Village)
+        }
+        10 => {
+            menu.sections[ledger::Section::Work as usize] = true;
+            Action::Pane(Pane::Village)
+        }
+        28 => {
+            menu.sections[ledger::Section::Villagers as usize] = true;
+            Action::Pane(Pane::Village)
+        }
+        30 => {
+            // A flag of a cross and a crown, flown over the hall, and its designer open.
+            session.set_flag(crate::flag::Flag {
+                pattern: 3,
+                c1: 0,
+                c2: 9,
+                c3: 2,
+                emblem: 5,
+                roof: 1,
+            });
+            menu.sections[ledger::Section::Flag as usize] = true;
+            Action::Pane(Pane::Village)
+        }
+        14 | 15 => {
+            let section = if panel == 14 {
+                ledger::Section::Flow
+            } else {
+                ledger::Section::Reserves
+            };
+            menu.sections[section as usize] = true;
+            Action::Pane(Pane::Stock)
+        }
+        _ => Action::Pane(Pane::Embassy),
+    };
+    menu.toggle(action, &mut session);
+}
+
+pub struct ConstructionPlugin;
+impl Plugin for ConstructionPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(ConstructionMenu {
+            definitions: serde_json::from_str(&game_core::catalog())
+                .expect("valid building catalog"),
+            open: true,
+            pointer_over: false,
+            category: ALL_CATEGORIES,
+            query: String::new(),
+            searching: false,
+            villager_query: String::new(),
+            villager_typing: false,
+            work_filter: 0,
+            work_sort: 0,
+            guide: Guide::load(),
+            army: ArmyMenu::load(),
+            neighbours: NeighboursMenu::new(),
+            shown: true,
+            pane: Pane::Build,
+            before_selection: None,
+            sections: [false; 6],
+            flow_resource: 10,
+            map_context: None,
+            map_context_revision: 0,
+        })
+        .init_resource::<StartPanel>()
+        .insert_resource(village_choices::Definitions::load())
+        .add_systems(Startup, (layout, map_context_layout))
+        .add_systems(Update, realm_guide::update_domain)
+        .add_systems(
+            PreUpdate,
+            input
+                .in_set(ConstructionInput)
+                .run_if(crate::close_camera::strategy_controls)
+                .after(HelpInput)
+                .after(crate::key_bindings::BindingsInput)
+                .after(UiSystems::Focus),
+        )
+        .add_systems(
+            Update,
+            (
+                update_palette,
+                update_stocks,
+                update_inspector,
+                selected::update_details.after(update_inspector),
+                realm_guide::update,
+                open_start_panel,
+                army_menu::update,
+                army_menu::update_details,
+                neighbours_menu::update,
+                village_choices::update,
+                ledger::update_tabs,
+                ledger::update_panes,
+                ledger::update_sheets,
+                market::update_market,
+                market::market_clicks,
+                map_context_view,
+            ),
+        );
+    }
+}
+
+#[derive(Component)]
+struct PalettePanel;
+
+#[derive(Component)]
+struct MapContextPanel;
+
+fn map_context_layout(mut commands: Commands) {
+    commands.spawn((
+        MapContextPanel,
+        Interaction::None,
+        FocusPolicy::Block,
+        GlobalZIndex(16),
+        BackgroundColor(Color::srgba_u8(40, 31, 22, 248)),
+        BorderColor::all(Color::srgb_u8(143, 111, 65)),
+        Node {
+            display: Display::None,
+            position_type: PositionType::Absolute,
+            width: Val::Px(202.0),
+            padding: UiRect::all(Val::Px(8.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            row_gap: Val::Px(3.0),
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
+    ));
+}
+
+fn map_context_view(
+    mut commands: Commands,
+    menu: Res<ConstructionMenu>,
+    window: Single<&Window>,
+    scale: Res<UiScale>,
+    panel: Single<(Entity, &mut Node), With<MapContextPanel>>,
+    mut drawn: Local<Option<u64>>,
+) {
+    if *drawn == Some(menu.map_context_revision) {
+        return;
+    }
+    *drawn = Some(menu.map_context_revision);
+    let (entity, mut panel) = panel.into_inner();
+    commands.entity(entity).despawn_children();
+    let Some(context) = &menu.map_context else {
+        panel.display = Display::None;
+        return;
+    };
+    let cursor = context.anchor / scale.0;
+    let height = 41.0 + context.actions.len() as f32 * 33.0;
+    panel.display = Display::Flex;
+    panel.left = Val::Px(cursor.x.min((window.width() / scale.0 - 204.0).max(0.0)));
+    panel.top = Val::Px(cursor.y.min((window.height() / scale.0 - height).max(0.0)));
+    commands.entity(entity).with_children(|panel| {
+        panel.spawn((
+            Text::new(context.title.clone()),
+            TextFont::from_font_size(16.0),
+            TextColor(INK),
+        ));
+        for &(name, action) in &context.actions {
+            button(panel, name.to_string(), action);
+        }
+    });
+}
+#[derive(Component)]
+struct PaletteEntries;
+#[derive(Component)]
+enum StockStrip {
+    Date,
+    Resource(usize),
+    Population,
+    Army,
+    Happiness,
+    Sick,
+    Workforce,
+}
+#[derive(Component)]
+struct Inspector;
+#[derive(Component)]
+struct InspectionText;
+#[derive(Component)]
+struct InspectionTitle;
+#[derive(Component, Clone, Copy, PartialEq)]
+enum InspectorTools {
+    /// Rebuild: a ruin's.
+    Ruin,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WorkerOrder {
+    Automatic,
+    Pause,
+    Change(i32),
+}
+
+#[derive(Clone, Copy, Component)]
+enum Action {
+    Toggle,
+    Search,
+    Playback(u8),
+    Home,
+    LookAt(Vec2),
+    Category(u8),
+    Select(u8),
+    Paint(u8),
+    PlantTrees,
+    LevelGround,
+    Upgrade,
+    /// Asks first, as the browser does, then pulls the selected building down.
+    Demolish,
+    /// Raises the selected ruin again.
+    Rebuild,
+    /// Archers into or out of the selected tower or keep.
+    Garrison(selected::GarrisonOrder),
+    /// The steward's "Find a ruin".
+    FindRuin,
+    /// The Military pane's "Open the Library": select the best library and look at it.
+    OpenLibrary,
+    /// Follow a villager with the camera (None: stop following).
+    Follow(Option<u32>),
+    /// The population pill: the Village pane open at the Villagers sheet.
+    Villagers,
+    /// Choose the rally point of the barracks (0) or the castle (1) on the ground.
+    Rally(u8),
+    /// Type in the Villagers sheet's search.
+    SearchVillagers,
+    /// The Workers sheet: a filter, an order, one building's workers, and looking at it.
+    WorkFilter(u8),
+    WorkSort(u8),
+    WorkRow(u32, WorkerOrder),
+    WorkGo(u32),
+    /// Add (true) or remove a design option of the selected building (main.ts `opt:`).
+    DesignOption(u8, bool),
+    ResurfaceRoads(u8),
+    AllRoadOptions(u8, bool),
+    UpgradeWallRun(bool),
+    SelectWallRun,
+    UndoWallStroke,
+    WallBrush(Option<crate::walls::WallBrush>),
+    /// Take a lord into the barracks' service (main.ts `hero`).
+    HireLord,
+    /// Its rally point back to the default.
+    RallyReset(u8),
+    /// While away: the village waits (false) or the steward minds it (true).
+    StewardMode(bool),
+    /// A change in the flag designer (Village pane).
+    Flag(crate::flag::Edit),
+    Repair,
+    ToggleGate,
+    ToggleDrawbridge,
+    Workers(WorkerOrder),
+    Field(u8),
+    /// A town hall decree or charter: `realm_act(act, value)`.
+    Realm(u8, i8),
+    Choose(u8),
+    RealmToggle,
+    Lesson(usize),
+    Decree(Decree),
+    BishopOrder(u8),
+    FiefOrder(u8, u32),
+    NextHolding,
+    SendTribute,
+    CrownResponse {
+        demand: u8,
+        option: u8,
+    },
+    RealmSetting,
+    Army(ArmyAction),
+    NeighboursToggle,
+    Neighbour(NeighbourAction),
+    Siege(SiegeOrder),
+    Pane(Pane),
+    /// Fold a sheet of the Village pane (true: only open it, and show the pane).
+    Section(ledger::Section, bool),
+    /// Hand workplaces back to automatic staffing or pause them: every one, or one kind.
+    WorkAll {
+        kind: Option<u8>,
+        pause: bool,
+    },
+    /// Show what makes and uses a resource (a row of the Stock pane).
+    Flow(usize),
+    /// Change the grain or firewood reserve by so much.
+    Reserve {
+        wood: bool,
+        delta: i32,
+    },
+    Settings,
+    Together,
+    /// Buys from the market's stalls (market.rs).
+    Buy {
+        resource: u8,
+        count: i32,
+    },
+    /// The steward's "Visit market": select the market and go to it.
+    VisitMarket,
+    /// Widens a search with no matches to every category, keeping the words typed.
+    SearchAll,
+    HideLedger,
+    ShowLedger,
+}
+
+#[derive(Component)]
+struct Entry(u8, String);
+
+#[derive(Component)]
+struct CatalogQuery;
+
+/// "N matches" under the search, shown while a search or a category narrows the list.
+#[derive(Component)]
+struct CatalogCount;
+
+/// "No matching buildings or tools." with a chip to search every category.
+#[derive(Component)]
+struct CatalogEmpty;
+
+/// Whether every word typed starts a word of the entry, as the browser's search does.
+fn catalog_matches(haystack: &str, query: &str) -> bool {
+    let words: Vec<&str> = haystack
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    query
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .all(|term| words.iter().any(|word| word.starts_with(term)))
+}
+
+fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
+    button_marked(parent, text, action, ());
+}
+
+/// A button that also carries `marker` (for one whose words or display change).
+fn button_marked(
+    parent: &mut ChildSpawnerCommands,
+    text: String,
+    action: Action,
+    marker: impl Bundle,
+) {
+    let paper = matches!(
+        action,
+        Action::Category(_)
+            | Action::Select(_)
+            | Action::Paint(_)
+            | Action::PlantTrees
+            | Action::LevelGround
+            | Action::Search
+            | Action::SearchAll
+    );
+    // The Selected pane's actions are the browser's sheet buttons: paper with an ink edge.
+    let sheet = matches!(
+        action,
+        Action::Upgrade
+            | Action::Repair
+            | Action::Demolish
+            | Action::Rebuild
+            | Action::ToggleGate
+            | Action::ToggleDrawbridge
+            | Action::ResurfaceRoads(_)
+            | Action::AllRoadOptions(_, _)
+            | Action::UpgradeWallRun(_)
+            | Action::SelectWallRun
+            | Action::UndoWallStroke
+            | Action::WallBrush(_)
+            | Action::Workers(_)
+            | Action::Field(_)
+    );
+    let mut button = parent.spawn((
+        Node {
+            padding: UiRect::axes(Val::Px(9.0), Val::Px(6.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            flex_grow: if paper && !matches!(action, Action::Category(_)) {
+                1.0
+            } else {
+                0.0
+            },
+            ..default()
+        },
+        Interaction::None,
+        FocusPolicy::Block,
+        BorderColor::all(if sheet {
+            PAPER_INK
+        } else if paper {
+            PAPER_EDGE
+        } else {
+            Color::srgb_u8(107, 85, 54)
+        }),
+        BackgroundColor(if paper || sheet { PAPER } else { BUTTON }),
+        action,
+        marker,
+        crate::audio::ClickSound,
+        children![(
+            Text::new(text),
+            TextFont::from_font_size(15.0),
+            TextColor(if paper || sheet { PAPER_INK } else { INK })
+        )],
+    ));
+    if sheet {
+        button.insert(ledger::PaperStyle);
+    }
+}
+
+const BUILDING_ICONS: usize = 52;
+const HUD_ICONS: usize = BUILDING_ICONS + RESOURCES.len();
+
+pub(crate) fn icon_node(icons: &Handle<Image>, index: usize, size: f32) -> (ImageNode, Node) {
+    let at = Vec2::new((index % 12) as f32, (index / 12) as f32) * 32.0;
+    (
+        ImageNode {
+            image: icons.clone(),
+            rect: Some(Rect {
+                min: at,
+                max: at + Vec2::splat(32.0),
+            }),
+            ..default()
+        },
+        Node {
+            width: Val::Px(size),
+            height: Val::Px(size),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    )
+}
+
+fn building_card(
+    parent: &mut ChildSpawnerCommands,
+    definition: &Definition,
+    detail: String,
+    hotkey: Option<usize>,
+    fonts: &UiFonts,
+    icons: &Handle<Image>,
+) {
+    parent
+        .spawn((
+            Node {
+                flex_grow: 1.0,
+                column_gap: Val::Px(10.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                ..default()
+            },
+            Interaction::None,
+            FocusPolicy::Block,
+            Action::Select(definition.id),
+            BorderColor::all(PAPER_EDGE),
+            BackgroundColor(PAPER),
+        ))
+        .with_children(|row| {
+            row.spawn((
+                Node {
+                    width: Val::Px(38.0),
+                    height: Val::Px(38.0),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    ..default()
+                },
+                BorderColor::all(PAPER_EDGE),
+                BackgroundColor(Color::srgb_u8(228, 213, 176)),
+            ))
+            .with_children(|badge| {
+                badge.spawn(icon_node(icons, definition.id as usize, 26.0));
+            });
+            row.spawn((Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                row_gap: Val::Px(4.0),
+                min_width: Val::ZERO,
+                ..default()
+            },))
+                .with_children(|words| {
+                    words
+                        .spawn(Node {
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
+                        .with_children(|title| {
+                            title.spawn((
+                                Text::new(definition.name.clone()),
+                                TextFont::from_font_size(17.0).with_font(fonts.roman.clone()),
+                                TextColor(PAPER_INK),
+                            ));
+                            // The number key that chooses it (the browser's `.key`).
+                            if let Some(key) = hotkey {
+                                title.spawn((
+                                    Node {
+                                        padding: UiRect::axes(Val::Px(5.0), Val::Px(0.0)),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(2.0)),
+                                        ..default()
+                                    },
+                                    BorderColor::all(PAPER_EDGE),
+                                    children![(
+                                        Text::new(key.to_string()),
+                                        TextFont::from_font_size(11.0),
+                                        TextColor(Color::srgb_u8(110, 90, 67)),
+                                    )],
+                                ));
+                            }
+                        });
+                    words.spawn((
+                        Text::new(definition.desc.clone()),
+                        TextFont::from_font_size(13.0),
+                        TextColor(Color::srgb_u8(110, 90, 67)),
+                    ));
+                    // The cost as the browser shows it: each resource's icon and the amount.
+                    if definition.id == 38 || definition.cost.is_empty() {
+                        words.spawn((
+                            Text::new(detail),
+                            TextFont::from_font_size(13.0),
+                            TextColor(PAPER_INK),
+                        ));
+                    } else {
+                        words
+                            .spawn(Node {
+                                column_gap: Val::Px(10.0),
+                                align_items: AlignItems::Center,
+                                flex_wrap: FlexWrap::Wrap,
+                                ..default()
+                            })
+                            .with_children(|cost| {
+                                for (resource, count) in &definition.cost {
+                                    amount(cost, icons, *resource, *count);
+                                }
+                            });
+                    }
+                    // What it makes (ui.ts `io`): inputs › outputs, how often and with how many.
+                    if definition.cycle > 0 {
+                        words
+                            .spawn(Node {
+                                column_gap: Val::Px(5.0),
+                                align_items: AlignItems::Center,
+                                flex_wrap: FlexWrap::Wrap,
+                                ..default()
+                            })
+                            .with_children(|io| {
+                                for (resource, count) in &definition.inputs {
+                                    amount(io, icons, *resource, *count);
+                                }
+                                if !definition.inputs.is_empty() {
+                                    io.spawn((
+                                        Text::new("›"),
+                                        TextFont::from_font_size(13.0),
+                                        TextColor(SOFT_INK),
+                                    ));
+                                }
+                                for (resource, count) in &definition.outputs {
+                                    amount(io, icons, *resource, *count);
+                                }
+                                io.spawn((
+                                    Text::new(format!(
+                                        "every {}s · {} workers",
+                                        definition.cycle, definition.jobs
+                                    )),
+                                    TextFont::from_font_size(12.5),
+                                    TextColor(SOFT_INK),
+                                ));
+                            });
+                    } else if definition.housing > 0 {
+                        words.spawn((
+                            Text::new(format!("Houses {} villagers", definition.housing)),
+                            TextFont::from_font_size(12.5),
+                            TextColor(SOFT_INK),
+                        ));
+                    }
+                });
+        });
+}
+
+const SOFT_INK: Color = Color::srgb_u8(110, 90, 67);
+
+/// A resource icon and an amount, as the browser writes costs and recipes.
+fn amount(parent: &mut ChildSpawnerCommands, icons: &Handle<Image>, resource: usize, count: i32) {
+    parent
+        .spawn(Node {
+            column_gap: Val::Px(3.0),
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|pair| {
+            pair.spawn(icon_node(icons, BUILDING_ICONS + resource, 15.0));
+            pair.spawn((
+                Text::new(count.to_string()),
+                TextFont::from_font_size(13.5),
+                TextColor(PAPER_INK),
+            ));
+        });
+}
+
+fn stock_pill(
+    row: &mut ChildSpawnerCommands,
+    stock: StockStrip,
+    fonts: &UiFonts,
+    icons: &Handle<Image>,
+) {
+    let (index, label) = match stock {
+        StockStrip::Resource(index) => (BUILDING_ICONS + index, RESOURCES[index]),
+        StockStrip::Population => (HUD_ICONS, "Population and housing"),
+        StockStrip::Army => (HUD_ICONS + 1, "Army"),
+        StockStrip::Sick => (HUD_ICONS + 2, "Sick villagers"),
+        StockStrip::Happiness => (HUD_ICONS + 3, "Happiness"),
+        StockStrip::Workforce => (BUILDING_ICONS + 11, "Workforce: share of the jobs filled"),
+        StockStrip::Date => return,
+    };
+    row.spawn((
+        Node {
+            width: Val::Px(if matches!(stock, StockStrip::Population) {
+                73.0
+            } else {
+                51.0
+            }),
+            column_gap: Val::Px(4.0),
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(2.0)),
+            ..default()
+        },
+        BackgroundColor(Color::srgb_u8(42, 32, 23)),
+        BorderColor::all(Color::srgb_u8(77, 61, 41)),
+        AccessibleLabel(label.into()),
+    ))
+    .insert_if(
+        (
+            Interaction::None,
+            FocusPolicy::Block,
+            Action::Villagers,
+            crate::audio::ClickSound,
+        ),
+        || matches!(stock, StockStrip::Population),
+    )
+    .with_children(|pill| {
+        pill.spawn(icon_node(icons, index, 16.0));
+        pill.spawn((
+            stock,
+            Text::new(""),
+            TextFont::from_font_size(15.0).with_font(fonts.roman.clone()),
+            TextColor(INK),
+        ));
+    });
+}
+
+fn layout(
+    mut commands: Commands,
+    menu: Res<ConstructionMenu>,
+    session: Option<NonSend<Session>>,
+    fonts: Res<UiFonts>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let Some(session) = session.filter(|session| session.is_village()) else {
+        return;
+    };
+    let icons = images.add(
+        Image::from_buffer(
+            include_bytes!("../assets/ui-icons.png"),
+            ImageType::Extension("png"),
+            CompressedImageFormats::NONE,
+            true,
+            ImageSampler::linear(),
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .expect("the browser HUD icon atlas is a PNG"),
+    );
+    commands.insert_resource(ledger::IconAtlas(icons.clone()));
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::ZERO,
+                right: Val::ZERO,
+                top: Val::ZERO,
+                padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
+                row_gap: Val::Px(5.0),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            BackgroundColor(Color::srgba_u8(29, 22, 15, 235)),
+            ZIndex(2),
+        ))
+        .with_children(|bar| {
+            bar.spawn(Node {
+                column_gap: Val::Px(12.0),
+                row_gap: Val::Px(3.0),
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|top| {
+                top.spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    },
+                    children![
+                        (
+                            Text::new("Flanders"),
+                            TextFont::from_font_size(25.0).with_font(fonts.display.clone()),
+                            TextColor(GOLD)
+                        ),
+                        (
+                            StockStrip::Date,
+                            Text::new(""),
+                            TextFont::from_font_size(13.0).with_font(fonts.roman.clone()),
+                            TextColor(INK)
+                        ),
+                    ],
+                ));
+                top.spawn((
+                    Node {
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: Val::Px(2.0),
+                        row_gap: Val::Px(2.0),
+                        min_width: Val::ZERO,
+                        padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba_u8(42, 32, 23, 230)),
+                    BorderColor::all(Color::srgb_u8(77, 61, 41)),
+                ))
+                .with_children(|treasury| {
+                    for index in 0..RESOURCES.len() {
+                        stock_pill(treasury, StockStrip::Resource(index), &fonts, &icons);
+                    }
+                });
+            });
+            bar.spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(4.0),
+                padding: UiRect::right(Val::Px(46.0)),
+                flex_wrap: FlexWrap::Wrap,
+                ..default()
+            })
+            .with_children(|controls| {
+                for stock in [
+                    StockStrip::Population,
+                    StockStrip::Army,
+                    StockStrip::Sick,
+                    StockStrip::Happiness,
+                    StockStrip::Workforce,
+                ] {
+                    stock_pill(controls, stock, &fonts, &icons);
+                }
+                controls
+                    .spawn(Node {
+                        margin: UiRect::left(Val::Auto),
+                        column_gap: Val::Px(2.0),
+                        ..default()
+                    })
+                    .with_children(|speed| {
+                        for (index, (multiplier, label)) in [
+                            (0, "Pause"),
+                            (1, "Normal speed"),
+                            (2, "Double speed"),
+                            (4, "Quadruple speed"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            speed
+                                .spawn((
+                                    Node {
+                                        padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
+                                        min_width: Val::Px(34.0),
+                                        align_items: AlignItems::Center,
+                                        justify_content: JustifyContent::Center,
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                                        ..default()
+                                    },
+                                    Interaction::None,
+                                    FocusPolicy::Block,
+                                    Action::Playback(multiplier),
+                                    BackgroundColor(BUTTON),
+                                    BorderColor::all(Color::srgb_u8(107, 85, 54)),
+                                    AccessibleLabel(label.into()),
+                                ))
+                                .with_children(|button| {
+                                    button.spawn(icon_node(&icons, HUD_ICONS + 4 + index, 18.0));
+                                });
+                        }
+                        button(speed, "Home".into(), Action::Home);
+                        button(speed, "Play together".into(), Action::Together);
+                        button(speed, "Settings".into(), Action::Settings);
+                    });
+            });
+        });
+    realm_guide::layout(&mut commands, &menu.guide);
+    army_menu::layout(&mut commands, &menu.army, &fonts, &icons);
+    neighbours_menu::layout(&mut commands);
+    ledger::layout(&mut commands, &fonts, &icons);
+    village_choices::layout(&mut commands, &fonts);
+    commands
+        .spawn((
+            Inspector,
+            // The ledger's Selected page, as the browser's `#pane-sel`.
+            ledger::pane_bundle(),
+        ))
+        .with_children(|panel| {
+            selected::eyebrow(panel);
+            panel.spawn((
+                InspectionTitle,
+                Text::new(""),
+                TextFont::from_font_size(26.0).with_font(fonts.display.clone()),
+                TextColor(PAPER_INK),
+            ));
+            panel.spawn((
+                InspectionText,
+                Text::new(""),
+                TextFont::from_font_size(15.0),
+                TextColor(PAPER_INK),
+            ));
+            selected::layout(panel);
+            for (tools, actions) in [(InspectorTools::Ruin, &[("Rebuild", Action::Rebuild)][..])] {
+                panel
+                    .spawn((
+                        tools,
+                        Node {
+                            display: Display::None,
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: Val::Px(5.0),
+                            row_gap: Val::Px(5.0),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|row| {
+                        for (label, action) in actions {
+                            button(row, (*label).into(), *action);
+                        }
+                    });
+            }
+            market::layout(panel);
+        });
+    commands
+        .spawn((
+            PalettePanel,
+            LedgerArea,
+            Interaction::None,
+            FocusPolicy::Block,
+            BackgroundColor(PAPER),
+            BorderColor::all(Color::srgba_u8(0, 0, 0, 64)),
+            ZIndex(2),
+            Node {
+                padding: UiRect::ZERO,
+                row_gap: Val::ZERO,
+                overflow: Overflow::clip(),
+                ..ledger::slot()
+            },
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                Node {
+                    margin: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                    padding: UiRect::axes(Val::Px(9.0), Val::Px(7.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    ..default()
+                },
+                Interaction::None,
+                FocusPolicy::Block,
+                Action::Search,
+                BorderColor::all(PAPER_EDGE),
+                BackgroundColor(Color::srgb_u8(248, 240, 216)),
+                children![(
+                    CatalogQuery,
+                    Text::new("Search buildings, tools or outputs…"),
+                    TextFont::from_font_size(16.0),
+                    TextColor(PAPER_INK)
+                )],
+            ));
+            panel.spawn((
+                CatalogCount,
+                Text::new(""),
+                TextFont::from_font_size(13.0),
+                TextColor(ledger::INK_SOFT),
+                Node {
+                    display: Display::None,
+                    margin: UiRect::new(Val::Px(14.0), Val::Px(12.0), Val::ZERO, Val::Px(2.0)),
+                    ..default()
+                },
+            ));
+            panel
+                .spawn(Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(5.0),
+                    row_gap: Val::Px(5.0),
+                    padding: UiRect::all(Val::Px(12.0)),
+                    ..default()
+                })
+                .with_children(|buttons| {
+                    button(buttons, "All".into(), Action::Category(ALL_CATEGORIES));
+                    for (category, label) in CATEGORIES.iter().enumerate() {
+                        if category as u8 == LAND_CATEGORY
+                            || menu
+                                .definitions
+                                .iter()
+                                .any(|entry| entry.cat as usize == category && available(entry.id))
+                        {
+                            button(buttons, (*label).into(), Action::Category(category as u8));
+                        }
+                    }
+                });
+            panel
+                .spawn((
+                    PaletteEntries,
+                    LedgerScroll,
+                    Node {
+                        flex_grow: 1.0,
+                        min_height: Val::ZERO,
+                        padding: UiRect::all(Val::Px(12.0)),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(4.0),
+                        overflow: Overflow::scroll_y(),
+                        ..default()
+                    },
+                ))
+                .with_children(|entries| {
+                    entries
+                        .spawn((
+                            CatalogEmpty,
+                            Node {
+                                display: Display::None,
+                                flex_wrap: FlexWrap::Wrap,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(12.0),
+                                row_gap: Val::Px(8.0),
+                                padding: UiRect::vertical(Val::Px(6.0)),
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|empty| {
+                            empty.spawn((
+                                Text::new("No matching buildings or tools."),
+                                TextFont::from_font_size(15.0),
+                                TextColor(ledger::INK_SOFT),
+                            ));
+                            button(empty, "Search all categories".into(), Action::SearchAll);
+                        });
+                    let mut catalog: Vec<_> = menu
+                        .definitions
+                        .iter()
+                        .filter(|definition| available(definition.id))
+                        .collect();
+                    catalog.sort_by_key(|definition| (definition.cat, definition.id));
+                    for definition in catalog {
+                        let cost = definition
+                            .cost
+                            .iter()
+                            .map(|(resource, count)| format!("{count} {}", RESOURCES[*resource]))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let mut detail = if definition.id == 38 {
+                            "Cost depends on span".into()
+                        } else {
+                            cost
+                        };
+                        let work = session.world().build_work(definition.id);
+                        if work > 0 {
+                            detail.push_str(&format!(
+                                " · About {} s with three builders",
+                                work.div_ceil(3)
+                            ));
+                        }
+                        entries
+                            .spawn((
+                                Entry(
+                                    definition.cat,
+                                    format!("{} {} {detail}", definition.name, definition.desc)
+                                        .to_lowercase(),
+                                ),
+                                Node {
+                                    display: Display::None,
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|row| {
+                                building_card(
+                                    row,
+                                    definition,
+                                    detail,
+                                    menu.hotkey_of(definition.id),
+                                    &fonts,
+                                    &icons,
+                                )
+                            });
+                    }
+                    for (kind, name) in PAINT_NAMES.iter().enumerate() {
+                        entries
+                            .spawn((
+                                Entry(LAND_CATEGORY, name.to_lowercase()),
+                                Node {
+                                    display: Display::None,
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|row| {
+                                button(row, (*name).into(), Action::Paint(kind as u8))
+                            });
+                    }
+                    entries
+                        .spawn((
+                            Entry(LAND_CATEGORY, "plant trees saplings".into()),
+                            Node {
+                                display: Display::None,
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|row| {
+                            button(
+                                row,
+                                "Plant trees\n1 Wood per tree".into(),
+                                Action::PlantTrees,
+                            )
+                        });
+                    entries
+                        .spawn((
+                            Entry(LAND_CATEGORY, "level ground height".into()),
+                            Node {
+                                display: Display::None,
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|row| {
+                            button(row, "Level ground".into(), Action::LevelGround)
+                        });
+                });
+        });
+}
+
+fn available(id: u8) -> bool {
+    // The remaining earthworks and connected structures need their live geometry and tools.
+    !matches!(id, 15 | 23 | 33 | 34)
+}
+
+fn input(
+    keys: Res<crate::key_bindings::StrategyKeys>,
+    mut keyboard: MessageReader<KeyboardInput>,
+    help: Res<HelpState>,
+    mut menu: ResMut<ConstructionMenu>,
+    areas: Query<
+        (Ref<Interaction>, Option<&Action>),
+        Or<(
+            With<Action>,
+            With<PalettePanel>,
+            With<Inspector>,
+            With<RealmPanel>,
+            With<ArmyPanel>,
+            With<DecisionPanel>,
+            With<LedgerArea>,
+            With<crate::goals::GoalsCard>,
+            With<crate::minimap::MapArea>,
+            With<crate::minimap::MapCaption>,
+            With<crate::map_layers::Layer>,
+            With<crate::pen::PenBar>,
+            With<crate::pen::Shape>,
+            With<MapContextPanel>,
+            With<crate::raid_alert::RaidAlert>,
+        )>,
+    >,
+    mut session: Option<NonSendMut<Session>>,
+    wheel: Res<AccumulatedMouseScroll>,
+    mut scrolls: Query<
+        (&mut ScrollPosition, &ComputedNode, Has<PaletteEntries>),
+        With<LedgerScroll>,
+    >,
+    mut decision: Option<Single<&mut DecisionPanel>>,
+    mut clock: ResMut<Time<Fixed>>,
+    mut camera: Option<Single<&mut Orbit, With<Camera3d>>>,
+    scene: Res<WorldScene>,
+    mut settings: ResMut<crate::settings::SettingsScreen>,
+    mut together: ResMut<crate::together::Together>,
+    (layers, mut confirm, intro, mut roster, mut watch): (
+        Res<crate::map_layers::Layers>,
+        ResMut<crate::confirm::Confirm>,
+        Res<crate::intro::Intro>,
+        ResMut<crate::villagers::Roster>,
+        ResMut<crate::steward::Watch>,
+    ),
+) {
+    let Some(session) = session.as_mut().filter(|session| session.is_village() && !session.is_replay()) else {
+        return;
+    };
+    // An open Settings sheet or full map covers the world: nothing under it reacts to the pointer.
+    let pointer_over = settings.is_open()
+        || confirm.is_open()
+        || intro.is_open()
+        || layers.map
+        || areas
+            .iter()
+            .any(|(interaction, _)| *interaction != Interaction::None);
+    if menu.pointer_over != pointer_over {
+        menu.pointer_over = pointer_over;
+    }
+    if help.captures_input() || confirm.is_open() || intro.is_open() {
+        keyboard.clear();
+        return;
+    }
+    if menu.open && menu.searching {
+        for event in keyboard
+            .read()
+            .filter(|event| event.state == ButtonState::Pressed)
+        {
+            match event.key_code {
+                KeyCode::Escape => {
+                    menu.query.clear();
+                    menu.searching = false;
+                }
+                KeyCode::Enter => menu.searching = false,
+                KeyCode::Backspace => {
+                    menu.query.pop();
+                }
+                _ => {
+                    if let Some(text) = &event.text {
+                        let left = 80usize.saturating_sub(menu.query.chars().count());
+                        menu.query.extend(
+                            text.chars()
+                                .filter(|character| !character.is_control())
+                                .take(left),
+                        );
+                    }
+                }
+            }
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            return;
+        }
+    } else if menu.villager_typing {
+        for event in keyboard
+            .read()
+            .filter(|event| event.state == ButtonState::Pressed)
+        {
+            match event.key_code {
+                KeyCode::Escape => {
+                    menu.villager_query.clear();
+                    menu.villager_typing = false;
+                }
+                KeyCode::Enter => menu.villager_typing = false,
+                KeyCode::Backspace => {
+                    menu.villager_query.pop();
+                }
+                _ => {
+                    if let Some(text) = &event.text {
+                        let left = 40usize.saturating_sub(menu.villager_query.chars().count());
+                        menu.villager_query.extend(
+                            text.chars()
+                                .filter(|character| !character.is_control())
+                                .take(left),
+                        );
+                    }
+                }
+            }
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            return;
+        }
+    } else {
+        keyboard.clear();
+    }
+    // "/" opens the Build pane and starts a fresh search, as in the browser.
+    if !menu.is_open() && keys.just_pressed(KeyCode::Slash) && !help.captures_input() {
+        menu.show(Pane::Build, session);
+        menu.query.clear();
+        menu.searching = true;
+        return;
+    }
+    // H folds the ledger away or brings it back, as in the browser (in a battle H holds the line).
+    if !menu.is_open() && keys.just_pressed(KeyCode::KeyH) && !session.world().battle_active() {
+        let action = if menu.shown {
+            Action::HideLedger
+        } else {
+            Action::ShowLedger
+        };
+        menu.toggle(action, session);
+        return;
+    }
+    // Tab selects the next field army, F musters everyone in the barracks (the browser's keys).
+    if !menu.is_open() && !session.world().battle_active() {
+        if menu.pane == Pane::Military && menu.army.selected.is_some() {
+            if keys.just_pressed(KeyCode::KeyB) {
+                menu.army.apply(session, ArmyAction::Recall);
+                return;
+            }
+            if keys.just_pressed(KeyCode::KeyG) {
+                menu.army.apply(session, ArmyAction::Halt);
+                return;
+            }
+        }
+        for (key, order) in [
+            (KeyCode::Tab, army_menu::ArmyAction::Select),
+            (KeyCode::KeyF, army_menu::ArmyAction::Form),
+            (KeyCode::KeyJ, army_menu::ArmyAction::Merge),
+            (KeyCode::KeyT, army_menu::ArmyAction::SplitPace),
+        ] {
+            if keys.just_pressed(key) {
+                menu.army.apply(session, order);
+                return;
+            }
+        }
+    }
+    for (key, action) in [
+        (KeyCode::KeyB, Action::Toggle),
+        (KeyCode::KeyG, Action::RealmToggle),
+        (KeyCode::KeyP, Action::NeighboursToggle),
+    ] {
+        if !menu.is_open() && keys.just_pressed(key) {
+            menu.toggle(action, session);
+            return;
+        }
+    }
+    if menu.is_open() && keys.just_pressed(KeyCode::Escape) {
+        menu.close_panels();
+        menu.pointer_over = true;
+        return;
+    }
+    if menu.shown && menu.pointer_over && wheel.delta.y != 0.0 {
+        let scale = if wheel.unit == MouseScrollUnit::Line {
+            34.0
+        } else {
+            1.0
+        };
+        // Only the pane on show has a size; the folded ones measure nothing.
+        for (mut position, node, _) in &mut scrolls {
+            if node.size().y <= 0.0 {
+                continue;
+            }
+            let maximum =
+                ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
+            position.0.y = (position.0.y - wheel.delta.y * scale).clamp(0.0, maximum);
+        }
+    }
+    for (interaction, action) in &areas {
+        if !interaction.is_changed() || *interaction != Interaction::Pressed {
+            continue;
+        }
+        // a click anywhere else ends typing in the villagers' search
+        if menu.villager_typing && !matches!(action, Some(Action::SearchVillagers)) {
+            menu.villager_typing = false;
+        }
+        match action {
+            Some(Action::LookAt(at)) => {
+                if let Some(camera) = camera.as_mut() {
+                    let y = scene.ground().height(*at).unwrap_or(scene.centre_height());
+                    camera.recenter(Vec3::new(at.x, y, at.y));
+                }
+            }
+            Some(Action::Search) => {
+                menu.searching = true;
+                menu.villager_typing = false;
+            }
+            Some(Action::SearchVillagers) => {
+                menu.villager_typing = true;
+                menu.searching = false;
+            }
+            Some(Action::SearchAll) => {
+                menu.category = ALL_CATEGORIES;
+                menu.searching = true;
+            }
+            Some(Action::Settings) => settings.show(),
+            Some(Action::Together) => together.show(),
+            Some(Action::Playback(multiplier)) => session.set_speed(*multiplier, &mut clock),
+            Some(Action::Home) => {
+                if let Some(camera) = camera {
+                    camera
+                        .into_inner()
+                        .recenter(Vec3::Y * scene.centre_height());
+                }
+                return;
+            }
+            Some(
+                action @ (Action::Toggle
+                | Action::RealmToggle
+                | Action::NeighboursToggle
+                | Action::Pane(_)
+                | Action::HideLedger
+                | Action::ShowLedger),
+            ) => menu.toggle(*action, session),
+            Some(Action::Category(category)) => {
+                menu.category = *category;
+                menu.query.clear();
+                menu.searching = false;
+                for (mut position, _, palette) in &mut scrolls {
+                    if palette {
+                        position.0.y = 0.0;
+                    }
+                }
+            }
+            // Choosing a tool leaves the ledger open beside the world, as in the browser.
+            Some(Action::Select(kind)) => {
+                session.choose_building(*kind);
+                menu.searching = false;
+            }
+            Some(Action::Paint(kind)) => {
+                session.choose_paint(*kind);
+                menu.searching = false;
+            }
+            Some(Action::PlantTrees) => {
+                session.choose_planting();
+                menu.searching = false;
+            }
+            Some(Action::LevelGround) => {
+                session.choose_levelling();
+                menu.searching = false;
+            }
+            Some(Action::Upgrade) => session.upgrade_building(),
+            Some(Action::Repair) => session.repair_building(),
+            Some(Action::Rebuild) => session.rebuild_ruin(),
+            Some(Action::Garrison(order)) => session.set_garrison(*order),
+            Some(Action::Follow(id)) => roster.follow = *id,
+            Some(Action::Flag(edit)) => {
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |t| t.as_nanos() as u64);
+                let flag = edit.apply(session.flag(), seed);
+                session.set_flag(flag);
+            }
+            Some(Action::StewardMode(on)) => {
+                watch.mode = if *on {
+                    crate::steward::Mode::Steward
+                } else {
+                    crate::steward::Mode::Pause
+                };
+            }
+            Some(Action::Rally(which)) => session.pick_rally(*which),
+            Some(Action::HireLord) => session.hire_lord(),
+            Some(Action::DesignOption(bit, on)) => {
+                let name = session
+                    .inspect_building()
+                    .and_then(|(_, kind)| menu.definitions.iter().find(|d| d.id == kind))
+                    .and_then(|d| d.opts.get(usize::from(*bit)))
+                    .map_or_else(|| "That".to_string(), |o| o.n.clone());
+                session.set_design_option(*bit, *on, &name);
+            }
+            Some(Action::RallyReset(which)) => session.reset_rally(*which),
+            Some(Action::Villagers) => {
+                menu.sections[ledger::Section::Villagers as usize] = true;
+                menu.show(Pane::Village, session);
+            }
+            Some(Action::OpenLibrary) => {
+                let Some(at) = session.select_best(51) else {
+                    session.tell(
+                        "Build a Library first: every study is made there.".into(),
+                        crate::news::Tone::Info,
+                    );
+                    return;
+                };
+                if let Some(camera) = camera {
+                    let y = scene
+                        .ground()
+                        .height(at)
+                        .unwrap_or(scene.centre_height())
+                        .max(0.0);
+                    camera.into_inner().recenter(Vec3::new(at.x, y, at.y));
+                }
+                menu.show(Pane::Selected, session);
+                return;
+            }
+            Some(Action::FindRuin) => {
+                if let Some(at) = session.select_recovery_ruin()
+                    && let Some(camera) = camera
+                {
+                    let y = scene
+                        .ground()
+                        .height(at)
+                        .unwrap_or(scene.centre_height())
+                        .max(0.0);
+                    camera.into_inner().recenter(Vec3::new(at.x, y, at.y));
+                }
+                return;
+            }
+            Some(Action::Demolish) => {
+                if let Some(question) = session.demolition_question() {
+                    confirm.ask(question);
+                }
+            }
+            Some(Action::ToggleGate) => session.toggle_gate(),
+            Some(Action::ToggleDrawbridge) => session.toggle_drawbridge(),
+            Some(Action::ResurfaceRoads(tier)) => session.resurface_roads(*tier),
+            Some(Action::AllRoadOptions(bit, on)) => session.set_all_road_options(*bit, *on),
+            Some(Action::UpgradeWallRun(stone)) => session.upgrade_wall_run(*stone),
+            Some(Action::SelectWallRun) => session.toggle_wall_group(),
+            Some(Action::UndoWallStroke) => session.undo_wall_stroke(),
+            Some(Action::WallBrush(brush)) => session.choose_wall_brush(*brush),
+            Some(Action::Workers(order)) => session.adjust_workers(*order),
+            Some(Action::WorkFilter(filter)) => menu.work_filter = *filter,
+            Some(Action::WorkSort(sort)) => menu.work_sort = *sort,
+            Some(Action::WorkRow(index, order)) => session.adjust_workers_at(*index, *order),
+            Some(Action::WorkGo(index)) => {
+                if let Some(at) = session.select_index(*index) {
+                    if let Some(camera) = camera {
+                        let y = scene
+                            .ground()
+                            .height(at)
+                            .unwrap_or(scene.centre_height())
+                            .max(0.0);
+                        camera.into_inner().recenter(Vec3::new(at.x, y, at.y));
+                    }
+                    menu.show(Pane::Selected, session);
+                }
+                return;
+            }
+            Some(Action::Section(section, open_only)) => {
+                let open = &mut menu.sections[*section as usize];
+                *open = *open_only || !*open;
+                if *open_only {
+                    menu.show(Pane::Village, session);
+                }
+            }
+            Some(Action::WorkAll { kind, pause }) => session.work_all(*kind, *pause),
+            Some(Action::Flow(resource)) => {
+                menu.flow_resource = *resource;
+                menu.sections[ledger::Section::Flow as usize] = true;
+                for (mut position, ..) in &mut scrolls {
+                    position.0.y = 0.0;
+                }
+            }
+            Some(Action::Reserve { wood, delta }) => session.change_reserve(*wood, *delta),
+            Some(Action::Field(mode)) => session.change_field_mode(*mode),
+            Some(Action::Realm(act, value)) => session.realm_order(*act, i32::from(*value)),
+            Some(Action::Choose(option)) => {
+                if let Some(panel) = decision.as_mut()
+                    && let Some(kind) = panel.kind
+                {
+                    panel.notice = session.answer_choice(kind, *option);
+                }
+            }
+            Some(Action::Lesson(chapter)) => menu.guide.choose(*chapter),
+            Some(Action::Decree(decree)) => menu.guide.decree(session, *decree),
+            Some(Action::BishopOrder(action)) => menu.guide.bishop(session, *action),
+            Some(Action::FiefOrder(action, site)) => menu.guide.fief(session, *action, *site),
+            Some(Action::NextHolding) => menu.guide.next_holding(session.world()),
+            Some(Action::SendTribute) => menu.guide.send_tribute(session),
+            Some(Action::CrownResponse { demand, option }) => {
+                menu.guide.answer_crown(session, *demand, *option)
+            }
+            Some(Action::RealmSetting) => menu.guide.toggle_setting(),
+            Some(Action::Siege(order)) => {
+                let army = menu.army.selected;
+                menu.guide.siege(session, *order, army)
+            }
+            Some(Action::Army(order)) => menu.army.apply(session, *order),
+            Some(Action::Neighbour(order)) => {
+                let army = menu.army.selected;
+                menu.neighbours.apply(session, *order, army)
+            }
+            // market.rs answers these.
+            Some(Action::Buy { .. } | Action::VisitMarket) | None => (),
+        }
+    }
+}
+
+fn update_palette(
+    menu: Res<ConstructionMenu>,
+    panel: Option<Single<&mut Node, With<PalettePanel>>>,
+    mut entries: Query<(&Entry, &mut Node), Without<PalettePanel>>,
+    mut buttons: Query<
+        (
+            &Action,
+            &Interaction,
+            &mut BackgroundColor,
+            Has<ledger::PaperStyle>,
+            Has<selected::GoldStyle>,
+        ),
+        Without<ledger::Tab>,
+    >,
+    mut search: Query<
+        (&mut Text, &mut Node, Has<CatalogCount>),
+        (
+            Or<(With<CatalogQuery>, With<CatalogCount>)>,
+            Without<Entry>,
+            Without<PalettePanel>,
+        ),
+    >,
+    mut empty: Query<
+        &mut Node,
+        (
+            With<CatalogEmpty>,
+            Without<CatalogQuery>,
+            Without<Entry>,
+            Without<PalettePanel>,
+            Without<CatalogCount>,
+        ),
+    >,
+    session: Option<NonSend<Session>>,
+    clock: Res<Time<Fixed>>,
+) {
+    if let Some(mut panel) = panel.filter(|_| menu.is_changed()) {
+        panel.display = if menu.open {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        let query = menu.query.to_lowercase();
+        // As in the browser, a category narrows a search too; an empty list offers all categories.
+        let mut shown = 0;
+        for (entry, mut node) in &mut entries {
+            let visible = (menu.category == ALL_CATEGORIES || menu.category == entry.0)
+                && catalog_matches(&entry.1, &query);
+            shown += usize::from(visible);
+            node.display = if visible {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
+        let narrowed = !query.trim().is_empty() || menu.category != ALL_CATEGORIES;
+        for (mut text, mut node, count) in &mut search {
+            text.0 = if count {
+                node.display = if narrowed {
+                    Display::Flex
+                } else {
+                    Display::None
+                };
+                format!("{shown} {}", if shown == 1 { "match" } else { "matches" })
+            } else if query.is_empty() && !menu.searching {
+                "Search buildings, tools or outputs…".into()
+            } else if menu.searching {
+                format!("{}|", menu.query)
+            } else {
+                menu.query.clone()
+            };
+        }
+        for mut node in &mut empty {
+            node.display = if shown == 0 {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
+    }
+    for (action, interaction, mut color, paper_style, gold) in &mut buttons {
+        if matches!(
+            action,
+            Action::HideLedger | Action::ShowLedger | Action::Villagers
+        ) {
+            continue;
+        }
+        let selected = match action {
+            Action::Toggle => menu.open,
+            Action::Playback(speed) => session.as_ref().is_some_and(|session| {
+                if session.is_running() {
+                    *speed > 0
+                        && (1.0 / clock.timestep().as_secs_f64() / TICKS_PER_SECOND).round() as u8
+                            == *speed
+                } else {
+                    *speed == 0
+                }
+            }),
+            Action::Category(category) => menu.category == *category,
+            Action::WorkFilter(filter) => menu.work_filter == *filter,
+            Action::WorkSort(sort) => menu.work_sort == *sort,
+            Action::NeighboursToggle => menu.neighbours.open,
+            _ => realm_guide::selected(&menu.guide, *action).is_some(),
+        };
+        let next = if gold {
+            // The browser's `.primary`: gold, a little brighter under the pointer.
+            if *interaction != Interaction::None {
+                Color::srgb_u8(236, 200, 122)
+            } else {
+                GOLD
+            }
+        } else if matches!(action, Action::Choose(_)) {
+            village_choices::button_color(*interaction)
+        } else if matches!(action, Action::Search | Action::SearchVillagers) {
+            Color::srgb_u8(248, 240, 216)
+        } else if matches!(action, Action::Select(_)) {
+            if *interaction != Interaction::None {
+                Color::srgb_u8(248, 240, 216)
+            } else {
+                Color::srgb_u8(243, 233, 205)
+            }
+        } else if matches!(action, Action::Section(_, false) | Action::Flow(_)) {
+            if *interaction != Interaction::None {
+                Color::srgba_u8(160, 120, 60, 40)
+            } else {
+                Color::NONE
+            }
+        } else if paper_style
+            || matches!(
+                action,
+                Action::Category(_)
+                    | Action::SearchAll
+                    | Action::Select(_)
+                    | Action::Paint(_)
+                    | Action::PlantTrees
+                    | Action::LevelGround
+            )
+        {
+            if selected || *interaction != Interaction::None {
+                Color::srgb_u8(248, 240, 216)
+            } else {
+                Color::srgb_u8(228, 213, 176)
+            }
+        } else if selected || *interaction != Interaction::None {
+            ACTIVE
+        } else {
+            BUTTON
+        };
+        if color.0 != next {
+            color.0 = next;
+        }
+    }
+}
+
+fn update_stocks(
+    session: Option<NonSend<Session>>,
+    mut labels: Query<(&StockStrip, &mut Text)>,
+    mut revision: Local<Option<u64>>,
+) {
+    let Some(session) = session else { return };
+    if *revision == Some(session.revision()) {
+        return;
+    }
+    *revision = Some(session.revision());
+    let world = session.world();
+    let stocks = world.stocks();
+    let day = world.tick() / game_core::DAY;
+    for (stock, mut text) in &mut labels {
+        text.0 = match *stock {
+            StockStrip::Date => {
+                let minutes =
+                    (crate::atmosphere::day_phase(world.tick(), 0.0) * 24.0 * 60.0) as u32;
+                format!(
+                    "Day {} · {} · {:02}:{:02}",
+                    day + 1,
+                    ["Spring", "Summer", "Autumn", "Winter"][world.season() as usize],
+                    minutes / 60 % 24,
+                    minutes % 60
+                )
+            }
+            StockStrip::Resource(index) => stocks[index].to_string(),
+            StockStrip::Population => format!("{}/{}", world.population(), world.capacity()),
+            StockStrip::Army => world.army().into_iter().sum::<u32>().to_string(),
+            StockStrip::Happiness => world.happiness().to_string(),
+            StockStrip::Sick => world.sick().to_string(),
+            StockStrip::Workforce => {
+                if world.jobs() > 0 {
+                    format!("{}%", world.efficiency())
+                } else {
+                    "–".into()
+                }
+            }
+        };
+    }
+}
+
+type InspectionState = (
+    u64,
+    Option<crate::session::BuildingKey>,
+    Option<crate::session::RuinKey>,
+    &'static str,
+    bool,
+);
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn update_inspector(
+    session: Option<NonSend<Session>>,
+    mut menu: ResMut<ConstructionMenu>,
+    panel: Option<Single<&mut Node, With<Inspector>>>,
+    mut tools: Query<(&InspectorTools, &mut Node), Without<Inspector>>,
+    text: Option<Single<&mut Text, (With<InspectionText>, Without<InspectionTitle>)>>,
+    title: Option<Single<&mut Text, (With<InspectionTitle>, Without<InspectionText>)>>,
+    mut text_node: Query<
+        &mut Node,
+        (
+            With<InspectionText>,
+            Without<Inspector>,
+            Without<InspectorTools>,
+        ),
+    >,
+    mut previous: Local<Option<InspectionState>>,
+    mut last_selected: Local<(
+        Option<crate::session::BuildingKey>,
+        Option<crate::session::RuinKey>,
+    )>,
+) {
+    let (Some(session), Some(mut panel), Some(mut text), Some(mut title)) =
+        (session, panel, text, title)
+    else {
+        return;
+    };
+    // A new selection opens the Selected page; clearing it goes back to the pane before.
+    let selected = session.selected();
+    let ruin = session.selected_ruin();
+    if (selected, ruin) != *last_selected {
+        *last_selected = (selected, ruin);
+        if (selected.is_some() || ruin.is_some()) && menu.pane != Pane::Selected {
+            menu.before_selection = Some(menu.pane);
+            menu.pane = Pane::Selected;
+            menu.shown = true;
+            menu.sync();
+        }
+    }
+    if selected.is_none() && ruin.is_none() && menu.pane == Pane::Selected {
+        menu.pane = menu.before_selection.take().unwrap_or(Pane::Build);
+        menu.sync();
+    }
+    let state = (
+        session.revision(),
+        selected,
+        ruin,
+        session.building_notice(),
+        !(menu.shown && menu.pane == Pane::Selected),
+    );
+    if *previous == Some(state) {
+        return;
+    }
+    *previous = Some(state);
+    panel.display = Display::None;
+    if state.4 {
+        return;
+    }
+    if let Some(ruin) = ruin {
+        // A ruin's page, as the browser's: what stood there, and raising it again.
+        panel.display = Display::Flex;
+        let definition = &menu.definitions[usize::from(ruin.kind)];
+        title.0 = crate::village_report::tier_name(ruin.kind, ruin.tier).into();
+        let mut label = format!(
+            "{}: burnt or smashed down\nRebuild it as it was, for less than a new one.",
+            definition.name
+        );
+        add_cost(&mut label, "Rebuild cost", &session.ruin_cost());
+        label.push_str(
+            "\nA Builders' Yard will rebuild ruins and mend damaged buildings on its own while \
+             you have the materials.",
+        );
+        if !state.3.is_empty() {
+            label.push('\n');
+            label.push_str(state.3);
+        }
+        text.0 = label;
+        for mut node in &mut text_node {
+            node.display = Display::Flex;
+        }
+        for (tools, mut row) in &mut tools {
+            row.display = if *tools == InspectorTools::Ruin {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
+        return;
+    }
+    let (Some(key), Some((index, tier))) = (state.1, session.inspect_building()) else {
+        return;
+    };
+    panel.display = Display::Flex;
+    // The rest of a building's page is selected.rs's.
+    title.0 = crate::village_report::tier_name(key.kind, tier).into();
+    text.0.clear();
+    let _ = index;
+    for (_, mut row) in &mut tools {
+        row.display = Display::None;
+    }
+    for mut node in &mut text_node {
+        node.display = Display::None;
+    }
+}
+
+fn add_cost(label: &mut String, operation: &str, cost: &[i32]) {
+    if cost.is_empty() {
+        return;
+    }
+    label.push_str(&format!(
+        "\n{operation} {}",
+        cost.chunks_exact(2)
+            .map(|pair| format!("{} {}", pair[1], RESOURCES[pair[0] as usize]))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::catalog_matches;
+
+    #[test]
+    fn search_words_start_words_of_the_entry() {
+        let entry = "farm grows grain on open fields 20 wood";
+        assert!(catalog_matches(entry, ""));
+        assert!(catalog_matches(entry, "gra"));
+        assert!(catalog_matches(entry, "farm  wood"));
+        assert!(!catalog_matches(entry, "rain"));
+        assert!(!catalog_matches(entry, "farm stone"));
+    }
+}
