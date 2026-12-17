@@ -138,35 +138,69 @@ fn project(
         lookup.clear();
         lookup.extend(available().map(|action| (assigned(&prefs.key_bindings, action), action)));
     }
-    keys.0.clear();
     blocked.retain(|key| raw.pressed(*key));
-    let down: Vec<_> = if settings.is_open() {
+    if settings.is_open() {
         blocked.clear();
         blocked.extend(raw.get_pressed().copied());
-        Vec::new()
-    } else {
-        raw.get_pressed()
-            .filter(|key| !blocked.contains(key))
-            .map(|key| lookup.get(key).copied().unwrap_or(*key))
-            .collect()
-    };
-    let released: Vec<_> = keys
-        .0
+    }
+    project_input(&raw, &lookup, &blocked, !settings.is_open(), &mut keys.0);
+}
+
+fn project_input(
+    raw: &ButtonInput<KeyCode>,
+    lookup: &BTreeMap<KeyCode, KeyCode>,
+    blocked: &[KeyCode],
+    enabled: bool,
+    output: &mut ButtonInput<KeyCode>,
+) {
+    let action = |key| lookup.get(&key).copied().unwrap_or(key);
+    let down: Vec<_> = raw
+        .get_pressed()
+        .copied()
+        .filter(|key| enabled && !blocked.contains(key))
+        .map(action)
+        .collect();
+    output.clear();
+    let released: Vec<_> = output
         .get_pressed()
         .filter(|key| !down.contains(key))
         .copied()
         .collect();
     for key in released {
-        keys.0.release(key);
+        output.release(key);
     }
     for key in down {
-        keys.0.press(key);
+        output.press(key);
+    }
+    // Both events can arrive in one frame on a slow renderer. Preserve the tap
+    // even though the physical key is already up when gameplay reads it.
+    for &key in raw
+        .get_just_pressed()
+        .filter(|key| enabled && !blocked.contains(key))
+    {
+        if !raw.pressed(key) {
+            output.press(action(key));
+            output.release(action(key));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tap_between_frames_keeps_both_edges_after_remapping() {
+        let mut raw = ButtonInput::default();
+        raw.press(KeyCode::KeyX);
+        raw.release(KeyCode::KeyX);
+        let mut output = ButtonInput::default();
+        let lookup = BTreeMap::from([(KeyCode::KeyX, KeyCode::KeyW)]);
+        project_input(&raw, &lookup, &[], true, &mut output);
+        assert!(output.just_pressed(KeyCode::KeyW));
+        assert!(output.just_released(KeyCode::KeyW));
+        assert!(!output.pressed(KeyCode::KeyW));
+    }
 
     #[test]
     fn rebinding_to_an_assigned_key_swaps_the_old_binding() {
