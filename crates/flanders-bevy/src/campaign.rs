@@ -162,11 +162,23 @@ pub struct Campaign {
     my_tag: i32,
     frame: u32,
     report_seq: Option<i32>,
-    /// Field armies of the player marching on a neighbour: army id and the neighbour's index.
-    attacks: Vec<(u32, usize)>,
+    marches: Vec<NeighbourMarch>,
     /// The royal city, besieged from the player's village.
     pub royal: crate::royal_siege::RoyalSiege,
     seed: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MarchPurpose {
+    Attack,
+    Service { summons: i32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct NeighbourMarch {
+    army: u32,
+    neighbour: usize,
+    purpose: MarchPurpose,
 }
 
 /// What the player can send a neighbour from the Neighbours panel.
@@ -213,8 +225,13 @@ pub struct NeighbourView {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FeudalAction {
     pub label: String,
-    pub kind: u8,
-    pub arg: i32,
+    pub order: FeudalOrder,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FeudalOrder {
+    Letter(u8, i32),
+    MusterService,
 }
 
 const TITLES: [&str; 4] = ["Lord", "Baron", "Count", "Duke"];
@@ -232,6 +249,11 @@ fn bond(world: &World, tag: i32) -> Option<Vec<i32>> {
         .chunks_exact(7)
         .find(|row| row[0] == tag)
         .map(<[i32]>::to_vec)
+}
+
+fn service_summons(inbox: &[i32], lord: i32) -> Option<(i32, i32)> {
+    inbox.chunks_exact(4).find(|row| row[0] == lord && row[1] == 5)
+        .map(|row| (row[2], row[3]))
 }
 
 /// A computer lord sends soldiers to stand in the player's village (main.ts `computerFeudalAid`).
@@ -292,7 +314,7 @@ impl Campaign {
             my_tag: Self::local_tag(),
             frame: 0,
             report_seq: Some(player.last_report().first().copied().unwrap_or(-1)),
-            attacks: Vec::new(),
+            marches: Vec::new(),
             royal: crate::royal_siege::RoyalSiege::new(seed, player),
             seed,
         };
@@ -696,19 +718,16 @@ impl Campaign {
             .chunks_exact(7)
             .map(<[i32]>::to_vec)
             .collect();
-        let inbox: Vec<Vec<i32>> = player
-            .homage_inbox()
-            .chunks_exact(4)
-            .map(<[i32]>::to_vec)
-            .collect();
+        let inbox = player.homage_inbox();
         let fiefs: Vec<Vec<i32>> = player
             .fiefs_flat()
             .chunks_exact(3)
             .map(<[i32]>::to_vec)
             .collect();
         let mut actions = Vec::new();
-        let mut add =
-            |label: String, kind: u8, arg: i32| actions.push(FeudalAction { label, kind, arg });
+        let mut add = |label: String, kind: u8, arg: i32| {
+            actions.push(FeudalAction { label, order: FeudalOrder::Letter(kind, arg) });
+        };
         let title = |rank: i32| TITLES.get(rank.max(0) as usize).copied().unwrap_or("Lord");
         let mut description = format!(
             "{} {} | honour {}",
@@ -803,7 +822,7 @@ impl Campaign {
         } else if player.has_treaty(tag, 1) {
             add("Pledge one soldier as a hostage".into(), 22, 1);
         }
-        for row in inbox.iter().filter(|row| row[0] == tag) {
+        for row in inbox.chunks_exact(4).filter(|row| row[0] == tag) {
             let (kind, arg) = (row[1], row[2]);
             match kind {
                 1 | 2 => {
@@ -843,6 +862,14 @@ impl Campaign {
                 18 => add("Consent to marriage".into(), 19, 0),
                 _ => {}
             }
+        }
+        if let Some((terms, summons)) = service_summons(&inbox, tag)
+            && !self.service_marching(player, index, summons)
+        {
+            actions.push(FeudalAction {
+                label: format!("Muster service ({} soldiers)", terms >> 6),
+                order: FeudalOrder::MusterService,
+            });
         }
         (description, actions)
     }
@@ -1128,9 +1155,66 @@ impl Campaign {
                 rival.name
             ));
         }
+        self.march_to_neighbour(player, army, index, MarchPurpose::Attack)
+    }
+
+    fn service_marching(&self, player: &World, index: usize, summons: i32) -> bool {
+        let destination = self.rivals[index].origin();
+        let armies = player.det_flat();
+        self.marches.iter().any(|march| {
+            march.neighbour == index
+                && march.purpose == (MarchPurpose::Service { summons })
+                && armies.chunks_exact(17).any(|army| {
+                    army[0] as u32 == march.army && (army[12], army[13]) == destination
+                })
+        })
+    }
+
+    pub fn muster_service(&mut self, player: &mut World, index: usize) -> Result<String, String> {
+        let rival = self.rivals.get(index).ok_or("Choose a neighbour first.")?;
+        if player.battle_active() {
+            return Err("You cannot muster a service army during a battle.".into());
+        }
+        let (terms, summons) = service_summons(&player.homage_inbox(), rival.tag)
+            .ok_or("There is no service summons from this lord.")?;
+        if self.service_marching(player, index, summons) {
+            return Err("An army is already marching to answer this summons.".into());
+        }
+        let available = player.army();
+        let fees = player.fiefs_flat().chunks_exact(3)
+            .filter(|fief| fief[1] == 3 && fief[2] == 0).count().min(20) as u32;
+        let mut units = vec![0; available.len()];
+        units[0] = (fees * 4).min(available[0]);
+        units[3] = fees.min(available[3]);
+        let required = (terms >> 6) as u32;
+        let mut remaining = required.saturating_sub(units[0] + units[3]);
+        for kind in 0..4 {
+            let extra = remaining.min(available[kind] - units[kind]);
+            units[kind] += extra;
+            remaining -= extra;
+        }
+        if remaining > 0 {
+            return Err(format!("The summons calls for {required} soldiers. Your barracks are short."));
+        }
+        let army = player.det_form(&units);
+        if army == 0 {
+            return Err("There is no room to form the service army.".into());
+        }
+        self.march_to_neighbour(player, army, index, MarchPurpose::Service { summons })
+            .map_err(|why| format!("The service army remains at the muster point. {why}"))
+    }
+
+    fn march_to_neighbour(
+        &mut self,
+        player: &mut World,
+        army: u32,
+        index: usize,
+        purpose: MarchPurpose,
+    ) -> Result<String, String> {
         if player.battle_active() {
             return Err("You cannot march while your own village is under attack.".into());
         }
+        let rival = &self.rivals[index];
         let (x, z) = rival.origin();
         let home = (player.origin_x() as f32, player.origin_y() as f32);
         let (dx, dz) = (home.0 - x, home.1 - z);
@@ -1139,9 +1223,12 @@ impl Campaign {
         let (tx, tz) = (x + dx / length * stand, z + dz / length * stand);
         match player.det_march(army, tx, tz, true, x, z) {
             0 => {
-                self.attacks.retain(|&(id, _)| id != army);
-                self.attacks.push((army, index));
-                Ok(format!("Your army marches on {}.", rival.name))
+                self.marches.retain(|march| march.army != army);
+                self.marches.push(NeighbourMarch { army, neighbour: index, purpose });
+                Ok(match purpose {
+                    MarchPurpose::Attack => format!("Your army marches on {}.", rival.name),
+                    MarchPurpose::Service { .. } => format!("Your service army marches to {}.", rival.name),
+                })
             }
             -3 => Err("Siege engines need infantry to clear a way.".into()),
             -5 => Err("The water is too wide to cross.".into()),
@@ -1152,25 +1239,30 @@ impl Campaign {
     /// Armies that reached a neighbour's border go in (main.ts `checkArrivals`, `attackAway`).
     fn armies_arrived(&mut self, player: &mut World, say: Say) {
         let my_tag = self.my_tag;
-        let armies: Vec<(u32, u32)> = player
-            .det_flat()
-            .chunks_exact(17)
-            .map(|a| (a[0] as u32, a[8] as u32))
-            .collect();
-        self.attacks
-            .retain(|(id, _)| armies.iter().any(|(army, _)| army == id));
-        let arrived: Vec<(u32, usize)> = self
-            .attacks
-            .iter()
-            .copied()
-            .filter(|(id, _)| {
-                armies
-                    .iter()
-                    .any(|&(army, state)| army == *id && state == 5)
-            })
-            .collect();
-        for (id, index) in arrived {
-            self.attacks.retain(|&(army, _)| army != id);
+        if self.marches.is_empty() {
+            return;
+        }
+        let armies = player.det_flat();
+        let mut arrived = Vec::new();
+        self.marches.retain(|march| {
+            let (x, z) = self.rivals[march.neighbour].origin();
+            let Some(army) = armies.chunks_exact(17).find(|army| {
+                army[0] as u32 == march.army && (army[12], army[13]) == (x, z)
+            }) else {
+                return false;
+            };
+            if army[8] == 5.0 {
+                arrived.push(*march);
+                false
+            } else {
+                true
+            }
+        });
+        for NeighbourMarch { army: id, neighbour: index, purpose } in arrived {
+            if let MarchPurpose::Service { summons } = purpose {
+                self.service_arrived(player, id, index, summons, say);
+                continue;
+            }
             let rival = &mut self.rivals[index];
             if player.feudal_peace(rival.tag) {
                 player.det_halt(id);
@@ -1217,6 +1309,38 @@ impl Campaign {
                     Tone::Info,
                 );
             }
+        }
+    }
+
+    fn service_arrived(&mut self, player: &mut World, id: u32, index: usize, summons: i32, say: Say) {
+        let distance = self.road_to(player, index);
+        let rival = &mut self.rivals[index];
+        let active = service_summons(&player.homage_inbox(), rival.tag)
+            .is_some_and(|(_, current)| current == summons);
+        if !active {
+            player.det_halt(id);
+            say(
+                format!("The summons from {} is closed. Your army halts.", rival.name),
+                Tone::Info,
+            );
+            return;
+        }
+        let sent = player.det_send_to(id, rival.tag);
+        if sent.is_empty() {
+            return;
+        }
+        if rival.world.host_service_guests(self.my_tag, summons, &sent) {
+            player.homage_send(rival.tag, 20, 0, distance);
+            say(
+                format!("Your soldiers begin their service with {}.", rival.name),
+                Tone::Good,
+            );
+        } else {
+            player.return_refused_army_from(rival.tag, &sent);
+            say(
+                format!("{} cannot take your soldiers in. They come home.", rival.name),
+                Tone::Info,
+            );
         }
     }
 
@@ -1364,10 +1488,11 @@ impl Campaign {
             }
             bytes.extend(rival.report_seq.to_le_bytes());
         }
-        bytes.extend((self.attacks.len() as u32).to_le_bytes());
-        for &(army, index) in &self.attacks {
-            bytes.extend(army.to_le_bytes());
-            bytes.extend((index as u32).to_le_bytes());
+        let attacks = self.marches.iter().filter(|march| march.purpose == MarchPurpose::Attack);
+        bytes.extend((attacks.clone().count() as u32).to_le_bytes());
+        for march in attacks {
+            bytes.extend(march.army.to_le_bytes());
+            bytes.extend((march.neighbour as u32).to_le_bytes());
         }
         let royal = if self.royal.pristine() {
             Vec::new()
@@ -1380,6 +1505,14 @@ impl Campaign {
         bytes.extend((marching.len() as u32).to_le_bytes());
         for army in marching {
             bytes.extend(army.to_le_bytes());
+        }
+        // The older sidecar ends here. Service dispatches add fixed-width records.
+        for march in &self.marches {
+            if let MarchPurpose::Service { summons } = march.purpose {
+                bytes.extend(march.army.to_le_bytes());
+                bytes.extend((march.neighbour as u32).to_le_bytes());
+                bytes.extend(summons.to_le_bytes());
+            }
         }
         bytes
     }
@@ -1410,12 +1543,12 @@ impl Campaign {
             restored.push((world, ai, seq));
         }
         let count = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
-        let mut attacks = Vec::new();
+        let mut marches = Vec::new();
         for _ in 0..count {
             let army = u32::from_le_bytes(take(4)?.try_into().ok()?);
             let index = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
             if index < restored.len() {
-                attacks.push((army, index));
+                marches.push(NeighbourMarch { army, neighbour: index, purpose: MarchPurpose::Attack });
             }
         }
         let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
@@ -1431,6 +1564,18 @@ impl Campaign {
         for _ in 0..count {
             marching.push(u32::from_le_bytes(take(4)?.try_into().ok()?));
         }
+        let services = at.chunks_exact(12);
+        if !services.remainder().is_empty() {
+            return None;
+        }
+        for service in services {
+            let army = u32::from_le_bytes(service[..4].try_into().ok()?);
+            let neighbour = u32::from_le_bytes(service[4..8].try_into().ok()?) as usize;
+            let summons = i32::from_le_bytes(service[8..].try_into().ok()?);
+            if neighbour < restored.len() && summons > 0 {
+                marches.push(NeighbourMarch { army, neighbour, purpose: MarchPurpose::Service { summons } });
+            }
+        }
         if let Some(world) = royal {
             self.royal = crate::royal_siege::RoyalSiege::with_world(self.seed, world);
         }
@@ -1440,7 +1585,7 @@ impl Campaign {
             rival.ai = ai;
             rival.report_seq = seq;
         }
-        self.attacks = attacks;
+        self.marches = marches;
         Some(())
     }
 }
@@ -1622,9 +1767,8 @@ mod tests {
             .find(|l| l.label == "Offer homage")
             .expect("a tenant of the Crown can offer homage")
             .clone();
-        campaign
-            .send_letter(&mut player, 0, offer.kind, offer.arg)
-            .unwrap();
+        let FeudalOrder::Letter(kind, arg) = offer.order else { panic!("expected an offer") };
+        campaign.send_letter(&mut player, 0, kind, arg).unwrap();
         let mut said = Vec::new();
         for _ in 0..(3 * game_core::DAY) {
             player.step();
@@ -1634,6 +1778,67 @@ mod tests {
         assert_eq!(player.liege_tag(), tag, "{said:#?}");
         let (description, _) = campaign.feudal(&player, 0);
         assert!(description.contains("your lord"), "{description}");
+    }
+
+    #[test]
+    fn a_service_army_survives_reload_and_answers_the_original_summons() {
+        let seed = 1337;
+        let (x, z) = site_origin(sorted_sites(seed)[0]);
+        let mut player = World::new(seed, x, z);
+        let mut campaign = Campaign::new(seed, &mut player, "seed-1337", "player");
+        let lord = campaign.rivals[0].tag;
+        let mine = campaign.my_tag;
+        let dispatch = |from: &mut World, to: &mut World, from_tag, to_tag, kind, arg| {
+            assert!(from.homage_send(to_tag, kind, arg, 0.0));
+            for _ in 0..30 {
+                from.step();
+                to.step();
+            }
+            for letter in from.homage_letters(to_tag, to.homage_seen(from_tag)).chunks_exact(3) {
+                assert!(to.homage_receive(from_tag, letter[0], letter[1] as u8, letter[2]));
+            }
+        };
+        let rival = &mut campaign.rivals[0].world;
+        dispatch(&mut player, rival, mine, lord, 1, STANDARD_HOMAGE);
+        dispatch(rival, &mut player, lord, mine, 3, STANDARD_HOMAGE);
+        assert_eq!(player.liege_tag(), lord);
+        dispatch(rival, &mut player, lord, mine, 5, 1 + 4 * 64);
+        assert!(campaign.feudal(&player, 0).1.iter().any(|action| action.order == FeudalOrder::MusterService));
+        assert!(campaign.muster_service(&mut player, 0).is_err());
+        assert!(player.cheat(2, 0, 4));
+        campaign.muster_service(&mut player, 0).unwrap();
+        assert!(!campaign.feudal(&player, 0).1.iter().any(|action| action.order == FeudalOrder::MusterService));
+        assert!(campaign.muster_service(&mut player, 0).is_err());
+        let march = campaign.marches[0];
+        while campaign.rivals[1].world.tick() < player.tick() {
+            campaign.rivals[1].world.step();
+        }
+        let saved = campaign.snapshot(player.tick());
+        player = game_core::world_restore(&player.snapshot()).unwrap();
+        campaign.restore(&saved[..saved.len() - 12], player.tick()).unwrap();
+        assert!(campaign.marches.is_empty());
+        campaign.restore(&saved, player.tick()).unwrap();
+        assert_eq!(campaign.marches, vec![march]);
+        let mut messages = Vec::new();
+        for _ in 0..1800 {
+            player.step();
+            campaign.rivals[0].world.step();
+            campaign.armies_arrived(&mut player, &mut |text, _| messages.push(text));
+            if campaign.marches.is_empty() {
+                break;
+            }
+        }
+        assert!(messages.iter().any(|text| text.contains("begin their service")), "{messages:?}");
+        assert!(campaign.rivals[0].world.det_ally_flat().contains(&mine));
+        assert!(service_summons(&player.homage_inbox(), lord).is_none());
+        assert_eq!(player.army()[0], 0);
+        for _ in 0..=game_core::DAY {
+            player.step();
+            campaign.rivals[0].world.step();
+        }
+        campaign.homage(&mut player, &mut |_, _| {});
+        assert_eq!(player.army()[0], 4);
+        assert!(!campaign.rivals[0].world.det_ally_flat().contains(&mine));
     }
 }
 

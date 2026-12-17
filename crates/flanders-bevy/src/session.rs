@@ -597,12 +597,11 @@ impl Session {
         (index < campaign.rivals.len()).then(|| campaign.feudal(&self.world, index))
     }
 
-    /// Sends a feudal letter to a computer neighbour.
-    pub(crate) fn send_letter(
+    /// Performs a feudal action with a computer neighbour.
+    pub(crate) fn feudal_order(
         &mut self,
         index: usize,
-        kind: u8,
-        arg: i32,
+        order: crate::campaign::FeudalOrder,
     ) -> Result<String, String> {
         let Some(campaign) = &mut self.campaign else {
             return Err("There are no neighbours in this game.".into());
@@ -610,7 +609,12 @@ impl Session {
         if index >= campaign.rivals.len() {
             return Err("Choose a neighbour first.".into());
         }
-        let result = campaign.send_letter(&mut self.world, index, kind, arg);
+        let result = match order {
+            crate::campaign::FeudalOrder::Letter(kind, arg) => {
+                campaign.send_letter(&mut self.world, index, kind, arg)
+            }
+            crate::campaign::FeudalOrder::MusterService => campaign.muster_service(&mut self.world, index),
+        };
         self.revision += 1;
         result
     }

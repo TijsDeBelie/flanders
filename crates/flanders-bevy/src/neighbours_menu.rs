@@ -2,7 +2,7 @@ use bevy::prelude::*;
 
 use super::{Action, PAPER_INK, RESOURCES, button};
 use crate::{
-    campaign::{Errand, FeudalAction},
+    campaign::{Errand, FeudalAction, FeudalOrder},
     session::Session,
 };
 
@@ -63,7 +63,7 @@ impl NeighboursMenu {
                     gift: self.gift,
                 },
             ),
-            NeighbourAction::Letter(kind, arg) => session.send_letter(self.selected, kind, arg),
+            NeighbourAction::Feudal(order) => session.feudal_order(self.selected, order),
             NeighbourAction::Attack => session.attack_neighbour(army, self.selected),
         };
         self.notice = result.unwrap_or_else(|refusal| refusal);
@@ -76,7 +76,7 @@ pub(crate) enum NeighbourAction {
     ToggleGift,
     Send(Errand),
     Goods(u8, i32),
-    Letter(u8, i32),
+    Feudal(FeudalOrder),
     Attack,
 }
 
@@ -255,7 +255,7 @@ pub(super) fn update(
                 button(
                     row,
                     letter.label.clone(),
-                    Action::Neighbour(NeighbourAction::Letter(letter.kind, letter.arg)),
+                    Action::Neighbour(NeighbourAction::Feudal(letter.order)),
                 );
             }
         });
