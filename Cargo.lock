@@ -3289,7 +3289,7 @@ name = "flanders-bevy"
 version = "0.1.0"
 dependencies = [
  "avian3d",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bevy",
  "bevy-settings",
  "bevy_camera_controller",
