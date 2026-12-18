@@ -55,11 +55,12 @@ jobs:
           }
           Copy-Item target/fast/flanders-bevy.exe stage/Flanders/
           Copy-Item stage/Flanders/flanders-bevy.exe dist/
+          Copy-Item target/fast/flanders.exe stage/Flanders/Flanders.exe
           New-Item -ItemType Directory -Path stage/Flanders/licenses | Out-Null
           Copy-Item crates/flanders-bevy/fonts/*-OFL.txt stage/Flanders/licenses/
           @(
             'Extract the whole Flanders folder before starting the game.'
-            'Open flanders-bevy.exe. Keep the assets folder beside it.'
+            'Open Flanders.exe. Keep the assets folder beside it.'
             'This is a Windows x64 tester build.'
           ) | Set-Content 'stage/Flanders/Start Flanders.txt'
           Push-Location stage/Flanders
@@ -71,7 +72,11 @@ jobs:
             Pop-Location
           }
           Compress-Archive -Path stage/Flanders -DestinationPath dist/flanders-windows-x86_64.zip -CompressionLevel Fastest
-          @('flanders-bevy.exe', 'flanders-windows-x86_64.zip') | ForEach-Object {
+          choco install innosetup -y --no-progress
+          tar.exe -czf installer-stage.tar.gz -C stage Flanders
+          ./crates/flanders-bevy/installer/build.ps1 -Package installer-stage.tar.gz -Version $env:GITHUB_REF_NAME.Substring(1) -OutputDirectory installer
+          Copy-Item installer/Flanders-Setup-x64.exe dist/
+          @('flanders-bevy.exe', 'flanders-windows-x86_64.zip', 'Flanders-Setup-x64.exe') | ForEach-Object {
             $hash = (Get-FileHash "dist/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $_"
           } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
@@ -81,10 +86,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           @'
-          **Windows x64 tester build.** Download `flanders-windows-x86_64.zip`, extract the whole Flanders folder, then run `flanders-bevy.exe`. The ZIP includes the model, texture, animation, and scenery assets.
+          **Windows x64 tester build.** Run `Flanders-Setup-x64.exe`, or download `flanders-windows-x86_64.zip`, extract the whole Flanders folder, then run `Flanders.exe`. The ZIP includes the model, texture, animation, and scenery assets.
 
           For a smaller download, place the standalone `flanders-bevy.exe` in a fresh writable folder and run it. The game downloads the rolling asset pack on first launch.
 
           This build includes the revised animals, scanned terrain and an illustrated loading screen when applying a graphics preset. **F10** opens Display settings. For laptop testing, start on Low. The full catalogue can use substantial memory on Medium.
           '@ | Set-Content tester-notes.md
-          gh release create $env:GITHUB_REF_NAME dist/flanders-bevy.exe dist/flanders-windows-x86_64.zip dist/SHA256SUMS.txt --verify-tag --prerelease --latest=false --title "Flanders ${env:GITHUB_REF_NAME} Windows tester build" --notes-file tester-notes.md
+          gh release create $env:GITHUB_REF_NAME dist/Flanders-Setup-x64.exe dist/flanders-bevy.exe dist/flanders-windows-x86_64.zip dist/SHA256SUMS.txt --verify-tag --prerelease --latest=false --title "Flanders ${env:GITHUB_REF_NAME} Windows tester build" --notes-file tester-notes.md

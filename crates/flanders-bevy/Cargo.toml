@@ -3,6 +3,7 @@ name = "flanders-bevy"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "flanders-bevy"
 
 [features]
 meshlets = ["bevy/meshlet_processor"]

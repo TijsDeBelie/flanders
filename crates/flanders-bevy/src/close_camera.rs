@@ -216,7 +216,8 @@ fn building_block(world: &game_core::World, buildings: &[f32], point: Vec2) -> b
         }
         let offset = point - Vec2::new(b[2], b[3]);
         let radius = game_core::footprint_of(kind, b[1] as u8);
-        if offset.length_squared() > radius.powi(2) {
+        // (a square's corners reach past its footprint circle)
+        if offset.length_squared() > (radius * 1.5).powi(2) {
             return false;
         }
         let angle = b[4] * std::f32::consts::FRAC_PI_4;
@@ -224,7 +225,8 @@ fn building_block(world: &game_core::World, buildings: &[f32], point: Vec2) -> b
         let bounds = match kind {
             0 => Vec2::new(1.95 + b[1] * 0.25, 1.60 + b[1] * 0.13),
             15 => Vec2::new(radius * 0.72, radius * 0.57),
-            _ => Vec2::splat(radius * 0.56),
+            // the solid mass the core keeps soldiers out of, less their elbow room
+            _ => Vec2::splat(game_core::solid_radius_of(kind, b[1] as u8) - 0.3),
         };
         (local - bounds).max_element() < 0.26
     })
@@ -331,6 +333,7 @@ fn travel(
     let step = (forward * along + forward.perp() * across).normalize_or_zero() * speed * dt;
     let mut location = close.floor;
     let (walls, doors) = world.wall_geometry();
+    let pieces = world.wall_pieces();
     let shut = world.gates_shut_flat();
     let near_tree = if step != Vec2::ZERO {
         forest
@@ -347,7 +350,16 @@ fn travel(
         let n = location.xz() + delta;
         let point = n + origin;
         let ground = crate::scene::walk_ground(world, &bridges, point);
-        let y = crate::walls::walk_height(world, &walls, point, location.y).unwrap_or(ground);
+        let walkway = crate::walls::walk_height(world, &walls, point, location.y);
+        let y = walkway.unwrap_or(ground);
+        // A bridge's deck stands higher above its banks than an ordinary step.
+        let step_up = if crate::scene::on_bridge(&bridges, point)
+            || crate::scene::on_bridge(&bridges, location.xz() + origin)
+        {
+            0.95
+        } else {
+            0.48
+        };
         let blocked_wall = walls.iter().any(|wall| {
             let a = Vec2::new(wall.ax, wall.ay);
             let b = Vec2::new(wall.bx, wall.by);
@@ -355,7 +367,13 @@ fn travel(
             let alpha =
                 ((point - a).dot(axis) / axis.length_squared().max(0.00001)).clamp(0.0, 1.0);
             let foot = a + axis * alpha;
-            point.distance_squared(foot) < (wall.r + 0.26).powi(2) && y - ground < 1.60
+            // Off the stairs and wall walk, keep clear of the stonework as drawn.
+            let thick = if walkway.is_some() {
+                wall.r
+            } else {
+                wall.r.max(crate::walls::half_width_at(&pieces, foot))
+            };
+            point.distance_squared(foot) < (thick + 0.3).powi(2) && y - ground < 1.60
         });
         let closed_gate = doors.iter().any(|door| {
             if !shut.contains(&(door.b as u32)) {
@@ -371,7 +389,7 @@ fn travel(
             && !near_tree
                 .iter()
                 .any(|tree| tree.distance_squared(n) < 0.60_f32.powi(2))
-            && y < location.y + 0.48
+            && y < location.y + step_up
             && dry(world, point, y)
             && n.abs().max_element() < 490.0
         {
@@ -396,6 +414,7 @@ fn show_bar(
     mut close: ResMut<CloseCamera>,
     fonts: Res<UiFonts>,
     bar: Query<Entity, With<WalkUi>>,
+    prefs: Res<crate::settings::Prefs>,
 ) {
     if close.view == close.shown {
         return;
@@ -405,7 +424,10 @@ fn show_bar(
     }
     if close.active() {
         let help = match close.view {
-            View::Walk => "Walk   ·   WASD move   ·   Mouse look   ·   Shift+F ride   ·   F exit",
+            View::Walk => &format!(
+                "Walk   ·   {} move   ·   Mouse look   ·   Shift+F ride   ·   F exit",
+                crate::key_bindings::movement_label(&prefs.key_bindings, "")
+            ),
             View::Ride => "Ride along   ·   Shift+F first person   ·   F exit",
             View::Eyes => "First person   ·   Shift+F third person   ·   Mouse look   ·   F exit",
             View::Strategy => "",
