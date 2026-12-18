@@ -56,6 +56,7 @@ body { background: #1a140e; color: var(--paper); font-family: var(--f-ui); font-
 #tool-dock, #cmd-screen { --b-bg: #2a2014; --b-edge: #6d5a38; --b-hover-bg: #392b1a; --b-hover-edge: #c9a24a; --b-font: inherit; --b-size: inherit; --b-pad: 4px 8px; }
 .btn, .pbtn, .tool-action { font-family: var(--b-font); font-size: var(--b-size); font-weight: 500; line-height: 1.25; padding: var(--b-pad); border: 1px solid var(--b-edge); border-radius: 3px; background: var(--b-bg); color: var(--b-fg); cursor: pointer; }
 .pbtn { flex: none; } .tool-action { min-height: 30px; border-radius: 5px; }
+a.pbtn, a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }   /* a link drawn as a button looks like its neighbours, not underlined (audit 2026-12-09 G10) */
 .btnrow .pbtn, .btnrow .btn { flex: 1; }
 @media (hover: hover) { .btn:hover:not(:disabled), .pbtn:hover:not(:disabled), .tool-action:hover:not(:disabled) { border-color: var(--b-hover-edge); background: var(--b-hover-bg); } }
 .btn:focus-visible, .pbtn:focus-visible, .tool-action:focus-visible, .chip:focus-visible { outline: 2px solid var(--gold-soft); outline-offset: 2px; }
@@ -64,6 +65,9 @@ body { background: #1a140e; color: var(--paper); font-family: var(--f-ui); font-
 @media (hover: hover) { .btn[aria-pressed="true"]:hover:not(:disabled), .btn.on:hover:not(:disabled), .pbtn.on:hover:not(:disabled), .tool-action[aria-pressed="true"]:hover:not(:disabled) { background: var(--gold); border-color: var(--gold-soft); } }
 @media (hover: hover) { .btn.primary:hover:not(:disabled), .btn.go:hover:not(:disabled), .pbtn.primary:hover:not(:disabled) { background: var(--gold); border-color: #6d4d18; filter: brightness(1.1); } }
 .btn.primary, .btn.go, .pbtn.primary { background: var(--gold); color: #1d150d; border-color: #6d4d18; font-weight: 700; }
+/* the choice in force among several (decrees, demesne): pressed and solid, with nothing to do when tapped (audit 2026-12-09 G2) */
+.pbtn[aria-pressed="true"] { cursor: default; box-shadow: inset 0 2px 4px #0004; }
+@media (hover: hover) { .pbtn.primary[aria-pressed="true"]:hover { filter: none; } }
 .btn.danger, .pbtn.danger { color: var(--bad); border-color: var(--bad); }
 .sheet .btn.danger, #ledger .btn.danger { background: var(--b-bg); }
 .btn.small, .pbtn.small { padding: 4px 10px; font-size: 14px; }
@@ -182,7 +186,13 @@ table.res td.r { text-align: right; }
 .overlay { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: radial-gradient(ellipse at center, #2a2017cc, #120c07f2); }
 .overlay.clear { background: #0007; backdrop-filter: blur(3px); }
 .sheet { width: min(560px, 92vw); max-height: 88vh; overflow: auto; background: var(--paper); color: var(--ink); border-radius: 3px; padding: 26px 30px 24px; box-shadow: 0 24px 80px #000c, inset 0 0 80px rgba(150,115,60,.22); border: 1px solid #0006; display: flex; flex-direction: column; gap: 12px; user-select: none; }
-body:has(#realm-help:not([hidden])) #tutorial { visibility: hidden; }
+/* the guide card stands above the map and the panels, but never above a pop-up page: on a computer it covered the left of Settings, the players' list and the
+   world map, and took the clicks there (audit 2026-12-09 G1) */
+body:has(.overlay:not([hidden])) #tutorial { visibility: hidden; }
+/* single player (ui.ts setSolo): the players' dialog is the realm's list of villages, with nobody to look for and no invite link */
+.mp-solo { display: none; }
+body.solo .mp-solo { display: inline; }
+body.solo :is(.mp-shared, #net-status, #mp-copy, #mp-invite) { display: none; }
 #realm-help .sheet { overflow: hidden; max-height: 88dvh; }
 .realm-help-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .realm-help-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 8px; }
@@ -369,7 +379,9 @@ kbd { font: inherit; font-size: 0.85em; padding: 0 5px; border: 1px solid #8a7a5
 .setrow select { max-width: 230px; font-size: 14px; padding: 3px 4px; }
 .setrow input[type=checkbox] { width: 20px; height: 20px; flex: none; }
 .setrow input[type=range] { width: 150px; }
-.setrow output { min-width: 3.4ch; text-align: right; font-variant-numeric: tabular-nums; }
+.setrow output { flex: none; min-width: 4.6ch; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }   /* ("100%" was cut off at the panel's edge: audit 2026-12-09 G7) */
+.setrow > span { flex: 1 1 auto; min-width: 0; }
+.setrow input[type=range] { flex: none; accent-color: var(--gold); }
 #display-body h3 { margin: 14px 0 2px; }
 .setrow small { text-transform: none; letter-spacing: 0; }
 .setrow input[type=text], .setrow input[type=password] { width: 230px; font-size: 14px; padding: 3px 5px; }

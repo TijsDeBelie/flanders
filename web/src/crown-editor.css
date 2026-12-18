@@ -20,4 +20,7 @@ code { overflow-wrap: anywhere; }
 .legend span:nth-child(2) { --swatch: #e0cba0; }
 .legend span:nth-child(3) { --swatch: #bd9271; }
 .legend span:nth-child(4) { --swatch: #e0a45f; }
-@media (max-width: 650px) { main { grid-template-columns: 1fr; } }
+/* a phone: one column that never grows past the screen (it scrolled sideways by 25 px: audit 2026-12-09 G11) */
+*, *::before, *::after { box-sizing: border-box; }
+main > * { min-width: 0; }
+@media (max-width: 650px) { main { grid-template-columns: minmax(0, 1fr); } body { padding: 1rem; } #fields label { flex-wrap: wrap; } }

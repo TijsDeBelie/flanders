@@ -26,7 +26,6 @@ import { mountRestart, type RestartHooks } from './restartui';
 import { downloadBackup } from '../backup';
 import { loadFlag, saveFlag } from '../flag';
 import { versionLabel } from '../version';
-import { renderNotes } from '../releasenotes';
 import { modals } from './modal';
 import { REALM_LESSONS, realmUnlockText } from '../realm-guide';
 import { searchGlossary } from '../realm-glossary';
@@ -167,6 +166,10 @@ const findBuildCards = buildSearch([
 ]);
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+/** Tools for whoever works on the game, not for players. The testing tools in Settings: when the game runs locally, or with ?cheats=1 in the address.
+ *  The Crown castle editor on the start screen: the same, or with ?editor=1 (audit 2026-12-09 G10). */
+const cheatsOn = () => ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) || new URLSearchParams(location.search).has('cheats');
+const editorOn = () => cheatsOn() || new URLSearchParams(location.search).has('editor');
 
 /** Before a tooltip takes over an element's `title` (and removes it, so the browser does not draw its own), keep what the title told a screen reader (touch audit T27):
  *  as the name when the element has no other name (an icon-only button), else as its description. */
@@ -274,7 +277,7 @@ export class UI {
       <details id="muster-box"><summary>Muster a new army</summary>
         <p class="muted tiny">Take soldiers out of the barracks into a field army.</p>
         <div class="mrows" id="muster-row"></div>
-        <div class="btnrow tiles"><button class="pbtn tile" id="muster-go">${bi('muster', 18)}<span>Muster</span></button><button class="pbtn tile primary" id="muster-all" title="Everyone in the barracks (F)">${bi('army', 18)}<span>Everyone (F)</span></button></div>
+        <div class="btnrow tiles"><button class="pbtn tile" id="muster-go">${bi('muster', 18)}<span>Muster</span></button><button class="pbtn tile primary" id="muster-all" title="Everyone in the barracks (F)">${bi('army', 18)}<span>Everyone<span class="kbd-only"> (F)</span></span></button></div>
       </details>
       <p class="muted tiny" id="army-embassy">Trade, diplomacy and marching on other villages are handled by the Embassy.</p>
       <div class="btnrow tiles"><button class="pbtn tile" id="army-embassy-go">${bi('embassy', 18)}<span>Open the Embassy</span></button></div>
@@ -410,10 +413,10 @@ export class UI {
     <hr>
     <div class="userfield"><div><label for="username">Your name</label><input id="username" value="${esc(name)}" maxlength="20" spellcheck="false" autocomplete="off" autocapitalize="words" enterkeyhint="done"></div><div><label for="world">World</label><select id="world">${worldOptions(world)}</select><input id="world-custom" placeholder="Name your world" maxlength="30" spellcheck="false" autocomplete="off" hidden></div></div>
     <p class="muted">Everyone who enters the same world shares the same lands. Other players see your name over your town hall.</p>
-    <div class="flagrow"><button type="button" class="flagmini" id="flag-mini" title="Design your flag"><canvas width="60" height="40"></canvas></button><div><b>Your flag</b><div class="muted">Click it to design your own.</div></div></div>
+    <div class="flagrow"><button type="button" class="flagmini" id="flag-mini" title="Design your flag"><canvas width="60" height="40"></canvas></button><div><b>Your flag</b><div class="muted"><span class="kbd-only">Click</span><span class="touch-only">Tap</span> it to design your own.</div></div></div>
     <div class="btnrow"><button class="pbtn primary" id="found" title="Join the shared world: other players can arrive and meet you. Two computer villages are there too, but only you see them.">Multiplayer</button><button class="pbtn" id="found-pve" title="A game of your own, with nobody else: only the two computer villages grow beside yours, trade with you and raid you, under the same rules as a player.">Single player</button></div>
     <p class="muted">There is no game server: every player runs a copy of the game and your browsers connect to each other. Your village is saved in this browser and keeps growing while you are away.</p>
-    <div class="btnrow"><button class="pbtn" id="home-settings-btn">${bi('gear')} Settings and controls</button> <a class="pbtn" href="./crown-editor.html">Crown castle editor</a></div>
+    <div class="btnrow"><button class="pbtn" id="home-settings-btn">${bi('gear')} Settings and controls</button>${editorOn() ? ' <a class="pbtn" id="home-crown-editor" href="./crown-editor.html">Crown castle editor</a>' : ''}</div>
     <p class="muted tiny verline"><span id="home-version" title="The build you are running. The rules fingerprint to compare with other players is under The shared world, once you are in.">${esc(versionLabel())}</span> · <a href="#" id="home-notes-btn">Release notes</a></p>
   </div>
 </div>
@@ -455,7 +458,7 @@ export class UI {
         <div class="btnrow"><button class="pbtn" id="keys-reset">Reset keys to default</button></div>
         <p class="muted">Feed your people, then dig for stone, clay, iron and gold. Hunters keep the larder full. Build a barracks, train soldiers and man your towers: bandits will come, and fire spreads fast through thatch. Siege engines scar the land with craters; stone and wells keep fires small.</p>
       </section>
-      <section data-sec="about" hidden><h3>Release notes</h3><p class="muted tiny">${esc(versionLabel())}</p><div id="notes-body">${renderNotes()}</div></section>
+      <section data-sec="about" hidden><h3>Release notes</h3><p class="muted tiny">${esc(versionLabel())}</p><div id="notes-body"><p class="muted">Loading…</p></div></section>
       <section data-sec="tests" id="cheats" hidden>
         <h3>Testing tools</h3>
     <p class="muted">For testing only. They change your own village and are kept in your saved history, but other players never accept them: their copy of your village stops matching yours and shows that you used testing tools. They appear because you are running locally (or added <b>?cheats=1</b> to the address).</p>
@@ -510,13 +513,13 @@ export class UI {
 </div>
 <div class="overlay clear" id="mp" hidden>
   <div class="sheet">
-    <h2>The shared world</h2>
-    <p class="muted">Everyone who enters world <b id="mp-world"></b> lives on the same map. Your browser connects directly to the other players — nothing is stored on a server, and commands are signed so nobody can forge your moves.</p>
+    <h2><span class="mp-shared">The shared world</span><span class="mp-solo">Your realm</span></h2>
+    <p class="muted"><span class="mp-shared">Everyone who enters world <b id="mp-world"></b> lives on the same map. Your browser connects directly to the other players — nothing is stored on a server, and commands are signed so nobody can forge your moves.</span><span class="mp-solo">A game of your own: nobody else plays here. The Crown and the computer villages share the land with you, trade with you and raid you.</span></p>
     <p class="muted tiny" id="mp-build" title="Players with a different rules fingerprint run different game rules and will see different villages for each other">${esc(versionLabel())}</p>
     <div class="netstat" id="net-status">Looking for other players…</div>
     <ul class="log" id="mp-peers"></ul>
     <div class="btnrow"><button class="pbtn" id="mp-copy">${bi('copy')} Copy invite link</button><button class="pbtn primary" data-close="mp">Close</button></div>
-    <p class="muted">To invite someone, send them the link. To keep a private world, enter a different world name on the title screen.</p>
+    <p class="muted" id="mp-invite">To invite someone, send them the link. To keep a private world, enter a different world name on the title screen.</p>
   </div>
 </div>`;
   }
@@ -785,7 +788,7 @@ export class UI {
   }
 
   private buildCheats() {
-    const enabled = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) || new URLSearchParams(location.search).has('cheats');
+    const enabled = cheatsOn();
     $('settab-tests').hidden = !enabled; if (!enabled) return;
     $('cheat-res').innerHTML = RES.map((r, i) => `<span>${resIcon(i)} ${r.name}</span><button class="pbtn" data-ch="0,${i},100">+100</button><button class="pbtn" data-ch="0,${i},1000">+1000</button>`).join('');
     $('cheat-army').innerHTML = units.slice(0, 6).map(u => `<button class="pbtn" data-ch="2,${u.id},10">${unitIcon(u.id, 16)} +10 ${u.name}</button>`).join('');
@@ -832,7 +835,10 @@ export class UI {
     this.lastSettingsSection = section;
     tabs.forEach(t => { const on = t.dataset.sec === section; t.setAttribute('aria-selected', String(on)); t.classList.toggle('on', on); t.tabIndex = on ? 0 : -1; });
     document.querySelectorAll<HTMLElement>('#setbody [data-sec]').forEach(el => { el.hidden = el.dataset.sec !== section; });
+    // the release notes (60 kB of text) are loaded the first time they are shown, not with the game (audit 2026-12-09 B3)
+    if (section === 'about' && !this.notesLoaded) { this.notesLoaded = true; void import('../releasenotes').then(m => { $('notes-body').innerHTML = m.renderNotes(); }).catch(() => { this.notesLoaded = false; }); }
   }
+  private notesLoaded = false;
   private initSettingsTabs() {
     const bar = $('settabs');
     bar.onclick = e => { const t = (e.target as HTMLElement).closest<HTMLElement>('[data-sec]'); if (t) this.showSettingsSection(t.dataset.sec!); };
@@ -1374,9 +1380,15 @@ export class UI {
 
   /** Rival villages in the shared world. */
   /** `crown`: the Crown's royal city (docs/FEUDAL-PLAN.md 3.4.7), listed first; nobody plays it, so it is no target in the army form. */
+  /** Single player: the same list of villages, but nobody to look for, no link to share, and computer villages are not counted as players (audit 2026-12-09 G6). */
+  private solo = false;
+  setSolo() {
+    this.solo = true; document.body.classList.add('solo');
+    $('mp-count').textContent = 'Realm'; $('btn-mp').title = 'The villages in your realm';
+  }
   setPeers(rows: PeerRow[], world: string, crown?: { name: string; where: string; pop: number; buildings: number } | null) {
     this.peers = rows;
-    $('mp-count').textContent = rows.length ? `${rows.length + 1} players` : 'Online';
+    $('mp-count').textContent = this.solo ? 'Realm' : rows.length ? `${rows.length + 1} players` : 'Online';
     $('mp-world').textContent = world;
     const king = crown ? `<li class="crown"><b>${esc(crown.name)}</b> — the Crown · ${crown.pop} people, ${crown.buildings} buildings · ${esc(crown.where)} <button class="chip" data-peer="crown">Visit</button></li>` : '';
     const list = king + (rows.length ? rows.map(r => `<li><b>${esc(r.name)}</b> — ${r.pop} villagers, ${r.buildings} buildings${r.honour !== undefined ? ` · honour ${r.honour}` : ''} · ${r.sync} <button class="chip" data-peer="${esc(r.key)}">Visit</button> <button class="chip" data-watch="${esc(r.key)}" title="Replay this player's history">Watch history</button>${(r.treaties ?? 0) & 4 ? ` <button class="chip" data-ally="ask" data-key="${esc(r.key)}" title="Ask your ally for help">Ask for help</button> <button class="chip" data-ally="recall" data-key="${esc(r.key)}" title="Ask your ally to send your soldiers, who are guests in their village, home">Recall my soldiers</button> <button class="chip" data-ally="guests" data-key="${esc(r.key)}" title="Send your ally's soldiers, who are guests in your village, home">Send their soldiers home</button>` : ''}</li>`).join('') : '<li class="muted">Nobody else is here yet.</li>');
