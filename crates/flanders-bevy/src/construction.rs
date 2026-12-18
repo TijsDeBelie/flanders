@@ -1847,7 +1847,9 @@ fn input(
         menu.pointer_over = true;
         return;
     }
-    if menu.shown && menu.pointer_over && wheel.delta.y != 0.0 {
+    // `pointer_over` also holds while a sheet covers the world; the wheel belongs to that sheet.
+    let covered = settings.is_open() || layers.map;
+    if menu.shown && menu.pointer_over && !covered && wheel.delta.y != 0.0 {
         let scale = if wheel.unit == MouseScrollUnit::Line {
             34.0
         } else {

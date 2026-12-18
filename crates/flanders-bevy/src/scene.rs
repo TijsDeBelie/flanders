@@ -579,6 +579,16 @@ fn bridge_deck(span: &[f32], distance: f32) -> f32 {
         + (std::f32::consts::PI * along).sin() * [0.0, 0.0, 0.45, 0.7][tier]
 }
 
+/// Whether `at` is over the deck of a bridge.
+pub(crate) fn on_bridge(bridges: &[f32], at: Vec2) -> bool {
+    bridges.chunks_exact(10).any(|span| {
+        let local = bridge_coordinates(span, at);
+        span[4] > 0.0
+            && local.x.abs() <= span[4] * 0.5
+            && local.y.abs() <= BRIDGE_WIDTH[(span[5] as usize).min(3)] * 0.5
+    })
+}
+
 /// The ground (or bridge deck) a person walks on at `at`.
 pub(crate) fn walk_ground(world: &World, bridges: &[f32], at: Vec2) -> f32 {
     troop_ground(world, bridges, at, 0.0)
@@ -1033,49 +1043,83 @@ fn battle_poses_with_bridges(world: &World, bridges: &[f32]) -> Vec<Option<Troop
 pub(crate) fn live_troop_poses(world: &World) -> Vec<Option<TroopPose>> {
     let bridges = world.bridge_spans_flat();
     let mut poses = battle_poses_with_bridges(world, &bridges);
+    let files = crate::march_file::Files::of(world);
     for (army, ally) in world.det_flat().chunks_exact(17).zip(world.det_ally_flat()) {
-        if army[8] == 8.0 || poses.len() >= 900 {
+        if army[8] == 8.0 {
             continue;
         }
+        let id = army[0] as u32;
+        let state = army[8] as u8;
         let centre = Vec2::new(army[1], army[2]);
-        let heading = army[14];
-        let forward = Vec2::from_angle(heading);
+        let facing = std::f32::consts::FRAC_PI_2 - army[14];
+        let forward = Vec2::from_angle(army[14]);
         let side = forward.perp();
-        let counts = [army[3], army[4], army[5], army[6], army[7], army[16]];
-        let total: f32 = counts.iter().sum();
-        let fraction = (48.0 / total.max(1.0)).min(1.0);
-        let shown = counts.map(|count| {
-            if count > 0.0 {
-                (count * fraction).round().max(1.0) as usize
+        // Spearmen lead, then swordsmen, archers and riders, with the engines behind.
+        let members: Vec<usize> = [0, 2, 1, 3, 4, 5]
+            .into_iter()
+            .flat_map(|kind| {
+                let count = if kind == 5 { army[16] } else { army[3 + kind] };
+                std::iter::repeat_n(kind, count.max(0.0) as usize)
+            })
+            .collect();
+        let riders_apart = files.travels_apart(id, 3);
+        let engines_apart = files.travels_apart(id, 4);
+        let (mut foot, mut riders, mut engines) = (0, 0, 0);
+        for (slot, &kind) in members.iter().enumerate() {
+            if poses.len() >= 900 {
+                break;
+            }
+            let (group, rank) = if kind == 3 && riders_apart {
+                riders += 1;
+                (3, riders - 1)
+            } else if kind >= 4 && engines_apart {
+                engines += 1;
+                (4, engines - 1)
             } else {
-                0
-            }
-        });
-        let size: usize = shown.iter().sum();
-        let mut slot = 0;
-        for (kind, count) in shown.into_iter().enumerate() {
-            for _ in 0..count {
-                let columns = (size - (slot / 6) * 6).min(6);
-                let column = (slot % 6) as f32 - (columns - 1) as f32 * 0.5;
-                let row = (slot / 6) as f32;
-                let at = centre + side * column * 1.65 - forward * row * 1.9;
-                poses.push(Some(TroopPose {
-                    position: Vec3::new(
-                        at.x,
-                        troop_ground(world, &bridges, at, 0.0) + TROOP_SIZE.y * 0.5,
-                        at.y,
-                    ),
-                    yaw: std::f32::consts::FRAC_PI_2 - heading,
-                    surface: if ally == 0 {
-                        Surface::Defenders
-                    } else {
-                        Surface::Attackers
-                    },
-                    side: u8::from(ally != 0),
-                    kind: kind as u8,
-                }));
-                slot += 1;
-            }
+                foot += 1;
+                (0, foot - 1)
+            };
+            let spot = files.slot(world, id, group, rank, members.len(), state, facing);
+            let (at, yaw, afloat) = match spot {
+                Some(spot) => (spot.at, spot.yaw.unwrap_or(facing), spot.mode == 2),
+                // On the road and not yet set out: still out of sight at the muster point.
+                None if matches!(state, 1..=4 | 7) && files.travels_apart(id, group) => {
+                    poses.push(None);
+                    continue;
+                }
+                // Standing with no road of their own: ranks round the banner, drawn in
+                // wherever a building or water is in the way.
+                None => {
+                    let column = (slot % 6) as f32 - 2.5;
+                    let row = (slot / 6) as f32;
+                    let offset = side * column * 1.3 - forward * row * 1.4;
+                    let reach = world.member_reach(
+                        centre.x,
+                        centre.y,
+                        offset.x,
+                        offset.y,
+                        offset.length(),
+                        0,
+                    );
+                    (centre + offset.normalize_or_zero() * reach, facing, false)
+                }
+            };
+            let height = if afloat {
+                world.walk_water_level(at.x, at.y) - 0.21
+            } else {
+                troop_ground(world, &bridges, at, 0.0)
+            };
+            poses.push(Some(TroopPose {
+                position: Vec3::new(at.x, height + TROOP_SIZE.y * 0.5, at.y),
+                yaw,
+                surface: if ally == 0 {
+                    Surface::Defenders
+                } else {
+                    Surface::Attackers
+                },
+                side: u8::from(ally != 0),
+                kind: kind as u8,
+            }));
         }
     }
     poses

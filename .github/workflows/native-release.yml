@@ -77,6 +77,18 @@ jobs:
           FLANDERS_VERSION: ${{ needs.version.outputs.version }}
           FLANDERS_PLATFORM: ${{ matrix.platform }}
         run: node web/tools/bevy-package.mjs target/release/${{ matrix.exe }} target/release/assets/flanders-models.glb flanders-${{ matrix.platform }}.tar.gz
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          FLANDERS_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install innosetup -y --no-progress
+          ./crates/flanders-bevy/installer/build.ps1 -Package flanders-windows-x86_64.tar.gz -OutputDirectory installer
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v5
+        with: { name: package-windows-installer, path: installer/Flanders-Setup-x64.exe, retention-days: 3 }
       - uses: actions/upload-artifact@v5
         with: { name: package-${{ matrix.platform }}, path: flanders-${{ matrix.platform }}.tar.gz, retention-days: 3 }
 
@@ -100,4 +112,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" packages/* \
             --title "Flanders $GITHUB_REF_NAME" \
-            --notes "Download the package for your computer, extract the whole Flanders folder and start flanders-bevy. Installed games update themselves from here."
+            --notes "On Windows, run Flanders-Setup-x64.exe. Otherwise download the package for your computer, extract the whole Flanders folder and start Flanders (Windows) or flanders-bevy. Installed games update themselves from here."

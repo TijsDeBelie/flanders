@@ -147,7 +147,17 @@ Build a portable archive from those two files with the packaging script. It incl
 node web/tools/bevy-package.mjs target/release/flanders-bevy target/release/assets/flanders-models.glb flanders-linux.tar.gz
 ```
 
-For Windows, pass the Windows executable ending in `.exe`. Extract the entire `Flanders` folder before starting the game.
+For Windows, pass the Windows executable ending in `.exe`; the launcher `flanders.exe` must sit beside it (`cargo build -p flanders-bevy` builds both). Extract the entire `Flanders` folder before starting the game, then open `Flanders.exe`: it starts the game without a command window and keeps its output in `%LOCALAPPDATA%\Flanders\Logs`.
+
+### Windows installer
+
+`Flanders-Setup-x64.exe` installs for the current user (no administrator rights), adds Start menu and optional desktop shortcuts, and can be removed from Windows' app list. Saves and settings are kept. Build it with Inno Setup 6 (`winget install JRSoftware.InnoSetup`); the release workflows do the same:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File crates/flanders-bevy/installer/build.ps1
+```
+
+It builds the release game, packages it with the assets in `assets/` and writes the installer to `target/installer`.
 
 Use the same snapshot for reference comparisons across targets. Matching replay and generation hashes across supported native targets remains a release requirement. The viewer's native siege snapshot round-trips with the same hash.
 

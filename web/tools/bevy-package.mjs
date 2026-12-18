@@ -34,6 +34,11 @@ try {
   if (existing) throw new Error(`The archive already exists at ${output}`);
   if (!(await stat(binary)).isFile()) throw new Error('Expected a native executable');
   if (process.platform !== 'win32' && name !== 'flanders-bevy.exe') await access(binary, constants.X_OK);
+  // Windows players open the launcher, which starts the game without a command window.
+  const launcher = name === 'flanders-bevy.exe' ? join(dirname(resolve(binary)), 'flanders.exe') : null;
+  if (launcher && !(await stat(launcher).then(entry => entry.isFile(), () => false))) {
+    throw new Error(`Expected the launcher beside the game at ${launcher}`);
+  }
   checkModelLibrary(await readFile(models));
   const directory = await mkdtemp(join(dirname(output), '.flanders-package-'));
   try {
@@ -45,12 +50,13 @@ try {
       stageFile(models, join(payload, 'assets', 'flanders-models.glb')),
       writeFile(join(payload, 'Start Flanders.txt'), [
         'Extract the whole Flanders folder before starting the game.',
-        `Run ${name} to open your local village.`,
+        `Run ${launcher ? 'Flanders.exe' : name} to open your local village.`,
         'The assets folder must stay beside the executable.',
         'Press F1 in the game to open the glossary.',
         '',
       ].join('\n')),
     ]);
+    if (launcher) await stageFile(launcher, join(payload, 'Flanders.exe'));
     const nativeKit = join(dirname(resolve(models)), 'flanders-buildings.glb');
     if (await stat(nativeKit).then(entry => entry.isFile(), () => false)) {
       checkNativeBuildings(await readFile(nativeKit));
