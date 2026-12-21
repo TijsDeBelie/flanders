@@ -99,7 +99,13 @@ struct Installed {
 
 /// The installed pack's stamp: its digest, then the floor, then `signed` or `unsigned`.
 fn read_stamp(assets: &Path) -> (Option<String>, Installed) {
-    let text = fs::read_to_string(assets.join(STAMP)).unwrap_or_default();
+    let text = match fs::read_to_string(assets.join(STAMP)) {
+        Ok(text) => text,
+        // no stamp: a first install, or a folder made by hand
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // unreadable: do not guess; the floor is unknown, so nothing replaces it unasked
+        Err(_) => return (Some("unreadable".into()), Installed { floor: Some(u64::MAX), signed: true }),
+    };
     let mut lines = text.lines();
     let digest = lines.next().map(|line| line.trim().to_string()).filter(|line| !line.is_empty());
     let floor = lines.next().and_then(|line| line.trim().parse().ok());

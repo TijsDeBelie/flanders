@@ -1603,7 +1603,7 @@ impl World {
             let d = &DEFS[b.size_kind() as usize];
             if is_edit(b.kind) { continue; }   // ditches and earthworks were applied above, before roads and pads
             if !d.pad { continue; }
-            let r0 = if b.kind == TOWN_HALL && b.tier >= 3 { footprint(TOWN_HALL, 3) } else { pad_inner(d) };
+            let r0 = if b.kind == TOWN_HALL && b.tier >= 3 { footprint(TOWN_HALL, 3) } else { pad_inner(d, b.size_kind(), b.tier) };
             let r1 = r0 + 3.5;
             let (dx, dy) = (x - b.x, y - b.y);
             // a farm's fields reach far past its circle once it is upgraded (up to 15 from its middle, and to one side): the ground is levelled under all of them, not just the circle
@@ -1653,7 +1653,7 @@ impl World {
         let pads = self.buildings.iter().filter(|b| {
             let d = &DEFS[b.size_kind() as usize];
             if is_edit(b.kind) || !d.pad { return false; }
-            let r0 = if b.kind == TOWN_HALL && b.tier >= 3 { footprint(TOWN_HALL, 3) } else { pad_inner(d) };
+            let r0 = if b.kind == TOWN_HALL && b.tier >= 3 { footprint(TOWN_HALL, 3) } else { pad_inner(d, b.size_kind(), b.tier) };
             near(b.x, b.y, (r0 + 3.5).max(if b.size_kind() == FARM { FARM_PAD_REACH } else { 0.0 }))
         }).cloned().collect();
         (levels, flats, roads, edits, pads, craters)
@@ -4196,7 +4196,20 @@ pub fn rules_fingerprint(seed: u64) -> String {
     format!("{h:016x}")
 }
 
-fn pad_inner(d: &Def) -> f32 { d.r * 1.15 + 0.5 }
+/// How far the native building models reach from their middle at tier 0 and at tier 3 (measured on the baked kit), for the kinds that stand wider than their circle: the ground is
+/// levelled flat out to there, so no wall hangs over a slope.
+const MODEL_REACH: [(u8, f32, f32); 17] = [
+    (17, 4.5, 8.8), (18, 4.5, 5.2), (19, 6.3, 7.0), (20, 6.7, 6.7), (22, 4.5, 5.3), (25, 5.1, 6.2), (26, 8.8, 9.2), (28, 7.9, 7.9), (30, 6.3, 6.3),
+    (31, 6.9, 6.9), (39, 5.3, 7.9), (40, 6.7, 10.0), (41, 6.1, 6.3), (42, 5.8, 5.8), (43, 5.1, 5.6), (44, 8.9, 8.9), (50, 5.5, 5.5),
+];
+/// The radius of the flat disc under a building: its circle, or the reach of its model when that is wider (a little more tier by tier).
+fn pad_inner(d: &Def, kind: u8, tier: u8) -> f32 {
+    let base = d.r * 1.15 + 0.5;
+    match MODEL_REACH.iter().find(|m| m.0 == kind) {
+        Some(&(_, near, far)) => base.max(near + (far - near) * (tier.min(3) as f32 / 3.0)),
+        None => base,
+    }
+}
 /// The ground under a farm is levelled flat out to FLAT from the edge of its fields, then eased into the land over the next stretch. The fields lie flat at the farm's pad height,
 /// so on a slope any field standing on ground higher than that would be buried.
 const FARM_PAD_FLAT: f32 = 0.9;
