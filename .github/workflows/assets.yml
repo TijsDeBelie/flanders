@@ -93,16 +93,18 @@ jobs:
         run: |
           # Only the protected branches sign, and only they may replace the signed `assets`
           # release: any other branch publishes to `assets-dev`, which games never read.
-          tag=assets
-          if [ -n "$FLANDERS_UPDATE_KEY" ]; then
-            if [ "$GITHUB_REF" = refs/heads/master ] || [ "$GITHUB_REF" = refs/heads/main ]; then
+          # The tag follows the ref alone, and defaults to the dev release.
+          tag=assets-dev
+          case "$GITHUB_REF" in refs/heads/master|refs/heads/main) tag=assets ;; esac
+          if [ "$tag" = assets ]; then
+            if [ -n "$FLANDERS_UPDATE_KEY" ]; then
               node web/tools/bevy-assets-manifest.mjs flanders-assets.tar.gz .
             else
-              tag=assets-dev
-              echo "Not a protected branch: publishing to the $tag release, unsigned."
+              echo "FLANDERS_UPDATE_KEY is not set: refusing to replace the signed assets release."
+              exit 1
             fi
           else
-            echo "FLANDERS_UPDATE_KEY is not set: the pack is published without a signed manifest."
+            echo "Not a protected branch: publishing to the $tag release, unsigned."
           fi
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
       - name: Upload to the rolling assets release

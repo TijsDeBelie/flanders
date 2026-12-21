@@ -88,18 +88,31 @@ fn published(client: &reqwest::blocking::Client, base: &str) -> Result<Published
     Ok(Published { digest, version: Some(parsed.version), signed: true })
 }
 
-/// The installed pack's stamp: its digest and, when it came from a signed manifest, its version.
-fn read_stamp(assets: &Path) -> (Option<String>, Option<u64>) {
+/// What the stamp records about the installed pack.
+#[derive(Default, Clone, Copy)]
+struct Installed {
+    /// The highest signed version ever installed: the rollback floor.
+    floor: Option<u64>,
+    /// Whether the pack in the folder itself came from a verified signed manifest.
+    signed: bool,
+}
+
+/// The installed pack's stamp: its digest, then the floor, then `signed` or `unsigned`.
+fn read_stamp(assets: &Path) -> (Option<String>, Installed) {
     let text = fs::read_to_string(assets.join(STAMP)).unwrap_or_default();
     let mut lines = text.lines();
     let digest = lines.next().map(|line| line.trim().to_string()).filter(|line| !line.is_empty());
-    (digest, lines.next().and_then(|line| line.trim().parse().ok()))
+    let floor = lines.next().and_then(|line| line.trim().parse().ok());
+    let signed = lines.next().is_some_and(|line| line.trim() == "signed");
+    (digest, Installed { floor, signed })
 }
 
-/// A signed pack older than (or as old as) the installed one is a replay: never installed.
-fn is_rollback(installed: Option<u64>, published: &Published) -> bool {
-    match (installed, published.version) {
-        (Some(installed), Some(version)) => version <= installed,
+/// A signed pack older than the floor is a replay, and so is one as old as the floor when
+/// the installed pack is itself that signed version (an unsigned pack may be replaced by the
+/// signed one at the floor).
+fn is_rollback(installed: Installed, published: &Published) -> bool {
+    match (installed.floor, published.version) {
+        (Some(floor), Some(version)) => version < floor || (version == floor && installed.signed),
         _ => false,
     }
 }
@@ -133,7 +146,7 @@ fn decide(
 /// is installed.
 pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
     let library = assets.join(scene::MODEL_LIBRARY).is_file();
-    let (stamp, installed_version) = read_stamp(assets);
+    let (stamp, installed) = read_stamp(assets);
     let checking = library && !forced;
     if checking
         && (std::env::var_os("FLANDERS_NO_ASSET_UPDATE").is_some()
@@ -157,7 +170,7 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
     };
     if let Some(latest) = &latest
         && stamp.as_deref().is_some_and(|installed| !installed.eq_ignore_ascii_case(&latest.digest))
-        && is_rollback(installed_version, latest)
+        && is_rollback(installed, latest)
     {
         // Every path refuses it, a forced update too; the same digest (a repair) is fine.
         if checking {
@@ -192,7 +205,7 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
         println!("A newer asset pack is available: updating {}", assets.display());
     }
     let latest = latest.ok_or("The published asset pack could not be read.")?;
-    install_published(&client, &base, assets, latest, installed_version)
+    install_published(&client, &base, assets, latest, installed)
 }
 
 /// Downloads the published pack (checked against its published digest),
@@ -202,7 +215,7 @@ fn install_published(
     base: &str,
     assets: &Path,
     latest: Published,
-    installed_version: Option<u64>,
+    installed: Installed,
 ) -> Result<(), String> {
     println!("Downloading the asset pack into {}", assets.display());
     let expected = latest.digest;
@@ -218,9 +231,11 @@ fn install_published(
         .and_then(|()| install(&staging.join("assets"), assets))
         .and_then(|()| {
             // keep the highest version ever installed, so a repair cannot lower the bar
-            let stamp = match latest.version.max(installed_version) {
-                Some(version) => format!("{expected}\n{version}\n"),
-                None => format!("{expected}\n"),
+            let floor = latest.version.max(installed.floor);
+            let provenance = if latest.signed { "signed" } else { "unsigned" };
+            let stamp = match floor {
+                Some(floor) => format!("{expected}\n{floor}\n{provenance}\n"),
+                None => format!("{expected}\n\n{provenance}\n"),
             };
             fs::write(assets.join(STAMP), stamp)
                 .map_err(|error| format!("Cannot record the installed asset pack: {error}"))
@@ -441,11 +456,16 @@ mod tests {
     #[test]
     fn an_older_signed_pack_is_a_rollback() {
         let pack = |version| Published { digest: String::new(), version, signed: true };
-        assert!(is_rollback(Some(10), &pack(Some(10))));
-        assert!(is_rollback(Some(10), &pack(Some(9))));
-        assert!(!is_rollback(Some(10), &pack(Some(11))));
-        assert!(!is_rollback(None, &pack(Some(1))));
-        assert!(!is_rollback(Some(10), &pack(None)));
+        let signed = Installed { floor: Some(10), signed: true };
+        let unsigned = Installed { floor: Some(10), signed: false };
+        assert!(is_rollback(signed, &pack(Some(10))));
+        assert!(is_rollback(signed, &pack(Some(9))));
+        assert!(!is_rollback(signed, &pack(Some(11))));
+        assert!(!is_rollback(Installed::default(), &pack(Some(1))));
+        assert!(!is_rollback(signed, &pack(None)));
+        // an unsigned pack over the floor can be replaced by the signed one at the floor
+        assert!(!is_rollback(unsigned, &pack(Some(10))));
+        assert!(is_rollback(unsigned, &pack(Some(9))));
     }
 
     #[test]
