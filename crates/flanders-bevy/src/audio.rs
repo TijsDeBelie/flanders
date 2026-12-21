@@ -251,6 +251,7 @@ pub(crate) enum Sfx {
     Crackle,
     Thunder,
     Door,
+    Bell,
 }
 
 const VARIANTS: usize = 5;
@@ -422,6 +423,22 @@ fn render(sfx: Sfx, seed: u64) -> AudioSource {
         Sfx::Drip => {
             let f = 2500.0 + s.rand() * 3000.0;
             s.burst(0.02, f, 4.0, 0.05, 0.0, Filter::Band);
+        }
+        Sfx::Bell => {
+            // a struck bell: its partials are not harmonic (hum, prime, minor third, fifth, nominal...), and the upper ones die first
+            for (ratio, level, ring) in [
+                (0.5, 0.5, 2.7),
+                (1.0, 1.0, 2.6),
+                (1.19, 0.55, 2.4),
+                (1.5, 0.3, 1.9),
+                (2.0, 0.45, 1.6),
+                (2.51, 0.2, 1.1),
+                (3.0, 0.14, 0.8),
+                (4.07, 0.1, 0.5),
+            ] {
+                s.tone(330.0 * ratio, ring, Wave::Sine, 0.2 * level, 0.0, None);
+            }
+            s.burst(0.04, 2400.0, 1.2, 0.1, 0.0, Filter::Band);
         }
         Sfx::Door => {
             s.burst(0.31, 220.0, 0.9, 0.12, 0.0, Filter::Band);
@@ -656,7 +673,7 @@ impl Plugin for AudioPlugin {
             .add_systems(Startup, setup)
             .add_systems(
                 Update,
-                (keys, cues, soundscape, play_queue, show_notice).chain(),
+                (keys, cues, bells, soundscape, play_queue, show_notice).chain(),
             );
     }
 }
@@ -692,6 +709,7 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
         Sfx::Crackle,
         Sfx::Thunder,
         Sfx::Door,
+        Sfx::Bell,
     ];
     let effects = all
         .into_iter()
@@ -796,6 +814,59 @@ fn keys(keyboard: Res<ButtonInput<KeyCode>>, sound: Option<ResMut<Sound>>) {
         };
         sound.notice = Some((text, 2.5));
     }
+}
+
+/// The chapel bell rings at dawn, noon and dusk (three strokes), heard from the chapel nearest the camera.
+fn bells(
+    time: Res<Time>,
+    session: Option<NonSend<Session>>,
+    camera: Option<Single<&Orbit>>,
+    sound: Option<ResMut<Sound>>,
+    mut last: Local<Option<f32>>,
+    mut strokes: Local<Vec<(f32, Vec3)>>,
+) {
+    let (Some(mut sound), Some(session), Some(camera)) = (sound, session, camera) else { return };
+    let dt = time.delta_secs().min(0.25);
+    let world = session.world();
+    let phase = crate::atmosphere::day_phase(world.tick(), 0.0);
+    let previous = last.replace(phase);
+    if let Some(previous) = previous
+        && [0.25f32, 0.5, 0.75].into_iter().any(|hour| crossed(previous, phase, hour))
+        && let Some(at) = nearest_chapel(&world, camera.centre())
+    {
+        for stroke in 0..3 {
+            strokes.push((stroke as f32 * 1.9, at));
+        }
+    }
+    for (wait, _) in strokes.iter_mut() {
+        *wait -= dt;
+    }
+    let ready: Vec<_> = strokes.iter().filter(|(wait, _)| *wait <= 0.0).map(|(_, at)| *at).collect();
+    strokes.retain(|(wait, _)| *wait > 0.0);
+    for at in ready {
+        sound.play_at(Sfx::Bell, at);
+    }
+}
+
+/// Whether the time of day passed `hour` between two frames (it wraps at 1).
+fn crossed(previous: f32, now: f32, hour: f32) -> bool {
+    if now >= previous {
+        previous < hour && hour <= now
+    } else {
+        previous < hour || hour <= now
+    }
+}
+
+/// The nearest finished chapel to `centre`, in scene coordinates, raised to the height of its belfry.
+fn nearest_chapel(world: &game_core::World, centre: Vec3) -> Option<Vec3> {
+    let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+    world
+        .buildings_flat()
+        .chunks_exact(10)
+        // kind 17 is the chapel; a finished building has no work left (b[6] is its construction state)
+        .filter(|b| b[0] as u8 == 17 && b[6] == 0.0)
+        .map(|b| Vec3::new(b[2] - origin.x, b[5] + 9.0, b[3] - origin.y))
+        .min_by(|a, b| a.distance_squared(centre).total_cmp(&b.distance_squared(centre)))
 }
 
 /// What happened in the game since the last frame, as sounds: news, buildings, battles, button presses.
@@ -1074,6 +1145,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_hours_are_crossed_once_even_over_midnight() {
+        assert!(crossed(0.24, 0.26, 0.25));
+        assert!(!crossed(0.26, 0.28, 0.25));
+        assert!(crossed(0.99, 0.01, 0.0));
+        assert!(!crossed(0.49, 0.49, 0.5));
+        assert!(crossed(0.499, 0.5, 0.5));
+    }
+
+    #[test]
     fn effects_are_audible_and_short() {
         for sfx in [
             Sfx::Click,
@@ -1082,6 +1162,7 @@ mod tests {
             Sfx::Bird,
             Sfx::Voice,
             Sfx::Place,
+            Sfx::Bell,
         ] {
             let source = render(sfx, 2);
             let bytes = &source.bytes;
