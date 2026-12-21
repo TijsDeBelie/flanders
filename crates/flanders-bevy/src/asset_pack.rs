@@ -12,7 +12,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Component, Path},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crate::{scene, update};
@@ -21,22 +21,105 @@ const RELEASE_TAG: &str = "assets";
 const ARCHIVE: &str = "flanders-assets.tar.gz";
 const MAX_ARCHIVE: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_DIGEST: u64 = 1024;
+/// Written into the asset folder after the downloader installs a pack: the SHA-256 of the
+/// archive that was installed. A folder without it was made by hand (a local bake) and is
+/// never replaced behind the user's back.
+const STAMP: &str = ".pack-sha256";
+/// How long the start-up freshness check waits for GitHub before it carries on offline.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 
-/// Downloads and unpacks the asset pack into `assets` when its model library is missing.
-pub(crate) fn ensure(assets: &Path) -> Result<(), String> {
-    if assets.join(scene::MODEL_LIBRARY).is_file() {
+/// What to do about the pack in the asset folder.
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    /// Nothing to do (up to date, or it cannot be told).
+    Keep,
+    /// Download the published pack.
+    Download,
+    /// The folder is not managed by the downloader and differs from the published pack.
+    Notify,
+}
+
+/// The decision, from what is installed and what is published. `latest` is `None` when
+/// GitHub could not be reached: the installed pack is then kept.
+fn decide(
+    library_present: bool,
+    stamp: Option<&str>,
+    latest: Option<&str>,
+    forced: bool,
+) -> Action {
+    if !library_present || forced {
+        return Action::Download;
+    }
+    match (stamp, latest) {
+        (_, None) => Action::Keep,
+        (Some(installed), Some(latest)) if installed.eq_ignore_ascii_case(latest) => Action::Keep,
+        (Some(_), Some(_)) => Action::Download,
+        (None, Some(_)) => Action::Notify,
+    }
+}
+
+/// Brings the asset folder up to date at start-up, before anything is loaded: downloads the
+/// pack when the model library is missing, when `forced` (`--update-assets`), or when the
+/// folder came from the downloader and a newer pack has been published. Setting
+/// `FLANDERS_NO_ASSET_UPDATE` skips the check. A check that cannot reach GitHub keeps what
+/// is installed.
+pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
+    let library = assets.join(scene::MODEL_LIBRARY).is_file();
+    let stamp = fs::read_to_string(assets.join(STAMP))
+        .ok()
+        .map(|text| text.trim().to_string());
+    let checking = library && !forced;
+    if checking && std::env::var_os("FLANDERS_NO_ASSET_UPDATE").is_some() {
         return Ok(());
     }
     let base = format!(
         "https://github.com/{}/releases/download/{RELEASE_TAG}",
         update::REPOSITORY
     );
-    println!(
-        "The building and tree library is missing: downloading the asset pack into {}",
-        assets.display()
-    );
     let client = update::client()?;
-    let expected = read_digest(&client, &format!("{base}/{ARCHIVE}.sha256"))?;
+    let digest_url = format!("{base}/{ARCHIVE}.sha256");
+    let latest = if library && !forced {
+        match read_digest(&client, &digest_url, Some(CHECK_TIMEOUT)) {
+            Ok(digest) => Some(digest),
+            Err(error) => {
+                println!("Could not check for a newer asset pack ({error}); using the installed one.");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    match decide(library, stamp.as_deref(), latest.as_deref(), forced) {
+        Action::Keep => return Ok(()),
+        Action::Notify => {
+            println!(
+                "The asset folder {} was not installed by the downloader, so it is left alone, \
+                 but a different asset pack is published. Run with --update-assets to replace it.",
+                assets.display()
+            );
+            return Ok(());
+        }
+        Action::Download => {}
+    }
+    if library {
+        println!("A newer asset pack is available: updating {}", assets.display());
+    }
+    install_published(&client, &base, assets, latest)
+}
+
+/// Downloads the published pack (checked against its digest `known`, or the one fetched now),
+/// unpacks it beside the asset folder and moves it in.
+fn install_published(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    assets: &Path,
+    known: Option<String>,
+) -> Result<(), String> {
+    println!("Downloading the asset pack into {}", assets.display());
+    let expected = match known {
+        Some(digest) => digest,
+        None => read_digest(client, &format!("{base}/{ARCHIVE}.sha256"), None)?,
+    };
 
     let parent = assets
         .parent()
@@ -45,8 +128,12 @@ pub(crate) fn ensure(assets: &Path) -> Result<(), String> {
     let staging = parent.join(".flanders-assets-download");
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
-    let result = download_and_unpack(&client, &format!("{base}/{ARCHIVE}"), &expected, &staging)
-        .and_then(|()| install(&staging.join("assets"), assets));
+    let result = download_and_unpack(client, &format!("{base}/{ARCHIVE}"), &expected, &staging)
+        .and_then(|()| install(&staging.join("assets"), assets))
+        .and_then(|()| {
+            fs::write(assets.join(STAMP), &expected)
+                .map_err(|error| format!("Cannot record the installed asset pack: {error}"))
+        });
     let _ = fs::remove_dir_all(&staging);
     result?;
     if !assets.join(scene::MODEL_LIBRARY).is_file() {
@@ -59,9 +146,13 @@ pub(crate) fn ensure(assets: &Path) -> Result<(), String> {
 fn get(
     client: &reqwest::blocking::Client,
     url: &str,
+    timeout: Option<Duration>,
 ) -> Result<reqwest::blocking::Response, String> {
-    let response = client
-        .get(url)
+    let mut request = client.get(url);
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
+    }
+    let response = request
         .send()
         .map_err(|error| format!("Could not reach GitHub to download the assets: {error}"))?;
     if response.status().as_u16() == 404 {
@@ -78,9 +169,13 @@ fn get(
     Ok(response)
 }
 
-fn read_digest(client: &reqwest::blocking::Client, url: &str) -> Result<String, String> {
+fn read_digest(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    timeout: Option<Duration>,
+) -> Result<String, String> {
     let mut text = String::new();
-    get(client, url)?
+    get(client, url, timeout)?
         .take(MAX_DIGEST)
         .read_to_string(&mut text)
         .map_err(|_| "The asset pack's digest was cut off.".to_string())?;
@@ -101,7 +196,7 @@ fn download_and_unpack(
     expected: &str,
     staging: &Path,
 ) -> Result<(), String> {
-    let mut response = get(client, url)?;
+    let mut response = get(client, url, None)?;
     let total = response.content_length().filter(|&length| length > 0);
     if total.is_some_and(|length| length > MAX_ARCHIVE) {
         return Err("The asset pack is larger than expected: ignored.".into());
@@ -230,6 +325,21 @@ fn install(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_installed_pack_is_compared_with_the_published_one() {
+        let (a, b) = ("aa", "bb");
+        // missing library or forced: always download
+        assert_eq!(decide(false, None, None, false), Action::Download);
+        assert_eq!(decide(true, Some(a), Some(a), true), Action::Download);
+        // offline: keep what is installed
+        assert_eq!(decide(true, Some(a), None, false), Action::Keep);
+        // managed folder: current is kept, outdated is replaced (case does not matter)
+        assert_eq!(decide(true, Some("AA"), Some(a), false), Action::Keep);
+        assert_eq!(decide(true, Some(a), Some(b), false), Action::Download);
+        // hand-made folder: never replaced silently
+        assert_eq!(decide(true, None, Some(b), false), Action::Notify);
+    }
 
     #[test]
     fn packs_unpack_only_their_assets_folder_and_install_the_library() {

@@ -547,11 +547,23 @@ fn check_at_start(mut updates: ResMut<Updates>) {
     }
 }
 
+/// A game left open checks again this often, so a long session still hears of a new version.
+const RECHECK_SECONDS: f32 = 6.0 * 3600.0;
+
 fn follow(
     mut updates: ResMut<Updates>,
     mut news: Option<ResMut<crate::news::News>>,
     session: Option<NonSend<crate::session::Session>>,
+    time: Res<Time>,
+    mut waited: Local<f32>,
 ) {
+    *waited += time.delta_secs();
+    if *waited >= RECHECK_SECONDS {
+        *waited = 0.0;
+        if updates.automatic {
+            updates.check();
+        }
+    }
     let Some(latest) = updates
         .progress
         .as_ref()
