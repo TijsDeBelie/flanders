@@ -252,6 +252,9 @@ pub(crate) enum Sfx {
     Thunder,
     Door,
     Bell,
+    Step,
+    StepSnow,
+    StepWet,
 }
 
 const VARIANTS: usize = 5;
@@ -439,6 +442,27 @@ fn render(sfx: Sfx, seed: u64) -> AudioSource {
                 s.tone(330.0 * ratio, ring, Wave::Sine, 0.2 * level, 0.0, None);
             }
             s.burst(0.04, 2400.0, 1.2, 0.1, 0.0, Filter::Band);
+        }
+        Sfx::Step => {
+            // a boot on firm ground: a dull thump and a little grit
+            let w = 1.0 + seed as f32 * 0.07;
+            s.tone(78.0 * w, 0.11, Wave::Sine, 0.2, 0.0, Some(48.0));
+            let grit = 900.0 + s.rand() * 500.0;
+            s.burst(0.07, grit, 0.9, 0.05, 0.0, Filter::Band);
+        }
+        Sfx::StepSnow => {
+            // snow squeaks and crunches: longer, higher, grainier
+            s.tone(70.0, 0.1, Wave::Sine, 0.1, 0.0, Some(45.0));
+            let squeak = 3200.0 + s.rand() * 900.0;
+            s.burst(0.16, squeak, 1.4, 0.07, 0.0, Filter::Band);
+            s.burst(0.09, 1700.0, 1.1, 0.05, 0.02, Filter::Band);
+        }
+        Sfx::StepWet => {
+            // mud and puddles: a suck and a slap
+            s.tone(62.0, 0.14, Wave::Sine, 0.16, 0.0, Some(40.0));
+            let suck = 520.0 + s.rand() * 300.0;
+            s.burst(0.19, suck, 0.7, 0.09, 0.0, Filter::Low);
+            s.burst(0.05, 2400.0, 1.2, 0.03, 0.06, Filter::Band);
         }
         Sfx::Door => {
             s.burst(0.31, 220.0, 0.9, 0.12, 0.0, Filter::Band);
@@ -673,7 +697,7 @@ impl Plugin for AudioPlugin {
             .add_systems(Startup, setup)
             .add_systems(
                 Update,
-                (keys, cues, bells, soundscape, play_queue, show_notice).chain(),
+                (keys, cues, bells, footsteps, soundscape, play_queue, show_notice).chain(),
             );
     }
 }
@@ -710,6 +734,9 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
         Sfx::Thunder,
         Sfx::Door,
         Sfx::Bell,
+        Sfx::Step,
+        Sfx::StepSnow,
+        Sfx::StepWet,
     ];
     let effects = all
         .into_iter()
@@ -725,6 +752,9 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
                     | Sfx::Gurgle
                     | Sfx::Drip
                     | Sfx::Crackle
+                    | Sfx::Step
+                    | Sfx::StepSnow
+                    | Sfx::StepWet
             ) {
                 VARIANTS
             } else {
@@ -847,6 +877,47 @@ fn bells(
         sound.play_at(Sfx::Bell, at);
     }
 }
+
+/// A step every 0.8 m the walker covers on foot: dull on firm ground, a crunch in snow, a squelch in rain.
+fn footsteps(
+    session: Option<NonSend<Session>>,
+    close: Res<crate::close_camera::CloseCamera>,
+    camera: Option<Single<&Transform, With<Camera3d>>>,
+    sound: Option<ResMut<Sound>>,
+    mut state: Local<(Option<Vec2>, f32)>,
+) {
+    let (Some(mut sound), Some(camera)) = (sound, camera) else { return };
+    let here = Vec2::new(camera.translation.x, camera.translation.z);
+    let previous = state.0.replace(here);
+    if !close.active() {
+        state.1 = 0.0;
+        return;
+    }
+    let Some(previous) = previous else { return };
+    let moved = here.distance(previous);
+    // a jump (the view was switched, a teleport) is not walking
+    if moved > 3.0 {
+        state.1 = 0.0;
+        return;
+    }
+    state.1 += moved;
+    if state.1 < STRIDE {
+        return;
+    }
+    state.1 -= STRIDE;
+    let tick = session.map_or(0, |session| session.world().tick());
+    let sfx = if crate::atmosphere::snow(tick) > 0.4 {
+        Sfx::StepSnow
+    } else if crate::atmosphere::rain(tick) > 0.5 {
+        Sfx::StepWet
+    } else {
+        Sfx::Step
+    };
+    sound.play(sfx);
+}
+
+/// Metres between footsteps.
+const STRIDE: f32 = 0.8;
 
 /// Whether the time of day passed `hour` between two frames (it wraps at 1).
 fn crossed(previous: f32, now: f32, hour: f32) -> bool {
@@ -1163,6 +1234,9 @@ mod tests {
             Sfx::Voice,
             Sfx::Place,
             Sfx::Bell,
+            Sfx::Step,
+            Sfx::StepSnow,
+            Sfx::StepWet,
         ] {
             let source = render(sfx, 2);
             let bytes = &source.bytes;
