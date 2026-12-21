@@ -1,0 +1,31 @@
+// Writes and signs the manifest of the asset pack (assets.json and assets.json.sig).
+//
+// Usage: node web/tools/bevy-assets-manifest.mjs ARCHIVE OUTPUT_DIRECTORY
+//   FLANDERS_UPDATE_KEY: the Ed25519 private key (PKCS#8 PEM) that also signs game updates.
+//
+// The game checks the signature with its embedded public key before it replaces an installed
+// pack, and takes the expected SHA-256 only from this manifest. The signature covers
+// SIGNED_PREFIX + the manifest's bytes (asset_pack.rs), a prefix no other signed file uses.
+import { createHash, createPrivateKey, sign } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const SIGNED_PREFIX = 'flanders-assets-v1\n';
+const [archive, directory, ...extra] = process.argv.slice(2);
+if (!archive || !directory || extra.length) {
+  console.error('Usage: node web/tools/bevy-assets-manifest.mjs ARCHIVE OUTPUT_DIRECTORY');
+  process.exit(1);
+}
+const pem = process.env.FLANDERS_UPDATE_KEY;
+if (!pem) {
+  console.error('Set FLANDERS_UPDATE_KEY to the update signing key.');
+  process.exit(1);
+}
+const bytes = await readFile(archive);
+const manifest = Buffer.from(
+  JSON.stringify({ sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }, null, 2) + '\n',
+);
+const signature = sign(null, Buffer.concat([Buffer.from(SIGNED_PREFIX), manifest]), createPrivateKey(pem)).toString('base64url');
+await writeFile(join(directory, 'assets.json'), manifest);
+await writeFile(join(directory, 'assets.json.sig'), signature + '\n');
+console.log(manifest.toString());

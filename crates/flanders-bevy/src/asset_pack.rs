@@ -25,6 +25,9 @@ const MAX_DIGEST: u64 = 1024;
 /// archive that was installed. A folder without it was made by hand (a local bake) and is
 /// never replaced behind the user's back.
 const STAMP: &str = ".pack-sha256";
+/// What the asset manifest's signature covers before its bytes.
+const SIGNED_PREFIX: &[u8] = b"flanders-assets-v1\n";
+const MAX_MANIFEST: u64 = 16 * 1024;
 /// How long the start-up freshness check waits for GitHub before it carries on offline.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -37,6 +40,41 @@ enum Action {
     Download,
     /// The folder is not managed by the downloader and differs from the published pack.
     Notify,
+}
+
+#[derive(serde::Deserialize)]
+struct AssetManifest {
+    sha256: String,
+}
+
+/// The published pack's digest from the signed manifest (`assets.json` + `assets.json.sig`),
+/// or `Ok(None)` when this build has no update key to check it with.
+fn signed_digest(
+    client: &reqwest::blocking::Client,
+    base: &str,
+) -> Result<Option<String>, String> {
+    let Some(key) = update::public_key() else {
+        return Ok(None);
+    };
+    let read = |name: &str| -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        get(client, &format!("{base}/{name}"), Some(CHECK_TIMEOUT))?
+            .take(MAX_MANIFEST)
+            .read_to_end(&mut bytes)
+            .map_err(|_| format!("{name} was cut off."))?;
+        Ok(bytes)
+    };
+    let manifest = read("assets.json")?;
+    let signature = String::from_utf8(read("assets.json.sig")?)
+        .map_err(|_| "The asset signature is damaged.".to_string())?;
+    update::verify_signed(&key, SIGNED_PREFIX, &manifest, &signature)?;
+    let parsed: AssetManifest = serde_json::from_slice(&manifest)
+        .map_err(|_| "The asset manifest is damaged.".to_string())?;
+    let digest = parsed.sha256.to_ascii_lowercase();
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("The asset manifest's digest is not usable.".into());
+    }
+    Ok(Some(digest))
 }
 
 /// The decision, from what is installed and what is published. `latest` is `None` when
@@ -78,8 +116,9 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
     {
         return Ok(());
     }
-    // Replacing an installed pack unattended needs a signed manifest; until then it is opt-in.
-    let replace = std::env::var_os("FLANDERS_AUTO_ASSET_UPDATE").is_some();
+    // Replacing an installed pack unattended needs a signed manifest (release builds); a
+    // build without the update key only announces a newer pack unless asked.
+    let mut replace = std::env::var_os("FLANDERS_AUTO_ASSET_UPDATE").is_some();
     let base = format!(
         "https://github.com/{}/releases/download/{RELEASE_TAG}",
         update::REPOSITORY
@@ -87,7 +126,15 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
     let client = update::client()?;
     let digest_url = format!("{base}/{ARCHIVE}.sha256");
     let latest = if library && !forced {
-        match read_digest(&client, &digest_url, Some(CHECK_TIMEOUT)) {
+        let found = match signed_digest(&client, &base) {
+            Ok(Some(digest)) => {
+                replace = true;
+                Ok(digest)
+            }
+            Ok(None) => read_digest(&client, &digest_url, Some(CHECK_TIMEOUT)),
+            Err(error) => Err(error),
+        };
+        match found {
             Ok(digest) => Some(digest),
             Err(error) => {
                 println!("Could not check for a newer asset pack ({error}); using the installed one.");
@@ -333,6 +380,27 @@ fn install(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_asset_manifest_signature_is_bound_to_its_own_prefix() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use ring::{rand::SystemRandom, signature::{Ed25519KeyPair, KeyPair}};
+        let pair = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref(),
+        )
+        .unwrap();
+        let manifest = br#"{"sha256":"00","size":1}"#;
+        let sign = |prefix: &[u8]| {
+            let mut signed = prefix.to_vec();
+            signed.extend_from_slice(manifest);
+            URL_SAFE_NO_PAD.encode(pair.sign(&signed).as_ref())
+        };
+        let key = pair.public_key().as_ref();
+        assert!(update::verify_signed(key, SIGNED_PREFIX, manifest, &sign(SIGNED_PREFIX)).is_ok());
+        // a game-update signature must not vouch for an asset pack, nor the reverse
+        assert!(update::verify_signed(key, SIGNED_PREFIX, manifest, &sign(update::SIGNED_PREFIX)).is_err());
+        assert!(update::verify_signed(key, SIGNED_PREFIX, b"{}", &sign(SIGNED_PREFIX)).is_err());
+    }
 
     #[test]
     fn the_installed_pack_is_compared_with_the_published_one() {
