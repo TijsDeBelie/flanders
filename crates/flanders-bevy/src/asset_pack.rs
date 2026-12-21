@@ -156,12 +156,15 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
         Err(error) => return Err(error),
     };
     if let Some(latest) = &latest
-        && checking
         && stamp.as_deref().is_some_and(|installed| !installed.eq_ignore_ascii_case(&latest.digest))
         && is_rollback(installed_version, latest)
     {
-        println!("The published asset pack is not newer than the installed one: kept.");
-        return Ok(());
+        // Every path refuses it, a forced update too; the same digest (a repair) is fine.
+        if checking {
+            println!("The published asset pack is not newer than the installed one: kept.");
+            return Ok(());
+        }
+        return Err("The published asset pack is older than the installed one: refused.".into());
     }
     // Replacing an installed pack unattended needs a verified signed manifest; a build
     // without the update key only announces a newer pack unless asked.
@@ -189,7 +192,7 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
         println!("A newer asset pack is available: updating {}", assets.display());
     }
     let latest = latest.ok_or("The published asset pack could not be read.")?;
-    install_published(&client, &base, assets, latest)
+    install_published(&client, &base, assets, latest, installed_version)
 }
 
 /// Downloads the published pack (checked against its published digest),
@@ -199,6 +202,7 @@ fn install_published(
     base: &str,
     assets: &Path,
     latest: Published,
+    installed_version: Option<u64>,
 ) -> Result<(), String> {
     println!("Downloading the asset pack into {}", assets.display());
     let expected = latest.digest;
@@ -213,7 +217,8 @@ fn install_published(
     let result = download_and_unpack(client, &format!("{base}/{ARCHIVE}"), &expected, &staging)
         .and_then(|()| install(&staging.join("assets"), assets))
         .and_then(|()| {
-            let stamp = match latest.version {
+            // keep the highest version ever installed, so a repair cannot lower the bar
+            let stamp = match latest.version.max(installed_version) {
                 Some(version) => format!("{expected}\n{version}\n"),
                 None => format!("{expected}\n"),
             };
