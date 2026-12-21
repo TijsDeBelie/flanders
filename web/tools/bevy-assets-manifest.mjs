@@ -23,8 +23,10 @@ if (!pem) {
 }
 // One scale only: the workflow run number, which grows with every publish. No fallback to
 // another scale, which could move the version backwards past what games already hold.
-const version = Number(process.env.ASSETS_VERSION);
-if (!Number.isSafeInteger(version) || version <= 0) {
+// The offset keeps it above any timestamp (seconds since 1970) an earlier signer may have used.
+const run = Number(process.env.ASSETS_VERSION);
+const version = 2_000_000_000 + run;
+if (!Number.isSafeInteger(run) || run <= 0) {
   console.error('Set ASSETS_VERSION to the positive workflow run number.');
   process.exit(1);
 }
