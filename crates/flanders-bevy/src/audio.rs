@@ -470,6 +470,7 @@ pub(crate) struct ClickSound;
 struct AudioSettings {
     muted: bool,
     volume: Option<f32>,
+    music: Option<f32>,
 }
 
 /// What the camera hears (soundscape.ts `Ambience`).
@@ -546,6 +547,7 @@ pub(crate) struct Sound {
     muted: bool,
     backgrounded: bool,
     volume: f32,
+    music: f32,
     path: Option<PathBuf>,
     pick: Random,
     clocks: [f32; 10],
@@ -591,6 +593,15 @@ impl Sound {
         self.volume
     }
 
+    pub(crate) fn music_volume(&self) -> f32 {
+        self.music
+    }
+
+    pub(crate) fn set_music_volume(&mut self, volume: f32) {
+        self.music = volume.clamp(0.0, 1.0);
+        self.save();
+    }
+
     pub(crate) fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
         self.save();
@@ -599,6 +610,16 @@ impl Sound {
     /// Silences the game while its window is in the background (the Sound setting asks for it).
     pub(crate) fn set_backgrounded(&mut self, backgrounded: bool) {
         self.backgrounded = backgrounded;
+    }
+
+    /// What the music needs: the overall level (zero when muted or in the background) and the state of the day and the fight.
+    pub(crate) fn listening(&self) -> crate::music::Listening {
+        crate::music::Listening {
+            level: self.level() * self.music * 2.0,
+            night: self.ambience.night,
+            rain: self.ambience.rain,
+            battle: self.battle,
+        }
     }
 
     fn level(&self) -> f32 {
@@ -614,6 +635,7 @@ impl Sound {
         let settings = AudioSettings {
             muted: self.muted,
             volume: Some(self.volume),
+            music: Some(self.music),
         };
         if let (Some(parent), Ok(bytes)) = (path.parent(), serde_json::to_vec(&settings)) {
             let _ = std::fs::create_dir_all(parent)
@@ -729,6 +751,7 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
         muted: settings.muted || start.0,
         backgrounded: false,
         volume: settings.volume.unwrap_or(0.7).clamp(0.0, 1.0),
+        music: settings.music.unwrap_or(0.6).clamp(0.0, 1.0),
         path,
         pick: Random(0x5EED_0F_50_u64),
         clocks: [1.0, 6.0, 1.0, 2.0, 3.0, 0.5, 20.0, 0.5, 0.2, 2.0],
