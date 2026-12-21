@@ -130,6 +130,7 @@ struct Options {
     placeholder_art: bool,
     inspect: bool,
     live: bool,
+    update_assets: bool,
     trace_replay: bool,
     quality: Option<graphics::Quality>,
     no_camera_smoothing: bool,
@@ -205,6 +206,7 @@ impl Options {
                 "--full-building-detail" => options.full_building_detail = true,
                 "--placeholder-art" => options.placeholder_art = true,
                 "--live" => options.live = true,
+                "--update-assets" => options.update_assets = true,
                 "--trace-replay" => options.trace_replay = true,
                 "--graphics" => {
                     let name = args
@@ -590,7 +592,7 @@ fn run() -> Result<(), String> {
              flanders-bevy --watch-replay PATH\n\
              flanders-bevy --test-hall\n\
              flanders-bevy --convert-browser-replay PATH [--backup-key KEY]\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|intro|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|intro|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              Fixed benchmark shots: --still [--focus-offset X Z]\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
@@ -653,7 +655,7 @@ fn run() -> Result<(), String> {
     }
     let needs_models = (options.live || options.test_hall) && !options.inspect && !options.placeholder_art;
     let mut fetch_error = None;
-    if needs_models && let Err(error) = asset_pack::ensure(&assets) {
+    if needs_models && let Err(error) = asset_pack::ensure(&assets, options.update_assets) {
         fetch_error = Some(error);
     }
     let use_models = assets.join(scene::MODEL_LIBRARY).is_file();

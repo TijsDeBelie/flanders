@@ -12,7 +12,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Component, Path},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crate::{scene, update};
@@ -21,22 +21,204 @@ const RELEASE_TAG: &str = "assets";
 const ARCHIVE: &str = "flanders-assets.tar.gz";
 const MAX_ARCHIVE: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_DIGEST: u64 = 1024;
+/// Written into the asset folder after the downloader installs a pack: the SHA-256 of the
+/// archive that was installed. A folder without it was made by hand (a local bake) and is
+/// never replaced behind the user's back.
+const STAMP: &str = ".pack-sha256";
+/// What the asset manifest's signature covers before its bytes.
+const SIGNED_PREFIX: &[u8] = b"flanders-assets-v1\n";
+const MAX_MANIFEST: u64 = 16 * 1024;
+/// How long the start-up freshness check waits for GitHub before it carries on offline.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 
-/// Downloads and unpacks the asset pack into `assets` when its model library is missing.
-pub(crate) fn ensure(assets: &Path) -> Result<(), String> {
-    if assets.join(scene::MODEL_LIBRARY).is_file() {
+/// What to do about the pack in the asset folder.
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    /// Nothing to do (up to date, or it cannot be told).
+    Keep,
+    /// Download the published pack.
+    Download,
+    /// The folder is not managed by the downloader and differs from the published pack.
+    Notify,
+}
+
+#[derive(serde::Deserialize)]
+struct AssetManifest {
+    sha256: String,
+    /// Build time in seconds: it only ever grows, so an old pack cannot be replayed.
+    version: u64,
+}
+
+/// What is published: its digest and, from a signed manifest, its version.
+struct Published {
+    digest: String,
+    version: Option<u64>,
+    signed: bool,
+}
+
+/// The published pack. A build with the update key believes only the signed manifest
+/// (`assets.json` + `assets.json.sig`) and fails when it is missing or wrong; a build without
+/// one falls back to the unsigned digest, which may be announced but never installed unasked.
+fn published(client: &reqwest::blocking::Client, base: &str) -> Result<Published, String> {
+    let Some(key) = update::public_key() else {
+        return Ok(Published {
+            digest: read_digest(client, &format!("{base}/{ARCHIVE}.sha256"), Some(CHECK_TIMEOUT))?,
+            version: None,
+            signed: false,
+        });
+    };
+    let read = |name: &str| -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        get(client, &format!("{base}/{name}"), Some(CHECK_TIMEOUT))?
+            .take(MAX_MANIFEST)
+            .read_to_end(&mut bytes)
+            .map_err(|_| format!("{name} was cut off."))?;
+        Ok(bytes)
+    };
+    let manifest = read("assets.json")?;
+    let signature = String::from_utf8(read("assets.json.sig")?)
+        .map_err(|_| "The asset signature is damaged.".to_string())?;
+    update::verify_signed(&key, SIGNED_PREFIX, &manifest, &signature)?;
+    let parsed: AssetManifest = serde_json::from_slice(&manifest)
+        .map_err(|_| "The asset manifest is damaged.".to_string())?;
+    let digest = parsed.sha256.to_ascii_lowercase();
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("The asset manifest's digest is not usable.".into());
+    }
+    Ok(Published { digest, version: Some(parsed.version), signed: true })
+}
+
+/// What the stamp records about the installed pack.
+#[derive(Default, Clone, Copy)]
+struct Installed {
+    /// The highest signed version ever installed: the rollback floor.
+    floor: Option<u64>,
+    /// Whether the pack in the folder itself came from a verified signed manifest.
+    signed: bool,
+}
+
+/// The installed pack's stamp: its digest, then the floor, then `signed` or `unsigned`.
+fn read_stamp(assets: &Path) -> (Option<String>, Installed) {
+    let text = fs::read_to_string(assets.join(STAMP)).unwrap_or_default();
+    let mut lines = text.lines();
+    let digest = lines.next().map(|line| line.trim().to_string()).filter(|line| !line.is_empty());
+    let floor = lines.next().and_then(|line| line.trim().parse().ok());
+    let signed = lines.next().is_some_and(|line| line.trim() == "signed");
+    (digest, Installed { floor, signed })
+}
+
+/// A signed pack older than the floor is a replay, and so is one as old as the floor when
+/// the installed pack is itself that signed version (an unsigned pack may be replaced by the
+/// signed one at the floor).
+fn is_rollback(installed: Installed, published: &Published) -> bool {
+    match (installed.floor, published.version) {
+        (Some(floor), Some(version)) => version < floor || (version == floor && installed.signed),
+        _ => false,
+    }
+}
+
+/// The decision, from what is installed and what is published. `latest` is `None` when
+/// GitHub could not be reached: the installed pack is then kept.
+fn decide(
+    library_present: bool,
+    stamp: Option<&str>,
+    latest: Option<&str>,
+    forced: bool,
+    replace: bool,
+) -> Action {
+    if !library_present || forced {
+        return Action::Download;
+    }
+    match (stamp, latest) {
+        (_, None) => Action::Keep,
+        (Some(installed), Some(latest)) if installed.eq_ignore_ascii_case(latest) => Action::Keep,
+        (Some(_), Some(_)) if replace => Action::Download,
+        // The published digest is not signed yet (see docs/realism-plan.md, 11.10), so a
+        // newer pack is announced but only installed when the player asks for it.
+        (Some(_), Some(_)) | (None, Some(_)) => Action::Notify,
+    }
+}
+
+/// Brings the asset folder up to date at start-up, before anything is loaded: downloads the
+/// pack when the model library is missing, when `forced` (`--update-assets`), or when the
+/// folder came from the downloader and a newer pack has been published. Setting
+/// `FLANDERS_NO_ASSET_UPDATE` skips the check. A check that cannot reach GitHub keeps what
+/// is installed.
+pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
+    let library = assets.join(scene::MODEL_LIBRARY).is_file();
+    let (stamp, installed) = read_stamp(assets);
+    let checking = library && !forced;
+    if checking
+        && (std::env::var_os("FLANDERS_NO_ASSET_UPDATE").is_some()
+            || std::env::var_os("FLANDERS_NO_UPDATE").is_some())
+    {
         return Ok(());
     }
     let base = format!(
         "https://github.com/{}/releases/download/{RELEASE_TAG}",
         update::REPOSITORY
     );
-    println!(
-        "The building and tree library is missing: downloading the asset pack into {}",
-        assets.display()
-    );
     let client = update::client()?;
-    let expected = read_digest(&client, &format!("{base}/{ARCHIVE}.sha256"))?;
+    // One way to learn what is published, for the check, a first install and a forced update.
+    let latest = match published(&client, &base) {
+        Ok(latest) => Some(latest),
+        Err(error) if checking => {
+            println!("Could not check for a newer asset pack ({error}); using the installed one.");
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(latest) = &latest
+        && stamp.as_deref().is_some_and(|installed| !installed.eq_ignore_ascii_case(&latest.digest))
+        && is_rollback(installed, latest)
+    {
+        // Every path refuses it, a forced update too; the same digest (a repair) is fine.
+        if checking {
+            println!("The published asset pack is not newer than the installed one: kept.");
+            return Ok(());
+        }
+        return Err("The published asset pack is older than the installed one: refused.".into());
+    }
+    // Replacing an installed pack unattended needs a verified signed manifest; a build
+    // without the update key only announces a newer pack unless asked.
+    let replace = latest.as_ref().is_some_and(|latest| latest.signed)
+        || std::env::var_os("FLANDERS_AUTO_ASSET_UPDATE").is_some();
+    match decide(
+        library,
+        stamp.as_deref(),
+        latest.as_ref().map(|latest| latest.digest.as_str()),
+        forced,
+        replace,
+    ) {
+        Action::Keep => return Ok(()),
+        Action::Notify => {
+            println!(
+                "A different asset pack than the one in {} is published. It is not replaced \
+                 automatically: run with --update-assets to install it.",
+                assets.display()
+            );
+            return Ok(());
+        }
+        Action::Download => {}
+    }
+    if library {
+        println!("A newer asset pack is available: updating {}", assets.display());
+    }
+    let latest = latest.ok_or("The published asset pack could not be read.")?;
+    install_published(&client, &base, assets, latest, installed)
+}
+
+/// Downloads the published pack (checked against its published digest),
+/// unpacks it beside the asset folder and moves it in.
+fn install_published(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    assets: &Path,
+    latest: Published,
+    installed: Installed,
+) -> Result<(), String> {
+    println!("Downloading the asset pack into {}", assets.display());
+    let expected = latest.digest;
 
     let parent = assets
         .parent()
@@ -45,8 +227,19 @@ pub(crate) fn ensure(assets: &Path) -> Result<(), String> {
     let staging = parent.join(".flanders-assets-download");
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
-    let result = download_and_unpack(&client, &format!("{base}/{ARCHIVE}"), &expected, &staging)
-        .and_then(|()| install(&staging.join("assets"), assets));
+    let result = download_and_unpack(client, &format!("{base}/{ARCHIVE}"), &expected, &staging)
+        .and_then(|()| install(&staging.join("assets"), assets))
+        .and_then(|()| {
+            // keep the highest version ever installed, so a repair cannot lower the bar
+            let floor = latest.version.max(installed.floor);
+            let provenance = if latest.signed { "signed" } else { "unsigned" };
+            let stamp = match floor {
+                Some(floor) => format!("{expected}\n{floor}\n{provenance}\n"),
+                None => format!("{expected}\n\n{provenance}\n"),
+            };
+            fs::write(assets.join(STAMP), stamp)
+                .map_err(|error| format!("Cannot record the installed asset pack: {error}"))
+        });
     let _ = fs::remove_dir_all(&staging);
     result?;
     if !assets.join(scene::MODEL_LIBRARY).is_file() {
@@ -59,9 +252,13 @@ pub(crate) fn ensure(assets: &Path) -> Result<(), String> {
 fn get(
     client: &reqwest::blocking::Client,
     url: &str,
+    timeout: Option<Duration>,
 ) -> Result<reqwest::blocking::Response, String> {
-    let response = client
-        .get(url)
+    let mut request = client.get(url);
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
+    }
+    let response = request
         .send()
         .map_err(|error| format!("Could not reach GitHub to download the assets: {error}"))?;
     if response.status().as_u16() == 404 {
@@ -78,9 +275,13 @@ fn get(
     Ok(response)
 }
 
-fn read_digest(client: &reqwest::blocking::Client, url: &str) -> Result<String, String> {
+fn read_digest(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    timeout: Option<Duration>,
+) -> Result<String, String> {
     let mut text = String::new();
-    get(client, url)?
+    get(client, url, timeout)?
         .take(MAX_DIGEST)
         .read_to_string(&mut text)
         .map_err(|_| "The asset pack's digest was cut off.".to_string())?;
@@ -101,7 +302,7 @@ fn download_and_unpack(
     expected: &str,
     staging: &Path,
 ) -> Result<(), String> {
-    let mut response = get(client, url)?;
+    let mut response = get(client, url, None)?;
     let total = response.content_length().filter(|&length| length > 0);
     if total.is_some_and(|length| length > MAX_ARCHIVE) {
         return Err("The asset pack is larger than expected: ignored.".into());
@@ -230,6 +431,59 @@ fn install(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_asset_manifest_signature_is_bound_to_its_own_prefix() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use ring::{rand::SystemRandom, signature::{Ed25519KeyPair, KeyPair}};
+        let pair = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref(),
+        )
+        .unwrap();
+        let manifest = br#"{"sha256":"00","size":1}"#;
+        let sign = |prefix: &[u8]| {
+            let mut signed = prefix.to_vec();
+            signed.extend_from_slice(manifest);
+            URL_SAFE_NO_PAD.encode(pair.sign(&signed).as_ref())
+        };
+        let key = pair.public_key().as_ref();
+        assert!(update::verify_signed(key, SIGNED_PREFIX, manifest, &sign(SIGNED_PREFIX)).is_ok());
+        // a game-update signature must not vouch for an asset pack, nor the reverse
+        assert!(update::verify_signed(key, SIGNED_PREFIX, manifest, &sign(update::SIGNED_PREFIX)).is_err());
+        assert!(update::verify_signed(key, SIGNED_PREFIX, b"{}", &sign(SIGNED_PREFIX)).is_err());
+    }
+
+    #[test]
+    fn an_older_signed_pack_is_a_rollback() {
+        let pack = |version| Published { digest: String::new(), version, signed: true };
+        let signed = Installed { floor: Some(10), signed: true };
+        let unsigned = Installed { floor: Some(10), signed: false };
+        assert!(is_rollback(signed, &pack(Some(10))));
+        assert!(is_rollback(signed, &pack(Some(9))));
+        assert!(!is_rollback(signed, &pack(Some(11))));
+        assert!(!is_rollback(Installed::default(), &pack(Some(1))));
+        assert!(!is_rollback(signed, &pack(None)));
+        // an unsigned pack over the floor can be replaced by the signed one at the floor
+        assert!(!is_rollback(unsigned, &pack(Some(10))));
+        assert!(is_rollback(unsigned, &pack(Some(9))));
+    }
+
+    #[test]
+    fn the_installed_pack_is_compared_with_the_published_one() {
+        let (a, b) = ("aa", "bb");
+        // missing library or forced: always download
+        assert_eq!(decide(false, None, None, false, false), Action::Download);
+        assert_eq!(decide(true, Some(a), Some(a), true, false), Action::Download);
+        // offline: keep what is installed
+        assert_eq!(decide(true, Some(a), None, false, true), Action::Keep);
+        // current is kept (case does not matter)
+        assert_eq!(decide(true, Some("AA"), Some(a), false, true), Action::Keep);
+        // outdated: announced, replaced only on request
+        assert_eq!(decide(true, Some(a), Some(b), false, false), Action::Notify);
+        assert_eq!(decide(true, Some(a), Some(b), false, true), Action::Download);
+        // hand-made folder: never replaced silently
+        assert_eq!(decide(true, None, Some(b), false, true), Action::Notify);
+    }
 
     #[test]
     fn packs_unpack_only_their_assets_folder_and_install_the_library() {

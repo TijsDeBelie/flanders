@@ -14,6 +14,24 @@ use crate::{atmosphere, camera::Orbit, scene::WorldScene, session::Session};
 const FLOCKS: usize = 4;
 const MAX_PER: usize = 10;
 const RANGE: f32 = 260.0;
+/// A flock never flies closer than this above the ground beneath it (only matters over mountains).
+const CLEARANCE: f32 = 20.0;
+/// How slowly a flock climbs over high ground, in seconds: it never follows every dip and bump.
+const CLIMB_SECONDS: f32 = 5.0;
+
+/// The altitude a flock flies at: its own height above the village ground (`datum`), lifted
+/// only when the ground ahead gets within `CLEARANCE` of it, and eased so that it does not
+/// follow the terrain. Valleys never pull it down.
+fn cruise_altitude(datum: f32, height: f32, ground: Option<f32>, current: f32, dt: f32) -> f32 {
+    let wanted = (datum + height).max(ground.map_or(f32::MIN, |g| g + CLEARANCE));
+    if wanted >= current {
+        current + (wanted - current) * (1.0 - (-dt / CLIMB_SECONDS).exp())
+    } else {
+        // coming down again after a ridge: just as gently, but never below the cruise height
+        (current + (wanted - current) * (1.0 - (-dt / (CLIMB_SECONDS * 2.0)).exp()))
+            .max(datum + height)
+    }
+}
 
 pub(crate) struct BirdsPlugin;
 
@@ -31,6 +49,8 @@ struct Flock {
     count: usize,
     gull: bool,
     seed: f32,
+    /// Current flying altitude (world y of the flock), see `cruise_altitude`.
+    altitude: f32,
 }
 
 #[derive(Resource)]
@@ -52,7 +72,7 @@ impl Sky {
 
     /// A flock coming in from the edge of the range, heading across it (a little to one side
     /// of the centre); gulls where it comes in over water.
-    fn spawn(&mut self, centre: Vec2, wet: &dyn Fn(Vec2) -> bool) -> Flock {
+    fn spawn(&mut self, centre: Vec2, datum: f32, wet: &dyn Fn(Vec2) -> bool) -> Flock {
         let a = self.random() * std::f32::consts::TAU;
         let at = centre + Vec2::from_angle(a) * RANGE;
         let h = a + std::f32::consts::PI + (self.random() - 0.5);
@@ -76,6 +96,7 @@ impl Sky {
             count: count.min(MAX_PER),
             gull,
             seed: self.random() * 100.0,
+            altitude: datum + height,
         }
     }
 }
@@ -188,6 +209,9 @@ fn fly(
         return;
     };
     let ground = scene.ground();
+    // one constant altitude reference per village: birds fly at the same height whatever the
+    // land below them does
+    let datum = scene.centre_height();
     let centre = orbit.centre().xz();
     let night = atmosphere::sun_at(atmosphere::day_phase(session.world().tick(), 0.0)).night;
     // the birds roost after dusk
@@ -200,7 +224,7 @@ fn fly(
     let wet = |at: Vec2| ground.height(at).is_some_and(|h| h < 0.0);
     if sky.flocks.is_empty() {
         for _ in 0..FLOCKS {
-            let mut flock = sky.spawn(centre, &wet);
+            let mut flock = sky.spawn(centre, datum, &wet);
             let back = sky.random() * RANGE * 1.6;
             flock.at += flock.heading * back;
             sky.flocks.push(flock);
@@ -211,10 +235,17 @@ fn fly(
     for k in 0..FLOCKS {
         let flock = &mut sky.flocks[k];
         flock.at += flock.heading * flock.speed * dt;
+        flock.altitude = cruise_altitude(
+            datum,
+            flock.height,
+            ground.height(flock.at),
+            flock.altitude,
+            dt,
+        );
         let away = flock.at - centre;
         // gone far past the view: start again from another side
         if away.length() > RANGE * 1.15 && away.dot(flock.heading) > 0.0 {
-            let next = sky.spawn(centre, &wet);
+            let next = sky.spawn(centre, datum, &wet);
             sky.flocks[k] = next;
         }
     }
@@ -241,9 +272,9 @@ fn fly(
         let out = side * row * 1.9 + (w * 0.8).cos() * 0.4;
         let sideways = Vec2::new(flock.heading.y, -flock.heading.x);
         let at = flock.at - flock.heading * back + sideways * out;
-        let floor = ground.height(flock.at).unwrap_or(0.0).max(0.0);
-        let y =
-            floor + flock.height + (w * 1.3).sin() * 0.6 + if flock.gull { 0.0 } else { row * 0.3 };
+        let y = flock.altitude
+            + (w * 1.3).sin() * 0.6
+            + if flock.gull { 0.0 } else { row * 0.3 };
         let yaw = flock.heading.x.atan2(flock.heading.y);
         *transform = Transform::from_xyz(at.x, y, at.y)
             .with_rotation(Quat::from_euler(
@@ -270,5 +301,51 @@ fn fly(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fly a flock across terrain of the given heights, one sample per second.
+    fn fly_over(heights: &[f32]) -> Vec<f32> {
+        let (datum, height) = (6.0, 40.0);
+        let mut altitude = datum + height;
+        heights
+            .iter()
+            .map(|&ground| {
+                altitude = cruise_altitude(datum, height, Some(ground), altitude, 1.0);
+                altitude
+            })
+            .collect()
+    }
+
+    #[test]
+    fn valleys_and_low_land_do_not_lower_the_flock() {
+        // sea level, a valley, then flat land: still the village datum + height
+        for altitude in fly_over(&[0.0, -5.0, -5.0, 2.0, 6.0, 0.0]) {
+            assert!((altitude - 46.0).abs() < 1e-4, "{altitude}");
+        }
+    }
+
+    #[test]
+    fn unknown_ground_keeps_the_altitude() {
+        let altitude = cruise_altitude(6.0, 40.0, None, 46.0, 0.016);
+        assert!((altitude - 46.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_ridge_lifts_the_flock_smoothly_and_it_settles_back() {
+        let mut ground = vec![5.0; 5];
+        ground.extend([70.0; 25]);
+        ground.extend([5.0; 60]);
+        let path = fly_over(&ground);
+        let top = path.iter().copied().fold(f32::MIN, f32::max);
+        assert!(top > 80.0, "cleared the ridge: {top}");
+        assert!(top <= 90.5, "never overshoots the clearance: {top}");
+        assert!(path.windows(2).all(|w| (w[1] - w[0]).abs() < 8.0), "no jumps");
+        assert!((path[path.len() - 1] - 46.0).abs() < 1.0, "back at cruise height");
+        assert!(path.iter().all(|a| *a >= 46.0 - 1e-4));
     }
 }

@@ -87,27 +87,39 @@ pub(crate) fn newer(candidate: &str, current: &str) -> bool {
     }
 }
 
+/// Checks that `signature` (base64url Ed25519) covers `prefix` + `bytes` under `key`. Each kind
+/// of signed file has its own prefix, so a signature means nothing for another kind.
+pub(crate) fn verify_signed(
+    key: &[u8],
+    prefix: &[u8],
+    bytes: &[u8],
+    signature: &str,
+) -> Result<(), String> {
+    let signature = URL_SAFE_NO_PAD
+        .decode(signature.trim().trim_end_matches('='))
+        .map_err(|_| "The update signature is damaged.")?;
+    let mut signed = prefix.to_vec();
+    signed.extend_from_slice(bytes);
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(&signed, &signature)
+        .map_err(|_| "The update is not signed by the Flanders release key: ignored.")?;
+    Ok(())
+}
+
 /// Checks the signature and reads the manifest.
 pub(crate) fn verify_manifest(
     key: &[u8],
     bytes: &[u8],
     signature: &str,
 ) -> Result<Manifest, String> {
-    let signature = URL_SAFE_NO_PAD
-        .decode(signature.trim().trim_end_matches('='))
-        .map_err(|_| "The update signature is damaged.")?;
-    let mut signed = SIGNED_PREFIX.to_vec();
-    signed.extend_from_slice(bytes);
-    UnparsedPublicKey::new(&ED25519, key)
-        .verify(&signed, &signature)
-        .map_err(|_| "The update is not signed by the Flanders release key: ignored.")?;
+    verify_signed(key, SIGNED_PREFIX, bytes, signature)?;
     let manifest: Manifest =
         serde_json::from_slice(bytes).map_err(|_| "The update manifest is damaged.")?;
     parse_version(&manifest.version).ok_or("The update has no usable version.")?;
     Ok(manifest)
 }
 
-fn public_key() -> Option<Vec<u8>> {
+pub(crate) fn public_key() -> Option<Vec<u8>> {
     let key = URL_SAFE_NO_PAD.decode(PUBLIC_KEY?.trim()).ok()?;
     (key.len() == 32).then_some(key)
 }
@@ -547,11 +559,23 @@ fn check_at_start(mut updates: ResMut<Updates>) {
     }
 }
 
+/// A game left open checks again this often, so a long session still hears of a new version.
+const RECHECK_SECONDS: f32 = 6.0 * 3600.0;
+
 fn follow(
     mut updates: ResMut<Updates>,
     mut news: Option<ResMut<crate::news::News>>,
     session: Option<NonSend<crate::session::Session>>,
+    time: Res<Time>,
+    mut waited: Local<f32>,
 ) {
+    *waited += time.delta_secs();
+    if *waited >= RECHECK_SECONDS {
+        *waited = 0.0;
+        if updates.automatic {
+            updates.check();
+        }
+    }
     let Some(latest) = updates
         .progress
         .as_ref()

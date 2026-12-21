@@ -77,6 +77,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
       - uses: actions/download-artifact@v6
         with: { name: assets, path: pack/assets }
       - name: Archive
@@ -85,15 +88,37 @@ jobs:
           tar -C pack -czf flanders-assets.tar.gz assets
           sha256sum flanders-assets.tar.gz | cut -d' ' -f1 > flanders-assets.tar.gz.sha256
           ls -l flanders-assets.tar.gz
+      - name: Signed manifest
+        env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
+        run: |
+          # Only the protected branches sign, and only they may replace the signed `assets`
+          # release: any other branch publishes to `assets-dev`, which games never read.
+          # The tag follows the ref alone, and defaults to the dev release.
+          tag=assets-dev
+          case "$GITHUB_REF" in refs/heads/master|refs/heads/main) tag=assets ;; esac
+          if [ "$tag" = assets ]; then
+            if [ -n "$FLANDERS_UPDATE_KEY" ]; then
+              node web/tools/bevy-assets-manifest.mjs flanders-assets.tar.gz .
+            else
+              echo "FLANDERS_UPDATE_KEY is not set: refusing to replace the signed assets release."
+              exit 1
+            fi
+          else
+            echo "Not a protected branch: publishing to the $tag release, unsigned."
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
       - name: Upload to the rolling assets release
         env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
         run: |
           notes="Assets baked from ${GITHUB_SHA::7}. The native game downloads these on first start."
-          if gh release view assets >/dev/null 2>&1; then
-            gh release edit assets --notes "$notes"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --notes "$notes"
           else
-            gh release create assets --prerelease --target "$GITHUB_SHA" --title "Game assets" --notes "$notes"
+            gh release create "$RELEASE_TAG" --prerelease --target "$GITHUB_SHA" --title "Game assets ($RELEASE_TAG)" --notes "$notes"
           fi
           # The digest goes up last, so a game never sees a new digest beside an old archive for long.
-          gh release upload assets flanders-assets.tar.gz --clobber
-          gh release upload assets flanders-assets.tar.gz.sha256 --clobber
+          gh release upload "$RELEASE_TAG" flanders-assets.tar.gz --clobber
+          gh release upload "$RELEASE_TAG" flanders-assets.tar.gz.sha256 --clobber
+          if [ -f assets.json.sig ]; then
+            gh release upload "$RELEASE_TAG" assets.json assets.json.sig --clobber
+          fi

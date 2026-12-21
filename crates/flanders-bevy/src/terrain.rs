@@ -40,6 +40,38 @@ pub struct Ground {
     colors: Vec<[f32; 4]>,
     rivers: Vec<f32>,
     channels: Vec<Channel>,
+    /// Where buildings stand: `[x, z, radius]` in world coordinates. The near-camera relief
+    /// is faded out under and around them, so a wall never stands over a dip in its pad.
+    pads: Vec<[f32; 3]>,
+}
+
+/// How far past a building's footprint the ground relief stays flat, and the fade beyond it.
+const PAD_CLEAR: f32 = 1.0;
+const PAD_FADE: f32 = 2.0;
+
+fn building_pads(world: &World) -> Vec<[f32; 3]> {
+    world
+        .buildings_flat()
+        .chunks_exact(10)
+        .enumerate()
+        .map(|(index, b)| {
+            let kind = world.planned_kind(index as u32).unwrap_or(b[0] as u8);
+            [
+                b[2],
+                b[3],
+                game_core::footprint_of(kind, b[1] as u8) + PAD_CLEAR,
+            ]
+        })
+        .collect()
+}
+
+/// 0 on a building's footprint, 1 beyond `PAD_FADE` past it: the share of the ground relief
+/// that is allowed to show at `point`.
+fn relief_weight(pads: &[[f32; 3]], point: Vec2) -> f32 {
+    pads.iter().fold(1.0, |weight, &[x, z, radius]| {
+        let distance = point.distance(Vec2::new(x, z));
+        weight.min(crate::atmosphere::smooth(radius, radius + PAD_FADE, distance))
+    })
 }
 
 impl Ground {
@@ -89,6 +121,7 @@ impl Ground {
             colors,
             rivers: natural.iter().map(|sample| sample[1]).collect(),
             channels: world.channel_surfaces().collect(),
+            pads: building_pads(world),
         }
     }
 
@@ -238,6 +271,7 @@ impl Ground {
         let point = self.corner + start.as_vec2() * STEP;
         let size = end - start + UVec2::ONE;
         let patch = world.terrain_region(point.x, point.y, size.x, size.y, STEP);
+        self.pads = building_pads(world);
         let mut height_changed = false;
         for (row, heights) in patch.chunks_exact(size.x as usize).enumerate() {
             let offset = (start.y as usize + row) * GRID + start.x as usize;
@@ -340,6 +374,21 @@ impl Ground {
         let mut colors = Vec::with_capacity(side * side);
         let mut relief = Vec::with_capacity(side * side);
         let mut indices = Vec::with_capacity(edge * edge * 6);
+        // only the buildings that can reach this tile matter for its relief
+        let tile_low = self.corner + Vec2::new(x0 as f32, z0 as f32) * STEP;
+        let tile_high = tile_low + Vec2::splat(TILE as f32 * STEP);
+        let pads = self
+            .pads
+            .iter()
+            .filter(|&&[x, z, radius]| {
+                let reach = radius + PAD_FADE;
+                x + reach >= tile_low.x
+                    && x - reach <= tile_high.x
+                    && z + reach >= tile_low.y
+                    && z - reach <= tile_high.y
+            })
+            .copied()
+            .collect::<Vec<_>>();
         for z in 0..side {
             for x in 0..side {
                 let cx = (x / subdivisions).min(TILE - 1);
@@ -389,7 +438,8 @@ impl Ground {
                     .and_then(|maps| sample_relief(maps[layer], world))
                     .unwrap_or(grain * 0.35)
                     * amplitude
-                    * crate::atmosphere::smooth(0.0, 1.0, seam);
+                    * crate::atmosphere::smooth(0.0, 1.0, seam)
+                    * relief_weight(&pads, world);
                 positions.push([local.x, height, local.y]);
                 normals.push(normal.to_array());
                 colors.push(color.to_array());
@@ -634,6 +684,17 @@ mod tests {
     }
 
     #[test]
+    fn relief_fades_out_under_and_around_buildings() {
+        let pads = [[10.0, 10.0, 5.0]];
+        assert_eq!(relief_weight(&pads, Vec2::new(10.0, 10.0)), 0.0);
+        assert_eq!(relief_weight(&pads, Vec2::new(14.9, 10.0)), 0.0);
+        assert_eq!(relief_weight(&pads, Vec2::new(10.0 + 5.0 + PAD_FADE, 10.0)), 1.0);
+        let edge = relief_weight(&pads, Vec2::new(10.0 + 5.0 + PAD_FADE * 0.5, 10.0));
+        assert!(edge > 0.0 && edge < 1.0);
+        assert_eq!(relief_weight(&[], Vec2::ZERO), 1.0);
+    }
+
+    #[test]
     fn adjacent_levels_keep_identical_edge_samples() {
         let ground = Ground {
             origin: Vec2::ZERO,
@@ -644,6 +705,7 @@ mod tests {
             colors: vec![[1.0; 4]; GRID * GRID],
             rivers: Vec::new(),
             channels: Vec::new(),
+            pads: Vec::new(),
         };
         let samples = |mesh: Mesh| {
             let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -676,6 +738,7 @@ mod tests {
             colors: vec![[1.0; 4]; GRID * GRID],
             rivers: Vec::new(),
             channels: Vec::new(),
+            pads: Vec::new(),
         };
         let inner = patch(STEP, Vec2::ZERO, 4.0);
         let outer = patch(
