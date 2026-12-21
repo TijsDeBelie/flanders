@@ -488,7 +488,8 @@ fn apply_quality(
                     DepthPrepass,
                     NormalPrepass,
                 )>()
-                .insert(Msaa::Sample4);
+                // 2x is enough here and costs far less on integrated GPUs than 4x over a dense forest.
+                .insert(Msaa::Sample2);
         }
         if quality.enhanced() && adapter.device_type != wgpu_types::DeviceType::Cpu {
             camera.insert(OcclusionCulling);
@@ -505,7 +506,9 @@ fn apply_quality(
                 },
             ));
         }
-        if quality != Quality::Low || custom.scale() < 100 {
+        // Sharpening offsets the softness of temporal AA and of upscaling; a full-resolution MSAA image
+        // does not need it, and the extra full-screen pass is costly on integrated GPUs.
+        if quality.enhanced() || custom.scale() < 100 {
             camera.insert(ContrastAdaptiveSharpening {
                 sharpening_strength: 0.35,
                 ..default()

@@ -328,8 +328,10 @@ fn typing(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut events: MessageReader<KeyboardInput>,
     mut prefs: ResMut<Prefs>,
+    settings: Res<crate::settings::SettingsScreen>,
 ) {
-    if !intro.open {
+    // Settings opened from the start screen needs the keyboard, to set keys and to close.
+    if !intro.open || settings.is_open() {
         events.clear();
         return;
     }

@@ -260,7 +260,11 @@ fn toggle(
             ))
             .with_children(|bar| {
                 bar.spawn((
-                    Text::new("Photo · WASD fly · Right drag look"),
+                    Text::new(format!(
+                        "Photo · {} fly · Right drag look",
+                        // The free camera keeps these places whatever the bindings say.
+                        crate::key_bindings::movement_label(&Default::default(), "")
+                    )),
                     TextLayout::no_wrap(),
                     TextFont::from_font_size(14.0).with_font(fonts.display.clone()),
                     TextColor(INK),

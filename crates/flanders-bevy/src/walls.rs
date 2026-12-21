@@ -1347,6 +1347,18 @@ mod tests {
 
 /// The wall walks and the steps leading to them use the same height and width as the wall meshes.
 /// A camera on the ground only steps onto the low end of a flight.
+/// Half the width of the stone wall drawn at `at`: thick walls reach past the core's line.
+pub(crate) fn half_width_at(pieces: &[WallPiece], at: Vec2) -> f32 {
+    pieces
+        .iter()
+        .filter(|&&piece| piece.kind == WALL && point(piece).distance_squared(at) < 16.0)
+        .map(|&piece| {
+            let rampart = piece.options & RAMPART != 0;
+            WIDTH[tier(piece)] * if rampart { 0.8 } else { 0.5 }
+        })
+        .fold(0.0, f32::max)
+}
+
 pub(crate) fn walk_height(
     world: &World,
     walls: &[game_core::WallSegment],
