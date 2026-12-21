@@ -15,6 +15,7 @@ pub(crate) struct CloseCameraPlugin;
 impl Plugin for CloseCameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CloseCamera>()
+            .init_resource::<StartWalking>()
             .add_systems(
                 PreUpdate,
                 mode.after(crate::key_bindings::BindingsInput)
@@ -51,7 +52,13 @@ pub(crate) struct CloseCamera {
     gait: f32,
     old_lens: Option<(f32, f32)>,
     previous_cursor: Option<(CursorGrabMode, bool)>,
+    /// Started with `--walk`: the view also updates in a window that has no focus (captures).
+    unattended: bool,
 }
+
+/// `--walk`: start on foot at the middle of the village (for captures and checks of the first-person view).
+#[derive(Resource, Default)]
+pub(crate) struct StartWalking(pub bool);
 
 pub(crate) fn strategy_controls(
     close: Res<CloseCamera>,
@@ -85,11 +92,17 @@ fn mode(
     mut roster: ResMut<Roster>,
     mut camera: Single<(&mut Orbit, &Transform, &mut Projection), With<Camera3d>>,
     mut cursor: Option<Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>>,
+    mut start_walking: ResMut<StartWalking>,
+    mut vignette: Query<&mut bevy::post_process::effect_stack::Vignette, With<Camera3d>>,
 ) {
     let Some(session) = session else {
         return;
     };
     let was_active = close.active();
+    if std::mem::take(&mut start_walking.0) {
+        close.view = View::Walk;
+        close.unattended = true;
+    }
     if photo.on || gallery.is_some() || (was_active && keys.just_pressed(KeyCode::Escape)) {
         close.view = View::Strategy;
     } else if keys.just_pressed(KeyCode::KeyF)
@@ -139,6 +152,10 @@ fn mode(
     }
     if close.active() == was_active {
         return;
+    }
+    // On foot the screen edges stay clear: the strategy view's warm vignette would read as a dark band over the ground.
+    for mut vignette in &mut vignette {
+        vignette.intensity = if close.active() { 0.08 } else { 0.34 };
     }
     if close.active() {
         let start = camera.0.centre().xz();
@@ -251,7 +268,7 @@ fn travel(
     if !close.active() {
         return;
     }
-    if window.is_none_or(|window| !window.focused) {
+    if !close.unattended && window.is_none_or(|window| !window.focused) {
         return;
     }
     let dt = time.delta_secs().min(0.06);
@@ -292,7 +309,7 @@ fn travel(
             let eye = if eyes {
                 snapped
             } else {
-                let target_y = crate::scene::walk_ground(world, &bridges, snapped.xz() + origin);
+                let target_y = crate::scene::drawn_walk_ground(scene.ground(), world, &bridges, snapped.xz() + origin);
                 let raised = Vec3::new(snapped.x, snapped.y.max(target_y + 0.55), snapped.z);
                 if building_block(world, &buildings, raised.xz() + origin) {
                     at + Vec3::Y * 2.9
@@ -349,7 +366,7 @@ fn travel(
     {
         let n = location.xz() + delta;
         let point = n + origin;
-        let ground = crate::scene::walk_ground(world, &bridges, point);
+        let ground = crate::scene::drawn_walk_ground(scene.ground(), world, &bridges, point);
         let walkway = crate::walls::walk_height(world, &walls, point, location.y);
         let y = walkway.unwrap_or(ground);
         // A bridge's deck stands higher above its banks than an ordinary step.

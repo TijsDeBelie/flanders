@@ -23,6 +23,8 @@ const SEASON: u64 = 10 * DAY;
 const YEAR: u64 = 4 * SEASON;
 pub(crate) const NOON_SUN: f32 = 12_400.0;
 const NOON_SKY: f32 = 560.0;
+/// How much more than the plain sky light fills the shadows by day.
+const SHADOW_FILL: f32 = 1.7;
 
 pub(crate) fn noon_ambient() -> GlobalAmbientLight {
     GlobalAmbientLight {
@@ -348,7 +350,8 @@ fn weather(
         60.0
     } else {
         // The browser's sky environment and hemisphere light fill the faces turned away from the sun.
-        NOON_SKY.lerp(100.0, night) * (1.0 - 0.15 * rain)
+        // (a fuller fill by day: shadows under trees and walls are dim, not black)
+        (NOON_SKY * SHADOW_FILL).lerp(100.0, night) * (1.0 - 0.15 * rain)
     };
     clear.0 = fog.color;
 }

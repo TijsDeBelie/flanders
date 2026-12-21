@@ -1338,8 +1338,7 @@ fn overhear(
         };
         let slot = (time.elapsed_secs() / 20.0) as u32;
         let words = crate::barks::line(agent.id, kind, &moment, slot);
-        let job = crate::villager_names::job(agent.id, kind).map(|j| format!(", {j}")).unwrap_or_default();
-        Some(format!("{}{job}: \u{201c}{words}\u{201d}", agent.name))
+        Some(format!("{}: \u{201c}{words}\u{201d}", agent.name))
     })();
     match (near, caption.single_mut()) {
         (Some(text), Ok((_, mut shown, mut visibility))) => {
