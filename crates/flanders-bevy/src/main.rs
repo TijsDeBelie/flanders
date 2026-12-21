@@ -38,6 +38,7 @@ mod journal;
 mod key_bindings;
 mod landmarks;
 mod map_layers;
+mod march_file;
 mod menu;
 mod minimap;
 mod net;

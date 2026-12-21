@@ -2720,6 +2720,7 @@ fn controls(
 
 fn build_controls(
     keys: Res<crate::key_bindings::StrategyKeys>,
+    raw_keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
@@ -2739,7 +2740,8 @@ fn build_controls(
         return;
     }
     if session.wall_brush.is_some() {
-        if keys.just_pressed(KeyCode::KeyZ)
+        // By its letter: Z is not in the same place on every keyboard.
+        if raw_keys.just_pressed(crate::key_bindings::lettered(KeyCode::KeyZ))
             && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
         {
             session.undo_wall_stroke();

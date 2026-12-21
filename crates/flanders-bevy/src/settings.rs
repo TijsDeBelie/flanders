@@ -329,7 +329,8 @@ impl Plugin for SettingsPlugin {
             .add_systems(
                 Update,
                 (press, backup_files, refresh, scroll, apply, background, frame_rate).chain(),
-            );
+            )
+            .add_systems(Update, name_movement_keys);
     }
 }
 
@@ -427,6 +428,20 @@ fn muted(parent: &mut ChildSpawnerCommands, text: &str) {
             ..default()
         },
     ));
+}
+
+/// The shortcut row that follows the movement bindings.
+#[derive(Component)]
+struct MovementKeys;
+
+fn name_movement_keys(prefs: Res<Prefs>, mut cells: Query<&mut Text, With<MovementKeys>>) {
+    if !prefs.is_changed() {
+        return;
+    }
+    let names = crate::key_bindings::movement_label(&prefs.key_bindings, " ");
+    for mut text in &mut cells {
+        text.0.clone_from(&names);
+    }
 }
 
 const KEYS: &[(&str, &str)] = &[
@@ -630,12 +645,19 @@ fn layout(
                                 BorderColor::all(PAPER_EDGE),
                             ))
                             .with_children(|line| {
-                                line.spawn((
-                                    Text::new(*keys),
+                                // The movement and map rows name the keys as this keyboard prints them.
+                                let mut cell = line.spawn((
+                                    Text::new(match *keys {
+                                        "M" => crate::key_bindings::label(KeyCode::KeyM),
+                                        keys => keys.to_string(),
+                                    }),
                                     TextFont::from_font_size(14.0),
                                     TextColor(PAPER_INK),
                                     Node { width: Val::Px(170.0), flex_shrink: 0.0, ..default() },
                                 ));
+                                if *keys == "W A S D" {
+                                    cell.insert(MovementKeys);
+                                }
                                 line.spawn((
                                     Text::new(*what),
                                     TextFont::from_font_size(14.0),

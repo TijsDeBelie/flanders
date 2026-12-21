@@ -74,6 +74,8 @@ pub(crate) struct Together {
     players: BTreeMap<String, Player>,
     notice: String,
     hello_at: f64,
+    /// The rules fingerprint of one world, by seed.
+    rules: Option<(u64, String)>,
 }
 
 impl Together {
@@ -87,6 +89,19 @@ impl Together {
 
     pub(crate) fn close(&mut self) {
         self.open = false;
+    }
+
+    /// Kept, because working it out founds a village and plays 600 ticks of it: doing that
+    /// every frame cost most of the frame rate while in a room.
+    fn rules(&mut self, seed: u64) -> String {
+        match &self.rules {
+            Some((of, rules)) if *of == seed => rules.clone(),
+            _ => {
+                let rules = game_core::rules_fingerprint(seed);
+                self.rules = Some((seed, rules.clone()));
+                rules
+            }
+        }
     }
 
     fn link(&mut self) -> &net::Link {
@@ -332,7 +347,7 @@ fn listen(
     let now = time.elapsed_secs_f64();
     let own_rules = session
         .as_ref()
-        .map(|s| game_core::rules_fingerprint(s.world().map_seed()));
+        .map(|s| together.rules(s.world().map_seed()));
     let mut clipboard = clipboard;
     let mut someone_new = false;
     for notice in notices {
@@ -410,7 +425,7 @@ fn listen(
             v: net::PROTOCOL,
             name: std::env::var("FLANDERS_NAME").unwrap_or(name),
             seed: world.map_seed(),
-            rules: game_core::rules_fingerprint(world.map_seed()),
+            rules: together.rules(world.map_seed()),
             tick: world.tick(),
             buildings: world.building_count(),
             people: world.population(),

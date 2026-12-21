@@ -59,16 +59,93 @@ fn code(key: KeyCode) -> String {
     format!("{key:?}")
 }
 
+/// Keys are stored and read by their place on the keyboard, named after the US layout, so
+/// that movement keeps its shape on every layout. Players see what is printed on their key.
 pub(crate) fn label(key: KeyCode) -> String {
     match key {
-        KeyCode::Equal => "+".into(),
-        KeyCode::Minus => "−".into(),
         KeyCode::PageUp => "Page Up".into(),
         KeyCode::PageDown => "Page Down".into(),
-        key => {
-            let name = code(key);
-            name.strip_prefix("Key").unwrap_or(&name).to_string()
-        }
+        key => match printed(key) {
+            Some('=') => "+".into(),
+            Some('-') => "−".into(),
+            Some(character) => character.to_string(),
+            None => match key {
+                KeyCode::Equal => "+".into(),
+                KeyCode::Minus => "−".into(),
+                key => {
+                    let name = code(key);
+                    name.strip_prefix("Key").unwrap_or(&name).to_string()
+                }
+            },
+        },
+    }
+}
+
+/// The four camera movement keys as printed, forward, left, back, right.
+pub(crate) fn movement_label(map: &BTreeMap<String, String>, between: &str) -> String {
+    [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD]
+        .map(|action| label(assigned(map, action)))
+        .join(between)
+}
+
+/// The place of the key that has this US-named key's letter printed on it, for shortcuts
+/// known by their letter (Ctrl+Z).
+pub(crate) fn lettered(letter: KeyCode) -> KeyCode {
+    let wanted = code(letter);
+    let wanted = wanted.strip_prefix("Key").and_then(|name| name.chars().next());
+    available()
+        .find(|&key| wanted.is_some() && printed(key) == wanted)
+        .unwrap_or(letter)
+}
+
+/// The character the player's keyboard layout prints on the key at this place.
+#[cfg(target_os = "windows")]
+fn printed(key: KeyCode) -> Option<char> {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowThreadProcessId(window: *mut c_void, process: *mut u32) -> u32;
+        fn GetKeyboardLayout(thread: u32) -> *mut c_void;
+        fn MapVirtualKeyExW(code: u32, kind: u32, layout: *mut c_void) -> u32;
+    }
+    const SCAN_TO_VIRTUAL: u32 = 1;
+    const VIRTUAL_TO_CHARACTER: u32 = 2;
+    let scan = scan_code(key)?;
+    // SAFETY: these only read the keyboard state; a null window or layout is allowed.
+    let character = unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+        let layout = GetKeyboardLayout(thread);
+        let virtual_key = MapVirtualKeyExW(scan, SCAN_TO_VIRTUAL, layout);
+        MapVirtualKeyExW(virtual_key, VIRTUAL_TO_CHARACTER, layout)
+    };
+    // The top bit marks a dead key.
+    char::from_u32(character & 0x7fff_ffff)
+        .filter(|character| !character.is_control() && !character.is_whitespace())
+        .and_then(|character| character.to_uppercase().next())
+}
+
+/// Elsewhere the US names are shown.
+#[cfg(not(target_os = "windows"))]
+fn printed(_: KeyCode) -> Option<char> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn scan_code(key: KeyCode) -> Option<u32> {
+    use KeyCode::*;
+    const ROWS: [(u32, &[KeyCode]); 3] = [
+        (0x10, &[KeyQ, KeyW, KeyE, KeyR, KeyT, KeyY, KeyU, KeyI, KeyO, KeyP]),
+        (0x1e, &[KeyA, KeyS, KeyD, KeyF, KeyG, KeyH, KeyJ, KeyK, KeyL, Semicolon, Quote]),
+        (0x2c, &[KeyZ, KeyX, KeyC, KeyV, KeyB, KeyN, KeyM, Comma, Period, Slash]),
+    ];
+    match key {
+        Minus => Some(0x0c),
+        Equal => Some(0x0d),
+        key => ROWS.iter().find_map(|(first, row)| {
+            let place = row.iter().position(|&k| k == key)?;
+            Some(first + place as u32)
+        }),
     }
 }
 
@@ -130,6 +207,7 @@ fn project(
     raw: Res<ButtonInput<KeyCode>>,
     prefs: Res<Prefs>,
     settings: Res<SettingsScreen>,
+    menu: Option<Res<crate::construction::ConstructionMenu>>,
     mut keys: ResMut<StrategyKeys>,
     mut lookup: Local<BTreeMap<KeyCode, KeyCode>>,
     mut blocked: Local<Vec<KeyCode>>,
@@ -139,6 +217,15 @@ fn project(
         lookup.extend(available().map(|action| (assigned(&prefs.key_bindings, action), action)));
     }
     blocked.retain(|key| raw.pressed(*key));
+    // Letters typed into a search box are not shortcuts; Esc still closes it.
+    if menu.is_some_and(|menu| menu.is_open()) {
+        blocked.extend(
+            raw.get_pressed()
+                .chain(raw.get_just_pressed())
+                .copied()
+                .filter(|&key| key != KeyCode::Escape),
+        );
+    }
     if settings.is_open() {
         blocked.clear();
         blocked.extend(raw.get_pressed().copied());
