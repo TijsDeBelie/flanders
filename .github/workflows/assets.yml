@@ -89,7 +89,9 @@ jobs:
           sha256sum flanders-assets.tar.gz | cut -d' ' -f1 > flanders-assets.tar.gz.sha256
           ls -l flanders-assets.tar.gz
       - name: Signed manifest
-        env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
+        # The version is the workflow run number: it grows with every publish and does not change
+        # when a run is repeated.
+        env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}', ASSETS_VERSION: '${{ github.run_number }}' }
         run: |
           # Only the protected branches sign, and only they may replace the signed `assets`
           # release: any other branch publishes to `assets-dev`, which games never read.
