@@ -1,6 +1,7 @@
 mod asset_pack;
 mod atmosphere;
 mod audio;
+mod barks;
 mod music;
 mod backup;
 mod battle_controls;

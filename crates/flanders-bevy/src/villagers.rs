@@ -212,7 +212,7 @@ impl Plugin for VillagersPlugin {
             .add_systems(Startup, cart_parts)
             .add_systems(
                 Update,
-                (walk.in_set(crate::figure::FillCrowd), draw_carts, follow).chain(),
+                (walk.in_set(crate::figure::FillCrowd), draw_carts, follow, overhear).chain(),
             );
     }
 }
@@ -1294,6 +1294,87 @@ fn walk(
 }
 
 /// The camera goes along with the followed villager; moving it yourself stops the following.
+/// How near the walker must be to hear a villager, in metres.
+const HEARING: f32 = 4.5;
+
+#[derive(Component)]
+struct Overheard;
+
+/// On foot among the villagers, the nearest one who is close enough says something, shown as a caption above the help bar.
+#[allow(clippy::too_many_arguments)]
+fn overhear(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    close: Res<crate::close_camera::CloseCamera>,
+    village: Option<Res<Village>>,
+    camera: Option<Single<&Transform, With<Camera3d>>>,
+    time: Res<Time>,
+    fonts: Res<crate::ui_fonts::UiFonts>,
+    mut caption: Query<(Entity, &mut Text, &mut Visibility), With<Overheard>>,
+) {
+    let near = (|| {
+        let (session, village, camera) = (session?, village?, camera?);
+        if !close.active() {
+            return None;
+        }
+        let world = session.world();
+        let origin = scene.ground().origin();
+        let eye = Vec2::new(camera.translation.x, camera.translation.z) + origin;
+        let agent = village
+            .0
+            .agents
+            .iter()
+            .filter(|a| a.at.distance(eye) < HEARING)
+            .min_by(|a, b| a.at.distance(eye).total_cmp(&b.at.distance(eye)))?;
+        let kind = village.0.places.get(agent.work).map_or(TOWN_HALL, |p| p.kind);
+        let tick = world.tick();
+        let moment = crate::barks::Moment {
+            battle: world.battle_active(),
+            night: crate::atmosphere::sun_at(crate::atmosphere::day_phase(tick, 0.0)).night,
+            rain: crate::atmosphere::rain(tick),
+            snow: crate::atmosphere::snow(tick),
+            happiness: world.happiness(),
+        };
+        let slot = (time.elapsed_secs() / 20.0) as u32;
+        let words = crate::barks::line(agent.id, kind, &moment, slot);
+        let job = crate::villager_names::job(agent.id, kind).map(|j| format!(", {j}")).unwrap_or_default();
+        Some(format!("{}{job}: \u{201c}{words}\u{201d}", agent.name))
+    })();
+    match (near, caption.single_mut()) {
+        (Some(text), Ok((_, mut shown, mut visibility))) => {
+            if shown.0 != text {
+                shown.0 = text;
+            }
+            *visibility = Visibility::Inherited;
+        }
+        (Some(text), Err(_)) => {
+            commands.spawn((
+                Overheard,
+                crate::camera::CameraModeUi,
+                GlobalZIndex(100),
+                Node {
+                    position_type: PositionType::Absolute,
+                    bottom: px(76),
+                    left: percent(50),
+                    margin: UiRect::left(px(-330)),
+                    width: px(660),
+                    padding: UiRect::axes(px(16), px(9)),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba_u8(33, 24, 16, 214)),
+                Text::new(text),
+                TextLayout::justify(Justify::Center),
+                TextFont::from_font_size(17.0).with_font(fonts.roman.clone()),
+                TextColor(Color::srgb_u8(245, 229, 198)),
+            ));
+        }
+        (None, Ok((_, _, mut visibility))) => *visibility = Visibility::Hidden,
+        (None, Err(_)) => {}
+    }
+}
+
 fn follow(
     mut roster: ResMut<Roster>,
     orbit: Option<Single<&mut crate::camera::Orbit>>,
