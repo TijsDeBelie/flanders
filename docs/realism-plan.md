@@ -651,6 +651,14 @@ and any `graphics.rs` change wait until PR 179 merges, then rebase. Its Medium m
 So item C0 becomes: (1) forest depth prepass, (2) merge full-screen passes at Medium, (3) geometry/overdraw reduction, (4) only then render-scale tricks (which measured badly).
 The perf session also reports the local assets folder is stale (`bevy-package.mjs` rejects it): the asset freshness check below addresses exactly that.
 
+**Status after round 4 (commits on `claude/busy-feistel-3dac54`):** done: bird altitude (unit-tested), ground relief masked under buildings, a buried stone plinth under
+every solid building (render-side F1; the baked footing in the kit is still better), asset freshness check, signed asset manifest (`assets.json` signed by
+`web/tools/bevy-assets-manifest.mjs` in `assets.yml`, verified in `asset_pack.rs` with its own prefix; builds without the update key only announce a newer pack; needs the
+`FLANDERS_UPDATE_KEY` secret on the Assets workflow), 6-hour game re-check. Not done, with reasons: **F2 (pad from footprint)** needs per-kind data for the overhangs, not a
+formula, and game-core golden hashes must be re-baselined with the web port; **forest depth prepass**: the perf session found cost is geometry, and a prepass runs the vertex
+work twice, so I expect it to *lose* at Medium: measure on the 860M with a throw-away before building it; **white clipping on trim**: bloom is already mild (0.06), the inputs
+are above 1.0 under the Khronos neutral curve, so this belongs with the warm-summer grade pass, tuned by A/B captures, not guessed.
+
 **Order of work now (replaces 11.9; ray tracing last):**
 0. Done or in progress in this branch (see the commit list in the final report): bird altitude, relief masked under buildings, asset freshness check, 6-hour game re-check.
 0b. Waiting for PR 179: eye height from the drawn ground (`close_camera.rs`), `--walk` flag.
