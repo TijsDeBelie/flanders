@@ -1,6 +1,8 @@
 mod asset_pack;
 mod atmosphere;
 mod audio;
+mod barks;
+mod music;
 mod backup;
 mod battle_controls;
 mod birds;
@@ -793,6 +795,7 @@ fn run() -> Result<(), String> {
             graphics::GraphicsPlugin,
             news::NewsPlugin,
             audio::AudioPlugin,
+            music::MusicPlugin,
             goals::GoalsPlugin,
             menu::MenuPlugin,
         ))

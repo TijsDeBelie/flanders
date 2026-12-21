@@ -251,6 +251,10 @@ pub(crate) enum Sfx {
     Crackle,
     Thunder,
     Door,
+    Bell,
+    Step,
+    StepSnow,
+    StepWet,
 }
 
 const VARIANTS: usize = 5;
@@ -423,6 +427,43 @@ fn render(sfx: Sfx, seed: u64) -> AudioSource {
             let f = 2500.0 + s.rand() * 3000.0;
             s.burst(0.02, f, 4.0, 0.05, 0.0, Filter::Band);
         }
+        Sfx::Bell => {
+            // a struck bell: its partials are not harmonic (hum, prime, minor third, fifth, nominal...), and the upper ones die first
+            for (ratio, level, ring) in [
+                (0.5, 0.5, 2.7),
+                (1.0, 1.0, 2.6),
+                (1.19, 0.55, 2.4),
+                (1.5, 0.3, 1.9),
+                (2.0, 0.45, 1.6),
+                (2.51, 0.2, 1.1),
+                (3.0, 0.14, 0.8),
+                (4.07, 0.1, 0.5),
+            ] {
+                s.tone(330.0 * ratio, ring, Wave::Sine, 0.2 * level, 0.0, None);
+            }
+            s.burst(0.04, 2400.0, 1.2, 0.1, 0.0, Filter::Band);
+        }
+        Sfx::Step => {
+            // a boot on firm ground: a dull thump and a little grit
+            let w = 1.0 + seed as f32 * 0.07;
+            s.tone(78.0 * w, 0.11, Wave::Sine, 0.2, 0.0, Some(48.0));
+            let grit = 900.0 + s.rand() * 500.0;
+            s.burst(0.07, grit, 0.9, 0.05, 0.0, Filter::Band);
+        }
+        Sfx::StepSnow => {
+            // snow squeaks and crunches: longer, higher, grainier
+            s.tone(70.0, 0.1, Wave::Sine, 0.1, 0.0, Some(45.0));
+            let squeak = 3200.0 + s.rand() * 900.0;
+            s.burst(0.16, squeak, 1.4, 0.07, 0.0, Filter::Band);
+            s.burst(0.09, 1700.0, 1.1, 0.05, 0.02, Filter::Band);
+        }
+        Sfx::StepWet => {
+            // mud and puddles: a suck and a slap
+            s.tone(62.0, 0.14, Wave::Sine, 0.16, 0.0, Some(40.0));
+            let suck = 520.0 + s.rand() * 300.0;
+            s.burst(0.19, suck, 0.7, 0.09, 0.0, Filter::Low);
+            s.burst(0.05, 2400.0, 1.2, 0.03, 0.06, Filter::Band);
+        }
         Sfx::Door => {
             s.burst(0.31, 220.0, 0.9, 0.12, 0.0, Filter::Band);
             s.tone(173.0, 0.23, Wave::Triangle, 0.047, 0.02, Some(93.0));
@@ -470,6 +511,7 @@ pub(crate) struct ClickSound;
 struct AudioSettings {
     muted: bool,
     volume: Option<f32>,
+    music: Option<f32>,
 }
 
 /// What the camera hears (soundscape.ts `Ambience`).
@@ -546,6 +588,7 @@ pub(crate) struct Sound {
     muted: bool,
     backgrounded: bool,
     volume: f32,
+    music: f32,
     path: Option<PathBuf>,
     pick: Random,
     clocks: [f32; 10],
@@ -591,6 +634,15 @@ impl Sound {
         self.volume
     }
 
+    pub(crate) fn music_volume(&self) -> f32 {
+        self.music
+    }
+
+    pub(crate) fn set_music_volume(&mut self, volume: f32) {
+        self.music = volume.clamp(0.0, 1.0);
+        self.save();
+    }
+
     pub(crate) fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
         self.save();
@@ -599,6 +651,16 @@ impl Sound {
     /// Silences the game while its window is in the background (the Sound setting asks for it).
     pub(crate) fn set_backgrounded(&mut self, backgrounded: bool) {
         self.backgrounded = backgrounded;
+    }
+
+    /// What the music needs: the overall level (zero when muted or in the background) and the state of the day and the fight.
+    pub(crate) fn listening(&self) -> crate::music::Listening {
+        crate::music::Listening {
+            level: self.level() * self.music * 2.0,
+            night: self.ambience.night,
+            rain: self.ambience.rain,
+            battle: self.battle,
+        }
     }
 
     fn level(&self) -> f32 {
@@ -614,6 +676,7 @@ impl Sound {
         let settings = AudioSettings {
             muted: self.muted,
             volume: Some(self.volume),
+            music: Some(self.music),
         };
         if let (Some(parent), Ok(bytes)) = (path.parent(), serde_json::to_vec(&settings)) {
             let _ = std::fs::create_dir_all(parent)
@@ -634,7 +697,7 @@ impl Plugin for AudioPlugin {
             .add_systems(Startup, setup)
             .add_systems(
                 Update,
-                (keys, cues, soundscape, play_queue, show_notice).chain(),
+                (keys, cues, bells, footsteps, soundscape, play_queue, show_notice).chain(),
             );
     }
 }
@@ -670,6 +733,10 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
         Sfx::Crackle,
         Sfx::Thunder,
         Sfx::Door,
+        Sfx::Bell,
+        Sfx::Step,
+        Sfx::StepSnow,
+        Sfx::StepWet,
     ];
     let effects = all
         .into_iter()
@@ -685,6 +752,9 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
                     | Sfx::Gurgle
                     | Sfx::Drip
                     | Sfx::Crackle
+                    | Sfx::Step
+                    | Sfx::StepSnow
+                    | Sfx::StepWet
             ) {
                 VARIANTS
             } else {
@@ -729,6 +799,7 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
         muted: settings.muted || start.0,
         backgrounded: false,
         volume: settings.volume.unwrap_or(0.7).clamp(0.0, 1.0),
+        music: settings.music.unwrap_or(0.6).clamp(0.0, 1.0),
         path,
         pick: Random(0x5EED_0F_50_u64),
         clocks: [1.0, 6.0, 1.0, 2.0, 3.0, 0.5, 20.0, 0.5, 0.2, 2.0],
@@ -773,6 +844,100 @@ fn keys(keyboard: Res<ButtonInput<KeyCode>>, sound: Option<ResMut<Sound>>) {
         };
         sound.notice = Some((text, 2.5));
     }
+}
+
+/// The chapel bell rings at dawn, noon and dusk (three strokes), heard from the chapel nearest the camera.
+fn bells(
+    time: Res<Time>,
+    session: Option<NonSend<Session>>,
+    camera: Option<Single<&Orbit>>,
+    sound: Option<ResMut<Sound>>,
+    mut last: Local<Option<f32>>,
+    mut strokes: Local<Vec<(f32, Vec3)>>,
+) {
+    let (Some(mut sound), Some(session), Some(camera)) = (sound, session, camera) else { return };
+    let dt = time.delta_secs().min(0.25);
+    let world = session.world();
+    let phase = crate::atmosphere::day_phase(world.tick(), 0.0);
+    let previous = last.replace(phase);
+    if let Some(previous) = previous
+        && [0.25f32, 0.5, 0.75].into_iter().any(|hour| crossed(previous, phase, hour))
+        && let Some(at) = nearest_chapel(&world, camera.centre())
+    {
+        for stroke in 0..3 {
+            strokes.push((stroke as f32 * 1.9, at));
+        }
+    }
+    for (wait, _) in strokes.iter_mut() {
+        *wait -= dt;
+    }
+    let ready: Vec<_> = strokes.iter().filter(|(wait, _)| *wait <= 0.0).map(|(_, at)| *at).collect();
+    strokes.retain(|(wait, _)| *wait > 0.0);
+    for at in ready {
+        sound.play_at(Sfx::Bell, at);
+    }
+}
+
+/// A step every 0.8 m the walker covers on foot: dull on firm ground, a crunch in snow, a squelch in rain.
+fn footsteps(
+    session: Option<NonSend<Session>>,
+    close: Res<crate::close_camera::CloseCamera>,
+    camera: Option<Single<&Transform, With<Camera3d>>>,
+    sound: Option<ResMut<Sound>>,
+    mut state: Local<(Option<Vec2>, f32)>,
+) {
+    let (Some(mut sound), Some(camera)) = (sound, camera) else { return };
+    let here = Vec2::new(camera.translation.x, camera.translation.z);
+    let previous = state.0.replace(here);
+    if !close.active() {
+        state.1 = 0.0;
+        return;
+    }
+    let Some(previous) = previous else { return };
+    let moved = here.distance(previous);
+    // a jump (the view was switched, a teleport) is not walking
+    if moved > 3.0 {
+        state.1 = 0.0;
+        return;
+    }
+    state.1 += moved;
+    if state.1 < STRIDE {
+        return;
+    }
+    state.1 -= STRIDE;
+    let tick = session.map_or(0, |session| session.world().tick());
+    let sfx = if crate::atmosphere::snow(tick) > 0.4 {
+        Sfx::StepSnow
+    } else if crate::atmosphere::rain(tick) > 0.5 {
+        Sfx::StepWet
+    } else {
+        Sfx::Step
+    };
+    sound.play(sfx);
+}
+
+/// Metres between footsteps.
+const STRIDE: f32 = 0.8;
+
+/// Whether the time of day passed `hour` between two frames (it wraps at 1).
+fn crossed(previous: f32, now: f32, hour: f32) -> bool {
+    if now >= previous {
+        previous < hour && hour <= now
+    } else {
+        previous < hour || hour <= now
+    }
+}
+
+/// The nearest finished chapel to `centre`, in scene coordinates, raised to the height of its belfry.
+fn nearest_chapel(world: &game_core::World, centre: Vec3) -> Option<Vec3> {
+    let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+    world
+        .buildings_flat()
+        .chunks_exact(10)
+        // kind 17 is the chapel; a finished building has no work left (b[6] is its construction state)
+        .filter(|b| b[0] as u8 == 17 && b[6] == 0.0)
+        .map(|b| Vec3::new(b[2] - origin.x, b[5] + 9.0, b[3] - origin.y))
+        .min_by(|a, b| a.distance_squared(centre).total_cmp(&b.distance_squared(centre)))
 }
 
 /// What happened in the game since the last frame, as sounds: news, buildings, battles, button presses.
@@ -1051,6 +1216,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_hours_are_crossed_once_even_over_midnight() {
+        assert!(crossed(0.24, 0.26, 0.25));
+        assert!(!crossed(0.26, 0.28, 0.25));
+        assert!(crossed(0.99, 0.01, 0.0));
+        assert!(!crossed(0.49, 0.49, 0.5));
+        assert!(crossed(0.499, 0.5, 0.5));
+    }
+
+    #[test]
     fn effects_are_audible_and_short() {
         for sfx in [
             Sfx::Click,
@@ -1059,6 +1233,10 @@ mod tests {
             Sfx::Bird,
             Sfx::Voice,
             Sfx::Place,
+            Sfx::Bell,
+            Sfx::Step,
+            Sfx::StepSnow,
+            Sfx::StepWet,
         ] {
             let source = render(sfx, 2);
             let bytes = &source.bytes;

@@ -216,6 +216,7 @@ enum Choice {
     ShowFps,
     ShowPaths,
     Volume(i8),
+    MusicVolume(i8),
     Sound,
     MuteBackground,
     PauseBackground,
@@ -609,6 +610,7 @@ fn layout(
                     sheet.spawn(section(Tab::Sound)).with_children(|body| {
                         heading(body, &fonts, "Volume");
                         row(body, &fonts, "Master volume", "Building, wind, fire and battle sounds (Alt+[ and Alt+]).", &[(Choice::Volume(-1), "−"), (Choice::Volume(0), ""), (Choice::Volume(1), "+")]);
+                        row(body, &fonts, "Music", "A lute, flute and drum score that plays now and then, softer at night and with drums in a battle. 0% turns it off.", &[(Choice::MusicVolume(-1), "−"), (Choice::MusicVolume(0), ""), (Choice::MusicVolume(1), "+")]);
                         row(body, &fonts, "Sound", "Switch all sound off or on (F11).", &[(Choice::Sound, "")]);
                         row(body, &fonts, "Mute in the background", "Silence the game while its window is not in front.", &[(Choice::MuteBackground, "")]);
                     });
@@ -947,6 +949,12 @@ fn press(
                     }
                 }
             }
+            Choice::MusicVolume(delta) => {
+                if let Some(sound) = sound.as_mut() {
+                    let volume = sound.music_volume();
+                    sound.set_music_volume(step(volume, delta, 0.0, 1.0, 0.05));
+                }
+            }
             Choice::Sound => {
                 if let Some(sound) = sound.as_mut() {
                     let muted = !sound.muted();
@@ -1269,6 +1277,9 @@ fn refresh(
             Choice::ShowPaths => on_off(prefs.show_paths),
             Choice::Volume(0) => sound.as_ref().map_or("–".into(), |sound| {
                 format!("{:.0}%", sound.volume() * 100.0)
+            }),
+            Choice::MusicVolume(0) => sound.as_ref().map_or("–".into(), |sound| {
+                format!("{:.0}%", sound.music_volume() * 100.0)
             }),
             Choice::Sound => sound
                 .as_ref()
