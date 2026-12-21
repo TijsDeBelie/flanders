@@ -359,6 +359,20 @@ impl BuildingArt {
             if self.damage_stage >= 2 {
                 crate::building_work::damage(parts, palette, width, self.damage_stage);
             }
+            if self.work.is_none() && height > 0.5 {
+                // A buried plinth: its top sits just under the pad, so it is hidden unless the
+                // ground falls away beside the walls, where it keeps the building from
+                // hovering. It never reaches above the surface.
+                let depth = 1.6;
+                let size = (width * 0.86).max(2.0);
+                parts.spawn((
+                    Mesh3d(palette.unit_box.clone()),
+                    MeshMaterial3d(palette.surfaces[Surface::Stone as usize].clone()),
+                    Transform::from_xyz(0.0, -0.03 - depth * 0.5, 0.0)
+                        .with_scale(Vec3::new(size, depth, size)),
+                    bevy::light::NotShadowCaster,
+                ));
+            }
             if self.icy_eaves && self.work.is_none() && self.damage_stage < 3 {
                 crate::building_work::icicles(parts, palette, self.tier);
             }

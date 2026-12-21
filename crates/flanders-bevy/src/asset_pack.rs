@@ -46,6 +46,7 @@ fn decide(
     stamp: Option<&str>,
     latest: Option<&str>,
     forced: bool,
+    replace: bool,
 ) -> Action {
     if !library_present || forced {
         return Action::Download;
@@ -53,8 +54,10 @@ fn decide(
     match (stamp, latest) {
         (_, None) => Action::Keep,
         (Some(installed), Some(latest)) if installed.eq_ignore_ascii_case(latest) => Action::Keep,
-        (Some(_), Some(_)) => Action::Download,
-        (None, Some(_)) => Action::Notify,
+        (Some(_), Some(_)) if replace => Action::Download,
+        // The published digest is not signed yet (see docs/realism-plan.md, 11.10), so a
+        // newer pack is announced but only installed when the player asks for it.
+        (Some(_), Some(_)) | (None, Some(_)) => Action::Notify,
     }
 }
 
@@ -69,9 +72,14 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
         .ok()
         .map(|text| text.trim().to_string());
     let checking = library && !forced;
-    if checking && std::env::var_os("FLANDERS_NO_ASSET_UPDATE").is_some() {
+    if checking
+        && (std::env::var_os("FLANDERS_NO_ASSET_UPDATE").is_some()
+            || std::env::var_os("FLANDERS_NO_UPDATE").is_some())
+    {
         return Ok(());
     }
+    // Replacing an installed pack unattended needs a signed manifest; until then it is opt-in.
+    let replace = std::env::var_os("FLANDERS_AUTO_ASSET_UPDATE").is_some();
     let base = format!(
         "https://github.com/{}/releases/download/{RELEASE_TAG}",
         update::REPOSITORY
@@ -89,12 +97,12 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
     } else {
         None
     };
-    match decide(library, stamp.as_deref(), latest.as_deref(), forced) {
+    match decide(library, stamp.as_deref(), latest.as_deref(), forced, replace) {
         Action::Keep => return Ok(()),
         Action::Notify => {
             println!(
-                "The asset folder {} was not installed by the downloader, so it is left alone, \
-                 but a different asset pack is published. Run with --update-assets to replace it.",
+                "A different asset pack than the one in {} is published. It is not replaced \
+                 automatically: run with --update-assets to install it.",
                 assets.display()
             );
             return Ok(());
@@ -330,15 +338,17 @@ mod tests {
     fn the_installed_pack_is_compared_with_the_published_one() {
         let (a, b) = ("aa", "bb");
         // missing library or forced: always download
-        assert_eq!(decide(false, None, None, false), Action::Download);
-        assert_eq!(decide(true, Some(a), Some(a), true), Action::Download);
+        assert_eq!(decide(false, None, None, false, false), Action::Download);
+        assert_eq!(decide(true, Some(a), Some(a), true, false), Action::Download);
         // offline: keep what is installed
-        assert_eq!(decide(true, Some(a), None, false), Action::Keep);
-        // managed folder: current is kept, outdated is replaced (case does not matter)
-        assert_eq!(decide(true, Some("AA"), Some(a), false), Action::Keep);
-        assert_eq!(decide(true, Some(a), Some(b), false), Action::Download);
+        assert_eq!(decide(true, Some(a), None, false, true), Action::Keep);
+        // current is kept (case does not matter)
+        assert_eq!(decide(true, Some("AA"), Some(a), false, true), Action::Keep);
+        // outdated: announced, replaced only on request
+        assert_eq!(decide(true, Some(a), Some(b), false, false), Action::Notify);
+        assert_eq!(decide(true, Some(a), Some(b), false, true), Action::Download);
         // hand-made folder: never replaced silently
-        assert_eq!(decide(true, None, Some(b), false), Action::Notify);
+        assert_eq!(decide(true, None, Some(b), false, true), Action::Notify);
     }
 
     #[test]
