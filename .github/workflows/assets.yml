@@ -91,7 +91,8 @@ jobs:
       - name: Signed manifest
         env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
         run: |
-          if [ -n "$FLANDERS_UPDATE_KEY" ]; then
+          # Only the protected branches sign: a pack from any other branch is published unsigned.
+          if [ -n "$FLANDERS_UPDATE_KEY" ] && { [ "$GITHUB_REF" = refs/heads/master ] || [ "$GITHUB_REF" = refs/heads/main ]; }; then
             node web/tools/bevy-assets-manifest.mjs flanders-assets.tar.gz .
           else
             echo "FLANDERS_UPDATE_KEY is not set: the pack is published without a signed manifest."

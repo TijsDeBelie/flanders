@@ -23,7 +23,7 @@ if (!pem) {
 }
 const bytes = await readFile(archive);
 const manifest = Buffer.from(
-  JSON.stringify({ sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }, null, 2) + '\n',
+  JSON.stringify({ sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, version: Math.floor(Date.now() / 1000) }, null, 2) + '\n',
 );
 const signature = sign(null, Buffer.concat([Buffer.from(SIGNED_PREFIX), manifest]), createPrivateKey(pem)).toString('base64url');
 await writeFile(join(directory, 'assets.json'), manifest);

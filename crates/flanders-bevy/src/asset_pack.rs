@@ -45,16 +45,27 @@ enum Action {
 #[derive(serde::Deserialize)]
 struct AssetManifest {
     sha256: String,
+    /// Build time in seconds: it only ever grows, so an old pack cannot be replayed.
+    version: u64,
 }
 
-/// The published pack's digest from the signed manifest (`assets.json` + `assets.json.sig`),
-/// or `Ok(None)` when this build has no update key to check it with.
-fn signed_digest(
-    client: &reqwest::blocking::Client,
-    base: &str,
-) -> Result<Option<String>, String> {
+/// What is published: its digest and, from a signed manifest, its version.
+struct Published {
+    digest: String,
+    version: Option<u64>,
+    signed: bool,
+}
+
+/// The published pack. A build with the update key believes only the signed manifest
+/// (`assets.json` + `assets.json.sig`) and fails when it is missing or wrong; a build without
+/// one falls back to the unsigned digest, which may be announced but never installed unasked.
+fn published(client: &reqwest::blocking::Client, base: &str) -> Result<Published, String> {
     let Some(key) = update::public_key() else {
-        return Ok(None);
+        return Ok(Published {
+            digest: read_digest(client, &format!("{base}/{ARCHIVE}.sha256"), Some(CHECK_TIMEOUT))?,
+            version: None,
+            signed: false,
+        });
     };
     let read = |name: &str| -> Result<Vec<u8>, String> {
         let mut bytes = Vec::new();
@@ -74,7 +85,23 @@ fn signed_digest(
     if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("The asset manifest's digest is not usable.".into());
     }
-    Ok(Some(digest))
+    Ok(Published { digest, version: Some(parsed.version), signed: true })
+}
+
+/// The installed pack's stamp: its digest and, when it came from a signed manifest, its version.
+fn read_stamp(assets: &Path) -> (Option<String>, Option<u64>) {
+    let text = fs::read_to_string(assets.join(STAMP)).unwrap_or_default();
+    let mut lines = text.lines();
+    let digest = lines.next().map(|line| line.trim().to_string()).filter(|line| !line.is_empty());
+    (digest, lines.next().and_then(|line| line.trim().parse().ok()))
+}
+
+/// A signed pack older than (or as old as) the installed one is a replay: never installed.
+fn is_rollback(installed: Option<u64>, published: &Published) -> bool {
+    match (installed, published.version) {
+        (Some(installed), Some(version)) => version <= installed,
+        _ => false,
+    }
 }
 
 /// The decision, from what is installed and what is published. `latest` is `None` when
@@ -106,9 +133,7 @@ fn decide(
 /// is installed.
 pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
     let library = assets.join(scene::MODEL_LIBRARY).is_file();
-    let stamp = fs::read_to_string(assets.join(STAMP))
-        .ok()
-        .map(|text| text.trim().to_string());
+    let (stamp, installed_version) = read_stamp(assets);
     let checking = library && !forced;
     if checking
         && (std::env::var_os("FLANDERS_NO_ASSET_UPDATE").is_some()
@@ -116,35 +141,39 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
     {
         return Ok(());
     }
-    // Replacing an installed pack unattended needs a signed manifest (release builds); a
-    // build without the update key only announces a newer pack unless asked.
-    let mut replace = std::env::var_os("FLANDERS_AUTO_ASSET_UPDATE").is_some();
     let base = format!(
         "https://github.com/{}/releases/download/{RELEASE_TAG}",
         update::REPOSITORY
     );
     let client = update::client()?;
-    let digest_url = format!("{base}/{ARCHIVE}.sha256");
-    let latest = if library && !forced {
-        let found = match signed_digest(&client, &base) {
-            Ok(Some(digest)) => {
-                replace = true;
-                Ok(digest)
-            }
-            Ok(None) => read_digest(&client, &digest_url, Some(CHECK_TIMEOUT)),
-            Err(error) => Err(error),
-        };
-        match found {
-            Ok(digest) => Some(digest),
-            Err(error) => {
-                println!("Could not check for a newer asset pack ({error}); using the installed one.");
-                None
-            }
+    // One way to learn what is published, for the check, a first install and a forced update.
+    let latest = match published(&client, &base) {
+        Ok(latest) => Some(latest),
+        Err(error) if checking => {
+            println!("Could not check for a newer asset pack ({error}); using the installed one.");
+            None
         }
-    } else {
-        None
+        Err(error) => return Err(error),
     };
-    match decide(library, stamp.as_deref(), latest.as_deref(), forced, replace) {
+    if let Some(latest) = &latest
+        && checking
+        && stamp.as_deref().is_some_and(|installed| !installed.eq_ignore_ascii_case(&latest.digest))
+        && is_rollback(installed_version, latest)
+    {
+        println!("The published asset pack is not newer than the installed one: kept.");
+        return Ok(());
+    }
+    // Replacing an installed pack unattended needs a verified signed manifest; a build
+    // without the update key only announces a newer pack unless asked.
+    let replace = latest.as_ref().is_some_and(|latest| latest.signed)
+        || std::env::var_os("FLANDERS_AUTO_ASSET_UPDATE").is_some();
+    match decide(
+        library,
+        stamp.as_deref(),
+        latest.as_ref().map(|latest| latest.digest.as_str()),
+        forced,
+        replace,
+    ) {
         Action::Keep => return Ok(()),
         Action::Notify => {
             println!(
@@ -159,22 +188,20 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
     if library {
         println!("A newer asset pack is available: updating {}", assets.display());
     }
+    let latest = latest.ok_or("The published asset pack could not be read.")?;
     install_published(&client, &base, assets, latest)
 }
 
-/// Downloads the published pack (checked against its digest `known`, or the one fetched now),
+/// Downloads the published pack (checked against its published digest),
 /// unpacks it beside the asset folder and moves it in.
 fn install_published(
     client: &reqwest::blocking::Client,
     base: &str,
     assets: &Path,
-    known: Option<String>,
+    latest: Published,
 ) -> Result<(), String> {
     println!("Downloading the asset pack into {}", assets.display());
-    let expected = match known {
-        Some(digest) => digest,
-        None => read_digest(client, &format!("{base}/{ARCHIVE}.sha256"), None)?,
-    };
+    let expected = latest.digest;
 
     let parent = assets
         .parent()
@@ -186,7 +213,11 @@ fn install_published(
     let result = download_and_unpack(client, &format!("{base}/{ARCHIVE}"), &expected, &staging)
         .and_then(|()| install(&staging.join("assets"), assets))
         .and_then(|()| {
-            fs::write(assets.join(STAMP), &expected)
+            let stamp = match latest.version {
+                Some(version) => format!("{expected}\n{version}\n"),
+                None => format!("{expected}\n"),
+            };
+            fs::write(assets.join(STAMP), stamp)
                 .map_err(|error| format!("Cannot record the installed asset pack: {error}"))
         });
     let _ = fs::remove_dir_all(&staging);
@@ -400,6 +431,16 @@ mod tests {
         // a game-update signature must not vouch for an asset pack, nor the reverse
         assert!(update::verify_signed(key, SIGNED_PREFIX, manifest, &sign(update::SIGNED_PREFIX)).is_err());
         assert!(update::verify_signed(key, SIGNED_PREFIX, b"{}", &sign(SIGNED_PREFIX)).is_err());
+    }
+
+    #[test]
+    fn an_older_signed_pack_is_a_rollback() {
+        let pack = |version| Published { digest: String::new(), version, signed: true };
+        assert!(is_rollback(Some(10), &pack(Some(10))));
+        assert!(is_rollback(Some(10), &pack(Some(9))));
+        assert!(!is_rollback(Some(10), &pack(Some(11))));
+        assert!(!is_rollback(None, &pack(Some(1))));
+        assert!(!is_rollback(Some(10), &pack(None)));
     }
 
     #[test]
