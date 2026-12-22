@@ -63,6 +63,7 @@ mod renderer_options;
 mod roads;
 mod royal_siege;
 mod ruins;
+mod contact;
 mod props;
 mod scatter;
 mod scene;
@@ -838,7 +839,7 @@ fn run() -> Result<(), String> {
                 gpu_effects::GpuWeatherPlugin,
             ),
             grass::GrassPlugin,
-            (forest::ForestPlugin, scatter::ScatterPlugin, props::PropsPlugin),
+            (forest::ForestPlugin, scatter::ScatterPlugin, props::PropsPlugin, contact::ContactPlugin),
             rain::RainPlugin,
             water::WaterPlugin,
             scene::ScenePlugin,
