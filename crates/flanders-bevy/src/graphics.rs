@@ -379,7 +379,13 @@ fn apply_quality(
                     aerial_view_lut_max_distance: 6_000.0,
                     ..default()
                 },
-                AtmosphereEnvironmentMapLight::default(),
+                // The sky's ambient and reflection map is filtered every frame; at 128 that filtering
+                // measured about 10 ms of GPU on High (irradiance 7.9, radiance 1.2, downsampling 1.1),
+                // the atmosphere dispatch itself 0.09. A quarter of the texels is plenty for ambient light.
+                AtmosphereEnvironmentMapLight {
+                    size: UVec2::splat(if shafts { 128 } else { 64 }),
+                    ..default()
+                },
                 Exposure { ev100: DAY_EV100 },
                 // Bevy meters the already exposed image. Bound the adjustment so
                 // a view full of sky or shade still preserves the time-of-day look.
