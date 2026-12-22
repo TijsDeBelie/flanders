@@ -679,3 +679,17 @@ are above 1.0 under the Khronos neutral curve, so this belongs with the warm-sum
 with the current pack. Web facts in 11.3 and 11.5 come from search results and must be re-read at adoption time (GPU compute figures differ between sources). Measurement
 scripts (`bounds.py`, `overhang.py`, `overhang2.py`) and the screenshots are in the session scratchpad, not in the repository. Poly Haven counts come from
 `api.polyhaven.com/assets?t=models` (522 models, none human). The downloaded pack lives in the scratchpad (`pack/x/assets`), outside the repository.
+
+## Status log (autumn build)
+
+- **Phase 5 (people), done with the free pack.** `web/tools/people_base.py` dresses the free Quaternius
+  "Superhero Male" body (CC0, 12.5k triangles, 65 joints) in hair, belt, tunic, hose and boots, merges its
+  skeleton into our 11 joints, and `bake-people.py` still builds the clips and the VAT atlas. LOD1/LOD2 are
+  decimated. The old hand-lofted body remains the fallback if the base is missing. Limits of the free pack:
+  one male and one female body, five hairstyles, no children. Still open: the female body, children (scaled
+  male), per-role outfits, close-up animation review, hat and prop socket alignment.
+- **Phase 2 (props), first pass.** `props.rs` places crates, barrels, baskets and buckets (Poly Haven CC0)
+  round finished stores, markets, bakeries, smithies, wells, fishing huts and builders' yards, Medium and up.
+  Not yet checked in a framed capture.
+- **Phase 4 (ground), first pass.** Scatter adds dry branches, dandelions, shrubs and loose stones.
+- **Not started:** Phase 1 grading/AO, Phase 3 masonry and weathering, Phase 6, ray tracing.
