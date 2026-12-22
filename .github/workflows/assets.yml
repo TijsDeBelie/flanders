@@ -57,6 +57,8 @@ jobs:
           node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/
           blender --background --factory-startup --python-exit-code 1 --python tools/bake-building-kit.py -- "$RUNNER_TEMP/flanders-building-parts.glb"
           node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/ --kit "$RUNNER_TEMP/flanders-building-parts.glb"
+      - name: Building kit polygon budget
+        run: node web/tools/bevy-kit-budget.mjs release-assets/flanders-buildings.glb
       - name: Photo textures (Poly Haven, CC0)
         run: node web/tools/bevy-textures.mjs release-assets 2k 4k
       - name: Ground scenery (Poly Haven, CC0)

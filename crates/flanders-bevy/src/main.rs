@@ -64,6 +64,7 @@ mod roads;
 mod royal_siege;
 mod ruins;
 mod contact;
+mod gpu_profile;
 mod props;
 mod scatter;
 mod scene;
@@ -125,6 +126,7 @@ struct Options {
     save: Option<PathBuf>,
     advance: u32,
     benchmark_frames: Option<usize>,
+    profile_gpu: bool,
     benchmark_warmup: Option<usize>,
     benchmark_still: bool,
     benchmark_focus: Option<Vec2>,
@@ -285,6 +287,7 @@ impl Options {
                         .filter(|&n| n <= 10_000)
                         .ok_or("invalid tick count")?;
                 }
+                "--profile-gpu" => options.profile_gpu = true,
                 "--benchmark" => {
                     let frames = args.next().ok_or("--benchmark needs a frame count")?;
                     options.benchmark_frames = Some(
@@ -599,7 +602,7 @@ fn run() -> Result<(), String> {
              flanders-bevy --watch-replay PATH\n\
              flanders-bevy --test-hall\n\
              flanders-bevy --convert-browser-replay PATH [--backup-key KEY]\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|intro|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --profile-gpu, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|intro|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              Fixed benchmark shots: --still [--focus-offset X Z]\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
@@ -693,6 +696,9 @@ fn run() -> Result<(), String> {
     }
 
     let mut app = App::new();
+    // A command aimed at an entity that something else already removed is a bug worth a log line, not a reason to end a
+    // player's game (walking into the showcase of the Royal City hit one).
+    app.set_error_handler(bevy::ecs::error::warn);
     ultra_render::prepare_app(&mut app);
     if let Some(frames) = options.benchmark_frames {
         app.insert_resource(camera::Benchmark::new(
@@ -733,8 +739,7 @@ fn run() -> Result<(), String> {
     if !options.play && !reviewing && !showing_hall {
         app.init_resource::<session::DeveloperWindowTitle>();
     }
-    let result = app
-        .insert_resource(scene)
+    app.insert_resource(scene)
         .insert_resource(scene::Graphics {
             software: options.software,
             full_building_detail: options.full_building_detail,
@@ -855,8 +860,12 @@ fn run() -> Result<(), String> {
             projectiles::ProjectilePlugin,
             help::HelpPlugin,
             construction::ConstructionPlugin,
-        ))
-        .run();
+        ));
+    if options.profile_gpu {
+        // After the render plugin, so its sub-app is there to record into.
+        app.add_plugins(gpu_profile::GpuProfilePlugin);
+    }
+    let result = app.run();
     if result.is_error() {
         return Err("the native viewer exited with an error".into());
     }

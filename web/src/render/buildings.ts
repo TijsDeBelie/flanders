@@ -3000,7 +3000,7 @@ const townhall: Model = b => {
     const hedge = new THREE.MeshStandardMaterial({ color: 0x2f5a2f, roughness: 0.95 }), leaf = new THREE.MeshStandardMaterial({ color: 0x3f7a35, roughness: 1 });
     const bloom = [0xe04a5a, 0xf2c14e, 0xf0f0f0, 0xd070d0], sack = new THREE.MeshStandardMaterial({ color: 0xcdb98a, roughness: 1 });
     const awn = [new THREE.MeshStandardMaterial({ color: 0xb03a2e, roughness: 1 }), new THREE.MeshStandardMaterial({ color: 0xe8e0cc, roughness: 1 })];
-    const merlons = (x0: number, z0: number, x1: number, z1: number, y: number, step = 2.2) => { const n = Math.max(2, Math.round(Math.hypot(x1 - x0, z1 - z0) / step)); for (let i = 0; i < n; i++) { const f = (i + 0.5) / n; b.box(0.7, 0.8, 0.7, m.stone, x0 + (x1 - x0) * f, y, z0 + (z1 - z0) * f); } };
+    const merlons = (x0: number, z0: number, x1: number, z1: number, y: number, step = 2.2) => { const n = Math.max(2, Math.round(Math.hypot(x1 - x0, z1 - z0) / step)); for (let i = 0; i < n; i++) { const f = (i + 0.5) / n; const alongX = Math.abs(x1 - x0) >= Math.abs(z1 - z0); b.box(alongX ? 1.05 : 0.5, 0.95, alongX ? 0.5 : 1.05, m.stone, x0 + (x1 - x0) * f, y, z0 + (z1 - z0) * f); } };   // a tooth as long as the wall is thin, not a cube
     // the doors of the two gates: two leaves hinged at the sides of the passage, standing open (swung in against the walls) and shutting while a battle is on (see `Effects.update`)
     const leaves = (hinge: number, z: number, h: number, th: number, mat: THREE.Material, bars: number[] = []) => {
       for (const s of [-1, 1]) {
@@ -5123,8 +5123,8 @@ const embassy: Model = b => {
   for (const sx of [-1, 1]) b.box(0.15, wh + 1.1, 1.0, m.darkwood, sx * 0.95, 0, ZF - 0.75);
   for (const sx of [-1, 1]) b.flag(sx * 1.9, wh + 2.0 + 1.3, ZF, 1.8, 1.0);
   // battlements along the wall (a merlon every 1.6) and, from the second tier, a flag on every corner tower
-  for (let x = -X + 1.6; x < X - 1.0; x += 1.6) { b.box(0.7, 0.5, 0.6, m.stone, x, wh, ZB); if (Math.abs(x) > 3.1) b.box(0.7, 0.5, 0.6, m.stone, x, wh, ZF); }
-  for (let z = ZB + 1.6; z < ZF - 1.0; z += 1.6) for (const sx of [-1, 1]) b.box(0.6, 0.5, 0.7, m.stone, sx * X, wh, z);
+  for (let x = -X + 1.6; x < X - 1.0; x += 1.6) { b.box(1.0, 0.9, 0.5, m.stone, x, wh, ZB); if (Math.abs(x) > 3.1) b.box(1.0, 0.9, 0.5, m.stone, x, wh, ZF); }
+  for (let z = ZB + 1.6; z < ZF - 1.0; z += 1.6) for (const sx of [-1, 1]) b.box(0.5, 0.9, 1.0, m.stone, sx * X, wh, z);
   if (t >= 2) for (const sx of [-1, 1]) for (const z of [ZB, ZF]) b.flag(sx * X, wh + 2.4 + 1.5, z, 1.8, 1.0);
 };
 const roadPiece: Model = b => { b.box(2.2, 0.12, 2.2, M().mud, 0, 0.02, 0); };

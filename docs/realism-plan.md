@@ -706,5 +706,15 @@ scripts (`bounds.py`, `overhang.py`, `overhang2.py`) and the screenshots are in 
   in a capture. The ground shader darkens a mud band at the waterline; not yet seen either.
 - **Building lineup (dev world).** Settings, development: every building kind in a row of its own, one per tier,
   no enemies and no castle, with a river for the waterwheel, port and fishing hut. Cheat 16 lifts the border limit
-  for it. Known: house tiers stop at 1 in the nearest-first order.
+  for it. Houses now reach tier 3: upgrades run in a second pass once everything else stands.
+- **Polygon budget.** `web/tools/bevy-kit-budget.mjs` reads triangle counts from `flanders-buildings.glb` and holds
+  level 0 to 60k, level 1 to 30k and 70% of level 0, the far card to 1.5k. 81 scenes are over today (the castle hall at
+  286k is the worst); `kit-budget.json` lists them as a ratchet: lighter is fine, heavier or new is a failure. CI runs it
+  after the kit bake.
+- **Profiling.** `--profile-gpu` with `--benchmark` prints GPU/CPU time per render pass. Overview of the lineup runs at
+  about 7 fps (147 ms p50) with a 2 s hitch at p95; per-pass cost still to read.
+- **Wall teeth and clouds, unverified.** The chunky cubes on wall tops are the kit's merlons (cubes 0.7 x 0.5 x 0.6),
+  the same on High and Ultra. `buildings.ts` now makes them 1.0 x 0.9 x 0.5; needs a kit rebake (Blender, CI) to show.
+  The cloud silver lining toward the sun is capped in `sky.wesl`; not seen in a capture. Bevy's error handler now warns
+  instead of panicking (a despawned-entity command in the showcase walk view; cause not found).
 - **Not started:** Phase 6, ray tracing.
