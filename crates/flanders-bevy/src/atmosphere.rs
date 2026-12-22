@@ -339,6 +339,9 @@ fn weather(
         backdrop_light
     };
     fog.color = color(haze);
+    // Haze lit by the sun: looking toward it, the distance glows warm instead of staying a flat grey-blue.
+    fog.directional_light_color = color(daylight * (0.32 * (1.0 - night) * (1.0 - rain)));
+    fog.directional_light_exponent = 24.0;
     // The physical sky adds its own aerial perspective, so its haze is lighter.
     let haze_scale = if physical.0 { 0.55 } else { 1.0 };
     fog.falloff = FogFalloff::ExponentialSquared {
@@ -398,7 +401,8 @@ pub(crate) struct Sun {
 }
 
 pub(crate) fn sun_at(phase: f32) -> Sun {
-    let elevation = 52.0 * (std::f32::consts::TAU * (phase - 0.25)).sin();
+    // A summer-noon peak of 46 degrees, not 52: longer shadows and a warmer light all day, as in the reference pictures.
+    let elevation = 46.0 * (std::f32::consts::TAU * (phase - 0.25)).sin();
     let night = 1.0 - smooth(-9.0, 7.0, elevation);
     let warm = 1.0 - (elevation / 40.0).clamp(0.0, 1.0);
     let azimuth = (90.0 + (phase - 0.25) * 360.0).to_radians();
@@ -420,7 +424,7 @@ pub(crate) fn sun_at(phase: f32) -> Sun {
         azimuth.cos() * light_elevation.cos(),
     );
     let daylight =
-        Vec3::new(1.0, 0.965 - warm * 0.2, 0.9 - warm * 0.38).lerp(Vec3::new(0.5, 0.6, 1.0), night);
+        Vec3::new(1.0, 0.945 - warm * 0.2, 0.85 - warm * 0.38).lerp(Vec3::new(0.5, 0.6, 1.0), night);
 
     let sky = Vec3::new(0.66, 0.77, 0.93).lerp(Vec3::new(0.35, 0.44, 0.72), night);
     Sun {

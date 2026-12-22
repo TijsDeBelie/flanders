@@ -29,7 +29,8 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let wet = climate[1].x * (1.0 - snow);
     let up = pbr.N.y;
     let ground = vertex.world_position.xz + map_origin.xy;
-    var rgb = pbr.material.base_color.rgb;
+    // Nothing real reflects more than about 80%: trim and plaster that the kit left at pure white would clip to glare in the sun.
+    var rgb = min(pbr.material.base_color.rgb, vec3(0.8));
     if window_light > 0.0 {
         let night = 1.0 - climate[1].y;
         let seed = dot(floor(ground * 2.0), vec2(0.71, 0.39));
@@ -50,6 +51,20 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         rgb *= 1.0 - smoothstep(0.25, 0.77, grain) * condition.z * 0.69;
         let ember = smoothstep(0.82, 0.96, grain) * condition.y;
         pbr.material.emissive += vec4(vec3(1.7, 0.30, 0.045) * ember * (0.65 + 0.35 * sin(globals.time * 8.0 + grain * 90.0)), 0.0);
+    }
+    // Weathering that every building gets, seeded by where it stands: moss on the surfaces that face the sky, and the long
+    // dark streaks rain leaves down a wall. Both fade under snow.
+    if snow < 0.6 {
+        let open = 1.0 - snow;
+        let at = vertex.world_position;
+        let patches = snow_noise(ground * 0.42 + vec2(3.1, -1.7));
+        let moss = smoothstep(0.55, 0.82, patches) * smoothstep(0.35, 0.85, up) * open;
+        let luma = dot(rgb, vec3(0.3, 0.55, 0.15));
+        rgb = mix(rgb, vec3(0.55, 0.9, 0.32) * luma * 0.85, moss * 0.4);
+        let streaks = snow_noise(vec2(dot(ground, vec2(1.7, 1.1)), at.y * 0.28));
+        let wall = 1.0 - smoothstep(0.25, 0.6, up);
+        rgb *= 1.0 - wall * smoothstep(0.58, 0.82, streaks) * 0.17 * open;
+        pbr.material.perceptual_roughness = min(1.0, pbr.material.perceptual_roughness + moss * 0.25);
     }
     if snow > 0.001 {
         let flecks = snow_noise(ground * 0.45) * 0.6
