@@ -175,6 +175,14 @@ impl Api<'_> {
         c == 0
     }
 
+    /// Lifts the border limit on where buildings may stand (a development switch).
+    fn open_range(&mut self) {
+        if self.world.cheat(16, 1, 0) {
+            self.orders
+                .push(json!({"op": "cheat", "kind": 16, "x": 1, "y": 0}));
+        }
+    }
+
     fn garrison(&mut self, i: u32, n: u32) {
         if self.world.garrison_set(i, n) == 0 {
             self.orders
@@ -346,6 +354,200 @@ pub(crate) fn build_model(world: &mut World) -> Result<Vec<Value>, String> {
         api.orders.push(json!({"op": "constructionmode", "enabled": true}));
     }
     Ok(api.orders)
+}
+
+/// The building lineup: a development world with no enemies and no castle, where every kind of
+/// building stands in a row of its own, one building per tier from the first to the last, so each
+/// can be looked at beside the others. Every step is an ordinary order, so it replays.
+pub(crate) fn build_lineup(world: &mut World) -> Result<Vec<Value>, String> {
+    if world.battle_active() {
+        return Err("The building lineup cannot be built during a battle.".into());
+    }
+    if !world.construction_status(0).is_empty() {
+        return Err("Wait for the town hall upgrade to finish before building the lineup.".into());
+    }
+    let mut api = prepare(world);
+    let timed = api.world.build_time();
+    if timed {
+        api.world.set_build_time(false);
+        api.orders.push(json!({"op": "constructionmode", "enabled": false}));
+    }
+    lineup(&mut api);
+    if timed {
+        api.world.set_build_time(true);
+        api.orders.push(json!({"op": "constructionmode", "enabled": true}));
+    }
+    Ok(api.orders)
+}
+
+/// Earthworks, the road and bridge previews and the hall itself have nothing to line up.
+const LINEUP_SKIP: &[u8] = &[15, 24, 32, 33, 34, 37, 38, 52];
+/// The grid the buildings stand on, and how far it reaches from the hall.
+const LINEUP_CELL: f32 = 20.0;
+const LINEUP_REACH: f32 = 230.0;
+/// The hall keeps this much room round it.
+const LINEUP_HALL_ROOM: f32 = 45.0;
+/// The river for the buildings that stand on water: a channel across the flattened ground south of the hall.
+const LINEUP_WATER_Y: f32 = 85.0;
+const LINEUP_WATER_HALF: f32 = 54.0;
+
+/// The runs of grid cells that a row of the lineup can use: each grid row, split where the hall stands.
+fn lineup_runs() -> Vec<Vec<(f32, f32)>> {
+    let mut runs = Vec::new();
+    let mut y = -LINEUP_REACH + LINEUP_CELL / 2.0;
+    while y < LINEUP_REACH {
+        let half = (LINEUP_REACH * LINEUP_REACH - y * y).max(0.0).sqrt();
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let mut x = -half + LINEUP_CELL / 2.0;
+        while x < half {
+            let by_river = x.abs() < LINEUP_WATER_HALF + 22.0 && (y - LINEUP_WATER_Y).abs() < 30.0;
+            if x.hypot(y) >= LINEUP_HALL_ROOM && !by_river {
+                if x < 0.0 || y.abs() >= LINEUP_HALL_ROOM {
+                    left.push((x, y));
+                } else {
+                    right.push((x, y));
+                }
+            }
+            x += LINEUP_CELL;
+        }
+        // (a row that never meets the hall is one run: only split it where the hall breaks it)
+        if y.abs() >= LINEUP_HALL_ROOM {
+            runs.push(left);
+        } else {
+            let (before, after): (Vec<_>, Vec<_>) = left.into_iter().chain(right).partition(|c| c.0 < 0.0);
+            runs.push(before);
+            runs.push(after);
+        }
+        y += LINEUP_CELL;
+    }
+    runs.retain(|run| !run.is_empty());
+    // the first families take the rows nearest the hall, where the camera looks
+    let near = |run: &Vec<(f32, f32)>| {
+        run.iter()
+            .map(|c| c.0.hypot(c.1))
+            .fold(f32::MAX, f32::min)
+    };
+    runs.sort_by(|a, b| near(a).total_cmp(&near(b)));
+    runs
+}
+
+/// A river across the south front, and on its banks the buildings that need water: waterwheels on the
+/// north bank, fishing huts and ports on the south, one of each tier. Gives how many stood.
+fn lineup_river(api: &mut Api, kinds: &[(u8, u8)]) -> usize {
+    let mut x = -LINEUP_WATER_HALF as i32;
+    while x <= LINEUP_WATER_HALF as i32 {
+        api.place(
+            MOAT,
+            x as f32,
+            LINEUP_WATER_Y,
+            if x % 12 == 0 { 3 } else { 2 },
+            2.0,
+            &|_, _| true,
+        );
+        x += 4;
+    }
+    let (mut lo, mut hi) = (99.0f32, -99.0f32);
+    let mut k = -14.0f32;
+    while k <= 14.0 {
+        if api.wet(0.0, LINEUP_WATER_Y + k) {
+            lo = lo.min(k);
+            hi = hi.max(k);
+        }
+        k += 0.5;
+    }
+    let (north, south) = if lo <= hi {
+        (LINEUP_WATER_Y + lo - 4.0, LINEUP_WATER_Y + hi + 3.0)
+    } else {
+        (LINEUP_WATER_Y - 8.0, LINEUP_WATER_Y + 8.0)
+    };
+    let mut placed = 0;
+    for (row, bank) in [(&[WATERWHEEL][..], north), (&[FISHING_HUT, PORT][..], south)] {
+        let mut slot = 0;
+        for &(kind, tiers) in kinds.iter().filter(|(kind, _)| row.contains(kind)) {
+            for tier in 0..=tiers {
+                let x = -LINEUP_WATER_HALF + 4.0 + slot as f32 * 20.0;
+                slot += 1;
+                for rot in [0, 2, 4, 6] {
+                    if let Some(i) = api.place(kind, x, bank, rot, 6.0, &|_, _| true) {
+                        placed += 1;
+                        api.up(Some(i), u32::from(tier));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    api.fill();
+    placed
+}
+
+fn lineup(api: &mut Api) -> usize {
+    api.clear_land(150);
+    api.fill();
+    // a lineup is wider than the village's border can ever be, so the border is switched off
+    api.open_range();
+    // the hall's own tier gates how far every other building can be upgraded
+    for _ in 0..3 {
+        api.upgrade(0);
+        api.fill();
+    }
+    let families: Vec<(u8, u8)> = serde_json::from_str::<Vec<Value>>(&game_core::catalog())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|family| {
+            let id = family.get("id")?.as_u64()? as u8;
+            let tiers = family.get("maxTier")?.as_u64()? as u8;
+            (!LINEUP_SKIP.contains(&id)).then_some((id, tiers))
+        })
+        .collect();
+    let (water, families): (Vec<(u8, u8)>, Vec<(u8, u8)>) = families
+        .into_iter()
+        .partition(|(kind, _)| matches!(*kind, WATERWHEEL | FISHING_HUT | PORT));
+    // each family takes the next run of cells with room for all its tiers
+    let runs = lineup_runs();
+    let mut cells: Vec<(u8, u8, f32, f32)> = Vec::new();
+    let (mut run, mut used) = (0usize, 0usize);
+    for &(kind, tiers) in &families {
+        let need = usize::from(tiers) + 1;
+        while run < runs.len() && runs[run].len() < used + need {
+            run += 1;
+            used = 0;
+        }
+        let Some(cells_of) = runs.get(run) else { break };
+        for tier in 0..=tiers {
+            let (x, y) = cells_of[used + usize::from(tier)];
+            cells.push((kind, tier, x, y));
+        }
+        used += need;
+    }
+    // nearest the hall first
+    cells.sort_by(|a, b| a.2.hypot(a.3).total_cmp(&b.2.hypot(b.3)));
+    let mut placed = lineup_river(api, &water);
+    for (kind, tier, x, y) in cells {
+        // what some kinds need to stand: a deposit under a mine, trees beside a woodcutter, a wall round a gate
+        let (px, py) = (x.round() as i32, y.round() as i32);
+        match kind {
+            QUARRY => drop(api.deposit(0, px, py)),
+            CLAY_PIT => drop(api.deposit(1, px, py)),
+            IRON_MINE => drop(api.deposit(2, px, py)),
+            GOLD_MINE => drop(api.deposit(3, px, py)),
+            WOODCUTTER | LODGE => api.grove(px, py, 22),
+            GATE => {
+                api.place(WALL, x + 5.0, y, 0, 0.0, &|_, _| true);
+            }
+            _ => {}
+        }
+        let at = api.place(kind, x, y, 0, 6.0, &|px, py| {
+            (px as f32).hypot(py as f32) >= LINEUP_HALL_ROOM - 8.0
+        });
+        if at.is_some() {
+            placed += 1;
+        }
+        api.up(at, u32::from(tier));
+        api.fill();
+    }
+    placed
 }
 
 fn prepare(world: &mut World) -> Api<'_> {
@@ -825,6 +1027,31 @@ mod tests {
             world.building_count()
         );
         assert!(missing.len() <= 6, "could not place {missing:?}");
+    }
+
+    #[test]
+    fn the_building_lineup_places_every_kind_at_every_tier_and_replays() {
+        let mut built = World::new(1337, 0, 0);
+        let mut replayed = game_core::world_restore(&built.snapshot()).unwrap();
+        let orders = build_lineup(&mut built).unwrap();
+        let buildings = built.buildings_flat();
+        assert!(
+            built.building_count() > 100,
+            "{} buildings",
+            built.building_count()
+        );
+        let tiers_of_house: Vec<f32> = buildings
+            .chunks_exact(10)
+            .filter(|b| b[0] == f32::from(HOUSE))
+            .map(|b| b[1])
+            .collect();
+        assert!(tiers_of_house.len() >= 3, "houses {tiers_of_house:?}");
+        eprintln!("lineup: {} buildings, houses {tiers_of_house:?}", built.building_count());
+
+        for order in orders {
+            crate::orders::apply_value(&mut replayed, order).expect("a known order");
+        }
+        assert_eq!(built.state_hash(), replayed.state_hash());
     }
 
     #[test]

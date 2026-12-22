@@ -1799,6 +1799,23 @@ impl Session {
         Some((missing, Vec2::new(flat[2], flat[3]) - origin))
     }
 
+    pub(crate) fn building_lineup(&mut self, origin: Vec2) -> Result<Vec2, String> {
+        if !self.is_village() || self.is_replay() {
+            return Err("Open a playable village to build the lineup.".into());
+        }
+        let orders = crate::showcase::build_lineup(&mut self.world)?;
+        if self.journal.is_some() {
+            for order in orders {
+                self.record(order);
+            }
+        }
+        self.clear_building_selection();
+        self.revision += 1;
+        self.ground_changed_everywhere();
+        let flat = self.world.buildings_flat();
+        Ok(Vec2::new(flat[2], flat[3]) - origin)
+    }
+
     pub(crate) fn model_village(&mut self, origin: Vec2) -> Result<Vec2, String> {
         if !self.is_village() || self.is_replay() {
             return Err("Open a playable village to build the model layout.".into());

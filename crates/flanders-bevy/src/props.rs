@@ -119,7 +119,7 @@ fn dress(
         return;
     }
     for entity in dressed.entities.drain(..) {
-        commands.entity(entity).despawn();
+        commands.entity(entity).try_despawn();
     }
     dressed.quality = Some(quality);
     dressed.revision = revision;
@@ -138,8 +138,9 @@ fn dress(
     for (index, b) in buildings.chunks_exact(10).enumerate() {
         let (kind, centre) = (b[0] as u8, Vec2::new(b[2], b[3]));
         let things = kit_for(kind);
-        // Only finished buildings, and only those near the camera.
-        if things.is_empty() || b[6] != 0.0 || (centre - origin).distance_squared(eye.xz()) > RADIUS * RADIUS {
+        // Only those near the camera. (A building under construction is a site of its own kind, with no kit; its status
+        // says nothing about whether it is built: a house is passive, a store idle.)
+        if (things.is_empty() && hedge_rows(kind) == 0) || (centre - origin).distance_squared(eye.xz()) > RADIUS * RADIUS {
             continue;
         }
         let radius = footprints[index].1;
@@ -185,6 +186,56 @@ fn dress(
                 );
             }
         }
+        // Clipped hedges: a short row of shrubs squashed low and long, along one side of a home or a garden.
+        let rows = hedge_rows(kind);
+        let Some(handle) = &kit.0[SHRUB] else { continue };
+        for row in 0..rows {
+            let seed = (index as u32).wrapping_mul(6361).wrapping_add(row * 15_485_863);
+            let angle = hash(seed, 11) * std::f32::consts::TAU;
+            let outward = Vec2::from_angle(angle);
+            let along = outward.perp();
+            let reach = radius + 1.2;
+            for k in -2i32..=2 {
+                let point = centre + outward * reach + along * (k as f32 * 1.15);
+                if footprints
+                    .iter()
+                    .enumerate()
+                    .any(|(other, (at, r))| other != index && at.distance(point) < r + 0.7)
+                {
+                    continue;
+                }
+                let local = point - origin;
+                let Some(height) = ground.height(local).filter(|h| *h > 0.8) else { continue };
+                let step = ground.height(local + Vec2::splat(0.6)).map_or(0.0, |h| (h - height).abs());
+                if step > 0.35
+                    || water
+                        .as_ref()
+                        .is_some_and(|water| water.level_at(ground, local, 0.01) >= height)
+                {
+                    continue;
+                }
+                let jitter = 0.9 + hash(seed, 20 + k as u32) * 0.2;
+                dressed.entities.push(
+                    commands
+                        .spawn((
+                            WorldAssetRoot(handle.clone()),
+                            Transform::from_xyz(local.x, height - 0.03, local.y)
+                                .with_rotation(Quat::from_rotation_y(-along.y.atan2(along.x)))
+                                .with_scale(Vec3::new(1.35, 0.8, 0.9) * jitter),
+                        ))
+                        .id(),
+                );
+            }
+        }
+    }
+}
+
+/// How many hedge rows stand round a building of this kind.
+fn hedge_rows(kind: u8) -> u32 {
+    match kind {
+        0 => 1,
+        30 | 31 => 2,
+        _ => 0,
     }
 }
 
@@ -202,6 +253,11 @@ mod tests {
     fn working_buildings_and_homes_have_props_and_walls_do_not() {
         assert!(!kit_for(25).is_empty() && !kit_for(28).is_empty() && !kit_for(0).is_empty());
         assert!(kit_for(2).is_empty() && kit_for(17).is_empty());
+    }
+
+    #[test]
+    fn homes_and_gardens_get_hedges() {
+        assert!(hedge_rows(0) > 0 && hedge_rows(30) > 0 && hedge_rows(2) == 0);
     }
 
     #[test]

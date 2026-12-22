@@ -700,4 +700,11 @@ scripts (`bounds.py`, `overhang.py`, `overhang2.py`) and the screenshots are in 
   anisotropy (strength 0.26) in `pbr_textures.rs`: with tangents derived on thin faces it gave overbright specular.
   Found by painting overbright pixels magenta in the building shader; albedo and metallic were not the cause.
   Anisotropy is now off; bring it back only with real tangents on the meshes.
+- **Props, fixed and extended.** `props.rs` skipped every building whose status was not 0 (working), but houses are
+  passive and idle stores report other values, so no prop ever spawned; crates now show. Homes and gardens also get
+  clipped hedge rows (squashed shrubs). Hedges are placed (counted in a diagnostic) but not yet seen next to a house
+  in a capture. The ground shader darkens a mud band at the waterline; not yet seen either.
+- **Building lineup (dev world).** Settings, development: every building kind in a row of its own, one per tier,
+  no enemies and no castle, with a river for the waterwheel, port and fishing hut. Cheat 16 lifts the border limit
+  for it. Known: house tiers stop at 1 in the nearest-first order.
 - **Not started:** Phase 6, ray tracing.

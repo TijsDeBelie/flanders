@@ -244,6 +244,7 @@ enum Choice {
     Level(u32),
     Showcase,
     ModelVillage,
+    BuildingLineup,
     TestHall,
     Lineup,
     BurnSelected,
@@ -693,6 +694,7 @@ fn layout(
                         heading(body, &fonts, "Village");
                         row(body, &fonts, "Model village", "A concentric castle with two wards, a moat, a drawbridge, and outlying farms and workshops.", &[(Choice::ModelVillage, "Build it")]);
                         row(body, &fonts, "Showcase village", "A square wall with round bastions, ramparts with crossbows and guns, gun towers, and one of every building; every villager and soldier lined up before the gate.", &[(Choice::Showcase, "Build it")]);
+                        row(body, &fonts, "Building lineup", "No enemies and no castle: every kind of building in a row of its own, one per tier, to compare side by side.", &[(Choice::BuildingLineup, "Build it")]);
                         row(body, &fonts, "Building test hall", "Inspect building tiers in a separate window without editing this village.", &[(Choice::TestHall, "Open hall")]);
                         row(body, &fonts, "Figures lineup", "Every kind of villager and soldier in a row before the hall, to compare their looks.", &[(Choice::Lineup, "")]);
                         heading(body, &fonts, "Ground");
@@ -1031,6 +1033,17 @@ fn press(
                     yes: "Build it",
                     no: "Cancel",
                     then: crate::confirm::Then::ModelVillage,
+                });
+                return;
+            }
+            Choice::BuildingLineup => {
+                screen.close();
+                confirm.ask(crate::confirm::Question {
+                    title: "Build the building lineup?".into(),
+                    text: "This clears every building except the town hall and lines up every kind of building at every tier.".into(),
+                    yes: "Build it",
+                    no: "Cancel",
+                    then: crate::confirm::Then::BuildingLineup,
                 });
                 return;
             }
