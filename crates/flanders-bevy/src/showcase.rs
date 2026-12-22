@@ -524,6 +524,7 @@ fn lineup(api: &mut Api) -> usize {
     // nearest the hall first
     cells.sort_by(|a, b| a.2.hypot(a.3).total_cmp(&b.2.hypot(b.3)));
     let mut placed = lineup_river(api, &water);
+    let mut upgrades: Vec<(u32, u32)> = Vec::new();
     for (kind, tier, x, y) in cells {
         // what some kinds need to stand: a deposit under a mine, trees beside a woodcutter, a wall round a gate
         let (px, py) = (x.round() as i32, y.round() as i32);
@@ -541,10 +542,18 @@ fn lineup(api: &mut Api) -> usize {
         let at = api.place(kind, x, y, 0, 6.0, &|px, py| {
             (px as f32).hypot(py as f32) >= LINEUP_HALL_ROOM - 8.0
         });
-        if at.is_some() {
+        if let Some(i) = at {
             placed += 1;
+            if tier > 0 {
+                upgrades.push((i, u32::from(tier)));
+            }
         }
-        api.up(at, u32::from(tier));
+        api.fill();
+    }
+    // Upgrades come last: a better house wants more of the village round it (a well, a market, a chapel), and a bigger
+    // building must not run into a neighbour, so they are worked through only once everything stands.
+    for (i, tier) in upgrades {
+        api.up(Some(i), tier);
         api.fill();
     }
     placed
@@ -1046,6 +1055,10 @@ mod tests {
             .map(|b| b[1])
             .collect();
         assert!(tiers_of_house.len() >= 3, "houses {tiers_of_house:?}");
+        assert!(
+            tiers_of_house.iter().cloned().fold(0.0, f32::max) >= 2.0,
+            "no house passed tier 1: {tiers_of_house:?}"
+        );
         eprintln!("lineup: {} buildings, houses {tiers_of_house:?}", built.building_count());
 
         for order in orders {

@@ -188,11 +188,13 @@ fn physical_clouds(direction: vec3<f32>) -> vec4<f32> {
     let beer = exp(-4.0 * depth);
     let shade = mix(0.45, 1.0, clamp(beer * (1.0 - beer * beer) * 2.6, 0.0, 1.0));
     let angle = clamp(dot(direction, toward_light), -1.0, 1.0);
-    let silver = min(3.0, 0.51 / pow(1.49 - 1.4 * angle, 1.5));
+    // The silver lining toward the sun is capped: at 3x it pushed the cloud edges to several times
+    // white, and with bloom on Ultra they went to a flat glowing blob.
+    let silver = min(1.2, 0.51 / pow(1.49 - 1.4 * angle, 1.5));
     // Light reaching the cloud is reddened by the air it crossed; the cloud scatters it back
     // like a white diffuse surface, with a silver lining toward the sun.
     let incoming = light.clouds.rgb * air_transmission(toward_light.y + 0.02);
-    let direct = incoming * (shade + silver * mask * (1.0 - mask) * 2.4) * (0.9 / 3.14159);
+    let direct = incoming * (shade + silver * mask * (1.0 - mask) * 1.6) * (0.9 / 3.14159);
     // Skylight on the shaded undersides, and grey rain cloud.
     let ambient = light.clouds.rgb * vec3(0.10, 0.12, 0.15) * (1.0 - 0.5 * cover);
     let colour = mix(direct + ambient, (direct + ambient) * 0.35, cover);

@@ -64,6 +64,11 @@ pub struct Benchmark {
 }
 
 impl Benchmark {
+    /// Has every sample been taken?
+    pub(crate) fn finished(&self) -> bool {
+        self.samples.len() >= self.frames
+    }
+
     pub fn new(
         frames: usize,
         warmup: usize,
