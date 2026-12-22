@@ -99,6 +99,9 @@ pub(crate) struct CharacterMotion {
     atlas: Handle<Image>,
     #[uniform(101)]
     motion: Vec4,
+    /// The scene clock (first value: seconds), which stands still while the village is paused.
+    #[storage(102, read_only)]
+    clock: Handle<bevy::render::storage::ShaderBuffer>,
 }
 
 impl MaterialExtension for CharacterMotion {
@@ -118,6 +121,7 @@ pub(crate) fn motion_material(
     color: Color,
     clip: u8,
     iron: bool,
+    clock: Handle<bevy::render::storage::ShaderBuffer>,
 ) -> MotionMaterial {
     let cadence = match clip {
         1 => 1.35,
@@ -136,6 +140,7 @@ pub(crate) fn motion_material(
         extension: CharacterMotion {
             atlas,
             motion: Vec4::new(f32::from(clip), cadence, 0.0, 0.0),
+            clock,
         },
     }
 }

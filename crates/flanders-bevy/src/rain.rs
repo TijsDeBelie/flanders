@@ -13,6 +13,9 @@ use crate::{atmosphere, camera::Orbit, session::Session};
 struct RainMaterial {
     #[uniform(0)]
     focus: Vec4,
+    /// The scene clock in seconds, which stands still while the village is paused (so does the rain).
+    #[uniform(1)]
+    clock: Vec4,
 }
 
 impl Material for RainMaterial {
@@ -68,7 +71,7 @@ fn spawn_rain(
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, parameters);
     commands.spawn((
         Mesh3d(meshes.add(drops)),
-        MeshMaterial3d(materials.add(RainMaterial { focus: Vec4::ZERO })),
+        MeshMaterial3d(materials.add(RainMaterial { focus: Vec4::ZERO, clock: Vec4::ZERO })),
         Transform::IDENTITY,
         Visibility::Hidden,
         NoFrustumCulling,
@@ -81,6 +84,7 @@ fn update_rain(
     camera: Single<(&Orbit, &Transform)>,
     drops: Option<Single<(&mut Visibility, &MeshMaterial3d<RainMaterial>)>>,
     mut materials: ResMut<Assets<RainMaterial>>,
+    motion: Res<atmosphere::SceneMotion>,
 ) {
     let Some(session) = session else { return };
     let Some(drops) = drops else { return };
@@ -96,9 +100,10 @@ fn update_rain(
     visible.set_if_neq(Visibility::Visible);
     let focus = centre.lerp(camera.translation, 0.25).extend(amount);
     if let Some(material) = materials.get(handle.id())
-        && material.focus != focus
+        && (material.focus != focus || material.clock.x != motion.elapsed_seconds())
         && let Some(mut material) = materials.get_mut(handle.id())
     {
         material.focus = focus;
+        material.clock = Vec4::new(motion.elapsed_seconds(), 0.0, 0.0, 0.0);
     }
 }

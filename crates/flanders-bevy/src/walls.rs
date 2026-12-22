@@ -1195,7 +1195,7 @@ pub fn update(
 fn shake_gates(
     session: Option<NonSend<Session>>,
     scene: Res<crate::scene::WorldScene>,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     mut gates: Query<(&GateLeaf, &mut Transform)>,
 ) {
     let Some(session) = session else {

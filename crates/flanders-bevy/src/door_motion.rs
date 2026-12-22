@@ -80,7 +80,7 @@ fn find_drawbridge_decks(
 fn move_drawbridge_decks(
     scene: Res<crate::scene::WorldScene>,
     session: Option<NonSend<Session>>,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     mut decks: Query<(&mut Transform, &mut DrawbridgeDeck)>,
     mut revision: Local<Option<u64>>,
     mut raised: Local<BTreeMap<(u32, u32), bool>>,
@@ -155,7 +155,7 @@ fn show_interiors(
 
 fn swing(
     crowd: Res<Crowd>,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     camera: Option<Single<(&GlobalTransform, &crate::camera::Orbit), With<Camera3d>>>,
     close: Res<crate::close_camera::CloseCamera>,
     mut hinges: Query<(&GlobalTransform, &mut Transform, &mut Hinge), Without<Camera3d>>,

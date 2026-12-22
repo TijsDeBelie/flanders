@@ -257,7 +257,7 @@ fn present(
 fn visitors(
     gallery: Option<Res<LandmarkShot>>,
     mut crowd: ResMut<crate::figure::Crowd>,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
 ) {
     let Some(gallery) = gallery else { return };
     use crate::figure::{Draw, Look, Pose, hat};

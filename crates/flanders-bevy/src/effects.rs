@@ -52,7 +52,7 @@ impl Plugin for EffectsPlugin {
 }
 
 fn falling_leaves(
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
@@ -617,7 +617,7 @@ fn tag_chimneys(mut commands: Commands, named: Query<(Entity, &Name), Added<Name
 /// Working buildings near the camera puff smoke from their chimneys a few times a second, a
 /// light grey that leans with the wind (the browser's `Buildings.update`).
 fn chimneys(
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     camera: Option<Single<&Transform, With<Camera3d>>>,
@@ -754,7 +754,7 @@ fn prepare(
 /// Every fire of the village (`World::fires_flat`: kind, x, y, radius) throws flames and
 /// smoke at a rate that falls off with distance; the nearest lights its surroundings.
 fn burn(
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     graphics: Res<Graphics>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
@@ -869,7 +869,7 @@ fn burn(
 /// Soldiers struck in battle: blood and dust where a blow lands, more when it kills, and embers
 /// off an enraged boss (army.ts `onHit`, fx.ts `rageSpark`).
 fn wounds(
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     mut effects: ResMut<Effects>,

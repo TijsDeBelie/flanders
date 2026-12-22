@@ -114,7 +114,7 @@ struct Clearing {
 
 fn felled_trees(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     art: Res<Timber>,
@@ -182,7 +182,7 @@ fn felled_trees(
 
 fn expire(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
@@ -318,6 +318,7 @@ mod tests {
     fn the_body_budget_freezes_old_debris_and_keeps_its_transform() {
         let mut app = App::new();
         app.insert_resource(Time::<()>::default())
+            .init_resource::<crate::simclock::SimClock>()
             .insert_resource(Quality::Medium)
             .init_resource::<crate::renderer_options::RendererOptions>()
             .insert_resource(Graphics {

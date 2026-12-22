@@ -1023,10 +1023,11 @@ fn pose(
     mut looks: Query<(&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
     mut pool: Local<Vec<Entity>>,
     art: Res<CharacterArt>,
-    (quality, graphics, options): (
+    (quality, graphics, options, scene_motion): (
         Res<Quality>,
         Res<Graphics>,
         Res<crate::renderer_options::RendererOptions>,
+        Res<crate::atmosphere::SceneMotion>,
     ),
     camera: Option<Single<&GlobalTransform, With<Camera3d>>>,
     mut players: Query<&mut AnimationPlayer>,
@@ -1260,6 +1261,7 @@ fn pose(
                                 rgb(colour),
                                 clip,
                                 metal,
+                                scene_motion.buffer.clone(),
                             ))
                         });
                     commands

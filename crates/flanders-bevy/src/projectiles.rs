@@ -213,7 +213,7 @@ fn animate(
     art: Option<Res<Artwork>>,
     stuck: Query<(), With<Stuck>>,
 
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     mut effects: ResMut<crate::effects::Effects>,
     mut flights: Query<(Entity, &mut Flight, &mut Transform)>,
 ) {

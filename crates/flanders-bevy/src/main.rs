@@ -71,6 +71,7 @@ mod scene;
 mod save_library;
 mod selection_box;
 mod session;
+mod simclock;
 mod settings;
 mod ships;
 mod showcase;
@@ -782,6 +783,7 @@ fn run() -> Result<(), String> {
                     ..default()
                 }),
         )
+        .add_plugins(simclock::SimClockPlugin)
         .add_systems(Update, window_brand::apply_icon)
         .add_plugins(renderer_options::RendererOptionsPlugin {
             force_preset: options.quality.is_some(),

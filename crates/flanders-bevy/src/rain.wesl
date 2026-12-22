@@ -1,7 +1,9 @@
-import bevy_pbr::render::mesh_view_bindings::{globals, view};
+import bevy_pbr::render::mesh_view_bindings::view;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0)
 var<uniform> focus: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1)
+var<uniform> clock: vec4<f32>;
 
 struct DropVertex {
     @location(0) seed: vec3<f32>,
@@ -18,7 +20,7 @@ fn vertex(drop: DropVertex) -> DropFragment {
     let layer = drop.parameters.y;
     let span = mix(68.0, 300.0, layer);
     let height = mix(34.0, 160.0, layer);
-    let fall = fract(drop.seed.y - globals.time * (21.0 + drop.seed.x * 8.0) / height);
+    let fall = fract(drop.seed.y - clock.x * (21.0 + drop.seed.x * 8.0) / height);
     let cell = floor(focus.xz / span - drop.seed.xz + 0.5);
     let world_xz = (cell + drop.seed.xz) * span;
     let delta = abs(world_xz - focus.xz);
