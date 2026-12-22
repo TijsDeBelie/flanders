@@ -14,6 +14,8 @@ on:
     paths:
       - 'web/tools/bevy-*.mjs'
       - 'web/tools/bake-*.py'
+      - 'web/tools/people_base.py'
+      - 'web/tools/people-base/**'
       - 'web/tools/polyhaven-model.mjs'
       - 'web/tools/native-building-kit.ts'
       - 'web/src/render/**'
