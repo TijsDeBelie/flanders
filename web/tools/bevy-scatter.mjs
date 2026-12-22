@@ -9,7 +9,11 @@ if (!output || process.argv.length !== 3) {
   process.exit(1);
 }
 
-const assets = ['boulder_01', 'rock_moss_set_01', 'fern_02', 'tree_stump_01'];
+// Ground scatter, then the dressing props that stand round stores, markets and workshops (props.rs).
+const assets = [
+  'boulder_01', 'rock_moss_set_01', 'fern_02', 'tree_stump_01',
+  'wooden_crate_01', 'wooden_crate_02', 'wooden_barrels_01', 'wine_barrel_01', 'wooden_bucket_01', 'wicker_basket_01',
+];
 const root = join(resolve(output), 'scenery');
 await mkdir(root, { recursive: true });
 
@@ -19,7 +23,7 @@ for (const asset of assets) {
 }
 
 await writeFile(join(root, 'SOURCES.txt'), [
-  'Ground scatter models by Poly Haven (CC0).',
+  'Scatter and prop models by Poly Haven (CC0).',
   ...assets.map(asset => `https://polyhaven.com/a/${asset}`),
   '',
 ].join('\n'));
