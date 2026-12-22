@@ -731,7 +731,8 @@ scripts (`bounds.py`, `overhang.py`, `overhang2.py`) and the screenshots are in 
   triangles; terrain, forest, grass and figures are the suspects. Timings on this laptop vary +-20% run to run.
 - **Wall teeth and cloud glare, checked.** CI rebaked the kit after PR 190 and the rolling `assets` pack carries it: the
   gate wall's teeth are slabs along the wall now. A sun-facing Ultra capture shows no blown-out cloud shapes.
-- **Open: panels crash.** With the fresh pack `--panel building-lineup` and `--panel showcase` panic inside bevy_ui layout
-  (`clamp` with min 0, max -15 in `BorderRadius::resolve`) (about 110 rounded UI nodes are on screen then); other panels
-  are fine, and the old pack crashes the same, so it is not the assets. Cause not found.
+- **Panel crash, fixed.** `--panel showcase`/`building-lineup` (and any start) panicked in bevy_ui `BorderRadius::resolve`
+  about two runs in three. Cause: the window reports 0x0 for a frame at start-up (or when minimised), percent-sized
+  panels with padding then get a negative size. UI layout now waits for a window with area (`window_size.rs`); six runs
+  in a row without a panic afterwards.
 - **Not started:** Phase 6, ray tracing.
