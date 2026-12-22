@@ -723,4 +723,15 @@ scripts (`bounds.py`, `overhang.py`, `overhang2.py`) and the screenshots are in 
   atmosphere env light both off to ~74 ms. So the frame is CPU/submission bound; shadow casters are drawn once per
   cascade. High now uses 3 cascades with a shorter reach (Ultra keeps 4); gain not separable from run-to-run noise
   (+-20%). Next: batch or cull casters per cascade, and look at what the env light costs on the CPU.
+- **Frame cost, second look (village overview, High, fresh asset pack).** The env light's cost is GPU, not CPU: the
+  atmosphere dispatch is 0.09 ms, but filtering the sky map into irradiance/radiance probes took ~10 ms a frame at 128².
+  High and Medium now use 64² (Ultra keeps 128): irradiance 7.9 -> 2.5 ms, radiance 1.2 -> 0.6, downsampling 1.1 -> 0.5,
+  lighting looks the same. On this view the frame is GPU bound after all: `main_opaque_pass_3d` is 75-105 ms of 130-165,
+  and it did not move when the building level-of-detail distance was scaled by 0.25, 0.5 or 1, so it is not building
+  triangles; terrain, forest, grass and figures are the suspects. Timings on this laptop vary +-20% run to run.
+- **Wall teeth and cloud glare, checked.** CI rebaked the kit after PR 190 and the rolling `assets` pack carries it: the
+  gate wall's teeth are slabs along the wall now. A sun-facing Ultra capture shows no blown-out cloud shapes.
+- **Open: panels crash.** With the fresh pack `--panel building-lineup` and `--panel showcase` panic inside bevy_ui layout
+  (`clamp` with min 0, max -15 in `BorderRadius::resolve`) (about 110 rounded UI nodes are on screen then); other panels
+  are fine, and the old pack crashes the same, so it is not the assets. Cause not found.
 - **Not started:** Phase 6, ray tracing.
