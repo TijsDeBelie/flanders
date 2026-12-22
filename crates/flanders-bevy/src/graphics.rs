@@ -539,11 +539,19 @@ fn follow_camera(
     }
     *previous = Some((distance, quality));
     if quality.enhanced() && !graphics.software {
+        // Every cascade draws the casters in it again, and on the overview that is most of the town. Measured on the
+        // building lineup at High: switching shadows off took the frame from about 140 ms to 105 ms, the opaque pass itself
+        // stayed near 37 ms. Three cascades with a shorter reach (the fourth was not visible) is the cheap part of that.
+        let ultra = quality == Quality::Ultra;
         let config = CascadeShadowConfigBuilder {
-            num_cascades: 4,
+            num_cascades: if ultra { 4 } else { 3 },
             minimum_distance: 0.5,
             first_cascade_far_bound: (distance * 0.45).clamp(12.0, 220.0),
-            maximum_distance: (distance * 2.4 + 60.0).clamp(150.0, 1500.0),
+            maximum_distance: if ultra {
+                (distance * 2.4 + 60.0).clamp(150.0, 1500.0)
+            } else {
+                (distance * 1.6 + 60.0).clamp(150.0, 900.0)
+            },
             overlap_proportion: 0.2,
         }
         .build();
