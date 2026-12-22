@@ -592,7 +592,7 @@ fn sources(
 }
 
 fn place_emitters(
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,

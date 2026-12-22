@@ -48,7 +48,7 @@ struct LastBattle {
 #[allow(clippy::too_many_arguments)]
 fn casualties(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
@@ -236,7 +236,7 @@ fn physics_rig(
 fn pose_corpses(
     mut commands: Commands,
     art: Res<CharacterArt>,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     mut corpses: Query<(&mut Corpse, &mut Transform), Without<Debris>>,
     mut players: Query<&mut AnimationPlayer>,
     bodies: Query<(&Transform, Has<RigidBody>), With<Debris>>,

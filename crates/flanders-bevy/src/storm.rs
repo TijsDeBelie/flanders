@@ -161,7 +161,7 @@ fn lightning(
     scene: Res<WorldScene>,
     art: Res<StormArt>,
     climate: Res<SceneMotion>,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     mut meshes: ResMut<Assets<Mesh>>,
     camera: Option<Single<(&Orbit, &GlobalTransform)>>,
     mut audio: Option<ResMut<Sound>>,
@@ -255,7 +255,7 @@ fn lightning(
 }
 
 fn morning_fog(
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     quality: Res<Quality>,
@@ -306,7 +306,7 @@ fn morning_fog(
 #[allow(clippy::too_many_arguments)]
 fn ground_marks(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     art: Res<StormArt>,

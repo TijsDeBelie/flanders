@@ -1200,7 +1200,7 @@ fn walk(
     mut commands: Commands,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     clock: Res<Time<Fixed>>,
     mut crowd: ResMut<Crowd>,
     village: Option<ResMut<Village>>,
@@ -1309,7 +1309,7 @@ fn overhear(
     close: Res<crate::close_camera::CloseCamera>,
     village: Option<Res<Village>>,
     camera: Option<Single<&Transform, With<Camera3d>>>,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     fonts: Res<crate::ui_fonts::UiFonts>,
     mut caption: Query<(Entity, &mut Text, &mut Visibility), With<Overheard>>,
 ) {
@@ -1456,7 +1456,7 @@ fn cart_parts(
 #[allow(clippy::too_many_arguments)]
 fn draw_carts(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     mut effects: ResMut<crate::effects::Effects>,
     climate: Res<crate::atmosphere::SceneMotion>,
     mut dust_at: Local<f32>,

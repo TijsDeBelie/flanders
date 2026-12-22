@@ -188,7 +188,7 @@ fn spawn(
 
 #[allow(clippy::type_complexity)]
 fn fly(
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     orbit: Option<Single<&Orbit>>,

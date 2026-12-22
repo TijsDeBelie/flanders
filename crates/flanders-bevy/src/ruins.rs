@@ -258,7 +258,7 @@ fn resting_transform(block: &Block, origin: Vec2, floor: f32) -> Transform {
 // static piles. At the end, the very same debris transforms go into the merged meshes.
 fn collapse(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,

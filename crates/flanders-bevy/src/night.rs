@@ -182,7 +182,7 @@ fn lamps(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     eye: Option<Single<&GlobalTransform, With<Camera3d>>>,
     mut lamps: Query<(
         Entity,

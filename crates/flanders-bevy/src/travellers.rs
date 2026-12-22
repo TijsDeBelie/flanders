@@ -723,7 +723,7 @@ fn flat_points(flat: &[f32]) -> Vec<Vec2> {
         .collect()
 }
 
-fn follow(time: Res<Time>, session: Option<NonSend<Session>>, mut travellers: ResMut<Travellers>) {
+fn follow(time: Res<crate::simclock::SimClock>, session: Option<NonSend<Session>>, mut travellers: ResMut<Travellers>) {
     let Some(session) = session else { return };
     let travellers = &mut *travellers;
     if let Some(centre) = travellers.preview {

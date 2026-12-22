@@ -1,7 +1,6 @@
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, decompress_vertex},
     mesh_functions,
-    mesh_view_bindings::globals,
     view_transformations::position_world_to_clip,
 };
 
@@ -9,6 +8,9 @@ import bevy_pbr::render::{
 var motion_atlas: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101)
 var<uniform> motion: vec4<f32>;
+// climate[0].x is the scene clock: it stops while the village is paused, so figures hold their pose.
+@group(constants::MATERIAL_BIND_GROUP) @binding(102)
+var<storage, read> climate: array<vec4<f32>, 2>;
 
 @vertex
 fn vertex(input: Vertex) -> VertexOutput {
@@ -17,7 +19,7 @@ fn vertex(input: Vertex) -> VertexOutput {
     let dimensions = textureDimensions(motion_atlas);
     let column = i32(clamp(v.uv_b.x * f32(dimensions.x), 0.0, f32(dimensions.x - 1u)));
     let seed = dot(world[3].xz, vec2(0.074, 0.139));
-    let frame = fract(globals.time * motion.y + seed) * 16.0;
+    let frame = fract(climate[0].x * motion.y + seed) * 16.0;
     let row = i32(motion.x) * 16;
     let a = textureLoad(motion_atlas, vec2(column, row + i32(frame)), 0).rgb;
     let b = textureLoad(motion_atlas, vec2(column, row + (i32(frame) + 1) % 16), 0).rgb;

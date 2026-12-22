@@ -181,7 +181,7 @@ fn coordinates(points: &[Vec3]) -> Vec<[f32; 3]> {
 }
 
 fn flutter(
-    time: Res<Time>,
+    time: Res<crate::simclock::SimClock>,
     weather: Res<SceneMotion>,
     camera: Option<Single<&GlobalTransform, With<Camera3d>>>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
