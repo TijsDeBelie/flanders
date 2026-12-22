@@ -717,4 +717,10 @@ scripts (`bounds.py`, `overhang.py`, `overhang2.py`) and the screenshots are in 
   the same on High and Ultra. `buildings.ts` now makes them 1.0 x 0.9 x 0.5; needs a kit rebake (Blender, CI) to show.
   The cloud silver lining toward the sun is capped in `sky.wesl`; not seen in a capture. Bevy's error handler now warns
   instead of panicking (a despawned-entity command in the showcase walk view; cause not found).
+- **Where the frame goes (lineup overview, High, ~140 ms).** `--profile-gpu`: `main_opaque_pass_3d` is the slowest pass
+  (36 ms High, 50 Ultra, vs 14.5 on Medium), but it is not what limits the frame: relief steps, building texture size and
+  anisotropy each changed nothing, and switching sun shadows off alone cut the frame to ~105 ms, shadows and the
+  atmosphere env light both off to ~74 ms. So the frame is CPU/submission bound; shadow casters are drawn once per
+  cascade. High now uses 3 cascades with a shorter reach (Ultra keeps 4); gain not separable from run-to-run noise
+  (+-20%). Next: batch or cull casters per cascade, and look at what the env light costs on the CPU.
 - **Not started:** Phase 6, ray tracing.
