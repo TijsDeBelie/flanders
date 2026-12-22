@@ -548,7 +548,7 @@ fn apply(
                     base.depth_map = sets.relief_ready.get(&original.set).cloned();
                     base.parallax_mapping_method = ParallaxMappingMethod::Relief { max_steps };
                     base.parallax_depth_scale = 0.037;
-                    base.max_parallax_layer_count = 12.0;
+                    base.max_parallax_layer_count = 8.0;
                 } else {
                     base.depth_map = None;
                     base.anisotropy_strength = original.anisotropy;

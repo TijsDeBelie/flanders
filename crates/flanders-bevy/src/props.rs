@@ -12,13 +12,15 @@ use crate::{
 };
 
 /// Poly Haven (CC0) models, fetched by web/tools/bevy-scatter.mjs into scenery/.
-const MODELS: [&str; 6] = [
+const MODELS: [&str; 8] = [
     "wooden_crate_01",
     "wooden_crate_02",
     "wooden_barrels_01",
     "wine_barrel_01",
     "wooden_bucket_01",
     "wicker_basket_01",
+    "shrub_02",
+    "shrub_03",
 ];
 const CRATE: usize = 0;
 const CRATE_B: usize = 1;
@@ -26,6 +28,8 @@ const BARRELS: usize = 2;
 const BARREL: usize = 3;
 const BUCKET: usize = 4;
 const BASKET: usize = 5;
+const SHRUB: usize = 6;
+const SHRUB_B: usize = 7;
 
 /// How far from the camera props are placed.
 const RADIUS: f32 = 70.0;
@@ -40,7 +44,7 @@ impl Plugin for PropsPlugin {
 }
 
 #[derive(Resource)]
-struct Kit([Option<Handle<WorldAsset>>; 6]);
+struct Kit([Option<Handle<WorldAsset>>; 8]);
 
 #[derive(Default)]
 struct Dressed {
@@ -71,6 +75,8 @@ fn kit_for(kind: u8) -> &'static [(usize, u32)] {
         43 => &[(BASKET, 2), (BUCKET, 1)],
         41 => &[(BASKET, 2), (BARREL, 1)],
         16 => &[(BUCKET, 1)],
+        // homes get a shrub or two against the wall: the understory the references show round every house
+        0 => &[(SHRUB, 1), (SHRUB_B, 1)],
         20 => &[(CRATE, 2), (CRATE_B, 2), (BARRELS, 1)],
         _ => &[],
     }
@@ -193,9 +199,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn working_buildings_have_props_and_homes_do_not() {
-        assert!(!kit_for(25).is_empty() && !kit_for(28).is_empty());
-        assert!(kit_for(0).is_empty() && kit_for(17).is_empty());
+    fn working_buildings_and_homes_have_props_and_walls_do_not() {
+        assert!(!kit_for(25).is_empty() && !kit_for(28).is_empty() && !kit_for(0).is_empty());
+        assert!(kit_for(2).is_empty() && kit_for(17).is_empty());
     }
 
     #[test]

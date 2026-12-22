@@ -340,8 +340,8 @@ fn weather(
     };
     fog.color = color(haze);
     // Haze lit by the sun: looking toward it, the distance glows warm instead of staying a flat grey-blue.
-    fog.directional_light_color = color(daylight * (0.32 * (1.0 - night) * (1.0 - rain)));
-    fog.directional_light_exponent = 24.0;
+    fog.directional_light_color = color(daylight * (0.14 * (1.0 - night) * (1.0 - rain)));
+    fog.directional_light_exponent = 40.0;
     // The physical sky adds its own aerial perspective, so its haze is lighter.
     let haze_scale = if physical.0 { 0.55 } else { 1.0 };
     fog.falloff = FogFalloff::ExponentialSquared {
