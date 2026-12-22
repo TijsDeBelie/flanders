@@ -608,8 +608,25 @@ pub(crate) fn walk_ground(world: &World, bridges: &[f32], at: Vec2) -> f32 {
     troop_ground(world, bridges, at, 0.0)
 }
 
+/// The height a walker's feet stand at: the ground as it is drawn (the mesh the player sees, which interpolates the height grid), so a first-person
+/// eye never floats above or sinks into the visible surface, with bridge decks on top.
+pub(crate) fn drawn_walk_ground(
+    drawn: &crate::terrain::Ground,
+    world: &World,
+    bridges: &[f32],
+    at: Vec2,
+) -> f32 {
+    let base = drawn
+        .height(at - drawn.origin())
+        .unwrap_or_else(|| world.height_at(at.x, at.y));
+    over_bridges(base, bridges, at)
+}
+
 fn troop_ground(world: &World, bridges: &[f32], at: Vec2, elevation: f32) -> f32 {
-    let ground = world.height_at(at.x, at.y) + elevation;
+    over_bridges(world.height_at(at.x, at.y) + elevation, bridges, at)
+}
+
+fn over_bridges(ground: f32, bridges: &[f32], at: Vec2) -> f32 {
     bridges
         .chunks_exact(10)
         .filter_map(|span| {

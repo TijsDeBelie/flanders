@@ -7,6 +7,9 @@ from pathlib import Path
 
 import bpy
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import people_base
+
 
 JOINTS = {
     "pelvis": (None, (0, .8, 0)),
@@ -526,9 +529,14 @@ def main(output):
         material = bpy.data.materials.new(name)
         material.diffuse_color = color
         materials.append(material)
+    # A CC0 base body (people-base/) dressed in code; the hand-lofted figure remains the fallback.
+    base = people_base.fit_joints(JOINTS) if people_base.BASE.exists() else None
     armature = rig()
-    for level in range(3):
-        body(level, armature, materials)
+    if base:
+        people_base.build(base, armature, materials)
+    else:
+        for level in range(3):
+            body(level, armature, materials)
     for name, stride, activity, lean in (
         ("idle", 0, .04, 0), ("walk", .54, 0, .06), ("run", .93, 0, .18),
         ("carry", .42, .58, .08), ("hammer", 0, .96, .13), ("sow", .12, .43, .23),

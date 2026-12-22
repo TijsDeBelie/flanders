@@ -427,8 +427,10 @@ impl Person {
             .into_iter()
             .filter_map(|name| {
                 let i = self.skeleton.iter().position(|bone| bone.name == name)?;
+                // The sole sits as far below the knee joint as the joint is above the ground.
+                let drop = self.skeleton[i].world_bind.translation.y;
                 let sole =
-                    self.skeleton[i].world_bind.rotation.inverse() * Vec3::new(0.0, -0.40, 0.02);
+                    self.skeleton[i].world_bind.rotation.inverse() * Vec3::new(0.0, -drop, 0.02);
                 let mut chain = Vec::new();
                 let mut next = Some(i);
                 while let Some(index) = next {

@@ -370,6 +370,7 @@ pub(crate) fn sample_benchmark(
     spawner: Res<WorldInstanceSpawner>,
     mut cameras: Query<(&mut Orbit, &mut Transform)>,
     mut exit: MessageWriter<AppExit>,
+    close: Res<crate::close_camera::CloseCamera>,
 ) {
     let Some(mut benchmark) = benchmark else {
         return;
@@ -406,7 +407,9 @@ pub(crate) fn sample_benchmark(
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;
     };
-    if benchmark.still && gallery.is_none() {
+    // `--walk`: the first-person view keeps its own camera
+    let on_foot = close.active();
+    if benchmark.still && gallery.is_none() && !on_foot {
         let centre =
             orbit.goal.centre + Vec3::new(benchmark.focus_offset.x, 0.0, benchmark.focus_offset.y);
         orbit.centre = centre;
@@ -426,7 +429,7 @@ pub(crate) fn sample_benchmark(
         println!("benchmark_ready_ms={:.0}", time.elapsed_secs_f64() * 1000.0);
     }
     benchmark.samples.push(time.delta_secs_f64() * 1000.0);
-    if !benchmark.still && gallery.is_none() {
+    if !benchmark.still && gallery.is_none() && !on_foot {
         let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
         let start = *benchmark.start_yaw.get_or_insert(orbit.yaw);
         orbit.yaw = start + progress * 0.6;
