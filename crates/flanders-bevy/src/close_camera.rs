@@ -200,18 +200,41 @@ fn mode(
 
 fn safe_start(world: &game_core::World, origin: Vec2, start: Vec2, bridges: &[f32]) -> Vec3 {
     let solid = world.buildings_flat();
+    let (walls, _) = world.wall_geometry();
+    // Roomy first: 2.2 m of free ground all round, so the first view is not pressed against a hall or palisade; then any free spot.
+    let roomy = |candidate: Vec2| {
+        let clear = |p: Vec2| {
+            !building_block(world, &solid, p)
+                && !walls.iter().any(|wall| {
+                    let a = Vec2::new(wall.ax, wall.ay);
+                    let axis = Vec2::new(wall.bx, wall.by) - a;
+                    let alpha = ((p - a).dot(axis) / axis.length_squared().max(0.00001)).clamp(0.0, 1.0);
+                    p.distance_squared(a + axis * alpha) < (wall.r + 0.5).powi(2)
+                })
+        };
+        clear(candidate)
+            && (0..8).all(|i| {
+                let angle = i as f32 * std::f32::consts::TAU / 8.0;
+                clear(candidate + Vec2::from_angle(angle) * 2.2)
+            })
+    };
     let mut at = start;
-    for ring in [0.0, 1.6, 3.2, 5.9, 8.8, 13.0, 19.0, 27.0, 34.0] {
-        let open = (0..12).find_map(|i| {
-            let angle = i as f32 * std::f32::consts::TAU / 12.0;
-            let candidate = start + Vec2::new(angle.cos(), angle.sin()) * ring + origin;
-            let height = crate::scene::walk_ground(world, bridges, candidate);
-            (!building_block(world, &solid, candidate) && dry(world, candidate, height))
-                .then_some(candidate - origin)
-        });
-        if let Some(open) = open {
-            at = open;
-            break;
+    'search: for margin in [true, false] {
+        for ring in [0.0, 1.6, 3.2, 5.9, 8.8, 13.0, 19.0, 27.0, 34.0] {
+            for i in 0..12 {
+                let angle = i as f32 * std::f32::consts::TAU / 12.0;
+                let candidate = start + Vec2::new(angle.cos(), angle.sin()) * ring + origin;
+                let height = crate::scene::walk_ground(world, bridges, candidate);
+                let free = if margin {
+                    roomy(candidate)
+                } else {
+                    !building_block(world, &solid, candidate)
+                };
+                if free && dry(world, candidate, height) {
+                    at = candidate - origin;
+                    break 'search;
+                }
+            }
         }
     }
     Vec3::new(

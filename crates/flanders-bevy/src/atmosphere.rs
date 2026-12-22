@@ -346,8 +346,9 @@ fn weather(
     };
     ambient.color = color(sky);
     ambient.brightness = if physical.0 {
-        // The atmosphere's environment light does this job; keep a little fill for the darkest corners.
-        60.0
+        // The atmosphere's environment light does this job, but under a forest canopy the ground is lit by almost
+        // nothing else: by day keep a real fill so shade reads as shade, not as a black floor.
+        60.0 + 1500.0 * (1.0 - night) * (1.0 - 0.3 * rain)
     } else {
         // The browser's sky environment and hemisphere light fill the faces turned away from the sun.
         // (a fuller fill by day: shadows under trees and walls are dim, not black)
