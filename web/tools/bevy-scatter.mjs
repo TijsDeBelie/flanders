@@ -12,6 +12,7 @@ if (!output || process.argv.length !== 3) {
 // Ground scatter, then the dressing props that stand round stores, markets and workshops (props.rs).
 const assets = [
   'boulder_01', 'rock_moss_set_01', 'fern_02', 'tree_stump_01',
+  'dry_branches_medium_01', 'dandelion_01', 'shrub_01', 'stone_01',
   'wooden_crate_01', 'wooden_crate_02', 'wooden_barrels_01', 'wine_barrel_01', 'wooden_bucket_01', 'wicker_basket_01',
 ];
 const root = join(resolve(output), 'scenery');
