@@ -541,9 +541,6 @@ fn apply(
                 base.occlusion_texture = Some(arm.clone());
                 base.uv_transform =
                     original.uv * Affine2::from_scale(Vec2::splat(spec.scale)) * turn;
-                if matches!(spec.name, "wood" | "darkwood") && relief_steps.is_some() {
-                    base.anisotropy_strength = 0.26;
-                }
                 if let Some(max_steps) = relief_steps {
                     base.depth_map = sets.relief_ready.get(&original.set).cloned();
                     base.parallax_mapping_method = ParallaxMappingMethod::Relief { max_steps };
