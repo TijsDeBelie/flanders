@@ -211,6 +211,10 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let wet_ground = max(wet, shore * 0.58) * (1.0 - snow);
     color *= 1.0 - wet_ground * (0.22 + 0.18 * up);
     pbr.material.perceptual_roughness *= 1.0 - wet_ground * up * 0.65;
+    // The rim of a pond or river: a dark, glossy band of mud right at the waterline.
+    let rim = select(0.0, 1.0 - smoothstep(0.05, 0.6, bank), in_grid) * (1.0 - snow);
+    color = mix(color, color * vec3(0.5, 0.45, 0.37), rim * 0.55 * up);
+    pbr.material.perceptual_roughness *= 1.0 - rim * up * 0.3;
     pbr.material.base_color = vec4(color, pbr.material.base_color.a);
     apply_decals(&pbr);
     var output: FragmentOutput;

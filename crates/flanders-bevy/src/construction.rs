@@ -372,6 +372,11 @@ impl StartPanel {
         Self(Some(35))
     }
 
+    /// Every building kind in a row of its own, one per tier (a development world).
+    pub(crate) fn building_lineup() -> Self {
+        Self(Some(36))
+    }
+
     pub(crate) fn parse(name: &str) -> Option<Self> {
         // select:KIND: a building of that kind goes up beside the hall and its page opens.
         if let Some(kind) = name.strip_prefix("select:") {
@@ -415,6 +420,7 @@ impl StartPanel {
             "ruined-arch",
             "ruin-basin",
             "model-village",
+            "building-lineup",
         ]
         .iter()
         .position(|panel| *panel == name.to_ascii_lowercase())?;
@@ -467,6 +473,21 @@ fn open_start_panel(
     }
     if panel >= 100 {
         session.preview_building(panel - 100);
+        return;
+    }
+    if panel == 36 {
+        let origin = scene.ground().origin();
+        match session.building_lineup(origin) {
+            Ok(at) => {
+                commands.insert_resource(crate::session::Lineup(false, None));
+                if let Some(camera) = camera {
+                    camera.into_inner().recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+                }
+                let count = session.world().building_count();
+                session.tell(format!("The building lineup is ready with {count} buildings."), crate::news::Tone::Good);
+            }
+            Err(why) => session.tell(why, crate::news::Tone::Bad),
+        }
         return;
     }
     if panel == 35 {
