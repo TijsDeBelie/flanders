@@ -692,4 +692,12 @@ scripts (`bounds.py`, `overhang.py`, `overhang2.py`) and the screenshots are in 
   round finished stores, markets, bakeries, smithies, wells, fishing huts and builders' yards, Medium and up.
   Not yet checked in a framed capture.
 - **Phase 4 (ground), first pass.** Scatter adds dry branches, dandelions, shrubs and loose stones.
-- **Not started:** Phase 1 grading/AO, Phase 3 masonry and weathering, Phase 6, ray tracing.
+- **Phase 1 (grade, haze, contact), done.** Lower sun peak and warmer daylight, sun-lit haze, soft contact skirts
+  under solid buildings (`contact.rs`), albedo cap in the building shader.
+- **Phase 3 (masonry), first pass.** Moss on sky-facing surfaces and rain streaks on walls (`building_surface.wesl`),
+  parallax layers 12 to 8. Open: the Blender masonry bake, ivy, a real parallax distance fade.
+- **Trim glare, fixed.** White blown-out edges on roof trim, planter boards and wall tops came from the wood
+  anisotropy (strength 0.26) in `pbr_textures.rs`: with tangents derived on thin faces it gave overbright specular.
+  Found by painting overbright pixels magenta in the building shader; albedo and metallic were not the cause.
+  Anisotropy is now off; bring it back only with real tangents on the meshes.
+- **Not started:** Phase 6, ray tracing.
