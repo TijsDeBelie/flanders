@@ -199,9 +199,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn working_buildings_have_props_and_homes_do_not() {
-        assert!(!kit_for(25).is_empty() && !kit_for(28).is_empty());
-        assert!(kit_for(0).is_empty() && kit_for(17).is_empty());
+    fn working_buildings_and_homes_have_props_and_walls_do_not() {
+        assert!(!kit_for(25).is_empty() && !kit_for(28).is_empty() && !kit_for(0).is_empty());
+        assert!(kit_for(2).is_empty() && kit_for(17).is_empty());
     }
 
     #[test]
