@@ -10,7 +10,18 @@ use crate::{
     terrain::WaterTiles,
 };
 
-const MODELS: [&str; 4] = ["boulder_01", "rock_moss_set_01", "fern_02", "tree_stump_01"];
+/// The first four also have a cheap stand-in; the rest (litter and meadow plants) only appear as the real model.
+const MODELS: [&str; 8] = [
+    "boulder_01",
+    "rock_moss_set_01",
+    "fern_02",
+    "tree_stump_01",
+    "dry_branches_medium_01",
+    "dandelion_01",
+    "shrub_01",
+    "stone_01",
+];
+const CHEAP: usize = 4;
 
 pub(crate) struct ScatterPlugin;
 
@@ -23,7 +34,7 @@ impl Plugin for ScatterPlugin {
 
 #[derive(Resource)]
 struct Artwork {
-    near: [Option<Handle<WorldAsset>>; 4],
+    near: [Option<Handle<WorldAsset>>; 8],
     rock: Handle<Mesh>,
     pebble: Handle<StandardMaterial>,
     plant: Handle<StandardMaterial>,
@@ -162,11 +173,26 @@ fn scatter(
                 2
             } else if shade && chance < 0.26 {
                 3
+            } else if shade && chance < 0.40 {
+                4
+            } else if !shade && chance < 0.30 && slope < 0.3 {
+                5
+            } else if !shade && chance < 0.36 && slope < 0.3 {
+                6
             } else if chance < 0.13 {
                 1
+            } else if chance < 0.45 && slope > 0.25 {
+                7
             } else {
                 continue;
             };
+            // litter and meadow plants have no stand-in: only the real model, near the camera, never at Medium
+            if kind >= CHEAP
+                && (quality == Quality::Medium
+                    || eye.distance_squared(Vec3::new(local.x, height, local.y)) > 40.0 * 40.0)
+            {
+                continue;
+            }
             let position = Vec3::new(local.x, height - 0.06, local.y);
             let rotation = Quat::from_rotation_y(random(x, z, 4) * std::f32::consts::TAU);
             let size = 0.42 + random(x, z, 5) * 0.52;
@@ -176,6 +202,9 @@ fn scatter(
                     && eye.distance_squared(position) < 40.0 * 40.0
                     && server.is_loaded_with_dependencies(*model)
             });
+            if kind >= CHEAP && near.is_none() {
+                continue;
+            }
             let entity = if let Some(model) = near {
                 commands
                     .spawn((
