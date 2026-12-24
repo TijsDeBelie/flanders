@@ -2767,20 +2767,21 @@ dependencies = [
 
 [[package]]
 name = "ctt"
-version = "0.5.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c119cc328a986d0bae3a1753941595f1dc6a0f2d938b5f49edf8937bd606fa9"
+checksum = "626a6205071033752721da3759819436fd0399357e738ff4b609e112a1951331"
 dependencies = [
  "bytemuck",
  "ctt-bc7enc-rdo",
  "ctt-intel-texture-compressor",
  "ddsfile",
  "fast_image_resize",
+ "fearless_simd",
  "flate2",
  "half",
  "ktx2",
  "log",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "profiling",
  "thiserror 2.0.21",
  "zstd",
@@ -2788,9 +2789,9 @@ dependencies = [
 
 [[package]]
 name = "ctt-bc7enc-rdo"
-version = "0.5.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a4ad8fcbfcafc39a9e02bfb344fd517dd0bcd7adabcc25de19e9703eb3b99a3"
+checksum = "0b69465ca5931896b6ef1cd6d0d2456e0390abae81fa00d7341db68f734adb3e"
 dependencies = [
  "ctt-bc7enc-rdo-prebuilt",
  "ispc-build-utils",
@@ -2798,18 +2799,18 @@ dependencies = [
 
 [[package]]
 name = "ctt-bc7enc-rdo-prebuilt"
-version = "0.5.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f27a2776bbafcc2d335c0621aa9dbd40ecfecdb02a636d3fcd2a2379f96f7472"
+checksum = "04f265e6c5897daee7e6731c9a7c6a10c528d3ebedb7ca9c63a9798643fd6d1c"
 dependencies = [
  "ispc-build-utils",
 ]
 
 [[package]]
 name = "ctt-intel-texture-compressor"
-version = "0.5.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "452985b4223f1a68da0722161ff9a7dbb33bcb32cd30f341b541fd980c58fb26"
+checksum = "d22dbb305d57aded4a912c13116896b084c77b76fb5369aa8863bcdc8ef76bc3"
 dependencies = [
  "cc",
  "ctt-intel-texture-compressor-prebuilt",
@@ -2818,9 +2819,9 @@ dependencies = [
 
 [[package]]
 name = "ctt-intel-texture-compressor-prebuilt"
-version = "0.5.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa4031e53991b02e2b9fb903f3bb458ab9a2afcec99320800d4d4092dc43d33c"
+checksum = "ac611b8575dbe65989151f5002734737b86a16683ed6c6e8eac8ba83ff952895"
 dependencies = [
  "ispc-build-utils",
 ]
@@ -3255,6 +3256,12 @@ checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
 ]
+
+[[package]]
+name = "fearless_simd"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
 
 [[package]]
 name = "fiat-crypto"
@@ -4457,9 +4464,9 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "ispc-build-utils"
-version = "0.5.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4cda913ddb107b9bb5c46769855e3849e62daa52fc7e70de0080ca4e6cfd030"
+checksum = "07b99119d4c16c93e97c9d9070ced38b2e5ed8e889713193fc10310745b30b84"
 dependencies = [
  "find-msvc-tools",
 ]
@@ -8993,27 +9000,27 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zstd"
-version = "0.13.6"
+version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+checksum = "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f"
 dependencies = [
  "zstd-safe",
 ]
 
 [[package]]
 name = "zstd-safe"
-version = "7.4.2"
+version = "8.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+checksum = "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc"
 dependencies = [
  "zstd-sys",
 ]
 
 [[package]]
 name = "zstd-sys"
-version = "2.2.0+zstd.1.6.0"
+version = "2.2.1+zstd.1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
 dependencies = [
  "cc",
  "pkg-config",
