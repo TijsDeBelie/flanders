@@ -173,13 +173,7 @@ pub(crate) fn install_staged() -> bool {
             "The update to {} could not be installed: {error}",
             ready.version
         );
-        // Put back what was moved, newest first.
-        for (target, backup) in moved.into_iter().rev() {
-            let _ = fs::remove_file(&target);
-            if let Some(backup) = backup {
-                let _ = fs::rename(backup, &target);
-            }
-        }
+        put_back(moved);
         let _ = fs::remove_dir_all(&update);
         return false;
     }
@@ -199,9 +193,21 @@ pub(crate) fn install_staged() -> bool {
     }
 }
 
-type Moved = Vec<(PathBuf, Option<PathBuf>)>;
+/// The files put in place, each with where the one it replaced went.
+pub(crate) type Moved = Vec<(PathBuf, Option<PathBuf>)>;
 
-fn swap_in(
+/// Undoes `swap_in`, newest first.
+pub(crate) fn put_back(moved: Moved) {
+    for (target, backup) in moved.into_iter().rev() {
+        let _ = fs::remove_file(&target);
+        if let Some(backup) = backup {
+            let _ = fs::rename(backup, &target);
+        }
+    }
+}
+
+/// Moves the files under `from` into `directory`, and those they replace into `old`. All on one drive.
+pub(crate) fn swap_in(
     root: &Path,
     from: &Path,
     directory: &Path,

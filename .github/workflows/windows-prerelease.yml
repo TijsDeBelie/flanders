@@ -23,8 +23,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-tester-fast
+      - name: Public half of the update key
+        # With it the game believes only signed asset packs, and replaces an old pack with them.
+        id: key
+        shell: bash
+        env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
+        run: |
+          [ -n "$FLANDERS_UPDATE_KEY" ] || { echo "Add the FLANDERS_UPDATE_KEY secret (node web/tools/bevy-update-key.mjs)"; exit 1; }
+          key=$(node -e "const c=require('crypto');console.log(c.createPublicKey(c.createPrivateKey(process.env.FLANDERS_UPDATE_KEY)).export({format:'jwk'}).x)")
+          echo "public-key=$key" >> "$GITHUB_OUTPUT"
       - name: Build tester executable
         shell: pwsh
+        env:
+          FLANDERS_UPDATE_PUBLIC_KEY: ${{ steps.key.outputs.public-key }}
         run: |
           if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+-rc\.[1-9]\d*$') {
             throw "Expected a tag like v0.2.1-rc.1"
@@ -39,14 +50,18 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Path dist, 'stage/Flanders' | Out-Null
-          gh release download assets --pattern 'flanders-assets.tar.gz*' --dir dist
+          gh release download assets --pattern 'flanders-assets.tar.gz*' --pattern 'assets.json' --dir dist
           $pack = 'dist/flanders-assets.tar.gz'
           $digest = (Get-Content "$pack.sha256" -Raw).Trim()
           if ($digest -cnotmatch '^[a-f0-9]{64}$' -or
               (Get-FileHash $pack -Algorithm SHA256).Hash -ine $digest) {
             throw 'The downloaded asset pack failed SHA-256 verification'
           }
+          $manifest = Get-Content dist/assets.json -Raw | ConvertFrom-Json
+          if ($manifest.sha256 -ine $digest) { throw 'The asset pack is not the one in its manifest: it is being replaced, run this again' }
           tar.exe -xzf $pack -C stage/Flanders
+          # Tells the game which pack this is, so it replaces it only when there is a newer one (asset_pack.rs).
+          [IO.File]::WriteAllText("$PWD/stage/Flanders/assets/.pack-sha256", "$digest`n$($manifest.version)`nunsigned`n")
           foreach ($file in @('flanders-models.glb', 'flanders-buildings.glb', 'people/people.glb',
                               'textures/SOURCES.txt', 'vegetation/trees.glb', 'fx/smoke.png')) {
             if (!(Test-Path "stage/Flanders/assets/$file" -PathType Leaf)) {
@@ -68,6 +83,12 @@ jobs:
             $result = & .\flanders-bevy.exe --inspect --village 1 2>&1 | Out-String
             Write-Output $result
             if ($result -cnotmatch 'state_hash=') { throw 'The Windows smoke test did not inspect a village' }
+            # Neither program may open a command window: both are Windows programs (2), not console programs (3).
+            foreach ($file in 'Flanders.exe', 'flanders-bevy.exe') {
+              $bytes = [IO.File]::ReadAllBytes("$PWD/$file")
+              $subsystem = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c)
+              if ($subsystem -ne 2) { throw "$file would open a command window" }
+            }
           } finally {
             Pop-Location
           }
@@ -88,7 +109,7 @@ jobs:
           @'
           **Windows x64 tester build.** Run `Flanders-Setup-x64.exe`, or download `flanders-windows-x86_64.zip`, extract the whole Flanders folder, then run `Flanders.exe`. The ZIP includes the model, texture, animation, and scenery assets.
 
-          For a smaller download, place the standalone `flanders-bevy.exe` in a fresh writable folder and run it. The game downloads the rolling asset pack on first launch.
+          For a smaller download, place the standalone `flanders-bevy.exe` in a fresh writable folder and run it. The game downloads the asset pack on first launch. Every copy checks at the start whether it has the latest pack, and replaces an older one.
 
           This build opens on a new start screen (new game, load, play together, settings) and has new building models and textures, redrawn troops and brighter nights. **F10** opens Display settings. For laptop testing, start on Low. The full catalogue can use substantial memory on Medium.
           '@ | Set-Content tester-notes.md

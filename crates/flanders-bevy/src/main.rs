@@ -1,3 +1,6 @@
+// A window of its own and no command window beside it; see desktop.rs for where the game prints to.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod asset_pack;
 mod atmosphere;
 mod audio;
@@ -24,6 +27,8 @@ mod construction;
 mod covered;
 mod crops;
 mod deposits;
+#[cfg(windows)]
+mod desktop;
 mod door_motion;
 mod effects;
 mod field;
@@ -1046,10 +1051,25 @@ fn output_slot(path: &Path) -> Option<PathBuf> {
 }
 
 fn main() -> ExitCode {
+    // Set when nobody reads what the game prints: an error is then shown.
+    #[cfg(windows)]
+    let log = desktop::settle_output();
+    #[cfg(windows)]
+    if let Some(log) = log.clone() {
+        let print = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            print(panic);
+            desktop::show_error(&format!("Flanders closed unexpectedly.\n\nLog: {}", log.display()));
+        }));
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");
+            #[cfg(windows)]
+            if log.is_some() {
+                desktop::show_error(&message);
+            }
             ExitCode::FAILURE
         }
     }

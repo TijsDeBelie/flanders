@@ -653,7 +653,7 @@ The perf session also reports the local assets folder is stale (`bevy-package.mj
 
 **Status after round 4 (commits on `claude/busy-feistel-3dac54`):** done: bird altitude (unit-tested), ground relief masked under buildings, a buried stone plinth under
 every solid building (render-side F1; the baked footing in the kit is still better), asset freshness check, signed asset manifest (`assets.json` signed by
-`web/tools/bevy-assets-manifest.mjs` in `assets.yml`, verified in `asset_pack.rs` with its own prefix; builds without the update key only announce a newer pack; needs the
+`web/tools/bevy-assets-manifest.mjs` in `assets.yml`, verified in `asset_pack.rs` with its own prefix; since rc.8 every build replaces an older pack at the start, and tester builds have the key too; needs the
 `FLANDERS_UPDATE_KEY` secret on the Assets workflow), 6-hour game re-check. Not done, with reasons: **F2 (pad from footprint)** needs per-kind data for the overhangs, not a
 formula, and game-core golden hashes must be re-baselined with the web port; **forest depth prepass**: the perf session found cost is geometry, and a prepass runs the vertex
 work twice, so I expect it to *lose* at Medium: measure on the 860M with a throw-away before building it; **white clipping on trim**: bloom is already mild (0.06), the inputs
