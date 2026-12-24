@@ -204,7 +204,12 @@ fn install_downloaded(key: &[u8], current: &str, directory: &Path, platform: &st
     let package = manifest.packages.get(platform).ok_or("it is for another computer.")?;
     let archive = update.join(ARCHIVE);
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut file = fs::File::open(&archive).map_err(|error| error.to_string())?;
+    let mut open = fs::File::options();
+    open.read(true);
+    // Nobody writes to it between the check and the unpacking.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 1);
+    let mut file = open.open(&archive).map_err(|error| error.to_string())?;
     let mut buffer = vec![0; 256 * 1024];
     loop {
         match file.read(&mut buffer).map_err(|error| error.to_string())? {
@@ -215,9 +220,14 @@ fn install_downloaded(key: &[u8], current: &str, directory: &Path, platform: &st
     if hex(digest.finish()) != package.sha256.to_ascii_lowercase() {
         return Err("it does not match its signed manifest.".into());
     }
+    // Only what is in the package is installed: nothing may be left here from an earlier time.
     let staged = update.join("staged");
-    let _ = fs::remove_dir_all(&staged);
+    if staged.exists() {
+        fs::remove_dir_all(&staged).map_err(|error| error.to_string())?;
+    }
+    fs::create_dir(&staged).map_err(|error| error.to_string())?;
     unpack(&archive, &staged)?;
+    drop(file);
     let mut moved = Moved::new();
     if let Err(error) = swap_in(&staged, &staged, directory, &old, &mut moved) {
         put_back(moved);
@@ -780,7 +790,11 @@ mod tests {
 
         let testers = releases(&[(TESTERS, "0.2.1-rc.10", true)]);
         assert_eq!(get(&testers, "0.2.1-rc.9").unwrap(), Status::Ready("0.2.1-rc.10".into()));
+        // files from an update that was broken off are not installed with it
+        fs::create_dir_all(dir.join(UPDATE_DIRECTORY).join("staged")).unwrap();
+        fs::write(dir.join(UPDATE_DIRECTORY).join("staged/left-over.dll"), "?").unwrap();
         assert_eq!(start(&testers, "0.2.1-rc.9"), (Ok(Some("0.2.1-rc.10".into())), "0.2.1-rc.10".into()));
+        assert!(!dir.join("left-over.dll").exists());
         // once
         assert_eq!(start(&testers, "0.2.1-rc.10"), (Ok(None), "0.2.1-rc.10".into()));
         // the newest itself has nothing to fetch, and a release does not follow the testers
