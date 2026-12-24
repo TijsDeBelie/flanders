@@ -1,16 +1,17 @@
 //! Updates from GitHub Releases.
 //!
 //! The release workflow (.github/workflows/native-release.yml) publishes a package for every
-//! platform and a manifest, `latest.json`, signed with the project's update key. The game
-//! reads the manifest of the latest release, checks the signature against the public key
+//! platform and a manifest, `latest.json`, signed with the project's update key. The tester
+//! workflow (windows-prerelease.yml) does the same for release candidates, with the manifest on
+//! the rolling `tester` release. The game reads the manifest of the latest release, and a
+//! release candidate that of the testers too. It checks the signature against the public key
 //! built into it, and downloads the package for its platform in the background. The package
 //! is checked against the manifest's SHA-256, unpacked beside the game and installed the next
 //! time the game starts, before anything is loaded. The old files are kept until then, and
 //! put back if installing fails.
 //!
-//! Only a packaged game updates itself: one with `install.json` beside the executable, built
-//! by the release workflow with the update key. Saves and settings live elsewhere and are
-//! never touched.
+//! Only a game built by those workflows, with the update key, updates itself. Saves and settings
+//! live elsewhere and are never touched.
 
 use std::{
     collections::BTreeMap,
@@ -39,6 +40,8 @@ pub(crate) const SIGNED_PREFIX: &[u8] = b"flanders-native-update-v1\n";
 const MAX_MANIFEST: u64 = 64 * 1024;
 const MAX_PACKAGE: u64 = 2 * 1024 * 1024 * 1024;
 const UPDATE_DIRECTORY: &str = "update";
+/// The rolling release with the manifest of the newest release candidate.
+const TESTER_TAG: &str = "tester";
 
 /// This build's version: the release tag for release builds.
 pub(crate) fn version() -> &'static str {
@@ -58,7 +61,7 @@ pub(crate) struct Package {
     pub size: u64,
 }
 
-/// Written beside the executable by the packaging script.
+/// Written beside the executable by the packaging script. A copy without it is for the platform it was built for.
 #[derive(Deserialize)]
 struct Install {
     platform: String,
@@ -69,15 +72,24 @@ struct Ready {
     version: String,
 }
 
-/// "1.2.10" as (1, 2, 10); anything after a `-` or `+` is ignored.
-fn parse_version(text: &str) -> Option<Vec<u64>> {
-    let core = text.trim().trim_start_matches('v');
-    let core = core.split(['-', '+']).next()?;
+/// "1.2.10-rc.3" as (1, 2, 10) and 3. A release comes after all its candidates, and any other addition before them.
+fn parse_version(text: &str) -> Option<(Vec<u64>, u64)> {
+    let text = text.trim().trim_start_matches('v').split('+').next()?;
+    let (core, candidate) = match text.split_once('-') {
+        Some((core, addition)) => {
+            (core, addition.strip_prefix("rc.").and_then(|number| number.parse().ok()).unwrap_or(0))
+        }
+        None => (text, u64::MAX),
+    };
     let parts = core
         .split('.')
         .map(|part| part.parse().ok())
         .collect::<Option<Vec<u64>>>()?;
-    (!parts.is_empty() && parts.len() <= 4).then_some(parts)
+    (!parts.is_empty() && parts.len() <= 4).then_some((parts, candidate))
+}
+
+fn is_candidate(version: &str) -> bool {
+    version.contains("-rc.")
 }
 
 pub(crate) fn newer(candidate: &str, current: &str) -> bool {
@@ -140,11 +152,12 @@ fn install_directory() -> Result<(PathBuf, String), String> {
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
         .ok_or("The game's folder is unknown.")?;
-    let install: Install = fs::read(directory.join("install.json"))
+    let platform = fs::read(directory.join("install.json"))
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .ok_or("Only the packaged game updates itself.")?;
-    Ok((directory, install.platform))
+        .and_then(|bytes| serde_json::from_slice::<Install>(&bytes).ok())
+        .map(|install| install.platform)
+        .unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
+    Ok((directory, platform))
 }
 
 // ---------------------------------------------------------------- installing at start
@@ -318,7 +331,11 @@ impl Updates {
         thread::Builder::new()
             .name("flanders-update".into())
             .spawn(move || {
-                let result = fetch(&directory, &platform, &send);
+                let source = public_key().ok_or("This build has no update key.".to_string()).and_then(|key| {
+                    let releases = format!("https://github.com/{REPOSITORY}/releases");
+                    Ok(Source { client: client()?, releases, key })
+                });
+                let result = source.and_then(|source| fetch(&source, version(), &directory, &platform, &send));
                 let _ = send.send(match result {
                     Ok(status) => status,
                     Err(error) => Status::Failed(error),
@@ -418,18 +435,43 @@ fn read_small(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
+/// Where updates come from, and the key they are signed with.
+struct Source {
+    client: reqwest::blocking::Client,
+    releases: String,
+    key: Vec<u8>,
+}
+
+/// The newest version there is for a game of this version: a release candidate follows the
+/// testers' manifest and the latest release, whichever is newer.
+fn latest(source: &Source, current: &str) -> Result<Manifest, String> {
+    let read = |place: &str| {
+        let base = format!("{}/{place}", source.releases);
+        let manifest = read_small(&source.client, &format!("{base}/latest.json"))?;
+        let signature = read_small(&source.client, &format!("{base}/latest.json.sig"))?;
+        verify_manifest(&source.key, &manifest, &String::from_utf8_lossy(&signature))
+    };
+    let release = read("latest/download");
+    if !is_candidate(current) {
+        return release;
+    }
+    match (read(&format!("download/{TESTER_TAG}")), release) {
+        (Ok(tester), Ok(release)) if newer(&release.version, &tester.version) => Ok(release),
+        (Ok(tester), _) => Ok(tester),
+        (Err(_), Ok(release)) => Ok(release),
+        (Err(why), Err(_)) => Err(why),
+    }
+}
+
 fn fetch(
+    source: &Source,
+    current: &str,
     directory: &Path,
     platform: &str,
     progress: &mpsc::Sender<Status>,
 ) -> Result<Status, String> {
-    let key = public_key().ok_or("This build has no update key.")?;
-    let client = client()?;
-    let base = format!("https://github.com/{REPOSITORY}/releases/latest/download");
-    let manifest_bytes = read_small(&client, &format!("{base}/latest.json"))?;
-    let signature = read_small(&client, &format!("{base}/latest.json.sig"))?;
-    let manifest = verify_manifest(&key, &manifest_bytes, &String::from_utf8_lossy(&signature))?;
-    if !newer(&manifest.version, version()) {
+    let manifest = latest(source, current)?;
+    if !newer(&manifest.version, current) {
         return Ok(Status::Current);
     }
     let package = manifest
@@ -453,11 +495,8 @@ fn fetch(
     fs::create_dir_all(&update).map_err(|error| format!("Cannot write the update: {error}"))?;
     let archive = update.join("package.tar.gz");
     // The manifest names the file inside the same release, so it is fetched by the tag.
-    let url = format!(
-        "https://github.com/{REPOSITORY}/releases/download/v{}/{}",
-        manifest.version, package.file
-    );
-    let mut response = download(&client, &url, package.size)?;
+    let url = format!("{}/download/v{}/{}", source.releases, manifest.version, package.file);
+    let mut response = download(&source.client, &url, package.size)?;
     let mut file = fs::File::create(&archive).map_err(|error| error.to_string())?;
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0; 256 * 1024];
@@ -609,6 +648,52 @@ fn follow(
     updates.status = latest;
 }
 
+/// A release page on this computer.
+#[cfg(test)]
+pub(crate) mod test_site {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        sync::Arc,
+        time::SystemTime,
+    };
+
+    pub(crate) fn client() -> reqwest::blocking::Client {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        reqwest::blocking::Client::builder().no_proxy().build().unwrap()
+    }
+
+    /// Serves these files, published then. Returns the address, and what is asked for.
+    pub(crate) fn serve(files: BTreeMap<String, Vec<u8>>, at: SystemTime) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let date = httpdate::fmt_http_date(at);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let first = lines.next().unwrap().unwrap();
+                while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+                let path = first.split(' ').nth(1).unwrap().trim_start_matches('/').to_string();
+                let (status, body) = match files.get(&path) {
+                    Some(body) => ("200 OK", body.as_slice()),
+                    None => ("404 Not Found", &b""[..]),
+                };
+                log.lock().unwrap().push(path);
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nLast-Modified: {date}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
+            }
+        });
+        (base, asked)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,12 +702,89 @@ mod tests {
         signature::{Ed25519KeyPair, KeyPair},
     };
 
+    fn package(body: &str) -> Vec<u8> {
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, "Flanders/flanders-bevy.exe", body.as_bytes()).unwrap();
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// A page with these versions: the place of the manifest, its version, and whether our key signed it.
+    fn releases(published: &[(&str, &str, bool)]) -> Source {
+        let new_pair = || {
+            let bytes = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+            Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap()
+        };
+        let (ours, other) = (new_pair(), new_pair());
+        let mut files = BTreeMap::new();
+        for (place, version, good) in published {
+            let body = package(version);
+            let file = "flanders-windows-x86_64.tar.gz".to_string();
+            let sha256 = ring::digest::digest(&ring::digest::SHA256, &body);
+            let sha256 = sha256.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+            let size = body.len() as u64;
+            files.insert(format!("download/v{version}/{file}"), body);
+            let packages = BTreeMap::from([("windows-x86_64".into(), Package { file, sha256, size })]);
+            let manifest = serde_json::to_vec(&Manifest { version: version.to_string(), packages }).unwrap();
+            let mut signed = SIGNED_PREFIX.to_vec();
+            signed.extend_from_slice(&manifest);
+            let signature = (if *good { &ours } else { &other }).sign(&signed);
+            files.insert(format!("{place}/latest.json.sig"), URL_SAFE_NO_PAD.encode(signature.as_ref()).into_bytes());
+            files.insert(format!("{place}/latest.json"), manifest);
+        }
+        let (releases, _) = test_site::serve(files, std::time::SystemTime::now());
+        Source { client: test_site::client(), releases, key: ours.public_key().as_ref().to_vec() }
+    }
+
+    const TESTERS: &str = "download/tester";
+    const PLAYERS: &str = "latest/download";
+
+    #[test]
+    fn an_older_candidate_downloads_the_newest_version() {
+        let dir = std::env::temp_dir().join(format!("flanders-candidate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (send, _receive) = mpsc::channel();
+        let get = |source: &Source, current: &str| fetch(source, current, &dir, "windows-x86_64", &send);
+        let staged = || fs::read_to_string(dir.join("update/staged/flanders-bevy.exe")).unwrap_or_default();
+
+        let testers = releases(&[(TESTERS, "0.2.1-rc.10", true)]);
+        assert_eq!(get(&testers, "0.2.1-rc.9").unwrap(), Status::Ready("0.2.1-rc.10".into()));
+        assert_eq!(staged(), "0.2.1-rc.10");
+        let ready: Ready = serde_json::from_slice(&fs::read(dir.join("update/ready.json")).unwrap()).unwrap();
+        assert!(newer(&ready.version, "0.2.1-rc.9"));
+        // the newest itself has nothing to fetch, and a release does not follow the testers
+        assert_eq!(get(&testers, "0.2.1-rc.10").unwrap(), Status::Current);
+        assert!(get(&testers, "0.2.0").is_err());
+
+        // a candidate goes on to the release
+        let both = releases(&[(TESTERS, "0.2.1-rc.10", true), (PLAYERS, "0.2.1", true)]);
+        assert_eq!(get(&both, "0.2.1-rc.10").unwrap(), Status::Ready("0.2.1".into()));
+        assert_eq!(staged(), "0.2.1");
+        let ahead = releases(&[(TESTERS, "0.3.0-rc.1", true), (PLAYERS, "0.2.1", true)]);
+        assert_eq!(get(&ahead, "0.2.1-rc.10").unwrap(), Status::Ready("0.3.0-rc.1".into()));
+        assert_eq!(get(&ahead, "0.2.1").unwrap(), Status::Current);
+
+        // somebody else's signature is not believed
+        let forged = releases(&[(TESTERS, "0.2.1-rc.10", false)]);
+        assert!(get(&forged, "0.2.1-rc.9").is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn versions_compare_by_number() {
         assert!(newer("0.10.0", "0.9.9"));
         assert!(newer("v1.0.0", "0.9"));
         assert!(!newer("1.0.0", "1.0.0"));
         assert!(!newer("1.0.0-beta", "1.0.0"));
+        assert!(newer("0.2.1-rc.10", "0.2.1-rc.9"));
+        assert!(!newer("0.2.1-rc.8", "0.2.1-rc.8"));
+        assert!(newer("0.2.1", "0.2.1-rc.9"));
+        assert!(!newer("0.2.1-rc.9", "0.2.1"));
+        assert!(newer("0.2.2-rc.1", "0.2.1"));
         assert!(!newer("garbage", "0.1.0"));
     }
 

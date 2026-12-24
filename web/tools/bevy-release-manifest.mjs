@@ -12,7 +12,7 @@ import { join } from 'node:path';
 
 const SIGNED_PREFIX = 'flanders-native-update-v1\n';
 const [version, directory, ...extra] = process.argv.slice(2);
-if (!version || !directory || extra.length || !/^\d+(\.\d+){1,3}$/.test(version)) {
+if (!version || !directory || extra.length || !/^\d+(\.\d+){1,3}(-rc\.\d+)?$/.test(version)) {
   console.error('Usage: node web/tools/bevy-release-manifest.mjs VERSION PACKAGE_DIRECTORY');
   process.exit(1);
 }

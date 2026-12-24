@@ -124,6 +124,8 @@ Live play requires the original building and tree library. Set `FLANDERS_ASSETS`
 
 Every start compares the installed asset pack with the published one and replaces it when it is older. A download or install that fails leaves the old pack in place. Assets that you baked after the published pack, and a folder that `FLANDERS_ASSETS` points to, are kept: `--update-assets` replaces those too. Set `FLANDERS_NO_ASSET_UPDATE=1` to skip the check, for example while you work on the art. Release and tester builds accept only a pack signed with the update key.
 
+A release or tester build also looks for a newer version of the game at the start. It downloads it in the background, says so on the start screen, and installs it at the next start. A release candidate follows the newest candidate (the rolling `tester` release) and the latest full release. A build from source does not update itself.
+
 On Windows the game opens no command window. Started from a terminal, it prints there. Otherwise it writes a log to `%LOCALAPPDATA%\Flanders\Logs`.
 
 The art exporter is a development tool. It uses the browser game's own building models, wall graph, road geometry, bridges and painted material maps. Bevy loads the resulting glTF file natively.

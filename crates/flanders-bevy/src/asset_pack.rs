@@ -524,7 +524,6 @@ mod tests {
         fn new(name: &str, pack: Vec<u8>, promised: &[u8], sign_as_published: bool) -> Self {
             use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
             use ring::{rand::SystemRandom, signature::{Ed25519KeyPair, KeyPair}};
-            use std::io::{BufRead, BufReader};
             let digest = ring::digest::digest(&ring::digest::SHA256, promised);
             let hex: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
             let manifest = format!(r#"{{"sha256":"{hex}","size":{},"version":7}}"#, promised.len()).into_bytes();
@@ -535,35 +534,13 @@ mod tests {
             let mut signed = if sign_as_published { SIGNED_PREFIX.to_vec() } else { b"other\n".to_vec() };
             signed.extend_from_slice(&manifest);
             let signature = URL_SAFE_NO_PAD.encode(pair.sign(&signed).as_ref()).into_bytes();
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let log = asked.clone();
-            let date = httpdate::fmt_http_date(SystemTime::now() - Duration::from_secs(3600));
-            std::thread::spawn(move || {
-                for stream in listener.incoming() {
-                    let mut stream = stream.unwrap();
-                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                    let first = lines.next().unwrap().unwrap();
-                    while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
-                    let path = first.split(' ').nth(1).unwrap().trim_start_matches('/').to_string();
-                    let body = match path.as_str() {
-                        "assets.json" => &manifest,
-                        "assets.json.sig" => &signature,
-                        ARCHIVE => &pack,
-                        other => panic!("nobody publishes {other}"),
-                    };
-                    log.lock().unwrap().push(path);
-                    let head = format!(
-                        "HTTP/1.1 200 OK\r\nLast-Modified: {date}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
-                }
-            });
-            #[allow(deprecated)]
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+            let files = std::collections::BTreeMap::from([
+                ("assets.json".to_string(), manifest),
+                ("assets.json.sig".to_string(), signature),
+                (ARCHIVE.to_string(), pack),
+            ]);
+            let (base, asked) = update::test_site::serve(files, SystemTime::now() - HOUR);
+            let client = update::test_site::client();
             let root = std::env::temp_dir().join(format!("flanders-pack-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(root.join("assets/textures")).unwrap();
