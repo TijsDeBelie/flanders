@@ -3299,6 +3299,7 @@ dependencies = [
  "flate2",
  "futures-lite",
  "game-core",
+ "httpdate",
  "iroh",
  "iroh-gossip",
  "reqwest",
