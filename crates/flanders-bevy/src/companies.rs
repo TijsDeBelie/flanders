@@ -10,6 +10,7 @@
 
 use bevy::{prelude::*, ui::FocusPolicy};
 
+use crate::camera::OnScreen as _;
 use crate::{
     battle_controls::{BattleControls, BattleInput},
     construction::ConstructionMenu,
@@ -553,7 +554,7 @@ pub(crate) enum CoButton {
 }
 
 #[derive(Component)]
-struct Bar;
+pub(crate) struct Bar;
 #[derive(Component)]
 struct BarText;
 #[derive(Component)]
@@ -600,9 +601,9 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
             BorderColor::all(EDGE),
             Node {
                 position_type: PositionType::Absolute,
+                // `raid_alert::make_room` sets the left edge and the width.
                 bottom: Val::Px(14.0),
-                left: Val::Percent(50.0),
-                margin: UiRect::left(Val::Px(-330.0)),
+                left: Val::Px(216.0),
                 width: Val::Px(660.0),
                 padding: UiRect::all(Val::Px(8.0)),
                 border: UiRect::all(Val::Px(1.0)),
@@ -658,7 +659,8 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
                 FocusPolicy::Block,
                 BackgroundColor(Color::srgb_u8(236, 222, 190)),
                 BorderColor::all(EDGE),
-                GlobalZIndex(1),
+                // Over the battlefield, under every panel.
+                GlobalZIndex(-1),
                 Node {
                     position_type: PositionType::Absolute,
                     padding: UiRect::axes(Val::Px(5.0), Val::Px(2.0)),
@@ -704,6 +706,7 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
             TextFont::from_font_size(12.5),
             TextColor(CREAM),
             BackgroundColor(Color::srgba_u8(46, 37, 26, 210)),
+            GlobalZIndex(-1),
             Node {
                 position_type: PositionType::Absolute,
                 padding: UiRect::axes(Val::Px(5.0), Val::Px(2.0)),
@@ -1061,6 +1064,7 @@ fn draw_plates(
     help: Res<HelpState>,
     scene: Res<WorldScene>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+    ui_scale: Res<UiScale>,
     mut plates: Query<
         (
             &Plate,
@@ -1085,11 +1089,12 @@ fn draw_plates(
     let origin = scene.ground().origin();
     let to_screen = |p: Vec2, lift: f32| -> Option<Vec2> {
         let scene_p = p - origin;
-        let y = scene.ground().height(scene_p).unwrap_or(0.0).max(0.0) + lift;
+        let y = scene.ground().height_afar(scene_p).unwrap_or(0.0).max(0.0) + lift;
         let world = Vec3::new(scene_p.x, y, scene_p.y);
         (world.distance(at.translation()) < PLATE_FAR)
-            .then(|| cam.world_to_viewport(at, world).ok())
+            .then(|| cam.on_screen(at, world))
             .flatten()
+            .map(|at| at / ui_scale.0)
     };
     let mut shown: Vec<(Company, Vec2)> = Vec::new();
     if active {
@@ -1118,9 +1123,7 @@ fn draw_plates(
             }
             continue;
         };
-        node.display = Display::Flex;
-        node.left = Val::Px(p.x - 30.0);
-        node.top = Val::Px(p.y - 30.0);
+        crate::battle_view::put(&mut node, *p - Vec2::splat(30.0));
         *button = CoButton::Company(c.id);
         let mine = c.side == control.side;
         let selected = mine && control.selected.contains(&c.id);
@@ -1130,7 +1133,10 @@ fn draw_plates(
             Color::srgb_u8(214, 150, 130)
         };
         *border = BorderColor::all(if selected { GOLD } else { EDGE });
-        node.border = UiRect::all(Val::Px(if selected { 2.0 } else { 1.0 }));
+        let edge = UiRect::all(Val::Px(if selected { 2.0 } else { 1.0 }));
+        if node.border != edge {
+            node.border = edge;
+        }
         for kid in kids.iter() {
             if let Ok(mut text) = texts.get_mut(kid) {
                 let label = format!(
@@ -1145,7 +1151,10 @@ fn draw_plates(
             }
             for inner in children.get(kid).into_iter().flatten() {
                 if let Ok((mut fill, mut colour)) = fills.get_mut(*inner) {
-                    fill.width = Val::Percent(c.hp.clamp(0.0, 1.0) * 100.0);
+                    let width = Val::Percent((c.hp.clamp(0.0, 1.0) * 100.0).round());
+                    if fill.width != width {
+                        fill.width = width;
+                    }
                     colour.0 = if c.hp > 0.6 {
                         Color::srgb_u8(110, 160, 80)
                     } else if c.hp > 0.3 {
@@ -1170,9 +1179,7 @@ fn draw_plates(
     for (tag, mut node, mut text) in &mut goals {
         match labels.get(tag.0) {
             Some((label, p)) => {
-                node.display = Display::Flex;
-                node.left = Val::Px(p.x - 50.0);
-                node.top = Val::Px(p.y - 22.0);
+                crate::battle_view::put(&mut node, *p - Vec2::new(50.0, 22.0));
                 if text.0 != *label {
                     text.0 = label.clone();
                 }
@@ -1199,7 +1206,7 @@ fn draw_ground(
         let s = p - origin;
         Vec3::new(
             s.x,
-            scene.ground().height(s).unwrap_or(0.0).max(0.0) + 0.15,
+            scene.ground().height_afar(s).unwrap_or(0.0).max(0.0) + 0.15,
             s.y,
         )
     };

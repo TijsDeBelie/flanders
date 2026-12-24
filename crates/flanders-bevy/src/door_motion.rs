@@ -197,6 +197,10 @@ fn swing(
         }
         let angle = if hinge.until > now { 1.31 } else { 0.0 };
         hinge.angle += (angle - hinge.angle) * (1.0 - (-7.0 * dt).exp());
-        local.rotation = hinge.rest * Quat::from_rotation_y(-hinge.angle);
+        // Only a door that moves: a write alone makes the engine place all its parts again.
+        let turned = hinge.rest * Quat::from_rotation_y(-hinge.angle);
+        if local.rotation != turned {
+            local.rotation = turned;
+        }
     }
 }

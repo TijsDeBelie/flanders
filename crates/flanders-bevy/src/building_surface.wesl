@@ -3,44 +3,80 @@ import bevy_pbr::decal::clustered::apply_decals;
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_functions::get_tag,
     mesh_view_bindings::globals,
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(100)
-var<uniform> map_origin: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(101)
-var<storage, read> climate: array<vec4<f32>, 2>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(102)
-var<uniform> condition: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(103)
-var<uniform> window_light: f32;
+@if(BINDLESS)
+import bevy_render::bindless::bindless_textures_2d;
+@if(BINDLESS)
+import bevy_pbr::render::mesh_bindings::mesh;
+
+// `BuildingPlace` and `SceneMotion::climate`: one of each per material, or shared by all where the card allows it.
+struct BuildingPlace {
+    origin: vec4<f32>,
+}
+
+@if(BINDLESS) {
+struct BuildingWeatherBindings {
+    place: u32,
+    climate: u32,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> weather_indices: array<BuildingWeatherBindings>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> places: array<BuildingPlace>;
+}
+@else {
+@group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> place: BuildingPlace;
+@group(constants::MATERIAL_BIND_GROUP) @binding(51) var climate_picture: texture_2d<f32>;
+}
 
 @fragment
 fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    @if(BINDLESS)
+    let slot = mesh[vertex.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    @if(BINDLESS)
+    let map_origin = places[weather_indices[slot].place].origin;
+    @else
+    let map_origin = place.origin;
+    // Snow, wetness and daylight.
+    @if(BINDLESS)
+    let climate = textureLoad(bindless_textures_2d[weather_indices[slot].climate], vec2(0), 0);
+    @else
+    let climate = textureLoad(climate_picture, vec2(0), 0);
     var pbr = pbr_input_from_standard_material(vertex, front);
     pbr.material.base_color = alpha_discard(
         pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color,
     );
     apply_decals(&pbr);
-    let snow = climate[0].w;
-    let wet = climate[1].x * (1.0 - snow);
+    // `BuildingShell::tag`: what sets this building apart from others with the same material.
+    let tag = get_tag(vertex.instance_index);
+    let shell = tag >> 31u;
+    let tint = (f32(tag & 3u) - 1.5) * 0.036;
+    let stains = (f32((tag >> 2u) & 3u) + 1.0) * 0.027;
+    // Damage, burning, charred, age.
+    let condition = vec4(
+        f32((tag >> 4u) & 3u), f32((tag >> 6u) & 1u), f32((tag >> 7u) & 1u), f32((tag >> 8u) & 3u) / 3.0,
+    );
+    let window_light = f32((tag >> 11u) & 1u) * select(0.14, 1.0, ((tag >> 10u) & 1u) == 1u);
+    let snow = climate.x;
+    let wet = climate.y * (1.0 - snow);
     let up = pbr.N.y;
     let ground = vertex.world_position.xz + map_origin.xy;
     // Nothing real reflects more than about 80%: trim and plaster that the kit left at pure white would clip to glare in the sun.
     var rgb = min(pbr.material.base_color.rgb, vec3(0.8));
     if window_light > 0.0 {
-        let night = 1.0 - climate[1].y;
+        let night = 1.0 - climate.z;
         let seed = dot(floor(ground * 2.0), vec2(0.71, 0.39));
         let flicker = 0.85 + 0.10 * sin(globals.time * 14.0 + seed) + 0.05 * sin(globals.time * 25.0 - seed);
         pbr.material.emissive += vec4(vec3(2.3, 0.96, 0.31) * flicker * window_light * night, 0.0);
     }
-    if map_origin.w > 0.0 {
+    if shell == 1u {
         let stain = smoothstep(0.25, 0.74, snow_noise(ground * 1.35 + vertex.world_position.y * 0.35));
-        rgb *= vec3(1.0 + map_origin.z, 1.0, 1.0 - map_origin.z) * (1.0 - stain * map_origin.w);
-        pbr.material.perceptual_roughness = min(1.0, pbr.material.perceptual_roughness + stain * map_origin.w);
+        rgb *= vec3(1.0 + tint, 1.0, 1.0 - tint) * (1.0 - stain * stains);
+        pbr.material.perceptual_roughness = min(1.0, pbr.material.perceptual_roughness + stain * stains);
     }
     if condition.x > 0.0 || condition.z > 0.0 || condition.w > 0.0 {
         let at = vertex.world_position;
@@ -57,14 +93,18 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     if snow < 0.6 {
         let open = 1.0 - snow;
         let at = vertex.world_position;
-        let patches = snow_noise(ground * 0.42 + vec2(3.1, -1.7));
-        let moss = smoothstep(0.55, 0.82, patches) * smoothstep(0.35, 0.85, up) * open;
-        let luma = dot(rgb, vec3(0.3, 0.55, 0.15));
-        rgb = mix(rgb, vec3(0.55, 0.9, 0.32) * luma * 0.85, moss * 0.4);
-        let streaks = snow_noise(vec2(dot(ground, vec2(1.7, 1.1)), at.y * 0.28));
-        let wall = 1.0 - smoothstep(0.25, 0.6, up);
-        rgb *= 1.0 - wall * smoothstep(0.58, 0.82, streaks) * 0.17 * open;
-        pbr.material.perceptual_roughness = min(1.0, pbr.material.perceptual_roughness + moss * 0.25);
+        if up > 0.35 {
+            let patches = snow_noise(ground * 0.42 + vec2(3.1, -1.7));
+            let moss = smoothstep(0.55, 0.82, patches) * smoothstep(0.35, 0.85, up) * open;
+            let luma = dot(rgb, vec3(0.3, 0.55, 0.15));
+            rgb = mix(rgb, vec3(0.55, 0.9, 0.32) * luma * 0.85, moss * 0.4);
+            pbr.material.perceptual_roughness = min(1.0, pbr.material.perceptual_roughness + moss * 0.25);
+        }
+        if up < 0.6 {
+            let streaks = snow_noise(vec2(dot(ground, vec2(1.7, 1.1)), at.y * 0.28));
+            let wall = 1.0 - smoothstep(0.25, 0.6, up);
+            rgb *= 1.0 - wall * smoothstep(0.58, 0.82, streaks) * 0.17 * open;
+        }
     }
     if snow > 0.001 {
         let flecks = snow_noise(ground * 0.45) * 0.6
@@ -84,7 +124,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     pbr.material.base_color = vec4(rgb, pbr.material.base_color.a);
     var lit = pbr.material.base_color;
     if (pbr.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
-        lit = cloud_lighting(apply_pbr_lighting(pbr), cloud_shade(ground, globals.time, climate[1].y));
+        lit = cloud_lighting(apply_pbr_lighting(pbr), cloud_shade(ground, globals.time, climate.z));
     }
     var output: FragmentOutput;
     output.color = main_pass_post_lighting_processing(pbr, lit);

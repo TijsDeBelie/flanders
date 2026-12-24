@@ -32,7 +32,7 @@ pub(crate) const BINDINGS: &[(KeyCode, &str)] = &[
     (KeyCode::KeyJ, "Merge armies or focus attack"),
     (KeyCode::KeyK, "Battle command screen"),
     (KeyCode::KeyL, "Hold companies or flank"),
-    (KeyCode::KeyU, "Double battle ranks"),
+    (KeyCode::KeyU, "Upgrade building or double ranks"),
     (KeyCode::F1, "Help"),
     (KeyCode::F3, "Performance or infantry"),
     (KeyCode::F9, "Photo mode or clear orders"),

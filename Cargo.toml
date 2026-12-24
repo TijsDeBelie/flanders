@@ -1,6 +1,7 @@
 [workspace]
 members = ["crates/game-core", "crates/flanders-bevy"]
 default-members = ["crates/game-core"]
+exclude = ["vendor"]
 resolver = "2"
 
 [profile.release]
@@ -16,3 +17,9 @@ inherits = "release"
 lto = "thin"
 codegen-units = 16
 incremental = true
+
+# The graphics library with one change (search it for FLANDERS): without it the processor and the graphics card
+# take turns on Windows with an AMD card, instead of working at the same time. Needs renewing when Bevy moves
+# to another wgpu.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }

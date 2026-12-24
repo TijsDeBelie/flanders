@@ -10,14 +10,16 @@ use bevy::{prelude::*, ui::FocusPolicy};
 
 use super::{
     Action, BUILDING_ICONS, CATEGORIES, ConstructionMenu, PAPER_EDGE, PAPER_INK, WorkerOrder,
-    icon_node, ledger,
+    icon_node, ledger, wild_page,
 };
 use crate::{session::Session, ui_fonts::UiFonts, village_report};
 
 const PAPER_2: Color = Color::srgb_u8(228, 213, 176);
 const GOLD: Color = Color::srgb_u8(217, 181, 106);
 const GOLD_SOFT: Color = Color::srgb_u8(234, 205, 140);
-const BAD: Color = Color::srgb_u8(176, 62, 46);
+const BAD: Color = super::BAD_INK;
+const GOLD_EDGE: Color = Color::srgb_u8(150, 112, 44);
+const GOOD: Color = Color::srgb_u8(63, 122, 46);
 const FADED: Color = Color::srgba_u8(56, 40, 26, 110);
 
 /// The browser's `STATUS` (data.ts): what a workplace is doing.
@@ -33,14 +35,36 @@ const STATUS: [&str; 9] = [
     "Waiting for stock above reserve",
 ];
 
+/// Why a drawbridge stands as it does, from its `status` (main.ts, defence.ts `DB_*`).
+fn drawbridge_state(raised: bool, status: u8) -> &'static str {
+    match (raised, status) {
+        (true, 5) => "Raised",
+        (true, _) => "Raised for the raid",
+        (false, 8) => "Lowered by your order",
+        (false, 6 | 7) => "Lowered for the army",
+        (false, _) => "Lowered",
+    }
+}
+
 const TOWER: u8 = 3;
 const KEEP: u8 = 26;
 const FIELD: u8 = 1;
 const GATE: u8 = 22;
+const HOUSE: u8 = 0;
+const WALL: u8 = 2;
 const TOWN_HALL: u8 = 15;
 const ROAD: u8 = 37;
 const LIBRARY: u8 = 51;
 const BARRACKS: u8 = 19;
+const BUILDERS_YARD: u8 = 20;
+const MANOR: u8 = 27;
+const PIGSTY: u8 = 39;
+const PASTURE: u8 = 40;
+const BRIDGE: u8 = 38;
+const STABLE: u8 = 47;
+const FORESTER: u8 = 48;
+const EMBASSY: u8 = 49;
+const STOREHOUSE: u8 = 25;
 
 /// Tower and keep garrison orders, as the browser's `gar+`, `gar-`, `garfill`, `garempty`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -115,16 +139,18 @@ pub(super) struct Facts {
     pace: Vec<u32>,
     winter: bool,
     gate: Option<bool>,
-    drawbridge: Option<bool>,
+    /// A drawbridge: is it drawn up, and why it stands as it does.
+    drawbridge: Option<(bool, &'static str)>,
     wall_run: Option<(usize, bool)>,
     wall_brush: Option<crate::walls::WallBrush>,
-    wall_group_selected: bool,
     wall_undo: bool,
     road: bool,
     road_stretch: Option<(usize, bool)>,
     kingdom_roads: Option<KingdomRoads>,
     repair: Option<Vec<(usize, i32, bool)>>,
-    upgrade: Option<Vec<(usize, i32, bool)>>,
+    upgrade: Option<Upgrade>,
+    /// A house's needs of the village: (what, the village has it, only for the next tier).
+    house_needs: Vec<(&'static str, bool, bool)>,
     construction: Option<[u32; 5]>,
     battle: bool,
     refund: String,
@@ -137,11 +163,178 @@ pub(super) struct Facts {
     library: Option<Vec<super::army_menu::LibraryRow>>,
     /// Design options: built, the tier it needs reached, what blocks it (`option_blocker`), price.
     options: Vec<(bool, bool, i32, Vec<(usize, i32, bool)>)>,
+    /// How far it reaches, in words.
+    reach: Vec<String>,
+    problems: Vec<Problem>,
+    /// Short of nothing, but the batch has not begun.
+    ready: bool,
+    /// The deposit it works: (how full in percent, dormant, headline, detail).
+    deposit: Option<(i32, bool, String, String)>,
+    /// A bridge's length.
+    span: Option<i32>,
+    /// Horses, parties and how fast they travel: figures over their labels.
+    travel: Vec<(String, &'static str)>,
+    /// The embassy's parties and caravans: out now and at most.
+    parties: Option<[u32; 4]>,
+    /// The cities with a hall at the embassy.
+    halls: Vec<String>,
     /// The barracks' lord: none yet, or (name, `hero_flat`).
     hero: Option<Option<(String, Vec<u32>)>>,
 }
 
 type MaterialCost = Vec<(usize, i32, bool)>;
+
+/// Why a workplace stands still, and what can be done about it (main.ts
+/// `productionProblemsHtml`).
+#[derive(PartialEq, Clone, Debug)]
+struct Problem {
+    text: String,
+    /// Buildings that make what is missing: the kind, its name, and one that stands already.
+    suppliers: Vec<(u8, String, Option<u32>)>,
+    remedy: Remedy,
+}
+
+#[derive(PartialEq, Clone, Copy, Debug)]
+enum Remedy {
+    None,
+    Reserves,
+    Storage(usize),
+    Workers,
+}
+
+fn problems(world: &game_core::World, index: u32, definitions: &[super::Definition]) -> Vec<Problem> {
+    let flat = world.buildings_flat();
+    world
+        .production_problems_flat(index)
+        .chunks_exact(4)
+        .map(|problem| {
+            let (reason, needed) = (problem[0], problem[2]);
+            let resource = problem[1].max(0) as usize;
+            let has = problem[3].max(0);
+            let what = super::RESOURCES.get(resource).copied().unwrap_or("").to_lowercase();
+            let text = match reason {
+                1 => format!("Needs {needed} {what} per batch. {has} stored, {} short.", needed - has),
+                2 => format!("Needs {needed} {what} above the reserve. {has} available to spend."),
+                3 => format!("Needs room for {needed} {what}. {has} storage space remains."),
+                4 => "Production is paused. Assign workers or choose Auto to resume.".into(),
+                5 => "No workers available for production. Check worker assignments in the work overview.".into(),
+                6 => "This field is resting to restore its soil. Choose Always sow to resume immediately.".into(),
+                7 => "No usable deposit nearby. Check the deposit or build beside another vein.".into(),
+                8 => "The deposit is dormant. Production resumes when it has regrown.".into(),
+                9 => "No road to the castle: it works at half pace. Lay a road from this building's node to the castle (or to a road that reaches it).".into(),
+                _ => String::new(),
+            };
+            let makes = |definition: &&super::Definition| {
+                let other = definition.alternate_recipe.iter().flat_map(|recipe| &recipe.outputs);
+                definition.outputs.iter().chain(other).any(|(made, _)| *made == resource)
+            };
+            let suppliers = if matches!(reason, 1 | 2) {
+                definitions
+                    .iter()
+                    .filter(makes)
+                    .map(|definition| {
+                        let stands = flat
+                            .chunks_exact(10)
+                            .position(|building| building[0] as u8 == definition.id);
+                        (definition.id, definition.name.clone(), stands.map(|at| at as u32))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let remedy = match reason {
+                2 => Remedy::Reserves,
+                3 => Remedy::Storage(resource),
+                4 | 5 => Remedy::Workers,
+                _ => Remedy::None,
+            };
+            Problem { text, suppliers, remedy }
+        })
+        .filter(|problem| !problem.text.is_empty())
+        .collect()
+}
+
+/// What a mine's or quarry's deposit holds (web/src/depositinfo.ts `depositPanel`).
+fn deposit(row: &[f32]) -> Option<(i32, bool, String, String)> {
+    const WAKES_AT: i32 = 15;
+    let &[_, left, most, asleep, per_day] = row else {
+        return None;
+    };
+    let fill = if most > 0.0 {
+        (left * 100.0 / most).round().clamp(0.0, 100.0) as i32
+    } else {
+        0
+    };
+    if asleep == 1.0 {
+        return Some((
+            fill,
+            true,
+            format!("Dormant, regrowing: {fill}%"),
+            format!("The deposit is used up and rests. It wakes at {WAKES_AT}% and work starts again by itself; it recovers faster when nobody works it."),
+        ));
+    }
+    let days = left / per_day;
+    let lasts = match days {
+        ..1.0 => "under a day".into(),
+        ..10.0 => format!("{days:.1} days"),
+        _ => format!("{} days", days.round()),
+    };
+    let detail = if per_day > 0.0 {
+        format!("Empty in about {lasts} at the present rate ({} a day). It slowly regrows, and rests when used up.", per_day.round())
+    } else {
+        "It slowly regrows, and rests when used up.".into()
+    };
+    Some((fill, false, format!("{} / {most} left", left.round()), detail))
+}
+
+/// What stands between a building and its next tier.
+#[derive(PartialEq, Default, Clone, Debug)]
+struct Upgrade {
+    cost: crate::upgrades::Cost,
+    short: crate::upgrades::Cost,
+    /// When the stores have what is missing, at today's rates.
+    wait: Option<String>,
+    /// What a house still needs of the village.
+    needs: Vec<&'static str>,
+    /// Buildings standing where the bigger one would go.
+    in_the_way: usize,
+    /// Buildings of the same kind and tier, this one too.
+    alike: usize,
+}
+
+impl Upgrade {
+    /// Why it cannot be done now, in a few words for the button.
+    fn refusal(&self, battle: bool, burning: bool) -> Option<String> {
+        if battle {
+            Some("Available after the battle".into())
+        } else if burning {
+            Some("Put the fire out first".into())
+        } else if !self.needs.is_empty() {
+            Some("The village lacks what it needs".into())
+        } else if self.in_the_way > 0 {
+            Some("No room to grow".into())
+        } else if !self.short.is_empty() {
+            Some(format!("Short of {}", amounts_text(&self.short, "")))
+        } else {
+            None
+        }
+    }
+}
+
+/// Several buildings chosen together.
+#[derive(PartialEq, Default, Clone, Debug)]
+pub(super) struct GroupFacts {
+    /// What goes up: how many, from which tier and to which.
+    moves: Vec<(usize, String, String)>,
+    names: String,
+    count: usize,
+    plan: crate::upgrades::Plan,
+    raise: crate::upgrades::Raise,
+    ramparts: usize,
+    rampart_cost: crate::upgrades::Cost,
+    rampart_short: crate::upgrades::Cost,
+    battle: bool,
+}
 
 #[derive(PartialEq, Clone, Debug)]
 struct KingdomRoads {
@@ -176,9 +369,33 @@ fn costs(flat: &[i32], stocks: &[i32]) -> MaterialCost {
         .collect()
 }
 
+/// An upgrade's price against the stores, and how long until they have what is missing.
+fn priced(
+    world: &game_core::World,
+    cost: crate::upgrades::Cost,
+    stocks: &[i32],
+) -> Upgrade {
+    let short = crate::upgrades::short(&cost, stocks);
+    let wait = (!short.is_empty())
+        .then(|| {
+            let names = game_core::ledger_extra_names();
+            let extras: Vec<&str> = names.split(',').collect();
+            let rates = ledger::steady_rates(&world.ledger_flat(), &extras, stocks.len());
+            crate::upgrades::days_until(&short, &rates).map(crate::upgrades::wait_text)
+        })
+        .flatten();
+    Upgrade {
+        cost,
+        short,
+        wait,
+        ..default()
+    }
+}
+
 fn gather(
     session: &Session,
     choices: &super::village_choices::Definitions,
+    definitions: &[super::Definition],
     index: u32,
     tier: u8,
     max_tier: u8,
@@ -224,10 +441,11 @@ fn gather(
         pace: world.work_pace(index),
         winter: world.season() == 3,
         gate: (kind == GATE).then(|| tier >= 2 && world.gates_shut_flat().contains(&index)),
-        drawbridge: world.drawbridge_raised(index),
+        drawbridge: world
+            .drawbridge_raised(index)
+            .map(|raised| (raised, drawbridge_state(raised, row[6] as u8))),
         wall_run: None,
         wall_brush: session.wall_brush(),
-        wall_group_selected: session.wall_group_selected(),
         wall_undo: session.can_undo_wall_stroke(),
         road: world
             .road_access_flat()
@@ -237,8 +455,24 @@ fn gather(
         kingdom_roads: None,
         repair: (hp[0] < hp[1] * 0.995 && !burning)
             .then(|| costs(&world.repair_cost(index), &stocks)),
-        upgrade: (tier < max_tier && construction.is_none())
-            .then(|| costs(&game_core::upgrade_cost_flat(kind, tier + 1), &stocks)),
+        upgrade: (tier < max_tier && construction.is_none()).then(|| {
+            let cost = crate::upgrades::cost(kind, tier + 1);
+            Upgrade {
+                needs: if kind == HOUSE {
+                    crate::upgrades::missing_needs(&world.house_needs(), tier + 1)
+                } else {
+                    Vec::new()
+                },
+                in_the_way: world.upgrade_blockers(index).len(),
+                alike: session.alike(index, tier).len(),
+                ..priced(world, cost, &stocks)
+            }
+        }),
+        house_needs: if kind == HOUSE {
+            crate::upgrades::needs_so_far(&world.house_needs(), tier)
+        } else {
+            Vec::new()
+        },
         construction,
         battle,
         refund: session.demolition_tip().unwrap_or_default(),
@@ -254,6 +488,40 @@ fn gather(
         }),
         library: None,
         options: Vec::new(),
+        reach: crate::reach::words(world, index, kind, tier),
+        problems: problems(world, index, definitions),
+        ready: matches!(row[6] as u8, 1 | 8),
+        deposit: deposit(&world.building_deposit(index)),
+        span: (kind == BRIDGE)
+            .then(|| {
+                world
+                    .bridge_spans_flat()
+                    .chunks_exact(10)
+                    .find(|span| span[0] as u32 == index)
+                    .map(|span| span[4].round() as i32)
+            })
+            .flatten(),
+        travel: match kind {
+            STABLE => vec![
+                (format!("{}%", world.caravan_speed_percent()), "Caravans"),
+                (format!("{}%", world.journey_speed_percent(3)), "Riders"),
+                (format!("{}%", world.cavalry_speed_percent()), "Knights"),
+            ],
+            EMBASSY => [
+                (6, "Caravans"),
+                (3, "Envoys"),
+                (0, "Treaties"),
+                (4, "Weddings"),
+                (5, "Heralds"),
+            ]
+            .map(|(party, name)| (format!("{}%", world.journey_speed_percent(party)), name))
+            .to_vec(),
+            _ => Vec::new(),
+        },
+        parties: (kind == EMBASSY)
+            .then(|| world.party_limits().try_into().ok())
+            .flatten(),
+        halls: if kind == EMBASSY { session.neighbour_names() } else { Vec::new() },
         hero: (kind == BARRACKS).then(|| {
             let hero = world.hero_flat();
             (hero.len() >= 4).then(|| (world.hero_name(), hero))
@@ -289,6 +557,8 @@ pub(super) fn update_details(
     mut cycle_bars: Query<&mut Node, (With<CycleFill>, Without<HealthFill>)>,
     mut seen: Local<Option<Facts>>,
     mut roads_read: Local<Option<(u64, u32, &'static str)>>,
+    mut group_seen: Local<Option<GroupFacts>>,
+    mut place_seen: Local<Option<wild_page::PlaceFacts>>,
 ) {
     let (Some(session), Some(atlas), Some(details)) = (session, atlas, details) else {
         return;
@@ -298,6 +568,43 @@ pub(super) fn update_details(
     if session.selected_ruin().is_some() && shown {
         set_text(&mut eyebrow, "RUINS".into());
     }
+    let place = shown
+        .then(|| wild_page::gather(&session, menu.guide.fiefs_open(&session)))
+        .flatten();
+    if let Some(facts) = place {
+        set_text(&mut eyebrow, wild_page::eyebrow(&facts));
+        *seen = None;
+        *roads_read = None;
+        *group_seen = None;
+        if place_seen.as_ref() == Some(&facts) && node.display == Display::Flex {
+            return;
+        }
+        node.display = Display::Flex;
+        commands
+            .entity(entity)
+            .despawn_children()
+            .with_children(|body| wild_page::page(body, &fonts, &atlas.0, &facts));
+        *place_seen = Some(facts);
+        return;
+    }
+    *place_seen = None;
+    if shown && !session.group().is_empty() {
+        set_text(&mut eyebrow, "SELECTION".into());
+        *seen = None;
+        *roads_read = None;
+        let facts = gather_group(&session, &menu);
+        if group_seen.as_ref() == Some(&facts) && node.display == Display::Flex {
+            return;
+        }
+        node.display = Display::Flex;
+        commands
+            .entity(entity)
+            .despawn_children()
+            .with_children(|body| group_page(body, &fonts, &atlas.0, &facts));
+        *group_seen = Some(facts);
+        return;
+    }
+    *group_seen = None;
     let building = session
         .selected()
         .filter(|_| shown && session.selected_ruin().is_none())
@@ -352,7 +659,7 @@ pub(super) fn update_details(
     if matches!(kind, ROAD | TOWN_HALL | 2 | 21 | 22) {
         if *roads_read == Some(road_key) && node.display == Display::Flex
             && seen.as_ref().is_some_and(|facts| facts.index == index && facts.kind == kind
-                && facts.wall_brush == session.wall_brush() && facts.wall_group_selected == session.wall_group_selected()
+                && facts.wall_brush == session.wall_brush()
                 && facts.wall_undo == session.can_undo_wall_stroke())
         {
             return;
@@ -361,7 +668,7 @@ pub(super) fn update_details(
     } else {
         *roads_read = None;
     }
-    let Some(mut facts) = gather(&session, &choices, index, tier, definition.max_tier) else {
+    let Some(mut facts) = gather(&session, &choices, &menu.definitions, index, tier, definition.max_tier) else {
         return;
     };
     if matches!(kind, 2 | 21 | 22) {
@@ -384,7 +691,11 @@ pub(super) fn update_details(
         let designs = world.options_flat();
         facts.road_stretch = Some((pieces.len(), joined));
         if tier < definition.max_tier {
-            facts.upgrade = Some(resurfacing_cost(&tiers, tier + 1, &stocks));
+            let cost = resurfacing_cost(&tiers, tier + 1, &stocks)
+                .into_iter()
+                .map(|(resource, count, _)| (resource, count))
+                .collect();
+            facts.upgrade = Some(priced(world, cost, &stocks));
         }
         facts.options = definition.opts.iter().enumerate().map(|(bit, option)| {
             let mask = 1 << bit;
@@ -505,6 +816,58 @@ pub(super) fn update_details(
         };
         eyebrow_line(body, &condition);
         bar(body, HealthFill, share, if share < 0.4 || facts.burning { BAD } else { GOLD });
+        if cycle > 0 {
+            problem_rows(body, &fonts, facts);
+        }
+        if let Some(repair) = &facts.repair {
+            heading(body, &fonts, "Repair");
+            cost_row(body, &icons, repair);
+            let ok = !facts.battle && repair.iter().all(|(_, _, have)| *have);
+            let label = if ok {
+                "Repair"
+            } else if facts.battle {
+                "Available after the battle"
+            } else {
+                "Not enough resources"
+            };
+            button_row(body, |row| act(row, label, ok.then_some(Action::Repair), true));
+        }
+        if let Some(upgrade) = &facts.upgrade {
+            upgrade_card(body, &fonts, &icons, facts, upgrade, |card| {
+                gains_table(card, &fonts, facts, &name, cycle, jobs, housing, &recipe);
+            });
+        } else if facts.construction.is_none() {
+            eyebrow_line(body, "FULLY UPGRADED");
+            tier_pips(body, facts.tier, facts.max_tier);
+        }
+        if !facts.notice.is_empty() {
+            muted(body, facts.notice);
+        }
+        if !facts.house_needs.is_empty() {
+            heading(body, &fonts, "Needs");
+            for (what, have, to_grow) in &facts.house_needs {
+                body.spawn((
+                    Text::new(format!(
+                        "{} {what}{}",
+                        if *have { "Met:" } else { "Missing:" },
+                        if *to_grow { " (to grow)" } else { "" }
+                    )),
+                    TextFont::from_font_size(14.0),
+                    TextColor(if *have { PAPER_INK } else { BAD }),
+                ));
+            }
+            muted(body, "Unmet needs cost happiness; a house grows only when the needs of its next tier are met.");
+        }
+        if !facts.reach.is_empty() {
+            heading(body, &fonts, "Reach");
+            for line in &facts.reach {
+                paragraph(body, line);
+            }
+            muted(body, "Drawn on the ground while it is chosen. The Reach button by the map shows every well and tower at once.");
+        }
+        if facts.kind == WALL && facts.tier < 2 {
+            muted(body, "Upgrade this piece to a stone wall to post crossbowmen on its walk.");
+        }
         if let Some((inside, cap, free)) = facts.garrison {
             heading(body, &fonts, "Garrison");
             let wall = facts.kind == 2;
@@ -519,7 +882,7 @@ pub(super) fn update_details(
             muted(
                 body,
                 if wall {
-                    "Each crossbowman takes one archer, one iron and one tool. Standing them down returns the equipment."
+                    "Each crossbowman takes one archer, one iron and one tool. Bolts are slow to load but go through mail and plate, so they are the answer to knights and armoured bosses. A rampart makes room for two more. Standing them down returns the equipment."
                 } else if inside == 0 {
                     "The tower is empty — it only defends once you station archers in it. Train archers at a barracks."
                 } else {
@@ -549,8 +912,9 @@ pub(super) fn update_details(
                 muted(body, "A wooden gate has no doors. Upgrade it to a stone gatehouse to get doors that can be closed.");
             }
         }
-        if let Some(raised) = facts.drawbridge {
+        if let Some((raised, state)) = facts.drawbridge {
             heading(body, &fonts, "Drawbridge");
+            muted(body, state);
             button_row(body, |row| {
                 act(
                     row,
@@ -559,14 +923,14 @@ pub(super) fn update_details(
                     true,
                 );
             });
+            muted(body, "A raid raises the drawbridge automatically. If you lower it yourself, it stays down until you raise it or another raid begins.");
         }
         if let Some((count, timber)) = facts.wall_run {
             heading(body, &fonts, "Connected fortifications");
             muted(body, &format!("{count} connected pieces."));
             if count > 1 {
                 button_row(body, |row| {
-                    let label = if facts.wall_group_selected { "Clear run selection" } else { "Select connected walls" };
-                    act(row, label, Some(Action::SelectWallRun), facts.wall_group_selected);
+                    act(row, "Select connected walls", Some(Action::SelectWallRun), false);
                     act(row, "Upgrade connected pieces", Some(Action::UpgradeWallRun(false)), false);
                 });
             }
@@ -631,6 +995,44 @@ pub(super) fn update_details(
                 },
             );
         }
+        if matches!(facts.kind, PIGSTY | PASTURE) {
+            button_row(body, |row| {
+                let label = if facts.kind == PIGSTY { "Find pig keepers" } else { "Find herders" };
+                act(row, label, Some(Action::FindWorkers(facts.kind)), false);
+            });
+        }
+        if facts.kind == FORESTER {
+            heading(body, &fonts, "Planting zone");
+            button_row(body, |row| {
+                act(row, "Plant zone…", Some(Action::PlantZone(true)), true);
+                act(row, "Plant round the hut", Some(Action::PlantZone(false)), false);
+            });
+            muted(body, "Plants two young trees every cycle within 10 of the chosen spot (by default round the hut). Trees take a day and a half to grow, then count as forest for woodcutters and hunters. A woodcutter fells grown planted trees before wild ones.");
+        }
+        if facts.kind == BUILDERS_YARD {
+            muted(body, "Sends builders to damaged buildings and ruins within 70 units, using your stores. Higher tiers work faster.");
+        }
+        if let Some(length) = facts.span {
+            stat_row(body, &[(length.to_string(), "Units long")]);
+            muted(body, "A footbridge spans up to 14 units of water, a timber bridge 22, a stone bridge 34 and a great bridge 50. Supports stand in the middle wherever the water is wide.");
+        }
+        if facts.kind == STABLE {
+            let text = if facts.burning {
+                "The stable is burning: its horses give no bonus until the fire is out."
+            } else {
+                "Its upgrades are the village's horses: each counts once, however many stables you build. Loading a caravan takes 60 seconds."
+            };
+            muted(body, text);
+            stat_row(body, &facts.travel);
+        }
+        if let Some([out, most, caravans, room]) = facts.parties {
+            embassy(body, &fonts, facts, [out, most, caravans, room]);
+        }
+        if facts.kind == MANOR {
+            button_row(body, |row| {
+                act(row, "Open the manor's affairs", Some(Action::ManorAffairs), true);
+            });
+        }
         if let Some([_, max, want, staff, scaled]) = facts.workforce {
             let shown = if want < 0 { max } else { want.min(max) };
             heading(body, &fonts, "Workers");
@@ -679,6 +1081,9 @@ pub(super) fn update_details(
                 TextFont::from_font_size(13.5),
                 TextColor(if warn { BAD } else { ledger::INK_SOFT }),
             ));
+            button_row(body, |row| {
+                act(row, "Work overview", Some(Action::Section(ledger::Section::Work, true)), false);
+            });
         }
         if cycle > 0 {
             let status = STATUS.get(usize::from(facts.status)).copied().unwrap_or("Working");
@@ -691,6 +1096,11 @@ pub(super) fn update_details(
             );
             eyebrow_line(body, "PRODUCTION CYCLE");
             bar(body, CycleFill, progress / 100.0, GOLD);
+            if let Some((fill, asleep, headline, detail)) = &facts.deposit {
+                eyebrow_line(body, &format!("DEPOSIT · {}", headline.to_uppercase()));
+                bar(body, (), *fill as f32 / 100.0, if *asleep { BAD } else { GOLD });
+                muted(body, detail);
+            }
             per_day_block(body, &icons, cycle, facts, &recipe);
         } else if housing > 0 {
             stat_row(
@@ -707,6 +1117,11 @@ pub(super) fn update_details(
                     600 + 200 * u32::from(facts.tier)
                 ),
             );
+            heading(body, &fonts, "Diplomacy");
+            muted(body, "Envoys, treaties, trade and war are handled from the town hall.");
+            button_row(body, |row| {
+                act(row, "Open diplomacy", Some(Action::Pane(super::Pane::Embassy)), true);
+            });
         }
         if let Some((realm, focus)) = &facts.realm {
             realm_page(body, &fonts, realm, focus.as_ref());
@@ -740,27 +1155,33 @@ pub(super) fn update_details(
             for ((on, reached, blocker, cost), option) in facts.options.iter().zip(&options) {
                 let afford = cost.iter().all(|(_, _, have)| *have);
                 let ok = *on || (*reached && *blocker == 0 && afford);
-                button_row(body, |row| {
-                    act(
-                        row,
-                        &format!("{} {}", if *on { "✓" } else { "✗" }, option.n),
-                        ok.then_some(Action::DesignOption(option.bit, !*on)),
-                        false,
-                    );
+                let action = ok.then_some(Action::DesignOption(option.bit, !*on));
+                option_row(body, &icons, &fonts, option, *on, action, |row, icons| {
+                    if !option.d.is_empty() {
+                        muted(row, &option.d);
+                    }
+                    if !*reached {
+                        muted(row, &format!("From {} on.", village_report::tier_name(facts.kind, option.t)));
+                    } else if *blocker != 0 {
+                        let why = option_block(*blocker, &option.n);
+                        let mut letters = why.chars();
+                        let why: String = letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default();
+                        muted(row, &format!("{why}."));
+                    } else if *on {
+                        muted(row, "Built. Click to remove it.");
+                    } else {
+                        cost_row(row, icons, cost);
+                    }
                 });
-                if !*reached {
-                    muted(body, &format!("needs {}", village_report::tier_name(facts.kind, option.t)));
-                } else if *blocker != 0 {
-                    muted(body, option_block(*blocker, &option.n));
-                } else if *on {
-                    muted(body, "built — click to remove");
-                } else {
-                    cost_row(body, &icons, cost);
-                }
-                if matches!(facts.kind, 47 | 49) {
-                    muted(body, &option.d);
-                }
             }
+        }
+        if facts.kind == BARRACKS {
+            const TRAINS: [&str; 4] = ["spearmen and archers", "+ swordsmen", "+ knights", "+ catapults"];
+            heading(body, &fonts, "Recruits");
+            muted(body, &format!("Tier {}: {}. Recruit them on the Military page.", facts.tier + 1, TRAINS[usize::from(facts.tier.min(3))]));
+            button_row(body, |row| {
+                act(row, "Open the Military page", Some(Action::Pane(super::Pane::Military)), true);
+            });
         }
         if let Some(hero) = &facts.hero {
             match hero {
@@ -813,39 +1234,6 @@ pub(super) fn update_details(
                 TextColor(BAD),
             ));
         }
-        if let Some(repair) = &facts.repair {
-            heading(body, &fonts, "Repair");
-            cost_row(body, &icons, repair);
-            let ok = !facts.battle && repair.iter().all(|(_, _, have)| *have);
-            let label = if ok {
-                "Repair"
-            } else if facts.battle {
-                "Available after the battle"
-            } else {
-                "Not enough resources"
-            };
-            button_row(body, |row| act(row, label, ok.then_some(Action::Repair), true));
-        }
-        if let Some(upgrade) = &facts.upgrade {
-            heading(
-                body,
-                &fonts,
-                &format!("Upgrade to {}", village_report::tier_name(facts.kind, facts.tier + 1)),
-            );
-            cost_row(body, &icons, upgrade);
-            let label = if facts.kind == ROAD {
-                "Resurface the stretch"
-            } else {
-                gains_table(body, facts, &name, cycle, jobs, housing, &recipe);
-                "Upgrade"
-            };
-            let ok = upgrade.iter().all(|(_, _, have)| *have);
-            button_row(body, |row| {
-                act(row, if ok { label } else { "Not enough resources" }, ok.then_some(Action::Upgrade), true);
-            });
-        } else if facts.construction.is_none() {
-            paragraph(body, "Fully upgraded.");
-        }
         if facts.kind != TOWN_HALL {
             body.spawn((
                 Node {
@@ -858,10 +1246,76 @@ pub(super) fn update_details(
             muted(body, &facts.refund);
             button_row(body, |row| act(row, "Demolish", Some(Action::Demolish), false));
         }
-        if !facts.notice.is_empty() {
-            muted(body, facts.notice);
-        }
     });
+}
+
+/// Why nothing is made, each reason with the buttons that help.
+fn problem_rows(body: &mut ChildSpawnerCommands, fonts: &UiFonts, facts: &Facts) {
+    if facts.problems.is_empty() {
+        if facts.ready {
+            muted(body, "Inputs ready. Production resumes on the next cycle.");
+        }
+        return;
+    }
+    let title = if facts.status == 0 { "Next production batch" } else { "Production held up" };
+    heading(body, fonts, title);
+    for problem in &facts.problems {
+        paragraph(body, &problem.text);
+        if problem.suppliers.is_empty() && problem.remedy == Remedy::None {
+            continue;
+        }
+        button_row(body, |row| {
+            for (kind, name, stands) in &problem.suppliers {
+                match stands {
+                    Some(index) => act(row, &format!("Show {name}"), Some(Action::WorkGo(*index)), false),
+                    None => act(row, &format!("Build {name}"), Some(Action::Select(*kind)), false),
+                }
+            }
+            match problem.remedy {
+                Remedy::None => {}
+                Remedy::Reserves => act(row, "Adjust reserves", Some(Action::AdjustReserves), false),
+                Remedy::Storage(resource) => {
+                    let what = super::RESOURCES.get(resource).copied().unwrap_or("").to_lowercase();
+                    act(row, &format!("Show {what} use"), Some(Action::Flow(resource)), false);
+                    act(row, "Build Storehouse", Some(Action::Select(STOREHOUSE)), false);
+                }
+                Remedy::Workers => {
+                    act(row, "Work overview", Some(Action::Section(ledger::Section::Work, true)), false);
+                }
+            }
+        });
+    }
+}
+
+/// The embassy (main.ts `embassyHtml`): the halls in its courtyard, how many parties may be out
+/// at once and how fast they travel.
+fn embassy(body: &mut ChildSpawnerCommands, fonts: &UiFonts, facts: &Facts, limits: [u32; 4]) {
+    let [out, most, caravans, room] = limits;
+    button_row(body, |row| {
+        act(row, "Open diplomacy", Some(Action::Pane(super::Pane::Embassy)), true);
+    });
+    heading(body, fonts, "Halls of the other cities");
+    if facts.halls.is_empty() {
+        muted(body, "No other city yet: a hall with its flag is raised here for every city that settles near you.");
+    } else {
+        paragraph(body, &facts.halls.join(" · "));
+        muted(body, "Each city has its own little hall in the courtyard, with its flag on the roof.");
+    }
+    heading(body, fonts, "Parties at once");
+    stat_row(
+        body,
+        &[
+            (format!("{out} / {most}"), "Envoys, riders, heralds"),
+            (format!("{caravans} / {room}"), "Caravans"),
+        ],
+    );
+    let next = u32::from(facts.tier) + 2;
+    if facts.tier < facts.max_tier {
+        muted(body, &format!("The next tier sends {} parties and {} caravans out at once.", 4 * next, 2 * next));
+    }
+    heading(body, fonts, "Speed of your parties");
+    stat_row(body, &facts.travel);
+    muted(body, "The stables' horses and the embassy's upgrades both count. Parties already on the road keep their pace.");
 }
 
 /// The Library's page (main.ts `libraryHtml`): every study, the village's and the army's, with
@@ -1043,7 +1497,7 @@ fn set_text(texts: &mut Query<&mut Text, With<Eyebrow>>, value: String) {
     }
 }
 
-fn muted(parent: &mut ChildSpawnerCommands, text: &str) {
+pub(super) fn muted(parent: &mut ChildSpawnerCommands, text: &str) {
     parent.spawn((
         Text::new(text),
         TextFont::from_font_size(13.5),
@@ -1051,7 +1505,7 @@ fn muted(parent: &mut ChildSpawnerCommands, text: &str) {
     ));
 }
 
-fn paragraph(parent: &mut ChildSpawnerCommands, text: &str) {
+pub(super) fn paragraph(parent: &mut ChildSpawnerCommands, text: &str) {
     parent.spawn((
         Text::new(text),
         TextFont::from_font_size(15.0),
@@ -1059,7 +1513,7 @@ fn paragraph(parent: &mut ChildSpawnerCommands, text: &str) {
     ));
 }
 
-fn eyebrow_line(parent: &mut ChildSpawnerCommands, text: &str) {
+pub(super) fn eyebrow_line(parent: &mut ChildSpawnerCommands, text: &str) {
     parent.spawn((
         Text::new(text),
         TextFont::from_font_size(12.0),
@@ -1071,7 +1525,7 @@ fn eyebrow_line(parent: &mut ChildSpawnerCommands, text: &str) {
     ));
 }
 
-fn heading(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, text: &str) {
+pub(super) fn heading(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, text: &str) {
     parent.spawn((
         Text::new(text),
         TextFont::from_font_size(17.0).with_font(fonts.display.clone()),
@@ -1111,7 +1565,7 @@ fn bar(parent: &mut ChildSpawnerCommands, marker: impl Bundle, share: f32, colou
 }
 
 /// The browser's `.stats`: figures over their labels, in boxes side by side.
-fn stat_row(parent: &mut ChildSpawnerCommands, cells: &[(String, &str)]) {
+pub(super) fn stat_row(parent: &mut ChildSpawnerCommands, cells: &[(String, &str)]) {
     parent
         .spawn((
             Node {
@@ -1153,8 +1607,410 @@ fn stat_row(parent: &mut ChildSpawnerCommands, cells: &[(String, &str)]) {
         });
 }
 
+/// "Becomes": the interface's own fonts have no arrow.
+pub(super) fn arrow(fonts: &UiFonts, size: f32) -> impl Bundle {
+    (
+        Text::new("▸"),
+        TextFont::from_font_size(size).with_font(fonts.symbols.clone()),
+        TextColor(ledger::INK_SOFT),
+    )
+}
+
+/// One design option as a row to tick: a box, its name, and under it the price, what it does,
+/// or why it cannot be had.
+fn option_row(
+    parent: &mut ChildSpawnerCommands,
+    icons: &Handle<Image>,
+    fonts: &UiFonts,
+    option: &OptionLine,
+    on: bool,
+    action: Option<Action>,
+    under: impl FnOnce(&mut ChildSpawnerCommands, &Handle<Image>),
+) {
+    let ready = action.is_some();
+    let mut row = parent.spawn((
+        Node {
+            column_gap: Val::Px(10.0),
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            ..default()
+        },
+        BackgroundColor(if ready { PAPER_2 } else { Color::NONE }),
+        BorderColor::all(if on {
+            GOOD
+        } else if ready {
+            GOLD_EDGE
+        } else {
+            PAPER_EDGE
+        }),
+    ));
+    row.with_children(|row| {
+        row.spawn((
+            Node {
+                width: Val::Px(18.0),
+                height: Val::Px(18.0),
+                margin: UiRect::top(Val::Px(1.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BackgroundColor(if on { GOOD } else { Color::srgba_u8(255, 250, 235, 160) }),
+            BorderColor::all(if ready { PAPER_INK } else { FADED }),
+            children![(
+                Text::new(if on { "✓" } else { "" }),
+                TextFont::from_font_size(12.0).with_font(fonts.symbols.clone()),
+                TextColor(Color::WHITE),
+            )],
+        ));
+        row.spawn(Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(3.0),
+            flex_grow: 1.0,
+            flex_basis: Val::ZERO,
+            ..default()
+        })
+        .with_children(|words| {
+            words.spawn((
+                Text::new(option.n.clone()),
+                TextFont::from_font_size(15.0),
+                TextColor(if ready || on { PAPER_INK } else { ledger::INK_SOFT }),
+            ));
+            under(words, icons);
+        });
+    });
+    if let Some(action) = action {
+        row.insert((
+            Interaction::None,
+            FocusPolicy::Block,
+            crate::audio::ClickSound,
+            action,
+            ledger::PaperStyle,
+        ));
+    }
+}
+
+/// The tiers as a row of marks, the ones reached filled in gold.
+fn tier_pips(parent: &mut ChildSpawnerCommands, tier: u8, max_tier: u8) {
+    parent
+        .spawn(Node {
+            column_gap: Val::Px(4.0),
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|row| {
+            for step in 0..=max_tier {
+                row.spawn((
+                    Node {
+                        width: Val::Px(26.0),
+                        height: Val::Px(7.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(if step <= tier { GOLD } else { PAPER_2 }),
+                    BorderColor::all(if step <= tier { GOLD_EDGE } else { PAPER_EDGE }),
+                ));
+            }
+        });
+}
+
+/// The next tier in a frame of its own near the top of the page: what it is called, what it
+/// changes, what it costs and what is still missing, and the button.
+fn upgrade_card(
+    parent: &mut ChildSpawnerCommands,
+    fonts: &UiFonts,
+    icons: &Handle<Image>,
+    facts: &Facts,
+    upgrade: &Upgrade,
+    gains: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    let refusal = upgrade.refusal(facts.battle, facts.burning);
+    let road = facts.kind == ROAD;
+    let next = village_report::tier_name(facts.kind, facts.tier + 1);
+    parent
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::all(Val::Px(11.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba_u8(255, 250, 235, 130)),
+            BorderColor::all(if refusal.is_none() { GOLD_EDGE } else { PAPER_EDGE }),
+        ))
+        .with_children(|card| {
+            card.spawn(Node {
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                ..default()
+            })
+            .with_children(|title| {
+                title.spawn((
+                    Text::new(format!("Upgrade to {next}")),
+                    TextFont::from_font_size(18.0).with_font(fonts.display.clone()),
+                    TextColor(PAPER_INK),
+                ));
+                tier_pips(title, facts.tier, facts.max_tier);
+            });
+            if !road {
+                gains(card);
+            }
+            price_row(card, icons, &upgrade.cost, &upgrade.short);
+            if let Some(wait) = &upgrade.wait {
+                muted(card, &format!("At today's rates the stores have the rest {wait}."));
+            } else if !upgrade.short.is_empty() {
+                muted(card, "The stores are not gaining what is missing.");
+            }
+            if !upgrade.needs.is_empty() {
+                card.spawn((
+                    Text::new(format!("The village still needs {}.", upgrade.needs.join(", "))),
+                    TextFont::from_font_size(13.5),
+                    TextColor(BAD),
+                ));
+            }
+            if upgrade.in_the_way > 0 {
+                card.spawn((
+                    Text::new(match upgrade.in_the_way {
+                        1 => "A building stands where it would grow. Pull it down first.".into(),
+                        count => format!("{count} buildings stand where it would grow. Pull them down first."),
+                    }),
+                    TextFont::from_font_size(13.5),
+                    TextColor(BAD),
+                ));
+            }
+            let label = match &refusal {
+                Some(why) => why.clone(),
+                None if road => "Resurface the stretch".into(),
+                None => "Upgrade (U)".into(),
+            };
+            button_row(card, |row| {
+                act(row, &label, refusal.is_none().then_some(Action::Upgrade), true);
+            });
+            if upgrade.alike > 1 && !road {
+                button_row(card, |row| {
+                    act(
+                        row,
+                        &format!("Choose all {} of this tier", upgrade.alike),
+                        Some(Action::ChooseAlike),
+                        false,
+                    );
+                });
+            }
+        });
+}
+
+/// A price: every resource with its icon and count, and in red how much is still missing.
+pub(super) fn price_row(
+    parent: &mut ChildSpawnerCommands,
+    icons: &Handle<Image>,
+    cost: &[(usize, i32)],
+    short: &[(usize, i32)],
+) {
+    parent
+        .spawn(Node {
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: Val::Px(12.0),
+            row_gap: Val::Px(4.0),
+            ..default()
+        })
+        .with_children(|row| {
+            for &(resource, count) in cost {
+                let missing = short.iter().find(|(r, _)| *r == resource).map(|(_, n)| *n);
+                row.spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(4.0),
+                    ..default()
+                })
+                .with_children(|item| {
+                    item.spawn(icon_node(icons, BUILDING_ICONS + resource, 16.0));
+                    item.spawn((
+                        Text::new(format!(
+                            "{count} {}",
+                            super::RESOURCES.get(resource).copied().unwrap_or("")
+                        )),
+                        TextFont::from_font_size(14.0),
+                        TextColor(PAPER_INK),
+                    ));
+                    if let Some(missing) = missing {
+                        item.spawn((
+                            Text::new(format!("{missing} short")),
+                            TextFont::from_font_size(12.5),
+                            TextColor(BAD),
+                        ));
+                    }
+                });
+            }
+        });
+}
+
+/// What a page about several buildings says (main.ts `multiPane`).
+/// Several of a building in words: "houses", "bakeries", "churches".
+fn plural(name: &str) -> String {
+    let vowel_before = |ending: &str| {
+        name.strip_suffix(ending)
+            .is_some_and(|stem| stem.ends_with(['a', 'e', 'i', 'o', 'u']))
+    };
+    if name.ends_with('y') && !vowel_before("y") {
+        format!("{}ies", &name[..name.len() - 1])
+    } else if name.ends_with(['s', 'x']) || name.ends_with("ch") || name.ends_with("sh") {
+        format!("{name}es")
+    } else {
+        format!("{name}s")
+    }
+}
+
+fn gather_group(session: &Session, menu: &ConstructionMenu) -> GroupFacts {
+    let world = session.world();
+    let flat = world.buildings_flat();
+    let stocks = world.stocks();
+    let ids = session.group_indices();
+    let mut kinds = BTreeMap::<u8, usize>::new();
+    for &index in &ids {
+        let kind = world.planned_kind(index).unwrap_or(flat[index as usize * 10] as u8);
+        *kinds.entry(kind).or_default() += 1;
+    }
+    let names: Vec<String> = kinds
+        .iter()
+        .filter_map(|(kind, count)| {
+            let name = &menu.definitions.get(usize::from(*kind))?.name;
+            let name = name.to_lowercase();
+            Some(format!("{count} {}", if *count == 1 { name } else { plural(&name) }))
+        })
+        .collect();
+    let plan = session.upgrade_plan(&ids);
+    let mut steps = BTreeMap::<(u8, u8), usize>::new();
+    for &index in &plan.go {
+        let row = &flat[index as usize * 10..];
+        *steps.entry((row[0] as u8, row[1] as u8)).or_default() += 1;
+    }
+    let moves = steps
+        .into_iter()
+        .map(|((kind, tier), count)| {
+            let name = |tier| crate::village_report::tier_name(kind, tier);
+            (count, name(tier).to_string(), name(tier + 1).to_string())
+        })
+        .collect();
+    let ramparts = session.rampart_pieces().len();
+    let rampart_cost: crate::upgrades::Cost = if ramparts > 0 {
+        game_core::World::option_cost_for_flat(WALL, crate::session::RAMPART)
+            .chunks_exact(2)
+            .map(|pair| (pair[0] as usize, pair[1] * ramparts as i32))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    GroupFacts {
+        names: names.join(", "),
+        count: ids.len(),
+        plan,
+        moves,
+        raise: session.raise_plan(&ids),
+        ramparts,
+        rampart_short: crate::upgrades::short(&rampart_cost, &stocks),
+        rampart_cost,
+        battle: world.battle_active(),
+    }
+}
+
+/// "9 × Hut ▸ Cottage".
+fn step_row(body: &mut ChildSpawnerCommands, fonts: &UiFonts, count: usize, from: &str, to: &str) {
+    body.spawn((
+        Text::new(format!("{count} × {from} ")),
+        TextFont::from_font_size(15.0),
+        TextColor(PAPER_INK),
+    ))
+    .with_children(|line| {
+        line.spawn((
+            TextSpan::new("▸"),
+            TextFont {
+                font: fonts.symbols.clone().into(),
+                ..TextFont::from_font_size(14.0)
+            },
+            TextColor(ledger::INK_SOFT),
+        ));
+        line.spawn((
+            TextSpan::new(format!(" {to}")),
+            TextFont::from_font_size(15.0),
+            TextColor(PAPER_INK),
+        ));
+    });
+}
+
+fn group_page(
+    body: &mut ChildSpawnerCommands,
+    fonts: &UiFonts,
+    icons: &Handle<Image>,
+    facts: &GroupFacts,
+) {
+    paragraph(body, &facts.names);
+    let plan = &facts.plan;
+    if plan.go.is_empty() {
+        paragraph(body, "Nothing here can be upgraded right now.");
+    } else {
+        heading(body, fonts, &format!("Upgrade {} of {}", plan.go.len(), facts.count));
+        for (count, from, to) in &facts.moves {
+            step_row(body, fonts, *count, from, to);
+        }
+        price_row(body, icons, &plan.total, &[]);
+        let label = if facts.battle {
+            "Available after the battle".to_string()
+        } else {
+            format!("Upgrade {} (U)", plan.go.len())
+        };
+        button_row(body, |row| {
+            act(row, &label, (!facts.battle).then_some(Action::UpgradeGroup), true);
+        });
+    }
+    let notes: Vec<String> = [
+        (plan.full, "fully upgraded already"),
+        (plan.poor, "more than the stores can pay for"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, why)| format!("{count} {why}."))
+    .collect();
+    if !notes.is_empty() {
+        muted(body, &notes.join(" "));
+    }
+    let raise = &facts.raise;
+    if raise.pieces + raise.short > 0 {
+        heading(body, fonts, "Raise the wall to stone");
+        if raise.steps.is_empty() {
+            muted(body, &format!("{} pieces are still of wood, but the stores cannot pay for the next tier of even one.", raise.short));
+        } else {
+            muted(body, &format!(
+                "{} timber pieces go up.{}",
+                raise.pieces,
+                if raise.short > 0 { format!(" {} stop short of stone: the stores run out.", raise.short) } else { String::new() }
+            ));
+            price_row(body, icons, &raise.total, &[]);
+            button_row(body, |row| {
+                act(row, &format!("Raise {} pieces", raise.pieces), (!facts.battle).then_some(Action::RaiseGroup), true);
+            });
+        }
+    }
+    if facts.ramparts > 0 {
+        heading(body, fonts, &format!("Rampart for {} wall pieces", facts.ramparts));
+        muted(body, "A broad wall that rams and engines do 40% less to, with room for a crossbow or a gun on each piece.");
+        price_row(body, icons, &facts.rampart_cost, &facts.rampart_short);
+        let ok = facts.rampart_short.is_empty();
+        button_row(body, |row| {
+            let label = if ok { format!("Make a rampart of {}", facts.ramparts) } else { "Not enough resources".into() };
+            act(row, &label, ok.then_some(Action::RampartGroup), false);
+        });
+    }
+    muted(body, "Shift+click adds or removes a building.");
+    button_row(body, |row| act(row, "Clear selection", Some(Action::ClearSelection), false));
+}
+
 /// A cost: each resource's icon and count, the count red when the stores are short of it.
-fn cost_row(parent: &mut ChildSpawnerCommands, icons: &Handle<Image>, cost: &[(usize, i32, bool)]) {
+pub(super) fn cost_row(parent: &mut ChildSpawnerCommands, icons: &Handle<Image>, cost: &[(usize, i32, bool)]) {
     parent
         .spawn(Node {
             flex_wrap: FlexWrap::Wrap,
@@ -1271,6 +2127,7 @@ fn per_day_block(
 #[allow(clippy::too_many_arguments)]
 fn gains_table(
     parent: &mut ChildSpawnerCommands,
+    fonts: &UiFonts,
     facts: &Facts,
     name: &str,
     cycle: u32,
@@ -1448,33 +2305,29 @@ fn gains_table(
             display: Display::Grid,
             grid_template_columns: vec![
                 GridTrack::auto(),
-                GridTrack::flex(1.0),
+                GridTrack::auto(),
                 GridTrack::auto(),
                 GridTrack::flex(1.0),
             ],
-            column_gap: Val::Px(6.0),
-            row_gap: Val::Px(2.0),
+            column_gap: Val::Px(9.0),
+            row_gap: Val::Px(3.0),
+            align_items: AlignItems::Center,
             ..default()
         })
         .with_children(|grid| {
             for (label, now, after) in rows {
-                for (text, colour, size) in [
-                    (label.to_string(), ledger::INK_SOFT, 12.5),
-                    (now, PAPER_INK, 13.0),
-                    ("→".to_string(), ledger::INK_SOFT, 13.0),
-                    (after, PAPER_INK, 13.5),
-                ] {
-                    grid.spawn((
-                        Text::new(text),
-                        TextFont::from_font_size(size),
-                        TextColor(colour),
-                    ));
-                }
+                let words = |text: String, colour: Color, size: f32| {
+                    (Text::new(text), TextFont::from_font_size(size), TextColor(colour))
+                };
+                grid.spawn(words(label.to_string(), ledger::INK_SOFT, 13.0));
+                grid.spawn(words(now, PAPER_INK, 13.5));
+                grid.spawn(arrow(fonts, 11.0));
+                grid.spawn(words(after, GOOD, 14.0));
             }
         });
 }
 
-fn button_row(parent: &mut ChildSpawnerCommands, build: impl FnOnce(&mut ChildSpawnerCommands)) {
+pub(super) fn button_row(parent: &mut ChildSpawnerCommands, build: impl FnOnce(&mut ChildSpawnerCommands)) {
     parent
         .spawn(Node {
             flex_wrap: FlexWrap::Wrap,
@@ -1486,7 +2339,7 @@ fn button_row(parent: &mut ChildSpawnerCommands, build: impl FnOnce(&mut ChildSp
 }
 
 /// A sheet button; without an action it is the browser's `disabled` (faded, does nothing).
-fn act(parent: &mut ChildSpawnerCommands, label: &str, action: Option<Action>, primary: bool) {
+pub(super) fn act(parent: &mut ChildSpawnerCommands, label: &str, action: Option<Action>, primary: bool) {
     let on = action.is_some();
     let (background, edge, ink) = match (on, primary) {
         (true, true) => (

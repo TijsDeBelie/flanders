@@ -347,7 +347,9 @@ fn prepare(
         .cast(ScalarType::Int)
         .expr();
         let mut module = writer.finish();
-        module.add_texture_slot("shape", SlotDimension::D2);
+        // Effects whose slots have the same names share the picture of whichever is drawn first (bevy_hanabi 0.20), so
+        // the smoke's has a name of its own.
+        module.add_texture_slot(if smoke_animation { "smoke" } else { "shape" }, SlotDimension::D2);
         let mut colours = bevy_hanabi::Gradient::new();
         colours.add_key(0.0, style.colour.extend(0.0));
         colours.add_key(0.16, style.colour.extend(style.opacity));
@@ -381,7 +383,8 @@ fn prepare(
         .render(SizeOverLifetimeModifier {
             gradient: sizes,
             screen_space_size: false,
-        });
+        })
+        .render(OrientModifier::new(OrientMode::ParallelCameraDepthPlane));
         if smoke_animation {
             effect = effect
                 .update(SetAttributeModifier::new(
@@ -592,6 +595,7 @@ fn sources(
 }
 
 fn place_emitters(
+    prefs: Res<crate::settings::Prefs>,
     time: Res<crate::simclock::SimClock>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
@@ -613,7 +617,7 @@ fn place_emitters(
         let source = sources
             .0
             .iter()
-            .filter(|source| source.kind == emitter.kind)
+            .filter(|source| prefs.smoke && source.kind == emitter.kind)
             .nth(emitter.slot);
         if let Some(source) = source {
             transform.translation = source.at;

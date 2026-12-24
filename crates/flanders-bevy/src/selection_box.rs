@@ -1,19 +1,25 @@
 use bevy::{input::InputSystems, prelude::*, ui::FocusPolicy};
 
+use crate::camera::OnScreen as _;
 use crate::{
     battle_controls::{BattleControls, BattleInput},
     companies::CompanyControl,
     confirm::Confirm,
     construction::{ConstructionInput, ConstructionMenu},
+    field::{FieldView, Part},
+    field_pointer::{PointAtArmies, Pointed, on_screen},
     help::HelpState,
-    intro::Intro,
+    opening::Opening,
     menu::GameMenu,
+    news::{News, Tone},
     scene::WorldScene,
     session::Session,
     settings::SettingsScreen,
 };
 
 const DRAG_DISTANCE: f32 = 8.0;
+/// Two clicks on an army within this many seconds choose every army in view.
+const DOUBLE_CLICK: f32 = 0.35;
 
 pub(crate) struct SelectionBoxPlugin;
 
@@ -25,6 +31,7 @@ impl Plugin for SelectionBoxPlugin {
                 .after(InputSystems)
                 .after(ConstructionInput)
                 .after(BattleInput)
+                .after(PointAtArmies)
                 .run_if(crate::close_camera::strategy_controls),
         );
     }
@@ -38,6 +45,8 @@ struct PointerGesture {
     left: Option<Vec2>,
     right: Option<Vec2>,
     right_dragged: bool,
+    /// The army last clicked, and when.
+    clicked: Option<(u32, f32)>,
 }
 
 fn layout(mut commands: Commands) {
@@ -63,21 +72,30 @@ fn input(
     window: Single<&Window>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     scene: Res<WorldScene>,
-    help: Res<HelpState>,
-    intro: Res<Intro>,
-    settings: Res<SettingsScreen>,
-    game_menu: Res<GameMenu>,
-    confirm: Res<Confirm>,
+    (help, opening, settings, game_menu, confirm): (
+        Res<HelpState>,
+        Res<Opening>,
+        Res<SettingsScreen>,
+        Res<GameMenu>,
+        Res<Confirm>,
+    ),
     mut menu: ResMut<ConstructionMenu>,
     session: Option<NonSendMut<Session>>,
     battle: Res<BattleControls>,
     mut companies: ResMut<CompanyControl>,
     mut selection: Single<&mut Node, With<SelectionBox>>,
+    (ui_scale, field, pointed, time, mut news): (
+        Res<UiScale>,
+        Res<FieldView>,
+        Res<Pointed>,
+        Res<Time<Real>>,
+        ResMut<News>,
+    ),
     mut gesture: Local<PointerGesture>,
 ) {
     let (Some(mut session), Some(cursor)) = (session, window.cursor_position()) else {
         *gesture = PointerGesture::default();
-        selection.display = Display::None;
+        crate::battle_view::hide(&mut selection);
         return;
     };
     if mouse.just_pressed(MouseButton::Left) || keys.just_pressed(KeyCode::Escape) {
@@ -85,7 +103,7 @@ fn input(
     }
     if !window.focused
         || session.is_replay()
-        || intro.is_open()
+        || opening.covers()
         || settings.is_open()
         || game_menu.is_open()
         || confirm.is_open()
@@ -95,7 +113,7 @@ fn input(
         || keys.just_pressed(KeyCode::Escape)
     {
         *gesture = PointerGesture::default();
-        selection.display = Display::None;
+        crate::battle_view::hide(&mut selection);
         if !window.focused || settings.is_open() || game_menu.is_open() || confirm.is_open() {
             menu.close_map_context();
         }
@@ -107,18 +125,17 @@ fn input(
     let origin = scene.ground().origin();
     let project = |position: Vec2, lift: f32| {
         let local = position - origin;
-        let y = scene.ground().height(local).unwrap_or_default().max(0.0) + lift;
+        let y = scene.ground().height_afar(local).unwrap_or_default().max(0.0) + lift;
         camera
             .0
-            .world_to_viewport(camera.1, Vec3::new(local.x, y, local.y))
-            .ok()
+            .on_screen(camera.1, Vec3::new(local.x, y, local.y))
     };
 
     if mouse.just_pressed(MouseButton::Left)
         && !battle.consumed_click
         && !battle.waiting_for_point()
         && !companies.waiting_for_point()
-        && (!shift || in_battle)
+        && (!shift || in_battle || pointed.0.is_some())
     {
         gesture.left = Some(cursor);
     }
@@ -127,10 +144,10 @@ fn input(
         let moved = start.distance(cursor) >= DRAG_DISTANCE;
         if mouse.pressed(MouseButton::Left) && moved {
             selection.display = Display::Flex;
-            selection.left = Val::Px(bounds.min.x);
-            selection.top = Val::Px(bounds.min.y);
-            selection.width = Val::Px(bounds.width());
-            selection.height = Val::Px(bounds.height());
+            selection.left = Val::Px(bounds.min.x / ui_scale.0);
+            selection.top = Val::Px(bounds.min.y / ui_scale.0);
+            selection.width = Val::Px(bounds.width() / ui_scale.0);
+            selection.height = Val::Px(bounds.height() / ui_scale.0);
         } else if !mouse.pressed(MouseButton::Left) {
             gesture.left = None;
             selection.display = Display::None;
@@ -139,32 +156,36 @@ fn input(
                     companies.select_in_rectangle(bounds, |at| project(at, 1.5), control || shift);
                 }
             } else {
-                let world = session.world();
-                let screen_armies = world
-                    .det_flat()
-                    .chunks_exact(17)
-                    .zip(world.det_ally_flat())
-                    .filter(|(_, ally)| *ally == 0)
-                    .filter_map(|(army, _)| {
-                        let at = project(Vec2::new(army[1], army[2]), 1.5)?;
-                        Some((army[0] as u32, at))
-                    })
-                    .collect::<Vec<_>>();
+                let add = control || shift;
+                let screen_armies: Vec<_> =
+                    on_screen(&field, &scene, camera.0, camera.1).collect();
+                let now = time.elapsed_secs();
                 if moved {
                     let ids: Vec<_> = screen_armies
                         .iter()
                         .filter(|(_, at)| bounds.contains(*at))
                         .map(|(id, _)| *id)
                         .collect();
-                    menu.select_armies(&mut session, &ids, control, false);
-                } else if let Some((id, _)) = screen_armies
-                    .into_iter()
-                    .map(|(id, at)| (id, at.distance_squared(cursor)))
-                    .filter(|(_, distance)| *distance <= 17.0_f32.powi(2))
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                {
-                    menu.select_armies(&mut session, &[id], control, true);
-                } else if !control {
+                    menu.select_armies(&mut session, &ids, add, false);
+                } else if let Some((id, part)) = pointed.0 {
+                    if gesture
+                        .clicked
+                        .take()
+                        .is_some_and(|(last, when)| last == id && now - when < DOUBLE_CLICK)
+                    {
+                        let ids: Vec<_> = screen_armies.iter().map(|(id, _)| *id).collect();
+                        menu.select_armies(&mut session, &ids, false, false);
+                        news.notice(format!("{} armies selected.", ids.len()), Tone::Info);
+                        return;
+                    }
+                    gesture.clicked = Some((id, now));
+                    menu.select_armies(&mut session, &[id], add, true);
+                    if part == Some(Part::Camp)
+                        && let Some(camp) = field.camp_text(id)
+                    {
+                        news.notice(format!("Camp of Army {id}: {camp}."), Tone::Info);
+                    }
+                } else if !add {
                     menu.select_armies(&mut session, &[], false, false);
                 }
             }

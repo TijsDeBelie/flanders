@@ -35,7 +35,12 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [x] Add the concentric Model Village testing layout and confirmation prompt.
 - [x] Add a realm-wide map with army and deposit markers, a village view, and shortcuts from settlement markers to diplomacy and the siege chapter.
 - [x] Add fixed 30 and 60 fps limits, alongside screen rate and unlimited, and account for the selected limit when adjusting resolution.
-- [ ] Audit independent rendering toggles, miniature blur, and the per-component profiler. The Test Hall still needs the browser's design combinations and roof palette previews.
+- [x] Add the World switches: trees, smoke, villagers, googly eyes on wildlife, and miniature blur.
+- [x] Show field armies as the browser does: camp, marching column, banner, dotted route, destination flag, and the note under the pointer.
+- [x] Add the start menu with new game, load, play together and graphics quality.
+- [x] Let the camera, the pointer, walls, roads and bridges go on over the far ground, 1,700 m from the village on every side. They stopped at 480 m, so the outer rings of a siege and armies far afield could not be seen.
+- [ ] Draw the detailed ground around the camera, as the browser does. Beyond 480 m from the village the ground is coarse and has no grass, and the view ends at 1,700 m.
+- [ ] Add the per-component profiler. The Test Hall still needs the browser's design combinations and roof palette previews.
 - [x] Add multiple save slots, native backup export and graphical import for native snapshots and compatible browser backups.
 - [x] Add opt-in native replay recording and a read-only viewer with playback and seeking.
 - [x] Import signed browser backup history into the native replay viewer.

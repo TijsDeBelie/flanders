@@ -56,9 +56,13 @@ pub(crate) struct CloseCamera {
     unattended: bool,
 }
 
-/// `--walk`: start on foot at the middle of the village (for captures and checks of the first-person view).
+/// `--walk`: start on foot at the middle of the village, or beside it by `offset` (`--focus-offset`), for captures and
+/// checks of the first-person view.
 #[derive(Resource, Default)]
-pub(crate) struct StartWalking(pub bool);
+pub(crate) struct StartWalking {
+    pub on: bool,
+    pub offset: Vec2,
+}
 
 pub(crate) fn strategy_controls(
     close: Res<CloseCamera>,
@@ -99,7 +103,9 @@ fn mode(
         return;
     };
     let was_active = close.active();
-    if std::mem::take(&mut start_walking.0) {
+    let mut offset = Vec2::ZERO;
+    if std::mem::take(&mut start_walking.on) {
+        offset = start_walking.offset;
         close.view = View::Walk;
         close.unattended = true;
     }
@@ -158,7 +164,7 @@ fn mode(
         vignette.intensity = if close.active() { 0.08 } else { 0.34 };
     }
     if close.active() {
-        let start = camera.0.centre().xz();
+        let start = camera.0.centre().xz() + offset;
         let bridges = session.world().bridge_spans_flat();
         let safe = safe_start(session.world(), scene.ground().origin(), start, &bridges);
         close.floor = safe;

@@ -67,7 +67,7 @@ pub(crate) const DAY_EV100: f32 = 13.0;
 /// The sun's size for Ultra's soft shadows (PCSS), in shadow-map terms: larger is softer.
 const SUN_SOFTNESS: f32 = 3.0;
 const SUN_SHADOW_RESOLUTION: u32 = 2048;
-pub(crate) const NIGHT_EV100: f32 = 8.6;
+pub(crate) const NIGHT_EV100: f32 = 7.0;
 
 /// The ground haze that the light shafts of Ultra shine through.
 #[derive(Component)]
@@ -106,7 +106,7 @@ impl Quality {
     }
 
     /// Native effects beyond the browser presets.
-    fn enhanced(self) -> bool {
+    pub(crate) fn enhanced(self) -> bool {
         matches!(self, Self::High | Self::Ultra)
     }
 
@@ -227,6 +227,16 @@ enum Switch {
 impl QualityTransition {
     pub(crate) fn active(&self) -> bool {
         self.0.is_some()
+    }
+
+    /// A preset asked for that is not being applied yet. On the title screen there is no village to redraw, so it is
+    /// put in place without the cover.
+    pub(crate) fn take_request(&mut self) -> Option<(Quality, bool)> {
+        let Some(Switch::Requested(quality, reset_custom)) = self.0 else {
+            return None;
+        };
+        self.0 = None;
+        Some((quality, reset_custom))
     }
 
     pub(crate) fn request(&mut self, quality: Quality, reset_custom: bool) {
@@ -494,8 +504,9 @@ fn apply_quality(
                     DepthPrepass,
                     NormalPrepass,
                 )>()
-                // 2x is enough here and costs far less on integrated GPUs than 4x over a dense forest.
-                .insert(Msaa::Sample2);
+                // 2x is enough here and costs far less on integrated GPUs than 4x over a dense forest. The shadow maps
+                // are sharp enough to do without the soft filter, which takes nine samples for each pixel.
+                .insert((Msaa::Sample2, ShadowFilteringMethod::Hardware2x2));
         }
         if quality.enhanced() && adapter.device_type != wgpu_types::DeviceType::Cpu {
             camera.insert(OcclusionCulling);
@@ -565,10 +576,23 @@ fn follow_camera(
             *cascade = config.clone();
         }
     } else {
-        let config = CascadeShadowConfigBuilder::default().build();
+        let config = plain_shadows(distance).build();
         for mut cascade in &mut cascades {
             *cascade = config.clone();
         }
+    }
+}
+
+/// Medium's shadows. The engine's own reach is always 150 m: at the usual zoom that ends in the
+/// middle of the village, and at night, when most of it is in shadow, the edge is a line across
+/// the screen. Two cascades instead of four pay for the longer reach.
+fn plain_shadows(distance: f32) -> CascadeShadowConfigBuilder {
+    CascadeShadowConfigBuilder {
+        num_cascades: 2,
+        minimum_distance: 0.5,
+        first_cascade_far_bound: (distance * 0.8).clamp(20.0, 260.0),
+        maximum_distance: (distance * 2.0 + 60.0).clamp(150.0, 900.0),
+        overlap_proportion: 0.1,
     }
 }
 
@@ -583,5 +607,14 @@ mod tests {
         assert!(!Quality::Medium.enhanced());
         assert!(!Quality::Low.shadow_maps());
         assert!(Quality::Medium.shadow_maps());
+    }
+
+    #[test]
+    fn shadows_reach_past_what_the_camera_looks_at() {
+        for distance in [4.0, 40.0, 150.0, 420.0] {
+            let shadows = plain_shadows(distance);
+            assert!(shadows.maximum_distance > distance * 1.5);
+            assert!(shadows.first_cascade_far_bound < shadows.maximum_distance);
+        }
     }
 }

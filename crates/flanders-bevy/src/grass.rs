@@ -68,6 +68,18 @@ impl Clearance {
                 radius: radius + 0.6,
             });
         }
+        // The ground of the abbeys, ruins and camps that have been found.
+        for place in world.neutrals_flat().chunks_exact(4) {
+            let Some(radius) = crate::wild_art::PLACE_RADIUS.get(place[0] as usize) else {
+                continue;
+            };
+            let centre = Vec2::new(place[1], place[2]);
+            clearance.add(Mask {
+                a: centre,
+                b: centre,
+                radius: radius * 0.85,
+            });
+        }
         for road in world.roads_flat().chunks_exact(6) {
             clearance.add(Mask {
                 a: Vec2::new(road[0], road[1]),
@@ -99,6 +111,17 @@ impl Clearance {
                     radius: disc[2],
                 });
             }
+        }
+        for place in world.neutrals_flat().chunks_exact(4) {
+            let Some(radius) = crate::wild_art::PLACE_RADIUS.get(place[0] as usize) else {
+                continue;
+            };
+            let centre = Vec2::new(place[1], place[2]);
+            masks.add(Mask {
+                a: centre,
+                b: centre,
+                radius: radius + 2.0,
+            });
         }
         for rock in world
             .deposits_flat()

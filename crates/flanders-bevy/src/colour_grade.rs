@@ -65,7 +65,7 @@ impl Plugin for ColourGradePlugin {
 #[derive(Resource)]
 struct Pipeline {
     layout: BindGroupLayoutDescriptor,
-    id: CachedRenderPipelineId,
+    formats: crate::picture_format::Pipelines,
 }
 
 fn prepare(
@@ -84,22 +84,22 @@ fn prepare(
             ),
         ),
     );
-    let id = pipelines.queue_render_pipeline(RenderPipelineDescriptor {
+    let formats = crate::picture_format::Pipelines::new(|format| pipelines.queue_render_pipeline(RenderPipelineDescriptor {
         label: Some("flanders_colour_grade".into()),
         layout: vec![layout.clone()],
         vertex: fullscreen.to_vertex_state(),
         fragment: Some(FragmentState {
             shader: assets.load("embedded://flanders_bevy/colour_grade.wesl"),
             targets: vec![Some(ColorTargetState {
-                format: TextureFormat::Rgba16Float,
+                format,
                 blend: None,
                 write_mask: ColorWrites::ALL,
             })],
             ..default()
         }),
         ..default()
-    });
-    commands.insert_resource(Pipeline { layout, id });
+    }));
+    commands.insert_resource(Pipeline { layout, formats });
 }
 
 #[derive(Default)]
@@ -120,14 +120,15 @@ fn grade(
     mut cache: Local<CachedBindings>,
     mut context: RenderContext,
 ) {
-    let Some(render_pipeline) = pipelines.get_render_pipeline(pipeline.id) else {
-        return;
-    };
     let uniforms = settings.uniforms();
     let (Some(buffer), Some(binding)) = (uniforms.buffer(), uniforms.binding()) else {
         return;
     };
     let (target, index, look) = view.into_inner();
+    let id = pipeline.formats.of(target.main_texture_format());
+    let Some(render_pipeline) = pipelines.get_render_pipeline(id) else {
+        return;
+    };
     if look.tonemap == 0 && look.grain == 0.0 {
         return;
     }

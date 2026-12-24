@@ -51,7 +51,7 @@ pub(crate) struct Photo {
     pub on: bool,
     shown: bool,
     blur: bool,
-    cinema: bool,
+    pub(crate) cinema: bool,
     fov: f32,
     old_fov: Option<f32>,
     weather: u8,
@@ -456,6 +456,8 @@ fn motion(
 
 fn focus(
     mut commands: Commands,
+    prefs: Res<crate::settings::Prefs>,
+    walking: Res<crate::close_camera::CloseCamera>,
     photo: Res<Photo>,
     camera: Option<
         Single<(Entity, Ref<Orbit>, &Transform, Option<&mut DepthOfField>), With<Camera3d>>,
@@ -463,7 +465,12 @@ fn focus(
 ) {
     let Some(camera) = camera else { return };
     let (entity, orbit, camera, existing) = camera.into_inner();
-    if !photo.on || !photo.blur {
+    let wanted = if photo.on {
+        photo.blur
+    } else {
+        prefs.miniature && !walking.active()
+    };
+    if !wanted {
         if existing.is_some() {
             commands.entity(entity).remove::<DepthOfField>();
         }

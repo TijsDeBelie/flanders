@@ -31,6 +31,8 @@ fn vertex(input: Vertex) -> VertexOutput {
     out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, input.instance_index);
     out.uv = v.uv;
     out.uv_b = v.uv_b;
+    @if(VERTEX_COLORS)
+    out.color = v.color;
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = input.instance_index;
     @if(VISIBILITY_RANGE_DITHER)

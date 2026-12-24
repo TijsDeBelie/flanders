@@ -23,7 +23,7 @@ use crate::{
     pbr_textures::AssetDirectory,
 };
 
-const PERSON_PACK: &str = "people/people.glb";
+pub(crate) const PERSON_PACK: &str = "people/people.glb";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fabric {
@@ -498,6 +498,7 @@ impl Person {
     pub(crate) fn animate(&self, actor: &mut Actor, player: &mut AnimationPlayer, draw: &Draw) {
         let clip = match draw.pose {
             Pose::Idle => "idle",
+            Pose::Sit => "sit",
             Pose::Walk if tool::carried(draw.look.tool) => "carry",
             Pose::Walk => "walk",
             Pose::Work => match draw.look.tool {

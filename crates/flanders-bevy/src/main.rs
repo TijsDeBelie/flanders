@@ -5,11 +5,14 @@ mod barks;
 mod music;
 mod backup;
 mod battle_controls;
+mod battle_view;
 mod birds;
+mod building_lod;
 mod building_surfaces;
 mod building_textures;
 mod building_work;
 mod camera;
+mod camp_layout;
 mod campaign;
 mod castle_editor;
 mod character_art;
@@ -18,10 +21,14 @@ mod colour_grade;
 mod companies;
 mod confirm;
 mod construction;
+mod covered;
 mod crops;
 mod deposits;
 mod door_motion;
 mod effects;
+mod field;
+mod field_art;
+mod field_pointer;
 mod figure;
 mod flag;
 mod forest;
@@ -30,10 +37,11 @@ mod goals;
 mod gpu_effects;
 mod graphics;
 mod grass;
+mod hall_label;
+mod idle;
 mod ground_material;
 mod harbor;
 mod help;
-mod intro;
 mod journal;
 mod key_bindings;
 mod landmarks;
@@ -44,17 +52,22 @@ mod minimap;
 mod net;
 mod news;
 mod night;
+mod one_pass;
+mod opening;
 mod orders;
 mod pbr_textures;
 mod peer;
 mod pen;
 mod perf;
 mod photo;
+mod picture_format;
+mod placement;
 mod physics_cloth;
 mod physics_motion;
 mod physics_ragdoll;
 mod projectiles;
 mod raid_alert;
+mod reach;
 mod rain;
 mod render_scale;
 mod replay_viewer;
@@ -72,27 +85,36 @@ mod save_library;
 mod selection_box;
 mod session;
 mod simclock;
+mod wall_wear;
 mod window_size;
 mod settings;
+mod shadow_turns;
 mod ships;
 mod showcase;
 mod sky;
 mod steward;
+mod sound_device;
 mod storage;
 mod storm;
 mod terrain;
 mod test_hall;
 mod texture_compression;
+mod title;
 mod together;
+mod tooltip;
 mod travellers;
 mod ui_fonts;
 mod ultra_render;
 mod update;
+mod upgrades;
 mod village_report;
 mod villager_names;
+mod villager_routes;
 mod villagers;
 mod walls;
 mod water;
+mod wild;
+mod wild_art;
 mod wildlife;
 mod window_brand;
 
@@ -129,6 +151,8 @@ struct Options {
     advance: u32,
     benchmark_frames: Option<usize>,
     profile_gpu: bool,
+    /// The size of the window in logical pixels.
+    window: Option<(u32, u32)>,
     benchmark_warmup: Option<usize>,
     benchmark_still: bool,
     benchmark_focus: Option<Vec2>,
@@ -141,6 +165,7 @@ struct Options {
     live: bool,
     update_assets: bool,
     walk: bool,
+    skip_start_screen: bool,
     trace_replay: bool,
     quality: Option<graphics::Quality>,
     no_camera_smoothing: bool,
@@ -151,7 +176,9 @@ struct Options {
     mute: bool,
     panel: Option<construction::StartPanel>,
     ghost: Option<u8>,
+    pointer: Option<Vec2>,
     room: together::StartRoom,
+    title_script: Option<title::Script>,
 }
 
 impl Options {
@@ -218,6 +245,7 @@ impl Options {
                 "--live" => options.live = true,
                 "--update-assets" => options.update_assets = true,
                 "--walk" => options.walk = true,
+                "--skip-start-screen" => options.skip_start_screen = true,
                 "--trace-replay" => options.trace_replay = true,
                 "--graphics" => {
                     let name = args
@@ -231,11 +259,22 @@ impl Options {
                 "--no-camera-smoothing" => options.no_camera_smoothing = true,
                 "--no-rivals" => options.no_rivals = true,
                 "--mute" => options.mute = true,
+                "--title-script" => {
+                    let steps = args.next().ok_or("--title-script needs steps")?;
+                    options.title_script = Some(title::Script::parse(&steps)?);
+                }
                 "--room" => options.room = together::StartRoom::Host,
                 "--join" => {
                     options.room = together::StartRoom::Join(
                         args.next().ok_or("--join needs an invite code")?,
                     );
+                }
+                "--pointer" => {
+                    let mut share = || args.next().and_then(|value| value.parse::<f32>().ok());
+                    let (Some(x), Some(y)) = (share(), share()) else {
+                        return Err("--pointer needs X and Y, in hundredths of the window".into());
+                    };
+                    options.pointer = Some(Vec2::new(x, y) / 100.0);
                 }
                 "--ghost" => {
                     let kind = args.next().ok_or("--ghost needs a building kind")?;
@@ -290,6 +329,10 @@ impl Options {
                         .ok_or("invalid tick count")?;
                 }
                 "--profile-gpu" => options.profile_gpu = true,
+                "--window" => {
+                    let mut side = || args.next()?.parse().ok().filter(|side| (320..=7680).contains(side));
+                    options.window = Some(side().zip(side()).ok_or("--window needs a width and a height in pixels")?);
+                }
                 "--benchmark" => {
                     let frames = args.next().ok_or("--benchmark needs a frame count")?;
                     options.benchmark_frames = Some(
@@ -322,8 +365,8 @@ impl Options {
                     let mut coordinate = || {
                         args.next()
                             .and_then(|value| value.parse::<f32>().ok())
-                            .filter(|value| value.is_finite() && value.abs() <= 480.0)
-                            .ok_or("--focus-offset needs X and Z in the range -480 to 480")
+                            .filter(|value| value.is_finite() && value.abs() <= terrain::REACH)
+                            .ok_or("--focus-offset needs X and Z in the range -1700 to 1700")
                     };
                     options.benchmark_focus = Some(Vec2::new(coordinate()?, coordinate()?));
                 }
@@ -455,6 +498,7 @@ impl Options {
         let path = self
             .save
             .take()
+            .or_else(save_library::last_played)
             .or_else(storage::default_campaign_path)
             .ok_or("Could not locate the native data directory. Supply --save PATH.")?;
         if path.try_exists().map_err(|error| error.to_string())?
@@ -464,12 +508,7 @@ impl Options {
         {
             self.snapshot = Some(path.clone());
         } else {
-            let sites = village_sites(DEFAULT_SEED);
-            self.village = sites
-                .chunks_exact(2)
-                .enumerate()
-                .min_by(|(_, a), (_, b)| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))
-                .map(|(index, _)| index);
+            self.village = first_site();
         }
         if !self.inspect {
             self.live = true;
@@ -483,6 +522,29 @@ impl Options {
             self.save = Some(path);
         }
         Ok(())
+    }
+
+    /// How to open on the title screen, if this start of the game does.
+    fn launch(&mut self, assets: &Path, started: Instant) -> Option<opening::Launch> {
+        let plays = self.play
+            && !self.inspect
+            && self.advance == 0
+            && !self.trace_replay
+            && self.orders.is_none()
+            && self.record_orders.is_none()
+            && self.write_snapshot.is_none();
+        let save = self.save.take_if(|_| plays)?;
+        Some(opening::Launch {
+            save,
+            saved: self.snapshot.is_some(),
+            skip_title: self.skip_start_screen,
+            room: std::mem::take(&mut self.room),
+            rivals: !self.no_rivals,
+            art: !self.placeholder_art,
+            update_assets: self.update_assets,
+            assets: assets.to_path_buf(),
+            started,
+        })
     }
 
     fn load_world(&self) -> Result<(World, Vec<u8>), String> {
@@ -505,15 +567,11 @@ impl Options {
             World::preview_royal_castle(seed, &layout)
                 .ok_or_else(|| format!("invalid Crown castle layout {}", path.display()))?
         } else if let Some(index) = self.village {
-            let (x, y) = village_origin(seed, index)?;
-            if self.play && settings::Prefs::load().classic_campaign {
-                World::new_legacy(seed, x, y)
+            if self.play {
+                found_at(seed, index)?
             } else {
-                let mut world = World::new(seed, x, y);
-                if self.play {
-                    world.enable_build_time();
-                }
-                world
+                let (x, y) = village_origin(seed, index)?;
+                World::new(seed, x, y)
             }
         } else {
             World::royal_city(seed)
@@ -529,6 +587,31 @@ impl Options {
         let bytes = world.snapshot();
         Ok((world, bytes))
     }
+}
+
+/// The village site nearest the middle of the map, where a new game starts.
+fn first_site() -> Option<usize> {
+    village_sites(DEFAULT_SEED)
+        .chunks_exact(2)
+        .enumerate()
+        .min_by(|(_, a), (_, b)| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))
+        .map(|(index, _)| index)
+}
+
+fn found_at(seed: u64, site: usize) -> Result<World, String> {
+    let (x, y) = village_origin(seed, site)?;
+    Ok(if settings::Prefs::load().classic_campaign {
+        World::new_legacy(seed, x, y)
+    } else {
+        let mut world = World::new(seed, x, y);
+        world.enable_build_time();
+        world
+    })
+}
+
+/// A new village of a new game.
+pub(crate) fn found_village() -> Result<World, String> {
+    found_at(DEFAULT_SEED, first_site().ok_or("The map has no village sites.")?)
 }
 
 fn village_origin(seed: u64, index: usize) -> Result<(i32, i32), String> {
@@ -569,6 +652,147 @@ fn asset_directory() -> Result<PathBuf, String> {
     Ok(cwd.join("assets"))
 }
 
+/// The world of a view, a capture or a replay, with what is shown of it.
+struct View {
+    scene: scene::WorldScene,
+    session: Option<session::Session>,
+    tape: Option<replay_viewer::Tape>,
+    hall: Option<test_hall::TestHall>,
+    developer_title: bool,
+}
+
+impl View {
+    fn insert_into(self, app: &mut App) {
+        if let Some(session) = self.session {
+            app.insert_non_send(session);
+        }
+        if let Some(tape) = self.tape {
+            app.insert_resource(tape);
+        }
+        if let Some(hall) = self.hall {
+            app.insert_resource(hall);
+        }
+        if self.developer_title {
+            app.init_resource::<session::DeveloperWindowTitle>();
+        }
+        app.insert_resource(self.scene);
+    }
+}
+
+/// Loads the world an option chose; nothing if it only had to be inspected.
+fn load_view(options: &mut Options, assets: &Path, start: Instant) -> Result<Option<View>, String> {
+    let mut tape = options.watch_replay.as_deref().map(replay_viewer::Tape::open).transpose()?;
+    if let Some(name) = options.view_village.clone()
+        && let Some(tape) = &mut tape
+    {
+        tape.for_village(name)?;
+    }
+    let (mut world, mut bytes) = if let Some(tape) = &mut tape {
+        let bytes = tape.snapshot(0)?;
+        let world = game_core::world_restore(&bytes).ok_or("The replay starts with an invalid village.")?;
+        (world, bytes)
+    } else {
+        options.load_world()?
+    };
+    if options.advance > 0 || options.trace_replay || options.orders.is_some() {
+        let history = options
+            .orders
+            .as_deref()
+            .map(orders::read)
+            .transpose()?
+            .unwrap_or_default();
+        let kind = session::WorldKind::of(&world);
+        let end = world
+            .tick()
+            .checked_add(u64::from(options.advance))
+            .ok_or("replay tick overflow")?;
+        orders::replay(&mut world, kind, end, history, options.trace_replay)?;
+    }
+    if options.advance > 0 || options.orders.is_some() {
+        bytes = world.snapshot();
+    }
+    if let Some(path) = options.write_snapshot.take() {
+        fs::File::create_new(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+    }
+    let loaded = start.elapsed();
+    let state_hash = world.state_hash();
+    let tick = world.tick();
+    let buildings = world.building_count();
+    let name = format!("flanders-{:016x}.glb", snapshot_id(&bytes));
+    let reference = options
+        .reference
+        .take()
+        .or_else(|| (!options.live && !options.test_hall && assets.join(&name).is_file()).then_some(name.clone()));
+    if let Some(path) = &reference {
+        if !assets.join(path).is_file() {
+            return Err(format!("missing glTF reference {path}"));
+        }
+        println!("reference={path}");
+    }
+    let needs_models = (options.live || options.test_hall) && !options.inspect && !options.placeholder_art;
+    let mut fetch_error = None;
+    if needs_models && let Err(error) = asset_pack::ensure(assets, options.update_assets, &mut asset_pack::print_progress) {
+        fetch_error = Some(error);
+    }
+    let use_models = assets.join(scene::MODEL_LIBRARY).is_file();
+    if needs_models && !use_models {
+        return Err(format!(
+            "The original building and tree library is missing at {}.{} Install the packaged assets, or set FLANDERS_ASSETS to the directory containing {}. Use --placeholder-art for geometry debugging.",
+            assets.join(scene::MODEL_LIBRARY).display(),
+            fetch_error
+                .map(|error| format!(" Downloading it failed: {error}"))
+                .unwrap_or_default(),
+            scene::MODEL_LIBRARY,
+        ));
+    }
+    let mut scene = scene::WorldScene::from_world(&world, reference, !options.live, use_models);
+    let hall = options.test_hall.then(test_hall::TestHall::load).transpose()?;
+    if let Some(hall) = &hall {
+        scene.prepare_test_hall(hall);
+    } else if !options.inspect {
+        scene.extend_horizon(&world);
+    }
+    println!(
+        "tick={tick} state_hash={state_hash} buildings={buildings} reference_name={name} world_ms={:.1} scene_data_ms={:.1}",
+        loaded.as_secs_f64() * 1000.0,
+        (start.elapsed() - loaded).as_secs_f64() * 1000.0,
+    );
+    if options.inspect {
+        return Ok(None);
+    }
+
+    let session = if options.live {
+        let mut session = session::Session::new(world, options.save.take());
+        if tape.is_some() {
+            session.enter_replay();
+        }
+        if options.play {
+            session.save_on_close();
+        }
+        if !options.no_rivals && options.record_orders.is_none() {
+            session.start_campaign();
+        }
+        if let Some(path) = options.record_orders.take() {
+            if !session.is_village() {
+                return Err("Native order recording requires a village".into());
+            }
+            session.record_to(journal::Journal::create(&path)?);
+        }
+        Some(session)
+    } else {
+        None
+    };
+    Ok(Some(View {
+        scene,
+        session,
+        developer_title: !options.play && tape.is_none() && hall.is_none(),
+        tape,
+        hall,
+    }))
+}
+
 fn run() -> Result<(), String> {
     // An update downloaded last time is installed before anything is loaded.
     if update::install_staged() {
@@ -604,7 +828,7 @@ fn run() -> Result<(), String> {
              flanders-bevy --watch-replay PATH\n\
              flanders-bevy --test-hall\n\
              flanders-bevy --convert-browser-replay PATH [--backup-key KEY]\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --profile-gpu, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|intro|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --profile-gpu, --window WIDTH HEIGHT, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --pointer X Y, --skip-start-screen, --title-script STEPS, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|upgrades|group|place|crown|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              Fixed benchmark shots: --still [--focus-offset X Z]\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
@@ -615,87 +839,18 @@ fn run() -> Result<(), String> {
     };
 
     let start = Instant::now();
-    let mut tape = options.watch_replay.as_deref().map(replay_viewer::Tape::open).transpose()?;
-    if let Some(name) = options.view_village.clone()
-        && let Some(tape) = &mut tape
-    {
-        tape.for_village(name)?;
-    }
-    let (mut world, mut bytes) = if let Some(tape) = &mut tape {
-        let bytes = tape.snapshot(0)?;
-        let world = game_core::world_restore(&bytes).ok_or("The replay starts with an invalid village.")?;
-        (world, bytes)
-    } else {
-        options.load_world()?
-    };
-    if options.advance > 0 || options.trace_replay || options.orders.is_some() {
-        let history = options
-            .orders
-            .as_deref()
-            .map(orders::read)
-            .transpose()?
-            .unwrap_or_default();
-        let kind = session::WorldKind::of(&world);
-        let end = world
-            .tick()
-            .checked_add(u64::from(options.advance))
-            .ok_or("replay tick overflow")?;
-        orders::replay(&mut world, kind, end, history, options.trace_replay)?;
-    }
-    if options.advance > 0 || options.orders.is_some() {
-        bytes = world.snapshot();
-    }
-    if let Some(path) = options.write_snapshot {
-        fs::File::create_new(&path)
-            .and_then(|mut file| file.write_all(&bytes))
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-    }
-    let loaded = start.elapsed();
-    let state_hash = world.state_hash();
-    let tick = world.tick();
-    let buildings = world.building_count();
     let assets = asset_directory()?;
-    let name = format!("flanders-{:016x}.glb", snapshot_id(&bytes));
-    let reference = options
-        .reference
-        .or_else(|| (!options.live && !options.test_hall && assets.join(&name).is_file()).then_some(name.clone()));
-    if let Some(path) = &reference {
-        if !assets.join(path).is_file() {
-            return Err(format!("missing glTF reference {path}"));
-        }
-        println!("reference={path}");
-    }
-    let needs_models = (options.live || options.test_hall) && !options.inspect && !options.placeholder_art;
-    let mut fetch_error = None;
-    if needs_models && let Err(error) = asset_pack::ensure(&assets, options.update_assets) {
-        fetch_error = Some(error);
-    }
-    let use_models = assets.join(scene::MODEL_LIBRARY).is_file();
-    if needs_models && !use_models {
-        return Err(format!(
-            "The original building and tree library is missing at {}.{} Install the packaged assets, or set FLANDERS_ASSETS to the directory containing {}. Use --placeholder-art for geometry debugging.",
-            assets.join(scene::MODEL_LIBRARY).display(),
-            fetch_error
-                .map(|error| format!(" Downloading it failed: {error}"))
-                .unwrap_or_default(),
-            scene::MODEL_LIBRARY,
-        ));
-    }
-    let mut scene = scene::WorldScene::from_world(&world, reference, !options.live, use_models);
-    let hall = options.test_hall.then(test_hall::TestHall::load).transpose()?;
-    if let Some(hall) = &hall {
-        scene.prepare_test_hall(hall);
-    } else if !options.inspect {
-        scene.extend_horizon(&world);
-    }
-    println!(
-        "tick={tick} state_hash={state_hash} buildings={buildings} reference_name={name} world_ms={:.1} scene_data_ms={:.1}",
-        loaded.as_secs_f64() * 1000.0,
-        (start.elapsed() - loaded).as_secs_f64() * 1000.0,
-    );
-    if options.inspect {
-        return Ok(());
-    }
+    let mut options = options;
+    // A game started to play opens on the title screen, or on the loading screen if its village was chosen already;
+    // only then is a village loaded (opening.rs). A view, a capture or a replay has its world from the start.
+    let launch = options.launch(&assets, start);
+    let view = match &launch {
+        Some(_) => None,
+        None => match load_view(&mut options, &assets, start)? {
+            Some(view) => Some(view),
+            None => return Ok(()),
+        },
+    };
 
     let mut app = App::new();
     // A command aimed at an entity that something else already removed is a bug worth a log line, not a reason to end a
@@ -706,43 +861,21 @@ fn run() -> Result<(), String> {
         app.insert_resource(camera::Benchmark::new(
             frames,
             options.benchmark_warmup.unwrap_or(60),
-            options.capture,
+            options.capture.take(),
             options.benchmark_still,
             options.benchmark_focus.unwrap_or_default(),
         ));
     }
-    if options.live {
-        let mut session = session::Session::new(world, options.save);
-        if tape.is_some() {
-            session.enter_replay();
-        }
-        if options.play {
-            session.save_on_close();
-        }
-        if !options.no_rivals && options.record_orders.is_none() {
-            session.start_campaign();
-        }
-        if let Some(path) = options.record_orders {
-            if !session.is_village() {
-                return Err("Native order recording requires a village".into());
-            }
-            session.record_to(journal::Journal::create(&path)?);
-        }
-        app.insert_non_send(session);
+    if let Some(view) = view {
+        view.insert_into(&mut app);
+        app.insert_resource(pbr_textures::AssetDirectory(assets.clone()));
     }
-    let reviewing = tape.is_some();
-    if let Some(tape) = tape {
-        app.insert_resource(tape);
+    let titled = launch.is_some();
+    app.insert_resource(launch.map(opening::Opening::new).unwrap_or_default());
+    if let Some(script) = options.title_script.take() {
+        app.insert_resource(script);
     }
-    let showing_hall = hall.is_some();
-    if let Some(hall) = hall {
-        app.insert_resource(hall);
-    }
-    if !options.play && !reviewing && !showing_hall {
-        app.init_resource::<session::DeveloperWindowTitle>();
-    }
-    app.insert_resource(scene)
-        .insert_resource(scene::Graphics {
+    app.insert_resource(scene::Graphics {
             software: options.software,
             full_building_detail: options.full_building_detail,
         })
@@ -754,14 +887,14 @@ fn run() -> Result<(), String> {
             pitch: options.pitch,
         })
         .insert_resource(audio::StartMuted(options.mute))
-        .insert_resource(close_camera::StartWalking(options.walk))
-        .insert_resource(pbr_textures::AssetDirectory(assets.clone()))
+        .insert_resource(close_camera::StartWalking {
+            on: options.walk,
+            offset: options.benchmark_focus.unwrap_or_default(),
+        })
         .insert_resource(options.panel.unwrap_or_default())
         .insert_resource(ghost::GhostPreview(options.ghost))
+        .insert_resource(ghost::HeldPointer(options.pointer))
         .insert_resource(options.room)
-        .insert_resource(intro::ShowIntro(
-            options.play && options.benchmark_frames.is_none(),
-        ))
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .insert_resource(atmosphere::noon_ambient())
         .add_plugins(
@@ -773,7 +906,7 @@ fn run() -> Result<(), String> {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: window_brand::TITLE.into(),
-                        resolution: (1280, 800).into(),
+                        resolution: options.window.unwrap_or((1280, 800)).into(),
                         present_mode: if options.benchmark_frames.is_some() {
                             PresentMode::AutoNoVsync
                         } else {
@@ -782,24 +915,47 @@ fn run() -> Result<(), String> {
                         ..default()
                     }),
                     ..default()
-                }),
+                })
+                // The sound device is opened beside the start of the game, not before it (sound_device.rs).
+                .disable::<bevy::audio::AudioPlugin>(),
         )
-        .add_plugins((simclock::SimClockPlugin, window_size::WindowSizePlugin))
+        .add_plugins((window_size::WindowSizePlugin, sound_device::SoundDevicePlugin))
         .add_systems(Update, window_brand::apply_icon)
         .add_plugins(renderer_options::RendererOptionsPlugin {
             force_preset: options.quality.is_some(),
         })
+        // What the title screen uses too.
+        .add_plugins((
+            ui_fonts::UiFontsPlugin,
+            key_bindings::KeyBindingsPlugin,
+            settings::SettingsPlugin,
+            confirm::ConfirmPlugin,
+            audio::AudioPlugin,
+            music::MusicPlugin,
+            update::UpdatePlugin,
+            pbr_textures::PbrTexturesPlugin,
+        ));
+    let present = titled.then(|| {
+        app.add_plugins((opening::OpeningPlugin, title::TitlePlugin));
+        opening::present(&app)
+    });
+    // The game itself: with a title screen all of it waits for a village.
+    app.add_plugins(simclock::SimClockPlugin)
         .add_plugins(render_scale::RenderScalePlugin)
         .add_plugins(landmarks::LandmarkPlugin)
         .add_plugins((
             ultra_render::UltraRenderPlugin,
-            key_bindings::KeyBindingsPlugin,
+            picture_format::PictureFormatPlugin,
+            shadow_turns::ShadowTurnsPlugin,
+            idle::IdlePlugin,
+            building_lod::BuildingLodPlugin,
+            covered::CoveredPlugin,
+            one_pass::OnePassPlugin,
             raid_alert::RaidAlertPlugin,
             replay_viewer::ReplayViewerPlugin,
             test_hall::TestHallPlugin,
         ))
         .add_plugins((
-            ui_fonts::UiFontsPlugin,
             roads::RoadPlugin,
             building_surfaces::BuildingSurfacesPlugin,
             deposits::DepositPlugin,
@@ -807,19 +963,13 @@ fn run() -> Result<(), String> {
             harbor::HarborPlugin,
             graphics::GraphicsPlugin,
             news::NewsPlugin,
-            audio::AudioPlugin,
-            music::MusicPlugin,
             goals::GoalsPlugin,
             menu::MenuPlugin,
         ))
         .add_plugins((
-            pbr_textures::PbrTexturesPlugin,
             together::TogetherPlugin,
-            update::UpdatePlugin,
             ghost::GhostPlugin,
-            settings::SettingsPlugin,
             map_layers::MapLayersPlugin,
-            confirm::ConfirmPlugin,
             (ruins::RuinsPlugin, physics_motion::MotionPlugin),
             effects::EffectsPlugin,
             birds::BirdsPlugin,
@@ -835,7 +985,7 @@ fn run() -> Result<(), String> {
                 flag::FlagPlugin,
                 steward::StewardPlugin,
             ),
-            intro::IntroPlugin,
+            hall_label::HallLabelPlugin,
             pen::PenPlugin,
         ))
         .add_plugins((
@@ -859,6 +1009,11 @@ fn run() -> Result<(), String> {
                 battle_controls::BattleControlsPlugin,
                 companies::CompaniesPlugin,
                 selection_box::SelectionBoxPlugin,
+                field::FieldPlugin,
+                field_pointer::FieldPointerPlugin,
+                wild::WildPlugin,
+                battle_view::BattleViewPlugin,
+                tooltip::TooltipPlugin,
             ),
             projectiles::ProjectilePlugin,
             help::HelpPlugin,
@@ -868,9 +1023,16 @@ fn run() -> Result<(), String> {
         // After the render plugin, so its sub-app is there to record into.
         app.add_plugins(gpu_profile::GpuProfilePlugin);
     }
+    if let Some(present) = present {
+        opening::hold(&mut app, &present);
+    }
     let result = app.run();
     if result.is_error() {
         return Err("the native viewer exited with an error".into());
+    }
+    if let Some(village) = opening::returns_to_title() {
+        // The village was saved as the app closed.
+        save_library::spawn_title(village.as_deref())?;
     }
     Ok(())
 }

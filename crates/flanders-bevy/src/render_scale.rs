@@ -44,8 +44,27 @@ struct AdaptiveScale {
     percent: Option<u8>,
     ceiling: u8,
     elapsed: f32,
-    frames: u32,
+    times: Vec<f32>,
+    trial: Trial,
 }
+
+/// A screen that shows 60 frames a second makes a frame that was ready early wait as long as one that was only just
+/// ready, so whether there is room for a sharper picture shows only by trying. After each failure the next try comes
+/// later.
+#[derive(Default)]
+struct Trial {
+    /// The size that was fine before the try that is going on.
+    from: Option<u8>,
+    good: u32,
+    failures: u32,
+}
+
+const PERIOD: f32 = 2.0;
+/// Frame time of 60 frames a second, in milliseconds.
+const SMOOTH: f32 = 1000.0 / 60.0;
+/// For the sake of 60 frames a second the picture gets no coarser than this; only a really slow game goes further.
+const FINE: u8 = 75;
+const COARSEST: u8 = 50;
 
 fn adjust_scale(
     prefs: Res<crate::settings::Prefs>,
@@ -79,26 +98,55 @@ fn adjust_scale(
         return;
     }
     scale.elapsed += delta;
-    scale.frames += 1;
-    if scale.elapsed < 2.5 {
+    scale.times.push(delta * 1000.0);
+    if scale.elapsed < PERIOD {
         return;
     }
-    let ms = scale.elapsed * 1000.0 / scale.frames.max(1) as f32;
+    let ms = usual(&mut scale.times);
     let current = scale.percent.unwrap_or(ceiling);
     let cap_ms = prefs.frame_limit().interval().map_or(0.0, |time| time.as_secs_f32() * 1000.0);
-    let next = next_scale(current, ceiling, ms, cap_ms);
+    let next = scale.trial.next(current, ceiling, ms, cap_ms);
     scale.percent = (next < ceiling).then_some(next);
     scale.elapsed = 0.0;
-    scale.frames = 0;
+    scale.times.clear();
 }
 
-fn next_scale(current: u8, ceiling: u8, ms: f32, cap_ms: f32) -> u8 {
-    if ms > 29.0_f32.max(cap_ms + 5.0) {
-        current.saturating_sub(10).max(50)
-    } else if ms < 19.0_f32.max(cap_ms + 1.5) {
+/// The average frame time, without the few longest: one hitch is no reason for a coarser picture.
+fn usual(times: &mut [f32]) -> f32 {
+    times.sort_by(f32::total_cmp);
+    let kept = times.len() - times.len() / 25;
+    times[..kept].iter().sum::<f32>() / kept.max(1) as f32
+}
+
+impl Trial {
+    fn next(&mut self, current: u8, ceiling: u8, ms: f32, cap_ms: f32) -> u8 {
+        let goal = SMOOTH.max(cap_ms);
+        if ms > goal * 1.75 {
+            *self = Self::default();
+            return current.saturating_sub(10).max(COARSEST);
+        }
+        if ms > goal * 1.06 {
+            self.good = 0;
+            if let Some(from) = self.from.take() {
+                self.failures = (self.failures + 1).min(5);
+                return from;
+            }
+            return if current > FINE {
+                current.saturating_sub(5).max(FINE)
+            } else {
+                current
+            };
+        }
+        self.from = None;
+        self.good += 1;
+        // Without a limit by the screen the room can be seen; else 6 seconds of patience, up to 3 minutes.
+        let patience = if ms < goal * 0.8 { 1 } else { 3 << self.failures };
+        if current >= ceiling || self.good < patience {
+            return current.min(ceiling);
+        }
+        self.good = 0;
+        self.from = Some(current);
         current.saturating_add(5).min(ceiling)
-    } else {
-        current
     }
 }
 
@@ -145,7 +193,7 @@ fn scale_camera(
 #[derive(Resource)]
 struct ScalePipeline {
     layout: BindGroupLayoutDescriptor,
-    pipeline: CachedRenderPipelineId,
+    formats: crate::picture_format::Pipelines,
 }
 
 fn prepare(
@@ -164,22 +212,22 @@ fn prepare(
             ),
         ),
     );
-    let pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
+    let formats = crate::picture_format::Pipelines::new(|format| cache.queue_render_pipeline(RenderPipelineDescriptor {
         label: Some("flanders_render_scale".into()),
         layout: vec![layout.clone()],
         vertex: vertex.to_vertex_state(),
         fragment: Some(FragmentState {
             shader: server.load("embedded://flanders_bevy/render_scale.wesl"),
             targets: vec![Some(ColorTargetState {
-                format: TextureFormat::Rgba16Float,
+                format,
                 blend: None,
                 write_mask: ColorWrites::ALL,
             })],
             ..default()
         }),
         ..default()
-    });
-    commands.insert_resource(ScalePipeline { layout, pipeline });
+    }));
+    commands.insert_resource(ScalePipeline { layout, formats });
 }
 
 fn upscale(
@@ -190,10 +238,11 @@ fn upscale(
     mut context: RenderContext,
     mut size_uniform: Local<UniformBuffer<UVec2>>,
 ) {
-    let Some(pso) = cache.get_render_pipeline(pipeline.pipeline) else {
+    let (target, size) = view.into_inner();
+    let id = pipeline.formats.of(target.main_texture_format());
+    let Some(pso) = cache.get_render_pipeline(id) else {
         return;
     };
-    let (target, size) = view.into_inner();
     size_uniform.set(size.0);
     size_uniform.write_buffer(context.render_device(), &queue);
     let Some(uniform) = size_uniform.binding() else {
@@ -227,12 +276,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn adaptive_scale_has_a_stable_range_and_respects_the_manual_limit() {
-        assert_eq!(next_scale(80, 90, 50.0, 0.0), 70);
-        assert_eq!(next_scale(50, 90, 50.0, 0.0), 50);
-        assert_eq!(next_scale(70, 90, 24.0, 0.0), 70);
-        assert_eq!(next_scale(88, 90, 15.0, 0.0), 90);
-        assert_eq!(next_scale(90, 90, 33.6, 33.3), 90);
-        assert_eq!(next_scale(80, 90, 44.0, 33.3), 70);
+    fn adaptive_scale_goes_for_sixty_and_respects_the_limits() {
+        let next = |current, ms, cap| Trial::default().next(current, 90, ms, cap);
+        assert_eq!(next(80, 50.0, 0.0), 70);
+        assert_eq!(next(50, 50.0, 0.0), 50);
+        // Not quite 60: small steps, and not too coarse for it.
+        assert_eq!(next(90, 20.0, 0.0), 85);
+        assert_eq!(next(75, 20.0, 0.0), 75);
+        assert_eq!(next(60, 24.0, 0.0), 60);
+        assert_eq!(next(88, 11.0, 0.0), 90);
+        assert_eq!(next(80, 16.7, 0.0), 80);
+        // A limit of 30 frames a second is no lack of speed.
+        assert_eq!(next(90, 33.6, 33.3), 90);
+        assert_eq!(next(80, 60.0, 33.3), 70);
+    }
+
+    #[test]
+    fn a_failed_try_goes_back_and_waits_longer() {
+        let mut trial = Trial::default();
+        let wait = |trial: &mut Trial| {
+            let mut count = 0;
+            while trial.next(80, 100, 16.7, 0.0) == 80 {
+                count += 1;
+            }
+            assert_eq!(trial.next(85, 100, 19.0, 0.0), 80);
+            count
+        };
+        let waits = [0; 7].map(|_| wait(&mut trial));
+        assert_eq!(waits[..3], [2, 5, 11]);
+        assert_eq!(waits[5], waits[6]);
+        // One that works stays.
+        while trial.next(80, 100, 16.7, 0.0) == 80 {}
+        assert_eq!(trial.next(85, 100, 16.7, 0.0), 85);
+        assert_eq!(trial.next(85, 100, 19.0, 0.0), 80);
+    }
+
+    #[test]
+    fn a_single_hitch_does_not_count() {
+        let mut times = vec![16.7; 119];
+        times.push(400.0);
+        assert!(usual(&mut times) < 17.0);
+        for time in &mut times[..12] {
+            *time = 33.4;
+        }
+        assert!(usual(&mut times) > SMOOTH * 1.06);
     }
 }

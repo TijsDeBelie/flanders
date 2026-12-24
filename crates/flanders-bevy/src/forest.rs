@@ -137,7 +137,8 @@ fn clearance_versions(world: &World) -> (u32, u32, u32) {
     (
         world.map_version(),
         world.terrain_version(),
-        world.building_count(),
+        // (a wild place that is found clears its ground of trees)
+        world.building_count() * 64 + world.neutrals_flat().len() as u32 / 4 % 64,
     )
 }
 
@@ -190,7 +191,7 @@ impl Plugin for ForestPlugin {
             .add_systems(Startup, load_tree_art)
             .add_systems(
                 Update,
-                (collect_forest, draw_forest)
+                (collect_forest, draw_forest, show_trees)
                     .chain()
                     .after(crate::terrain::refresh_foundations)
                     .before(crate::camera::sample_benchmark),
@@ -341,6 +342,26 @@ impl PlantedView {
         } else {
             u64::MAX
         };
+    }
+}
+
+/// Hides the forests while the player has switched trees off.
+fn show_trees(
+    prefs: Res<crate::settings::Prefs>,
+    mut trees: Query<&mut Visibility, With<MeshMaterial3d<TreeMaterial>>>,
+    mut hidden: Local<bool>,
+) {
+    if prefs.trees && !*hidden {
+        return;
+    }
+    *hidden = !prefs.trees;
+    let wanted = if prefs.trees {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut visibility in &mut trees {
+        visibility.set_if_neq(wanted);
     }
 }
 

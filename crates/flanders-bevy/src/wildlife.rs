@@ -186,7 +186,23 @@ fn taper(from: [f32; 3], to: [f32; 3], foot: f32, tip: f32, hex: u32) -> Geo {
     Geo::taper(Vec3::from(from), Vec3::from(to), foot, tip, hex)
 }
 
-fn eyes(x: f32, y: f32, z: f32, r: f32) -> Geo {
+fn eyes(x: f32, y: f32, z: f32, r: f32, googly: bool) -> Geo {
+    if googly {
+        // One bigger than the other, each looking its own way (the browser's `eyes`).
+        return both(|side| {
+            let size = r * if side < 0.0 { 2.2 } else { 2.85 };
+            let ball = Vec3::new(
+                side * (x + size * 0.25),
+                y + side * size * 0.32,
+                z + size * 0.33,
+            );
+            let pupil = ball + Vec3::new(side * 0.52, -side * 0.41, 0.64) * size;
+            let glint = pupil + Vec3::new(0.09, 0.13, 0.31) * size;
+            ellipsoid([size * 0.92, size, size * 0.83], 0xfff8e8, ball.into())
+                .with(ellipsoid([size * 0.46, size * 0.46, size * 0.34], 0x151318, pupil.into()))
+                .with(ellipsoid([size * 0.14, size * 0.15, size * 0.09], 0xffffff, glint.into()))
+        });
+    }
     pitched([r * 0.66, r, r], BLACK, [x, y, z], 0.0, 0).with(pitched(
         [r * 0.66, r, r],
         BLACK,
@@ -350,7 +366,7 @@ fn body(species: usize) -> Geo {
     }
 }
 
-fn head(species: usize) -> Geo {
+fn head(species: usize, googly: bool) -> Geo {
     match species {
         DEER => taper([0.0, -0.22, -0.1], [0.0, 0.51, 0.25], 0.16, 0.082, 0xa17142)
             .with(pitched(
@@ -361,7 +377,7 @@ fn head(species: usize) -> Geo {
                 1,
             ))
             .with(ellipsoid([0.071, 0.048, 0.075], BLACK, [0.0, 0.435, 0.526]))
-            .with(eyes(0.088, 0.525, 0.396, 0.028))
+            .with(eyes(0.088, 0.525, 0.396, 0.028, googly))
             .with(both(|s| {
                 taper(
                     [s * 0.046, 0.52, 0.229],
@@ -403,7 +419,7 @@ fn head(species: usize) -> Geo {
                 0x8c6558,
                 [0.0, -0.071, 0.625],
             ))
-            .with(eyes(0.196, 0.079, 0.342, 0.036))
+            .with(eyes(0.196, 0.079, 0.342, 0.036, googly))
             .with(both(|s| {
                 taper(
                     [s * 0.15, 0.154, 0.105],
@@ -426,7 +442,7 @@ fn head(species: usize) -> Geo {
                 0xd5b9a0,
                 [0.0, -0.026, 0.144],
             ))
-            .with(eyes(0.083, 0.03, 0.104, 0.025))
+            .with(eyes(0.083, 0.03, 0.104, 0.025, googly))
             .with(both(|s| {
                 pitched(
                     [0.044, 0.138, 0.035],
@@ -465,7 +481,7 @@ fn head(species: usize) -> Geo {
             0x2d2d2a,
             [0.0, -0.038, 0.531],
         ))
-        .with(eyes(0.116, 0.043, 0.287, 0.025))
+        .with(eyes(0.116, 0.043, 0.287, 0.025, googly))
         .with(both(|s| {
             taper(
                 [s * 0.085, 0.096, 0.149],
@@ -487,7 +503,7 @@ fn head(species: usize) -> Geo {
             0xe2d8c1,
             [0.0, 0.088, 0.042],
         ))
-        .with(eyes(0.098, 0.005, 0.152, 0.024))
+        .with(eyes(0.098, 0.005, 0.152, 0.024, googly))
         .with(both(|s| {
             taper(
                 [s * 0.075, 0.045, 0.046],
@@ -516,7 +532,7 @@ fn head(species: usize) -> Geo {
             0xb98980,
             [0.0, -0.139, 0.395],
         ))
-        .with(eyes(0.154, 0.022, 0.276, 0.037))
+        .with(eyes(0.154, 0.022, 0.276, 0.037, googly))
         .with(both(|s| {
             taper(
                 [s * 0.118, 0.045, 0.136],
@@ -553,7 +569,7 @@ fn head(species: usize) -> Geo {
                 0xa63d31,
                 [0.0, -0.026, 0.093],
             ))
-            .with(eyes(0.065, 0.051, 0.069, 0.019)),
+            .with(eyes(0.065, 0.051, 0.069, 0.019, googly)),
         _ => ellipsoid([0.225, 0.207, 0.26], 0xe3a18e, [0.0, 0.033, 0.16])
             .with(ellipsoid(
                 [0.158, 0.11, 0.17],
@@ -565,7 +581,7 @@ fn head(species: usize) -> Geo {
                 0xf2ada3,
                 [0.0, -0.041, 0.466],
             ))
-            .with(eyes(0.169, 0.094, 0.26, 0.029))
+            .with(eyes(0.169, 0.094, 0.26, 0.029, googly))
             .with(both(|s| {
                 pitched(
                     [0.027, 0.022, 0.012],
@@ -642,6 +658,8 @@ pub(crate) struct Wildlife {
     /// Counts each change of the herds; the entities are remade when it moves on.
     generation: u32,
     spawned: Option<u32>,
+    /// Whether the animals were made with googly eyes.
+    googly: bool,
 }
 
 impl Wildlife {
@@ -1018,7 +1036,8 @@ impl Wildlife {
 #[derive(Resource)]
 struct Parts {
     bodies: Vec<Handle<Mesh>>,
-    heads: Vec<Handle<Mesh>>,
+    /// By species, with their own eyes and with googly ones.
+    heads: [Vec<Handle<Mesh>>; 2],
     legs: Vec<Option<Handle<Mesh>>>,
     material: Handle<StandardMaterial>,
     coats: [Handle<StandardMaterial>; 7],
@@ -1057,9 +1076,11 @@ fn prepare(
         bodies: (0..SPECIES.len())
             .map(|s| meshes.add(body(s).mesh()))
             .collect(),
-        heads: (0..SPECIES.len())
-            .map(|s| meshes.add(head(s).mesh()))
-            .collect(),
+        heads: [false, true].map(|googly| {
+            (0..SPECIES.len())
+                .map(|s| meshes.add(head(s, googly).mesh()))
+                .collect()
+        }),
         legs: (0..SPECIES.len())
             .map(|s| limb(s).map(|g| meshes.add(g.mesh())))
             .collect(),
@@ -1119,6 +1140,7 @@ fn live(
 
 fn draw(
     mut commands: Commands,
+    prefs: Res<crate::settings::Prefs>,
     parts: Option<Res<Parts>>,
     orbit: Option<Single<&Orbit>>,
     mut wildlife: ResMut<Wildlife>,
@@ -1144,7 +1166,8 @@ fn draw(
         return;
     };
     // (re)make the animals' entities when the herds change
-    if wildlife.spawned != Some(wildlife.generation) {
+    let eyes_changed = prefs.googly_eyes != wildlife.googly;
+    if wildlife.spawned != Some(wildlife.generation) || eyes_changed {
         for (entity, ..) in &bodies {
             commands.entity(entity).despawn();
         }
@@ -1162,7 +1185,7 @@ fn draw(
                 .with_children(|animal| {
                     animal.spawn((
                         Head,
-                        Mesh3d(parts.heads[a.species].clone()),
+                        Mesh3d(parts.heads[usize::from(prefs.googly_eyes)][a.species].clone()),
                         MeshMaterial3d(parts.material.clone()),
                         Transform::from_translation(spec.neck),
                     ));
@@ -1180,6 +1203,7 @@ fn draw(
                 });
         }
         wildlife.spawned = Some(wildlife.generation);
+        wildlife.googly = prefs.googly_eyes;
         return;
     }
     let centre = orbit.centre().xz();
@@ -1190,7 +1214,8 @@ fn draw(
         let spec = &SPECIES[a.species];
         let dead = a.state == State::Dead;
         // a body lies until it rots away (the browser's DECAY: drawn for 35 seconds)
-        if a.state == State::Gone
+        if !prefs.figures
+            || a.state == State::Gone
             || (dead && a.dead_for >= 35.0)
             || a.at.distance_squared(centre) > RANGE * RANGE
         {
@@ -1268,7 +1293,8 @@ fn draw(
         let distance = a.at.distance(centre);
         let margin = if body.1.is_some() { 7.0 } else { 0.0 };
         let skinned_range = if tier == Quality::Medium { 48.0 } else { 105.0 };
-        let wanted = if tier != Quality::Low && distance < skinned_range + margin {
+        // Googly eyes are part of the browser's animals, so those stand in for the finer ones.
+        let wanted = if tier != Quality::Low && !prefs.googly_eyes && distance < skinned_range + margin {
             let level = if distance < 19.0 || tier != Quality::Medium && distance < 29.0 {
                 0
             } else if distance < 40.0 || tier != Quality::Medium && distance < 75.0 {

@@ -1,125 +1,844 @@
-#![allow(deprecated)] // Interaction gives the warning button its hit area.
+#![allow(deprecated)] // Interaction gives the banner and its buttons their hit areas.
+//! The banner of a raid (web/src/main.ts `battleBanner`): who comes and from where while there is
+//! still time, then the tally, the clock, the boss and the objective, with what you can do about
+//! it on buttons.
 
 use bevy::{prelude::*, ui::FocusPolicy};
+use game_core::World;
 
-use crate::{camera::Orbit, scene::WorldScene, session::Session, settings::Prefs};
+use crate::{
+    audio::{Sfx, Sound},
+    battle_controls::BattleControls,
+    battle_view::{boss_title, objective_name},
+    camera::Orbit,
+    construction::ConstructionMenu,
+    news::Tone,
+    scene::WorldScene,
+    session::{Session, TICKS_PER_SECOND},
+    settings::Prefs,
+};
 
 pub(crate) struct RaidAlertPlugin;
 
 impl Plugin for RaidAlertPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, layout).add_systems(
+        app.init_resource::<Folded>().add_systems(Startup, layout).add_systems(
             Update,
-            refresh.run_if(crate::close_camera::strategy_controls),
+            (announce, lent_bridges, refresh, make_room, press)
+                .chain()
+                .run_if(crate::close_camera::strategy_controls),
         );
     }
 }
 
+/// The banner and each of its buttons: what the pointer must not reach through.
 #[derive(Component)]
 pub(crate) struct RaidAlert;
 
 #[derive(Component)]
-struct AlertText;
+struct Banner;
 
-#[derive(Default)]
-struct Previous {
-    warning: bool,
-    raid: bool,
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+enum Act {
+    Look,
+    BattleView,
+    Objective,
+    SendArmies,
+    Sally,
+    Military,
+    ManTowers,
+    Resume,
+    Retreat,
+    /// Fold the banner to its first line, or open it again (the browser's bell).
+    Fold,
 }
+
+/// Has the player folded the banner?
+#[derive(Resource, Default)]
+struct Folded(bool);
+
+const WIDTH: f32 = 470.0;
+const RED: Color = Color::srgb_u8(115, 49, 35);
+const CREAM: Color = Color::srgb_u8(253, 231, 183);
+const SOFT: Color = Color::srgb_u8(236, 200, 160);
+const FRIEND: Color = Color::srgb_u8(170, 222, 150);
+const BUTTON: Color = Color::srgb_u8(84, 34, 24);
+const HOVER: Color = Color::srgb_u8(146, 68, 48);
+const GOLD: Color = Color::srgb_u8(224, 177, 58);
+const RAGE: Color = Color::srgb_u8(232, 84, 46);
 
 fn layout(mut commands: Commands) {
     commands.spawn((
         RaidAlert,
+        Banner,
+        Act::Look,
         Interaction::None,
         FocusPolicy::Block,
         GlobalZIndex(9),
-        BackgroundColor(Color::srgb_u8(115, 49, 35)),
+        BackgroundColor(RED),
+        BorderColor::all(Color::srgb_u8(64, 24, 16)),
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(68.0),
-            left: Val::Percent(32.0),
+            top: Val::Px(108.0),
+            left: Val::Percent(28.0),
+            width: Val::Px(WIDTH),
             max_width: Val::Percent(44.0),
-            padding: UiRect::axes(Val::Px(14.0), Val::Px(7.0)),
-            border_radius: BorderRadius::all(Val::Px(3.0)),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(5.0),
+            padding: UiRect::axes(Val::Px(14.0), Val::Px(9.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(4.0)),
             display: Display::None,
             ..default()
         },
-        children![(
-            AlertText,
-            Text::new(""),
-            TextFont::from_font_size(15.0),
-            TextColor(Color::srgb_u8(253, 231, 183)),
-        )],
     ));
 }
 
-fn refresh(
+/// The compass word for a direction on the map: +x is east, +z is south (ui/compass.ts).
+pub(crate) fn compass_word(angle: f32) -> &'static str {
+    const WORDS: [&str; 8] = [
+        "east",
+        "south-east",
+        "south",
+        "south-west",
+        "west",
+        "north-west",
+        "north",
+        "north-east",
+    ];
+    WORDS[((angle / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8) as usize]
+}
+
+/// "1m 20s" at normal speed.
+fn arrival_time(ticks: f32) -> String {
+    let seconds = (f64::from(ticks) / TICKS_PER_SECOND).ceil().max(1.0) as u32;
+    if seconds >= 60 {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+/// Everything the banner says; it is laid out again when this changes.
+#[derive(Clone, PartialEq, Debug, Default)]
+struct Facts {
+    title: String,
+    /// Men on both sides, the clock and whose side of the fight comes first.
+    tally: Option<(u32, u32, String)>,
+    lines: Vec<String>,
+    /// The boss: his line, his share of health in percent, and whether he is enraged.
+    boss: Option<(String, i32, bool)>,
+    /// The objective, and whether it is in danger.
+    goal: Option<(String, bool)>,
+    buttons: Vec<(Act, String)>,
+}
+
+impl Facts {
+    /// With the button that folds the banner; folded, only its first line is left.
+    fn folded(mut self, folded: bool) -> Self {
+        if folded {
+            self = Self {
+                title: self.title,
+                tally: self.tally,
+                buttons: vec![(Act::Fold, "Show".into())],
+                ..default()
+            };
+        } else {
+            self.buttons.push((Act::Fold, "Hide".into()));
+        }
+        self
+    }
+}
+
+fn objective_line(objective: [f32; 6], deploying: bool) -> (String, bool) {
+    let [kind, _, _, left, capture, lost] = objective;
+    let caravan = kind != 1.0;
+    let time = format!(
+        "{} {}",
+        arrival_time(left),
+        if deploying { "after deployment" } else { "left" }
+    );
+    match (caravan, lost > 0.0) {
+        (true, true) => (
+            "Caravan lost: the raiders took the wagon. Drive them off to save the village.".into(),
+            true,
+        ),
+        (false, true) => ("Gate lost. Drive off the raiders.".into(), true),
+        (false, false) => (format!("{} · {time}", objective_name(kind)), false),
+        _ if capture > 0.0 => (
+            format!(
+                "Raiders are taking the wagon ({}%): get soldiers next to it! · {time}",
+                (capture * 100.0).round()
+            ),
+            true,
+        ),
+        _ if left > 0.0 => (
+            format!("Protect the caravan · {time} · keep soldiers by the wagon"),
+            false,
+        ),
+        _ => (
+            "The wagon leaves as soon as no raider is at it".into(),
+            false,
+        ),
+    }
+}
+
+fn objective(world: &World) -> Option<[f32; 6]> {
+    let row: [f32; 6] = world.raid_objective().get(..6)?.try_into().ok()?;
+    matches!(row[0], 1.0 | 2.0).then_some(row)
+}
+
+fn before_the_raid(session: &Session) -> Facts {
+    let world = session.world();
+    let from = compass_word(world.raid_warning_angle());
+    let time = arrival_time(world.raid_warning_ticks() as f32);
+    let boss = if world.raid_warning_boss() {
+        " A warlord leads them."
+    } else {
+        ""
+    };
+    let paused = !session.is_running();
+    let halted = if paused { " Countdown paused." } else { "" };
+    let goal = objective(world);
+    let briefing = match goal {
+        Some([1.0, ..]) => "Hold the gate · Keep it standing until the raiders break.",
+        Some(_) => {
+            "Protect the caravan · Keep soldiers by the wagon until it can leave: an army camped by it guards it."
+        }
+        None => "Muster troops and man your towers.",
+    };
+    let mut buttons = vec![(Act::Look, "Look".to_string()), (Act::Military, "Military".into())];
+    let ready = session.archers_for_towers();
+    if ready > 0 {
+        buttons.push((Act::ManTowers, format!("Man towers ({ready})")));
+    }
+    if paused {
+        buttons.push((Act::Resume, "Resume countdown".into()));
+    }
+    Facts {
+        title: "Raiders approaching".into(),
+        lines: vec![
+            format!("Raid approaching from the {from} in about {time} at 1×.{boss}{halted}"),
+            briefing.into(),
+        ],
+        buttons,
+        ..default()
+    }
+}
+
+fn under_threat(world: &World) -> bool {
+    world.battle_active() || world.raid_warning_ticks() > 0
+}
+
+fn boss_of(world: &World) -> Option<(u8, i32, f32, bool, bool)> {
+    let row = world.battle_boss();
+    let [kind, name, hp, max, phase, alive, ..] = row[..] else {
+        return None;
+    };
+    let share = (hp.max(0.0) / max.max(1.0)).min(1.0);
+    (kind >= 1.0).then_some((kind as u8, name as i32, share, phase > 0.0, alive > 0.0))
+}
+
+fn in_the_fight(session: &Session, screen_open: bool) -> Facts {
+    let world = session.world();
+    let men = world.battle_men();
+    let lair = !world.battle_lair().is_empty();
+    let who = match world.battle_tag() {
+        0 => "Bandits attack".to_string(),
+        tag => format!("{} attacks", session.name_of_tag(tag)),
+    };
+    let text = if lair {
+        "Your army fights in the lair. March it away to break off.".into()
+    } else {
+        format!("{who} from the {}.", compass_word(world.battle_angle()))
+    };
+    let deploying = world.battle_deploy_remaining();
+    let clock = if deploying > 0.0 {
+        format!("Forming up · {}s", deploying.ceil())
+    } else {
+        format!("{}s", world.battle_time().round())
+    };
+    let boss = boss_of(world).map(|(kind, name, share, enraged, alive)| {
+        let percent = (share * 100.0).round() as i32;
+        let state = match (alive, enraged) {
+            (false, _) => "fallen".into(),
+            (true, true) => format!("{percent}% · enraged"),
+            (true, false) => format!("{percent}%"),
+        };
+        (format!("{} · {state}", boss_title(kind, name)), percent, enraged)
+    });
+    let goal = objective(world);
+    let mut buttons = Vec::new();
+    if !screen_open {
+        buttons.push((Act::BattleView, "Battle view (K)".to_string()));
+    }
+    buttons.push((Act::Look, "Look".into()));
+    if goal.is_some_and(|goal| goal[5] <= 0.0) {
+        buttons.push((Act::Objective, "Find objective".into()));
+    }
+    if !lair {
+        let armies = session.free_armies().len();
+        if armies > 0 {
+            buttons.push((Act::SendArmies, format!("Send armies out ({armies})")));
+        }
+        let standing: u32 = world.battle_standing().iter().sum();
+        if standing > 0 {
+            buttons.push((Act::Sally, format!("Sally out ({standing})")));
+        }
+    }
+    Facts {
+        title: if lair { "Battle at the lair" } else { "Battle at your village" }.into(),
+        tally: Some((
+            men.first().copied().unwrap_or(0),
+            men.get(1).copied().unwrap_or(0),
+            clock,
+        )),
+        lines: vec![text],
+        boss,
+        goal: goal.map(|goal| objective_line(goal, deploying > 0.0)),
+        buttons,
+    }
+}
+
+/// Your own soldiers before a neighbour's village.
+fn the_attack(session: &Session) -> Option<Facts> {
+    let rival = session.attack_abroad()?;
+    let world = &rival.world;
+    let men = world.battle_men();
+    let count = |side: usize| men.get(side).copied().unwrap_or(0);
+    Some(Facts {
+        title: format!("Battle at {}'s village", rival.name),
+        tally: Some((
+            count(1),
+            count(0),
+            format!("{}s", world.battle_time().round()),
+        )),
+        lines: vec![format!(
+            "Your army attacks from the {}. You are the attacker.",
+            compass_word(world.battle_angle())
+        )],
+        buttons: vec![(Act::Retreat, "Retreat".into())],
+        ..default()
+    })
+}
+
+#[derive(Default)]
+struct Seen {
+    warned: bool,
+    fighting: bool,
+    /// Every camp and lair cleared; unknown until the first look.
+    broken: Option<bool>,
+    /// The quarter of a day that was looked at last.
+    day: Option<u64>,
+    /// The day whose word on the coming winter has been given.
+    warned_day: Option<u64>,
+}
+
+/// Says so when a drawbridge goes down for an army (main.ts `stepLocal`).
+fn lent_bridges(
+    session: Option<NonSendMut<Session>>,
+    mut seen: Local<Option<(u64, u64, Vec<usize>)>>,
+) {
+    const DRAWBRIDGE: f32 = 23.0;
+    let Some(mut session) = session.filter(|session| session.is_village()) else {
+        return;
+    };
+    let (seed, tick) = (session.world().map_seed(), session.world().tick());
+    if seen
+        .as_ref()
+        .is_some_and(|(world, at, _)| (*world, *at) == (seed, tick))
+    {
+        return;
+    }
+    let lent: Vec<usize> = session
+        .world()
+        .buildings_flat()
+        .chunks_exact(10)
+        .enumerate()
+        .filter(|(_, row)| row[0] == DRAWBRIDGE && matches!(row[6], 6.0 | 7.0))
+        .map(|(index, _)| index)
+        .collect();
+    let fresh = seen.as_ref().is_some_and(|(world, _, before)| {
+        *world == seed && lent.iter().any(|index| !before.contains(index))
+    });
+    *seen = Some((seed, tick, lent));
+    if fresh {
+        session.tell("Lowering the drawbridge for the army".into(), Tone::Info);
+    }
+}
+
+/// The news of a raid as it comes: the watch's warning, and who leads the attack.
+fn announce(
     session: Option<NonSendMut<Session>>,
     window: Single<&Window>,
     prefs: Res<Prefs>,
     scene: Res<WorldScene>,
-    mut camera: Single<&mut Orbit, With<Camera3d>>,
-    alert: Single<(&mut Node, Ref<Interaction>), With<RaidAlert>>,
-    mut text: Single<&mut Text, With<AlertText>>,
-    mut previous: Local<Previous>,
+    mut sound: Option<ResMut<Sound>>,
+    camera: Option<Single<&mut Orbit, With<Camera3d>>>,
+    mut folded: ResMut<Folded>,
+    mut seen: Local<Seen>,
 ) {
-    let (mut node, interaction) = alert.into_inner();
-    let Some(mut session) = session.filter(|session| session.is_village() && !session.is_replay()) else {
-        node.display = Display::None;
+    let Some(mut session) =
+        session.filter(|session| session.is_village() && !session.is_replay())
+    else {
         return;
     };
     let world = session.world();
-    let ticks = world.raid_warning_ticks();
-    let warned = ticks > 0;
-    let spawn = world.battle_spawn();
-    let raid = spawn.len() >= 2;
-    let started = raid && !previous.raid;
-    let pause = warned && !previous.warning && prefs.pause_for_raids && window.focused;
-    previous.warning = warned;
-    previous.raid = raid;
-    let display = if warned || raid {
+    let fighting = world.battle_active();
+    let warned = !fighting && world.raid_warning_ticks() > 0;
+    let (was_warned, was_fighting) = (seen.warned, seen.fighting);
+    (seen.warned, seen.fighting) = (warned, fighting);
+    if warned && !was_warned || fighting && !was_fighting {
+        folded.0 = false;
+    }
+    // Clearing the last camp is the only way to break them, so a look every quarter of a day will do.
+    if seen.day != Some(world.tick() / 60) {
+        seen.day = Some(world.tick() / 60);
+        let season_day = world.tick() / game_core::DAY % 10 + 1;
+        let today = world.tick() / game_core::DAY;
+        let winter = (seen.warned_day.replace(today) != Some(today))
+            .then(|| {
+                crate::village_report::winter_warning(
+                    &world.winter_numbers(),
+                    world.season(),
+                    season_day,
+                )
+            })
+            .flatten();
+        let broken = world.raiders_broken();
+        if let Some((words, short)) = winter {
+            session.tell(words, if short { Tone::Bad } else { Tone::Info });
+        }
+        if seen.broken.replace(broken) == Some(false) && broken {
+            session.tell("Every bandit camp and lair is cleared: the raiders are broken. You have won — but raiders still come, and the village carries on.".into(), Tone::Good);
+        }
+    }
+    let world = session.world();
+    if warned && !was_warned && world.raid_spotted() {
+        let from = compass_word(world.raid_warning_angle());
+        let centre = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        let source = match world.raid_source()[..] {
+            [x, z] => format!(
+                " They set out from the bandit camp {} paces away: clear it and the raids come less often.",
+                Vec2::new(x, z).distance(centre).round()
+            ),
+            _ => String::new(),
+        };
+        session.tell(
+            format!(
+                "Your watchtower sights bandits gathering to attack your village from the {from}.{source}"
+            ),
+            Tone::Bad,
+        );
+        if let Some(sound) = &mut sound {
+            sound.play(Sfx::Horn);
+        }
+        if prefs.pause_for_raids && window.focused {
+            session.set_running(false);
+        }
+    }
+    if fighting && !was_fighting {
+        let world = session.world();
+        let lair = !world.battle_lair().is_empty();
+        let told = boss_of(world).map(|(kind, name, ..)| {
+            let title = boss_title(kind, name);
+            if lair {
+                (format!("Your army enters the lair of {title}."), Tone::Info)
+            } else {
+                let from = compass_word(world.battle_angle());
+                let text = format!("{title}, rides on your village from the {from}!");
+                (text, Tone::Bad)
+            }
+        });
+        let boss_lair = lair && told.is_some();
+        if (boss_lair || (prefs.jump_to_raiders && window.focused))
+            && let Some(camera) = camera
+        {
+            look(&mut camera.into_inner(), &scene, attackers(world));
+        }
+        if let Some((text, tone)) = told {
+            session.tell(text, tone);
+        }
+    }
+}
+
+fn look(camera: &mut Orbit, scene: &WorldScene, target: Vec2) {
+    let ground = scene.ground();
+    let at = target - ground.origin();
+    let y = ground.height_afar(at).unwrap_or(0.0).max(0.0);
+    camera.recenter(Vec3::new(at.x, y, at.y));
+}
+
+/// Where to look for the attackers (defence.ts `foeTarget`): the middle of the living ones, or
+/// where they form up, or the way they come from.
+fn attackers(world: &World) -> Vec2 {
+    if let [x, z, ..] = world.battle_lair()[..] {
+        return Vec2::new(x, z);
+    }
+    let foes: Vec<Vec2> = world
+        .battle_units_flat()
+        .chunks_exact(14)
+        .filter(|unit| unit[0] == 1.0 && unit[6] > 0.0)
+        .map(|unit| Vec2::new(unit[2], unit[3]))
+        .collect();
+    if !foes.is_empty() {
+        return foes.iter().sum::<Vec2>() / foes.len() as f32;
+    }
+    if let [x, z, ..] = world.battle_spawn()[..] {
+        return Vec2::new(x, z);
+    }
+    let angle = if world.battle_active() {
+        world.battle_angle()
+    } else {
+        world.raid_warning_angle()
+    };
+    let centre = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+    centre + Vec2::from_angle(angle) * world.raid_distance(angle)
+}
+
+fn refresh(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    battle: Res<BattleControls>,
+    folded: Res<Folded>,
+    photo: Res<crate::photo::Photo>,
+    banner: Single<(Entity, &mut Node), With<Banner>>,
+    mut shown: Local<Option<Facts>>,
+) {
+    let (entity, mut node) = banner.into_inner();
+    let facts = session
+        .filter(|session| session.is_village() && !session.is_replay() && !photo.on)
+        .and_then(|session| {
+            let world = session.world();
+            if world.battle_active() {
+                Some(in_the_fight(&session, battle.screen_open()))
+            } else {
+                (world.raid_warning_ticks() > 0 && world.raid_spotted())
+                    .then(|| before_the_raid(&session))
+                    .or_else(|| the_attack(&session))
+            }
+        })
+        .map(|facts| facts.folded(folded.0));
+    if *shown == facts {
+        return;
+    }
+    node.display = if facts.is_some() {
         Display::Flex
     } else {
         Display::None
     };
-    if node.display != display {
-        node.display = display;
+    node.width = if folded.0 {
+        Val::Auto
+    } else {
+        Val::Px(WIDTH)
+    };
+    commands.entity(entity).despawn_children();
+    if let Some(facts) = &facts {
+        commands
+            .entity(entity)
+            .with_children(|banner| lay_out(banner, facts));
     }
-    if warned || raid {
-        let label = if warned {
-            let warning = if world.raid_warning_boss() {
-                "A warlord approaches"
-            } else {
-                "Bandits approach"
-            };
-            format!("{warning} · {ticks} ticks · Look")
-        } else {
-            "Raid on the village · Look".into()
-        };
-        if text.0 != label {
-            text.0 = label;
+    *shown = facts;
+}
+
+/// Where the battle's panels stand at the foot of the window, `window` interface pixels wide:
+/// their left edge and width, between the minimap and the ledger.
+fn dock(window: f32) -> (f32, f32) {
+    const MINIMAP: f32 = 216.0;
+    const LEDGER: f32 = 393.0;
+    const WIDEST: f32 = 660.0;
+    let room = (window - MINIMAP - LEDGER).max(300.0);
+    let width = room.min(WIDEST);
+    ((MINIMAP + (room - width) / 2.0).round(), width.round())
+}
+
+/// Keeps the battle's panels clear of each other. The company bar and the battle orders stand on
+/// each other at the foot, as in the browser's battle panel. The banner hangs under the top bar
+/// with the notices under it, or tops that stack while the battle view fills the top.
+#[allow(clippy::type_complexity)]
+fn make_room(
+    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
+    battle: Res<BattleControls>,
+    mut bar: Query<(&mut Node, &ComputedNode), With<crate::companies::Bar>>,
+    mut orders: Query<
+        (&mut Node, &ComputedNode),
+        (
+            With<crate::battle_controls::OrdersHud>,
+            Without<crate::companies::Bar>,
+        ),
+    >,
+    mut banner: Single<
+        (&mut Node, &ComputedNode),
+        (
+            With<Banner>,
+            Without<crate::companies::Bar>,
+            Without<crate::battle_controls::OrdersHud>,
+        ),
+    >,
+    mut notices: Single<
+        &mut Node,
+        (
+            With<crate::news::NoticeStack>,
+            Without<Banner>,
+            Without<crate::companies::Bar>,
+            Without<crate::battle_controls::OrdersHud>,
+        ),
+    >,
+) {
+    const UNDER_THE_BAR: f32 = 108.0;
+    const FOOT: f32 = 14.0;
+    const BETWEEN: f32 = 6.0;
+    let size_of = |size: &ComputedNode| size.size() * size.inverse_scale_factor;
+    let (left, width) = dock(window.width() / ui_scale.0);
+    let mut foot = FOOT;
+    for (mut node, size) in bar.iter_mut().chain(orders.iter_mut()) {
+        if node.display == Display::None {
+            continue;
         }
+        let place = (Val::Px(left), Val::Px(width), Val::Px(foot.round()));
+        if (node.left, node.width, node.bottom) != place {
+            (node.left, node.width, node.bottom) = place;
+        }
+        foot += size_of(size).y + BETWEEN;
     }
-    if (started && prefs.jump_to_raiders && window.focused)
-        || (interaction.is_changed() && *interaction == Interaction::Pressed)
-    {
-        let objective = world.raid_objective();
-        let target = match (spawn.as_slice(), objective.as_slice()) {
-            ([x, z, ..], _) => Some(Vec2::new(*x, *z)),
-            (_, [_, x, z, ..]) => Some(Vec2::new(*x, *z)),
-            _ => None,
-        };
-        if let Some(target) = target {
-            let ground = scene.ground();
-            let at = target - ground.origin();
-            camera.recenter(Vec3::new(
-                at.x,
-                ground.height(at).unwrap_or(0.0).max(0.0),
-                at.y,
+
+    let (node, size) = &mut *banner;
+    let size = size_of(size);
+    let shown = node.display != Display::None;
+    let place = if battle.screen_open() {
+        let left = (left + (width - size.x) / 2.0).round();
+        (Val::Px(left), Val::Auto, Val::Px(foot.round()))
+    } else {
+        (Val::Percent(28.0), Val::Px(UNDER_THE_BAR), Val::Auto)
+    };
+    if (node.left, node.top, node.bottom) != place {
+        (node.left, node.top, node.bottom) = place;
+    }
+    let taken = if shown && !battle.screen_open() {
+        size.y + 8.0
+    } else {
+        0.0
+    };
+    let wanted = Val::Px((UNDER_THE_BAR + taken).round());
+    if notices.top != wanted {
+        notices.top = wanted;
+    }
+}
+
+fn words(parent: &mut ChildSpawnerCommands, text: &str, size: f32, colour: Color) {
+    parent.spawn((
+        Text::new(text),
+        TextFont::from_font_size(size),
+        TextColor(colour),
+    ));
+}
+
+fn lay_out(banner: &mut ChildSpawnerCommands, facts: &Facts) {
+    banner
+        .spawn(Node {
+            column_gap: Val::Px(12.0),
+            align_items: AlignItems::Baseline,
+            flex_wrap: FlexWrap::Wrap,
+            ..default()
+        })
+        .with_children(|head| {
+            words(head, &facts.title, 18.0, CREAM);
+            if let Some((ours, theirs, clock)) = &facts.tally {
+                head.spawn((
+                    Text::new(ours.to_string()),
+                    TextFont::from_font_size(18.0),
+                    TextColor(FRIEND),
+                ))
+                .with_children(|tally| {
+                    for (text, size, colour) in [
+                        (" vs ".to_string(), 14.0, SOFT),
+                        (theirs.to_string(), 18.0, Color::srgb_u8(255, 160, 130)),
+                        (format!("  ·  {clock}"), 14.0, SOFT),
+                    ] {
+                        tally.spawn((
+                            TextSpan::new(text),
+                            TextFont::from_font_size(size),
+                            TextColor(colour),
+                        ));
+                    }
+                });
+            }
+        });
+    for line in &facts.lines {
+        words(banner, line, 14.0, SOFT);
+    }
+    if let Some((line, percent, enraged)) = &facts.boss {
+        words(banner, line, 14.0, CREAM);
+        banner
+            .spawn((
+                Node {
+                    height: Val::Px(7.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb_u8(42, 14, 10)),
+                BorderColor::all(Color::srgba_u8(0, 0, 0, 170)),
+            ))
+            .with_child((
+                Node {
+                    width: Val::Percent(*percent as f32),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                BackgroundColor(if *enraged { RAGE } else { GOLD }),
             ));
+    }
+    if let Some((line, danger)) = &facts.goal {
+        let colour = if *danger { Color::srgb_u8(255, 170, 130) } else { CREAM };
+        words(banner, line, 14.0, colour);
+    }
+    banner
+        .spawn(Node {
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: Val::Px(6.0),
+            row_gap: Val::Px(5.0),
+            margin: UiRect::top(Val::Px(3.0)),
+            ..default()
+        })
+        .with_children(|row| {
+            for (act, label) in &facts.buttons {
+                row.spawn((
+                    RaidAlert,
+                    *act,
+                    Interaction::None,
+                    FocusPolicy::Block,
+                    crate::audio::ClickSound,
+                    BackgroundColor(BUTTON),
+                    BorderColor::all(Color::srgb_u8(176, 104, 72)),
+                    Node {
+                        padding: UiRect::axes(Val::Px(9.0), Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        ..default()
+                    },
+                ))
+                .with_child((
+                    Text::new(label),
+                    TextFont::from_font_size(14.0),
+                    TextColor(CREAM),
+                ));
+            }
+        });
+}
+
+#[allow(clippy::type_complexity)]
+fn press(
+    session: Option<NonSendMut<Session>>,
+    mut folded: ResMut<Folded>,
+    mut menu: ResMut<ConstructionMenu>,
+    mut battle: ResMut<BattleControls>,
+    scene: Res<WorldScene>,
+    camera: Option<Single<&mut Orbit, With<Camera3d>>>,
+    mut buttons: Query<
+        (&Act, &Interaction, &mut BackgroundColor, Has<Banner>),
+        Changed<Interaction>,
+    >,
+) {
+    let Some(mut session) = session else { return };
+    let mut camera = camera.map(Single::into_inner);
+    for (act, interaction, mut colour, banner) in &mut buttons {
+        if !banner {
+            colour.0 = if *interaction == Interaction::None {
+                BUTTON
+            } else {
+                HOVER
+            };
+        }
+        if *interaction != Interaction::Pressed {
+            continue;
+        }
+        match act {
+            // An attack abroad is out of sight.
+            Act::Look if session.attack_abroad().is_some() && !under_threat(session.world()) => {}
+            Act::Look | Act::Objective => {
+                let goal = objective(session.world())
+                    .filter(|_| *act == Act::Objective || !session.world().battle_active())
+                    .map(|goal| Vec2::new(goal[1], goal[2]));
+                let target = goal.unwrap_or_else(|| attackers(session.world()));
+                if let Some(camera) = camera.as_deref_mut() {
+                    look(camera, &scene, target);
+                }
+            }
+            Act::BattleView => battle.open_screen(),
+            Act::SendArmies => {
+                let armies = session.free_armies();
+                session.defend_with(&armies);
+            }
+            Act::Sally => {
+                if let Some(army) = session.sally() {
+                    menu.select_armies(&mut session, &[army], false, false);
+                }
+            }
+            Act::Military => menu.open_military(&mut session),
+            Act::ManTowers => session.man_towers(),
+            Act::Resume => session.set_running(true),
+            Act::Retreat => session.retreat_abroad(),
+            Act::Fold => folded.0 = !folded.0,
         }
     }
-    if pause {
-        session.set_running(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::PI;
+
+    #[test]
+    fn the_battle_panels_stay_between_the_minimap_and_the_ledger() {
+        for window in [1024.0, 1280.0, 1536.0, 1920.0, 2560.0] {
+            let (left, width) = dock(window);
+            assert!(left >= 216.0 && left + width <= window - 392.0, "{window}");
+            assert!((300.0..=660.0).contains(&width));
+        }
+        // No room at all: still wide enough to use.
+        assert_eq!(dock(500.0), (216.0, 300.0));
+    }
+
+    #[test]
+    fn a_folded_banner_keeps_its_first_line() {
+        let facts = Facts {
+            title: "Battle at your village".into(),
+            tally: Some((34, 8, "6s".into())),
+            lines: vec!["Bandits attack from the south.".into()],
+            buttons: vec![(Act::Look, "Look".into())],
+            ..default()
+        };
+        let open = facts.clone().folded(false);
+        assert_eq!(open.buttons.last(), Some(&(Act::Fold, "Hide".to_string())));
+        assert_eq!(open.lines, facts.lines);
+        let folded = facts.clone().folded(true);
+        assert_eq!((folded.title, folded.tally), (facts.title, facts.tally));
+        assert!(folded.lines.is_empty() && folded.buttons.len() == 1);
+    }
+
+    #[test]
+    fn directions_have_the_browsers_words() {
+        assert_eq!(compass_word(0.0), "east");
+        assert_eq!(compass_word(PI / 2.0), "south");
+        assert_eq!(compass_word(-PI / 2.0), "north");
+        assert_eq!(compass_word(-3.0 * PI / 4.0), "north-west");
+        assert_eq!(compass_word(PI), "west");
+    }
+
+    #[test]
+    fn times_are_told_at_normal_speed() {
+        assert_eq!(arrival_time(0.0), "1s");
+        assert_eq!(arrival_time(20.0), "40s");
+        assert_eq!(arrival_time(45.0), "1m 30s");
+    }
+
+    #[test]
+    fn an_objective_says_how_it_stands() {
+        let gate = objective_line([1.0, 0.0, 0.0, 20.0, 0.0, 0.0], true);
+        assert_eq!(gate, ("Hold the gate · 40s after deployment".into(), false));
+        let wagon = objective_line([2.0, 0.0, 0.0, 20.0, 0.4, 0.0], false);
+        assert!(wagon.0.starts_with("Raiders are taking the wagon (40%)") && wagon.1);
+        assert!(objective_line([1.0, 0.0, 0.0, 0.0, 0.0, 1.0], false).1);
     }
 }

@@ -2,14 +2,19 @@ use std::collections::BTreeMap;
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
-    camera::visibility::NoFrustumCulling,
+    ecs::system::SystemParamItem,
     light::ClusteredDecal,
     material::OpaqueRendererMethod,
+    mesh::MeshTag,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::{
-        render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
-        storage::ShaderBuffer,
+        render_resource::{
+            AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout, BindGroupLayoutEntry,
+            BindlessDescriptor, BindlessSlabResourceLimit, Extent3d, ShaderType, TextureDimension,
+            TextureFormat,
+        },
+        renderer::RenderDevice,
     },
     shader::ShaderRef,
 };
@@ -21,15 +26,14 @@ pub(crate) struct BuildingSurfacesPlugin;
 impl Plugin for BuildingSurfacesPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "building_surface.wesl");
-        embedded_asset!(app, "building_impostor.wesl");
         app.add_plugins(MaterialPlugin::<BuildingMaterial>::default())
-            .add_plugins(MaterialPlugin::<ImpostorMaterial>::default())
             .add_systems(Startup, prepare_finish)
             .add_systems(
                 PostUpdate,
                 (
                     weather_imported_buildings,
                     (find_finish, project_finish).chain(),
+                    tint_roofs,
                 ),
             );
     }
@@ -181,18 +185,99 @@ impl BuildingShell {
         self.age = age;
         self
     }
+
+    /// What the shader needs to know of one part, packed in its mesh tag. A material for each
+    /// building's shade, age and damage would do too, but the renderer prepares a draw group for
+    /// every material: that took half of each frame.
+    fn tag(self, window: bool) -> u32 {
+        const SET: u32 = 1 << 31;
+        SET | u32::from(self.variation & 15)
+            | u32::from(self.damage.min(3)) << 4
+            | u32::from(self.burning) << 6
+            | u32::from(self.charred) << 7
+            | u32::from(self.age.min(3)) << 8
+            | u32::from(self.occupied) << 10
+            | u32::from(window) << 11
+    }
 }
 
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-pub(crate) struct BuildingWeather {
-    #[uniform(100)]
+/// The kit has hundreds of materials, and a material that cannot share its bindings is drawn, culled and
+/// prepared as a group of its own, in the shadows too. Where the graphics card allows it ("bindless") they
+/// therefore share one set. That works for pictures but not for buffers, so the weather comes as a picture.
+#[derive(Asset, Reflect, Debug, Clone)]
+pub(crate) struct BuildingWeather(Weather);
+
+#[derive(AsBindGroup, Reflect, Debug, Clone)]
+#[data(50, BuildingPlace, binding_array(101))]
+#[bindless(index_table(range(50..52), binding(100)))]
+pub(crate) struct Weather {
     origin: Vec4,
-    #[storage(101, read_only)]
-    clock: Handle<ShaderBuffer>,
-    #[uniform(102)]
-    condition: Vec4,
-    #[uniform(103)]
-    window: f32,
+    /// `SceneMotion::climate`.
+    #[texture(51)]
+    climate: Handle<Image>,
+}
+
+#[derive(Clone, Default, ShaderType)]
+struct BuildingPlace {
+    origin: Vec4,
+}
+
+impl From<&Weather> for BuildingPlace {
+    fn from(weather: &Weather) -> Self {
+        Self { origin: weather.origin }
+    }
+}
+
+/// Bevy asks both halves of an extended material whether the graphics card lets them share, and each answers by the
+/// number of samplers it has itself: `StandardMaterial` has many and `Weather` none, so on a card with few (any card
+/// under DirectX 12) one would share and the other not, which stops the game. The weather therefore goes by the answer
+/// of the standard material.
+fn alone(device: &RenderDevice, force_no_bindless: bool) -> bool {
+    force_no_bindless || !StandardMaterial::bindless_supported(device)
+}
+
+impl AsBindGroup for BuildingWeather {
+    type Data = <Weather as AsBindGroup>::Data;
+    type Param = <Weather as AsBindGroup>::Param;
+
+    fn label() -> &'static str {
+        "building weather"
+    }
+
+    fn bindless_slot_count() -> Option<BindlessSlabResourceLimit> {
+        Weather::bindless_slot_count()
+    }
+
+    fn bindless_supported(device: &RenderDevice) -> bool {
+        !alone(device, false) && Weather::bindless_supported(device)
+    }
+
+    fn bindless_descriptor() -> Option<BindlessDescriptor> {
+        Weather::bindless_descriptor()
+    }
+
+    fn bind_group_data(&self) -> Self::Data {
+        self.0.bind_group_data()
+    }
+
+    fn build_bind_group(
+        &self,
+        layout: &BindGroupLayout,
+        device: &RenderDevice,
+        param: &mut SystemParamItem<'_, '_, Self::Param>,
+        force_no_bindless: bool,
+        output: &mut BindGroupBuilder,
+    ) -> Result<(), AsBindGroupError> {
+        self.0
+            .build_bind_group(layout, device, param, alone(device, force_no_bindless), output)
+    }
+
+    fn bind_group_layout_entries(
+        device: &RenderDevice,
+        force_no_bindless: bool,
+    ) -> Vec<BindGroupLayoutEntry> {
+        Weather::bind_group_layout_entries(device, alone(device, force_no_bindless))
+    }
 }
 
 impl MaterialExtension for BuildingWeather {
@@ -203,30 +288,6 @@ impl MaterialExtension for BuildingWeather {
 
 pub(crate) type BuildingMaterial = ExtendedMaterial<StandardMaterial, BuildingWeather>;
 
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-struct BuildingImpostor {
-    #[uniform(100)]
-    origin: Vec4,
-    #[storage(101, read_only)]
-    clock: Handle<ShaderBuffer>,
-}
-
-impl MaterialExtension for BuildingImpostor {
-    fn vertex_shader() -> ShaderRef {
-        "embedded://flanders_bevy/building_impostor.wesl".into()
-    }
-
-    fn fragment_shader() -> ShaderRef {
-        Self::vertex_shader()
-    }
-
-    fn enable_prepass() -> bool {
-        false
-    }
-}
-
-type ImpostorMaterial = ExtendedMaterial<StandardMaterial, BuildingImpostor>;
-
 pub(crate) fn material(
     mut base: StandardMaterial,
     origin: Vec2,
@@ -235,13 +296,77 @@ pub(crate) fn material(
     base.opaque_render_method = OpaqueRendererMethod::Forward;
     BuildingMaterial {
         base,
-        extension: BuildingWeather {
+        extension: BuildingWeather(Weather {
             origin: origin.extend(0.0).extend(0.0),
-            clock: motion.buffer.clone(),
-            condition: Vec4::ZERO,
-            window: 0.0,
-        },
+            climate: motion.climate.clone(),
+        }),
     }
+}
+
+/// The browser's window glass (buildings.ts `glass`), in its four shades: the only dark blue,
+/// half-metallic, smooth surface of its models. Its glow has no strength in the file, as the
+/// browser sets that by the hour.
+fn is_glass(base: &StandardMaterial) -> bool {
+    let colour = base.base_color.to_linear();
+    (base.metallic - 0.3).abs() < 0.01
+        && (base.perceptual_roughness - 0.2).abs() < 0.01
+        && colour.blue < 0.08
+        && colour.red < colour.green
+        && colour.green < colour.blue
+}
+
+/// Colours the clay tiles in the palette chosen beside the village's flag, as the browser does.
+fn tint_roofs(
+    session: Option<NonSend<crate::session::Session>>,
+    sets: Res<crate::pbr_textures::PhotoSets>,
+    mut changes: MessageReader<AssetEvent<BuildingMaterial>>,
+    mut materials: ResMut<Assets<BuildingMaterial>>,
+    mut new: Local<Vec<AssetId<BuildingMaterial>>>,
+    mut tiles: Local<BTreeMap<AssetId<BuildingMaterial>, LinearRgba>>,
+    mut painted: Local<u8>,
+) {
+    new.extend(changes.read().filter_map(|change| match change {
+        AssetEvent::Added { id } => Some(*id),
+        _ => None,
+    }));
+    let Some(session) = session.filter(|_| sets.names_known()) else {
+        return;
+    };
+    let roof = session.flag().roof;
+    if *painted != roof {
+        *painted = roof;
+        for (id, plain) in tiles.iter() {
+            if let Some(mut material) = materials.get_mut(*id) {
+                material.base.base_color = tiled(*plain, roof);
+            }
+        }
+    }
+    for id in new.drain(..) {
+        let Some(plain) = materials
+            .get(id)
+            .filter(|material| sets.is_roof_tile(id, material))
+            .map(|material| material.base.base_color.to_linear())
+        else {
+            continue;
+        };
+        tiles.insert(id, plain);
+        if roof != 0
+            && let Some(mut material) = materials.get_mut(id)
+        {
+            material.base.base_color = tiled(plain, roof);
+        }
+    }
+}
+
+/// The tiles' `plain` colour in a roof palette.
+fn tiled(plain: LinearRgba, roof: u8) -> Color {
+    let [red, green, blue] = crate::flag::roof_tint(roof);
+    Color::linear_rgba(
+        plain.red * red,
+        plain.green * green,
+        plain.blue * blue,
+        plain.alpha,
+    )
 }
 
 fn weather_imported_buildings(
@@ -258,11 +383,7 @@ fn weather_imported_buildings(
     names: Query<&Name>,
     standard: Res<Assets<StandardMaterial>>,
     mut weathered: ResMut<Assets<BuildingMaterial>>,
-    mut cards: ResMut<Assets<ImpostorMaterial>>,
-    mut impostors: Local<BTreeMap<AssetId<StandardMaterial>, Handle<ImpostorMaterial>>>,
-    mut converted: Local<
-        BTreeMap<(AssetId<StandardMaterial>, BuildingShell, bool), Handle<BuildingMaterial>>,
-    >,
+    mut converted: Local<BTreeMap<AssetId<StandardMaterial>, Handle<BuildingMaterial>>>,
     motion: Res<SceneMotion>,
     scene: Res<WorldScene>,
 ) {
@@ -276,35 +397,6 @@ fn weather_imported_buildings(
         let Some(base) = standard.get(&source.0) else {
             continue;
         };
-        let is_card = std::iter::once(entity)
-            .chain(parents.iter_ancestors(entity))
-            .any(|node| {
-                names
-                    .get(node)
-                    .is_ok_and(|name| name.as_str() == "native-building-impostor")
-            });
-        if is_card {
-            let handle = impostors.entry(source.0.id()).or_insert_with(|| {
-                let mut base = base.clone();
-                base.opaque_render_method = OpaqueRendererMethod::Forward;
-                cards.add(ImpostorMaterial {
-                    base,
-                    extension: BuildingImpostor {
-                        origin: scene.ground().origin().extend(0.0).extend(0.0),
-                        clock: motion.buffer.clone(),
-                    },
-                })
-            });
-            commands
-                .entity(entity)
-                .remove::<MeshMaterial3d<StandardMaterial>>()
-                .insert((
-                    MeshMaterial3d(handle.clone()),
-                    NoFrustumCulling,
-                    bevy::light::NotShadowCaster,
-                ));
-            continue;
-        }
         let window = names
             .get(entity)
             .is_ok_and(|name| name.as_str().starts_with("native-window"))
@@ -312,29 +404,36 @@ fn weather_imported_buildings(
                 names
                     .get(parent.parent())
                     .is_ok_and(|name| name.as_str().starts_with("native-window"))
-            });
-        let handle = converted
-            .entry((source.0.id(), *shell, window))
-            .or_insert_with(|| {
-                let mut building = material(base.clone(), scene.ground().origin(), &motion);
-                building.extension.origin.z = (f32::from(shell.variation % 4) - 1.5) * 0.036;
-                building.extension.origin.w = (f32::from(shell.variation / 4) + 1.0) * 0.027;
-                building.extension.condition = Vec4::new(
-                    f32::from(shell.damage),
-                    shell.burning as u8 as f32,
-                    shell.charred as u8 as f32,
-                    f32::from(shell.age) / 3.0,
-                );
-                building.extension.window = if window {
-                    if shell.occupied { 1.0 } else { 0.14 }
-                } else {
-                    0.0
-                };
-                weathered.add(building)
-            });
+            })
+            || is_glass(base);
+        let handle = converted.entry(source.0.id()).or_insert_with(|| {
+            weathered.add(material(base.clone(), scene.ground().origin(), &motion))
+        });
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert(MeshMaterial3d(handle.clone()));
+            .insert((
+                MeshMaterial3d(handle.clone()),
+                MeshTag::new(shell.tag(window)),
+            ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_holds_all_that_sets_a_building_apart() {
+        let plain = BuildingShell::at(Vec2::new(12.0, -7.5));
+        let worn = plain.occupied(true).condition(2, true, false, 3);
+        let tag = worn.tag(true);
+        // Read as building_surface.wesl does.
+        assert_eq!(tag & 15, u32::from(plain.variation));
+        assert_eq!(((tag >> 4) & 3, (tag >> 8) & 3), (2, 3));
+        assert_eq!(((tag >> 6) & 1, (tag >> 7) & 1), (1, 0));
+        assert_eq!(((tag >> 10) & 1, (tag >> 11) & 1), (1, 1));
+        assert_eq!(tag >> 31, 1);
+        assert_ne!(plain.tag(false), plain.tag(true));
     }
 }

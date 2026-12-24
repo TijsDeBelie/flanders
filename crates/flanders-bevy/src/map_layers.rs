@@ -11,6 +11,7 @@ use bevy::{
 };
 use game_core::radii::{self, FX_FIRE_FULL, FX_FIRE_HALF, FX_SHOOT, FX_YARD_HELP};
 
+use crate::camera::OnScreen as _;
 use crate::{
     camera::Orbit,
     construction::ConstructionMenu,
@@ -49,7 +50,7 @@ impl Plugin for MapLayersPlugin {
                 Update,
                 (
                     (press, map_scope, travel, full_map, crate::region_map::render).chain(),
-                    look, reach, deposit_labels, walking_paths,
+                    look, reach, deposit_labels, clear_deposits, walking_paths, village_border,
                 ),
             );
     }
@@ -87,7 +88,39 @@ struct ReachRings;
 #[derive(Component)]
 struct WalkingPaths;
 #[derive(Component)]
-struct DepositLabel(usize);
+struct VillageBorder;
+/// A deposit's label, and which deposit it stands for now.
+#[derive(Component)]
+struct DepositLabel(usize, Option<u32>);
+
+/// How long the first click on a label waits for the second.
+const ARMED_SECS: f32 = 4.0;
+
+/// The first click on a deposit's label asks, the second clears it off the land.
+fn clear_deposits(
+    time: Res<Time<Real>>,
+    session: Option<NonSendMut<Session>>,
+    labels: Query<(&DepositLabel, &Interaction), Changed<Interaction>>,
+    mut armed: Local<Option<(u32, f32)>>,
+) {
+    let Some(mut session) = session else { return };
+    let now = time.elapsed_secs();
+    for (label, interaction) in &labels {
+        let (Interaction::Pressed, Some(deposit)) = (interaction, label.1) else {
+            continue;
+        };
+        if armed.is_some_and(|(asked, at)| asked == deposit && now - at <= ARMED_SECS) {
+            *armed = None;
+            session.clear_deposit(deposit);
+        } else {
+            *armed = Some((deposit, now));
+            session.tell(
+                "Click the label again to clear this deposit (40 wood, 10 tools).".into(),
+                Tone::Info,
+            );
+        }
+    }
+}
 
 /// The row of buttons, spawned into the minimap card.
 pub(crate) fn buttons(parent: &mut ChildSpawnerCommands) {
@@ -100,13 +133,18 @@ pub(crate) fn buttons(parent: &mut ChildSpawnerCommands) {
             },
         ))
         .with_children(|row| {
-            for (layer, label) in [
-                (Layer::Map, "Map"),
-                (Layer::Reach, "Reach"),
-                (Layer::Deposits, "Deposits"),
+            for (layer, label, tip) in [
+                (Layer::Map, "Map", "The whole country (M)"),
+                (
+                    Layer::Reach,
+                    "Reach",
+                    "Show how far wells and towers reach, and what they leave unprotected (C)",
+                ),
+                (Layer::Deposits, "Deposits", "Show ore and stone deposits (V)"),
             ] {
                 row.spawn((
                     layer,
+                    crate::tooltip::Tip::new(tip),
                     Interaction::None,
                     FocusPolicy::Block,
                     crate::audio::ClickSound,
@@ -140,12 +178,15 @@ fn setup(
     commands.spawn((
         WalkingPaths,
         Mesh3d(meshes.add(path_lines(vec![[0.0; 3]; 2], vec![[0.0; 4]; 2]))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            depth_bias: 25.0,
-            ..default()
-        })),
+        MeshMaterial3d(materials.add(line_material())),
+        Transform::default(),
+        NotShadowCaster,
+        Visibility::Hidden,
+    ));
+    commands.spawn((
+        VillageBorder,
+        Mesh3d(meshes.add(path_lines(vec![[0.0; 3]; 2], vec![[0.0; 4]; 2]))),
+        MeshMaterial3d(materials.add(line_material())),
         Transform::default(),
         NotShadowCaster,
         Visibility::Hidden,
@@ -168,7 +209,10 @@ fn setup(
     ));
     for index in 0..LABELS {
         commands.spawn((
-            DepositLabel(index),
+            DepositLabel(index, None),
+            Interaction::None,
+            FocusPolicy::Block,
+            crate::audio::ClickSound,
             Text::new(""),
             TextFont::from_font_size(12.5),
             TextColor(INK),
@@ -659,10 +703,102 @@ fn reach(
     }
 }
 
+/// The material of `path_lines`. It must have no `depth_bias`: the graphics driver takes one for
+/// triangles only, and the game stops with an error.
+fn line_material() -> StandardMaterial {
+    StandardMaterial {
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    }
+}
+
+/// Lines between pairs of points.
 fn path_lines(positions: Vec<[f32; 3]>, colours: Vec<[f32; 4]>) -> Mesh {
     Mesh::new(PrimitiveTopology::LineList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+}
+
+/// The edge of the land the village holds (border.ts `territoryOutline`): the outline of the
+/// circles `[x, z, radius]` taken together, as pairs of points.
+fn territory_outline(circles: &[[f32; 3]]) -> Vec<Vec2> {
+    const STEP: f32 = 2.4;
+    let held = |own: usize, at: Vec2| {
+        circles.iter().enumerate().any(|(other, &[x, z, radius])| {
+            other != own && at.distance_squared(Vec2::new(x, z)) < radius * radius - 0.01
+        })
+    };
+    let mut line = Vec::new();
+    for (own, &[x, z, radius]) in circles.iter().enumerate() {
+        let steps = ((std::f32::consts::TAU * radius / STEP).ceil() as usize).max(16);
+        let points: Vec<(Vec2, bool)> = (0..steps)
+            .map(|step| {
+                let angle = step as f32 / steps as f32 * std::f32::consts::TAU;
+                let at = Vec2::new(x, z) + Vec2::from_angle(angle) * radius;
+                (at, !held(own, at))
+            })
+            .collect();
+        for (step, &(from, open)) in points.iter().enumerate() {
+            let (to, next_open) = points[(step + 1) % steps];
+            if open && next_open {
+                line.extend([from, to]);
+            }
+        }
+    }
+    line
+}
+
+/// The village's border: a thin line of gold on the ground, as in the browser.
+fn village_border(
+    layers: Res<Layers>,
+    photo: Res<crate::photo::Photo>,
+    close: Res<crate::close_camera::CloseCamera>,
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    border: Single<(&Mesh3d, &mut Visibility), With<VillageBorder>>,
+    mut drawn: Local<Option<(u32, u32, u32)>>,
+) {
+    let (mesh, mut visibility) = border.into_inner();
+    let Some(session) = session
+        .filter(|session| session.is_village() && !layers.map && !photo.on && !close.active())
+    else {
+        visibility.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    let world = session.world();
+    let state = (
+        world.building_count(),
+        world.build_radius(),
+        world.terrain_version(),
+    );
+    if *drawn != Some(state) {
+        let ground = scene.ground();
+        let circles: Vec<[f32; 3]> = world
+            .territory_flat()
+            .chunks_exact(3)
+            .map(|circle| [circle[0], circle[1], circle[2]])
+            .collect();
+        let positions: Vec<[f32; 3]> = territory_outline(&circles)
+            .into_iter()
+            .map(|at| {
+                let at = at - ground.origin();
+                let y = ground.height(at).unwrap_or_default().max(0.0) + 0.5;
+                [at.x, y, at.y]
+            })
+            .collect();
+        if positions.is_empty() {
+            visibility.set_if_neq(Visibility::Hidden);
+            return;
+        }
+        if let Some(mut mesh) = meshes.get_mut(&mesh.0) {
+            let colours = vec![[1.0, 0.65, 0.074, 0.6]; positions.len()];
+            *mesh = path_lines(positions, colours);
+            *drawn = Some(state);
+        }
+    }
+    visibility.set_if_neq(Visibility::Inherited);
 }
 
 fn walking_paths(
@@ -742,7 +878,7 @@ fn deposit_labels(
     ui_scale: Res<UiScale>,
     orbit: Single<&Orbit>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
-    mut labels: Query<(&DepositLabel, &mut Text, &mut Node, &mut Visibility)>,
+    mut labels: Query<(&mut DepositLabel, &mut Text, &mut Node, &mut Visibility)>,
 ) {
     let Some(session) = session.filter(|_| layers.deposits) else {
         if layers.is_changed() {
@@ -758,7 +894,7 @@ fn deposit_labels(
     let ground = scene.ground();
     let (camera, transform) = camera.into_inner();
     let centre = orbit.centre().xz();
-    let mut shown: Vec<(Vec2, String)> = Vec::new();
+    let mut shown: Vec<(Vec2, String, u32)> = Vec::new();
     for (index, deposit) in flat.chunks_exact(5).enumerate() {
         if deposit[4] <= 0.0 {
             continue;
@@ -767,8 +903,8 @@ fn deposit_labels(
         if local.distance(centre) > 210.0 {
             continue;
         }
-        let y = ground.height(local).unwrap_or(0.0) + 3.2;
-        let Ok(screen) = camera.world_to_viewport(transform, Vec3::new(local.x, y, local.y)) else {
+        let y = ground.height_afar(local).unwrap_or(0.0) + 3.2;
+        let Some(screen) = camera.on_screen(transform, Vec3::new(local.x, y, local.y)) else {
             continue;
         };
         let text = deposit_text(
@@ -777,16 +913,19 @@ fn deposit_labels(
             deposit[4],
             asleep.get(index).copied().unwrap_or(0) == 1,
         );
-        shown.push((screen / ui_scale.0, text));
+        shown.push((screen / ui_scale.0, text, index as u32));
         if shown.len() == LABELS {
             break;
         }
     }
-    for (label, mut text, mut node, mut visibility) in &mut labels {
-        let Some((at, words)) = shown.get(label.0) else {
+    for (mut label, mut text, mut node, mut visibility) in &mut labels {
+        let Some((at, words, deposit)) = shown.get(label.0) else {
             *visibility = Visibility::Hidden;
             continue;
         };
+        if label.1 != Some(*deposit) {
+            label.1 = Some(*deposit);
+        }
         *visibility = Visibility::Inherited;
         if text.0 != *words {
             text.0 = words.clone();
@@ -805,7 +944,7 @@ fn deposit_labels(
 
 #[cfg(test)]
 mod tests {
-    use super::deposit_text;
+    use super::{deposit_text, line_material, territory_outline};
 
     #[test]
     fn deposit_labels_read_as_in_the_browser() {
@@ -817,5 +956,21 @@ mod tests {
             deposit_text(0.0, 50.0, 200.0, true),
             "Stone outcrop · dormant, recovering 25%"
         );
+    }
+
+    #[test]
+    fn lines_have_no_depth_bias() {
+        assert_eq!(line_material().depth_bias, 0.0);
+    }
+
+    #[test]
+    fn the_border_leaves_out_what_lies_inside_the_village() {
+        let alone = territory_outline(&[[0.0, 0.0, 10.0]]);
+        assert_eq!(alone.len(), 27 * 2);
+        // A small patch wholly inside adds nothing; one beside it opens the circle where they meet.
+        assert_eq!(territory_outline(&[[0.0, 0.0, 10.0], [2.0, 0.0, 3.0]]), alone);
+        let two = territory_outline(&[[0.0, 0.0, 10.0], [12.0, 0.0, 10.0]]);
+        assert!(two.len() > alone.len() && two.len() < alone.len() * 2);
+        assert!(two.iter().all(|at| at.length() > 9.9));
     }
 }

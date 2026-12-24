@@ -22,6 +22,7 @@ enum MenuAction {
     Settings,
     Graphics,
     Sound,
+    Title,
     Quit,
 }
 
@@ -127,6 +128,7 @@ fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
                         MenuAction::Sound,
                         MenuAction::Update,
                         MenuAction::AutoUpdate,
+                        MenuAction::Title,
                         MenuAction::Quit,
                     ] {
                         panel
@@ -250,10 +252,15 @@ fn press(
                 menu.confirm_new = true;
                 menu.notice = "Your village and its neighbours are kept as an archive beside the save. Press again to found a new village.".into();
             } else {
+                let slot = session.checkpoint_path().map(std::path::Path::to_path_buf);
                 match session.archive_for_new_village() {
                     Ok(archive) => {
                         info!("Archived the village at {}", archive.display());
-                        match restart() {
+                        // The same slot again, now empty: without it the game would open the last played village.
+                        match slot.map_or_else(
+                            || restart().map_err(|error| error.to_string()),
+                            |slot| crate::save_library::spawn_campaign(&slot),
+                        ) {
                             Ok(()) => {
                                 exit.write(AppExit::Success);
                             }
@@ -318,13 +325,19 @@ fn press(
                 sound.set_muted(muted);
             }
         }
+        MenuAction::Title => {
+            // main.rs opens the title once this village is saved and closed.
+            let village = session.as_ref().and_then(|s| s.checkpoint_path().map(std::path::Path::to_path_buf));
+            crate::opening::return_to_title(village);
+            exit.write(AppExit::Success);
+        }
         MenuAction::Quit => {
             exit.write(AppExit::Success);
         }
     }
 }
 
-/// Starts the game again with the same arguments: with the save moved aside, it founds a new village.
+/// Starts the game again with the same arguments.
 fn restart() -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     std::process::Command::new(exe)
@@ -393,6 +406,7 @@ fn update(
                     "on"
                 }
             ),
+            MenuAction::Title => "Save and go to the title".into(),
             MenuAction::Quit => "Save and quit".into(),
         };
         if text.0 != value {

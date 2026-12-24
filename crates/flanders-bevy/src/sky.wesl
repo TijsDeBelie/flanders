@@ -106,7 +106,7 @@ fn from_display(display: vec3<f32>) -> vec3<f32> {
 fn sky(direction: vec3<f32>) -> vec3<f32> {
     let night = light.moon.w;
     let horizon = pow(max(direction.y, 0.0), 0.35);
-    let night_glow = mix(vec3(0.03, 0.045, 0.1), vec3(0.003, 0.006, 0.02), horizon) * night;
+    let night_glow = mix(vec3(0.07, 0.105, 0.21), vec3(0.018, 0.034, 0.085), horizon) * night;
     let dark_blue = vec3(0.0, 0.0003, 0.00075);
     let sun = light.sun.xyz;
     // Optical length through clear air and aerosols. The coefficients encode the browser's turbidity 4.5 and Rayleigh 1.7.

@@ -14,6 +14,7 @@ use game_core::footprint_of;
 
 use crate::{
     construction::ConstructionMenu,
+    placement::{self, BRIDGE, ROAD, RoadPlan, Target},
     scene::{ModelLibrary, WorldScene},
     session::{Session, refusal},
 };
@@ -24,6 +25,13 @@ const OK_RING: [f32; 4] = [0.45, 0.95, 0.5, 0.95];
 const BAD_RING: [f32; 4] = [1.0, 0.3, 0.24, 0.95];
 const BRUSH_RING: [f32; 4] = [0.96, 0.86, 0.55, 0.9];
 const OBSTACLE_RING: [f32; 4] = [1.0, 0.22, 0.16, 0.85];
+const NODE_RING: [f32; 4] = [0.98, 0.93, 0.72, 0.8];
+const REACH_RING: [f32; 4] = [0.96, 0.78, 0.36, 0.7];
+const ROAD_LINE: [f32; 4] = [0.95, 0.87, 0.6, 0.75];
+const ROAD_BAD: [f32; 4] = [1.0, 0.42, 0.3, 0.75];
+const BUILDERS_YARD: u8 = 20;
+/// How far from its hut a forester plants.
+const FORESTER_REACH: f32 = 60.0;
 
 pub struct GhostPlugin;
 
@@ -31,8 +39,10 @@ impl Plugin for GhostPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup)
             .init_resource::<GhostPreview>()
+            .init_resource::<HeldPointer>()
+            .add_systems(First, hold_pointer)
             .add_systems(Update, (preview, update_ghost, paint_ghost_parts).chain())
-            .add_systems(Update, show_wall_group);
+            .add_systems(Update, show_chosen);
     }
 }
 
@@ -40,6 +50,19 @@ impl Plugin for GhostPlugin {
 /// the window, so a headless capture shows the ghost.
 #[derive(Resource, Default)]
 pub(crate) struct GhostPreview(pub Option<u8>);
+
+/// `--pointer X Y`: holds the pointer at that share of the window, so a headless capture shows what
+/// comes up there.
+#[derive(Resource, Default)]
+pub(crate) struct HeldPointer(pub Option<Vec2>);
+
+fn hold_pointer(held: Res<HeldPointer>, mut window: Single<&mut Window>) {
+    let Some(share) = held.0 else { return };
+    let at = share * window.size();
+    if window.cursor_position() != Some(at) {
+        window.set_cursor_position(Some(at));
+    }
+}
 
 fn preview(
     preview: Res<GhostPreview>,
@@ -74,7 +97,7 @@ struct GhostModel(u8);
 struct GhostRings;
 
 #[derive(Component)]
-struct WallGroupRings;
+struct ChosenRings;
 
 #[derive(Component)]
 struct GhostNote;
@@ -112,7 +135,7 @@ fn setup(
         Visibility::Hidden,
     ));
     commands.spawn((
-        WallGroupRings,
+        ChosenRings,
         Mesh3d(meshes.add(ring_mesh(&[(Vec2::ZERO, 1.0, [0.0; 4])], &|_| None))),
         MeshMaterial3d(ring_material),
         NotShadowCaster,
@@ -136,41 +159,94 @@ fn setup(
     ));
 }
 
-fn show_wall_group(
+/// What is marked on the ground as chosen.
+#[derive(PartialEq, Clone, Default)]
+struct Chosen {
+    group: Vec<crate::session::BuildingKey>,
+    building: Option<crate::session::BuildingKey>,
+    ruin: Option<crate::session::RuinKey>,
+    place: Option<Vec2>,
+    planting: Option<Vec2>,
+}
+
+/// Rings round what is chosen: a building with how far it reaches, several buildings, a ruin or
+/// a wild place (main.ts `selRing` and `covRefocus`).
+fn show_chosen(
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     photo: Res<crate::photo::Photo>,
     close: Res<crate::close_camera::CloseCamera>,
     mut meshes: ResMut<Assets<Mesh>>,
-    rings: Single<(&Mesh3d, &mut Visibility), With<WallGroupRings>>,
-    mut drawn: Local<Option<(u64, u32)>>,
+    rings: Single<(&Mesh3d, &mut Visibility), With<ChosenRings>>,
+    mut drawn: Local<Option<(u64, Chosen)>>,
 ) {
     let (mesh, mut visibility) = rings.into_inner();
-    let selection = session.as_ref().and_then(|session| {
-        (session.wall_group_selected() && !photo.on && !close.active())
-            .then(|| session.inspect_building()).flatten().map(|(index, _)| (session, index))
+    let session = session.filter(|_| !photo.on && !close.active());
+    let chosen = session.as_ref().map(|session| Chosen {
+        group: session.group().to_vec(),
+        building: session.selected(),
+        ruin: session.selected_ruin(),
+        place: session.selected_place().map(|place| place.at),
+        planting: session.picking_zone(),
     });
-    let Some((session, index)) = selection else {
+    let (Some(session), Some(chosen)) = (session, chosen.filter(|chosen| *chosen != default()))
+    else {
         visibility.set_if_neq(Visibility::Hidden);
         *drawn = None;
         return;
     };
-    let revision = (session.revision(), index);
-    if *drawn == Some(revision) {
+    let now = (session.revision(), chosen);
+    if drawn.as_ref() == Some(&now) {
         return;
     }
     let ground = scene.ground();
-    let pieces = crate::walls::connected_run(session.world(), index);
-    let outlines: Vec<_> = pieces.iter().map(|piece| {
-        (Vec2::new(piece.x, piece.y) - ground.origin(), 2.0, BRUSH_RING)
-    }).collect();
+    let outlines: Vec<Ring> = chosen_rings(&session, &now.1)
+        .into_iter()
+        .map(|(at, radius, colour)| (at - ground.origin(), radius, colour))
+        .collect();
     if outlines.is_empty() {
         visibility.set_if_neq(Visibility::Hidden);
     } else if let Some(mut mesh) = meshes.get_mut(&mesh.0) {
         *mesh = ring_mesh(&outlines, &|at| ground.height(at));
         visibility.set_if_neq(Visibility::Inherited);
     }
-    *drawn = Some(revision);
+    *drawn = Some(now);
+}
+
+/// The rings of `chosen`, in map coordinates.
+fn chosen_rings(session: &Session, chosen: &Chosen) -> Vec<Ring> {
+    let world = session.world();
+    let flat = world.buildings_flat();
+    let round = |index: u32| {
+        let row = &flat[index as usize * 10..];
+        let radius = game_core::footprint(row[0] as u8, row[1] as u8) + 1.1;
+        (Vec2::new(row[2], row[3]), radius, BRUSH_RING)
+    };
+    let mut rings: Vec<Ring> = Vec::new();
+    if !chosen.group.is_empty() {
+        rings.extend(session.group_indices().into_iter().map(round));
+    } else if let Some((index, tier)) = chosen.building.and_then(|_| session.inspect_building()) {
+        let ring = round(index);
+        rings.push(ring);
+        let kind = flat[index as usize * 10] as u8;
+        for (radius, effect) in crate::reach::radii(world, index, kind, tier) {
+            rings.push((ring.0, radius, crate::reach::colour(effect)));
+        }
+    } else if let Some(key) = chosen.ruin {
+        let ruins = world.ruins_flat();
+        let radius = ruins
+            .chunks_exact(6)
+            .find(|ruin| crate::session::RuinKey::of(ruin) == key)
+            .map(|ruin| ruin[2] + 1.1);
+        rings.extend(radius.map(|radius| (key.at, radius, BRUSH_RING)));
+    } else if let Some(place) = session.selected_place() {
+        let radius = crate::wild_art::PLACE_RADIUS[usize::from(place.kind.min(6))];
+        rings.push((place.at, radius, BRUSH_RING));
+    }
+    if let Some(at) = chosen.planting {
+        rings.push((at, FORESTER_REACH, REACH_RING));
+    }
+    rings
 }
 
 /// One ring on the ground: centre and radius (village coordinates) and its colour. A ring of
@@ -179,6 +255,19 @@ pub(crate) type Ring = (Vec2, f32, [f32; 4]);
 
 /// A flat ribbon for each ring, lifted a little off the ground at every step so it hugs slopes.
 pub(crate) fn ring_mesh(rings: &[Ring], height: &dyn Fn(Vec2) -> Option<f32>) -> Mesh {
+    outline_mesh(rings, &[], height)
+}
+
+/// A flat band along a line on the ground: its points, width and colour.
+type Line = (Vec<Vec2>, f32, [f32; 4]);
+
+/// Whether the ground is levelled under this kind, so its ghost stands at the pad's height
+/// (main.ts `NOPAD` are the kinds that follow the ground).
+fn on_a_pad(kind: u8) -> bool {
+    !matches!(kind, 2 | 21 | 22 | 24 | 32 | 33 | 34 | 37 | 38)
+}
+
+fn outline_mesh(rings: &[Ring], lines: &[Line], height: &dyn Fn(Vec2) -> Option<f32>) -> Mesh {
     const STEPS: usize = 72;
     let mut positions = Vec::new();
     let mut colours = Vec::new();
@@ -218,6 +307,23 @@ pub(crate) fn ring_mesh(rings: &[Ring], height: &dyn Fn(Vec2) -> Option<f32>) ->
             }
         }
     }
+    for (points, width, colour) in lines {
+        let start = positions.len() as u32;
+        for (index, &at) in points.iter().enumerate() {
+            let before = points[index.saturating_sub(1)];
+            let after = points[(index + 1).min(points.len() - 1)];
+            let side = (after - before).normalize_or(Vec2::X).perp() * *width * 0.5;
+            for point in [at - side, at + side] {
+                let y = height(point).or_else(|| height(at)).unwrap_or(0.0) + 0.12;
+                positions.push([point.x, y, point.y]);
+                colours.push(*colour);
+            }
+        }
+        for step in 0..points.len().saturating_sub(1) as u32 {
+            let a = start + step * 2;
+            indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
+        }
+    }
     let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
     Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -233,10 +339,12 @@ pub(crate) fn ring_mesh(rings: &[Ring], height: &dyn Fn(Vec2) -> Option<f32>) ->
 struct Shown {
     cell: IVec2,
     kind: Option<(u8, u8)>,
-    brush: Option<i32>,
-    code: i32,
+    target: Option<Target>,
+    height: Option<i32>,
+    brush: Option<(i32, String, bool)>,
     revision: u64,
     stroke: Option<Vec<i32>>,
+    road: Option<RoadPlan>,
     shape: crate::pen::Shape,
 }
 
@@ -244,7 +352,7 @@ struct Shown {
 fn update_ghost(
     mut commands: Commands,
     session: Option<NonSend<Session>>,
-    window: Single<&Window>,
+    (window, ui_scale): (Single<&Window>, Res<UiScale>),
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     scene: Res<WorldScene>,
     menu: Res<ConstructionMenu>,
@@ -265,7 +373,9 @@ fn update_ghost(
     let (ring_mesh_handle, mut ring_visibility) = rings.into_inner();
     let (mut text, mut node, mut note_visibility) = note.into_inner();
     let placing = session.as_ref().and_then(|session| session.placing());
-    let brush = session.as_ref().and_then(|session| session.brush_radius());
+    let brushing = session
+        .as_ref()
+        .is_some_and(|session| session.brush_radius().is_some());
     let cursor = window.cursor_position();
     let at = cursor.and_then(|cursor| {
         let ray = camera.0.viewport_to_world(camera.1, cursor).ok()?;
@@ -281,7 +391,7 @@ fn update_ghost(
         *shown = None;
         return;
     };
-    if (placing.is_none() && brush.is_none()) || menu.captures_input() {
+    if (placing.is_none() && !brushing) || menu.captures_input() {
         hide(
             &mut commands,
             &models,
@@ -293,7 +403,10 @@ fn update_ghost(
     }
     let cell = (at + 0.5).floor().as_ivec2();
     let world = session.world();
-    let code = placing.map_or(0, |(kind, _)| world.can_place(kind, cell.x, cell.y));
+    let brush = session.brush_radius().map(|radius| {
+        let (text, ok) = session.brush_note(at).unwrap_or_default();
+        (radius, text, ok)
+    });
     // A pen stroke under way: every piece it would lay.
     let free = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     let pen_kind = placing.filter(|(kind, _)| crate::pen::spacing(*kind).is_some());
@@ -303,25 +416,76 @@ fn update_ghost(
             Some(crate::pen::pieces(kind, rotation, &corners, closed))
         })
         .filter(|pieces| !pieces.is_empty());
+    // The road the clicks so far and the pointer would make.
+    let road = placing.filter(|(kind, _)| *kind == ROAD).map(|_| {
+        let (point, joined) = placement::road_point(world, at);
+        let mut corners = pen.path.clone();
+        corners.push(point);
+        placement::road_plan(world, &corners, [pen.joined || corners.len() == 1 && joined, joined])
+    });
+    let target = if stroke.is_some() || road.is_some() {
+        None
+    } else {
+        session.placement(at)
+    };
     let state = Shown {
         cell,
         kind: placing,
-        brush,
-        code,
+        target,
+        height: session.earthwork_height(),
+        brush: brush.clone(),
         revision: session.revision(),
         stroke: stroke.clone(),
+        road: road.clone(),
         shape: pen.shape,
     };
-    node.left = Val::Px(cursor.x + 18.0);
-    node.top = Val::Px(cursor.y + 16.0);
+    node.left = Val::Px(cursor.x / ui_scale.0 + 18.0);
+    node.top = Val::Px(cursor.y / ui_scale.0 + 16.0);
     if shown.as_ref() == Some(&state) {
         return;
     }
     let ground = scene.ground();
     let height = |point: Vec2| ground.height(point);
-    let centre = cell.as_vec2();
     let mut ring_list: Vec<Ring> = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
+    // While a road is drawn, the nodes it can join stand out.
+    if road.is_some() {
+        let origin = ground.origin();
+        ring_list.extend(
+            world
+                .road_nodes_flat()
+                .chunks_exact(4)
+                .map(|node| Vec2::new(node[0], node[1]) - origin)
+                .filter(|node| node.distance(at) < 90.0)
+                .map(|node| (node, 0.8, NODE_RING)),
+        );
+    }
     match placing {
+        Some(_) if let Some(road) = &road => {
+            for (entity, ..) in &models {
+                commands.entity(entity).despawn();
+            }
+            let blocked = road.blocked();
+            ring_list.extend(road.posts.iter().map(|&(post, free)| {
+                (post, 0.7, if free { OK_RING } else { BAD_RING })
+            }));
+            let good = blocked == 0 && road.enough;
+            lines.push((road.line.clone(), 1.1, if good { ROAD_LINE } else { ROAD_BAD }));
+            text.0 = if pen.path.is_empty() {
+                "Click the points of the road. It joins building nodes and other roads; lay it to the castle · Esc cancels"
+                    .into()
+            } else {
+                let mut words = format!("{} points, {} wood", road.posts.len(), road.wood);
+                if !road.enough {
+                    words += " (not enough wood)";
+                }
+                if blocked > 0 {
+                    words += &format!(" · {blocked} of the points cannot be laid");
+                }
+                words + " · double-click or Enter builds, Backspace takes the last point back"
+            };
+            *note_visibility = Visibility::Inherited;
+        }
         Some((kind, _)) if let Some(pieces) = &stroke => {
             for (entity, ..) in &models {
                 commands.entity(entity).despawn();
@@ -349,14 +513,32 @@ fn update_ghost(
             *note_visibility = Visibility::Inherited;
         }
         Some((kind, rotation)) => {
+            let target = target.unwrap_or(Target {
+                cell,
+                rotation,
+                code: -3,
+                replaces: None,
+                crossing: None,
+            });
+            let (cell, code) = (target.cell, target.code);
+            let origin = ground.origin();
+            let centre = cell.as_vec2();
             let ok = code >= 0;
-            ring_list.push((
-                centre,
-                footprint_of(kind, 0).max(0.8),
-                if ok { OK_RING } else { BAD_RING },
-            ));
-            if !ok {
-                let origin = ground.origin();
+            let ring = if ok { OK_RING } else { BAD_RING };
+            if let Some(crossing) = target.crossing {
+                let half = Vec2::from_angle(crossing.angle) * crossing.length * 0.5;
+                let middle = crossing.centre - origin;
+                ring_list.extend([middle - half, middle + half].map(|end| (end, 1.4, ring)));
+            } else if kind != BRIDGE {
+                ring_list.push((centre, footprint_of(kind, 0).max(0.8), ring));
+            }
+            for (radius, effect) in crate::reach::of_kind(kind, 0) {
+                ring_list.push((centre, radius, crate::reach::colour(effect)));
+            }
+            if kind == BUILDERS_YARD {
+                ring_list.push((centre, 70.0, REACH_RING));
+            }
+            if matches!(code, -3 | -17) && target.replaces.is_none() {
                 for mark in world
                     .placement_obstructions(kind, cell.x, cell.y)
                     .chunks_exact(3)
@@ -367,14 +549,43 @@ fn update_ghost(
             if let Some(mut material) = materials.get_mut(&ghost_materials.model) {
                 material.base_color = if ok { OK } else { BAD };
             }
-            let yaw = if matches!(kind, 24 | 38) {
-                0.0
-            } else {
-                f32::from(rotation) * std::f32::consts::FRAC_PI_4
+            let transform = match target.crossing {
+                // A plain deck from bank to bank, as long as the bridge would be.
+                Some(crossing) => {
+                    let half = Vec2::from_angle(crossing.angle) * crossing.length * 0.5;
+                    let middle = crossing.centre - origin;
+                    let bank = |end: Vec2| height(end).unwrap_or(0.0);
+                    let level = (bank(middle - half) + bank(middle + half)) * 0.5;
+                    Transform::from_xyz(middle.x, level + 0.1, middle.y)
+                        .with_rotation(Quat::from_rotation_y(-crossing.angle))
+                        .with_scale(Vec3::new(crossing.length, 1.0, 1.0))
+                }
+                None => {
+                    let yaw = if kind == 24 {
+                        0.0
+                    } else {
+                        f32::from(target.rotation) * std::f32::consts::FRAC_PI_4
+                    };
+                    let on = centre + origin;
+                    let level = if matches!(kind, 23 | 29 | 35 | 41) || on_a_pad(kind) {
+                        world.placement_height(kind, on.x, on.y, target.rotation)
+                    } else {
+                        height(centre).unwrap_or(0.0)
+                    };
+                    Transform::from_xyz(centre.x, level, centre.y)
+                        .with_rotation(Quat::from_rotation_y(yaw))
+                }
             };
-            let position = Vec3::new(centre.x, height(centre).unwrap_or(0.0), centre.y);
-            let transform =
-                Transform::from_translation(position).with_rotation(Quat::from_rotation_y(yaw));
+            if kind == BRIDGE && target.crossing.is_none() {
+                for (entity, ..) in &models {
+                    commands.entity(entity).despawn();
+                }
+                text.0 = refusal(kind, code).into();
+                *note_visibility = Visibility::Inherited;
+                *ring_visibility = Visibility::Hidden;
+                *shown = Some(state);
+                return;
+            }
             let mut current = false;
             for (entity, model, mut model_transform) in &mut models {
                 if model.0 == kind {
@@ -395,13 +606,14 @@ fn update_ghost(
                 );
             }
             text.0 = if ok && pen_kind.is_some() {
-                format!("{}: {}", pen.shape.label(), pen.shape.hint())
-            } else if ok {
-                if matches!(kind, 24 | 38) {
-                    "Click to build".into()
+                let shape = format!("{}: {}", pen.shape.label(), pen.shape.hint());
+                if kind == 24 || placement::is_earthwork(kind) {
+                    format!("{} · {shape}", placement::hint(kind, state.height, &target))
                 } else {
-                    "Click to build · R rotate · Esc cancel".into()
+                    shape
                 }
+            } else if ok {
+                placement::hint(kind, state.height, &target)
             } else {
                 refusal(kind, code).into()
             };
@@ -411,12 +623,15 @@ fn update_ghost(
             for (entity, ..) in &models {
                 commands.entity(entity).despawn();
             }
-            ring_list.push((centre, brush.unwrap_or(1) as f32, BRUSH_RING));
-            *note_visibility = Visibility::Hidden;
+            let (radius, words, ok) = brush.unwrap_or_default();
+            let ring = if ok { BRUSH_RING } else { BAD_RING };
+            ring_list.push((cell.as_vec2(), radius.max(1) as f32, ring));
+            text.0 = words;
+            *note_visibility = Visibility::Inherited;
         }
     }
     if let Some(mut mesh) = meshes.get_mut(&ring_mesh_handle.0) {
-        *mesh = ring_mesh(&ring_list, &height);
+        *mesh = outline_mesh(&ring_list, &lines, &height);
     }
     *ring_visibility = Visibility::Inherited;
     *shown = Some(state);
@@ -443,7 +658,7 @@ fn spawn_model(
     materials: &GhostMaterials,
     meshes: &mut Assets<Mesh>,
 ) {
-    let scene = models.and_then(|models| {
+    let scene = models.filter(|_| kind != BRIDGE).and_then(|models| {
         let prefix = format!("building-{kind}-0-");
         models
             .named_scenes
@@ -462,6 +677,13 @@ fn spawn_model(
     match scene {
         Some(scene) => {
             ghost.insert(WorldAssetRoot(scene));
+        }
+        None if kind == BRIDGE => {
+            ghost.with_child((
+                Mesh3d(meshes.add(Cuboid::new(1.0, 0.3, 3.0))),
+                MeshMaterial3d(materials.model.clone()),
+                NotShadowCaster,
+            ));
         }
         None => {
             let width = footprint_of(kind, 0) * 1.45;

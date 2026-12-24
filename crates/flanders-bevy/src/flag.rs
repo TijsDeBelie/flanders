@@ -33,6 +33,12 @@ pub(crate) const ROOFS: [(&str, [u8; 3]); 8] = [
     ("Sea teal", [52, 112, 120]),
 ];
 
+/// What the clay tiles' colour is multiplied by for a palette (buildings.ts `roofTile`).
+pub(crate) fn roof_tint(roof: u8) -> [f32; 3] {
+    let wanted = ROOFS[usize::from(roof) % ROOFS.len()].1;
+    std::array::from_fn(|channel| f32::from(wanted[channel]) / f32::from(ROOFS[0].1[channel]))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Flag {
     pub(crate) pattern: u8,
@@ -357,6 +363,13 @@ pub(crate) fn paint(flag: Flag, w: usize, h: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terracotta_leaves_the_tiles_as_they_are() {
+        assert_eq!(roof_tint(0), [1.0; 3]);
+        let [red, _, blue] = roof_tint(1);
+        assert!(red < 0.5 && blue > 2.0, "slate blue: {red} {blue}");
+    }
 
     #[test]
     fn a_flag_packs_as_in_the_browser() {

@@ -17,6 +17,7 @@ use bevy::{
 };
 use game_core::World;
 
+use crate::camera::OnScreen as _;
 use crate::{
     camera::Orbit,
     figure::{Crowd, Draw, FillCrowd, Geo, Look, Pose, hat, tool},
@@ -1700,6 +1701,23 @@ fn draw(
         people: &mut crowd.people,
         t: travellers.t,
     };
+    // The wagon a raid is after stands where it was stopped.
+    if let [2.0, x, z, _, _, lost, ..] = world.raid_objective()[..]
+        && lost <= 0.0
+    {
+        let angle = if world.battle_active() {
+            world.battle_angle()
+        } else {
+            world.raid_warning_angle()
+        };
+        let at = Vec2::new(x, z);
+        let y = crate::scene::walk_ground(world, &[], at);
+        let frame = Frame {
+            at: (at - origin).extend(y).xzy(),
+            yaw: -angle - std::f32::consts::FRAC_PI_2,
+        };
+        paint.cart(frame, 1.0, GOODS[10], 0xf2ead8);
+    }
     let mut captions = Vec::new();
     let mut lives: Vec<&Live> = travellers.lives.values().collect();
     lives.sort_by(|a, b| a.text.cmp(&b.text));
@@ -1793,7 +1811,7 @@ fn captions(
     if let (true, Some(camera)) = (near, camera) {
         let (camera, transform) = camera.into_inner();
         for (at, text, robbed) in &travellers.captions {
-            if let Ok(screen) = camera.world_to_viewport(transform, *at) {
+            if let Some(screen) = camera.on_screen(transform, *at) {
                 shown.push((screen / ui_scale.0, text, *robbed));
             }
         }
