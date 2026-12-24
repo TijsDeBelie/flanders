@@ -13,6 +13,7 @@ import { batteryParts } from './battery';
 import { clump, finishFoliage, merge, treeModel, trunk } from './treemodels';
 import { growIvy, type IvyFace } from './ivy';
 import { chamferBox, bevelFor } from './chamfer';
+import { layTexture } from './laytexture';
 import { addSnow, keepSnow, type PatchFn } from './snow';
 import { groundMaterial } from './groundtex';
 import { wallTowers } from './wallgraph';
@@ -20,6 +21,7 @@ import { deckHeight, planSpan } from './spanplan';
 
 // ---------- procedural textures & materials ----------
 const TILE = 2; // one texture repeat covers 2 world units
+const NATIVE_BEVEL = 0.02; // the widest bevel on a box of the native building kit: enough to catch the light, too narrow to round a corner
 function tex(paint: (g: CanvasRenderingContext2D, s: number) => void, s = 256) {
   const c = document.createElement('canvas'); c.width = c.height = s;
   paint(c.getContext('2d', { willReadFrequently: true })!, s);
@@ -121,6 +123,8 @@ function makeMats() {
 const GRIME: Record<string, 'dirt' | 'moss'> = { stone: 'moss', darkstone: 'moss', brick: 'moss', flemish: 'moss', stoneMat: 'moss', wood: 'dirt', darkwood: 'dirt', plaster: 'dirt', timber: 'dirt', mud: 'dirt' };
 const weathered = <T extends Record<string, unknown>>(mats: T): T => { for (const [k, v] of Object.entries(mats)) if (GRIME[k] && v instanceof THREE.Material) v.userData.grime = GRIME[k]; return mats; };
 const M = () => (_m ??= withSnow(weathered(makeMats())));
+/** Gives a texture the name by which the native game finds the photo that takes its place. */
+const named = <T extends THREE.Texture>(name: string, map: T) => { map.name = name; return map; };
 let landmarkMaterials: ReturnType<typeof makeLandmarkMats> | undefined;
 const landmarkMats = () => landmarkMaterials ??= makeLandmarkMats();
 function makeLandmarkMats() {
@@ -144,14 +148,14 @@ function makeLandmarkMats() {
   const fireDoor = M().wood.clone();
   fireDoor.color.set(0xa94e3d);
   return {
-    gravel: relief(gravel, 0xfffff5, 1.8),
-    soil: relief(grainTile([96, 80, 57], (_u, _v, wear, grit) => 0.91 + 0.44 * wear + 0.53 * grit), 0xffffff, 2.0),
+    gravel: relief(named('gravel', gravel), 0xfffff5, 1.8),
+    soil: relief(named('soil', grainTile([96, 80, 57], (_u, _v, wear, grit) => 0.91 + 0.44 * wear + 0.53 * grit)), 0xffffff, 2.0),
     clayBank: relief(grainTile([119, 88, 63], (u, v, wear, grit) =>
       .88 + .31 * wear + .29 * grit + .12 * wave(v * 8 + u * .36)), 0xffffff, 1.55),
     clampEarth: relief(grainTile([76, 63, 48], (u, v, wear, grit) =>
       .88 + .54 * wear + .53 * grit + .036 * wave(u * 7 - v * 3)), 0xffffff, 2.45),
-    limestone: relief(grainTile([157, 145, 122], (u, v, wear, grit) =>
-      .88 + .33 * wear + .25 * grit + .028 * wave(u * 4 + v * 3)), 0xffffff, 1.35),
+    limestone: relief(named('limestone', grainTile([157, 145, 122], (u, v, wear, grit) =>
+      .88 + .33 * wear + .25 * grit + .028 * wave(u * 4 + v * 3))), 0xffffff, 1.35),
     pastureSod: relief(grainTile([101, 111, 66], (u, v, wear, grit) =>
       .88 + .53 * wear + .38 * grit + .029 * wave(u * 5 + v * 7)), 0xffffff, 1.0),
     rawIron: relief(grainTile([99, 73, 59], (u, v, wear, grit) =>
@@ -275,8 +279,12 @@ class B {
   }
   box(w: number, h: number, d: number, mat: THREE.Material, x = 0, y = 0, z = 0, ry = 0) {
     // soft edges on anything big enough to show them (see chamfer.ts); small trim stays a plain box
-    const r = bevelFor(w, h, d), geo = r > 0 ? chamferBox(w, h, d, r, TILE) : new THREE.BoxGeometry(w, h, d);
+    // (the native game is also walked through at eye height, where a wide bevel on a wall reads as a rounded corner: its edges stay sharp)
+    const soft = bevelFor(w, h, d), r = this.nativeParts ? Math.min(NATIVE_BEVEL, soft) : soft;
+    const geo = r > 0 ? chamferBox(w, h, d, r, TILE) : new THREE.BoxGeometry(w, h, d);
     if (!r) uvBox(geo as THREE.BoxGeometry, w, h, d);
+    // (a half-timbered panel is one whole picture, from corner to corner)
+    if (this.nativeParts && mat !== M().timber && !M().canvas.includes(mat as THREE.MeshStandardMaterial)) layTexture(geo, TILE, [w, h, d], [x, y + h / 2, z], mat === M().wood || mat === M().darkwood);
     const m = this.add(new THREE.Mesh(geo, mat), x, y + h / 2, z);
     m.rotation.y = ry;
     if (this.nativeParts) {
@@ -579,6 +587,7 @@ class B {
     for (const side of [-1, 1]) {
       const base = new THREE.BoxGeometry(extent, finish === 'thatch' ? .19 : .085, slope);
       uvBox(base, extent, .14, slope);
+      if (this.nativeParts && side < 0) base.rotateY(Math.PI);   // the rows of the texture run up to the ridge on both sides
       const plane = new THREE.Mesh(base, cover);
       plane.position.set(0, rise / 2, side * run / 2);
       plane.rotation.x = side * angle;
@@ -5826,6 +5835,9 @@ export class BuildingModel {
 
   /** Variation, vertex colours and merging for a freshly built group of parts. */
   private seal(g: THREE.Group, b: B) {
+    // The native game has photographed planks: its doors show them instead of a plain colour.
+    if (this.nativeParts) g.traverse(o => { if (o instanceof THREE.Mesh && o.material === M().door) o.material = M().darkwood; });
+    if (this.nativeParts) dressStone(g, b);
     if (this.variant >= 0) applyVariant(g, this.variant);
     g.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh && m.geometry.attributes.position && !m.geometry.attributes.color) { const n = m.geometry.attributes.position.count; m.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3)); } });
     if (this.baked) {
@@ -5922,6 +5934,26 @@ export class BuildingModel {
   dispose() { for (const slot of this.detached) this.slots.get(slot)?.traverse(o => { (o as THREE.Mesh).geometry?.dispose(); }); this.detached.clear(); }
 }
 
+let blockMaterial: THREE.MeshStandardMaterial | undefined;
+/** Limestone as a whole wall shows it: the native game's photo for it has the joints between the blocks. */
+function blocks() {
+  if (!blockMaterial) {
+    blockMaterial = landmarkMats().limestone.clone();
+    blockMaterial.map = named('ashlar', blockMaterial.map!.clone());
+  }
+  return blockMaterial;
+}
+/** Cut stone in the native game: whole walls show courses of blocks, while sills, arches and blocks modelled one by one show the face of a single stone. */
+function dressStone(g: THREE.Group, b: B) {
+  const { limestone } = landmarkMats(), plain: THREE.Material[] = [M().stoneMat, b.stoneMat, limestone], size = new THREE.Vector3();
+  g.traverse(o => {
+    if (!(o instanceof THREE.Mesh) || !plain.includes(o.material)) return;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    const edges = o.geometry.boundingBox!.getSize(size).multiply(o.scale);
+    const [longest, middle] = [edges.x, edges.y, edges.z].sort((x, y) => y - x);
+    o.material = longest > 1.5 && middle > 0.8 ? blocks() : limestone;
+  });
+}
 export function buildModel(kind: number, tier: number, banner = 0x2f5fa8, seed = 0, opts = 0, flag?: Flag, baked = true, foreign: Flag[] = [], roof = 0, inWall = false, nativeCropRows = false, nativeParts?: BuildingParts) {
   const m = new BuildingModel(kind, tier, banner, seed, flag, baked, foreign, roof, inWall, nativeCropRows, nativeParts);
   m.setOptions(opts);
