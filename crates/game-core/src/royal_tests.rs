@@ -301,3 +301,70 @@ fn the_castle_editor_uses_the_shipped_rules_and_updates_siege_anchors() {
     assert!((gate[3] - cy).abs() < 0.1);
     assert_ne!(city.state_hash(), edited.state_hash());
 }
+
+/// The king's road leads from the west gate of the outer wall to the west gate of the town wall, and no road of the city runs through a wall or up a cliff. (The gates of a ring used
+/// to come back in the order they stand in it: the road then ran from the west straight through the castle to the south-east gate, and the siege looked for its gates there too.)
+#[test]
+fn no_road_of_the_royal_city_runs_through_a_wall_or_up_a_cliff() {
+    let (cx, cy) = terrain::ROYAL_CITY;
+    for seed in [7u64, 4242, 24718116680949] {
+        let w = World::new_royal_city(seed);
+        for stage in [3, 4] { let g = w.royal_front(stage); assert!(g[2] < cx - 190.0 && (g[3] - cy).abs() < 70.0, "seed {seed}: the gate of stage {stage} stands in the west: {g:?}"); }
+        let walls: Vec<&Building> = w.buildings.iter().filter(|b| b.kind == WALL).collect();
+        let mut ramp = 0;
+        for r in &w.roads {
+            let [ax, ay, ah, bx, by, bh] = *r;
+            let l = (bx - ax).hypot(by - ay);
+            if l < 0.1 || (ax - cx).hypot(ay - cy) > royal::R_OUTER + 20.0 { continue; }
+            for k in 0..=4 {
+                let t = k as f32 / 4.0; let (x, y) = (ax + (bx - ax) * t, ay + (by - ay) * t);
+                let near = walls.iter().map(|b| (b.x - x).hypot(b.y - y)).fold(f32::MAX, f32::min);
+                assert!(near > 2.4, "seed {seed}: the road at ({:.0}, {:.0}) runs through a wall", x - cx, y - cy);
+            }
+            let hill = (ax - cx).hypot(ay - cy).min((bx - cx).hypot(by - cy));
+            assert!((ah - bh).abs() / l < 0.6, "seed {seed}: the road at ({:.0}, {:.0}) climbs {:.1} in {l:.1}", ax - cx, ay - cy, ah - bh);
+            if hill < 113.0 && (ah - bh).abs() > 0.2 { ramp += 1; assert!((ax - cx).abs() < 2.0 && ay > cy, "seed {seed}: the only way up the castle hill is its ramp"); }
+        }
+        assert!(ramp > 3, "seed {seed}: the ramp climbs the hill");
+    }
+}
+
+/// No ring of the city has a hole in it: nobody gets from inside a ring to outside it but through a gate. (A tower two pieces from a gate's own tower used to leave the stretch
+/// between them open: each piece joined the tower beside it and its neighbour on the far side.)
+#[test]
+fn the_rings_of_the_royal_city_are_closed() {
+    const CELL: f32 = 0.75; const SIDE: usize = 760;
+    let (cx, cy) = terrain::ROYAL_CITY;
+    for seed in [7u64, 24718116680949] {
+        let w = World::new_royal_city(seed);
+        let (segs, doors) = w.wall_lines();
+        let mut solid = vec![false; SIDE * SIDE];
+        let at = |i: usize| (i as f32 - SIDE as f32 / 2.0) * CELL;
+        let mut mark = |ax: f32, ay: f32, bx: f32, by: f32, r: f32| {
+            let cell = |v: f32| ((v / CELL + SIDE as f32 / 2.0).round().max(0.0) as usize).min(SIDE - 1);
+            for i in cell(ax.min(bx) - r)..=cell(ax.max(bx) + r) { for j in cell(ay.min(by) - r)..=cell(ay.max(by) + r) {
+                let (dx, dy) = (bx - ax, by - ay); let t = (((at(i) - ax) * dx + (at(j) - ay) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
+                if (at(i) - ax - dx * t).hypot(at(j) - ay - dy * t) <= r { solid[i * SIDE + j] = true; }
+            } }
+        };
+        for s in &segs { mark(s.ax - cx, s.ay - cy, s.bx - cx, s.by - cy, s.r); }
+        for d in &doors { let h = wallnet::GATE_HALF; mark(d.x - cx - d.ux * h, d.y - cy - d.uy * h, d.x - cx + d.ux * h, d.y - cy + d.uy * h, 1.3); }
+        for ring in [royal::R_CASTLE_IN, royal::R_CASTLE_OUT, royal::R_INNER, royal::R_OUTER] {
+            let mut seen = vec![false; SIDE * SIDE];
+            let start = ((ring - 8.0) / CELL + SIDE as f32 / 2.0) as usize * SIDE + SIDE / 2;
+            let mut todo = vec![start]; seen[start] = true;
+            while let Some(c) = todo.pop() {
+                let (i, j) = (c / SIDE, c % SIDE); let r = at(i).hypot(at(j));
+                assert!(r < ring + 9.0, "seed {seed}: the ring at {ring} is open near ({:.0}, {:.0})", at(i), at(j));
+                if r < ring - 10.0 { continue; }
+                for n in [c - 1, c + 1, c - SIDE, c + SIDE] { if !seen[n] && !solid[n] { seen[n] = true; todo.push(n); } }
+            }
+        }
+        // and the king's road comes right up to the town's west gate, on both sides
+        let g = w.royal_front(4); let l = (g[2] - cx).hypot(g[3] - cy); let (ux, uy) = ((g[2] - cx) / l, (g[3] - cy) / l);
+        for side in [-1.0f32, 1.0] {
+            let (x, y) = (g[2] + ux * 7.0 * side, g[3] + uy * 7.0 * side);
+            assert!(w.buildings.iter().any(|b| b.kind == ROAD && (b.x - x).hypot(b.y - y) < 4.0), "seed {seed}: no road at the west gate, side {side}");
+        }
+    }
+}

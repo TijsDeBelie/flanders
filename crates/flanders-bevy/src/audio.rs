@@ -1,7 +1,7 @@
 #![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
 //! Procedural sound, as in the browser (web/src/audio.ts and soundscape.ts): no audio files. Every effect is synthesised at start-up from
 //! tones and filtered noise and played through Bevy's audio. The ambient beds (wind, water, rain, the village hum and fire) loop, and their
-//! volumes follow what the camera hears. F11 mutes; `[` and `]` with Alt change the volume.
+//! volumes follow what the camera hears. Shift+F11 mutes; `[` and `]` with Alt change the volume.
 
 use std::{f32::consts::TAU, path::PathBuf, sync::Arc};
 
@@ -860,7 +860,9 @@ fn keys(keyboard: Res<ButtonInput<KeyCode>>, sound: Option<ResMut<Sound>>) {
     let Some(mut sound) = sound else { return };
     let alt = keyboard.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     let mut changed = false;
-    if keyboard.just_pressed(KeyCode::F11) {
+    if keyboard.just_pressed(KeyCode::F11)
+        && keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+    {
         sound.muted = !sound.muted;
         changed = true;
     }
@@ -876,10 +878,10 @@ fn keys(keyboard: Res<ButtonInput<KeyCode>>, sound: Option<ResMut<Sound>>) {
     if changed {
         sound.save();
         let text = if sound.muted {
-            "Sound off (F11)".to_string()
+            "Sound off (Shift+F11)".to_string()
         } else {
             format!(
-                "Sound {:.0}% (F11 mutes, Alt+[ and Alt+] set the volume)",
+                "Sound {:.0}% (Shift+F11 mutes, Alt+[ and Alt+] set the volume)",
                 sound.volume * 100.0
             )
         };

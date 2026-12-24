@@ -29,7 +29,7 @@ impl Plugin for DoorMotionPlugin {
 }
 
 #[derive(Component)]
-struct Hinge {
+pub(crate) struct Hinge {
     rest: Quat,
     angle: f32,
     until: f32,

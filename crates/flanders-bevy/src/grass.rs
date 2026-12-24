@@ -44,7 +44,28 @@ pub(crate) struct Clearance {
 
 impl Clearance {
     pub(crate) fn new(world: &World) -> Self {
+        let mut clearance = Self::of_neighbour(world, false);
+        // The ground of the abbeys, ruins and camps that have been found.
+        for place in world.neutrals_flat().chunks_exact(4) {
+            let Some(radius) = crate::wild_art::PLACE_RADIUS.get(place[0] as usize) else {
+                continue;
+            };
+            let centre = Vec2::new(place[1], place[2]);
+            clearance.add(Mask {
+                a: centre,
+                b: centre,
+                radius: radius * 0.85,
+            });
+        }
+        clearance
+    }
+
+    /// The houses and roads of any village; for trees also what it has felled or burnt.
+    pub(crate) fn of_neighbour(world: &World, for_trees: bool) -> Self {
         let mut clearance = Self::default();
+        if for_trees {
+            clearance.add_felled(world);
+        }
         for (index, building) in world.buildings_flat().chunks_exact(10).enumerate() {
             let kind = world
                 .planned_kind(index as u32)
@@ -68,18 +89,6 @@ impl Clearance {
                 radius: radius + 0.6,
             });
         }
-        // The ground of the abbeys, ruins and camps that have been found.
-        for place in world.neutrals_flat().chunks_exact(4) {
-            let Some(radius) = crate::wild_art::PLACE_RADIUS.get(place[0] as usize) else {
-                continue;
-            };
-            let centre = Vec2::new(place[1], place[2]);
-            clearance.add(Mask {
-                a: centre,
-                b: centre,
-                radius: radius * 0.85,
-            });
-        }
         for road in world.roads_flat().chunks_exact(6) {
             clearance.add(Mask {
                 a: Vec2::new(road[0], road[1]),
@@ -100,18 +109,22 @@ impl Clearance {
         }
     }
 
-    pub(crate) fn for_trees(world: &World) -> Self {
-        let mut masks = Self::new(world);
+    fn add_felled(&mut self, world: &World) {
         for clearings in [world.felled_flat(), world.scorch_flat()] {
             for disc in clearings.chunks_exact(3) {
                 let centre = Vec2::new(disc[0], disc[1]);
-                masks.add(Mask {
+                self.add(Mask {
                     a: centre,
                     b: centre,
                     radius: disc[2],
                 });
             }
         }
+    }
+
+    pub(crate) fn for_trees(world: &World) -> Self {
+        let mut masks = Self::new(world);
+        masks.add_felled(world);
         for place in world.neutrals_flat().chunks_exact(4) {
             let Some(radius) = crate::wild_art::PLACE_RADIUS.get(place[0] as usize) else {
                 continue;
@@ -198,7 +211,7 @@ struct GrassPatch {
     quality: Option<crate::graphics::Quality>,
     entity: Option<Entity>,
     live_clearance: Option<Clearance>,
-    landscape: Option<(u32, u32)>,
+    landscape: Option<(u32, u32, u32)>,
     gallery: Option<(Vec2, Vec2)>,
 }
 
@@ -215,7 +228,10 @@ fn draw_grass(
     mut materials: ResMut<Assets<GrassMaterial>>,
     motion: Res<atmosphere::SceneMotion>,
     trails: Res<GrassTrails>,
-    gallery: Option<Res<crate::landmarks::LandmarkShot>>,
+    (gallery, others): (
+        Option<Res<crate::landmarks::LandmarkShot>>,
+        Res<crate::scene::lands::OtherClearings>,
+    ),
 ) {
     if graphics.software {
         return;
@@ -240,7 +256,7 @@ fn draw_grass(
     let gallery = gallery.as_ref().map(|view| view.grass_patch());
     let landscape = session.as_ref().map(|session| {
         let world = session.world();
-        (world.terrain_version(), world.building_count())
+        (world.terrain_version(), world.building_count(), others.version)
     });
     if !scene.is_changed()
         && patch.quality == Some(quality)
@@ -265,7 +281,7 @@ fn draw_grass(
         .live_clearance
         .as_ref()
         .unwrap_or_else(|| scene.clearance());
-    let mesh = grass_mesh(&scene, focus, masks, quality, gallery);
+    let mesh = grass_mesh(&scene, focus, (masks, &others), quality, gallery);
     if mesh.count_vertices() == 0 {
         if let Some(entity) = patch.entity.take() {
             commands.entity(entity).despawn();
@@ -292,7 +308,7 @@ fn draw_grass(
 fn grass_mesh(
     scene: &WorldScene,
     focus: Vec2,
-    masks: &Clearance,
+    (masks, others): (&Clearance, &crate::scene::lands::OtherClearings),
     quality: crate::graphics::Quality,
     gallery: Option<(Vec2, Vec2)>,
 ) -> Mesh {
@@ -337,6 +353,7 @@ fn grass_mesh(
                 continue;
             };
             if masks.blocked(point)
+                || others.bars_grass(point)
                 || gallery.is_some_and(|(centre, radii)| {
                     ((local - centre) / radii).length_squared() < 1.0
                 })

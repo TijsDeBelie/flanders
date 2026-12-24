@@ -48,7 +48,8 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [x] Expose manorial dues, bishop decisions, and building and upgrading fief holdings.
 - [x] Muster a service army from a lord's summons, preserve its march through a save, and return the surviving soldiers after their term.
 - [x] Order peace between a pair of the player's AI vassals when they are at war. The two orders travel by herald and each peace takes effect on arrival.
-- [x] Open a read-only snapshot of an AI neighbour or the royal city. Right-click a settlement on the realm map, or choose Inspect village from a neighbour's diplomacy panel. The snapshot opens in a separate window.
+- [x] Show the AI neighbours and the royal city in the player's own world, where the camera can fly to them. This replaces the read-only snapshot in a separate window.
+- [x] Compare every browser feature with the native game again (2026-12-24, branch `claude/browser-parity`): wall fittings, garrisons, roadside things, tunnel portals, battle remains, worn paths, the arrow to raiders, right-click orders for armies, the neighbours' opinions and flags, help between allies, the battle's closing line and the release notes were added. [The parity list](NATIVE-PARITY.md) has the result and what is still open.
 - [ ] Add browser multiplayer interoperability and the live automation bridge.
 - [ ] Recheck fresh campaign defaults, migration and the complete feature matrix.
 
@@ -62,7 +63,6 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - Opened the native realm map on Linux, selected a neighbouring village and the Royal city, and confirmed that both buttons opened their corresponding panels. Switched to the local Village map from the same overlay.
 - Loaded a saved 30 fps setting and selected 60 fps in the native Display panel. The new value was written to the profile. The native update-loop tests exercise both target intervals. GPU performance on a Windows laptop remains unverified.
 - Tested a feudal service army from the summons through save and reload, marching, arrival, and return after its term. Tested that arbitration queues both orders together and that both vassals observe peace when their heralds arrive.
-- Right-clicked an AI village on the Linux realm map and opened its snapshot in a second game window. The single-frame viewer test checks that the snapshot restores the observed village's state hash.
 
 | Scenario | Tick | Matching state hash |
 | --- | ---: | ---: |

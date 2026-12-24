@@ -110,6 +110,8 @@ struct Named {
 struct Boss {
     name: String,
     names: Vec<String>,
+    gold: i64,
+    iron: i64,
 }
 
 /// The names the texts need: decisions, units and bosses, from the same data as the browser.
@@ -145,6 +147,61 @@ impl Texts {
             boss.names.get(pick).map_or("Someone", String::as_str),
             boss.name
         )
+    }
+
+    /// The boss part of a battle report: kind, name, fell, in his lair (bosses.ts `reportBoss`).
+    fn report_boss(report: &[i32]) -> Option<(i64, i64, bool, bool)> {
+        let at = report.len().checked_sub(6).filter(|_| report.len() >= 20)?;
+        (report[at] >= 1).then(|| {
+            (
+                report[at].into(),
+                report[at + 1].into(),
+                report[at + 2] > 0,
+                report[at + 3] > 0,
+            )
+        })
+    }
+
+    /// How a battle at home ended: the lines, and whether each is also announced
+    /// (main.ts `onLocalReport`).
+    fn battle(&self, report: &[i32]) -> Vec<(String, Tone, bool)> {
+        use Tone::*;
+        let &[_, won, tag, _, dead, lost, ..] = report else {
+            return Vec::new();
+        };
+        let won = won != 0;
+        let mut lines = Vec::new();
+        if let Some((kind, name, fell, lair)) = Self::report_boss(report) {
+            let title = self.boss_title(kind, name);
+            let prize = usize::try_from(kind - 1)
+                .ok()
+                .and_then(|k| self.bosses.get(k))
+                .map_or(String::new(), |b| format!(" +{} gold, +{} iron.", b.gold, b.iron));
+            let text = match (fell, lair) {
+                (true, true) => format!("{title}, is dead and his lair is cleared!{prize}"),
+                (true, false) => format!("{title}, has fallen!{prize}"),
+                (false, true) => format!("{title}, held his lair: your army was beaten back."),
+                (false, false) if won => {
+                    format!("The raiders were beaten back, but {title}, still lives.")
+                }
+                (false, false) => format!("{title}, ravaged the village."),
+            };
+            let good = fell || (won && !lair);
+            lines.push((text, if good { Good } else { Bad }, true));
+            if lair {
+                return lines;
+            }
+        }
+        let who = if tag == 0 { "The bandits" } else { "The invaders" };
+        lines.push(if won {
+            (format!("{who} were driven off. {dead} defenders fell."), Good, false)
+        } else {
+            (format!("{who} plundered the village. {lost} buildings were lost."), Bad, false)
+        });
+        if tag != 0 && !won {
+            lines.push(("Your village was sacked!".into(), Bad, true));
+        }
+        lines
     }
 
     /// The text and tone of one core event `[kind, a, b, _]`.
@@ -728,6 +785,8 @@ pub struct News {
     fresh: Vec<Entry>,
     revision: u64,
     cues: Vec<Tone>,
+    /// The last battle report that was told (-1: none yet); not known before the first look.
+    battle: Option<i32>,
 }
 
 const CHRONICLE_LENGTH: usize = 120;
@@ -740,6 +799,7 @@ impl Default for News {
             fresh: Vec::new(),
             revision: 0,
             cues: Vec::new(),
+            battle: None,
         }
     }
 }
@@ -752,6 +812,19 @@ impl News {
                 .texts
                 .event(event[0].into(), event[1].into(), event[2].into());
             self.push(text, tone, event[3].max(0) as u64, announce);
+        }
+    }
+
+    /// Tells how a battle ended, once. The report a village was loaded with is an old one, and
+    /// raiders who were paid off won nothing and lost nothing.
+    pub fn record_battle(&mut self, report: &[i32], bought: bool, tick: u64) {
+        let number = report.first().copied().unwrap_or(-1);
+        let new = self.battle.is_some_and(|told| number > told);
+        self.battle = Some(number);
+        if new && !bought {
+            for (text, tone, announce) in self.texts.battle(report) {
+                self.push(text, tone, tick, announce);
+            }
         }
     }
 
@@ -913,6 +986,36 @@ mod tests {
             "1 villein bought his freedom at the manor court."
         );
         assert_eq!(texts.event(99, 0, 0).0, "Something happened.");
+        let report = |won: i32, tag: i32, boss: [i32; 4]| {
+            let mut report = vec![4, won, tag, 0, 3, 2];
+            report.extend([0; 18]);
+            report.extend(boss);
+            report.extend([0, 0]);
+            report
+        };
+        let told = |report: &[i32]| -> Vec<String> {
+            texts.battle(report).into_iter().map(|line| line.0).collect()
+        };
+        assert_eq!(told(&report(1, 0, [0; 4])), ["The bandits were driven off. 3 defenders fell."]);
+        assert_eq!(
+            told(&report(0, 9, [0; 4])),
+            ["The invaders plundered the village. 2 buildings were lost.", "Your village was sacked!"]
+        );
+        let fell = told(&report(1, 0, [1, 0, 1, 0]));
+        assert!(fell[0].contains("has fallen! +") && fell.len() == 2, "{fell:?}");
+        assert_eq!(told(&report(0, 0, [1, 0, 0, 1])).len(), 1, "a lair is not our village");
+        assert!(told(&[]).is_empty());
+        let mut news = News::default();
+        news.record_battle(&report(1, 0, [0; 4]), false, 10);
+        assert!(news.chronicle.is_empty(), "the report it was loaded with");
+        let mut next = report(1, 0, [0; 4]);
+        next[0] = 5;
+        news.record_battle(&next, false, 20);
+        news.record_battle(&next, false, 21);
+        assert_eq!(news.chronicle.len(), 1);
+        next[0] = 6;
+        news.record_battle(&next, true, 30);
+        assert_eq!(news.chronicle.len(), 1, "paid off");
         assert!(texts.event(10, 0, 0).0.starts_with("A new "));
     }
 

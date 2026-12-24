@@ -57,9 +57,22 @@ const BUTTON: Color = Color::srgb_u8(67, 55, 39);
 const ACTIVE: Color = Color::srgb_u8(100, 79, 45);
 const PAPER: Color = Color::srgb_u8(239, 228, 200);
 const PAPER_EDGE: Color = Color::srgb_u8(205, 185, 141);
-const PAPER_INK: Color = Color::srgb_u8(56, 40, 26);
+pub(crate) const PAPER_INK: Color = Color::srgb_u8(56, 40, 26);
 const BAD_INK: Color = Color::srgb_u8(176, 62, 46);
 const GOLD: Color = Color::srgb_u8(217, 181, 106);
+/// Whether the pointer is on the Upgrade button: the ground then shows the bigger building.
+#[derive(Resource, Default)]
+pub(crate) struct UpgradePointed(pub bool);
+
+fn point_at_upgrade(buttons: Query<(&Action, &Interaction)>, mut pointed: ResMut<UpgradePointed>) {
+    let on = buttons
+        .iter()
+        .any(|(action, on)| matches!(action, Action::Upgrade) && *on != Interaction::None);
+    if pointed.0 != on {
+        pointed.0 = on;
+    }
+}
+
 pub(crate) const RESOURCES: [&str; 17] = [
     "Wood",
     "Planks",
@@ -184,7 +197,7 @@ pub(crate) struct ConstructionMenu {
 struct MapContext {
     anchor: Vec2,
     title: String,
-    actions: Vec<(&'static str, Action)>,
+    actions: Vec<(String, Action)>,
 }
 
 impl ConstructionMenu {
@@ -262,9 +275,15 @@ impl ConstructionMenu {
         at: Vec2,
         ray: Ray3d,
         origin: Vec2,
+        army: Option<u32>,
     ) {
+        if let Some(army) = army {
+            self.open_army_context(session, anchor, army);
+            return;
+        }
         session.select_building(at + origin, ray, origin);
         let mut actions = vec![("Look here", Action::LookAt(at))];
+        let mut marches = Vec::new();
         let title = if let Some((index, tier)) = session.inspect_building()
             && let Some(kind) = session.world().planned_kind(index)
         {
@@ -300,13 +319,47 @@ impl ConstructionMenu {
             actions.push(("Rebuild", Action::Rebuild));
             "Ruins".to_string()
         } else {
+            let rival = session.rival_at(at + origin);
+            if let Some(index) = rival {
+                actions.push(("March on this village…", Action::OpenNeighbour(index)));
+            }
             actions.push(("Build here…", Action::Pane(Pane::Build)));
+            marches = army_menu::home_armies(session.world());
             if session.world().army().iter().any(|&count| count > 0) {
                 actions.push(("Muster everyone", Action::Army(ArmyAction::Form)));
             }
-            "The land".to_string()
+            rival.map_or("The land".to_string(), |index| {
+                format!("{}'s village", session.rivals()[index].name)
+            })
         };
+        let actions = actions
+            .into_iter()
+            .map(|(name, action)| (name.to_string(), action))
+            .chain(marches.into_iter().map(|army| {
+                let name = format!("March Army {army} here");
+                (name, Action::MarchHere { army, at: at + origin })
+            }))
+            .collect();
         self.map_context = Some(MapContext { anchor, title, actions });
+        self.map_context_revision += 1;
+    }
+
+    /// What a right click on one of the armies offers (main.ts `openContext`).
+    fn open_army_context(&mut self, session: &mut Session, anchor: Vec2, army: u32) {
+        self.select_armies(session, &[army], false, false);
+        let paces = session.army_units(army).map_or(0, |units| crate::session::pace_parts(units).len());
+        let mut actions = vec![
+            ("Halt (G)".to_string(), Action::Army(ArmyAction::Halt)),
+            ("Send home (B)".to_string(), Action::Army(ArmyAction::Recall)),
+            ("Split in two".to_string(), Action::Army(ArmyAction::Split)),
+        ];
+        if paces > 1 {
+            actions.push(("Split by pace (T)".to_string(), Action::Army(ArmyAction::SplitPace)));
+        }
+        actions.push(("Merge with nearest (J)".to_string(), Action::Army(ArmyAction::Merge)));
+        let enter = Action::Place(wild_page::PlaceOrder::Enter(army));
+        actions.push(("Enter the place here".to_string(), enter));
+        self.map_context = Some(MapContext { anchor, title: format!("Army {army}"), actions });
         self.map_context_revision += 1;
     }
 
@@ -442,6 +495,11 @@ impl StartPanel {
             "place",
             "crown",
             "march",
+            "notes",
+            "army-menu",
+            "village-menu",
+            "ally",
+            "night",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -504,6 +562,36 @@ fn open_start_panel(
     if panel == 40 {
         menu.guide.choose(realm_guide::CROWN_CHAPTER);
         menu.show(Pane::Realm, &mut session);
+        return;
+    }
+    if panel == 46 {
+        // The showcase village in the middle of the night.
+        session.showcase_village(scene.ground().origin());
+        session.let_pass(300);
+        crate::atmosphere::set_photo_phase(Some(0.97));
+        return;
+    }
+    if panel == 42 {
+        settings.show_notes();
+        return;
+    }
+    if (43..=45).contains(&panel) {
+        // The right-click menus of an army and of a neighbour's village, and the Embassy with an ally.
+        let Some((army, hall)) = session.preview_ally() else { return };
+        let at = hall - scene.ground().origin();
+        let anchor = Vec2::new(420.0, 260.0);
+        match panel {
+            43 => menu.open_army_context(&mut session, anchor, army),
+            44 => menu.open_map_context(
+                &mut session,
+                anchor,
+                at,
+                Ray3d::new(Vec3::new(at.x, 200.0, at.y), Dir3::NEG_Y),
+                scene.ground().origin(),
+                None,
+            ),
+            _ => menu.show(Pane::Embassy, &mut session),
+        }
         return;
     }
     if panel == 39 {
@@ -610,6 +698,8 @@ fn open_start_panel(
                 let names: Vec<&str> = missing.iter().map(|&k| menu.name(k)).collect();
                 warn!("The showcase village has no {}", names.join(", "));
             }
+            // a road grows into the ground for a while before it can be seen
+            session.let_pass(300);
             let at = hall + Vec2::new(0.0, crate::showcase::LINEUP);
             commands.insert_resource(crate::session::Lineup(true, Some(at)));
             if let Some(camera) = camera {
@@ -761,6 +851,8 @@ impl Plugin for ConstructionPlugin {
             map_context_revision: 0,
         })
         .init_resource::<StartPanel>()
+        .init_resource::<UpgradePointed>()
+        .add_systems(Update, point_at_upgrade)
         .insert_resource(village_choices::Definitions::load())
         .add_systems(Startup, (layout, map_context_layout, topbar::spawn_rings))
         .add_systems(Update, realm_guide::update_domain)
@@ -854,8 +946,8 @@ fn map_context_view(
             TextFont::from_font_size(16.0),
             TextColor(INK),
         ));
-        for &(name, action) in &context.actions {
-            button(panel, name.to_string(), action);
+        for (name, action) in &context.actions {
+            button(panel, name.clone(), *action);
         }
     });
 }
@@ -887,6 +979,10 @@ enum Action {
     Playback(u8),
     Home,
     LookAt(Vec2),
+    /// Chooses this army and sends it to a place on the map (the right-click menu).
+    MarchHere { army: u32, at: Vec2 },
+    /// Opens a neighbour's page in the Embassy.
+    OpenNeighbour(usize),
     Category(u8),
     Select(u8),
     Paint(u8),
@@ -978,6 +1074,8 @@ enum Action {
     NeighboursToggle,
     Neighbour(NeighbourAction),
     Siege(SiegeOrder),
+    /// Flies to the royal city.
+    VisitCity,
     Pane(Pane),
     /// Fold a sheet of the Village pane (true: only open it, and show the pane).
     Section(ledger::Section, bool),
@@ -1152,6 +1250,41 @@ fn button_marked(
     if let Some(tip) = tip {
         button.insert(crate::tooltip::Tip::new(tip));
     }
+}
+
+/// A city's flag with its name under it.
+fn flag_button(
+    parent: &mut ChildSpawnerCommands,
+    picture: Handle<Image>,
+    name: String,
+    chosen: bool,
+    action: Action,
+) {
+    parent.spawn((
+        Node {
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: Val::Px(3.0),
+            padding: UiRect::all(Val::Px(5.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            ..default()
+        },
+        Interaction::None,
+        FocusPolicy::Block,
+        BorderColor::all(if chosen { PAPER_INK } else { PAPER_EDGE }),
+        BackgroundColor(PAPER),
+        action,
+        ledger::PaperStyle,
+        crate::audio::ClickSound,
+        children![
+            (
+                ImageNode::new(picture),
+                Node { width: Val::Px(66.0), height: Val::Px(42.0), ..default() },
+            ),
+            (Text::new(name), TextFont::from_font_size(13.0), TextColor(PAPER_INK)),
+        ],
+    ));
 }
 
 const BUILDING_ICONS: usize = 52;
@@ -2264,14 +2397,33 @@ fn input(
                 menu.guide.answer_crown(session, *demand, *option)
             }
             Some(Action::RealmSetting) => menu.guide.toggle_setting(),
+            Some(Action::VisitCity) => {
+                if let (Some(city), Some(camera)) = (session.royal_city(), camera.as_mut()) {
+                    crate::map_layers::visit_city(city, &scene, camera);
+                }
+            }
+            Some(Action::Neighbour(NeighbourAction::Visit)) => {
+                if let (Some(rival), Some(camera)) =
+                    (session.rivals().get(menu.neighbours.selected()), camera.as_mut())
+                {
+                    let ground = scene.ground();
+                    let at = Vec2::from(rival.origin()) - ground.origin();
+                    camera.visit(at, crate::map_layers::NEIGHBOUR_VIEW, ground);
+                }
+            }
             Some(Action::Siege(order)) => {
                 let army = menu.army.selected;
                 menu.guide.siege(session, *order, army)
             }
             Some(Action::Army(order)) => menu.army.apply(session, *order),
+            Some(Action::MarchHere { army, at }) => {
+                menu.select_armies(session, &[*army], false, false);
+                menu.order_march(session, *at);
+            }
+            Some(Action::OpenNeighbour(index)) => menu.open_neighbour(*index, session),
             Some(Action::Neighbour(order)) => {
-                let army = menu.army.selected;
-                menu.neighbours.apply(session, *order, army)
+                let armies: Vec<u32> = menu.army.selection().collect();
+                menu.neighbours.apply(session, *order, &armies)
             }
             // market.rs answers these.
             Some(Action::Buy { .. } | Action::VisitMarket) | None => (),

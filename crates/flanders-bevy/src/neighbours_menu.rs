@@ -18,6 +18,10 @@ pub(super) struct NeighboursMenu {
 }
 
 impl NeighboursMenu {
+    pub(super) fn selected(&self) -> usize {
+        self.selected
+    }
+
     pub(super) fn select(&mut self, index: usize) {
         self.selected = index;
         self.notice.clear();
@@ -36,7 +40,7 @@ impl NeighboursMenu {
         &mut self,
         session: &mut Session,
         order: NeighbourAction,
-        army: Option<u32>,
+        armies: &[u32],
     ) {
         let count = session.neighbours().len();
         let result = match order {
@@ -47,6 +51,10 @@ impl NeighboursMenu {
                     (self.selected + 1) % count
                 };
                 self.notice.clear();
+                return;
+            }
+            NeighbourAction::Pick(index) => {
+                self.select(index);
                 return;
             }
             NeighbourAction::ToggleGift => {
@@ -64,8 +72,12 @@ impl NeighboursMenu {
                 },
             ),
             NeighbourAction::Feudal(order) => session.feudal_order(self.selected, order),
-            NeighbourAction::Inspect => session.inspect_neighbour(self.selected),
-            NeighbourAction::Attack => session.attack_neighbour(army, self.selected),
+            // construction.rs flies there
+            NeighbourAction::Visit => return,
+            NeighbourAction::Attack => session.march_on_neighbour(armies, self.selected, false),
+            NeighbourAction::Help => session.march_on_neighbour(armies, self.selected, true),
+            NeighbourAction::CallHome => session.part_with_guests(self.selected, true),
+            NeighbourAction::SendHome => session.part_with_guests(self.selected, false),
         };
         self.notice = result.unwrap_or_else(|refusal| refusal);
     }
@@ -74,18 +86,35 @@ impl NeighboursMenu {
 #[derive(Clone, Copy)]
 pub(crate) enum NeighbourAction {
     Next,
+    /// The neighbour at this place in the list.
+    Pick(usize),
     ToggleGift,
     Send(Errand),
     Goods(u8, i32),
     Feudal(FeudalOrder),
-    Inspect,
+    Visit,
     Attack,
+    /// The selected armies go and stand with an ally.
+    Help,
+    /// Our soldiers come home from an ally.
+    CallHome,
+    /// An ally's soldiers go home from us.
+    SendHome,
 }
 
 #[derive(Component)]
 pub(super) struct NeighboursPanel;
 #[derive(Component)]
 pub(super) struct NeighboursStatus;
+/// The flags of the other cities, each a button that chooses it.
+#[derive(Component)]
+pub(super) struct Halls;
+/// How the chosen neighbour thinks of us, and why.
+#[derive(Component)]
+pub(super) struct FeelingsText;
+/// The orders for an ally's soldiers and ours; shown for an ally.
+#[derive(Component)]
+pub(super) struct AllyButtons;
 #[derive(Component)]
 pub(super) struct GiftLabel;
 #[derive(Component)]
@@ -113,16 +142,51 @@ pub(super) fn layout(commands: &mut Commands) {
         .spawn((NeighboursPanel, super::ledger::pane_bundle()))
         .with_children(|panel| {
             panel.spawn((
+                Halls,
+                Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(8.0),
+                    row_gap: Val::Px(6.0),
+                    ..default()
+                },
+            ));
+            panel.spawn((
                 NeighboursStatus,
                 Text::new(""),
                 TextFont::from_font_size(15.0),
                 TextColor(PAPER_INK),
             ));
+            panel.spawn((
+                FeelingsText,
+                Text::new(""),
+                TextFont::from_font_size(14.0),
+                TextColor(PAPER_INK),
+            ));
+            panel
+                .spawn((
+                    AllyButtons,
+                    Node {
+                        display: Display::None,
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: Val::Px(5.0),
+                        row_gap: Val::Px(4.0),
+                        ..default()
+                    },
+                ))
+                .with_children(|row| {
+                    for (title, order) in [
+                        ("Send selected armies to help", NeighbourAction::Help),
+                        ("Call my soldiers home", NeighbourAction::CallHome),
+                        ("Send their soldiers home", NeighbourAction::SendHome),
+                    ] {
+                        button(row, title.into(), Action::Neighbour(order));
+                    }
+                });
             row(
                 panel,
                 &[
                     ("Next neighbour".into(), NeighbourAction::Next),
-                    ("Inspect village".into(), NeighbourAction::Inspect),
+                    ("Go to village".into(), NeighbourAction::Visit),
                     (
                         "Envoy (20 gold)".into(),
                         NeighbourAction::Send(Errand::Envoy),
@@ -185,6 +249,87 @@ pub(super) fn layout(commands: &mut Commands) {
         });
 }
 
+/// Why a village feels the way it does, in the core's order (main.ts `OPINION_NAMES`).
+fn reason(kind: i32) -> &'static str {
+    match kind {
+        0 => "Old feelings and other dealings",
+        1 => "Gifts and envoys",
+        2 => "Honest trade",
+        3 => "Married into your house",
+        4 => "Attacked you",
+        5 => "Defied you",
+        6 => "You defied them",
+        7 => "Made war on you without defiance",
+        8 => "Made war on others without defiance",
+        9 => "At war",
+        10 => "Their honour",
+        11 => "Fealty",
+        23 => "You kept their runaway villeins",
+        24 => "Kin",
+        25 => "Failed to protect you",
+        26 => "Seized your fief",
+        27 => "Excommunicated",
+        28 => "Attacked your house",
+        _ => "Other dealings",
+    }
+}
+
+fn relation_word(relation: i32) -> &'static str {
+    match relation {
+        80.. => "devoted",
+        50.. => "friendly",
+        20.. => "warm",
+        -19.. => "neutral",
+        -49.. => "cool",
+        -79.. => "hostile",
+        _ => "sworn enemies",
+    }
+}
+
+fn honour_word(honour: i32) -> &'static str {
+    match honour {
+        75.. => "renowned",
+        55.. => "honourable",
+        45.. => "of fair name",
+        25.. => "doubted",
+        _ => "faithless",
+    }
+}
+
+/// How the chosen neighbour and we think of each other (ui.ts `setPeers`).
+fn feelings_text(n: &crate::campaign::NeighbourView) -> String {
+    let f = &n.feelings;
+    let why = if f.why.is_empty() {
+        "No dealings yet.".to_string()
+    } else {
+        f.why
+            .iter()
+            .map(|&[kind, value, days]| {
+                let left = if days > 0 { format!(" ({days} d)") } else { String::new() };
+                format!("{} {value:+}{left}", reason(kind))
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    let mut text = format!(
+        "{}: {} ({}) · honour {} ({}) · your honour {}\nWhy: {why}",
+        n.name,
+        relation_word(f.relation),
+        f.relation,
+        f.honour,
+        honour_word(f.honour),
+        f.my_honour,
+    );
+    if !f.lawful && !n.standing.at_war {
+        text.push_str(&format!(
+            "\nNo defiance in force: declaring war on {} now is war without defiance (honour -25, \
+             and others think less of you). Defy them first and wait a day.",
+            n.name
+        ));
+    }
+    text
+}
+
 type ViewState = (u64, bool, usize, bool, String);
 
 #[allow(clippy::too_many_arguments)]
@@ -197,7 +342,12 @@ pub(super) fn update(
         Query<&mut Text, With<NeighboursStatus>>,
         Query<&mut Text, With<GiftLabel>>,
         Query<&mut Text, With<FeudalText>>,
+        Query<&mut Text, With<FeelingsText>>,
     )>,
+    ally_row: Option<Single<&mut Node, (With<AllyButtons>, Without<NeighboursPanel>)>>,
+    halls: Option<Single<Entity, With<Halls>>>,
+    mut images: ResMut<Assets<Image>>,
+    mut shown_halls: Local<Vec<(String, crate::flag::Flag, bool)>>,
     feudal_buttons: Option<Single<Entity, With<FeudalButtons>>>,
     mut previous: Local<Option<ViewState>>,
     mut shown_letters: Local<Vec<FeudalAction>>,
@@ -264,6 +414,36 @@ pub(super) fn update(
         });
         *shown_letters = letters;
     }
+    let chosen = neighbours.get(selected);
+    if let Ok(mut text) = texts.p3().single_mut() {
+        text.0 = chosen.map(feelings_text).unwrap_or_default();
+    }
+    if let Some(mut row) = ally_row {
+        row.display = if session.is_ally(selected) { Display::Flex } else { Display::None };
+    }
+    let flown: Vec<_> = neighbours
+        .iter()
+        .enumerate()
+        .map(|(index, n)| (n.name.to_string(), n.flag, index == selected))
+        .collect();
+    if let Some(halls) = halls
+        && *shown_halls != flown
+    {
+        commands.entity(*halls).despawn_related::<Children>();
+        commands.entity(*halls).with_children(|row| {
+            for (index, (name, flag, chosen)) in flown.iter().enumerate() {
+                let picture = images.add(crate::flag::image(*flag, 132, 84));
+                super::flag_button(
+                    row,
+                    picture,
+                    name.clone(),
+                    *chosen,
+                    Action::Neighbour(NeighbourAction::Pick(index)),
+                );
+            }
+        });
+        *shown_halls = flown;
+    }
     if let Ok(mut gift) = texts.p1().single_mut() {
         gift.0 = if menu.gift {
             "Caravans go as gifts: they ask nothing and warm relations.".into()
@@ -303,14 +483,15 @@ pub(super) fn update(
                 ties.push("trade pact");
             }
             format!(
-                "{} {}  {:.0} m road | {} buildings, {} people, {} soldiers | relations {}{}",
+                "{} {}  {:.0} m road | {} building{}, {} people, {} soldiers | relations {}{}",
                 if index == selected { "›" } else { "  " },
                 n.name,
                 n.road,
                 n.buildings,
+                if n.buildings == 1 { "" } else { "s" },
                 n.people,
                 n.soldiers,
-                s.relation,
+                n.feelings.relation,
                 if ties.is_empty() {
                     String::new()
                 } else {
@@ -325,4 +506,44 @@ pub(super) fn update(
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::campaign::{Feelings, NeighbourView, Standing};
+
+    #[test]
+    fn a_neighbour_says_what_it_thinks_and_why() {
+        let mut view = NeighbourView {
+            name: "Damme",
+            road: 600.0,
+            buildings: 12,
+            people: 40,
+            soldiers: 5,
+            standing: Standing {
+                relation: 20,
+                married: false,
+                trade: true,
+                peace: false,
+                alliance: false,
+                at_war: false,
+            },
+            feelings: Feelings {
+                relation: 22,
+                honour: 60,
+                my_honour: 50,
+                why: vec![[1, 16, 12], [2, 4, 0], [10, 2, 0]],
+                lawful: false,
+            },
+            flag: crate::flag::DEFAULT,
+        };
+        let text = feelings_text(&view);
+        assert!(text.starts_with("Damme: warm (22) · honour 60 (honourable) · your honour 50\nWhy: Gifts and envoys +16 (12 d) · Honest trade +4 · Their honour +2\n"), "{text}");
+        assert!(text.contains("war without defiance"));
+        view.feelings.lawful = true;
+        view.feelings.why.clear();
+        assert!(feelings_text(&view).ends_with("Why: No dealings yet."));
+        assert_eq!([80, 50, 20, 0, -20, -50, -80].map(relation_word), ["devoted", "friendly", "warm", "neutral", "cool", "hostile", "sworn enemies"]);
+    }
 }

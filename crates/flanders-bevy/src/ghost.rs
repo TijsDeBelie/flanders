@@ -27,6 +27,9 @@ const BRUSH_RING: [f32; 4] = [0.96, 0.86, 0.55, 0.9];
 const OBSTACLE_RING: [f32; 4] = [1.0, 0.22, 0.16, 0.85];
 const NODE_RING: [f32; 4] = [0.98, 0.93, 0.72, 0.8];
 const REACH_RING: [f32; 4] = [0.96, 0.78, 0.36, 0.7];
+const JOIN_RING: [f32; 4] = [1.0, 0.88, 0.54, 0.94];
+const GROW_RING: [f32; 4] = [0.62, 1.0, 0.69, 0.94];
+const NO_ROOM_RING: [f32; 4] = [1.0, 0.54, 0.35, 0.94];
 const ROAD_LINE: [f32; 4] = [0.95, 0.87, 0.6, 0.75];
 const ROAD_BAD: [f32; 4] = [1.0, 0.42, 0.3, 0.75];
 const BUILDERS_YARD: u8 = 20;
@@ -167,6 +170,8 @@ struct Chosen {
     ruin: Option<crate::session::RuinKey>,
     place: Option<Vec2>,
     planting: Option<Vec2>,
+    /// The pointer is on the Upgrade button.
+    upgrading: bool,
 }
 
 /// Rings round what is chosen: a building with how far it reaches, several buildings, a ruin or
@@ -176,6 +181,7 @@ fn show_chosen(
     scene: Res<WorldScene>,
     photo: Res<crate::photo::Photo>,
     close: Res<crate::close_camera::CloseCamera>,
+    upgrade: Res<crate::construction::UpgradePointed>,
     mut meshes: ResMut<Assets<Mesh>>,
     rings: Single<(&Mesh3d, &mut Visibility), With<ChosenRings>>,
     mut drawn: Local<Option<(u64, Chosen)>>,
@@ -188,6 +194,7 @@ fn show_chosen(
         ruin: session.selected_ruin(),
         place: session.selected_place().map(|place| place.at),
         planting: session.picking_zone(),
+        upgrading: upgrade.0,
     });
     let (Some(session), Some(chosen)) = (session, chosen.filter(|chosen| *chosen != default()))
     else {
@@ -211,6 +218,62 @@ fn show_chosen(
         visibility.set_if_neq(Visibility::Inherited);
     }
     *drawn = Some(now);
+}
+
+/// The outline of the bigger building while the pointer is on the Upgrade button: green when
+/// there is room, else with the neighbours in the way marked red (main.ts `showUpgradeOutline`).
+fn grown(session: &Session) -> Vec<Ring> {
+    let Some((index, tier)) = session.inspect_building() else {
+        return Vec::new();
+    };
+    let world = session.world();
+    let flat = world.buildings_flat();
+    let ring = |index: u32, tier: Option<u8>, colour| {
+        let row = &flat[index as usize * 10..];
+        let radius = game_core::footprint(row[0] as u8, tier.unwrap_or(row[1] as u8)) + 1.1;
+        (Vec2::new(row[2], row[3]), radius, colour)
+    };
+    let kind = flat[index as usize * 10] as u8;
+    let bigger = tier < game_core::max_tier(kind)
+        && game_core::footprint(kind, tier + 1) > game_core::footprint(kind, tier) + 0.01;
+    if !bigger {
+        return Vec::new();
+    }
+    let blockers = world.upgrade_blockers(index);
+    let colour = if blockers.is_empty() { GROW_RING } else { NO_ROOM_RING };
+    let mut rings = vec![ring(index, Some(tier + 1), colour)];
+    rings.extend(blockers.into_iter().map(|other| ring(other, None, OBSTACLE_RING)));
+    rings
+}
+
+/// The road anchors a new building would get (render/anchorghost.ts): each of its nodes, the road
+/// it would join there, and the door that a stub of road leads from. Scene coordinates.
+fn anchors(
+    world: &game_core::World,
+    kind: u8,
+    cell: IVec2,
+    rotation: u8,
+) -> Vec<(Vec2, Option<Vec2>, Option<Vec2>)> {
+    let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+    let at = cell.as_vec2();
+    let place = at + origin;
+    let flat = world.node_preview(kind, 0, place.x, place.y, rotation & 7);
+    let nodes: Vec<Vec2> =
+        flat.chunks_exact(2).map(|node| Vec2::new(node[0], node[1]) - origin).collect();
+    let door = (nodes.len() == 1 && kind != 23).then(|| {
+        let door = game_core::doors::door_info(kind, 0);
+        let turn = Vec2::from_angle(-f32::from(rotation & 7) * std::f32::consts::FRAC_PI_4);
+        at + turn.rotate(Vec2::new(door[0], door[1]))
+    });
+    nodes
+        .into_iter()
+        .map(|node| {
+            let near = node.round().as_ivec2();
+            let snap = world.road_snap(near.x, near.y);
+            let joins = (snap.len() == 4).then(|| Vec2::new(snap[0], snap[1]));
+            (node, joins, door.filter(|door| door.distance(node) > 0.3))
+        })
+        .collect()
 }
 
 /// The rings of `chosen`, in map coordinates.
@@ -245,6 +308,9 @@ fn chosen_rings(session: &Session, chosen: &Chosen) -> Vec<Ring> {
     }
     if let Some(at) = chosen.planting {
         rings.push((at, FORESTER_REACH, REACH_RING));
+    }
+    if chosen.upgrading {
+        rings.extend(grown(session));
     }
     rings
 }
@@ -534,6 +600,14 @@ fn update_ghost(
             }
             for (radius, effect) in crate::reach::of_kind(kind, 0) {
                 ring_list.push((centre, radius, crate::reach::colour(effect)));
+            }
+            let nodes = target.crossing.is_none().then(|| anchors(world, kind, cell, target.rotation));
+            for (node, joins, door) in nodes.into_iter().flatten() {
+                ring_list.push((node, 0.78, [ring[0], ring[1], ring[2], 0.94]));
+                ring_list.extend(joins.map(|at| (at, 1.32, JOIN_RING)));
+                if let Some(door) = door {
+                    lines.push((vec![door, node], 0.34, ring));
+                }
             }
             if kind == BUILDERS_YARD {
                 ring_list.push((centre, 70.0, REACH_RING));

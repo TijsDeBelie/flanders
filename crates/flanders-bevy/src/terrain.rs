@@ -12,6 +12,9 @@ use crate::{
     water::{Channel, ChannelSurface},
 };
 
+#[path = "land.rs"]
+pub(crate) mod land;
+
 const STEP: f32 = 2.5;
 const GRID: usize = 385;
 const TILE: usize = 32;
@@ -19,6 +22,8 @@ const DISTANT_STEP: f32 = 4.0 * STEP;
 const DISTANT_INNER: usize = 4 * TILE;
 /// How far from the village the view may go: within the far ground on every side.
 pub(crate) const REACH: f32 = 1700.0;
+/// As far as anything on the map stands from the player's hall, the royal city's last wall included.
+pub(crate) const FARTHEST: f32 = 3200.0;
 const DISTANT_END: usize = DISTANT_INNER + (GRID - 1) / 4;
 pub const RADIUS: f32 = (GRID - 1) as f32 * STEP * 0.5;
 
@@ -28,6 +33,8 @@ pub(crate) struct WaterTiles {
     material: Handle<crate::water::WaterMaterial>,
     entities: HashMap<(usize, usize), Entity>,
     channels: Vec<Channel>,
+    /// The water dug by neighbours that reaches into the player's fine ground.
+    beside: Vec<Channel>,
     basins: ChannelSurface,
     channel_entity: Option<Entity>,
 }
@@ -45,7 +52,14 @@ pub struct Ground {
     /// Where buildings stand: `[x, z, radius]` in world coordinates. The near-camera relief
     /// is faded out under and around them, so a wall never stands over a dip in its pad.
     pads: Vec<[f32; 3]>,
-    far: Option<Arc<FarGround>>,
+    far: Vec<Arc<FarGround>>,
+    /// The fine ground of the villages beyond this one, by its cell (see land.rs).
+    fine: HashMap<IVec2, Arc<land::Fine>>,
+    /// Where those villages stand on the map: a point nearer to one of them is not the player's.
+    others: Vec<Vec2>,
+    other_pads: Vec<[f32; 3]>,
+    /// How far east of the player's hall there is ground, once the royal city stands there.
+    east: Option<f32>,
 }
 
 /// The heights of the coarse ground around the detailed part.
@@ -131,7 +145,11 @@ impl Ground {
             rivers: natural.iter().map(|sample| sample[1]).collect(),
             channels: world.channel_surfaces().collect(),
             pads: building_pads(world),
-            far: None,
+            far: Vec::new(),
+            fine: HashMap::new(),
+            others: Vec::new(),
+            other_pads: Vec::new(),
+            east: None,
         }
     }
 
@@ -165,33 +183,17 @@ impl Ground {
     ) {
         let surface = crate::water::Surface::new(GRID, &self.rivers);
         let hole = DISTANT_INNER..DISTANT_END;
+        let (first, _) = land::coarse_cells();
         for (x, z) in Self::positions().filter(|(x, z)| !hole.contains(x) || !hole.contains(z)) {
-            commands.spawn((
-                Mesh3d(meshes.add(self.tile_mesh((x, z), 1, Some(inner)))),
-                MeshMaterial3d(ground.clone()),
-                bevy::light::NotShadowCaster,
-                Transform::IDENTITY,
-            ));
-            if let Some(mesh) = surface.tile(
-                self.corner - self.origin,
-                self.step,
-                &self.heights,
-                x..x + TILE,
-                z..z + TILE,
-                None,
-            ) {
-                commands.spawn((
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(water.clone()),
-                    bevy::light::NotShadowCaster,
-                    Transform::IDENTITY,
-                ));
-            }
+            let key = first + IVec2::new((x / TILE) as i32, (z / TILE) as i32);
+            self.spawn_coarse((x, z), key, Some(inner), &surface, commands, meshes, &ground, &water);
         }
     }
 
     pub(crate) fn grass_sample(&self, point: Vec2) -> Option<(f32, Vec3)> {
-        let height = self.height(point)?;
+        let Some(height) = self.height(point) else {
+            return self.grass_beside(point);
+        };
         let cell = ((point + self.origin - self.corner) / STEP)
             .round()
             .as_uvec2();
@@ -214,32 +216,39 @@ impl Ground {
 
     /// The ground's height at `point`, also on the far ground around the detailed part.
     pub(crate) fn height_afar(&self, point: Vec2) -> Option<f32> {
-        self.height(point).or_else(|| {
-            let far = self.far.as_ref()?;
-            Self::height_on(&far.heights, (point + self.origin - far.corner) / DISTANT_STEP)
-        })
+        self.height(point)
+            .or_else(|| self.height_beside(point))
+            .or_else(|| {
+                self.far.iter().find_map(|far| {
+                    Self::height_on(&far.heights, (point + self.origin - far.corner) / DISTANT_STEP)
+                })
+            })
     }
 
     /// Lets `height_afar` and `pick` go on over the ground drawn around this one.
     pub(crate) fn continue_on(&mut self, distant: &Self) {
-        self.far = Some(Arc::new(FarGround {
+        self.far.push(Arc::new(FarGround {
             corner: distant.corner,
             heights: distant.heights.clone(),
         }));
     }
 
     fn height_on(heights: &[f32], grid: Vec2) -> Option<f32> {
-        if grid.min_element() < 0.0 || grid.max_element() >= (GRID - 1) as f32 {
+        Self::height_in(heights, GRID, grid)
+    }
+
+    fn height_in(heights: &[f32], side: usize, grid: Vec2) -> Option<f32> {
+        if grid.min_element() < 0.0 || grid.max_element() >= (side - 1) as f32 {
             return None;
         }
         let cell = grid.floor();
         let delta = grid - cell;
-        let i = cell.y as usize * GRID + cell.x as usize;
+        let i = cell.y as usize * side + cell.x as usize;
         let (a, b, c, d) = (
             heights[i],
             heights[i + 1],
-            heights[i + GRID],
-            heights[i + GRID + 1],
+            heights[i + side],
+            heights[i + side + 1],
         );
         if follows_falling_diagonal(a, c, b, d) {
             return Some(if delta.x >= delta.y {
@@ -302,12 +311,16 @@ impl Ground {
         let size = end - start + UVec2::ONE;
         let patch = world.terrain_region(point.x, point.y, size.x, size.y, STEP);
         self.pads = building_pads(world);
+        self.pads.extend(&self.other_pads);
         let mut height_changed = false;
         for (row, heights) in patch.chunks_exact(size.x as usize).enumerate() {
             let offset = (start.y as usize + row) * GRID + start.x as usize;
-            let cells = &mut self.heights[offset..offset + size.x as usize];
-            height_changed |= cells != heights;
-            cells.copy_from_slice(heights);
+            for (i, &height) in (offset..).zip(heights) {
+                if self.heights[i] != height && !self.belongs_to_other(i) {
+                    self.heights[i] = height;
+                    height_changed = true;
+                }
+            }
         }
         // Normals and slope colors also depend on adjacent height samples.
         let first = start.saturating_sub(UVec2::ONE);
@@ -318,6 +331,9 @@ impl Ground {
         for z in first.y as usize..=last.y as usize {
             for x in first.x as usize..=last.x as usize {
                 let i = z * GRID + x;
+                if self.belongs_to_other(i) {
+                    continue;
+                }
                 let point = self.corner + Vec2::new(x as f32, z as f32) * STEP;
                 self.colors[i] = palette.color(
                     point,
@@ -330,6 +346,46 @@ impl Ground {
             }
         }
         Some((first, last, height_changed))
+    }
+
+    /// Whether this sample of the fine ground lies nearer to another village.
+    fn belongs_to_other(&self, index: usize) -> bool {
+        if self.others.is_empty() {
+            return false;
+        }
+        let at = self.corner + Vec2::new((index % GRID) as f32, (index / GRID) as f32) * STEP;
+        let own = at.distance_squared(self.origin);
+        self.others.iter().any(|other| at.distance_squared(*other) < own)
+    }
+
+    /// Takes over what the villages round this one have made of their land; the samples of the
+    /// fine ground that changed.
+    fn take_land(&mut self, land: &mut land::LandChanges) -> Option<(UVec2, UVec2)> {
+        if let Some(horizon) = land.horizon.as_ref() {
+            self.continue_on(horizon);
+        }
+        self.fine.extend(land.take_cells());
+        if !land.centres.is_empty() {
+            self.others = std::mem::take(&mut land.centres);
+            let own = self.pads.len() - self.other_pads.len();
+            self.pads.truncate(own);
+            self.other_pads = std::mem::take(&mut land.pads);
+            self.pads.extend(&self.other_pads);
+        }
+        let mut changed: Option<(UVec2, UVec2)> = None;
+        for part in land.adopted.drain(..) {
+            for (index, height, color) in part.points {
+                if self.heights[index] == height && self.colors[index] == color {
+                    continue;
+                }
+                self.heights[index] = height;
+                self.colors[index] = color;
+                let at = UVec2::new((index % GRID) as u32, (index / GRID) as u32);
+                changed = Some(changed.map_or((at, at), |(low, high)| (low.min(at), high.max(at))));
+            }
+            debug_assert!(part.first.cmple(part.last).all());
+        }
+        changed
     }
 
     pub fn spawn_water(
@@ -351,6 +407,7 @@ impl Ground {
             material,
             entities: HashMap::new(),
             channels,
+            beside: Vec::new(),
             basins,
             channel_entity: None,
         };
@@ -764,7 +821,11 @@ mod tests {
             rivers: Vec::new(),
             channels: Vec::new(),
             pads: Vec::new(),
-            far: None,
+            far: Vec::new(),
+            fine: HashMap::new(),
+            others: Vec::new(),
+            other_pads: Vec::new(),
+            east: None,
         };
         let samples = |mesh: Mesh| {
             let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -798,7 +859,11 @@ mod tests {
             rivers: Vec::new(),
             channels: Vec::new(),
             pads: Vec::new(),
-            far: None,
+            far: Vec::new(),
+            fine: HashMap::new(),
+            others: Vec::new(),
+            other_pads: Vec::new(),
+            east: None,
         };
         let inner = patch(STEP, Vec2::ZERO, 4.0);
         let outer = patch(
@@ -845,6 +910,10 @@ mod tests {
 }
 
 impl WaterTiles {
+    pub(crate) fn material_ref(&self) -> &Handle<crate::water::WaterMaterial> {
+        &self.material
+    }
+
     pub(crate) fn shore_field(&self, ground: &Ground) -> (Vec<u8>, Vec4) {
         let data = self
             .surface
@@ -953,21 +1022,55 @@ pub(crate) fn refresh_foundations(
     mut tiles: Query<(&mut Mesh3d, &mut TileLod)>,
     mut water: ResMut<WaterTiles>,
     mut height_changes: MessageWriter<GroundHeightChange>,
+    mut land: ResMut<land::LandChanges>,
+    grounds: Query<&MeshMaterial3d<GroundMaterial>>,
 ) {
     let Some(mut session) = session else { return };
-    let Some((lower, upper)) = session.take_foundation() else {
+    let foundation = session.take_foundation();
+    if foundation.is_none() && !land.is_changed() {
         return;
-    };
-    let ground = scene.ground_mut();
-    let updated = ground.refresh_foundation(session.world(), lower, upper);
-    let height_changed = updated.is_some_and(|(_, _, changed)| changed);
-    if height_changed || updated.is_none() {
-        height_changes.write(GroundHeightChange {
-            lower: lower + ground.origin(),
-            upper: upper + ground.origin(),
-        });
     }
-    let channels: Vec<_> = session.world().channel_surfaces().collect();
+    let ground = scene.ground_mut();
+    let mut updated = None;
+    if let Some((lower, upper)) = foundation {
+        updated = ground.refresh_foundation(session.world(), lower, upper);
+        if updated.is_none_or(|(_, _, changed)| changed) {
+            height_changes.write(GroundHeightChange {
+                lower: lower + ground.origin(),
+                upper: upper + ground.origin(),
+            });
+        }
+    }
+    if land.is_changed() {
+        let land = land.bypass_change_detection();
+        if let Some((low, high)) = ground.take_land(land) {
+            height_changes.write(GroundHeightChange {
+                lower: ground.corner + low.as_vec2() * STEP,
+                upper: ground.corner + high.as_vec2() * STEP,
+            });
+            // the slopes beside a changed sample change with it
+            let low = low.saturating_sub(UVec2::ONE);
+            let high = (high + UVec2::ONE).min(UVec2::splat((GRID - 1) as u32));
+            updated = Some(updated.map_or((low, high, true), |(first, last, _)| {
+                (first.min(low), last.max(high), true)
+            }));
+        }
+        if let Some(horizon) = land.horizon.take()
+            && let Some(material) = grounds.iter().next()
+        {
+            ground.east = Some(
+                horizon.corner.x + (GRID - 1) as f32 * DISTANT_STEP * 0.5 - ground.origin.x
+                    + land::PAST_CITY,
+            );
+            horizon.spawn_beyond(&mut commands, &mut meshes, &material.0, &water.material, ground.corner);
+        }
+        if let Some(beside) = land.channels.take() {
+            water.beside = beside;
+        }
+    }
+    let height_changed = updated.is_some_and(|(_, _, changed)| changed);
+    let mut channels: Vec<_> = session.world().channel_surfaces().collect();
+    channels.extend(&water.beside);
     let channels_changed = water.channels != channels;
     if channels_changed {
         water.basins = ChannelSurface::new(&channels, ground.corner, STEP, GRID);
@@ -1170,8 +1273,12 @@ pub(crate) fn update_lod(
 }
 
 fn ground_normal(heights: &[f32], step: f32, x: usize, z: usize) -> Vec3 {
-    let dx = heights[z * GRID + x.saturating_sub(1)] - heights[z * GRID + (x + 1).min(GRID - 1)];
-    let dz = heights[z.saturating_sub(1) * GRID + x] - heights[(z + 1).min(GRID - 1) * GRID + x];
+    normal_on(heights, GRID, step, x, z)
+}
+
+fn normal_on(heights: &[f32], side: usize, step: f32, x: usize, z: usize) -> Vec3 {
+    let dx = heights[z * side + x.saturating_sub(1)] - heights[z * side + (x + 1).min(side - 1)];
+    let dz = heights[z.saturating_sub(1) * side + x] - heights[(z + 1).min(side - 1) * side + x];
     Vec3::new(dx, step * 2.0, dz).normalize()
 }
 

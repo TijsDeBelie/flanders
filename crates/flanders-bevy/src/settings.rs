@@ -280,6 +280,8 @@ enum Choice {
     WatchLatestReplay,
     CheckUpdates,
     AutoUpdate,
+    /// An older (1) or a newer (-1) release on the About page.
+    Notes(i8),
     Reset,
     /// A core testing tool: `World::cheat(action, a, b)`.
     Cheat(u8, i32, i32),
@@ -324,6 +326,11 @@ impl SettingsScreen {
     pub(crate) fn show(&mut self) {
         self.open = true;
         self.notice.clear();
+    }
+
+    pub(crate) fn show_notes(&mut self) {
+        self.tab = Tab::About;
+        self.show();
     }
 
     pub(crate) fn show_display(&mut self) {
@@ -374,7 +381,8 @@ impl Plugin for SettingsPlugin {
                 Update,
                 (press, backup_files, refresh, scroll, apply, background, frame_rate).chain(),
             )
-            .add_systems(Update, name_movement_keys);
+            .init_resource::<crate::release_notes::Shown>()
+            .add_systems(Update, (name_movement_keys, full_screen_key, crate::release_notes::write));
     }
 }
 
@@ -478,6 +486,16 @@ fn muted(parent: &mut ChildSpawnerCommands, text: &str) {
 #[derive(Component)]
 struct MovementKeys;
 
+/// F11 fills the screen with the game, or puts it back in its window.
+fn full_screen_key(keys: Res<ButtonInput<KeyCode>>, mut prefs: ResMut<Prefs>) {
+    if keys.just_pressed(KeyCode::F11)
+        && !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+    {
+        prefs.fullscreen = !prefs.fullscreen;
+        prefs.save();
+    }
+}
+
 fn name_movement_keys(prefs: Res<Prefs>, mut cells: Query<&mut Text, With<MovementKeys>>) {
     if !prefs.is_changed() {
         return;
@@ -519,7 +537,10 @@ const KEYS: &[(&str, &str)] = &[
     ),
     ("F9", "Photo and flyover tools"),
     ("F10", "Graphics quality"),
-    ("F11", "Sound off or on"),
+    ("Q E, X, Home End", "Turn the camera"),
+    ("Shift", "Move the camera faster (hold)"),
+    ("F11", "Full screen"),
+    ("Shift + F11", "Sound off or on"),
     ("Alt + [  ]", "Volume"),
     ("Ctrl + S", "Save now"),
     ("Esc", "Cancel, close, or open the game menu"),
@@ -665,7 +686,7 @@ fn layout(
                         heading(body, &fonts, "Volume");
                         row(body, &fonts, "Master volume", "Building, wind, fire and battle sounds (Alt+[ and Alt+]).", &[(Choice::Volume(-1), "−"), (Choice::Volume(0), ""), (Choice::Volume(1), "+")]);
                         row(body, &fonts, "Music", "A lute, flute and drum score that plays now and then, softer at night and with drums in a battle. 0% turns it off.", &[(Choice::MusicVolume(-1), "−"), (Choice::MusicVolume(0), ""), (Choice::MusicVolume(1), "+")]);
-                        row(body, &fonts, "Sound", "Switch all sound off or on (F11).", &[(Choice::Sound, "")]);
+                        row(body, &fonts, "Sound", "Switch all sound off or on (Shift+F11).", &[(Choice::Sound, "")]);
                         row(body, &fonts, "Mute in the background", "Silence the game while its window is not in front.", &[(Choice::MuteBackground, "")]);
                     });
                     sheet.spawn(section(Tab::Gameplay)).with_children(|body| {
@@ -762,6 +783,16 @@ fn layout(
                         heading(body, &fonts, "Flanders");
                         muted(body, &format!("Native version {}. Built with Bevy; the game rules are the same Rust core as the browser game, so villages and replays agree between the two.", crate::update::version()));
                         muted(body, "Settings are kept on this computer beside the save.");
+                        row(body, &fonts, "Release notes", "What is new, changed and fixed in each version of the game.", &[(Choice::Notes(-1), "Newer"), (Choice::Notes(1), "Older")]);
+                        body.spawn((
+                            crate::release_notes::Notes,
+                            Node {
+                                flex_direction: FlexDirection::Column,
+                                row_gap: Val::Px(5.0),
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                        ));
                     });
                     sheet.spawn((
                         Notice,
@@ -828,7 +859,8 @@ fn press(
     sound: Option<ResMut<crate::audio::Sound>>,
     updates: Option<ResMut<crate::update::Updates>>,
     session: Option<NonSendMut<Session>>,
-    (mut confirm, mut lineup, mut saves, mut exit): (
+    (mut notes, mut confirm, mut lineup, mut saves, mut exit): (
+        ResMut<crate::release_notes::Shown>,
         ResMut<crate::confirm::Confirm>,
         ResMut<crate::session::Lineup>,
         ResMut<crate::save_library::SaveLibrary>,
@@ -936,6 +968,7 @@ fn press(
                 screen.binding = Some(key);
                 screen.notice = "Press a key, or Esc to cancel.".into();
             }
+            Choice::Notes(by) => notes.step(by),
             Choice::ResetKeys => {
                 prefs.key_bindings.clear();
                 prefs.save();

@@ -663,6 +663,26 @@ pub(crate) struct Wildlife {
 }
 
 impl Wildlife {
+    /// The dead animals: where the body lies, which way, how large its bones are and for how long.
+    pub(crate) fn dead(&self) -> impl Iterator<Item = (Vec3, f32, f32, f32)> + '_ {
+        self.animals.iter().filter(|a| a.state == State::Dead).map(|a| {
+            let (height, bones) = match a.species {
+                DEER => (0.95, 1.2),
+                BOAR => (0.5, 0.8),
+                RABBIT => (0.2, 0.3),
+                WOLF => (0.85, 0.9),
+                SHEEP => (0.5, 0.8),
+                COW => (0.9, 1.4),
+                CHICKEN => (0.2, 0.25),
+                _ => (0.45, 0.9),
+            };
+            // it rolled over about its feet
+            let aside = if a.seed > 50.0 { -height } else { height };
+            let at = a.at + Vec2::new(a.yaw.cos(), -a.yaw.sin()) * aside;
+            (Vec3::new(at.x, a.y, at.y), a.yaw, bones, a.dead_for)
+        })
+    }
+
     fn random(&mut self) -> f32 {
         self.seed = self
             .seed

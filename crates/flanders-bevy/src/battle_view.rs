@@ -312,7 +312,7 @@ struct BattleArt {
 #[derive(Resource, Default)]
 struct Works {
     pool: HashMap<Piece, Vec<Entity>>,
-    drawn: Option<(u64, u64)>,
+    drawn: Option<(u64, Vec<u64>)>,
 }
 
 #[derive(Component)]
@@ -467,18 +467,23 @@ fn siege_works(
     mut works: ResMut<Works>,
     mut shown: Query<(&mut Transform, &mut Visibility), With<WorkPiece>>,
 ) {
-    let session = session.filter(|session| session.world().battle_active());
-    let now = session
-        .as_ref()
-        .map(|session| (session.revision(), session.world().tick()));
+    // the player's village and every other place where there is fighting
+    let mut fields: Vec<&game_core::World> = Vec::new();
+    if let Some(session) = &session {
+        fields.push(session.world());
+        fields.extend(session.other_places().into_iter().map(|(_, world)| world));
+        fields.retain(|world| world.battle_active());
+    }
+    let now = session.as_ref().filter(|_| !fields.is_empty()).map(|session| {
+        (session.revision(), fields.iter().map(|world| world.tick()).collect())
+    });
     if works.drawn == now {
         return;
     }
     works.drawn = now;
     let ground = scene.ground();
     let origin = ground.origin();
-    let wanted = session.map_or_else(Vec::new, |session| {
-        let world = session.world();
+    let wanted = fields.into_iter().flat_map(|world| {
         placed(
             &world.battle_ladders_flat(),
             &world.battle_bridges_flat(),

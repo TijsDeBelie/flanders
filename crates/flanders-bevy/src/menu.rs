@@ -399,7 +399,7 @@ fn update(
             ),
             MenuAction::Graphics => format!("Graphics: {} (F10)", quality.name()),
             MenuAction::Sound => format!(
-                "Sound: {} (F11)",
+                "Sound: {} (Shift+F11)",
                 if sound.as_ref().is_some_and(|s| s.muted()) {
                     "off"
                 } else {

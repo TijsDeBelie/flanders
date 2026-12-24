@@ -144,6 +144,7 @@ fn site_origin(site: (f32, f32)) -> (i32, i32) {
 
 pub struct Rival {
     pub name: &'static str,
+    key: String,
     pub tag: i32,
     pub world: World,
     ai: Ai,
@@ -154,6 +155,12 @@ pub struct Rival {
 impl Rival {
     pub fn origin(&self) -> (f32, f32) {
         (self.world.origin_x() as f32, self.world.origin_y() as f32)
+    }
+
+    /// Its own flag, or one made from its name that is always the same (main.ts `computerFlag`).
+    pub fn flag(&self) -> crate::flag::Flag {
+        crate::flag::Flag::unpack(self.world.style())
+            .unwrap_or_else(|| crate::flag::Flag::of_key(&self.key))
     }
 }
 
@@ -171,8 +178,13 @@ pub struct Campaign {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MarchPurpose {
     Attack,
+    /// To stand with an ally's defenders.
+    Aid,
     Service { summons: i32 },
 }
+
+/// What stands in the place of the summons in the save of an army that goes to help.
+const AID_RECORD: i32 = -1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct NeighbourMarch {
@@ -203,6 +215,7 @@ pub enum Errand {
 
 /// How the player stands with a neighbour.
 pub struct Standing {
+    #[allow(dead_code)] // the panel shows it with what their honour adds
     pub relation: i32,
     pub married: bool,
     pub trade: bool,
@@ -219,6 +232,22 @@ pub struct NeighbourView {
     pub people: u32,
     pub soldiers: u32,
     pub standing: Standing,
+    pub feelings: Feelings,
+    /// The flag it flies.
+    pub flag: crate::flag::Flag,
+}
+
+/// How a neighbour and the player think of each other, and why (main.ts `standing`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Feelings {
+    /// The relation with what their honour adds.
+    pub relation: i32,
+    pub honour: i32,
+    pub my_honour: i32,
+    /// [reason, value, days left (0: no end)], strongest first.
+    pub why: Vec<[i32; 3]>,
+    /// Would a war on them now be lawful?
+    pub lawful: bool,
 }
 
 /// A feudal letter the player can send from the Neighbours panel.
@@ -329,6 +358,7 @@ impl Campaign {
             }
             campaign.rivals.push(Rival {
                 name: ai_name(world_name, n),
+                key: ai_key(n),
                 tag,
                 world,
                 ai: Ai::new(seed, n as u32, layout, tag),
@@ -695,6 +725,90 @@ impl Campaign {
         }
     }
 
+    fn feelings(&self, player: &World, index: usize) -> Feelings {
+        let rival = &self.rivals[index];
+        let honour = rival.world.honour();
+        let mut why: Vec<[i32; 3]> = player
+            .opinion_flat(rival.tag)
+            .chunks_exact(3)
+            .map(|row| [row[0], row[1], row[2]])
+            .collect();
+        let relation = player.relation_with_honour(rival.tag, honour);
+        let from_honour = (honour.clamp(0, 100) - 50) / 5;
+        if from_honour != 0 {
+            why.push([10, from_honour, 0]);
+        }
+        why.sort_by_key(|[_, value, _]| -value.abs());
+        Feelings {
+            relation,
+            honour,
+            my_honour: player.honour(),
+            why,
+            lawful: player.war_lawful_now(rival.tag),
+        }
+    }
+
+    /// An ally, or a lord or vassal: its soldiers and ours may stand with each other (main.ts `isAlly`).
+    pub fn is_ally(&self, player: &World, index: usize) -> bool {
+        self.standing(player, index).alliance || bond(player, self.rivals[index].tag).is_some()
+    }
+
+    /// The neighbour's side of a trade pact and an alliance, for a picture. Returns its tag.
+    pub(crate) fn befriend(&mut self, index: usize) -> i32 {
+        let mine = self.my_tag;
+        let rival = &mut self.rivals[index];
+        rival.world.rel_add(mine, 70);
+        rival.world.treaty_set(mine, 0, 30);
+        rival.world.treaty_set(mine, 2, 30);
+        rival.tag
+    }
+
+    /// Sends the soldiers an ally has here home (main.ts `sendGuestsHome`).
+    pub fn send_guests_home(&mut self, player: &mut World, index: usize) -> Result<String, String> {
+        let my_tag = self.my_tag;
+        let rival = &mut self.rivals[index];
+        let back = player.release_guests(rival.tag);
+        if back.iter().any(|&n| n > 0) {
+            rival.world.return_refused_army_from(my_tag, &back);
+            Ok(format!("{}'s soldiers are on their way home.", rival.name))
+        } else if player.battle_active() {
+            Err(format!("{}'s soldiers are fighting: they can leave when it is over.", rival.name))
+        } else {
+            Err(format!("{} has no soldiers in your village.", rival.name))
+        }
+    }
+
+    /// Calls the player's soldiers home from an ally's village (main.ts `recallAid`; a computer lord
+    /// lets them go at once).
+    pub fn recall_aid(&mut self, player: &mut World, index: usize) -> Result<String, String> {
+        let my_tag = self.my_tag;
+        let rival = &mut self.rivals[index];
+        let back = rival.world.release_guests(my_tag);
+        if back.iter().any(|&n| n > 0) {
+            player.return_refused_army_from(rival.tag, &back);
+            Ok(format!("Your soldiers leave {} and come home.", rival.name))
+        } else if rival.world.battle_active() {
+            Err(format!("Your soldiers at {} are fighting: they can leave when it is over.", rival.name))
+        } else {
+            Err(format!("You have no soldiers at {}.", rival.name))
+        }
+    }
+
+    /// Marches an army to an ally's village, to stand with its defenders (main.ts `doAssistSelected`).
+    pub fn assist(
+        &mut self,
+        player: &mut World,
+        army: u32,
+        index: usize,
+    ) -> Result<String, String> {
+        let name = self.rivals[index].name;
+        if !self.is_ally(player, index) {
+            return Err(format!("You are not allied with {name}."));
+        }
+        self.march_to_neighbour(player, army, index, MarchPurpose::Aid)
+            .map(|_| format!("Your army sets out to help {name}."))
+    }
+
     /// What the player can see of every neighbour.
     pub fn views(&self, player: &World) -> Vec<NeighbourView> {
         (0..self.rivals.len())
@@ -707,6 +821,8 @@ impl Campaign {
                     people: rival.world.population(),
                     soldiers: rival.world.army().iter().sum::<u32>() + rival.world.guards(),
                     standing: self.standing(player, index),
+                    feelings: self.feelings(player, index),
+                    flag: rival.flag(),
                 }
             })
             .collect()
@@ -1263,6 +1379,7 @@ impl Campaign {
                 self.marches.push(NeighbourMarch { army, neighbour: index, purpose });
                 Ok(match purpose {
                     MarchPurpose::Attack => format!("Your army marches on {}.", rival.name),
+                    MarchPurpose::Aid => format!("Your army sets out to help {}.", rival.name),
                     MarchPurpose::Service { .. } => format!("Your service army marches to {}.", rival.name),
                 })
             }
@@ -1299,7 +1416,23 @@ impl Campaign {
                 self.service_arrived(player, id, index, summons, say);
                 continue;
             }
+            if self.is_ally(player, index) {
+                self.help_arrived(player, id, index, say);
+                continue;
+            }
             let rival = &mut self.rivals[index];
+            if purpose == MarchPurpose::Aid {
+                // the alliance ended on the way: that is no reason to attack them
+                player.det_halt(id);
+                say(
+                    format!(
+                        "You are no longer allied with {}. Your army halts outside the village.",
+                        rival.name
+                    ),
+                    Tone::Info,
+                );
+                continue;
+            }
             if player.feudal_peace(rival.tag) {
                 player.det_halt(id);
                 say(
@@ -1345,6 +1478,29 @@ impl Campaign {
                     Tone::Info,
                 );
             }
+        }
+    }
+
+    /// An army that marched to an ally comes to help, not to attack.
+    fn help_arrived(&mut self, player: &mut World, id: u32, index: usize, say: Say) {
+        let distance = self.road_to(player, index);
+        let rival = &mut self.rivals[index];
+        let sent = player.det_send_to(id, rival.tag);
+        if sent.is_empty() {
+            return;
+        }
+        if rival.world.host_guests(self.my_tag, &sent) {
+            player.homage_send(rival.tag, 20, 0, distance);
+            say(
+                format!("Your soldiers stand with the defenders of {}.", rival.name),
+                Tone::Good,
+            );
+        } else {
+            player.return_refused_army_from(rival.tag, &sent);
+            say(
+                format!("{} cannot take your soldiers in. They come home.", rival.name),
+                Tone::Info,
+            );
         }
     }
 
@@ -1544,11 +1700,14 @@ impl Campaign {
         }
         // The older sidecar ends here. Service dispatches add fixed-width records.
         for march in &self.marches {
-            if let MarchPurpose::Service { summons } = march.purpose {
-                bytes.extend(march.army.to_le_bytes());
-                bytes.extend((march.neighbour as u32).to_le_bytes());
-                bytes.extend(summons.to_le_bytes());
-            }
+            let summons = match march.purpose {
+                MarchPurpose::Attack => continue,
+                MarchPurpose::Aid => AID_RECORD,
+                MarchPurpose::Service { summons } => summons,
+            };
+            bytes.extend(march.army.to_le_bytes());
+            bytes.extend((march.neighbour as u32).to_le_bytes());
+            bytes.extend(summons.to_le_bytes());
         }
         bytes
     }
@@ -1608,8 +1767,13 @@ impl Campaign {
             let army = u32::from_le_bytes(service[..4].try_into().ok()?);
             let neighbour = u32::from_le_bytes(service[4..8].try_into().ok()?) as usize;
             let summons = i32::from_le_bytes(service[8..].try_into().ok()?);
-            if neighbour < restored.len() && summons > 0 {
-                marches.push(NeighbourMarch { army, neighbour, purpose: MarchPurpose::Service { summons } });
+            let purpose = match summons {
+                AID_RECORD => MarchPurpose::Aid,
+                1.. => MarchPurpose::Service { summons },
+                _ => continue,
+            };
+            if neighbour < restored.len() {
+                marches.push(NeighbourMarch { army, neighbour, purpose });
             }
         }
         if let Some(world) = royal {
@@ -1883,6 +2047,48 @@ mod tests {
         campaign.homage(&mut player, &mut |_, _| {});
         assert_eq!(player.army()[0], 4);
         assert!(!campaign.rivals[0].world.det_ally_flat().contains(&mine));
+    }
+
+    #[test]
+    fn an_army_goes_to_help_an_ally_and_comes_home_when_called() {
+        let seed = 1337;
+        let (x, z) = site_origin(sorted_sites(seed)[0]);
+        let mut player = World::new(seed, x, z);
+        let mut campaign = Campaign::new(seed, &mut player, "seed-1337", "player");
+        let (mine, tag) = (campaign.my_tag, campaign.rivals[0].tag);
+        assert!(player.cheat(2, 0, 6));
+        let army = player.det_form(&[6, 0, 0, 0, 0, 0]);
+        assert!(army > 0);
+        assert!(campaign.assist(&mut player, army, 0).is_err(), "not an ally yet");
+        for (world, other) in [(&mut player, tag), (&mut campaign.rivals[0].world, mine)] {
+            world.rel_add(other, 70);
+            assert!(world.treaty_set(other, 0, 30));
+            assert!(world.treaty_set(other, 2, 30));
+        }
+        assert!(campaign.recall_aid(&mut player, 0).is_err(), "nobody there yet");
+        campaign.assist(&mut player, army, 0).unwrap();
+        let saved = campaign.snapshot(player.tick());
+        campaign.marches.clear();
+        campaign.restore(&saved, player.tick()).unwrap();
+        assert_eq!(campaign.marches[0].purpose, MarchPurpose::Aid, "kept through a save");
+        let mut said = Vec::new();
+        for _ in 0..1800 {
+            player.step();
+            campaign.rivals[0].world.step();
+            campaign.armies_arrived(&mut player, &mut |text, _| said.push(text));
+            if campaign.marches.is_empty() {
+                break;
+            }
+        }
+        assert!(said.iter().any(|text| text.contains("stand with the defenders")), "{said:?}");
+        assert!(!campaign.rivals[0].world.battle_active(), "they came to help");
+        assert!(campaign.rivals[0].world.det_ally_flat().contains(&mine));
+        campaign.recall_aid(&mut player, 0).unwrap();
+        assert!(!campaign.rivals[0].world.det_ally_flat().contains(&mine));
+        assert!(campaign.send_guests_home(&mut player, 0).is_err(), "no guests of theirs here");
+        let view = &campaign.views(&player)[0];
+        assert!(view.feelings.relation >= 50 && !view.feelings.why.is_empty());
+        assert_eq!(view.flag, crate::flag::Flag::of_key(&ai_key(0)));
     }
 
     #[test]

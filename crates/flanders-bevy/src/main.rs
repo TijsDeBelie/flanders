@@ -35,10 +35,12 @@ mod field;
 mod field_art;
 mod field_pointer;
 mod figure;
+mod foe_arrow;
 mod flag;
 mod forest;
 mod ghost;
 mod goals;
+mod garrison;
 mod gpu_effects;
 mod graphics;
 mod grass;
@@ -50,6 +52,7 @@ mod help;
 mod journal;
 mod key_bindings;
 mod landmarks;
+mod lands_people;
 mod map_layers;
 mod march_file;
 mod menu;
@@ -60,6 +63,7 @@ mod night;
 mod one_pass;
 mod opening;
 mod orders;
+mod outside;
 mod pbr_textures;
 mod peer;
 mod pen;
@@ -75,10 +79,13 @@ mod raid_alert;
 mod reach;
 mod rain;
 mod render_scale;
+mod release_notes;
+mod remains;
 mod replay_viewer;
 mod region_map;
 mod renderer_options;
 mod roads;
+mod roadside;
 mod royal_siege;
 mod ruins;
 mod contact;
@@ -90,6 +97,7 @@ mod save_library;
 mod selection_box;
 mod session;
 mod simclock;
+mod wall_hover;
 mod wall_wear;
 mod window_size;
 mod settings;
@@ -109,6 +117,7 @@ mod together;
 mod tooltip;
 mod travellers;
 mod ui_fonts;
+mod tunnels;
 mod ultra_render;
 mod update;
 mod upgrades;
@@ -118,6 +127,7 @@ mod villager_routes;
 mod villagers;
 mod walls;
 mod water;
+mod wear;
 mod wild;
 mod wild_art;
 mod wildlife;
@@ -148,7 +158,6 @@ struct Options {
     orders: Option<PathBuf>,
     record_orders: Option<PathBuf>,
     watch_replay: Option<PathBuf>,
-    view_village: Option<String>,
     test_hall: bool,
     reference: Option<String>,
     write_snapshot: Option<PathBuf>,
@@ -200,9 +209,6 @@ impl Options {
                 "--test-hall" => options.test_hall = true,
                 "--watch-replay" => {
                     options.watch_replay = Some(args.next().ok_or("--watch-replay needs a path")?.into());
-                }
-                "--view-village" => {
-                    options.view_village = Some(args.next().ok_or("--view-village needs a name")?);
                 }
                 "--seed" => {
                     let seed = args.next().ok_or("--seed needs a number")?;
@@ -370,8 +376,8 @@ impl Options {
                     let mut coordinate = || {
                         args.next()
                             .and_then(|value| value.parse::<f32>().ok())
-                            .filter(|value| value.is_finite() && value.abs() <= terrain::REACH)
-                            .ok_or("--focus-offset needs X and Z in the range -1700 to 1700")
+                            .filter(|value| value.is_finite() && value.abs() <= terrain::FARTHEST)
+                            .ok_or("--focus-offset needs X and Z in the range -3200 to 3200")
                     };
                     options.benchmark_focus = Some(Vec2::new(coordinate()?, coordinate()?));
                 }
@@ -401,11 +407,6 @@ impl Options {
             || options.benchmark_frames.is_some();
         if !chooses_a_view {
             options.play = true;
-        }
-        if options.view_village.is_some()
-            && (options.watch_replay.is_none() || options.panel.is_some() || options.ghost.is_some())
-        {
-            return Err("--view-village requires a replay snapshot and its own display.".into());
         }
         if options.test_hall && (options.play || options.seed.is_some() || options.village.is_some()
             || options.snapshot.is_some() || options.backup.is_some() || options.layout.is_some()
@@ -687,11 +688,6 @@ impl View {
 /// Loads the world an option chose; nothing if it only had to be inspected.
 fn load_view(options: &mut Options, assets: &Path, start: Instant) -> Result<Option<View>, String> {
     let mut tape = options.watch_replay.as_deref().map(replay_viewer::Tape::open).transpose()?;
-    if let Some(name) = options.view_village.clone()
-        && let Some(tape) = &mut tape
-    {
-        tape.for_village(name)?;
-    }
     let (mut world, mut bytes) = if let Some(tape) = &mut tape {
         let bytes = tape.snapshot(0)?;
         let world = game_core::world_restore(&bytes).ok_or("The replay starts with an invalid village.")?;
@@ -1015,6 +1011,11 @@ fn run() -> Result<(), String> {
                 companies::CompaniesPlugin,
                 selection_box::SelectionBoxPlugin,
                 field::FieldPlugin,
+                garrison::GarrisonPlugin,
+                roadside::RoadsidePlugin,
+                (scene::lands::LandsPlugin, lands_people::LandsPeoplePlugin),
+                (foe_arrow::FoeArrowPlugin, wall_hover::WallHoverPlugin),
+                (remains::RemainsPlugin, tunnels::TunnelsPlugin, wear::WearPlugin),
                 field_pointer::FieldPointerPlugin,
                 wild::WildPlugin,
                 battle_view::BattleViewPlugin,
@@ -1072,5 +1073,43 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    /// Bevy checks only when a system first runs that its queries do not overlap, and then ends the game. This looks at every system of these plugins without running it.
+    fn check(name: &str, plugin: impl Plugin) {
+        let mut app = App::new();
+        plugin.build(&mut app);
+        let labels: Vec<_> = app.world().resource::<bevy::ecs::schedule::Schedules>().iter().map(|(_, schedule)| schedule.label()).collect();
+        for label in labels {
+            app.world_mut().schedule_scope(label, |world, schedule| {
+                if let Err(error) = schedule.initialize(world) {
+                    panic!("{name}, {label:?}: {error:?}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn no_system_asks_for_the_same_thing_twice() {
+        check("ghosts", ghost::GhostPlugin);
+        check("map", map_layers::MapLayersPlugin);
+        check("villagers", villagers::VillagersPlugin);
+        check("titles over the halls", hall_label::HallLabelPlugin);
+        check("raids", raid_alert::RaidAlertPlugin);
+        check("guards", garrison::GarrisonPlugin);
+        check("roadside", roadside::RoadsidePlugin);
+        check("other places", scene::lands::LandsPlugin);
+        check("people of other places", lands_people::LandsPeoplePlugin);
+        check("arrow to raiders", foe_arrow::FoeArrowPlugin);
+        check("wall brush", wall_hover::WallHoverPlugin);
+        check("remains", remains::RemainsPlugin);
+        check("tunnels", tunnels::TunnelsPlugin);
+        check("worn paths", wear::WearPlugin);
+        check("battles", battle_view::BattleViewPlugin);
     }
 }

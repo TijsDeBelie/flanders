@@ -91,12 +91,27 @@ impl Flag {
     /// flag.ts `randomFlag`, from a seed.
     pub(crate) fn random(seed: u64) -> Self {
         let mut state = seed ^ 0x9e37_79b9_7f4a_7c15;
-        let mut next = |n: u64| {
+        Self::drawn(|n| {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
             (state % n) as u8
-        };
+        })
+    }
+
+    /// The flag a computer city flies: made from its key, so the same one in the browser and on
+    /// every computer (main.ts `computerFlag`).
+    pub(crate) fn of_key(key: &str) -> Self {
+        let mut h = key
+            .encode_utf16()
+            .fold(2_166_136_261_u32, |h, unit| (h ^ u32::from(unit)).wrapping_mul(16_777_619));
+        Self::drawn(|n| {
+            h = h.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (f64::from(h) / 4_294_967_296.0 * n as f64) as u8
+        })
+    }
+
+    fn drawn(mut next: impl FnMut(u64) -> u8) -> Self {
         let c1 = next(16);
         let mut c2 = next(16);
         if c2 == c1 {
@@ -386,6 +401,13 @@ mod tests {
             assert_eq!(Flag::unpack(flag.pack()), Some(flag));
             assert_ne!(flag.c1, flag.c2);
         }
+    }
+
+    #[test]
+    fn a_computer_city_flies_the_flag_it_has_in_the_browser() {
+        // what flag.ts and main.ts `computerFlag` give for these keys
+        assert_eq!(Flag::of_key("pve-computer-1-village-key").pack(), 16_834_135);
+        assert_eq!(Flag::of_key("pve-computer-2-village-key").pack(), 251_967_378);
     }
 
     #[test]

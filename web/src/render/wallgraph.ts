@@ -76,9 +76,9 @@ export function towerPosts(nodes: LinkNode[], adj: Set<number>[], fixed: boolean
   return tower;
 }
 
-/** Which side of a wall is the inside of what it encloses: from (px, pz), on the wall's line, rays go out each way across it (along +n and -n, a few at
- *  slightly different angles so one grazing a corner is outvoted) and count how often they cross the wall's runs (`segs`: [ax, az, bx, bz]). A side whose
- *  rays cross an odd number of times lies inside. +1: inside is along +n; -1: along -n; 0: the wall does not enclose anything here (a line, or a gap). */
+/** Which side of a wall is the inside of what it encloses: from (px, pz), on the wall's line, rays fan out to each side of it (along +n and -n) and count
+ *  the runs of wall (`segs`: [ax, az, bx, bz]) they cross. The inner side is the one with more walls between it and the open country, so it also holds for a
+ *  ring within a ring; one ray may slip through a gap. +1: inside is along +n; -1: along -n; 0: the wall does not enclose anything here (a line, or a gap). */
 export function insideSide(px: number, pz: number, nx: number, nz: number, segs: readonly (readonly number[])[]): number {
   const cross = (ox: number, oz: number, dx: number, dz: number) => {
     let c = 0;
@@ -90,15 +90,27 @@ export function insideSide(px: number, pz: number, nx: number, nz: number, segs:
     }
     return c;
   };
-  let vote = 0;
-  for (const a of [0, 0.21, -0.17]) {
-    const c = Math.cos(a), s = Math.sin(a);
-    for (const sg of [1, -1]) {
-      const dx = (nx * c - nz * s) * sg, dz = (nx * s + nz * c) * sg;
-      if (cross(px + dx * 0.3, pz + dz * 0.3, dx, dz) % 2 === 1) vote += sg;
+  const depth = (sg: number) => {
+    const walls: number[] = [];
+    for (let k = -4; k <= 4; k++) {
+      const c = Math.cos(k * 0.29 + 0.03), s = Math.sin(k * 0.29 + 0.03);
+      walls.push(cross(px + nx * sg * 0.3, pz + nz * sg * 0.3, (nx * c - nz * s) * sg, (nx * s + nz * c) * sg));
     }
+    return walls.sort((a, b) => a - b)[1];
+  };
+  return Math.sign(depth(1) - depth(-1));
+}
+
+/** The stretch of a wall's timber gallery from `from` to `to` in lengths before a gun (true) and beside it; `ports` is how far along the guns stand. */
+export function galleryLengths(from: number, to: number, ports: readonly number[]): [number, number, boolean][] {
+  const out: [number, number, boolean][] = [];
+  let at = from;
+  for (const port of [...ports].sort((a, b) => a - b)) {
+    const first = Math.max(port - 0.75, at), last = Math.min(port + 0.75, to);
+    if (last > first) { out.push([at, first, false], [first, last, true]); at = last; }
   }
-  return vote > 1 ? 1 : vote < -1 ? -1 : 0;
+  out.push([at, to, false]);
+  return out.filter(([a, b]) => b - a > 0.12);   // (a sliver beside a gun goes with it)
 }
 
 /** Half the width of the square wall base a tower in a wall stands on, by the tower's tier: as wide as the tower's own footing, so the wall reads as one piece through it. */

@@ -210,7 +210,8 @@ fn input(
         && let Some(at) = scene.ground().pick(ray)
     {
         if menu.army_selection().next().is_none() {
-            menu.open_map_context(&mut session, cursor, at, ray, origin);
+            let army = pointed.0.map(|(army, _)| army);
+            menu.open_map_context(&mut session, cursor, at, ray, origin, army);
         } else if control {
             menu.march_preserving_spacing(&mut session, at + origin);
         } else {

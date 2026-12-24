@@ -103,10 +103,25 @@ fn prepare(
     });
 }
 
-fn scan_lamps(world: &game_core::World, scene: &WorldScene, eye: Vec3) -> Vec<Flame> {
+fn scan_lamps(
+    world: &game_core::World,
+    scene: &WorldScene,
+    lanterns: &[Vec3],
+    eye: Vec3,
+) -> Vec<Flame> {
     let ground = scene.ground();
     let origin = ground.origin();
-    let mut sources = Vec::new();
+    // a lantern draws its own light: only what it throws on the street is added here
+    let mut sources: Vec<Flame> = lanterns
+        .iter()
+        .filter(|at| eye.distance_squared(**at) < 150.0_f32.powi(2))
+        .map(|&at| Flame {
+            at,
+            power: 900.0,
+            range: 11.0,
+            window: true,
+        })
+        .collect();
     for b in world.buildings_flat().chunks_exact(10) {
         let kind = b[0] as u8;
         let occupied = b[8] + b[9] > 0.0;
@@ -183,6 +198,7 @@ fn lamps(
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
     time: Res<crate::simclock::SimClock>,
+    roadside: Res<crate::roadside::Roadside>,
     eye: Option<Single<&GlobalTransform, With<Camera3d>>>,
     mut lamps: Query<(
         Entity,
@@ -210,7 +226,7 @@ fn lamps(
     let now = time.elapsed_secs();
     if count > 0 && night > 0.025 && (now > *scan || quality.is_changed()) {
         *scan = now + 0.45;
-        *sources = scan_lamps(session.world(), &scene, eye.translation());
+        *sources = scan_lamps(session.world(), &scene, &roadside.lanterns, eye.translation());
     }
     for (entity, lamp, mut light, mut transform, mut shown, texture, lit) in &mut lamps {
         let source = sources

@@ -735,6 +735,7 @@ fn press(
     mut battle: ResMut<BattleControls>,
     scene: Res<WorldScene>,
     camera: Option<Single<&mut Orbit, With<Camera3d>>>,
+    mut tracking: ResMut<crate::foe_arrow::Tracking>,
     mut buttons: Query<
         (&Act, &Interaction, &mut BackgroundColor, Has<Banner>),
         Changed<Interaction>,
@@ -756,6 +757,8 @@ fn press(
         match act {
             // An attack abroad is out of sight.
             Act::Look if session.attack_abroad().is_some() && !under_threat(session.world()) => {}
+            // the camera goes to the attackers and stays with them for a while
+            Act::Look if crate::foe_arrow::attacked(session.world()) => tracking.begin(),
             Act::Look | Act::Objective => {
                 let goal = objective(session.world())
                     .filter(|_| *act == Act::Objective || !session.world().battle_active())

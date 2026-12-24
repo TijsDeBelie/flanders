@@ -60,6 +60,7 @@ fn casualties(
     camera: Option<Single<&Transform, With<Camera3d>>>,
     corpses: Query<(Entity, &Corpse)>,
     mut last: Local<LastBattle>,
+    mut fallen: ResMut<crate::remains::Fallen>,
 ) {
     let (Some(session), Some(camera), Some(person), Some(mut parts)) =
         (session, camera, art.person.as_ref(), parts)
@@ -72,14 +73,21 @@ fn casualties(
     let origin = ground.origin();
     let seed = (world.map_seed(), origin);
     let quality = options.resolve(*quality, &graphics, crate::renderer_options::Group::Physics);
-    let enabled = world.battle_active() && matches!(quality, Quality::High | Quality::Ultra);
-    if !enabled || last.seed != Some(seed) || tick < last.tick {
-        for (entity, corpse) in &corpses {
+    let now = time.elapsed_secs();
+    let elsewhere = last.seed != Some(seed) || tick < last.tick;
+    // a body lies until it has rotted away, also after the battle; its bones stay a while longer
+    for (entity, corpse) in &corpses {
+        if elsewhere || now - corpse.born >= crate::remains::ROTTEN {
             for &part in corpse.joints.iter().chain(&corpse.bodies) {
                 commands.entity(part).despawn();
             }
             commands.entity(entity).despawn();
         }
+    }
+    if elsewhere {
+        fallen.clear();
+    }
+    if elsewhere || !world.battle_active() {
         last.alive.clear();
         last.seed = Some(seed);
         last.tick = tick;
@@ -96,12 +104,13 @@ fn casualties(
         .map(|u| u[6] != 0.0)
         .collect::<Vec<_>>();
     if consecutive && last.alive.len() == alive.len() {
-        let now = time.elapsed_secs();
-        let mut open = 64_usize.saturating_sub(corpses.iter().count());
+        let (most, near) = match quality {
+            Quality::Low => (12_usize, 50.0_f32),
+            Quality::Medium => (24, 80.0),
+            Quality::High | Quality::Ultra => (64, 125.0),
+        };
+        let mut open = most.saturating_sub(corpses.iter().count());
         for (i, unit) in units.chunks_exact(14).enumerate() {
-            if open == 0 {
-                break;
-            }
             if !last.alive[i] || alive[i] || matches!(unit[1], 4.0 | 5.0) {
                 continue;
             }
@@ -110,23 +119,30 @@ fn casualties(
                 continue;
             };
             let at = Vec3::new(point.x, y + unit[9], point.y);
+            let yaw = std::f32::consts::FRAC_PI_2 - unit[8];
+            let size = match unit[10] as u8 {
+                0 => 1.0,
+                1 => 1.5,
+                _ => 2.4,
+            };
+            fallen.add(at, yaw, size, now);
             let distance = at.distance_squared(camera.translation);
-            if distance > 125.0_f32.powi(2) {
+            if open == 0 || distance > near.powi(2) {
                 continue;
             }
             let standing = Transform::from_translation(at)
-                .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 - unit[8]));
+                .with_rotation(Quat::from_rotation_y(yaw));
             let entity = commands.spawn((standing, Visibility::Inherited)).id();
             let actor = person.spawn(
                 &mut commands,
                 entity,
                 usize::from(distance > 38.0_f32.powi(2)),
             );
-            let look = crate::session::casualty_look(
-                world,
+            let look = crate::session::soldier_look(
                 unit[0] as u8,
                 unit[1] as u8,
                 i as f32 * 0.731,
+                session.colours(),
             );
             parts.dress_body(&mut commands, &mut materials, &actor, &look);
             let mut corpse = Corpse {

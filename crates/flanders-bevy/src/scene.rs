@@ -7,13 +7,16 @@ use bevy::{
 };
 use game_core::{World, footprint_of};
 
+#[path = "lands.rs"]
+pub(crate) mod lands;
+
 use crate::{
     graphics::Quality,
     grass::Clearance,
     ground_material::{self, GroundMaterial},
     roads::{self, PreparedRoads, RoadMaterial},
     session::Session,
-    terrain::{Ground, RADIUS, REACH, refresh_foundations, update_lod},
+    terrain::{FARTHEST, Ground, RADIUS, refresh_foundations, update_lod},
     walls::{self, WallViews},
     water::{self, WaterMaterial},
 };
@@ -450,6 +453,8 @@ struct BuildingViews {
     /// buildings are standing by then and need them added.
     detailed: bool,
     revision: Option<u64>,
+    /// What the buildings of another village hang from.
+    parent: Option<Entity>,
 }
 
 impl BuildingViews {
@@ -463,6 +468,14 @@ impl BuildingViews {
         let mut previous = std::mem::take(&mut self.by_location);
         let refine = libraries.native.is_some() && !self.detailed;
         self.detailed = libraries.native.is_some();
+        let parent = self.parent;
+        let raise = |building: &BuildingArt, commands: &mut Commands| {
+            let entity = building.spawn(commands, palette, libraries);
+            if let Some(parent) = parent {
+                commands.entity(entity).insert(ChildOf(parent));
+            }
+            entity
+        };
         for mut building in buildings {
             building.simple_scaffold = building.work.is_some() && libraries.quality == Quality::Low;
             building.icy_eaves &= libraries.quality == Quality::Ultra;
@@ -487,9 +500,9 @@ impl BuildingViews {
                 }
                 Some((_, entity)) => {
                     commands.entity(entity).despawn();
-                    building.spawn(commands, palette, libraries)
+                    raise(&building, commands)
                 }
-                None => building.spawn(commands, palette, libraries),
+                None => raise(&building, commands),
             };
             self.by_location
                 .entry(key)
@@ -669,7 +682,7 @@ fn connected_structures_with_bridges(
     let mut structures = Vec::new();
     for bridge in bridges.chunks_exact(10) {
         let centre = Vec2::new(bridge[1], bridge[2]);
-        if (centre - origin).abs().max_element() <= REACH {
+        if (centre - origin).abs().max_element() <= FARTHEST {
             append_bridge(world, origin, bridge, &mut structures);
         }
     }

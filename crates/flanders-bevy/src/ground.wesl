@@ -30,6 +30,12 @@ var shore_distance: texture_2d<f32>;
 var shore_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(110)
 var<uniform> shore_grid: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111)
+var wear: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(112)
+var wear_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(113)
+var<uniform> wear_grid: vec4<f32>;
 
 struct Photo {
     albedo: vec3<f32>,
@@ -130,7 +136,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let base = pbr.material.base_color.rgb;
     let grain = textureSample(detail, detail_sampler, vec2(ground.x, -ground.y) * 0.22915).a;
     var color = base * mix(grain, 0.76, select(0.0, 0.65, scan));
-    let grass = smoothstep(-0.007, 0.045, base.g - max(base.r, base.b));
+    var grass = smoothstep(-0.007, 0.045, base.g - max(base.r, base.b));
     let patch_strength = (0.9 + 0.2 * broad.g) * (0.94 + 0.12 * middle.g);
     color *= patch_strength * mix(1.0, (0.84 + 0.32 * fine.r) * (0.9 + 0.2 * blades * grass), near);
     color = mix(color, color * vec3(1.12, 1.02, 0.81), grass * smoothstep(0.55, 0.85, middle.g) * 0.57);
@@ -140,6 +146,14 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let sway = smoothstep(0.25, 0.75, broad.r * 0.6 + middle.g * 0.4);
     color = mix(color, mix(color * vec3(1.07, 1.05, 0.84), color * vec3(0.95, 1.02, 0.98), sway), grass * 0.7);
     color *= mix(1.0, 0.86 + 0.26 * smoothstep(0.35, 0.8, clump), grass * near);
+    // Where the villagers walk most the grass gives way to trodden earth, with a ragged edge.
+    let trail = (ground - wear_grid.xy) * wear_grid.z + (middle.gb - 0.5) * 0.012;
+    if wear_grid.w > 0.5 && all(trail > vec2(0.0)) && all(trail < vec2(1.0)) {
+        let trodden = textureSampleLevel(wear, wear_sampler, trail, 0.0).r;
+        let worn = smoothstep(0.12, 0.75, trodden + (middle.r - 0.5) * 0.25);
+        color = mix(color, vec3(0.30, 0.22, 0.13) * (0.85 + 0.3 * middle.g), grass * worn * 0.85);
+        grass *= 1.0 - worn * 0.9;
+    }
     let snow = climate[0].w;
     let wet = climate[1].x;
     let upward = pbr.N.y;

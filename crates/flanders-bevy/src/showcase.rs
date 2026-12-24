@@ -70,6 +70,10 @@ const LIBRARY: u8 = 51;
 const KINDS: u8 = 52;
 /// Option bits (catalog.rs): a wall's rampart and its emplacements, a tower's batteries.
 const RAMPART: u8 = 4;
+const WALL_BANNERS: u8 = 1;
+const WALL_HOARDING: u8 = 2;
+const WALL_BRAZIERS: u8 = 3;
+const WALL_IVY: u8 = 7;
 const WALL_CROSSBOW: u8 = 5;
 const WALL_GUN: u8 = 6;
 const TOWER_CROSSBOW: u8 = 4;
@@ -271,6 +275,18 @@ impl Api<'_> {
             }
         }
         laid
+    }
+
+    fn road_option(&mut self, i: u32, bit: u8) {
+        let mut c = self.world.set_road_option(i, bit, true);
+        if c == -6 {
+            self.fill();
+            c = self.world.set_road_option(i, bit, true);
+        }
+        if c == 0 {
+            self.orders
+                .push(json!({"op": "option", "idx": i, "kind": bit, "x": 1, "y": 1}));
+        }
     }
 
     fn upgrade_road(&mut self, i: u32) {
@@ -711,6 +727,19 @@ fn plan(api: &mut Api) -> Vec<u8> {
         if k % 9 == 0 {
             api.option(i, 0);
         }
+        // and a turn for everything else a wall can carry
+        match k % 6 {
+            0 => api.option(i, WALL_BANNERS),
+            1 => api.option(i, WALL_IVY),
+            3 => api.option(i, WALL_BRAZIERS),
+            4 => api.option(i, WALL_HOARDING),
+            _ => false,
+        };
+    }
+    if let Some(gate) = gate {
+        for bit in 0..3 {
+            api.option(gate, bit);
+        }
     }
     for &t in bastions.iter().flatten() {
         api.up(Some(t), 3);
@@ -759,6 +788,10 @@ fn plan(api: &mut Api) -> Vec<u8> {
     for &i in &cobble {
         api.upgrade_road(i);
         api.upgrade_road(i);
+        // trees, hedges, benches and lanterns along the high street and the ring
+        for bit in 0..4 {
+            api.road_option(i, bit);
+        }
     }
 
     // 2. inside the walls: the great buildings round the castle, then the workshops and
@@ -1036,6 +1069,26 @@ mod tests {
             world.building_count()
         );
         assert!(missing.len() <= 6, "could not place {missing:?}");
+    }
+
+    #[test]
+    fn the_showcase_streets_are_paved_and_furnished() {
+        let mut world = World::new(1337, 0, 0);
+        build(&mut world).expect("no battle in a new village");
+        let roads: Vec<(u8, u32)> = world
+            .buildings_flat()
+            .chunks_exact(10)
+            .zip(world.options_flat())
+            .filter(|(b, _)| b[0] == 37.0)
+            .map(|(b, options)| (b[1] as u8, options))
+            .collect();
+        let paved = roads.iter().filter(|(tier, _)| *tier >= 2).count();
+        let furnished = roads.iter().filter(|(_, options)| options & 15 != 0).count();
+        assert!(
+            roads.len() > 30 && paved > 20 && furnished > 20,
+            "{} roads, {paved} paved, {furnished} furnished",
+            roads.len()
+        );
     }
 
     #[test]

@@ -26,6 +26,9 @@ pub const R_CASTLE_OUT: f32 = 84.0;
 pub const R_CASTLE_IN: f32 = 62.0;
 pub const R_MOUND: f32 = 94.0;
 pub const MOUND_H: f32 = 27.0;
+/// The ramp up to the castle gate: from just outside the gate down to the ring street, as distances from the middle of the city.
+const RAMP_TOP: f32 = R_CASTLE_OUT + 6.0;
+const RAMP_FOOT: f32 = 114.0;
 /// Pieces round each ring (multiples of 8, so the gates on the diagonals fall on a piece).
 const N_OUTER: usize = 208;
 const N_INNER: usize = 176;
@@ -120,23 +123,23 @@ impl World {
     }
 
     /// A ring of wall round (cx, cy): `n` pieces, gates where `gates` say (angles), a tower every `every` pieces standing `out` proud of the wall, two towers flanking
-    /// each gate. `tier_at` gives each piece's tier from its angle. Returns the gate positions.
+    /// each gate. `tier_at` gives each piece's tier from its angle. Returns the gate positions, in the order of `gates` (the west gate is the first of both town walls).
     #[allow(clippy::too_many_arguments)]
     fn royal_ring(&mut self, r: f32, n: usize, gates: &[f32], every: usize, tower_tier: u8, opts: u16, tier_at: impl Fn(f32) -> u8) -> Vec<(f32, f32)> {
         let (cx, cy) = terrain::ROYAL_CITY;
         let slot = |k: f32| { let a = k * TAU / n as f32; (cx + cos(a) * r, cy + sin(a) * r, a) };
         let gate_slots: Vec<usize> = gates.iter().map(|&g| ((g.rem_euclid(TAU) / TAU * n as f32).round() as usize) % n).collect();
         let near_gate = |k: usize, d: usize| gate_slots.iter().any(|&g| { let dk = (k as i32 - g as i32).rem_euclid(n as i32) as usize; dk.min(n - dk) <= d });
-        let mut out = vec![];
         for k in 0..n {
             let (x, y, a) = slot(k as f32);
-            if gate_slots.contains(&k) { self.royal_put(GATE, x, y, facing(-cos(a), -sin(a)), 3, GATE_OPTS); out.push((x, y)); continue; }
+            if gate_slots.contains(&k) { self.royal_put(GATE, x, y, facing(-cos(a), -sin(a)), 3, GATE_OPTS); continue; }
             self.royal_put(WALL, x, y, 0, tier_at(a), if tier_at(a) >= 3 { opts } else { CURTAIN_OPTS });
         }
         let tower = |w: &mut World, k: f32, push: f32| { let (x, y, a) = slot(k); let (ux, uy) = (cos(a), sin(a)); w.royal_put(TOWER, x + ux * push, y + uy * push, facing(ux, uy), tower_tier, TOWER_OPTS); };
-        for k in 0..n { if k % every == every / 2 && !near_gate(k, 2) { tower(self, k as f32 + 0.5, 3.0); } }
+        // (at least three pieces from a gate's own tower: two apart, each piece between them would join the tower beside it and leave the wall open in the middle)
+        for k in 0..n { if k % every == every / 2 && !near_gate(k, 3) && !near_gate((k + 1) % n, 3) { tower(self, k as f32 + 0.5, 3.0); } }
         for &g in &gate_slots { for s in [-1.5f32, 1.5] { tower(self, g as f32 + s, 3.4); } }
-        out
+        gate_slots.iter().map(|&g| { let (x, y, _) = slot(g as f32); (x, y) }).collect()
     }
 
     /// The royal city of `seed`: a world of its own at `terrain::ROYAL_CITY`, owned by the Crown, laid out ring by ring. The same on every page.
@@ -194,7 +197,9 @@ impl World {
         road.pop();
         road.push((cx - R_MOAT - 12.0, cy));
         w.royal_road(&road, 3);
-        w.royal_road(&[(cx - R_OUTER + 6.0, cy), (cx - R_INNER - 10.0, cy), (inner_gates[0].0 - 6.0, inner_gates[0].1)], 3);
+        // (it meets the town's gate square on: aslant it would run into the tower beside it)
+        let (gx, gy) = inner_gates[0]; let l = hypot(gx - cx, gy - cy); let (ux, uy) = ((gx - cx) / l, (gy - cy) / l);
+        w.royal_road(&[(cx - R_OUTER + 6.0, cy), (cx - R_INNER - 12.0, cy), (gx + ux * 20.0, gy + uy * 20.0), (gx + ux * 6.0, gy + uy * 6.0)], 3);
         w.defer_roads = false;
         w.after_change();
         w.stock = [5000; N_RES];
@@ -237,7 +242,7 @@ impl World {
         let ring: Vec<(f32, f32)> = (0..=48).map(|k| at(k as f32 * TAU / 48.0, 114.0)).collect();
         for w in ring.windows(2) { lines.push((w[0], w[1])); }
         let castle_angle = atan2(castle_gate.1 - cy, castle_gate.0 - cx);
-        lines.push((at(castle_angle, 114.0), at(castle_angle, R_CASTLE_OUT + 6.0)));
+        lines.push((at(castle_angle, RAMP_FOOT), at(castle_angle, RAMP_TOP)));
         // houses on rings, clear of the streets and the larger buildings
         let street_d = |x: f32, y: f32| lines.iter().map(|&(a, b)| { let (dx, dy) = (b.0 - a.0, b.1 - a.1); let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0); hypot(x - a.0 - dx * t, y - a.1 - dy * t) }).fold(f32::MAX, f32::min);
         for (ri, r) in [128.0f32, 141.0, 158.0, 171.0, 188.0].into_iter().enumerate() {
@@ -250,6 +255,13 @@ impl World {
             }
         }
         for &(a, b) in &lines { self.royal_road(&[a, b], 3); }
+        // the ramp climbs evenly from the ring street to the castle gate, on a bank below and through a cutting above (its pieces would otherwise lie on the hill's steep side)
+        let (ux, uy) = (cos(castle_angle), sin(castle_angle));
+        let foot = self.height_ground(cx + ux * RAMP_FOOT, cy + uy * RAMP_FOOT);
+        for b in self.buildings.iter_mut().filter(|b| b.kind == ROAD) {
+            let (dx, dy) = (b.x - cx, b.y - cy); let r = dx * ux + dy * uy;
+            if (dy * ux - dx * uy).abs() < 1.0 && (RAMP_TOP - 0.5..RAMP_FOOT).contains(&r) { b.pad_h = MOUND_H + (foot - MOUND_H) * ((r - RAMP_TOP) / (RAMP_FOOT - RAMP_TOP)).clamp(0.0, 1.0); }
+        }
     }
 }
 

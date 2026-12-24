@@ -4,7 +4,7 @@ import { wallMats, metalMat, ivyMat, stairMat } from './buildings';
 import { growIvy } from './ivy';
 import { batteryParts } from './battery';
 import { addSnow } from './snow';
-import { linkWalls, towerPosts, insideSide, GATE_HALF, towerBaseHalf, TOWER_FLOOR } from './wallgraph';
+import { galleryLengths, linkWalls, towerPosts, insideSide, GATE_HALF, towerBaseHalf, TOWER_FLOOR } from './wallgraph';
 import { WALL_TOP } from './wallposts';
 import type { OBox } from './pen';
 
@@ -180,7 +180,12 @@ export class Walls {
       if (n.kind === WALL) this.frames.set(n.idx, { x: n.x, z: n.z, ux: dirs[0]?.[0] ?? 1, uz: dirs[0]?.[1] ?? 0, tier: th, wide: this.wide });
       this.post(b[th], n.x, n.z, th, n.idx, dirs, tower[i], bendTan[i] > 0.05);
       if (degree[i] === 0 && th >= 1 && n.opts & IVY) { const a = n.rot * Math.PI / 4, ux = Math.cos(a), uz = -Math.sin(a), d = this.thk(th) / 2; this.ivyRun(b[5], n.x - ux * 2.4, n.z - uz * 2.4, ux, uz, 0, 4.8, () => d, th, n.idx); }
-      this.decorate(b, n, th, dirs, tower[i], batSpot[i] ? [nodes[batSpot[i]!.j], batSpot[i]!.at] : null);
+      this.decorate(b, n, th, dirs, tower[i], batSpot[i] ? [nodes[batSpot[i]!.j], batSpot[i]!.at] : null, [...adj[i]].map(j => {
+        const own = batSpot[i], other = batSpot[j], ports: number[] = [];
+        if (own && own.j === j) ports.push(own.at);
+        if (other && other.j === i) ports.push(Math.hypot(nodes[j].x - n.x, nodes[j].z - n.z) - other.at);
+        return ports;
+      }));
       this.wide = 1;
     });
 
@@ -484,7 +489,7 @@ export class Walls {
   }
 
   /** Optional upgrades of a wall piece (banners, hoarding, braziers): drawn on the wall top at the post, clear of the stairs and the parapets' gaps. */
-  private decorate(b: Builder[], n: Node, tier: number, dirs: [number, number][], tower = true, bat: [Node, number] | null = null) {
+  private decorate(b: Builder[], n: Node, tier: number, dirs: [number, number][], tower = true, bat: [Node, number] | null = null, ports: number[][] = []) {
     const o = n.opts; if (!o) return;
     const H = HEIGHT[tier], g = this.gy(n.x, n.z), ux = dirs[0]?.[0] ?? 1, uz = dirs[0]?.[1] ?? 0, nx = -uz, nz = ux;
     const start = b[tier].pos.length / 9;
@@ -495,12 +500,15 @@ export class Walls {
     }
     if (o & 2) this.pennant(b[0], n.x, top, n.z, 2.2, nx, nz, [0.85, 0.2, 0.2]);
     if (o & 4 && tier >= 2) {   // hoarding: a timber gallery hung over the outer face of each run leaving this post
-      for (const [dx, dz] of dirs) {   // a gallery clamped to the outer face (planks from just below the wall top to a roof slab above it), with a corbel under each
+      for (const [way, [dx, dz]] of dirs.entries()) {   // a gallery clamped to the outer face (planks from just below the wall top to a roof slab above it), with a corbel under each
         const outer = -this.inSide(n.x + dx * 2.8, n.z + dz * 2.8, -dz, dx), ox = -dz * outer, oz = dx * outer, face = this.thk(tier) / 2, par = PARAPET[tier];
         for (const k of [1.8, 3.8]) {
-          const cx = n.x + dx * k + ox * (face + 0.22), cz = n.z + dz * k + oz * (face + 0.22), top = g + H + par + 0.3;
-          b[0].cur = [0.8, 0.62, 0.45]; this.obox(b[0], cx, cz, dx, dz, 0.9, 0.3, g + H - 0.7, top);
-          b[0].cur = [0.55, 0.42, 0.3]; this.obox(b[0], cx, cz, dx, dz, 1.0, 0.4, top, top + 0.12);
+          const top = g + H + par + 0.3;
+          for (const [from, to, open] of galleryLengths(k - 0.9, k + 0.9, ports[way] ?? [])) {   // (before a gun it is no higher than the muzzle, and has no roof)
+            const mid = (from + to) / 2, long = (to - from) / 2, cx = n.x + dx * mid + ox * (face + 0.22), cz = n.z + dz * mid + oz * (face + 0.22);
+            b[0].cur = [0.8, 0.62, 0.45]; this.obox(b[0], cx, cz, dx, dz, long, 0.3, g + H - 0.7, open ? g + H + 0.4 : top);
+            b[0].cur = [0.55, 0.42, 0.3]; if (!open) this.obox(b[0], cx, cz, dx, dz, long + 0.1, 0.4, top, top + 0.12);
+          }
           this.obox(b[0], n.x + dx * k + ox * (face + 0.12), n.z + dz * k + oz * (face + 0.12), dx, dz, 0.7, 0.12, g + H - 1.3, g + H - 0.7);
         }
       }

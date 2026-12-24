@@ -343,6 +343,7 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
                             button(row, "Send outstanding tribute".into(), Action::SendTribute);
                         }
                         if chapter == SIEGE_CHAPTER {
+                            button(row, "Go to the royal city".into(), Action::VisitCity);
                             button(
                                 row,
                                 "March the selected army on the royal city".into(),

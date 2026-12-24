@@ -19,7 +19,7 @@ use game_core::World;
 use crate::{
     scene::WorldScene,
     session::Session,
-    terrain::{Ground, REACH},
+    terrain::{FARTHEST, Ground},
 };
 
 const HALF: f32 = 1.3;
@@ -97,17 +97,24 @@ fn key(point: Vec2) -> PositionKey {
     (bits(point.x), bits(point.y))
 }
 
-struct Line {
-    kind: u8,
-    birth: f32,
-    tier: f32,
-    points: Vec<Vec2>,
+pub(crate) struct Line {
+    pub kind: u8,
+    pub birth: f32,
+    pub tier: f32,
+    /// What its design puts beside it (see roadside.rs).
+    pub design: u8,
+    pub points: Vec<Vec2>,
+}
+
+/// The roads joined where they run on into each other.
+pub(crate) fn whole_roads(flat: &[f32], origin: Vec2) -> Vec<Line> {
+    join(parse(flat, origin))
 }
 
 fn parse(flat: &[f32], origin: Vec2) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut tail = flat;
-    while let [kind, birth, tier, _, count, points @ ..] = tail {
+    while let [kind, birth, tier, design, count, points @ ..] = tail {
         let count = *count as usize;
         let Some((samples, rest)) = points.split_at_checked(count.saturating_mul(2)) else {
             break;
@@ -120,12 +127,13 @@ fn parse(flat: &[f32], origin: Vec2) -> Vec<Line> {
         if points.len() >= 2
             && points
                 .iter()
-                .any(|point| point.abs().max_element() < REACH)
+                .any(|point| point.abs().max_element() < FARTHEST)
         {
             lines.push(Line {
                 kind: *kind as u8,
                 birth: *birth,
                 tier: tier.clamp(0.0, 3.0),
+                design: *design as u8,
                 points,
             });
         }
@@ -164,6 +172,7 @@ fn join(mut lines: Vec<Line>) -> Vec<Line> {
         let mut points = std::mem::take(&mut lines[i].points);
         let mut birth = lines[i].birth;
         let tier = lines[i].tier;
+        let mut design = lines[i].design;
         if lines[i].kind == 1 {
             for _ in 0..2 {
                 while let Some(node) = nodes.get(&key(*points.last().unwrap())) {
@@ -180,6 +189,7 @@ fn join(mut lines: Vec<Line>) -> Vec<Line> {
                         break;
                     };
                     birth = birth.max(lines[j].birth);
+                    design &= lines[j].design;
                     let mut rest = std::mem::take(&mut lines[j].points);
                     if reverse {
                         rest.reverse();
@@ -193,6 +203,7 @@ fn join(mut lines: Vec<Line>) -> Vec<Line> {
             kind: lines[i].kind,
             birth,
             tier,
+            design,
             points,
         });
     }
@@ -457,7 +468,24 @@ impl PreparedRoads {
     }
 }
 
+/// The roads of another village, all long since laid: its clock is not the player's.
+pub(crate) fn finished_meshes(world: &World, ground: &Ground) -> Vec<Mesh> {
+    let mut flat = world.road_lines_flat();
+    let mut at = 0;
+    while at + 5 <= flat.len() {
+        flat[at + 1] = LONG_AGO;
+        at += 5 + 2 * flat[at + 4] as usize;
+    }
+    build_meshes(&flat, ground)
+}
+
+const LONG_AGO: f32 = -1.0e6;
+
 impl RoadViews {
+    pub(crate) fn material(&self) -> Handle<RoadMaterial> {
+        self.material.clone()
+    }
+
     fn update(&mut self, next: Vec<Mesh>, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
         let keep = next.len().min(self.entities.len());
         for entity in self.entities.drain(keep..) {
@@ -526,6 +554,7 @@ mod tests {
             kind: 1,
             birth: 0.0,
             tier,
+            design: 0,
             points: vec![a, b],
         };
         let corner = Vec2::new(4.0, 0.0);

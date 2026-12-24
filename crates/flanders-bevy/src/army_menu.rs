@@ -297,7 +297,7 @@ fn army_state(army: &[f32], slowed: bool) -> String {
     text.into()
 }
 
-fn home_armies(world: &game_core::World) -> Vec<u32> {
+pub(super) fn home_armies(world: &game_core::World) -> Vec<u32> {
     world
         .det_flat()
         .chunks_exact(17)

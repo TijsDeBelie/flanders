@@ -35,6 +35,12 @@ pub struct GroundDetail {
     shore: Handle<Image>,
     #[uniform(110)]
     shore_grid: Vec4,
+    /// Where the villagers have worn the grass (wear.rs), and the corner and scale of that map.
+    #[texture(111)]
+    #[sampler(112)]
+    wear: Handle<Image>,
+    #[uniform(113)]
+    wear_grid: Vec4,
 }
 
 /// The photo ground layers, in the order the shader expects.
@@ -50,6 +56,11 @@ pub(crate) const PHOTO_LAYERS: [&str; 7] = [
 pub(crate) const GROUND_LAYERS: usize = PHOTO_LAYERS.len();
 
 impl GroundDetail {
+    pub(crate) fn set_wear(&mut self, map: Handle<Image>, grid: Vec4) {
+        self.wear = map;
+        self.wear_grid = grid;
+    }
+
     /// Draws the photo layers, or the painted detail alone when `photos` is `None`.
     pub(crate) fn set_photos(
         &mut self,
@@ -180,6 +191,8 @@ pub fn material(
         },
         extension: GroundDetail {
             shore: detail.clone(),
+            wear: detail.clone(),
+            wear_grid: Vec4::ZERO,
             detail,
             offset: Vec4::new(origin.x, origin.y, 0.0, 0.0),
             climate,

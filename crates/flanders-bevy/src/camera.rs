@@ -15,7 +15,7 @@ use bevy::{
 use crate::{
     colour_grade::SceneExposure,
     scene::{Graphics, PendingModels, WorldScene},
-    terrain::{Ground, REACH},
+    terrain::Ground,
 };
 
 pub struct OrbitPlugin;
@@ -115,6 +115,13 @@ impl Orbit {
 
     pub(crate) fn recenter(&mut self, centre: Vec3) {
         self.goal.centre = centre;
+    }
+
+    /// Flies to a place anywhere on the map, to look at it from this far.
+    pub(crate) fn visit(&mut self, at: Vec2, distance: f32, ground: &Ground) {
+        let y = ground.height_afar(at).unwrap_or(0.0).max(0.0);
+        self.goal.centre = Vec3::new(at.x, y, at.y);
+        self.goal.distance = distance;
     }
 
     fn new(centre: Vec3, yaw: f32, pitch: f32, distance: f32) -> Self {
@@ -276,14 +283,16 @@ fn orbit(
         let dt = time.delta_secs();
         let zoom = zoom + direction(KeyCode::Equal, KeyCode::Minus) * dt;
         goal.distance = (goal.distance * (-zoom).exp()).clamp(18.0, 1150.0);
-        goal.yaw += direction(KeyCode::KeyE, KeyCode::KeyQ) * dt;
-        if !session.is_some_and(|session| session.is_placing()) {
+        let placing = session.is_some_and(|session| session.is_placing());
+        goal.yaw += turn(&keys, placing) * 1.6 * dt;
+        if !placing {
             goal.pitch = (goal.pitch + direction(KeyCode::PageUp, KeyCode::PageDown) * dt)
                 .clamp(0.03, 1.45);
         }
         let forward = Vec3::new(-goal.yaw.sin(), 0.0, -goal.yaw.cos());
         let right = forward.cross(Vec3::Y);
-        let speed = goal.distance * 0.62 * prefs.camera_speed * time.delta_secs();
+        let hurry = if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) { 2.2 } else { 1.0 };
+        let speed = goal.distance * 0.62 * hurry * prefs.camera_speed * time.delta_secs();
         let along = f32::from(keys.any_pressed([KeyCode::KeyW, KeyCode::ArrowUp]))
             - f32::from(keys.any_pressed([KeyCode::KeyS, KeyCode::ArrowDown]));
         let across = f32::from(keys.any_pressed([KeyCode::KeyD, KeyCode::ArrowRight]))
@@ -294,8 +303,8 @@ fn orbit(
             goal.centre += (-right * delta.x + forward * delta.y) * scale;
         }
         // An army on the march or the outer ring of a siege can be far from the hall.
-        goal.centre.x = goal.centre.x.clamp(-REACH, REACH);
-        goal.centre.z = goal.centre.z.clamp(-REACH, REACH);
+        // The royal city lies farther still.
+        goal.centre = scene.ground().keep_in_view(goal.centre);
     }
     if let Some(height) = scene.ground().height_afar(orbit.goal.centre.xz()) {
         orbit.goal.centre.y = height.max(0.0);
@@ -309,6 +318,16 @@ fn orbit(
     if *transform != next {
         *transform = next;
     }
+}
+
+/// Which way the held keys turn the camera: 1 to the left, -1 to the right (the browser's camera.ts).
+/// Home and End set heights while something is being placed.
+fn turn(keys: &ButtonInput<KeyCode>, placing: bool) -> f32 {
+    let held = |keys: &ButtonInput<KeyCode>, letters: &[KeyCode], other: KeyCode| {
+        keys.any_pressed(letters.iter().copied()) || (!placing && keys.pressed(other))
+    };
+    f32::from(held(keys, &[KeyCode::KeyQ, KeyCode::KeyX], KeyCode::Home))
+        - f32::from(held(keys, &[KeyCode::KeyE], KeyCode::End))
 }
 
 /// Whether the camera eases towards its goal (on unless `--no-camera-smoothing`).
@@ -491,5 +510,23 @@ pub(crate) fn sample_benchmark(
         } else {
             exit.write(AppExit::Success);
         }
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    #[test]
+    fn turning_left_looks_left() {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::KeyQ);
+        // from looking north, a little to the left is north-west
+        let yaw = turn(&keys, false) * 0.1;
+        let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+        assert!(forward.x < 0.0 && forward.z < 0.0, "{forward}");
+        keys.press(KeyCode::End);
+        assert_eq!(turn(&keys, false), 0.0);
+        assert_eq!(turn(&keys, true), 1.0, "End sets a height while placing");
     }
 }

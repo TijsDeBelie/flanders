@@ -246,6 +246,8 @@ class B {
   foreign: Flag[] = [];
   /** A tower standing in a wall: only its top is built (see `tower`). */
   inWall = false;
+  /** The boxes made now are pieces of one wall: their edges stay square, for a bevel would show as a dark seam where two of them meet. */
+  flush = false;
   constructor(public t: number, public banner: number, public flagDesign?: Flag, public roof = 0) {}
   /** Bake cheap ambient occlusion into vertex colours: darker near the ground and on undersides (eaves, overhangs), lighter on top. */
   private shade(geo: THREE.BufferGeometry, baseY: number) {
@@ -280,7 +282,7 @@ class B {
   box(w: number, h: number, d: number, mat: THREE.Material, x = 0, y = 0, z = 0, ry = 0) {
     // soft edges on anything big enough to show them (see chamfer.ts); small trim stays a plain box
     // (the native game is also walked through at eye height, where a wide bevel on a wall reads as a rounded corner: its edges stay sharp)
-    const soft = bevelFor(w, h, d), r = this.nativeParts ? Math.min(NATIVE_BEVEL, soft) : soft;
+    const soft = bevelFor(w, h, d), r = this.flush ? 0 : this.nativeParts ? Math.min(NATIVE_BEVEL, soft) : soft;
     const geo = r > 0 ? chamferBox(w, h, d, r, TILE) : new THREE.BoxGeometry(w, h, d);
     if (!r) uvBox(geo as THREE.BoxGeometry, w, h, d);
     // (a half-timbered panel is one whole picture, from corner to corner)
@@ -344,8 +346,10 @@ class B {
       edges.add(centre + span / 2);
     }
     const sorted = [...edges].sort((a, b) => a - b);
+    this.flush = !!this.nativeParts;
     for (let i = 1; i < sorted.length; i++) {
       const [left, right] = [sorted[i - 1], sorted[i]];
+      if (right - left < 1e-4) continue;
       const mid = (left + right) / 2;
       const gaps = openings.filter(([centre, , span]) => Math.abs(mid - centre) < span / 2)
         .sort((a, b) => a[1] - b[1]);
@@ -356,6 +360,61 @@ class B {
       }
       if (base < height) this.box(right - left, height - base, thickness, mat, x + mid, y + base, z);
     }
+    this.flush = false;
+  }
+  /** The back wall of a native building, its middle at `z`: windows between posts or buttresses, so that it is no bare sheet. A workshop whose fire or smoke is behind
+   *  this wall is not `glazed`: it has slatted vents under the eaves. (Everything stays close to the wall: a design option may stand behind the building.) */
+  rearWall(width: number, height: number, thickness: number, mat: THREE.Material, x: number, y: number, z: number, glazed = true) {
+    const m = M(), outer = this.g, wall = new THREE.Group();
+    wall.position.set(x, 0, z);
+    wall.rotation.y = Math.PI;
+    outer.add(wall);
+    this.g = wall;
+    const masonry = mat === m.stone || mat === m.brick, trim = masonry ? m.stoneMat : m.darkwood;
+    const bays = Math.max(width < 2.4 ? 1 : 2, Math.round(width / 2.1)), pitch = width / bays, face = thickness / 2;
+    const span = glazed ? .56 : .50, tall = glazed ? Math.min(.92, height * .34) : .28;
+    const sill = glazed ? Math.min(1.12, height * .41) : height - tall - .42;
+    const lights = Array.from({ length: bays }, (_, i) => (i + .5) * pitch - width / 2);
+    const square = this.nativeParts?.level !== 0;   // (the light model spares the bevels here)
+    this.piercedWall(width, height, thickness, mat, 0, y, 0, lights.map(at => [at, sill, span, tall] as const));
+    this.flush = square;
+    for (const at of lights) {
+      if (glazed) this.window(at, y + sill + tall / 2, face - .13, 0, span - .06, tall - .06);
+      else {
+        this.box(span, tall, .03, m.iron, at, y + sill, -face + .03);
+        const slats = square ? 1 : 4;
+        this.flush = true;   // (nobody sees a bevel on a slat)
+        for (let slat = 0; slat < slats; slat++) this.box(span, .022, .10, m.darkwood, at, y + sill + .035 + slat * .264 / slats, face - .06).rotation.x = .55;
+        this.flush = square;
+      }
+      this.box(span + .19, .08, thickness * .5 + .09, trim, at, y + sill - .07, face - thickness * .25 + .045);
+      this.box(span + .23, masonry ? .17 : .11, .11, trim, at, y + sill + tall, face);
+      if (glazed && !masonry) this.shutters(at, y + sill + tall / 2, face + .035, m.wood, 0, span / 2 + .13);
+    }
+    if (masonry) {
+      this.box(width + .03, .085, .10, m.stoneMat, 0, y + (glazed ? sill - .34 : height * .34), face);
+      if (width > 5) for (let i = 1; i < bays; i++) {
+        const at = i * pitch - width / 2, tip = height * .66;
+        this.box(.37, y + tip, .25, m.stone, at, 0, face + .10);
+        this.box(.42, .10, .31, m.stoneMat, at, y + tip - .02, face + .10).rotation.x = .32;
+      }
+      const vine = width / 2 - pitch / 2 - span / 2 - .22;
+      this.climber(vine, .02, face + .07, y + Math.min(2.1, height * .8), .25, 660 + width);
+      if (!square) for (const side of [-1, 1]) this.underplant(side * (width / 2 - .32), .02, face + .17, .23, .22, 418 + side + width, 0xa3a36a, side < 0);
+    } else {
+      this.flush = true;   // (nor on a post let into the wall)
+      for (let i = 0; i <= bays; i++) {
+        const at = Math.max(-width / 2 + .08, Math.min(width / 2 - .08, i * pitch - width / 2));
+        this.box(.15, height, .13, m.darkwood, at, y, face + .01);
+        for (const side of glazed || !square ? [-1, 1] : []) {
+          if ((side < 0 && i === 0) || (side > 0 && i === bays)) continue;
+          this.brace(at + side * .06, y + sill - .12, at + side * Math.min(.52, pitch * .3), y + .10, face + .005, .09, m.wood);
+        }
+      }
+      for (const [at, thick] of [[y, .12], [y + height - .15, .15]]) this.box(width, thick, .14, m.darkwood, 0, at, face + .01);
+    }
+    this.flush = false;
+    this.g = outer;
   }
   tileSurface(material: THREE.Material, horizontal: number, vertical: number) {
     this.g.traverse(node => {
@@ -509,7 +568,24 @@ class B {
     return this.add(new THREE.Mesh(geo, material), x, y, z);
   }
   /** Layered leaf and flower surfaces in a single mesh. Branches are kept in the wood batch. */
-  underplant(x: number, y: number, z: number, spread: number, height: number, seed: number, blossoms: number, dry = false) {
+  /** A plant trained up a wall that faces +z: a woody stem from the ground with leaves all the way along it. */
+  climber(x: number, foot: number, z: number, height: number, spread: number, seed: number) {
+    const light = !!this.nativeParts && this.nativeParts.level !== 0, before = this.flush;
+    const bends = light ? 2 : 5, shoots = light ? 1 : Math.round(height / .45);
+    const lean = (up: number) => x + Math.sin(up * 5.1 + seed) * spread * .42 * up;
+    this.flush = true;
+    for (let i = 0; i < bends; i++) {
+      const from = i / bends, to = (i + 1) / bends;
+      this.brace(lean(from), foot + height * .94 * from, lean(to), foot + height * .94 * to + .02, z - .02, .046 - .022 * from, M().bark);
+      if (!light && i > 0) this.brace(lean(from), foot + height * .94 * from, lean(from) + (i % 2 ? 1 : -1) * spread * .8, foot + height * (from + .13), z - .015, .02, M().bark);
+    }
+    this.flush = before;
+    for (let i = 0; i < shoots; i++) {
+      const up = (i + .5) / shoots;
+      this.underplant(light ? x : lean(up), foot + height * i / shoots, z, spread * (1 - .3 * up), height * 1.04 / shoots, seed + i, 0xb7af81, false, light ? 1.25 : .82);
+    }
+  }
+  underplant(x: number, y: number, z: number, spread: number, height: number, seed: number, blossoms: number, dry = false, leaf = height) {
     const pos: number[] = [], uv: number[] = [], colour: number[] = [];
     const green = new THREE.Color(dry ? 0x9b8653 : 0x587242);
     const light = new THREE.Color(dry ? 0xd7b978 : 0x95ab59);
@@ -524,7 +600,7 @@ class B {
       const h = height * (0.11 + 0.89 * rnd(i, 1)) * (1 - 0.36 * (r / spread) ** 2);
       const p = new THREE.Vector3(Math.cos(a) * r, h, Math.sin(a) * r);
       const flowering = !dry && h > height * 0.47 && rnd(i, 3) < 0.19;
-      const l = height * (flowering ? 0.12 : 0.12 + 0.13 * rnd(i, 4));
+      const l = leaf * (flowering ? 0.12 : 0.12 + 0.13 * rnd(i, 4));
       const w = l * (dry ? 0.22 : flowering ? 0.76 : 0.46);
       const stem = new THREE.Vector3(Math.cos(a) * l, l * 0.7, Math.sin(a) * l);
       const side = new THREE.Vector3(-Math.sin(a) * w, w * (rnd(i, 5) - 0.35), Math.cos(a) * w);
@@ -657,7 +733,9 @@ class B {
   }
   cutLog(length: number, radius: number, x: number, y: number, z: number, angle: number, seed: number) {
     const m = M(), pile = new THREE.Group();
-    const barrel = new THREE.CylinderGeometry(radius * .94, radius, length, 14, 3).rotateX(Math.PI / 2);
+    // (from further off nobody counts its year rings; the sawn faces close it, so it needs no ends of its own)
+    const light = !!this.nativeParts && this.nativeParts.level !== 0, sides = light ? 9 : 14;
+    const barrel = new THREE.CylinderGeometry(radius * .94, radius, length, sides, light ? 1 : 3, true).rotateX(Math.PI / 2);
     const { position, uv } = barrel.attributes;
     for (let i = 0; i < position.count; i++) {
       const px = position.getX(i), py = position.getY(i), pz = position.getZ(i);
@@ -671,8 +749,8 @@ class B {
       const crosscut = new THREE.Group();
       crosscut.position.z = end * (length / 2 + .002);
       if (end < 0) crosscut.rotation.y = Math.PI;
-      crosscut.add(new THREE.Mesh(new THREE.CircleGeometry(radius * .904, 16), m.hay));
-      for (let band = 1; band <= 4; band++) {
+      crosscut.add(new THREE.Mesh(new THREE.CircleGeometry(radius * (light ? .97 : .95), light ? 9 : 16), m.hay));
+      for (let band = 1; band <= (light ? 0 : 4); band++) {
         const inner = radius * (.15 + band * .15);
         const ring = new THREE.Mesh(new THREE.RingGeometry(inner, inner + radius * .026, 16), m.log);
         ring.position.set(Math.sin(seed) * .019 * (5 - band), -.012, .0011 * band);
@@ -1209,7 +1287,7 @@ function nativeWoodcutter(b: B) {
   const wall = tier >= 2 ? m.plaster : m.wood;
   b.box(width + .19, floor + .15, 2.71, m.darkstone, -.2, -.15, centre);
   b.piercedWall(width, high, .23, wall, -.2, floor, face - .115, [[.20, 0, .87, 1.51], [-.91, .86, .47, .56]]);
-  b.box(width, high, .23, wall, -.2, floor, back + .115);
+  b.rearWall(width, high, .23, wall, -.2, floor, back + .115);
   for (const side of [-1, 1]) {
     const x = -.2 + side * 1.50;
     b.box(.23, high, 2.17, wall, x, floor, centre);
@@ -1279,7 +1357,7 @@ function nativeForester(b: B) {
   const wall = tier >= 2 ? m.plaster : m.wood;
   b.box(width + .17, floor + .12, 2.43, m.darkstone, x, -.12, z);
   b.piercedWall(width, high, .23, wall, x, floor, front - .115, [[0, 0, .74, 1.34], [.86, .73, .43, .48]]);
-  b.box(width, high, .22, wall, x, floor, rear + .11);
+  b.rearWall(width, high, .22, wall, x, floor, rear + .11);
   for (const sign of [-1, 1]) {
     const edge = x + sign * 1.29;
     b.box(.23, high, 1.86, wall, edge, floor, z);
@@ -2074,7 +2152,7 @@ function nativeSmelter(b: B) {
   b.pavedDisc(3.43, .087, art.gravel, .012, -.084, -.04, 44, .12);
   b.box(width + .23, floor, 3.40, m.darkstone, 0, -.048, -.02);
   b.box(width, .074, 3.19, m.cobble, 0, floor - .039, -.02);
-  b.box(width, height, .19, wall, 0, floor, back);
+  b.rearWall(width, height, .19, wall, 0, floor, back, false);
   for (const x of [-width * .5, width * .5]) {
     b.box(.195, height, 1.21, wall, x, floor, -.851);
     b.box(.195, height, 1.21, wall, x, floor, .939);
@@ -2172,7 +2250,7 @@ function nativeBlacksmith(b: B) {
   const height = 2.45 + tier * .15;
   b.box(3.96, .24, 3.52, m.darkstone, 0, -.11, .04);
   b.box(3.76, .092, 3.37, m.cobble, 0, step - .08, .03);
-  b.box(3.8, height, .29, wall, 0, step, back);
+  b.rearWall(3.8, height, .29, wall, 0, step, back);
   // The pierced panel is made along X, then turned onto the right-hand elevation.
   const firstPanel = b.g.children.length;
   b.piercedWall(2.84, height, .27, wall, 0, step, 0, [[-.68, 1.22, .47, .64]]);
@@ -2285,7 +2363,7 @@ function nativeMint(b: B) {
   b.pavedDisc(3.21, .075, art.gravel, .009, -.070, .035, 43, .105);
   b.box(width + .272, base + .062, depth + .26, m.darkstone, 0, -.078, -.011);
   b.box(width, .093, depth, m.cobble, 0, base - .048, -.011);
-  b.box(width, high, .266, wall, 0, base, back);
+  b.rearWall(width, high, .266, wall, 0, base, back);
   for (const sign of [-1, 1]) {
     const side = sign * width * .50;
     for (const [z, length] of [[-1.189, .801], [0, .50], [1.162, .748]]) {
@@ -2397,7 +2475,7 @@ function nativeFireStation(b: B) {
   b.pavedDisc(3.41, .072, art.gravel, .11, -.068, .216, 45, .123);
   b.box(width + .283, .262, depth + .301, m.darkstone, 0, -.078, 0);
   b.box(width, .062, depth, m.cobble, 0, base - .048, 0);
-  b.box(width, height, .246, wall, 0, base, -front + .082);
+  b.rearWall(width, height, .246, wall, 0, base, -front + .082);
   for (const sign of [-1, 1]) b.box(.23, height, depth - .226, wall, sign * width / 2, base, 0);
   const windowX = 1.456, windowY = 1.615 + .071 * tier;
   b.piercedWall(width, height, .226, wall, 0, base, front - .095, [
@@ -2689,13 +2767,30 @@ function nativeHouse(b: B) {
       .map(y => [side * w * .30, y, t === 3 ? .78 : .70, t === 3 ? 1.06 : .91] as const));
   const jetty = .35, jettyBase = 2.67;
   const loft: WallOpening[] = [-w * .245, w * .245].map(x => [x, .38, .67, .84]);
+  // The other walls, each as seen by someone who stands in front of it (so x runs the other way at the back). The back door and what stands by it
+  // keep clear of the kitchen garden (`houseOption`), and the last tier's windows clear of its stair turret.
+  const backDoor: WallOpening | undefined = [undefined, [1.38, 0, .74, 1.60], [1.35, 0, .82, 1.74], [1.20, 0, .86, 1.88]][t] as WallOpening | undefined;
+  const backWindows: WallOpening[] = t === 0 ? [[-.35, .74, .49, .55]]
+    : t === 1 ? [[-.62, .68, .68, .83]]
+    : t === 2 ? [[-1.41, .62, .70, .91], [0, .62, .70, .91], [-1.41, 2.36, .70, .91], [1.35, 2.36, .70, .91]]
+    : [[-1.59, .68, .78, 1.06], [-.20, .68, .78, 1.06], [-1.59, 2.56, .78, 1.06], [-.20, 2.56, .78, 1.06], [1.20, 2.56, .78, 1.06]];
+  const sideWindow = (side: number): WallOpening[] => t === 0 ? [] : t === 1 ? [[side * .22, .42, .60, .78]]
+    : [[0, t === 3 ? 2.56 : 2.36, t === 3 ? .78 : .70, t === 3 ? 1.06 : .91]];
+  /** Build on the wall that faces `turn`: for `build` that wall looks towards +z, like the front. */
+  const facing = (turn: number, build: () => void) => {
+    const outer = b.g, wall = new THREE.Group();
+    wall.rotation.y = turn;
+    outer.add(wall);
+    b.g = wall; build(); b.g = outer;
+  };
   const height = t === 1 ? 2 : eaveY - base;
-  const houseShell = (width: number, depth: number, y: number, wallHeight: number, openings: readonly WallOpening[]) => {
+  const houseShell = (width: number, depth: number, y: number, wallHeight: number, openings: readonly WallOpening[],
+    back: readonly WallOpening[], sides?: (side: number) => WallOpening[]) => {
     const z = depth / 2 - thickness / 2;
     b.piercedWall(width, wallHeight, thickness, bodyMat, 0, y, z, openings);
-    b.box(width, wallHeight, thickness, bodyMat, 0, y, -z);
-    for (const side of [-1, 1]) b.box(thickness, wallHeight, depth - 2 * thickness, bodyMat,
-      side * (width - thickness) / 2, y, 0);
+    facing(Math.PI, () => b.piercedWall(width, wallHeight, thickness, bodyMat, 0, y, z, back));
+    for (const side of [-1, 1]) facing(side * Math.PI / 2, () =>
+      b.piercedWall(depth - 2 * thickness, wallHeight, thickness, bodyMat, 0, y, (width - thickness) / 2, sides?.(side) ?? []));
     b.box(width - thickness, .10, depth - thickness, t < 2 ? m.wood : m.cobble, 0, y - .10, 0);
   };
   if (base > 0) b.box(w + .22, base + .17, d + .21, m.darkstone, 0, -.17, 0);
@@ -2706,10 +2801,11 @@ function nativeHouse(b: B) {
     const stoneHeight = .13 + .06 * (.5 + .5 * Math.sin(i * 3.14 + t));
     b.rubble(x, -.035, face - .015, w / stoneCount + .04, stoneHeight, .25, i + t * 31);
   }
-  houseShell(w, d, base, height, [[doorX, 0, doorWidth, doorHeight], ...ground]);
+  houseShell(w, d, base, height, [[doorX, 0, doorWidth, doorHeight], ...ground], backDoor ? [backDoor, ...backWindows] : backWindows,
+    t >= 2 ? sideWindow : undefined);
   if (t === 1) {
     b.box(w + .67, .22, d + .67, m.darkwood, 0, 2.45, 0);
-    houseShell(w + .7, d + .7, jettyBase, 1.7, loft);
+    houseShell(w + .7, d + .7, jettyBase, 1.7, loft, loft, sideWindow);
     b.joists(w + .4, 2.27, face + .26, b.nativeParts?.level === 0 ? 8 : 5);
     b.joists(w + .4, 2.27, face + .26, 5, -1);
   }
@@ -2760,7 +2856,7 @@ function nativeHouse(b: B) {
       b.shutters(x, centre, z + .057, t === 1 ? m.shutter : m.wood, 0, span * .5 + .105);
     } else {
       const spring = y + bottom + tall;
-      const lintelPieces = b.nativeParts?.level === 0 ? 7 : 5;
+      const lintelPieces = b.nativeParts?.level === 0 ? 7 : b.flush ? 3 : 5;   // (`flush`: the light model's back and side walls)
       for (let i = 0; i < lintelPieces; i++) {
         const start = .25 + i * (Math.PI - .50) / lintelPieces;
         const end = .25 + (i + 1) * (Math.PI - .50) / lintelPieces;
@@ -2771,6 +2867,89 @@ function nativeHouse(b: B) {
   };
   for (const opening of ground) finishOpening(opening, base, face);
   if (t === 1) for (const opening of loft) finishOpening(opening, jettyBase, face + jetty);
+  for (const side of [-1, 1]) facing(side * Math.PI / 2, () => {
+    b.flush = b.nativeParts?.level !== 0;
+    for (const opening of sideWindow(side)) finishOpening(opening, t === 1 ? jettyBase : base, w / 2 + (t === 1 ? jetty : 0));
+    if (!low) for (const y of [2.81, eaveY - .21]) b.box(d - .10, .086, .14, m.stoneMat, 0, y, w / 2 + .019);
+    b.flush = false;
+  });
+  facing(Math.PI, () => {
+    const fine = b.nativeParts?.level === 0;
+    b.flush = !fine;   // (the light model spares the bevels here: they are half its weight)
+    for (const opening of backWindows) finishOpening(opening, base, face);
+    if (t === 1) for (const opening of loft) finishOpening(opening, jettyBase, face + jetty);
+    for (let i = 0; i < stoneCount; i++) {
+      const x = (i + .5) * w / stoneCount - w / 2;
+      if (backDoor && Math.abs(x - backDoor[0]) < backDoor[2] * .65) continue;
+      b.rubble(x, -.035, face - .015, w / stoneCount + .04, .13 + .06 * (.5 + .5 * Math.sin(i * 2.41 + t)), .25, 57 + i + t * 31);
+    }
+    if (backDoor) {
+      const [x, , span, tall] = backDoor;
+      // (plain boards in a frame: a leaf of `m.door` would swing with the front door)
+      b.box(span - .042, tall - .06, .11, m.darkwood, x, base + .02, face - thickness * .44);
+      for (const jamb of [-1, 1]) b.box(.08, tall, .10, low ? m.darkwood : m.stoneMat, x + jamb * (span / 2 + .02), base, face + .01);
+      for (const y of [.36, 1.22]) b.box(span * .72, .055, .03, m.iron, x - span * .09, base + y, face - thickness * .44 + .07);
+      b.sphere(.036, m.iron, x + span * .34, base + tall * .5, face - thickness * .44 + .09);
+      b.box(span + .20, .072, .31, low ? m.wood : m.stoneMat, x, base - .03, face + .006);
+      b.box(span + .32, .15, low ? .16 : .24, low ? m.darkwood : m.stoneMat, x, base + tall, face + (low ? .022 : .01));
+      for (let step = 0; step < 2; step++) b.rubble(x, -.065, face + .15 + step * .23, span + .16 + step * .07, base * (1 - step / 2) + .06, .33, 211 + t * 13 + step);
+    }
+    // the beams of the low houses; the string courses, corner stones and the loft hatch with its hoist of the brick ones
+    if (low) {
+      const post = t === 0 ? .42 : .38;
+      b.box(w, .14, .17, m.darkwood, 0, height + base - .15, face + .028);
+      b.box(.15, height, .16, m.darkwood, post, base, face + .012);
+      for (const side of [-1, 1]) if (!(backDoor && side > 0)) {
+        const x = side * (w / 2 - .13);
+        b.brace(x, base + .30, x - side * .52, height + base - .04, face + .012, .112, m.wood);
+      }
+      if (t === 0) b.brace(post + .06, base + .18, post + .66, height + base - .06, face + .012, .105, m.wood);
+      else {
+        b.box(w + .64, .13, .15, m.darkwood, 0, jettyBase + .02, face + jetty);
+        b.box(w + .64, .13, .15, m.darkwood, 0, eaveY - .15, face + jetty);
+        b.box(.14, 1.62, .15, m.darkwood, 0, jettyBase, face + jetty);
+        for (const side of [-1, 1]) {
+          b.box(.15, 1.68, .20, m.darkwood, side * (w / 2 + .205), jettyBase, face + jetty);
+          b.brace(side * .05, jettyBase + .14, side * .40, eaveY - .10, face + jetty, .095, m.darkwood);
+          b.brace(side * (w / 2 + .16), jettyBase + .15, side * (w / 2 - .09), eaveY - .10, face + jetty, .095, m.darkwood);
+        }
+      }
+    } else {
+      for (const y of [base + .17, 2.81, eaveY - .21]) {
+        const door = y < 1 ? backDoor! : undefined, left = -w / 2 - .05, right = w / 2 + .05;
+        for (const [from, to] of door ? [[left, door[0] - door[2] / 2 - .1], [door[0] + door[2] / 2 + .1, right]] : [[left, right]])
+          b.box(to - from, .086, .14, m.stoneMat, (from + to) / 2, y, face + .019);
+      }
+      for (const side of t === 3 ? [-1] : [-1, 1]) for (let i = 0; i < Math.floor((eaveY - base) / .42); i++) {
+        const reach = i % 2 ? .29 : .44;
+        b.box(reach, .395, .26, m.stone, side * (w / 2 - reach / 2 + .04), base + i * .42, face - .10);
+        b.box(.23, .395, reach, m.stone, side * (w / 2 - .095), base + i * .42, face - reach / 2 - .058);
+      }
+      b.box(.74, .92, .05, m.stoneMat, 0, eaveY + .22, face + .185);
+      b.box(.58, .78, .06, m.darkwood, 0, eaveY + .28, face + .20);
+      for (const y of [.42, .84]) b.box(.46, .045, .025, m.iron, 0, eaveY + y, face + .24);
+      b.box(.12, .13, .86, m.darkwood, 0, eaveY + 1.22, face + .48);
+      b.cyl(.075, .075, .06, m.iron, 0, eaveY + 1.10, face + .80, 10).rotation.z = Math.PI / 2;
+      b.box(.022, .62, .022, m.wood, 0, eaveY + .52, face + .86);
+      b.climber(-.70, .02, face + .08, base + 2.3, .28, 640 + t * 9);
+    }
+    if (t === 3) for (const y of [2.05, 4.55]) b.window(w / 2 + .24, y, face - .39 + (y < 3 ? .92 : .88), 0, .20, .62);
+    // a water butt under the eaves, firewood against the wall, and what grows along it
+    const butt = t === 0 ? -1.42 : -w / 2 + .26;
+    const staves = fine ? 14 : 9;
+    b.cyl(.185, .165, .56, m.wood, butt, -.02, face + .21, staves);
+    for (const y of [.09, .41]) b.cyl(.192, .188, .035, m.iron, butt, y, face + .21, staves);
+    b.cyl(.165, .165, .012, m.glass, butt, .535, face + .21, staves);
+    if (low) {
+      const from = t === 0 ? .82 : -.24, across = t === 0 ? 4 : 3;
+      for (let i = 0; i < across * 2 + 1; i++) {
+        const row = Math.floor(i / across);
+        b.logH(.34, .082, m.bark, from + (i % across) * .17 + (row % 2) * .085, .07 + row * .145, face + .17, 'z');
+      }
+    }
+    for (const x of fine ? [-w * .30, w * .06] : [-w * .30]) b.underplant(x, .02, face + .15, .24, .23, 402 + t * 7 + x, 0xab8889, t === 0);
+    b.flush = false;
+  });
   b.box(doorWidth - .042, doorHeight - .07, .12, m.door, doorX, base + .025, face - thickness * .44)
     .material = m.darkwood;
   b.box(doorWidth + .21, .075, .35, t === 0 ? m.wood : m.stoneMat, doorX, base - .03, face + .009);
@@ -2901,7 +3080,7 @@ function nativeGuildHall(b: B) {
   const openings = [-.34, -.167, .167, .34].map(part => part * w);
   b.box(w + .223, .211, d + .195, m.darkstone, 0, -.107, 0);
   b.box(w, .071, d, m.wood, 0, .023, -.014);
-  b.box(w, h, .215, material, 0, .081, -face + .069);
+  b.rearWall(w, h, .215, material, 0, .081, -face + .069);
   b.piercedWall(w, h, .268, material, 0, .081, face - .092,
     [[0, 0, 1.49, 2.26 + .131 * tier], ...openings.map(x => [x, 1.167, .765, 1.010] as const)]);
   for (const sign of [-1, 1]) {
@@ -3175,7 +3354,7 @@ function nativeLodge(b: B) {
   b.pavedDisc(2.70 + .15 * tier, .057, art.gravel, .11, -.052, .38, 40, .12);
   b.box(width + .245, .376, depth + .234, m.darkstone, 0, -.085, 0);
   b.box(width, .074, depth, m.wood, 0, floor - .039, 0);
-  b.box(width, height, .198, wall, 0, floor, -face);
+  b.rearWall(width, height, .198, wall, 0, floor, -face);
   b.piercedWall(width, height, .199, wall, 0, floor, face,
     [[0, 0, 1.06, doorH], [-windowX, sill, .66, windowH], [windowX, sill, .66, windowH]]);
   for (const sign of [-1, 1]) {
@@ -3325,7 +3504,7 @@ function nativeBarracks(b: B) {
   b.box(2.94, .037, 5.34, art.gravel, 0, -.019, 1.816);
   b.box(6.26, .242, 3.32, m.darkstone, 0, -.084, hallZ);
   b.box(6.13, .066, 3.25, m.cobble, 0, base - .04, hallZ);
-  b.box(6.26, high, .237, wall, 0, base, hallBack);
+  b.rearWall(6.26, high, .237, wall, 0, base, hallBack);
   b.piercedWall(6.25, high, .239, wall, 0, base, hallFace,
     [[0, 0, 1.255, 1.929], [-1.912, .855, .603, .814], [1.912, .855, .603, .814]]);
   for (const sign of [-1, 1]) {
@@ -3671,7 +3850,7 @@ function nativeStorehouse(b: B) {
   const cladding = tier >= 2 ? m.stone : tier === 1 ? m.plaster : m.wood;
   b.box(width + .283, .321, depth + .323, m.darkstone, 0, -.087, 0);
   b.box(width, .070, depth, tier >= 2 ? m.cobble : m.wood, 0, floor - .039, 0);
-  b.box(width, high, .23, cladding, 0, floor, -front + .082);
+  b.rearWall(width, high, .23, cladding, 0, floor, -front + .082);
   const vents = [-width * .327, width * .327], ventY = high - .83;
   b.piercedWall(width, high, .21, cladding, 0, floor, front - .074, [
     [0, 0, opening, doorH], ...vents.map(x => [x, ventY, .636, .490] as const),
@@ -3852,7 +4031,7 @@ function nativeCourthouse(b: B) {
   const frontWindows = [-.324, -.175, .175, .324].map(offset => width * offset);
   b.box(width + .315, .457, depth + .317, m.darkstone, 0, -.076, 0);
   b.box(width, .073, depth, m.cobble, 0, base - .058, 0);
-  b.box(width, height, .242, wall, 0, base, -face + .049);
+  b.rearWall(width, height, .242, wall, 0, base, -face + .049);
   b.piercedWall(width, height, .245, wall, 0, base, face - .079, [
     [0, 0, 1.37, 2.19],
     ...frontWindows.map(x => [x, windowY - base - .544, .57, 1.116] as const),
@@ -3982,7 +4161,7 @@ function nativeLibrary(b: B) {
   const bays = [-.34, -.168, .168, .34].map(part => part * width);
   b.box(width + .359, .357, depth + .384, m.darkstone, 0, -.067, 0);
   b.box(width -.11, .069, depth - .072, m.wood, 0, floor - .039, 0);
-  b.box(width, height, .236, wall, 0, floor, -front + .069);
+  b.rearWall(width, height, .236, wall, 0, floor, -front + .069);
   for (const x of [-side, side]) {
     const openingZ = depth * .239, span = .576, end = front - .09;
     b.box(.227, height, 2 * openingZ - span, wall, x, floor, 0);
@@ -4637,7 +4816,7 @@ function nativeToll(b: B) {
   b.box(width + .169, .182, depth + .163, m.darkstone, home, -.056, z);
   b.box(width, .062, depth, m.wood, home, base - .044, z);
   b.box(.152, high, depth, wall, home + width / 2, base, z);
-  b.box(width, high, .153, wall, home, base, z - depth * .50);
+  b.rearWall(width, high, .153, wall, home, base, z - depth * .50);
   b.piercedWall(width, high, .153, wall, home, base, z + depth * .50, [[0, .834, .478, .49]]);
   b.window(home, base + 1.078, z + depth * .50, 0, .439, .473);
   for (const sign of [-1, 1]) b.box(.148, high, .522, wall, door, base, z + sign * .544);
@@ -4883,7 +5062,7 @@ function nativeStable(b: B) {
   const width = 7.2, depth = 5.3, front = depth / 2, high = 2.81, foot = .139;
   b.box(width + .30, .208, depth + .246, m.darkstone, 0, -.076, 0);
   b.box(width, .062, depth, m.cobble, 0, foot - .055, 0);
-  b.box(width, high, .233, m.mud, 0, foot, -front + .073);
+  b.rearWall(width, high, .233, m.mud, 0, foot, -front + .073);
   for (const sign of [-1, 1]) {
     const side = sign * width * .50, opening = .83;
     for (const z of [-1, 1]) {
@@ -5169,7 +5348,7 @@ function nativeInfirmary(b: B) {
     .filter(x => Math.abs(x - doorX) > 1.03);
   b.box(length + .25, .284, depth + .306, m.darkstone, 0, -.076, 0);
   b.box(length, .063, depth, m.cobble, 0, base - .048, 0);
-  b.box(length, height, .195, wall, 0, base, -front + .078);
+  b.rearWall(length, height, .195, wall, 0, base, -front + .078);
   for (const sign of [-1, 1]) {
     const side = sign * length * .50, wing = front - .344, gap = .62;
     for (const z of [-1, 1]) b.box(.227, height, wing, wall, side, base, z * (wing + gap) * .50);
@@ -5394,7 +5573,7 @@ function nativeFishingHut(b: B) {
   // The door stays on the shore side of the jetty, whose footing stops at the original bank line.
   b.box(width + .30, .30, depth + .30, m.darkstone, home, -.12, 0).name = 'footing';
   b.box(width, .066, depth, m.wood, home, base - .053, 0);
-  b.box(width, height, .157, wall, home, base, -front + .053);
+  b.rearWall(width, height, .157, wall, home, base, -front + .053);
   for (const sign of [-1, 1]) b.box(.172, height, depth - .171, wall, home + sign * width * .50, base, 0);
   b.piercedWall(width, height, .178, wall, home, base, front - .053,
     [[0, 0, .836, 1.531], [windowX - home, .574, .62, .70 + .076 * tier]]);
@@ -5516,7 +5695,7 @@ function nativeSmokehouse(b: B) {
   b.pavedDisc(3.47, .052, art.gravel, .35, -.049, .102, 43, .14);
   b.box(width + .286, .32, depth + .231, m.darkstone, 0, -.063, 0);
   b.box(width, .062, depth, m.cobble, 0, base - .033, 0);
-  b.box(width, height, .178, wall, 0, base, -face + .069);
+  b.rearWall(width, height, .178, wall, 0, base, -face + .069, false);
   for (const sign of [-1, 1]) b.box(.183, height, depth - .222, wall, sign * width / 2, base, 0);
   b.piercedWall(width, height, .176, wall, 0, base, face - .063,
     [[doorX, 0, .882, 1.74 + .113 * tier]]);
@@ -5632,7 +5811,7 @@ function nativeBakery(b: B) {
   b.pavedDisc(3.07 + .118 * tier, .045, art.gravel, .35, -.043, .017, 40, .15);
   b.box(width + .229, .319, depth + .268, m.darkstone, 0, -.087, 0);
   b.box(width - .06, .063, depth - .062, m.cobble, 0, floor - .039, 0);
-  b.box(width, height, .201, cladding, 0, floor, -front + .081);
+  b.rearWall(width, height, .201, cladding, 0, floor, -front + .081);
   for (const x of [-width * .50, width * .50]) b.box(.197, height, depth - .23, cladding, x, floor, 0);
   b.piercedWall(width, height, .209, cladding, 0, floor, front - .053, [
     [doorX, 0, .955, 1.654 + .097 * tier], [counterX, counterY - floor, 1.04, .711 + .122 * tier],

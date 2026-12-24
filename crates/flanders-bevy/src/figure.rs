@@ -1580,7 +1580,7 @@ impl Geo {
     /// Turns a profile of (radius, height) polylines round the y axis. Each polyline gets its own
     /// smooth normals, so a cylinder's caps keep a sharp edge. The texture wraps round at the
     /// profile's mean radius and runs up with the height (out from the axis on a flat cap).
-    fn lathe(profiles: &[&[(f32, f32)]], segments: u32, hex: u32) -> Self {
+    pub(crate) fn lathe(profiles: &[&[(f32, f32)]], segments: u32, hex: u32) -> Self {
         let mut g = Geo::default();
         let c = linear(hex);
         let all: Vec<f32> = profiles
@@ -1784,6 +1784,19 @@ impl Geo {
             }
         }
         g
+    }
+
+    /// The same, its texture repeating this many times a metre.
+    pub(crate) fn textured(mut self, repeat: f32) -> Self {
+        for uv in &mut self.uvs {
+            *uv = uv.map(|k| k * repeat);
+        }
+        self
+    }
+
+    /// Texture coordinates in metres.
+    pub(crate) fn uvs(&self) -> &[[f32; 2]] {
+        &self.uvs
     }
 
     /// The raw vertices, normals and triangles (for meshes rebuilt every frame from many

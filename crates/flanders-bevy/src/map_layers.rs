@@ -275,7 +275,7 @@ fn setup(
                             TextColor(GOLD),
                         ));
                         head.spawn((
-                            Text::new("Click to travel near home · Right-click a settlement to inspect"),
+                            Text::new("Click to travel · Right-click a settlement for its page"),
                             TextFont::from_font_size(13.0),
                             TextColor(Color::srgb_u8(185, 168, 136)),
                             Node {
@@ -514,6 +514,16 @@ fn full_map(
     }
 }
 
+/// From how far each place is looked at when the view flies there (main.ts `focusPeer`, `goHome`).
+const HOME_VIEW: f32 = 75.0;
+pub(crate) const NEIGHBOUR_VIEW: f32 = 80.0;
+const CITY_VIEW: f32 = 260.0;
+
+pub(crate) fn visit_city(city: &game_core::World, scene: &WorldScene, orbit: &mut Orbit) {
+    let at = Vec2::new(city.origin_x() as f32, city.origin_y() as f32) - scene.ground().origin();
+    orbit.visit(at, CITY_VIEW, scene.ground());
+}
+
 fn travel(
     mouse: Res<ButtonInput<MouseButton>>,
     maps: Query<(&RelativeCursorPosition, &Interaction, Has<RegionSurface>), Or<(With<FullMapImage>, With<RegionSurface>)>>,
@@ -523,38 +533,43 @@ fn travel(
     mut orbit: Single<&mut Orbit>,
     mut layers: ResMut<Layers>,
     mut menu: ResMut<ConstructionMenu>,
-    session: Option<NonSendMut<Session>>,
-    mut news: ResMut<News>,
+    mut session: Option<NonSendMut<Session>>,
 ) {
     if !layers.map {
         return;
     }
     if !layers.local_map && mouse.just_pressed(MouseButton::Right)
-        && let Some(session) = session.as_ref()
+        && let Some(session) = session.as_mut()
         && let Some((&pin, _)) = pin_hover.iter().find(|(_, pointer)| pointer.cursor_over)
     {
-        let result = match pin {
-            Destination::Home => return,
-            Destination::Neighbour(index) => session.inspect_neighbour(index),
-            Destination::Crown => session.inspect_royal_city(),
-        };
-        if let Err(why) = result {
-            news.notice(why, Tone::Bad);
+        match pin {
+            Destination::Neighbour(index) if index < session.rivals().len() => menu.open_neighbour(index, session),
+            Destination::Crown if session.royal_city().is_some() => menu.open_siege_chapter(session),
+            _ => return,
         }
+        layers.map = false;
         return;
     }
     if !mouse.just_pressed(MouseButton::Left) {
         return;
     }
     if !layers.local_map
-        && let Some(mut session) = session
+        && let Some(session) = session
         && let Some((&pin, _)) = pins.iter().find(|(_, interaction)| **interaction == Interaction::Pressed)
     {
         match pin {
-            Destination::Home => crate::minimap::travel_to(Vec2::ZERO, &scene, &mut orbit),
-            Destination::Neighbour(index) if index < session.rivals().len() => menu.open_neighbour(index, &mut session),
-            Destination::Crown if session.royal_city().is_some() => menu.open_siege_chapter(&mut session),
-            _ => return,
+            Destination::Home => orbit.visit(Vec2::ZERO, HOME_VIEW, scene.ground()),
+            Destination::Neighbour(index) => match session.rivals().get(index) {
+                Some(rival) => {
+                    let at = Vec2::from(rival.origin()) - scene.ground().origin();
+                    orbit.visit(at, NEIGHBOUR_VIEW, scene.ground());
+                }
+                None => return,
+            },
+            Destination::Crown => match session.royal_city() {
+                Some(city) => visit_city(city, &scene, &mut orbit),
+                None => return,
+            },
         }
         layers.map = false;
         return;
@@ -568,10 +583,10 @@ fn travel(
     };
     let point = if regional {
         let at = crate::region_map::world_position(point + Vec2::splat(0.5)) - scene.ground().origin();
-        if at.abs().max_element() > crate::terrain::RADIUS {
-            return;
-        }
-        at / (2.0 * crate::terrain::RADIUS)
+        let distance = orbit.distance();
+        orbit.visit(at, distance, scene.ground());
+        layers.map = false;
+        return;
     } else {
         point
     };

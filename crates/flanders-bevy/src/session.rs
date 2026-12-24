@@ -199,6 +199,16 @@ impl Session {
             .min(shots.len());
         self.projectiles.extend_from_slice(&shots[..available]);
         self.world.take_last_battle_frame();
+        // what flies in the other villages and before the royal city
+        if let Some(campaign) = &mut self.campaign {
+            let rivals = campaign.rivals.iter_mut().map(|rival| &mut rival.world);
+            for world in rivals.chain([&mut campaign.royal.world]) {
+                let shots = world.take_shots();
+                let room = (crate::projectiles::CAPACITY * 7).saturating_sub(self.projectiles.len());
+                self.projectiles.extend_from_slice(&shots[..room.min(shots.len())]);
+                world.take_last_battle_frame();
+            }
+        }
         if self.world.tick() > previous_tick && self.world.tick().is_multiple_of(AUTOSAVE_TICKS) {
             self.save();
         }
@@ -568,18 +578,6 @@ impl Session {
         self.campaign.as_ref().map(|campaign| &campaign.royal.world)
     }
 
-    pub(crate) fn inspect_neighbour(&self, index: usize) -> Result<String, String> {
-        let rival = self.rivals().get(index).ok_or("Choose a neighbour first.")?;
-        crate::replay_viewer::open_village(&rival.world, rival.name)?;
-        Ok(format!("Opened a view of {}'s village.", rival.name))
-    }
-
-    pub(crate) fn inspect_royal_city(&self) -> Result<String, String> {
-        let royal = self.royal_city().ok_or("The royal city is not part of this game.")?;
-        crate::replay_viewer::open_village(royal, "Royal city")?;
-        Ok("Opened a view of the royal city.".into())
-    }
-
     /// This player's tag among the villages (treaties and journeys name villages by it).
     pub(crate) fn my_tag(&self) -> i32 {
         crate::campaign::Campaign::local_tag()
@@ -707,10 +705,12 @@ impl Session {
     }
 
     /// Marches a field army on a computer neighbour you are at war with.
-    pub(crate) fn attack_neighbour(
+    /// Marches the armies on a neighbour we are at war with, or (`help`) to an ally.
+    pub(crate) fn march_on_neighbour(
         &mut self,
-        army: Option<u32>,
+        armies: &[u32],
         index: usize,
+        help: bool,
     ) -> Result<String, String> {
         self.install_navigation();
         let Some(campaign) = &mut self.campaign else {
@@ -719,16 +719,59 @@ impl Session {
         if index >= campaign.rivals.len() {
             return Err("Choose a neighbour first.".into());
         }
-        let Some(army) = army.filter(|id| {
-            self.world
-                .det_flat()
-                .chunks_exact(17)
-                .zip(self.world.det_ally_flat())
-                .any(|(a, ally)| ally == 0 && a[0] as u32 == *id)
-        }) else {
-            return Err("Form and select an army in the Military pane first.".into());
+        let ours: Vec<u32> = self
+            .world
+            .det_flat()
+            .chunks_exact(17)
+            .zip(self.world.det_ally_flat())
+            .filter_map(|(army, ally)| (ally == 0).then_some(army[0] as u32))
+            .collect();
+        let mut result =
+            Err("Form and select an army in the Military pane first.".to_string());
+        let mut sent = 0;
+        for &army in armies.iter().filter(|army| ours.contains(army)) {
+            let order = if help {
+                campaign.assist(&mut self.world, army, index)
+            } else {
+                campaign.attack(&mut self.world, army, index)
+            };
+            sent += usize::from(order.is_ok());
+            if order.is_ok() || result.is_err() {
+                result = order;
+            }
+        }
+        if sent > 1 {
+            let name = campaign.rivals[index].name;
+            result = Ok(if help {
+                format!("{sent} armies set out to help {name}.")
+            } else {
+                format!("{sent} armies set out for {name}. They attack when they arrive.")
+            });
+        }
+        self.revision += 1;
+        self.frame = Some(battle_poses(&self.world));
+        result
+    }
+
+    pub(crate) fn is_ally(&self, index: usize) -> bool {
+        self.campaign.as_ref().is_some_and(|campaign| {
+            index < campaign.rivals.len() && campaign.is_ally(&self.world, index)
+        })
+    }
+
+    /// Sends an ally's soldiers home, or (`ours`) calls ours home from the ally.
+    pub(crate) fn part_with_guests(&mut self, index: usize, ours: bool) -> Result<String, String> {
+        let Some(campaign) = &mut self.campaign else {
+            return Err("There are no neighbours in this game.".into());
         };
-        let result = campaign.attack(&mut self.world, army, index);
+        if index >= campaign.rivals.len() {
+            return Err("Choose a neighbour first.".into());
+        }
+        let result = if ours {
+            campaign.recall_aid(&mut self.world, index)
+        } else {
+            campaign.send_guests_home(&mut self.world, index)
+        };
         self.revision += 1;
         self.frame = Some(battle_poses(&self.world));
         result
@@ -1844,6 +1887,16 @@ impl Session {
         })
     }
 
+    /// Which neighbour's village has a building standing at this place on the map.
+    pub(crate) fn rival_at(&self, at: Vec2) -> Option<usize> {
+        self.rivals().iter().position(|rival| {
+            rival.world.buildings_flat().chunks_exact(10).any(|building| {
+                let radius = footprint_of(building[0] as u8, building[1] as u8);
+                at.distance_squared(Vec2::new(building[2], building[3])) <= radius * radius
+            })
+        })
+    }
+
     pub(crate) fn select_building(&mut self, at: Vec2, ray: Ray3d, origin: Vec2) {
         self.selected = self.building_at(at, ray, origin);
         self.group.clear();
@@ -2322,6 +2375,31 @@ impl Session {
         self.ground_changed_everywhere();
         let flat = self.world.buildings_flat();
         Some((missing, Vec2::new(flat[2], flat[3]) - origin))
+    }
+
+    /// Twelve soldiers in the field and the first neighbour as an ally, for a picture of what can be
+    /// asked of them. Returns the army and where that neighbour's hall stands.
+    pub(crate) fn preview_ally(&mut self) -> Option<(u32, Vec2)> {
+        self.test_cheat(2, 0, 9);
+        self.test_cheat(2, 3, 3);
+        let army = self.world.det_form(&[9, 0, 0, 3, 0, 0]);
+        let campaign = self.campaign.as_mut()?;
+        let tag = campaign.befriend(0);
+        for treaty in [0, 2] {
+            if treaty == 0 {
+                self.world.rel_add(tag, 70);
+            }
+            self.world.treaty_set(tag, treaty, 30);
+        }
+        self.revision += 1;
+        let (x, z) = campaign.rivals[0].origin();
+        Some((army, Vec2::new(x, z)))
+    }
+
+    pub(crate) fn let_pass(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            self.step();
+        }
     }
 
     pub(crate) fn building_lineup(&mut self, origin: Vec2) -> Result<Vec2, String> {
@@ -3573,6 +3651,8 @@ fn poll_background_jobs(session: Option<NonSendMut<Session>>, mut news: ResMut<c
             let events = std::mem::take(&mut session.events);
             news.record_events(&events, true);
         }
+        let (bought, tick) = (session.world.last_report_bought(), session.world.tick());
+        news.record_battle(&session.world.last_report(), bought, tick);
         for (text, tone, tick) in session.take_notes() {
             news.say(text, tone, tick);
         }
@@ -3904,7 +3984,18 @@ fn build_controls(
     } else if let Some(brush) = session.brush {
         session.apply_brush(at, brush);
     } else {
-        session.select_building(at + scene.ground().origin(), ray, scene.ground().origin());
+        let origin = scene.ground().origin();
+        session.select_building(at + origin, ray, origin);
+        if session.inspect_building().is_none()
+            && let Some(index) = session.rival_at(at + origin)
+        {
+            menu.open_neighbour(index, &mut session);
+            let name = session.rivals()[index].name;
+            session.tell(
+                format!("{name}'s village: trade, talk or march on it from the Embassy."),
+                crate::news::Tone::Info,
+            );
+        }
     }
 }
 
@@ -3917,7 +4008,7 @@ fn step(session: Option<NonSendMut<Session>>) {
 }
 
 #[derive(Component)]
-struct MovingTroop {
+pub(crate) struct MovingTroop {
     from: Transform,
     to: Transform,
     model: Option<AssetId<WorldAsset>>,
@@ -3927,7 +4018,7 @@ struct MovingTroop {
 
 /// A soldier drawn as an articulated figure: its side, kind and the gait it has walked.
 #[derive(Component)]
-struct Soldier {
+pub(crate) struct Soldier {
     side: u8,
     kind: u8,
     gait: f32,
@@ -3949,12 +4040,59 @@ pub(crate) fn friend_colour(world: &World) -> u32 {
     })
 }
 
+/// The Crown's tag among the villages.
+pub(crate) const CROWN: i32 = game_core::CROWN;
+/// What the soldiers of the computer neighbours and of the Crown wear without a flag of their own
+/// (main.ts: the `Village`s it makes).
+const LIVERIES: [u32; 2] = [0xb03030, 0xb08030];
+const ROYAL: u32 = 0xd4af37;
+
 /// The colours of the two sides in a fight (army.ts `friend` and `foe`): the village's soldiers
 /// wear its flag's main colour; raiders are bandits in brown, a neighbour's soldiers its colour.
 #[derive(Clone, Copy)]
-struct SideColours {
+pub(crate) struct SideColours {
     friend: u32,
     foe: u32,
+}
+
+impl Session {
+    /// The villages besides the player's, and the royal city at the end, each with its tag.
+    pub(crate) fn other_places(&self) -> Vec<(i32, &World)> {
+        let rivals = self.rivals().iter().map(|rival| (rival.tag, &rival.world));
+        rivals.chain(self.royal_city().map(|city| (CROWN, city))).collect()
+    }
+
+    /// What the soldiers of the village with this tag wear; none for bandits.
+    fn livery(&self, tag: i32) -> Option<u32> {
+        let own = |world: &World| {
+            crate::flag::Flag::unpack(world.style())
+                .map(|flag| crate::flag::PALETTE[usize::from(flag.c1) % 16])
+        };
+        if tag == self.my_tag() {
+            return Some(friend_colour(&self.world));
+        }
+        if tag == CROWN {
+            return Some(self.royal_city().and_then(own).unwrap_or(ROYAL));
+        }
+        let n = self.rivals().iter().position(|rival| rival.tag == tag)?;
+        Some(own(&self.rivals()[n].world).unwrap_or(LIVERIES[n % LIVERIES.len()]))
+    }
+
+    pub(crate) fn colours_at(&self, tag: i32, world: &World) -> SideColours {
+        let mut colours = SideColours::of(world);
+        colours.friend = self.livery(tag).unwrap_or(colours.friend);
+        let foe = match world.battle_tag() {
+            0 => SideColours::BANDITS,
+            tag => self.livery(tag).unwrap_or(0xb02a2a),
+        };
+        colours.foe = pick_foe(colours.friend, foe);
+        colours
+    }
+
+    /// The colours of the two sides in the player's own village.
+    pub(crate) fn colours(&self) -> SideColours {
+        self.colours_at(self.my_tag(), &self.world)
+    }
 }
 
 impl SideColours {
@@ -3993,11 +4131,7 @@ fn pick_foe(defenders: u32, wanted: u32) -> u32 {
 
 /// How a soldier of `kind` on `side` (0 the village, 1 the attackers) looks, as the browser's
 /// ArmyView.look: the village's soldiers in its colour, bandits with hoods and axes.
-pub(crate) fn casualty_look(world: &World, side: u8, kind: u8, seed: f32) -> crate::figure::Look {
-    soldier_look(side, kind, seed, SideColours::of(world))
-}
-
-fn soldier_look(side: u8, kind: u8, seed: f32, colours: SideColours) -> crate::figure::Look {
+pub(crate) fn soldier_look(side: u8, kind: u8, seed: f32, colours: SideColours) -> crate::figure::Look {
     use crate::figure::{Look, hat, tool};
     let colour = if side == 0 {
         colours.friend
@@ -4173,7 +4307,7 @@ fn draw_row(
 /// Every soldier drawn as a figure joins the crowd at its place this frame: walking while it
 /// moves (at the speed it covers ground), squaring up and striking in a battle, at ease
 /// otherwise.
-fn draw_soldiers(
+pub(crate) fn draw_soldiers(
     session: Option<NonSend<Session>>,
     time: Res<Time>,
     clock: Res<Time<Fixed>>,
@@ -4190,7 +4324,7 @@ fn draw_soldiers(
     let tick = clock.timestep().as_secs_f32().max(1e-3);
     let dt = time.delta_secs();
     let now = time.elapsed_secs();
-    let colours = SideColours::of(&session.world);
+    let colours = session.colours();
     for (transform, troop, mut soldier) in &mut soldiers {
         let speed = if session.running {
             troop
@@ -4773,7 +4907,7 @@ pub(crate) const CHARTERS: [(&str, &str); 5] = [
 const MERGE_REACH: f32 = 10.0;
 
 /// The parts of an army that march at different paces: the foot, the riders, the siege engines.
-fn pace_parts(u: [u32; 6]) -> Vec<[u32; 6]> {
+pub(crate) fn pace_parts(u: [u32; 6]) -> Vec<[u32; 6]> {
     [
         [u[0], u[1], u[2], 0, 0, 0],
         [0, 0, 0, u[3], 0, 0],

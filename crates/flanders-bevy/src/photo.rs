@@ -391,7 +391,8 @@ fn motion(
         >,
     >,
 ) {
-    let Some(camera) = camera.filter(|_| photo.on) else {
+    // (`shown`: the lens is only known once photo mode has begun)
+    let Some(camera) = camera.filter(|_| photo.on && photo.shown) else {
         return;
     };
     let (entity, mut camera, mut projection, aberration, grade, controls) = camera.into_inner();

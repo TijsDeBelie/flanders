@@ -2,7 +2,7 @@
 
 The browser game (`web/`) is the reference. The native game (`crates/flanders-bevy`) must have the same screens, menus, options and keys,
 styled the same way. It may add things (graphics presets, updates, iroh multiplayer); it drops only what no longer applies to a desktop game.
-Checked against the browser on 2026-12-23. `[x]` done natively, `[ ]` missing, `[~]` partly there.
+Checked against the browser on 2026-12-24. `[x]` done natively, `[ ]` missing, `[~]` partly there.
 
 The [prerelease audit and implementation checklist](NATIVE-PARITY-AUDIT.md) records the current parity work.
 
@@ -18,12 +18,12 @@ The [prerelease audit and implementation checklist](NATIVE-PARITY-AUDIT.md) reco
 | Browser | Native now | To do |
 |---|---|---|
 | Top bar: brand with day, season and clock, feudal dues, treasury, vitals (villagers, soldiers, sick, happiness, workforce), speed, Home, battle bell, Online, Help, Settings | Done (`topbar.rs`): brand with day, season and clock (its note tells what winter will ask) and the feudal obligations; treasury with one pill for all food, a daily rate and a note per store (who makes it, who uses it, why a building is idle); vitals with workforce; speed, Home, Play together with the number of players, Settings; ? help. The battle notice folds with Hide and Show in place of the bell | — |
-| Right-hand ledger with tabs Build, Military, Village, Stock, Selected; H hides it | Done: one ledger, open beside the game, tabs Build, Military, Village, Stock, Realm, › folds it, ‹ brings it back; Embassy from the Village pane and P | Selected tab |
+| Right-hand ledger with tabs Build, Military, Village, Stock, Selected; H hides it | Done: one ledger, open beside the game, tabs Build, Military, Village, Stock, Realm, › folds it, ‹ brings it back; Embassy from the Village pane and P | — |
 | Minimap card "REALM", click to travel, N hides; Map / Reach / Deposits buttons | Done: REALM card, click the caption to fold it, Map / Reach / Deposits buttons; N folds it | — |
-| Full-screen world map (M) | Done: the village map large, click to travel, Esc closes | Neighbouring islands on it |
+| Full-screen world map (M) | Done: the village map large, click to travel, Esc closes; the realm map beside it, with every settlement, armies and deposits | — |
 | Goals card, collapsible | Done: header folds it, O too | |
 | Toasts and chronicle | News lines and chronicle | Same |
-| Right-click context menu | Done for buildings, armies and places | — |
+| Right-click context menu | Done for buildings, ruins, armies (halt, home, split, merge, enter the place), open land (march each army here) and a neighbour's village | — |
 | Tooltips on everything | Notes on the top bar, map buttons, battle orders and the main building actions (`tooltip.rs`) | Notes on the remaining buttons |
 | Village border, a gold line on the ground | Done (`map_layers.rs`) | — |
 
@@ -47,14 +47,14 @@ The [prerelease audit and implementation checklist](NATIVE-PARITY-AUDIT.md) reco
 - [x] Wild places: send an army in (native since f7c13ad).
 - [x] Join-up orders: an army sent to merge from afar marches over and joins when it gets there (follows twice at most).
 
-### Village (browser `pane-village`) — missing natively
+### Village (browser `pane-village`)
 - [x] Steward status: stores and risks, Food supply / Winter supplies / Workers / Visit market / Find a ruin buttons. Resume village while paused. While away (window in the background, or two minutes untouched) the village waits or the steward minds it for up to a day, stopping for trouble; a report on return, the clock held until resumed.
 - [x] Stats: villagers, housing, sick, workforce, buildings, border radius.
 - [x] Winter sheet; Workers sheet with totals, Auto-assign all, the filters (All, Problems, Understaffed, Paused, Set by hand) and orders (By kind, Most short, Most workers), Auto / Pause all per kind, and every workplace with −, +, Auto, its workers and what it is doing; its name looks at it on the map. Missing: per-row sliders (− and + instead).
 - [x] Health and death care, housing and storage bars.
 - [x] Your flag (designer, flown on the buildings), Neighbours, Chronicle.
 
-### Stock (browser `pane-stock`) — missing natively
+### Stock (browser `pane-stock`)
 - [x] Where it comes from, where it goes (flows per resource): folding sheet in the Stock pane; click a resource row to pick it.
 - [x] Stock reserves (grain, firewood): folding sheet with −50/−10/+10/+50.
 - [x] Resource table with steady per-day rates, production chains.
@@ -66,7 +66,7 @@ The [prerelease audit and implementation checklist](NATIVE-PARITY-AUDIT.md) reco
 - [x] Effects (`effects.rs`, the browser's `fx.ts`): flames, a leaning column of smoke and sparks from every fire, flickering light from the nearest, dust where stones land, trails behind stones and fire arrows, water and steam from the bucket brigade. Chimney smoke from working buildings (the model export marks each chimney with a `smoke` node). Slam and collapse dust, the warlord's horn ring, sparks where bolts strike, blood specks where blows land, embers off an enraged boss.
 - [x] Travellers (`travellers.rs`, the browser's `journey.ts` and `travellers.ts`): every journey between villages walks the chained road as its procession (caravans of carts, couriers, peace and alliance parties, envoys, the wedding carriage, heralds of war and defiance, the Crown's summons and punitive army, bailiffs), robbers round a waylaid caravan, a caption over each; the `road` start panel shows one of every kind.
 - [x] Birds (`birds.rs`, the browser's `birds.ts`): flocks crossing the sky round the camera by day in a loose V, dark over land and gulls over water, beating their wings and gliding; they roost at night.
-- [x] Animals (`wildlife.rs`, the browser's `wildlife.ts` and `animalmodels.ts`): deer, boar, rabbits and wolves in the woods round the village (wolves hunt the smaller game), sheep, cows, chickens and pigs about farms, houses, pastures and sties; grazing, wandering, fleeing people, walking, trotting and galloping with their own strides. Missing: googly eyes.
+- [x] Animals (`wildlife.rs`, the browser's `wildlife.ts` and `animalmodels.ts`): deer, boar, rabbits and wolves in the woods round the village (wolves hunt the smaller game), sheep, cows, chickens and pigs about farms, houses, pastures and sties; grazing, wandering, fleeing people, walking, trotting and galloping with their own strides.
 - [x] Soldiers: foot soldiers, archers, crossbowmen, militia and knights on horses are the same articulated figures (walking, striking in battle) in the village's gold or the attackers' red; catapults and rams keep their models.
 - [x] Figure surfaces: a woven cloth texture on Low and Medium; on High and Ultra Poly Haven's linen, wool, leather and iron (`figure-*` sets of `web/tools/bevy-textures.mjs`) with normal and roughness maps.
 - [x] Ruins: charred rubble where buildings stood (merged per material, as the browser's), click to select, the ruin's page with Rebuild and its cost.
@@ -85,14 +85,14 @@ The [prerelease audit and implementation checklist](NATIVE-PARITY-AUDIT.md) reco
 - [x] The title screen (`title.rs`): a moving painting with the ways into a game (continue, new game, load, play together), your name, the graphics quality and the settings. No village is loaded behind it; a choice shows the loading screen, and the cover lifts once the village is complete (`opening.rs`). `--skip-start-screen` starts on the loading screen; `--title-script` goes through the pages and photographs them.
 - [x] What the browser's intro sheet offers: Your name (kept in the native settings, shown over your town hall by `hall_label.rs`), Single player, Play together, Settings and controls, version. The World list is a list of saved villages natively. The Esc menu goes back to the title.
 - [x] Title over the town hall: your name and the hall's tier name, once the camera draws back.
-- [~] Flag designer in the Village tab ("Your flag": pattern, emblem, three colours, roof tiles, random), recorded as the village's style and flown on the buildings' flag poles. The clay roofs take the chosen tile colour. Missing: on the start screen, rivals' flags on the Embassy.
+- [~] Flag designer in the Village tab ("Your flag": pattern, emblem, three colours, roof tiles, random), recorded as the village's style and flown on the buildings' flag poles. The clay roofs take the chosen tile colour. The other cities' flags are on the Embassy, the same ones as in the browser. Missing: on the start screen.
 - [~] Settings with tabs Display, Sound, Gameplay, Controls, Data & network, About, Testing tools (native screen with Display, Sound, Gameplay, Controls, Data & updates, Testing tools, About; keys can be changed, backups exported and imported; Display has the World switches: trees, smoke, villagers, googly eyes, miniature. Horses keep their own eyes):
   - Display: full screen, interface size, graphics preset (native extra), the browser's display options (`settingsui.ts`).
   - Sound: master volume slider, sound on/off, mute in the background.
   - Gameplay: when you step away (pause or let the steward work).
   - Controls: key table with rebinding, reset keys.
   - Data & network: backup export and import (native import exists), world and storage.
-  - About: release notes, version, updates (native extra).
+  - About: release notes (`release_notes.rs` reads the browser's own `releasenotes.ts`), version, updates (native extra).
   - [~] Testing tools: fill stores, villagers, plague, soldiers, the showcase village (`showcase.rs`, with every villager and soldier lined up before the gate; native extra: the figures lineup), level ground at height 5, fires, terrain, raids. The model village, the building lineup and the test hall window are there too. Missing: a height field for levelling, a full reset of all villages at once, adding to one chosen store.
 - [x] Help (F1 or ?): "Your first five days" lessons over the medieval glossary with search, as in the browser.
 - [~] Confirm dialog in the browser's style (Esc / Cancel / beside the sheet: no; Enter: yes): used for Demolish; to follow for the other destructive actions as they come over.
@@ -104,29 +104,55 @@ The [prerelease audit and implementation checklist](NATIVE-PARITY-AUDIT.md) reco
 - [~] Performance monitor (F3, `perf.rs`): frame-time graph, fps and 1% low, percentiles, scene counts, a saved report; the corner counter coloured as in the browser. Missing: the automatic cost profiler.
 - [x] Photo mode (F9, `photo.rs`): the interface hidden, a bar with the light of any hour, the miniature blur, Save picture (to Pictures) and Back to the game.
 
-## Keys (browser defaults; native must match)
+## Keys
 
-| Action | Browser | Native now |
+A key can be changed in Settings > Controls. The native game reads the place of a key on the keyboard, so W A S D is Z Q S D on an AZERTY keyboard without a setting.
+
+| Action | Browser | Native |
 |---|---|---|
-| Pan | W A S D, Z Q, arrows; Shift faster | W A S D, arrows |
-| Turn | X, E, Home, End | mouse only |
-| Tilt | Page Up/Down | Page Up/Down |
-| Zoom | + − | wheel |
-| Rotate building | R | R |
-| Search buildings | / | |
-| Choose a building | 1 … 9 (catalog order) | 1 … 9 (catalog order, badges on the cards) |
-| Pen finish / undo | Enter / Backspace | Enter / Backspace |
+| Move the camera | W A S D, Z Q, arrows; Shift faster | W A S D (by place), arrows; Shift faster |
+| Turn | X, E, Home, End | Q or X, E, Home, End |
+| Tilt | Page Up / Down | Page Up / Down |
+| Zoom | + − and the wheel | + − and the wheel |
+| Rotate building / search buildings / choose a building | R / `/` / 1 … 9 | R / `/` / 1 … 9 |
+| Pen: finish / undo a corner | Enter / Backspace | Enter / Backspace |
 | Cancel / pause | Esc / Space | Esc / Space (full stop steps one tick while paused) |
-| Deposits / coverage | V / C | V / C (V is fall back during a battle) |
-| Help | F1 | F1 (glossary) |
-| Goals | (click) | O |
-| Next army / halt / home / merge / split by pace / muster all | Tab / G / B / J / T / F | B Build, G Realm, P Neighbours |
-| Battle companies: hold / hold fire / double rank | L / O / U | H hold, J focus, V fall back, L flank, F7/F8 stance, F9 clear, F2–F6 groups |
-| Hide ledger / full map / minimap | H / M / N | H (outside battles) / M / N |
-| Full screen / photo / performance | F11 / F9 / F3 | F11 mutes sound, F10 graphics preset |
+| Deposits / coverage / help | V / C / F1 | V / C / F1 |
+| Next army / halt / home / merge / split by pace | Tab / G / B / J / T | Tab / G / B / J / T with an army selected; without one, G is the Realm pane and B the Build pane |
+| Battle, with companies selected: hold / hold fire / double rank | L / O / U | L / O / U; without a selection H, J, V and L order whole troop groups |
+| Side panel / full map / minimap | H / M / N | H / M / N |
+| Command screen | K | K |
+| Full screen / photo / performance | F11 / F9 / F3 | F11 / F9 / F3 |
 
-The native keys clash with the browser's in many places (B, G, M, P, H, J, V, L, C, F9, F11). The native game adopts the browser's key map and its rebinding table; native extras (F10 graphics, Ctrl+S save) keep keys the browser does not use.
+Native extras: P Embassy, O goals, F10 graphics, Shift+F11 sound off or on, Alt+`[` and Alt+`]` volume, Ctrl+S save.
+
+## One world
+
+The two computer neighbours and the royal city stand in the player's own world, at their real places, as in the browser. The camera flies there; no second window is needed.
+
+- [x] Land (`land.rs`): the ground, water, trees and grass of the other settlements join the player's own.
+- [x] Buildings, walls, roads, flags and names of the neighbours and the royal city, built and upgraded as they grow (`lands.rs`).
+- [x] Their people, guards, armies, siege works and shots (`lands_people.rs`). Not yet there: their rowing boats, farm animals and moving gate doors.
+- [x] The king's road goes through the gates and the city walls are closed (`royal.rs`, `royal_tests.rs`): both games.
+- [x] An arrow to raiders out of sight, with a camera that follows them (`foe_arrow.rs`).
+- [x] Beside the roads (`roadside.rs`): trees, hedges, flower beds, benches, lanterns and stalls, at the browser's own places, and the paid road designs. Portals of mountain tunnels (`tunnels.rs`).
+- [x] On the walls (`wall_fittings.rs`, `garrison.rs`): ivy, braziers, banners and the garrison, with archers and crossbowmen at their posts; guards on patrol and soldiers at the drill yard.
+- [x] What a battle leaves (`remains.rs`) and paths worn into the grass (`wear.rs`).
 
 ## Native additions to keep
 
 Graphics presets (F10), the iroh Play together panel, signed updates, the Esc game menu (save, new village, quit), `--room`/`--join`.
+
+## Different on purpose
+
+- Graphics come as presets with groups (textures, shadows, vegetation, water, effects, physics, people). The browser's separate switches for contact shadows, glow, tree detail and draw distance are part of them.
+- Help from a computer ally: the browser has an "Ask for help" button that computer lords never answer. The native game leaves it out. "Call my soldiers home" works at once.
+- Worker rows have − and + instead of a slider.
+- Play together uses invitations between native games (iroh). It does not connect with the browser's shared world.
+
+## Still open
+
+- Live view of another player's village, and play between the browser and the native game.
+- The automatic cost profiler of the performance monitor, and the browser's automation bridge.
+- The building test hall's design combinations and roof colours.
+- The flag designer on the start screen.
