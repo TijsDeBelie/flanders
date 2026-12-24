@@ -37,7 +37,8 @@ impl Plugin for EffectsPlugin {
                 (
                     apply_budget.run_if(
                         resource_changed::<Quality>
-                            .or_else(resource_changed::<crate::renderer_options::RendererOptions>),
+                            .or_else(resource_changed::<crate::renderer_options::RendererOptions>)
+                            .or_else(resource_changed::<crate::settings::Prefs>),
                     ),
                     tag_chimneys,
                     chimneys.run_if(|graphics: Res<Graphics>| graphics.software),
@@ -261,6 +262,7 @@ impl Default for Effects {
 }
 
 fn apply_budget(
+    prefs: Res<crate::settings::Prefs>,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
@@ -269,9 +271,13 @@ fn apply_budget(
 ) {
     effects.gpu = gpu.0;
 
-    let density = options
-        .resolve(*quality, &graphics, crate::renderer_options::Group::Effects)
-        .particle_density();
+    let density = if prefs.smoke {
+        options
+            .resolve(*quality, &graphics, crate::renderer_options::Group::Effects)
+            .particle_density()
+    } else {
+        0.0
+    };
     effects.density = density;
     effects
         .flames
@@ -295,6 +301,40 @@ impl Effects {
             .wrapping_mul(1_664_525)
             .wrapping_add(1_013_904_223);
         (self.seed >> 8) as f32 / 16_777_216.0
+    }
+
+    /// A puff of the thin plume over an open fire (camps.ts `update`).
+    pub(crate) fn hearth_smoke(&mut self, at: Vec3) {
+        let (jx, jz) = (self.random() - 0.5, self.random() - 0.5);
+        let up = 1.0 + self.random() * 0.5;
+        self.smoke.emit(
+            at,
+            Vec3::new(jx * 0.3, up, jz * 0.3),
+            3.5,
+            0.6,
+            2.6,
+            [0.42, 0.4, 0.38],
+            0.35,
+        );
+    }
+
+    /// The thick black smoke over the camp a raid sets out from, fourteen puffs a second.
+    pub(crate) fn beacon_smoke(&mut self, at: Vec3, dt: f32) {
+        if self.random() >= dt * 14.0 {
+            return;
+        }
+        let mut off = || self.random() - 0.5;
+        let (x, z, vx, vz) = (off() * 2.0, off() * 2.0, off() * 0.6, off() * 0.6);
+        let up = 3.0 + self.random() * 1.5;
+        self.smoke.emit(
+            at + Vec3::new(x, 0.0, z),
+            Vec3::new(vx, up, vz),
+            7.0,
+            2.0,
+            7.0,
+            [0.1, 0.09, 0.09],
+            0.7,
+        );
     }
 
     pub(crate) fn take_gpu_bursts(&mut self) -> Vec<Burst> {

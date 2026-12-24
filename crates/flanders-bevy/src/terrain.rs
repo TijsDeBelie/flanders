@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use bevy::{
     asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
@@ -17,6 +17,8 @@ const GRID: usize = 385;
 const TILE: usize = 32;
 const DISTANT_STEP: f32 = 4.0 * STEP;
 const DISTANT_INNER: usize = 4 * TILE;
+/// How far from the village the view may go: within the far ground on every side.
+pub(crate) const REACH: f32 = 1700.0;
 const DISTANT_END: usize = DISTANT_INNER + (GRID - 1) / 4;
 pub const RADIUS: f32 = (GRID - 1) as f32 * STEP * 0.5;
 
@@ -43,6 +45,13 @@ pub struct Ground {
     /// Where buildings stand: `[x, z, radius]` in world coordinates. The near-camera relief
     /// is faded out under and around them, so a wall never stands over a dip in its pad.
     pads: Vec<[f32; 3]>,
+    far: Option<Arc<FarGround>>,
+}
+
+/// The heights of the coarse ground around the detailed part.
+struct FarGround {
+    corner: Vec2,
+    heights: Vec<f32>,
 }
 
 /// How far past a building's footprint the ground relief stays flat, and the fade beyond it.
@@ -122,6 +131,7 @@ impl Ground {
             rivers: natural.iter().map(|sample| sample[1]).collect(),
             channels: world.channel_surfaces().collect(),
             pads: building_pads(world),
+            far: None,
         }
     }
 
@@ -197,8 +207,28 @@ impl Ground {
         }
     }
 
+    /// The ground's height at `point`, on this grid alone.
     pub(crate) fn height(&self, point: Vec2) -> Option<f32> {
-        let grid = (point + self.origin - self.corner) / self.step;
+        Self::height_on(&self.heights, (point + self.origin - self.corner) / self.step)
+    }
+
+    /// The ground's height at `point`, also on the far ground around the detailed part.
+    pub(crate) fn height_afar(&self, point: Vec2) -> Option<f32> {
+        self.height(point).or_else(|| {
+            let far = self.far.as_ref()?;
+            Self::height_on(&far.heights, (point + self.origin - far.corner) / DISTANT_STEP)
+        })
+    }
+
+    /// Lets `height_afar` and `pick` go on over the ground drawn around this one.
+    pub(crate) fn continue_on(&mut self, distant: &Self) {
+        self.far = Some(Arc::new(FarGround {
+            corner: distant.corner,
+            heights: distant.heights.clone(),
+        }));
+    }
+
+    fn height_on(heights: &[f32], grid: Vec2) -> Option<f32> {
         if grid.min_element() < 0.0 || grid.max_element() >= (GRID - 1) as f32 {
             return None;
         }
@@ -206,10 +236,10 @@ impl Ground {
         let delta = grid - cell;
         let i = cell.y as usize * GRID + cell.x as usize;
         let (a, b, c, d) = (
-            self.heights[i],
-            self.heights[i + 1],
-            self.heights[i + GRID],
-            self.heights[i + GRID + 1],
+            heights[i],
+            heights[i + 1],
+            heights[i + GRID],
+            heights[i + GRID + 1],
         );
         if follows_falling_diagonal(a, c, b, d) {
             return Some(if delta.x >= delta.y {
@@ -229,7 +259,7 @@ impl Ground {
         let on_ray = |distance: f32| ray.origin + *ray.direction * distance;
         let above_ground = |distance| {
             let point = on_ray(distance);
-            self.height(point.xz()).map(|ground| point.y > ground)
+            self.height_afar(point.xz()).map(|ground| point.y > ground)
         };
         let mut previous = None;
         for i in 0..=1280 {
@@ -684,6 +714,34 @@ mod tests {
     }
 
     #[test]
+    fn the_far_ground_carries_on_from_the_detailed_ground() {
+        let world = World::new(1337, 0, 0);
+        let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        let mut ground = Ground::new(&world, origin);
+        let outside = Vec2::new(900.0, -300.0);
+        assert_eq!(ground.height_afar(outside), None);
+        ground.continue_on(&ground.distant(&world));
+        // The detailed part still answers for itself, and only for itself.
+        assert_eq!(ground.height(outside), None);
+        let inside = Vec2::new(40.0, 25.0);
+        assert_eq!(ground.height_afar(inside), ground.height(inside));
+        // Everywhere the view can go there is ground.
+        for at in [
+            outside,
+            Vec2::splat(REACH),
+            Vec2::splat(-REACH),
+            Vec2::new(REACH, -REACH),
+        ] {
+            assert!(ground.height_afar(at).is_some(), "{at}");
+        }
+        assert_eq!(ground.height_afar(Vec2::splat(-REACH - 500.0)), None);
+        // The pointer finds it from above.
+        let above = Vec3::new(outside.x, 400.0, outside.y);
+        let hit = ground.pick(Ray3d::new(above, Dir3::NEG_Y)).unwrap();
+        assert!(hit.distance(outside) < 0.01);
+    }
+
+    #[test]
     fn relief_fades_out_under_and_around_buildings() {
         let pads = [[10.0, 10.0, 5.0]];
         assert_eq!(relief_weight(&pads, Vec2::new(10.0, 10.0)), 0.0);
@@ -706,6 +764,7 @@ mod tests {
             rivers: Vec::new(),
             channels: Vec::new(),
             pads: Vec::new(),
+            far: None,
         };
         let samples = |mesh: Mesh| {
             let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -739,6 +798,7 @@ mod tests {
             rivers: Vec::new(),
             channels: Vec::new(),
             pads: Vec::new(),
+            far: None,
         };
         let inner = patch(STEP, Vec2::ZERO, 4.0);
         let outer = patch(
@@ -972,6 +1032,27 @@ fn sample_relief(image: &Image, position: Vec2) -> Option<f32> {
     let z = uv.y as usize % size.height as usize;
     data.get((z * size.width as usize + x) * 4)
         .map(|height| f32::from(*height) / 255.0 - 0.5)
+}
+
+/// The ground throws no shadow of its own on Low and Medium, as in the browser: every tile would be drawn once more
+/// into each shadow map, for the odd hill at sunset.
+pub(crate) fn cast_shadows(
+    mut commands: Commands,
+    quality: Res<crate::graphics::Quality>,
+    tiles: Query<(Entity, Has<bevy::light::NotShadowCaster>), With<TileLod>>,
+    added: Query<(), Added<TileLod>>,
+) {
+    if !quality.is_changed() && added.is_empty() {
+        return;
+    }
+    let cast = quality.enhanced();
+    for (tile, none) in &tiles {
+        if cast && none {
+            commands.entity(tile).remove::<bevy::light::NotShadowCaster>();
+        } else if !cast && !none {
+            commands.entity(tile).insert(bevy::light::NotShadowCaster);
+        }
+    }
 }
 
 pub(crate) fn update_lod(

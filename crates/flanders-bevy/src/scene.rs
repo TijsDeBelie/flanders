@@ -13,7 +13,7 @@ use crate::{
     ground_material::{self, GroundMaterial},
     roads::{self, PreparedRoads, RoadMaterial},
     session::Session,
-    terrain::{Ground, RADIUS, refresh_foundations, update_lod},
+    terrain::{Ground, RADIUS, REACH, refresh_foundations, update_lod},
     walls::{self, WallViews},
     water::{self, WaterMaterial},
 };
@@ -29,6 +29,7 @@ impl Plugin for ScenePlugin {
                 (
                     refresh_foundations,
                     update_lod,
+                    crate::terrain::cast_shadows,
                     load_native_buildings,
                     spawn_authored_buildings,
                     walls::update,
@@ -121,7 +122,6 @@ struct BuildingDetail {
 struct NativeBuildingArt {
     dense: Handle<WorldAsset>,
     medium: Handle<WorldAsset>,
-    impostor: Option<Handle<WorldAsset>>,
 }
 
 impl BuildingDetail {
@@ -137,24 +137,11 @@ impl BuildingDetail {
         full_detail: bool,
         current: &Handle<WorldAsset>,
     ) -> &Handle<WorldAsset> {
-        let far = !full_detail && self.use_reduced(distance_squared, *current == self.reduced);
-        if let Some(NativeBuildingArt {
-            dense,
-            medium,
-            impostor,
-        }) = &self.native
+        // The native buildings have designs of their own, so the browser's far-away versions would
+        // change a building's looks as the camera draws back: these stay as they are.
+        if let Some(NativeBuildingArt { dense, medium }) = &self.native
             && quality != Quality::Low
         {
-            if far {
-                if let Some(card) = impostor {
-                    let boundary =
-                        self.switch_distance + if *current == *card { 86.0 } else { 110.0 };
-                    if distance_squared > boundary * boundary {
-                        return card;
-                    }
-                }
-                return &self.reduced;
-            }
             let near: f32 = if quality == Quality::Ultra {
                 135.0
             } else {
@@ -169,7 +156,11 @@ impl BuildingDetail {
                 medium
             };
         }
-        if far { &self.reduced } else { &self.full }
+        if !full_detail && self.use_reduced(distance_squared, *current == self.reduced) {
+            &self.reduced
+        } else {
+            &self.full
+        }
     }
 }
 
@@ -179,12 +170,12 @@ fn update_building_detail(
     quality: Res<Quality>,
     camera: Single<&Transform, With<Camera3d>>,
     mut models: Query<(&Transform, &BuildingDetail, &mut WorldAssetRoot), Without<Camera3d>>,
-    added: Query<(), Added<BuildingDetail>>,
+    refined: Query<(), Changed<BuildingDetail>>,
     mut previous: Local<Option<Vec3>>,
 ) {
     if !quality.is_changed()
         && !options.is_changed()
-        && added.is_empty()
+        && refined.is_empty()
         && previous.is_some_and(|at| at.distance_squared(camera.translation) < 4.0)
     {
         return;
@@ -323,13 +314,36 @@ impl BuildingArt {
                 return Some(NativeBuildingArt {
                     dense: dense.clone(),
                     medium: medium.clone(),
-                    impostor: (self.kind != crate::door_motion::DRAWBRIDGE)
-                        .then(|| models.named_scenes.get(format!("{name}-far").as_str()).cloned())
-                        .flatten(),
                 });
             }
         }
         None
+    }
+
+    /// Whether the building shows a model at all: a site is a scaffold, a ruin a heap.
+    fn stands(&self) -> bool {
+        !self.work.is_some_and(|work| !work.shows_building()) && self.damage_stage != 3
+    }
+
+    /// The model to start with, and the versions to change between by distance and quality.
+    fn models(
+        &self,
+        libraries: BuildingLibraries,
+    ) -> Option<(Handle<WorldAsset>, Option<BuildingDetail>)> {
+        let native = libraries
+            .native
+            .and_then(|models| self.select_native(models));
+        let (full, reduced) = libraries
+            .browser
+            .and_then(|models| self.select(models))
+            .or_else(|| native.as_ref().map(|kit| (kit.medium.clone(), None)))?;
+        let detail = (reduced.is_some() || native.is_some()).then(|| BuildingDetail {
+            reduced: reduced.unwrap_or_else(|| full.clone()),
+            full: full.clone(),
+            native,
+            switch_distance: (160.0 + footprint_of(self.kind, self.tier) * 5.0).min(310.0),
+        });
+        Some((full, detail))
     }
 
     fn spawn(
@@ -377,28 +391,20 @@ impl BuildingArt {
                 crate::building_work::icicles(parts, palette, self.tier);
             }
         };
-        if self.work.is_some_and(|work| !work.shows_building()) || self.damage_stage == 3 {
+        if !self.stands() {
             return commands
                 .spawn((transform, Visibility::default(), shell))
                 .with_children(build_parts)
                 .id();
         }
-        let native = libraries.native.and_then(|models| self.select_native(models));
-        let model = libraries.browser.and_then(|models| self.select(models))
-            .or_else(|| native.as_ref().map(|kit| (kit.medium.clone(), None)));
-        if let Some((full, reduced)) = model {
-            let mut building = commands.spawn((WorldAssetRoot(full.clone()), shell, transform));
+        if let Some((model, detail)) = self.models(libraries) {
+            let mut building = commands.spawn((WorldAssetRoot(model), shell, transform));
             if self.kind == crate::door_motion::DRAWBRIDGE {
                 building.insert(crate::door_motion::DrawbridgeRoot(self.position.xz()));
             }
             building.with_children(build_parts);
-            if reduced.is_some() || native.is_some() {
-                building.insert(BuildingDetail {
-                    reduced: reduced.unwrap_or_else(|| full.clone()),
-                    full,
-                    native,
-                    switch_distance: (160.0 + footprint_of(self.kind, self.tier) * 5.0).min(310.0),
-                });
+            if let Some(detail) = detail {
+                building.insert(detail);
             }
             return building.id();
         }
@@ -440,6 +446,9 @@ impl BuildingArt {
 struct BuildingViews {
     // Building indices shift after demolition. Keep views attached to their site and type.
     by_location: BTreeMap<(u8, u32, u32), VecDeque<(BuildingArt, Entity)>>,
+    /// Whether the detailed models had arrived. They load well after the browser's, so most
+    /// buildings are standing by then and need them added.
+    detailed: bool,
     revision: Option<u64>,
 }
 
@@ -452,6 +461,8 @@ impl BuildingViews {
         libraries: BuildingLibraries,
     ) {
         let mut previous = std::mem::take(&mut self.by_location);
+        let refine = libraries.native.is_some() && !self.detailed;
+        self.detailed = libraries.native.is_some();
         for mut building in buildings {
             building.simple_scaffold = building.work.is_some() && libraries.quality == Quality::Low;
             building.icy_eaves &= libraries.quality == Quality::Ultra;
@@ -465,7 +476,15 @@ impl BuildingViews {
                 building.charred |= before.charred && building.damage_stage > 0;
             }
             let entity = match old {
-                Some((before, entity)) if before == building => entity,
+                Some((before, entity)) if before == building => {
+                    if refine
+                        && building.stands()
+                        && let Some((_, Some(detail))) = building.models(libraries)
+                    {
+                        commands.entity(entity).insert(detail);
+                    }
+                    entity
+                }
                 Some((_, entity)) => {
                     commands.entity(entity).despawn();
                     building.spawn(commands, palette, libraries)
@@ -617,7 +636,7 @@ pub(crate) fn drawn_walk_ground(
     at: Vec2,
 ) -> f32 {
     let base = drawn
-        .height(at - drawn.origin())
+        .height_afar(at - drawn.origin())
         .unwrap_or_else(|| world.height_at(at.x, at.y));
     over_bridges(base, bridges, at)
 }
@@ -650,7 +669,7 @@ fn connected_structures_with_bridges(
     let mut structures = Vec::new();
     for bridge in bridges.chunks_exact(10) {
         let centre = Vec2::new(bridge[1], bridge[2]);
-        if (centre - origin).abs().max_element() <= RADIUS {
+        if (centre - origin).abs().max_element() <= REACH {
             append_bridge(world, origin, bridge, &mut structures);
         }
     }
@@ -1011,6 +1030,7 @@ impl WorldScene {
     }
     pub fn extend_horizon(&mut self, world: &World) {
         let distant = self.ground.distant(world);
+        self.ground.continue_on(&distant);
         self.deposits = Some(crate::deposits::DepositLayout::from_world(world));
         if self.use_models {
             self.ships = Some(crate::ships::PendingShips::new(world.map_seed()));
@@ -1041,13 +1061,14 @@ pub(crate) struct TroopPose {
     pub surface: Surface,
     pub side: u8,
     pub kind: u8,
+    /// Share of health left.
+    pub share: f32,
+    /// A boss: his kind (from 1) and name, whether he is enraged and whether his horn sounds.
+    pub boss: Option<(u8, i32, bool, bool)>,
 }
 
 pub(crate) fn battle_poses(world: &World) -> Vec<Option<TroopPose>> {
-    battle_poses_with_bridges(world, &world.bridge_spans_flat())
-}
-
-fn battle_poses_with_bridges(world: &World, bridges: &[f32]) -> Vec<Option<TroopPose>> {
+    let bridges = world.bridge_spans_flat();
     world
         .battle_units_flat()
         .chunks_exact(14)
@@ -1055,12 +1076,15 @@ fn battle_poses_with_bridges(world: &World, bridges: &[f32]) -> Vec<Option<Troop
             (u[6] != 0.0).then(|| TroopPose {
                 position: Vec3::new(
                     u[2],
-                    troop_ground(world, bridges, Vec2::new(u[2], u[3]), u[9]) + TROOP_SIZE.y * 0.5,
+                    troop_ground(world, &bridges, Vec2::new(u[2], u[3]), u[9]) + TROOP_SIZE.y * 0.5,
                     u[3],
                 ),
                 yaw: std::f32::consts::FRAC_PI_2 - u[8],
                 side: u[0] as u8,
                 kind: u[1] as u8,
+                share: if u[5] > 0.0 { u[4] / u[5] } else { 1.0 },
+                boss: (u[10] > 0.0)
+                    .then(|| (u[10] as u8, u[12] as i32, u[11] > 0.0, u[13] > 0.0)),
                 surface: if u[0] == 0.0 {
                     Surface::Defenders
                 } else {
@@ -1069,91 +1093,6 @@ fn battle_poses_with_bridges(world: &World, bridges: &[f32]) -> Vec<Option<Troop
             })
         })
         .collect()
-}
-
-pub(crate) fn live_troop_poses(world: &World) -> Vec<Option<TroopPose>> {
-    let bridges = world.bridge_spans_flat();
-    let mut poses = battle_poses_with_bridges(world, &bridges);
-    let files = crate::march_file::Files::of(world);
-    for (army, ally) in world.det_flat().chunks_exact(17).zip(world.det_ally_flat()) {
-        if army[8] == 8.0 {
-            continue;
-        }
-        let id = army[0] as u32;
-        let state = army[8] as u8;
-        let centre = Vec2::new(army[1], army[2]);
-        let facing = std::f32::consts::FRAC_PI_2 - army[14];
-        let forward = Vec2::from_angle(army[14]);
-        let side = forward.perp();
-        // Spearmen lead, then swordsmen, archers and riders, with the engines behind.
-        let members: Vec<usize> = [0, 2, 1, 3, 4, 5]
-            .into_iter()
-            .flat_map(|kind| {
-                let count = if kind == 5 { army[16] } else { army[3 + kind] };
-                std::iter::repeat_n(kind, count.max(0.0) as usize)
-            })
-            .collect();
-        let riders_apart = files.travels_apart(id, 3);
-        let engines_apart = files.travels_apart(id, 4);
-        let (mut foot, mut riders, mut engines) = (0, 0, 0);
-        for (slot, &kind) in members.iter().enumerate() {
-            if poses.len() >= 900 {
-                break;
-            }
-            let (group, rank) = if kind == 3 && riders_apart {
-                riders += 1;
-                (3, riders - 1)
-            } else if kind >= 4 && engines_apart {
-                engines += 1;
-                (4, engines - 1)
-            } else {
-                foot += 1;
-                (0, foot - 1)
-            };
-            let spot = files.slot(world, id, group, rank, members.len(), state, facing);
-            let (at, yaw, afloat) = match spot {
-                Some(spot) => (spot.at, spot.yaw.unwrap_or(facing), spot.mode == 2),
-                // On the road and not yet set out: still out of sight at the muster point.
-                None if matches!(state, 1..=4 | 7) && files.travels_apart(id, group) => {
-                    poses.push(None);
-                    continue;
-                }
-                // Standing with no road of their own: ranks round the banner, drawn in
-                // wherever a building or water is in the way.
-                None => {
-                    let column = (slot % 6) as f32 - 2.5;
-                    let row = (slot / 6) as f32;
-                    let offset = side * column * 1.3 - forward * row * 1.4;
-                    let reach = world.member_reach(
-                        centre.x,
-                        centre.y,
-                        offset.x,
-                        offset.y,
-                        offset.length(),
-                        0,
-                    );
-                    (centre + offset.normalize_or_zero() * reach, facing, false)
-                }
-            };
-            let height = if afloat {
-                world.walk_water_level(at.x, at.y) - 0.21
-            } else {
-                troop_ground(world, &bridges, at, 0.0)
-            };
-            poses.push(Some(TroopPose {
-                position: Vec3::new(at.x, height + TROOP_SIZE.y * 0.5, at.y),
-                yaw,
-                surface: if ally == 0 {
-                    Surface::Defenders
-                } else {
-                    Surface::Attackers
-                },
-                side: u8::from(ally != 0),
-                kind: kind as u8,
-            }));
-        }
-    }
-    poses
 }
 
 #[derive(Resource)]
@@ -1340,9 +1279,13 @@ fn load_native_buildings(
     assets: Res<Assets<Gltf>>,
     materials: Res<Assets<GltfMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    early: Option<Res<crate::opening::EarlyModels>>,
     mut requested: Local<bool>,
 ) {
     if let Some(pending) = pending {
+        if early.is_some_and(|early| early.reads(NATIVE_BUILDINGS)) {
+            return;
+        }
         let handle = &pending.0;
         match (
             server.load_state(handle),
@@ -1393,9 +1336,12 @@ fn spawn_authored_buildings(
     scene: Res<WorldScene>,
     palette: Res<ScenePalette>,
     mut views: ResMut<BuildingViews>,
-    quality: Res<Quality>,
-    graphics: Res<Graphics>,
-    options: Res<crate::renderer_options::RendererOptions>,
+    (quality, graphics, options, early): (
+        Res<Quality>,
+        Res<Graphics>,
+        Res<crate::renderer_options::RendererOptions>,
+        Option<Res<crate::opening::EarlyModels>>,
+    ),
 ) {
     let native = native_library
         .as_ref()
@@ -1425,6 +1371,9 @@ fn spawn_authored_buildings(
         }
         return;
     };
+    if early.is_some_and(|early| early.reads(MODEL_LIBRARY)) {
+        return;
+    }
     let id = pending.0.id();
     let model = match (
         server.load_state(id),
@@ -1569,6 +1518,36 @@ mod tests {
         assert!(detail.use_reduced(180.0_f32.powi(2), true));
         assert!(detail.use_reduced(193.0_f32.powi(2), false));
         assert!(!detail.use_reduced(167.0_f32.powi(2), true));
+    }
+
+    #[test]
+    fn a_native_building_keeps_its_design_at_every_distance() {
+        let assets = Assets::<WorldAsset>::default();
+        let handle = |_| assets.reserve_handle();
+        let (full, reduced, dense, medium) = (handle(1), handle(2), handle(3), handle(4));
+        let mut detail = BuildingDetail {
+            full: full.clone(),
+            reduced: reduced.clone(),
+            native: Some(NativeBuildingArt {
+                dense: dense.clone(),
+                medium: medium.clone(),
+            }),
+            switch_distance: 180.0,
+        };
+        let shown = |detail: &BuildingDetail, quality, distance: f32| {
+            detail
+                .select(quality, distance * distance, false, &full)
+                .clone()
+        };
+        assert_eq!(shown(&detail, Quality::Medium, 20.0), medium);
+        assert_eq!(shown(&detail, Quality::Medium, 600.0), medium);
+        assert_eq!(shown(&detail, Quality::High, 20.0), dense);
+        assert_eq!(shown(&detail, Quality::High, 600.0), medium);
+        // Low, and a building without native art, use the browser's models.
+        assert_eq!(shown(&detail, Quality::Low, 20.0), full);
+        assert_eq!(shown(&detail, Quality::Low, 600.0), reduced);
+        detail.native = None;
+        assert_eq!(shown(&detail, Quality::Medium, 600.0), reduced);
     }
 
     #[test]

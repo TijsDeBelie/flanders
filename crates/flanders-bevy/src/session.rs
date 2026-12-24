@@ -12,8 +12,8 @@ use crate::{
     construction::army_menu::ArmyAction,
     journal::Journal,
     scene::{
-        ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene, bridge_hit,
-        live_troop_poses,
+        ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene, battle_poses,
+        bridge_hit,
     },
     storage::write_checkpoint,
 };
@@ -55,18 +55,25 @@ pub(crate) fn print_hashes(world: &World) {
     println!("replay {} {hashes}", world.tick());
 }
 
+/// The design option of a wall that makes it a rampart.
+pub(crate) const RAMPART: u8 = 4;
+
 pub struct Session {
     world: World,
     revision: u64,
     build: Option<BuildSelection>,
     brush: Option<Brush>,
     wall_brush: Option<crate::walls::WallBrush>,
-    wall_group_selected: bool,
     wall_undo: Vec<WallUndo>,
     placement_result: Option<i32>,
     selected: Option<BuildingKey>,
+    /// Buildings chosen together, the selected one first; it counts only while that one is still
+    /// the selected building (`group`).
+    group: Vec<BuildingKey>,
     /// A ruin clicked in the world (selected in place of a building).
     ruin: Option<RuinKey>,
+    /// A wild place clicked in the world: where it lies on the map.
+    place: Option<Vec2>,
     building_notice: &'static str,
     foundation: Option<(Vec2, Vec2)>,
     kind: WorldKind,
@@ -97,6 +104,8 @@ pub struct Session {
     join_ups: Vec<(u32, u32, u8)>,
     /// The rally point being chosen on the ground: 0 the barracks', 1 the castle's.
     rally_pick: Option<u8>,
+    /// The forester whose planting zone the next click on the ground sets.
+    zone_pick: Option<BuildingKey>,
 }
 
 impl Session {
@@ -116,18 +125,20 @@ impl Session {
             visits,
             join_ups: Vec::new(),
             rally_pick: None,
+            zone_pick: None,
             kind: WorldKind::of(&world),
-            frame: Some(live_troop_poses(&world)),
+            frame: Some(battle_poses(&world)),
             world,
             revision: 0,
             build: None,
             brush: None,
             wall_brush: None,
-            wall_group_selected: false,
             wall_undo: Vec::new(),
             placement_result: None,
             selected: None,
+            group: Vec::new(),
             ruin: None,
+            place: None,
             building_notice: "",
             foundation: None,
             running: false,
@@ -179,7 +190,7 @@ impl Session {
         self.check_visits();
         self.check_join_ups();
         self.revision += 1;
-        self.frame = Some(live_troop_poses(&self.world));
+        self.frame = Some(battle_poses(&self.world));
         let events = self.world.take_events();
         self.events.extend(events);
         let shots = self.world.take_shots();
@@ -258,7 +269,7 @@ impl Session {
         world.take_terrain_box();
         world.take_events();
         self.world = world;
-        self.frame = Some(live_troop_poses(&self.world));
+        self.frame = Some(battle_poses(&self.world));
         self.projectiles.clear();
         self.revision += 1;
         if redraw_ground {
@@ -288,9 +299,7 @@ impl Session {
         use crate::construction::realm_guide::Decree;
         if self.journal.is_some() {
             let order = match decree {
-                Decree::Demesne => {
-                    json!({"op":"realm","kind":6,"idx":(self.world.manor_flat()[3] + 1) % 4})
-                }
+                Decree::Demesne(step) => json!({"op":"realm","kind":6,"idx":step}),
                 Decree::Dues(mask) => json!({"op":"realm","kind":7,"idx":self.world.manor_flat()[4] ^ i32::from(mask)}),
                 Decree::Harvest => json!({"op":"realm","kind":8,"idx":1}),
                 Decree::Manumission => json!({"op":"realm","kind":9,"idx":0}),
@@ -545,7 +554,7 @@ impl Session {
             }
         };
         self.revision += 1;
-        self.frame = Some(live_troop_poses(&self.world));
+        self.frame = Some(battle_poses(&self.world));
         (result, formed)
     }
 
@@ -574,6 +583,11 @@ impl Session {
     /// This player's tag among the villages (treaties and journeys name villages by it).
     pub(crate) fn my_tag(&self) -> i32 {
         crate::campaign::Campaign::local_tag()
+    }
+
+    /// The names of the other cities of this world.
+    pub(crate) fn neighbour_names(&self) -> Vec<String> {
+        self.rivals().iter().map(|rival| rival.name.to_string()).collect()
     }
 
     pub(crate) fn neighbours(&self) -> Vec<crate::campaign::NeighbourView> {
@@ -662,7 +676,7 @@ impl Session {
         };
         let result = campaign.royal.march(&mut self.world, army, confirmed);
         self.revision += 1;
-        self.frame = Some(live_troop_poses(&self.world));
+        self.frame = Some(battle_poses(&self.world));
         result
     }
 
@@ -716,7 +730,7 @@ impl Session {
         };
         let result = campaign.attack(&mut self.world, army, index);
         self.revision += 1;
-        self.frame = Some(live_troop_poses(&self.world));
+        self.frame = Some(battle_poses(&self.world));
         result
     }
 
@@ -797,16 +811,21 @@ impl Session {
 
     /// Whether Escape has something to cancel here: a building tool, a brush or a selection.
     pub(crate) fn has_tool(&self) -> bool {
-        self.is_placing() || self.selected.is_some()
+        self.is_placing() || self.selected.is_some() || self.ruin.is_some() || self.place.is_some()
     }
 
     pub(crate) fn is_placing(&self) -> bool {
-        self.build.is_some() || self.brush.is_some() || self.rally_pick.is_some() || self.wall_brush.is_some()
+        self.build.is_some()
+            || self.brush.is_some()
+            || self.rally_pick.is_some()
+            || self.zone_pick.is_some()
+            || self.wall_brush.is_some()
     }
 
     pub(crate) fn clear_building_selection(&mut self) {
         self.selected = None;
         self.ruin = None;
+        self.place = None;
         self.building_notice = "";
     }
 
@@ -935,9 +954,10 @@ impl Session {
         self.brush = None;
         self.selected = None;
         self.ruin = None;
+        self.place = None;
         self.projectiles.clear();
         self.events.clear();
-        self.frame = Some(live_troop_poses(&self.world));
+        self.frame = Some(battle_poses(&self.world));
         self.ground_changed_everywhere();
         self.revision += 1;
         self.save();
@@ -976,6 +996,11 @@ impl Session {
             }
         }
         Ok(archive(&path))
+    }
+
+    /// Where a village founded on the title screen is kept from now on.
+    pub(crate) fn keep_at(&mut self, path: PathBuf) {
+        self.save = Some(path);
     }
 
     pub(crate) fn save_on_close(&mut self) {
@@ -1238,7 +1263,7 @@ impl Session {
         if code >= 0 {
             self.record(json!({"op":"visit","idx":id}));
             self.revision += 1;
-            self.frame = Some(live_troop_poses(&self.world));
+            self.frame = Some(battle_poses(&self.world));
         }
         self.notes.push((text.into(), tone, self.world.tick()));
     }
@@ -1253,13 +1278,18 @@ impl Session {
     }
 
     pub(crate) fn choose_building(&mut self, kind: u8) {
-        self.build = Some(BuildSelection { kind, rotation: 0 });
+        self.build = Some(BuildSelection {
+            kind,
+            rotation: 0,
+            height: None,
+        });
+        self.zone_pick = None;
         self.brush = None;
         self.wall_brush = None;
-        self.wall_group_selected = false;
         self.placement_result = None;
         self.selected = None;
         self.ruin = None;
+        self.place = None;
         self.building_notice = "";
     }
 
@@ -1267,12 +1297,258 @@ impl Session {
         self.wall_brush
     }
 
-    pub(crate) fn wall_group_selected(&self) -> bool {
-        self.wall_group_selected
+    /// The buildings chosen together (Shift+click); empty when it is only one.
+    pub(crate) fn group(&self) -> &[BuildingKey] {
+        if self.group.len() >= 2 && self.selected == self.group.first().copied() {
+            &self.group
+        } else {
+            &[]
+        }
     }
 
-    pub(crate) fn toggle_wall_group(&mut self) {
-        self.wall_group_selected = !self.wall_group_selected;
+    /// Where the buildings of the group are in `buildings_flat` (those still standing).
+    pub(crate) fn group_indices(&self) -> Vec<u32> {
+        let group = self.group();
+        if group.is_empty() {
+            return Vec::new();
+        }
+        self.world
+            .buildings_flat()
+            .chunks_exact(10)
+            .enumerate()
+            .filter(|(index, building)| {
+                group.contains(&BuildingKey::at_index(&self.world, *index, building))
+            })
+            .map(|(index, _)| index as u32)
+            .collect()
+    }
+
+    /// Chooses these buildings of `buildings_flat` together.
+    pub(crate) fn choose_group(&mut self, indices: &[u32]) {
+        let flat = self.world.buildings_flat();
+        let keys: Vec<_> = indices
+            .iter()
+            .filter_map(|&index| {
+                let building = flat.get(index as usize * 10..index as usize * 10 + 10)?;
+                Some(BuildingKey::at_index(&self.world, index as usize, building))
+            })
+            .collect();
+        self.selected = keys.first().copied();
+        self.group = keys;
+        self.ruin = None;
+        self.place = None;
+        self.building_notice = "";
+    }
+
+    /// The whole wall the selected piece belongs to.
+    pub(crate) fn choose_wall_run(&mut self) {
+        let Some((index, _)) = self.inspect_building() else {
+            return;
+        };
+        let run: Vec<_> = crate::walls::connected_run(&self.world, index)
+            .iter()
+            .map(|piece| piece.b as u32)
+            .collect();
+        self.choose_group(&run);
+    }
+
+    /// Every building of the selected one's kind and tier.
+    pub(crate) fn choose_alike(&mut self) {
+        let Some((index, tier)) = self.inspect_building() else {
+            return;
+        };
+        let alike = self.alike(index, tier);
+        self.choose_group(&alike);
+    }
+
+    /// The building at `index` and the others of its kind and tier.
+    pub(crate) fn alike(&self, index: u32, tier: u8) -> Vec<u32> {
+        let flat = self.world.buildings_flat();
+        let Some(kind) = flat.get(index as usize * 10).copied() else {
+            return Vec::new();
+        };
+        std::iter::once(index)
+            .chain(
+                flat.chunks_exact(10)
+                    .enumerate()
+                    .filter(|(other, building)| {
+                        *other as u32 != index && building[0] == kind && building[1] as u8 == tier
+                    })
+                    .map(|(other, _)| other as u32),
+            )
+            .collect()
+    }
+
+    /// Every finished building of a kind at one tier.
+    pub(crate) fn of_tier(&self, kind: u8, tier: u8) -> Vec<u32> {
+        self.world
+            .buildings_flat()
+            .chunks_exact(10)
+            .enumerate()
+            .filter(|(_, building)| building[0] as u8 == kind && building[1] as u8 == tier)
+            .map(|(index, _)| index as u32)
+            .filter(|&index| self.world.construction_status(index).is_empty())
+            .collect()
+    }
+
+    /// Shift+click: takes the building there into the group or out of it. False when nothing
+    /// stands there.
+    pub(crate) fn toggle_in_group(&mut self, at: Vec2, ray: Ray3d, origin: Vec2) -> bool {
+        let Some(key) = self.building_at(at, ray, origin) else {
+            return false;
+        };
+        let mut keys = match self.group() {
+            [] => self.selected.into_iter().collect(),
+            group => group.to_vec(),
+        };
+        if let Some(place) = keys.iter().position(|other| *other == key) {
+            keys.remove(place);
+        } else {
+            keys.push(key);
+        }
+        self.selected = keys.first().copied();
+        self.group = keys;
+        self.ruin = None;
+        self.place = None;
+        self.building_notice = "";
+        true
+    }
+
+    /// What upgrading `ids` would do with the stores as they are.
+    pub(crate) fn upgrade_plan(&self, ids: &[u32]) -> crate::upgrades::Plan {
+        crate::upgrades::plan(
+            ids,
+            &self.world.buildings_flat(),
+            &self.world.stocks(),
+            game_core::max_tier,
+            crate::upgrades::cost,
+        )
+    }
+
+    pub(crate) fn raise_plan(&self, ids: &[u32]) -> crate::upgrades::Raise {
+        crate::upgrades::raise(
+            ids,
+            &self.world.buildings_flat(),
+            &self.world.stocks(),
+            game_core::max_tier,
+            crate::upgrades::cost,
+        )
+    }
+
+    /// Upgrades as many of `ids` as the stores can pay for, and says what was done and what was
+    /// left out (main.ts `multiUpgrade`).
+    pub(crate) fn upgrade_many(&mut self, ids: &[u32]) {
+        use crate::news::Tone;
+        let plan = self.upgrade_plan(ids);
+        let codes = self.upgrade_in_order(&plan.go);
+        let count = |wanted: &[i32]| codes.iter().filter(|code| wanted.contains(code)).count();
+        let done = count(&[0]);
+        let (room, busy, needs) = (count(&[-3]), count(&[-104, -14]), count(&[-31]));
+        let poor = plan.poor + codes.len() - done - room - busy - needs;
+        let held_up = if self.world.battle_active() {
+            "during the battle"
+        } else {
+            "on fire"
+        };
+        let left_out: Vec<String> = [
+            (plan.full, "already at the top"),
+            (room, "without room to grow"),
+            (busy, held_up),
+            (needs, "waiting for what the village still lacks"),
+            (poor, "the stores cannot pay for"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, why)| format!("{count} {why}"))
+        .collect();
+        let left_out = left_out.join(", ");
+        let work = if self.world.construction_status(ids.first().copied().unwrap_or(0)).is_empty() {
+            "upgraded"
+        } else {
+            "queued for the builders"
+        };
+        match (done, left_out.is_empty()) {
+            (0, true) => self.tell("Nothing here can be upgraded.".into(), Tone::Bad),
+            (0, false) => self.tell(format!("Nothing was upgraded: {left_out}."), Tone::Bad),
+            (1, true) => self.tell(format!("1 building {work}."), Tone::Good),
+            (_, true) => self.tell(format!("{done} buildings {work}."), Tone::Good),
+            (_, false) => self.tell(
+                format!("{done} of {} {work}. Left out: {left_out}.", ids.len()),
+                Tone::Info,
+            ),
+        }
+    }
+
+    /// Raises the wall pieces of the group to stone, as far as the stores go.
+    pub(crate) fn raise_group(&mut self) {
+        use crate::news::Tone;
+        let plan = self.raise_plan(&self.group_indices());
+        // Round by round: a piece two tiers short comes twice, and the core upgrades in order.
+        let done = self
+            .upgrade_in_order(&plan.steps)
+            .iter()
+            .filter(|code| **code == 0)
+            .count();
+        if done > 0 {
+            self.tell(
+                format!("{} wall pieces raised.", plan.pieces.min(done)),
+                Tone::Good,
+            );
+        } else {
+            self.tell("The wall could not be raised.".into(), Tone::Bad);
+        }
+    }
+
+    /// The stone wall pieces of the group that have no rampart yet.
+    pub(crate) fn rampart_pieces(&self) -> Vec<u32> {
+        let flat = self.world.buildings_flat();
+        let options = self.world.options_flat();
+        self.group_indices()
+            .into_iter()
+            .filter(|&index| {
+                let row = &flat[index as usize * 10..];
+                row[0] as u8 == 2
+                    && row[1] >= 2.0
+                    && options.get(index as usize).copied().unwrap_or(0) & (1 << RAMPART) == 0
+            })
+            .collect()
+    }
+
+    pub(crate) fn rampart_group(&mut self) {
+        use crate::news::Tone;
+        let mut done = 0;
+        for index in self.rampart_pieces() {
+            if self.world.set_option(index, RAMPART, true) == 0 {
+                self.record(json!({"op":"option","idx":index,"kind":RAMPART,"x":1}));
+                done += 1;
+            }
+        }
+        if done > 0 {
+            self.revision += 1;
+            self.tell(format!("{done} wall pieces are a rampart now."), Tone::Good);
+        } else {
+            self.tell("Not enough resources.".into(), Tone::Bad);
+        }
+    }
+
+    /// Upgrades these one after another (the roads are worked out once), writes the orders down
+    /// and gives the core's answer for each.
+    fn upgrade_in_order(&mut self, ids: &[u32]) -> Vec<i32> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let codes = self.world.upgrade_batch(ids);
+        let flat = self.world.buildings_flat();
+        let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+        for (&index, _) in ids.iter().zip(&codes).filter(|(_, code)| **code == 0) {
+            self.record(json!({"op":"upgrade","idx":index}));
+            let row = &flat[index as usize * 10..];
+            self.changed_foundation(row[0] as u8, row[1] as u8, Vec2::new(row[2], row[3]) - origin);
+        }
+        if codes.contains(&0) {
+            self.revision += 1;
+        }
+        codes
     }
 
     pub(crate) fn can_undo_wall_stroke(&self) -> bool {
@@ -1399,11 +1675,11 @@ impl Session {
 
     fn choose_brush(&mut self, kind: BrushKind, radius: i32) {
         self.wall_brush = None;
-        self.wall_group_selected = false;
         self.brush = Some(Brush { kind, radius });
         self.build = None;
         self.selected = None;
         self.ruin = None;
+        self.place = None;
         self.placement_result = None;
         self.building_notice = "";
     }
@@ -1411,6 +1687,97 @@ impl Session {
     /// The building being placed: kind and rotation (in eighths of a turn).
     pub(crate) fn placing(&self) -> Option<(u8, u8)> {
         self.build.map(|build| (build.kind, build.rotation))
+    }
+
+    /// Where the building in hand would go with the pointer at `at` (village coordinates).
+    pub(crate) fn placement(&self, at: Vec2) -> Option<crate::placement::Target> {
+        let build = self.build?;
+        Some(crate::placement::target(
+            &self.world,
+            build.kind,
+            build.rotation,
+            at,
+            build.height,
+        ))
+    }
+
+    /// The chosen height of the earthwork in hand (None: Auto).
+    pub(crate) fn earthwork_height(&self) -> Option<i32> {
+        self.build.and_then(|build| build.height)
+    }
+
+    /// What the ground tool in hand would do at `at` (main.ts `levelHover`), and whether it can.
+    pub(crate) fn brush_note(&self, at: Vec2) -> Option<(String, bool)> {
+        let brush = self.brush?;
+        let cell = (at + 0.5).floor().as_ivec2();
+        Some(match brush.kind {
+            BrushKind::Paint(_) => (
+                format!("{} wide · click or drag to paint · [ ] changes the size", brush.radius),
+                true,
+            ),
+            BrushKind::Plant => (
+                format!(
+                    "Plant trees, {} wide · 1 wood a tree, grown in a day and a half · [ ] changes the size",
+                    brush.radius
+                ),
+                true,
+            ),
+            BrushKind::Level { height } => {
+                let wanted = height.map_or(-1.0, |height| height as f32);
+                let code = self.world.level_check(cell.x, cell.y, brush.radius, wanted);
+                let cost: Vec<String> = World::level_cost_flat(brush.radius)
+                    .chunks_exact(2)
+                    .map(|pair| {
+                        let name = crate::construction::RESOURCES
+                            .get(pair[0] as usize)
+                            .copied()
+                            .unwrap_or("");
+                        format!("{} {}", pair[1], name.to_lowercase())
+                    })
+                    .collect();
+                let cost = if cost.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · costs {}", cost.join(", "))
+                };
+                if code != 0 {
+                    let cost = if code == -6 { cost } else { String::new() };
+                    return Some((format!("{}{cost}", refusal(255, code)), false));
+                }
+                let target = self.world.level_target(cell.x, cell.y, brush.radius, wanted);
+                let origin =
+                    Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+                // The mean of the ground inside the patch tells filling from cutting.
+                let mean = (0..13)
+                    .map(|k| {
+                        let reach = match k {
+                            0 => 0.0,
+                            k if k % 2 == 1 => 0.45,
+                            _ => 0.9,
+                        } * brush.radius as f32;
+                        let angle = (k as f32 - 1.0) * std::f32::consts::FRAC_PI_6;
+                        let at = origin + cell.as_vec2() + Vec2::from_angle(angle) * reach;
+                        self.world.height_at(at.x, at.y)
+                    })
+                    .sum::<f32>()
+                    / 13.0;
+                let work = if (target - mean).abs() < 0.15 {
+                    "the ground is already about that height".to_string()
+                } else if target > mean {
+                    format!("earth added, about {:.1} on average", target - mean)
+                } else {
+                    format!("earth cut away, about {:.1} on average", mean - target)
+                };
+                let auto = if height.is_none() { " (Auto)" } else { "" };
+                (
+                    format!(
+                        "Level {} wide to {target:.1}{auto}: {work}{cost} · [ ] size, PgUp / PgDn height, Home Auto",
+                        brush.radius
+                    ),
+                    true,
+                )
+            }
+        })
     }
 
     /// The radius of the ground brush in use, if any.
@@ -1427,7 +1794,15 @@ impl Session {
     }
 
     pub(crate) fn inspect_building(&self) -> Option<(u32, u8)> {
-        let selected = self.selected?;
+        self.find_building(self.selected?)
+    }
+
+    fn index_of(&self, key: BuildingKey) -> Option<u32> {
+        self.find_building(key).map(|(index, _)| index)
+    }
+
+    /// The building's index and tier, if it still stands.
+    fn find_building(&self, selected: BuildingKey) -> Option<(u32, u8)> {
         self.world
             .buildings_flat()
             .chunks_exact(10)
@@ -1438,8 +1813,8 @@ impl Session {
             .map(|(index, building)| (index as u32, building[1] as u8))
     }
 
-    pub(crate) fn select_building(&mut self, at: Vec2, ray: Ray3d, origin: Vec2) {
-        let previous = self.selected;
+    /// The building at a spot of the ground, or the bridge under the pointer.
+    fn building_at(&self, at: Vec2, ray: Ray3d, origin: Vec2) -> Option<BuildingKey> {
         let buildings = self.world.buildings_flat();
         let spans = self.world.bridge_spans_flat();
         let bridge = spans
@@ -1462,11 +1837,16 @@ impl Session {
                 let distance = at.distance_squared(key.at);
                 (distance <= radius * radius).then_some((key, distance))
             });
-        self.selected = bridge.or_else(|| {
+        bridge.or_else(|| {
             ordinary
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(key, _)| key)
-        });
+        })
+    }
+
+    pub(crate) fn select_building(&mut self, at: Vec2, ray: Ray3d, origin: Vec2) {
+        self.selected = self.building_at(at, ray, origin);
+        self.group.clear();
         // Nothing standing there: a ruin, as the browser's pick on its rubble.
         self.ruin = if self.selected.is_none() {
             self.world
@@ -1479,9 +1859,150 @@ impl Session {
         } else {
             None
         };
+        self.place = (self.selected.is_none() && self.ruin.is_none() && self.is_village())
+            .then(|| crate::wild::place_at(&self.world, at).map(|place| place.at))
+            .flatten();
         self.building_notice = "";
-        if self.selected != previous {
-            self.wall_group_selected = false;
+    }
+
+    /// The wild place chosen in the world, as the core tells it now.
+    pub(crate) fn selected_place(&self) -> Option<crate::wild::Place> {
+        crate::wild::Place::known(&self.world, self.place?)
+    }
+
+    /// Chooses the wild place at `at` (map coordinates) in place of any building.
+    pub(crate) fn select_place(&mut self, at: Vec2) {
+        self.clear_building_selection();
+        self.place = Some(at);
+    }
+
+    /// Is this army on its way into a wild place?
+    pub(crate) fn is_visiting(&self, army: u32) -> bool {
+        self.visits.iter().any(|(id, _)| *id == army)
+    }
+
+    /// An army that stands beside a wild place goes in (main.ts `place:enter`).
+    pub(crate) fn enter_place(&mut self, army: u32) {
+        self.visits.retain(|(id, _)| *id != army);
+        self.visit(army);
+    }
+
+    /// Marches an army on the chosen place, to go in when it gets there (`place:send`).
+    pub(crate) fn send_to_selected_place(&mut self, army: u32) {
+        let Some(place) = self.selected_place() else {
+            return;
+        };
+        let place = WildPlace {
+            kind: place.kind,
+            at: place.at,
+            done: place.done,
+        };
+        let marching = self.visits.len();
+        let text = self.send_to_place(army, place);
+        if !text.is_empty() {
+            let tone = if self.visits.len() > marching {
+                crate::news::Tone::Info
+            } else {
+                crate::news::Tone::Bad
+            };
+            self.tell(format!("{text}."), tone);
+        }
+        self.revision += 1;
+    }
+
+    /// Clears a deposit off the land for 40 wood and 10 tools (main.ts `buildDepositLabels`).
+    pub(crate) fn clear_deposit(&mut self, index: u32) {
+        use crate::news::Tone;
+        let (text, tone) = match self.world.clear_deposit(index) {
+            0 => {
+                self.record(json!({"op":"clear","idx":index}));
+                self.revision += 1;
+                ("The deposit is cleared away.", Tone::Good)
+            }
+            -6 => ("Clearing takes 40 wood and 10 tools.", Tone::Bad),
+            -4 => ("A mine or quarry is working it.", Tone::Bad),
+            -2 => ("It lies outside your border.", Tone::Bad),
+            _ => ("Nothing to clear.", Tone::Bad),
+        };
+        self.tell(text.into(), tone);
+    }
+
+    /// Pays the monks of the chosen abbey a tithe (main.ts `place:tithe`).
+    pub(crate) fn pay_tithe(&mut self) {
+        self.wild_act(1);
+    }
+
+    /// Gives the chosen mineshaft up: its garrison comes home (`place:abandon`).
+    pub(crate) fn abandon_shaft(&mut self) {
+        self.wild_act(2);
+    }
+
+    fn wild_act(&mut self, action: u8) {
+        use crate::news::Tone;
+        let Some(place) = self.selected_place() else {
+            return;
+        };
+        let code = self.world.wild_act(action, place.index);
+        if code >= 0 {
+            self.record(json!({"op":"wild","kind":action,"idx":place.index}));
+            self.revision += 1;
+        }
+        let (text, tone) = match (action, code) {
+            (2, 0..) => (
+                "The garrison leaves the mineshaft and marches home to the barracks.",
+                Tone::Good,
+            ),
+            (_, 0) => ("The monks take your tithe and heal your sick.", Tone::Good),
+            (_, 1..) => ("The monks take your tithe and pray for your village.", Tone::Good),
+            (_, -6) => ("Not enough gold for the tithe.", Tone::Bad),
+            (_, -7) => (
+                "The abbey has been sacked: the monks take no tithe for now.",
+                Tone::Bad,
+            ),
+            (1, -3) => ("Send an army to meet the monks first.", Tone::Bad),
+            (_, -3) => ("That mineshaft is not yours.", Tone::Bad),
+            _ => ("That cannot be done.", Tone::Bad),
+        };
+        self.tell(text.into(), tone);
+    }
+
+    /// Lays the road the core plans from the castle to the chosen mineshaft, in orders of up to
+    /// 60 points that each start where the last ended (main.ts `place:road`).
+    pub(crate) fn road_to_shaft(&mut self) {
+        use crate::news::Tone;
+        let Some(place) = self.selected_place() else {
+            return;
+        };
+        let plan = self.world.shaft_road_plan(place.index);
+        if plan.is_empty() {
+            self.tell("There is no dry way to lay a road there.".into(), Tone::Bad);
+            return;
+        }
+        let count = plan.len() / 2;
+        let (mut start, mut code) = (0, 0);
+        while code == 0 && start + 1 < count {
+            let end = (start + 59).min(count - 1);
+            let piece = &plan[start * 2..(end + 1) * 2];
+            code = self.world.lay_road(piece);
+            // Kept even when it stopped part way: what was laid is laid.
+            self.record(json!({"op":"road","units":piece}));
+            for at in piece.chunks_exact(2) {
+                self.changed_foundation(37, 0, Vec2::new(at[0] as f32, at[1] as f32));
+            }
+            start = end;
+        }
+        self.revision += 1;
+        if code == 0 {
+            self.tell(
+                "The road to the mineshaft is laid: its ore now comes home every day.".into(),
+                Tone::Good,
+            );
+        } else {
+            let why = refusal(37, code).to_lowercase();
+            self.tell(
+                format!("The road could not be laid all the way ({why}). Finish it with the road tool."),
+                Tone::Bad,
+            );
         }
     }
 
@@ -1556,6 +2077,7 @@ impl Session {
             }
             self.revision += 1;
             self.ruin = None;
+            self.place = None;
             self.selected = self
                 .world
                 .buildings_flat()
@@ -1603,6 +2125,7 @@ impl Session {
             .map(BuildingKey::of)?;
         self.selected = Some(key);
         self.ruin = None;
+        self.place = None;
         self.building_notice = "";
         Some(key.at - Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32))
     }
@@ -1615,6 +2138,7 @@ impl Session {
             .map(|building| BuildingKey::at_index(&self.world, index as usize, building))?;
         self.selected = Some(key);
         self.ruin = None;
+        self.place = None;
         self.building_notice = "";
         Some(key.at - Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32))
     }
@@ -1629,6 +2153,7 @@ impl Session {
             .find(|key| key.kind == kind)?;
         self.selected = Some(key);
         self.ruin = None;
+        self.place = None;
         self.building_notice = "";
         Some(key.at - Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32))
     }
@@ -1950,6 +2475,7 @@ impl Session {
             if self.selected == Some(key) {
                 self.selected = None;
                 self.ruin = None;
+                self.place = None;
             }
             self.building_notice = "";
             self.revision += 1;
@@ -2027,6 +2553,149 @@ impl Session {
             -3 => "Wait until your troops have crossed the drawbridge",
             _ => "Drawbridge unavailable",
         };
+    }
+
+    /// Our armies in the field that can be sent to a fight (main.ts `freeArmyIds`).
+    pub(crate) fn free_armies(&self) -> Vec<u32> {
+        self.world
+            .det_flat()
+            .chunks_exact(17)
+            .zip(self.world.det_ally_flat())
+            .filter(|(army, ally)| {
+                *ally == 0 && army[8] != 8.0 && army[3..8].iter().sum::<f32>() + army[16] > 0.0
+            })
+            .map(|(army, _)| army[0] as u32)
+            .collect()
+    }
+
+    /// Sends armies out against the raiders (main.ts `orderDefend`).
+    pub(crate) fn defend_with(&mut self, armies: &[u32]) {
+        use crate::news::Tone;
+        for &id in armies {
+            let code = self.world.det_defend(id);
+            if code == 0 {
+                self.visits.retain(|(army, _)| *army != id);
+                self.record(json!({"op":"defend","idx":id}));
+                self.revision += 1;
+                self.tell("The army marches out to meet the raiders.".into(), Tone::Good);
+            } else {
+                let why = match code {
+                    -10 => "There is no fight to send them to.",
+                    -1 => "That army cannot be sent.",
+                    -3 => "Catapults need spearmen or swordsmen with them to cut a way through the forest.",
+                    -5 => "That water is too wide to cross.",
+                    _ => "No way through to the raiders.",
+                };
+                self.tell(why.into(), Tone::Bad);
+            }
+        }
+    }
+
+    /// Is an attacker within reach of this point on the map? Armies ordered there join the fight.
+    pub(crate) fn foe_near(&self, at: Vec2) -> bool {
+        const REACH: f32 = 18.0;
+        self.world.battle_active()
+            && self.world.battle_units_flat().chunks_exact(14).any(|unit| {
+                unit[0] == 1.0
+                    && unit[6] > 0.0
+                    && Vec2::new(unit[2], unit[3]).distance(at) <= REACH
+            })
+    }
+
+    /// Everyone at a post leaves it and marches on the raiders as an army (main.ts `doSally`).
+    pub(crate) fn sally(&mut self) -> Option<u32> {
+        use crate::news::Tone;
+        let mut men = self.world.battle_standing();
+        men.truncate(5);
+        if men.iter().all(|&count| count == 0) {
+            self.tell("Nobody is standing at their post.".into(), Tone::Info);
+            return None;
+        }
+        let id = self.world.det_form(&men);
+        if id == 0 {
+            self.tell("The soldiers cannot leave their posts just now.".into(), Tone::Bad);
+            return None;
+        }
+        self.record(json!({"op":"form","units":men}));
+        self.revision += 1;
+        self.defend_with(&[id]);
+        Some(id)
+    }
+
+    /// Towers and keeps with room for archers, nearest the coming raid first: the building, how
+    /// many stand there and how many more fit (main.ts `openGarrisons`).
+    fn open_garrisons(&self) -> Vec<(u32, u32, u32)> {
+        const WALL: f32 = 2.0;
+        let world = &self.world;
+        let target = match world.raid_objective()[..] {
+            [_, x, z, ..] => Vec2::new(x, z),
+            _ => {
+                let angle = world.raid_warning_angle();
+                let centre = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+                centre + Vec2::from_angle(angle) * world.raid_distance(angle)
+            }
+        };
+        let inside = world.garrison_flat();
+        let mut open: Vec<_> = world
+            .buildings_flat()
+            .chunks_exact(10)
+            .enumerate()
+            // (crossbowmen on the walls cost iron and tools: only the player posts them)
+            .filter(|(_, building)| building[0] != WALL)
+            .filter_map(|(index, building)| {
+                let occupied = inside.get(index).copied()?;
+                let room = world.garrison_cap(index as u32).saturating_sub(occupied);
+                let away = Vec2::new(building[2], building[3]).distance_squared(target);
+                (room > 0).then_some((away, index as u32, occupied, room))
+            })
+            .collect();
+        open.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        open.into_iter()
+            .map(|(_, index, occupied, room)| (index, occupied, room))
+            .collect()
+    }
+
+    /// How many archers of the barracks would find a place in the towers.
+    pub(crate) fn archers_for_towers(&self) -> u32 {
+        let room: u32 = self.open_garrisons().iter().map(|(.., room)| room).sum();
+        self.world.army().get(1).copied().unwrap_or(0).min(room)
+    }
+
+    /// Posts the free archers in the towers nearest the raid (main.ts `manRaidTowers`).
+    pub(crate) fn man_towers(&mut self) {
+        if self.world.raid_warning_ticks() == 0 || self.world.battle_active() {
+            return;
+        }
+        let mut free = self.world.army().get(1).copied().unwrap_or(0);
+        let mut posted = 0;
+        for (index, occupied, room) in self.open_garrisons() {
+            let add = room.min(free);
+            if add == 0 {
+                break;
+            }
+            if self.world.garrison_set(index, occupied + add) != 0 {
+                continue;
+            }
+            self.record(json!({"op":"garrison","idx":index,"kind":occupied + add}));
+            posted += add;
+            free -= add;
+        }
+        if posted > 0 {
+            self.revision += 1;
+            let who = if posted == 1 { "archer has" } else { "archers have" };
+            self.tell(
+                format!("{posted} {who} taken up a post."),
+                crate::news::Tone::Good,
+            );
+        }
+    }
+
+    /// What the village with this tag is called.
+    pub(crate) fn name_of_tag(&self, tag: i32) -> String {
+        self.rivals()
+            .iter()
+            .find(|rival| rival.tag == tag)
+            .map_or_else(|| "A rival".into(), |rival| rival.name.to_string())
     }
 
     pub(crate) fn bribe_raiders(&mut self) -> &'static str {
@@ -2149,6 +2818,60 @@ impl Session {
             };
             self.tell(why.to_string(), Tone::Bad);
         }
+    }
+
+    /// The neighbour whose village the player's soldiers are attacking.
+    pub(crate) fn attack_abroad(&self) -> Option<&crate::campaign::Rival> {
+        let mine = self.my_tag();
+        self.rivals()
+            .iter()
+            .find(|rival| rival.world.battle_active() && rival.world.battle_tag() == mine)
+    }
+
+    /// Calls off that attack (main.ts `doRetreat`): the soldiers break off and run for home.
+    pub(crate) fn retreat_abroad(&mut self) {
+        let mine = self.my_tag();
+        let fallen_back = self.campaign.as_mut().is_some_and(|campaign| {
+            campaign
+                .rivals
+                .iter_mut()
+                .any(|rival| rival.world.battle_tag() == mine && rival.world.battle_retreat(mine))
+        });
+        if fallen_back {
+            self.revision += 1;
+            self.tell(
+                "You sound the retreat. Your soldiers fall back.".into(),
+                crate::news::Tone::Info,
+            );
+        }
+    }
+
+    /// Sends a cart of goods to the king (main.ts `crownCart`).
+    pub(crate) fn crown_cart(&mut self, good: i32, amount: i32, want: i32) {
+        use crate::news::Tone;
+        let code = self
+            .world
+            .crown_trade(good as u8, amount, want as u8, 0, 0);
+        if code == 0 {
+            self.record(
+                json!({"op":"crown","kind":1,"idx":good,"x":amount,"y":want,"rot":0,"ax":0}),
+            );
+            self.revision += 1;
+            self.tell("The cart sets out for the king.".into(), Tone::Good);
+            return;
+        }
+        let why = match code {
+            -2 => format!(
+                "Not enough {} in store.",
+                crate::construction::RESOURCES
+                    .get(good as usize)
+                    .map_or("goods".into(), |name| name.to_lowercase())
+            ),
+            -4 => "Every cart is on the road: wait for one to come back, or upgrade the embassy.".into(),
+            -7 => "Such a cart has just set out.".into(),
+            _ => "That cart cannot go to the Crown.".into(),
+        };
+        self.tell(why, Tone::Bad);
     }
 
     /// Adds or removes a design option of the selected building (main.ts `opt:`).
@@ -2296,19 +3019,149 @@ impl Session {
     }
 
     fn place(&mut self, at: Vec2, build: BuildSelection) {
-        let x = (f64::from(at.x) + 0.5).floor() as i32;
-        let z = (f64::from(at.y) + 0.5).floor() as i32;
-        let placed = self.world.place(build.kind, x, z, build.rotation);
-        self.placement_result = Some(placed);
-        if placed >= 0 {
-            if self.journal.is_some() {
-                self.record(
-                    json!({"op":"place","kind":build.kind,"x":x,"y":z,"rot":build.rotation}),
-                );
-            }
-            self.revision += 1;
-            self.changed_foundation(build.kind, 0, Vec2::new(x as f32, z as f32));
+        let target =
+            crate::placement::target(&self.world, build.kind, build.rotation, at, build.height);
+        if target.code != 0 {
+            self.placement_result = Some(target.code);
+            return;
         }
+        // A gate or a tower takes the place of the wall piece there.
+        let mut wall_turn = 0;
+        if let Some(index) = target.replaces {
+            wall_turn = self
+                .world
+                .buildings_flat()
+                .get(index as usize * 10 + 4)
+                .map_or(0, |&turn| turn as u8);
+            if !self.world.demolish(index) {
+                self.placement_result = Some(-104);
+                return;
+            }
+            self.record(json!({"op":"demolish","idx":index}));
+            self.revision += 1;
+        }
+        let placed = self.put(build.kind, target.cell, target.rotation, build.height);
+        self.placement_result = Some(placed);
+        if placed < 0 && target.replaces.is_some() {
+            self.put(2, target.cell, wall_turn, None);
+        }
+        if placed >= 0
+            && build.kind == 22
+            && let Some((cell, turn)) = crate::placement::bridge_before_gate(&self.world, target.cell)
+            && self.put(23, cell, turn, None) >= 0
+        {
+            self.tell(
+                "A drawbridge now spans the moat in front of the gate.".into(),
+                crate::news::Tone::Good,
+            );
+        }
+    }
+
+    /// Builds one thing exactly here and records it; the core's answer (below zero: refused).
+    fn put(&mut self, kind: u8, cell: IVec2, turn: u8, height: Option<i32>) -> i32 {
+        let height = height.filter(|_| crate::placement::is_earthwork(kind));
+        let placed = match height {
+            Some(height) => {
+                self.world
+                    .place_earthwork(kind, cell.x, cell.y, turn, height as f32)
+            }
+            None => self.world.place(kind, cell.x, cell.y, turn),
+        };
+        if placed >= 0 {
+            let mut order = json!({"op":"place","kind":kind,"x":cell.x,"y":cell.y,"rot":turn});
+            if let Some(height) = height {
+                order["h"] = json!(height);
+            }
+            self.record(order);
+            self.revision += 1;
+            self.changed_foundation(kind, 0, cell.as_vec2());
+        }
+        placed
+    }
+
+    /// Lays the road drawn through `corners` (main.ts `roadCommit`).
+    fn lay_road(&mut self, corners: &[Vec2]) {
+        use crate::news::Tone;
+        if corners.len() < 2 {
+            return;
+        }
+        let points = crate::placement::subdivide(corners);
+        if points.len() > crate::placement::ROAD_POINTS {
+            self.tell(
+                "That road is too long for one go: lay it in stretches.".into(),
+                Tone::Bad,
+            );
+            return;
+        }
+        let flat: Vec<i32> = points
+            .iter()
+            .flat_map(|at| (*at + 0.5).floor().as_ivec2().to_array())
+            .collect();
+        let before = self.world.building_count();
+        let code = self.world.lay_road(&flat);
+        let made = self.world.building_count().saturating_sub(before);
+        self.placement_result = Some(if made > 0 { 0 } else { code });
+        if made == 0 {
+            self.tell(format!("{}.", refusal(37, code)), Tone::Bad);
+            return;
+        }
+        self.record(json!({"op":"road","units":flat}));
+        self.revision += 1;
+        for at in &points {
+            self.changed_foundation(37, 0, *at);
+        }
+        let reaches = self.world.road_joined_flat().last() == Some(&1);
+        let (text, tone) = if code < 0 {
+            let why = refusal(37, code).to_lowercase();
+            (format!("{made} points of the road laid, then: {why}."), Tone::Info)
+        } else if reaches {
+            ("Road laid. It reaches the castle.".into(), Tone::Good)
+        } else {
+            (
+                "Road laid. It does not reach the castle yet: workplaces on it still work at half pace."
+                    .into(),
+                Tone::Info,
+            )
+        };
+        self.tell(text, tone);
+    }
+
+    /// The next click on the ground sets where the selected forester plants (main.ts `zone`).
+    pub(crate) fn pick_zone(&mut self) {
+        self.zone_pick = self.selected;
+        self.tell(
+            "Click the ground where the forester should plant (within 60 of it).".into(),
+            crate::news::Tone::Info,
+        );
+    }
+
+    /// The forester whose zone is being chosen: where it stands (map coordinates).
+    pub(crate) fn picking_zone(&self) -> Option<Vec2> {
+        self.zone_pick.map(|key| key.at)
+    }
+
+    /// Plants round `at` (map coordinates) from now on; None: round the forester itself.
+    pub(crate) fn set_zone(&mut self, key: BuildingKey, at: Option<Vec2>) {
+        let Some(index) = self.index_of(key) else {
+            return;
+        };
+        let (x, y) = at.map_or((i32::MIN, 0), |at| {
+            let away = (at - key.at).round().as_ivec2();
+            (away.x, away.y)
+        });
+        let (text, tone) = if self.world.set_plant_zone(index, x, y) == 0 {
+            // (the browser's order for "round the hut" is 0, 0)
+            let (x, y) = if at.is_some() { (x, y) } else { (0, 0) };
+            self.record(json!({"op":"zone","idx":index,"x":x,"y":y}));
+            self.revision += 1;
+            ("The forester will plant there.", crate::news::Tone::Good)
+        } else {
+            (
+                "Too far from the forester: the planting zone must be within 60 of it.",
+                crate::news::Tone::Bad,
+            )
+        };
+        self.tell(text.into(), tone);
     }
 
     /// Lays a pen stroke (`pen::pieces`) as one batch.
@@ -2317,11 +3170,20 @@ impl Session {
         if pieces.is_empty() {
             return;
         }
-        let results = self.world.place_batch(&pieces);
+        let height = build
+            .height
+            .filter(|_| crate::placement::is_earthwork(build.kind));
+        let results = self
+            .world
+            .place_batch_height(&pieces, height.map_or(-1.0, |height| height as f32));
         self.placement_result = results.iter().copied().max();
         if self.placement_result.is_some_and(|result| result >= 0) {
             if self.journal.is_some() {
-                self.record(json!({"op":"batch","units":pieces}));
+                let mut order = json!({"op":"batch","units":pieces});
+                if let Some(height) = height {
+                    order["h"] = json!(height);
+                }
+                self.record(order);
             }
             self.revision += 1;
             for (piece, result) in pieces.chunks_exact(4).zip(results) {
@@ -2567,11 +3429,11 @@ enum SaveStatus {
 pub(crate) struct RuinKey {
     pub(crate) kind: u8,
     pub(crate) tier: u8,
-    at: Vec2,
+    pub(crate) at: Vec2,
 }
 
 impl RuinKey {
-    fn of(ruin: &[f32]) -> Self {
+    pub(crate) fn of(ruin: &[f32]) -> Self {
         Self {
             kind: ruin[3] as u8,
             tier: ruin[4] as u8,
@@ -2618,23 +3480,31 @@ impl BuildingKey {
 struct BuildSelection {
     kind: u8,
     rotation: u8,
+    /// The height an earthwork is raised or lowered to (None: 2.2 up or down).
+    height: Option<i32>,
 }
 
 /// Why a building cannot go where it was tried (`World::can_place` and `place` codes below zero).
 pub(crate) fn refusal(kind: u8, code: i32) -> &'static str {
     match code {
-        -2 => "Outside your village border",
+        -2 if matches!(kind, 23 | 24 | 35 | 37 | 38) => "Outside the map you can build on",
+        -2 => "Outside your village border: build more to grow it",
         -3 => "Something is in the way",
         -4 => "Too close to water",
         -5 => "Ground is too steep",
         -6 => "Not enough resources",
         -7 => "Must stand beside a deposit (V shows them)",
         -8 => "Must stand near forest",
-        -16 => "Needs water nearby",
+        -16 if kind == 35 => "Choose a shore with enough open water for the pier",
+        -16 => "Needs water beside it: a river, lake or moat",
+        -21 => "Two points of the road are too far apart",
+        -24 => "A patch to level is 3 to 14 wide",
+        -25 => "No dry ground round it to level to: the patch is in water",
+        -26 => "A building stands in it",
         -17 => "An ore or stone deposit is in the way",
-        -18 if kind == 38 => "No crossing near this spot",
-        -19 if kind == 38 => "Too wide for a wooden bridge",
-        -20 if kind == 22 => "A gate needs a nearby wall",
+        -18 if kind == 38 => "No water to bridge here: click closer to a moat, river or lake",
+        -19 if kind == 38 => "Too wide for a footbridge: bridges of better tiers span more",
+        -20 => "A gate must stand in a wall: click a wall piece",
         -27 => "Too far out. Lay a road here first.",
         -104 => "Building is paused during battle",
         _ => "Cannot build here",
@@ -2669,6 +3539,7 @@ impl Plugin for SessionPlugin {
                     .chain()
                     .after(crate::key_bindings::BindingsInput)
                     .after(crate::battle_controls::BattleInput)
+                    .after(crate::field_pointer::PointAtArmies)
                     .run_if(crate::close_camera::strategy_controls),
             )
             .add_systems(FixedUpdate, step)
@@ -2747,7 +3618,7 @@ fn build_controls(
     battle: Res<crate::battle_controls::BattleControls>,
     session: Option<NonSendMut<Session>>,
     mut pen: ResMut<crate::pen::Pen>,
-    time: Res<Time<Real>>,
+    (time, pointed): (Res<Time<Real>>, Res<crate::field_pointer::Pointed>),
     mut wall_stroke: Local<Option<(Vec2, Vec<usize>)>>,
 ) {
     let Some(mut session) = session else { return };
@@ -2806,7 +3677,10 @@ fn build_controls(
     let drawing = session
         .build
         .filter(|build| crate::pen::spacing(build.kind).is_some());
-    if drawing.is_none() && (pen.start.is_some() || !pen.path.is_empty()) {
+    let road = session
+        .build
+        .is_some_and(|build| build.kind == crate::placement::ROAD);
+    if drawing.is_none() && !road && (pen.start.is_some() || !pen.path.is_empty()) {
         pen.reset();
     }
     // 1..9 choose the buildings in catalog order, as in the browser (the cards show the key).
@@ -2833,6 +3707,7 @@ fn build_controls(
     // Esc first lets go of a path being drawn, then of the building.
     if keys.just_pressed(KeyCode::Escape) {
         session.rally_pick = None;
+        session.zone_pick = None;
     }
     if keys.just_pressed(KeyCode::Escape) && !pen.path.is_empty() {
         pen.reset();
@@ -2843,12 +3718,28 @@ fn build_controls(
         session.placement_result = None;
         session.selected = None;
         session.ruin = None;
+        session.place = None;
         session.building_notice = "";
     }
     if let Some(build) = session.build.as_mut()
         && keys.just_pressed(KeyCode::KeyR)
     {
         build.rotation = (build.rotation + 1) % 8;
+    }
+    if let Some(build) = session.build.as_mut()
+        && crate::placement::is_earthwork(build.kind)
+    {
+        let change = i32::from(keys.just_pressed(KeyCode::PageUp))
+            - i32::from(keys.just_pressed(KeyCode::PageDown));
+        if change != 0 {
+            build.height = Some(
+                (build.height.unwrap_or(6) + change)
+                    .clamp(game_core::FLAT_MIN_H as i32, game_core::FLAT_MAX_H as i32),
+            );
+        }
+        if keys.just_pressed(KeyCode::Home) {
+            build.height = None;
+        }
     }
     if let Some(brush) = session.brush.as_mut() {
         let delta = i32::from(keys.just_pressed(KeyCode::BracketRight))
@@ -2884,6 +3775,19 @@ fn build_controls(
         }
         if keys.just_pressed(KeyCode::Backspace) {
             pen.path.pop();
+        }
+    }
+    if road {
+        if keys.just_pressed(KeyCode::Enter) && pen.path.len() >= 2 {
+            let corners = std::mem::take(&mut pen.path);
+            session.lay_road(&corners);
+            pen.reset();
+        }
+        if keys.just_pressed(KeyCode::Backspace) {
+            pen.path.pop();
+            if pen.path.is_empty() {
+                pen.reset();
+            }
         }
     }
     let released = if !mouse.pressed(MouseButton::Left) {
@@ -2925,6 +3829,24 @@ fn build_controls(
         session.set_rally(which, at + scene.ground().origin());
         return;
     }
+    if let Some(key) = session.zone_pick.take() {
+        session.set_zone(key, Some(at + scene.ground().origin()));
+        return;
+    }
+    // An army under the pointer is chosen instead (selection_box.rs).
+    if pointed.0.is_some() {
+        return;
+    }
+    // Shift+click chooses several buildings; with an army chosen it sends that army instead.
+    let origin = scene.ground().origin();
+    if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+        && session.build.is_none()
+        && session.brush.is_none()
+        && menu.army_selection().next().is_none()
+        && session.toggle_in_group(at + origin, ray, origin)
+    {
+        return;
+    }
     if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
         menu.order_march(&mut session, at + scene.ground().origin());
     } else if let Some(build) = drawing {
@@ -2957,6 +3879,26 @@ fn build_controls(
         };
         pen.path.push(corner);
         pen.last_click = Some((now, at));
+    } else if road {
+        // Each click adds a point. A click on a node or a road ends it, and so does a quick
+        // second click on the same spot.
+        let (point, joined) = crate::placement::road_point(&session.world, at);
+        let now = time.elapsed_secs_f64();
+        let again = pen.last_click.is_some_and(|(when, last)| {
+            now - when < 0.35 && last.distance(point) < 4.0
+        });
+        if pen.path.is_empty() {
+            pen.joined = joined;
+            pen.path.push(point);
+        } else if !again {
+            pen.path.push(point);
+        }
+        pen.last_click = Some((now, point));
+        if pen.path.len() >= 2 && (again || joined) {
+            let corners = std::mem::take(&mut pen.path);
+            session.lay_road(&corners);
+            pen.reset();
+        }
     } else if let Some(build) = session.build {
         session.place(at, build);
     } else if let Some(brush) = session.brush {
@@ -2990,11 +3932,21 @@ struct Soldier {
     kind: u8,
     gait: f32,
     seed: f32,
+    share: f32,
+    /// See `TroopPose::boss`.
+    boss: Option<(u8, i32, bool, bool)>,
 }
 
 /// The kinds drawn as figures: every kind but the catapult (4) and the ram (5).
 fn is_figure(kind: u8) -> bool {
     !matches!(kind, 4 | 5)
+}
+
+/// The main colour of the village's flag, which its soldiers and their banners wear.
+pub(crate) fn friend_colour(world: &World) -> u32 {
+    crate::flag::Flag::unpack(world.style()).map_or(0x2f5fa8, |flag| {
+        crate::flag::PALETTE[usize::from(flag.c1) % 16]
+    })
 }
 
 /// The colours of the two sides in a fight (army.ts `friend` and `foe`): the village's soldiers
@@ -3009,9 +3961,7 @@ impl SideColours {
     const BANDITS: u32 = 0x4a3a2a;
 
     fn of(world: &World) -> Self {
-        let friend = crate::flag::Flag::unpack(world.style()).map_or(0x2f5fa8, |flag| {
-            crate::flag::PALETTE[usize::from(flag.c1) % 16]
-        });
+        let friend = friend_colour(world);
         let wanted = if world.battle_tag() == 0 {
             Self::BANDITS
         } else {
@@ -3228,9 +4178,13 @@ fn draw_soldiers(
     time: Res<Time>,
     clock: Res<Time<Fixed>>,
     mut crowd: ResMut<crate::figure::Crowd>,
+    mut marks: ResMut<crate::battle_view::Marks>,
     mut soldiers: Query<(&Transform, &MovingTroop, &mut Soldier)>,
 ) {
+    use crate::battle_view::{BossMark, boss_look, boss_size};
     use crate::figure::{Draw, Pose};
+    marks.boss = None;
+    marks.wounded.clear();
     let Some(session) = session else { return };
     let battle = session.world.battle_active();
     let tick = clock.timestep().as_secs_f32().max(1e-3);
@@ -3252,7 +4206,29 @@ fn draw_soldiers(
         if walking {
             soldier.gait += std::f32::consts::PI * speed * dt / (0.55 + 0.13 * speed);
         }
-        let look = soldier_look(soldier.side, soldier.kind, soldier.seed, colours);
+        let yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
+        let (look, scale) = match soldier.boss {
+            Some((kind, name, enraged, horn)) => {
+                marks.boss = Some(BossMark {
+                    at: transform.translation,
+                    yaw,
+                    kind,
+                    name,
+                    share: soldier.share,
+                    enraged,
+                    horn,
+                });
+                (boss_look(kind, enraged, now), boss_size(kind).0)
+            }
+            None => {
+                if battle && soldier.share < 0.999 {
+                    let foe = soldier.side == 1;
+                    marks.wounded.push((transform.translation, foe, soldier.share));
+                }
+                let look = soldier_look(soldier.side, soldier.kind, soldier.seed, colours);
+                (look, 1.0)
+            }
+        };
         let pose = if walking {
             Pose::Walk
         } else if battle {
@@ -3264,7 +4240,7 @@ fn draw_soldiers(
         let beat = (now / 1.2 + soldier.seed).fract();
         crowd.people.push(Draw {
             at: transform.translation,
-            yaw: transform.rotation.to_euler(EulerRot::YXZ).0,
+            yaw,
             pose,
             phase: if walking {
                 soldier.gait
@@ -3273,7 +4249,7 @@ fn draw_soldiers(
             },
             speed: if walking { speed } else { 0.0 },
             look,
-            scale: 1.0,
+            scale,
             swing: (pose == Pose::Fight).then(|| (1.0 - beat * 3.0).max(0.0)),
         });
     }
@@ -3290,6 +4266,7 @@ fn update_units(
         &Transform,
         &mut MovingTroop,
         Option<&mut MeshMaterial3d<StandardMaterial>>,
+        Option<&mut Soldier>,
     )>,
 ) {
     let Some(mut session) = session else { return };
@@ -3321,7 +4298,7 @@ fn update_units(
             let key = format!("unit-{}-{}", pose.side, pose.kind);
             models.named_scenes.get(key.as_str())
         });
-        let figure = is_figure(pose.kind);
+        let figure = pose.boss.is_some() || is_figure(pose.kind);
         let art = art.filter(|_| !figure);
         let model = art.map(Handle::id);
         let mut to = Transform::from_translation(pose.position - origin)
@@ -3333,11 +4310,15 @@ fn update_units(
         }
         let material = &palette.surfaces[pose.surface as usize];
         if let Some(id) = *entity
-            && let Ok((transform, mut troop, current_material)) = units.get_mut(id)
+            && let Ok((transform, mut troop, current_material, soldier)) = units.get_mut(id)
         {
             if troop.model == model && troop.figure == figure {
                 troop.from = *transform;
                 troop.to = to;
+                if let Some(mut soldier) = soldier {
+                    soldier.share = pose.share;
+                    soldier.boss = pose.boss;
+                }
                 if let Some(mut current_material) = current_material
                     && current_material.0 != *material
                 {
@@ -3364,6 +4345,8 @@ fn update_units(
                     kind: pose.kind,
                     gait: seed.abs(),
                     seed,
+                    share: pose.share,
+                    boss: pose.boss,
                 },
                 Visibility::default(),
             ));

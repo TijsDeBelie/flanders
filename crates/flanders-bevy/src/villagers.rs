@@ -257,6 +257,8 @@ struct Agent {
     pace: f32,
     /// Pulling a cart of goods to this storehouse.
     haul: Option<usize>,
+    /// The goods are in the storehouse: home from there.
+    homeward: bool,
     cart_yaw: f32,
     duty: Duty,
     timer: f32,
@@ -292,7 +294,7 @@ struct People {
     arrows: Vec<(Vec2, Vec2)>,
     /// Damaged buildings, ruins and roads being paved, for the builders: where and how far out.
     jobs: Vec<(Vec2, f32)>,
-    routes: HashMap<(usize, usize), Option<Vec<Vec2>>>,
+    routes: crate::villager_routes::Routes,
     roads: HashMap<(i32, i32), Vec<[f32; 5]>>,
     bridges: Vec<f32>,
     clock: f32,
@@ -313,7 +315,6 @@ impl People {
                 .any(|(a, b)| a[..5] != b[..5]);
         if layout_changed {
             self.terrain = terrain;
-            self.routes.clear();
             self.bridges = world.bridge_spans_flat();
             self.places = buildings
                 .chunks_exact(STRIDE)
@@ -427,6 +428,7 @@ impl People {
                     gait: hash(seed, 11.0) * std::f32::consts::TAU,
                     pace: 0.0,
                     haul: None,
+                    homeward: false,
                     cart_yaw: 0.0,
                     duty: Duty::None,
                     timer: 0.0,
@@ -445,6 +447,7 @@ impl People {
                 a.next = 0;
                 a.dwell = a.rand(2.0) * 3.0;
                 a.haul = None;
+                a.homeward = false;
                 a.going_to_work = false;
             }
             let kind = places.get(work).map_or(TOWN_HALL, |p| p.kind);
@@ -479,31 +482,6 @@ impl People {
             .max()
     }
 
-    /// The walk from one building to another (from the spot where people stand at the first),
-    /// planned by the core once and kept; none when there is no dry way.
-    fn route(
-        &mut self,
-        world: &World,
-        from: usize,
-        to: usize,
-        budget: &mut u32,
-    ) -> Option<Option<Vec<Vec2>>> {
-        if let Some(route) = self.routes.get(&(from, to)) {
-            return Some(route.clone());
-        }
-        if *budget == 0 {
-            return None;
-        }
-        *budget -= 1;
-        let (start, goal) = (self.spot(from, 1.0), self.spot(to, 1.0));
-        let route = plan(world, start, goal);
-        if self.routes.len() >= 512 {
-            self.routes.clear();
-        }
-        self.routes.insert((from, to), route.clone());
-        Some(route)
-    }
-
     fn update(
         &mut self,
         world: &World,
@@ -512,7 +490,7 @@ impl People {
         mut wild: Option<(&mut crate::wildlife::Wildlife, Vec2)>,
     ) {
         self.clock += dt;
-        let mut budget = 2u32;
+        self.routes.update(world, dt);
         // who is on fire duty? up to eight villagers, but only if there is a well to draw from
         let need = if !self.fires.is_empty() && !self.wells.is_empty() {
             8.min(self.agents.len() / 2)
@@ -614,17 +592,8 @@ impl People {
                 if !a.walking() {
                     a.route.clear();
                     a.next = 0;
-                    if let Some(store) = a.haul.take() {
-                        // unloaded: now home
-                        let (from, home) = (store, a.home);
-                        match self.route(world, from, home, &mut budget) {
-                            Some(Some(route)) => {
-                                let a = &mut self.agents[i];
-                                a.route = route;
-                                a.next = 1;
-                            }
-                            _ => self.agents[i].dwell = 1.0,
-                        }
+                    if a.haul.take().is_some() {
+                        a.homeward = true;
                     } else if !busy && a.going_to_work && hunter {
                         // a hunter's shift at the lodge: out after game
                         a.duty = Duty::Hunt(0);
@@ -634,6 +603,21 @@ impl People {
                         a.dwell = if a.going_to_work { 18.0 } else { 8.0 } * (0.6 + a.rand(4.0))
                             / speed.max(1.0);
                     }
+                }
+            } else if a.homeward && !busy {
+                let (start, home) = (a.at, a.home);
+                let goal = self.spot(home, 1.0);
+                let Some(route) = self.routes.get(start, goal) else {
+                    continue; // still being planned
+                };
+                let a = &mut self.agents[i];
+                a.homeward = false;
+                match route {
+                    Some(route) => {
+                        a.route = route;
+                        a.next = 1;
+                    }
+                    None => a.dwell = 1.0,
                 }
             } else if !busy {
                 a.dwell -= step * speed.max(1.0);
@@ -665,18 +649,12 @@ impl People {
                     self.agents[i].dwell = 4.0 + self.agents[i].rand(41.0) * 7.0;
                     continue;
                 }
-                let start = a.at;
-                let at_spot = start.distance(self.spot(from, 1.0)) < 0.5;
-                let route = if at_spot {
-                    self.route(world, from, to, &mut budget)
-                } else if budget > 0 {
-                    budget -= 1;
-                    Some(plan(world, start, self.spot(to, 1.0)))
-                } else {
-                    None
-                };
-                let Some(route) = route else {
-                    continue; // planned in a later frame
+                let at = a.at;
+                let (spot, goal) = (self.spot(from, 1.0), self.spot(to, 1.0));
+                // Those who set out from the same door share a way.
+                let start = if at.distance(spot) < 0.5 { spot } else { at };
+                let Some(route) = self.routes.get(start, goal) else {
+                    continue; // still being planned
                 };
                 let stand =
                     arrival_spot(world, &self.places, to, self.agents[i].seed, &self.agents);
@@ -1087,16 +1065,6 @@ fn arrival_spot(
     best.map_or(door, |(_, stand)| stand)
 }
 
-/// A dry walk from `start` to `goal` over the core's walking network, or none.
-fn plan(world: &World, start: Vec2, goal: Vec2) -> Option<Vec<Vec2>> {
-    let flat = world.walk_route(start.x, start.y, goal.x, goal.y);
-    if flat.len() < 3 || flat[0] != 1.0 {
-        return None;
-    }
-    let mut route = vec![start];
-    route.extend(flat[1..].chunks_exact(2).map(|p| Vec2::new(p[0], p[1])));
-    Some(route)
-}
 
 /// The look of a villager from where they work (the unemployed are townsfolk: men, women and
 /// children going about their day), and their own walking pace.
@@ -1624,6 +1592,7 @@ mod tests {
             gait: 0.0,
             pace: 0.0,
             haul: None,
+            homeward: false,
             cart_yaw: 0.0,
             duty: Duty::None,
             timer: 0.0,

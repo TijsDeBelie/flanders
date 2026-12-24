@@ -807,7 +807,7 @@ impl Plugin for NewsPlugin {
 }
 
 #[derive(Component)]
-struct NoticeStack;
+pub(crate) struct NoticeStack;
 
 #[derive(Component)]
 struct Notice(Timer);

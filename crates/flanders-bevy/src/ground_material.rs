@@ -124,9 +124,43 @@ impl Plugin for GroundMaterialPlugin {
         app.add_plugins(MaterialPlugin::<GroundMaterial>::default())
             .add_systems(
                 Update,
-                update_shore.after(crate::terrain::refresh_foundations),
+                (
+                    update_shore.after(crate::terrain::refresh_foundations),
+                    draw_last,
+                ),
             )
             .init_resource::<BlankLayers>();
+    }
+}
+
+/// On Low and Medium the ground is drawn after everything that stands on it, so that it is not worked out where a house
+/// covers it. Bevy draws opaque things in no useful order, and what has an alpha mask after them: this mask lets
+/// everything through. High and Ultra measure all depths beforehand and need no order.
+fn draw_last(
+    quality: Res<crate::graphics::Quality>,
+    mut materials: ResMut<Assets<GroundMaterial>>,
+    mut added: MessageReader<AssetEvent<GroundMaterial>>,
+) {
+    let new = added
+        .read()
+        .any(|event| matches!(event, AssetEvent::Added { .. }));
+    if !new && !quality.is_changed() {
+        return;
+    }
+    let mode = if quality.enhanced() {
+        AlphaMode::Opaque
+    } else {
+        AlphaMode::Mask(0.0)
+    };
+    let changed = materials
+        .iter()
+        .filter(|(_, material)| material.base.alpha_mode != mode)
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    for id in changed {
+        if let Some(mut material) = materials.get_mut(id) {
+            material.base.alpha_mode = mode;
+        }
     }
 }
 

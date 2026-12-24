@@ -205,13 +205,16 @@ fn update(
     mut list: Query<(Entity, &mut Node), (With<GoalsList>, Without<GoalsCard>)>,
     mut count: Query<&mut Text, (With<GoalsCount>, Without<GoalsChevron>)>,
     mut chevron: Query<&mut Text, (With<GoalsChevron>, Without<GoalsCount>)>,
-    mut previous: Local<Option<(u64, bool)>>,
+    battle: Res<crate::battle_controls::BattleControls>,
+    mut previous: Local<Option<(u64, bool, bool)>>,
 ) {
     if keys.just_pressed(KeyCode::KeyO) || header.iter().any(|i| *i == Interaction::Pressed) {
         shown.0 = !shown.0;
     }
     let Some(session) = session else { return };
-    let state = (session.revision(), shown.0);
+    // The battle view takes this corner of the screen.
+    let covered = battle.screen_open() && session.world().battle_active();
+    let state = (session.revision(), shown.0, covered);
     if *previous == Some(state) {
         return;
     }
@@ -223,7 +226,7 @@ fn update(
         .filter(|(_, _, ok)| !ok(&counts))
         .take(3)
         .collect();
-    let visible = !next.is_empty() && matches!(session.kind(), crate::session::WorldKind::Village);
+    let visible = !covered && !next.is_empty() && matches!(session.kind(), crate::session::WorldKind::Village);
     for mut node in &mut card {
         node.display = if visible {
             Display::Flex

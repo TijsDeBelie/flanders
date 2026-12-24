@@ -63,6 +63,74 @@ fn days(tenths: i32) -> String {
     }
 }
 
+/// Days from tenths of a day: "4.5 days", "12 days" from ten on.
+fn spell_days(tenths: i32) -> String {
+    match tenths {
+        ..0 => "no limit".into(),
+        100.. => format!("{} days", (tenths + 5) / 10),
+        _ => format!("{}.{} days", tenths / 10, tenths % 10),
+    }
+}
+
+/// What the season means for the village (winter.ts `winterTip`).
+pub(crate) fn winter_tip(numbers: &[i32], season: u8) -> String {
+    let at = |index: usize| numbers.get(index).copied().unwrap_or(0);
+    let (grain, hay) = (at(0), at(1));
+    let wood = format!(
+        "Firewood {} ({}/day in winter, {} of it).",
+        at(13),
+        at(2),
+        spell_days(at(3))
+    );
+    if season == 3 {
+        let warm = if at(5) == 1 {
+            "The village is warm.".into()
+        } else {
+            format!("\n!COLD for {} days!", at(4))
+        };
+        return format!(
+            "Winter, {} days left. {warm}\nFarms make {grain}% grain ({hay}% with haystacks).\n{wood}\nClick for details.",
+            at(14)
+        );
+    }
+    format!(
+        "{} days until winter.\n{wood}\nFarms will make {grain}% grain then ({hay}% with haystacks).\nClick for details.",
+        at(8)
+    )
+}
+
+/// The warning as autumn begins and a last call on its final day (winter.ts `winterWarning`):
+/// the words, and whether the firewood is short. `day` is the day of the season, from 1.
+pub(crate) fn winter_warning(numbers: &[i32], season: u8, day: u64) -> Option<(String, bool)> {
+    let at = |index: usize| numbers.get(index).copied().unwrap_or(0);
+    let short = (0..100).contains(&at(3));
+    match (season, day) {
+        (2, 1) => Some((
+            format!(
+                "Winter comes in {} days. Farms will make only {}% grain and the village will burn {} firewood a day: stock up.",
+                at(8),
+                at(0),
+                at(2)
+            ),
+            short,
+        )),
+        (2, 10) if at(3) < 0 => Some(("Winter starts tomorrow.".into(), false)),
+        (2, 10) => Some((
+            format!(
+                "Winter starts tomorrow. Firewood for {}{}",
+                spell_days(at(3)),
+                if short {
+                    ": not enough for the whole winter, cut more wood!"
+                } else {
+                    "."
+                }
+            ),
+            short,
+        )),
+        _ => None,
+    }
+}
+
 /// The rows of the Winter sheet: what winter does here, with this village's numbers
 /// (`winter_numbers`, the headcount, the season 0..3, the food reserve text and the stock limits).
 pub(crate) fn winter_lines(
@@ -615,6 +683,21 @@ pub(crate) fn tier_name(kind: u8, tier: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autumn_warns_of_winter_twice() {
+        let mut numbers = [0; 21];
+        (numbers[0], numbers[2], numbers[3], numbers[8]) = (25, 12, 45, 10);
+        let first = winter_warning(&numbers, 2, 1).unwrap();
+        assert!(first.0.contains("in 10 days") && first.0.contains("12 firewood") && first.1);
+        let last = winter_warning(&numbers, 2, 10).unwrap();
+        assert!(last.0.contains("Firewood for 4.5 days: not enough") && last.1);
+        numbers[3] = 200;
+        let ready = winter_warning(&numbers, 2, 10).unwrap();
+        assert_eq!(ready, ("Winter starts tomorrow. Firewood for 20 days.".into(), false));
+        assert_eq!(winter_warning(&numbers, 2, 5), None);
+        assert_eq!(winter_warning(&numbers, 1, 1), None);
+    }
 
     #[test]
     fn steward_names_stores_and_risks_in_order() {

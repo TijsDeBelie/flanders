@@ -190,11 +190,42 @@ impl Plugin for TogetherPlugin {
         app.init_resource::<Together>()
             .init_resource::<StartRoom>()
             .add_systems(Startup, layout)
-            .add_systems(Update, (start_room, press, listen, update).chain());
+            .add_systems(Update, (start_room, press, listen, update, count_players).chain());
     }
 }
 
-const PANEL: Color = Color::srgba(0.16, 0.12, 0.08, 0.95);
+/// The top bar's button to this panel: it says how many others are here.
+#[derive(Component)]
+pub(crate) struct OnlineButton;
+
+fn count_players(
+    together: Res<Together>,
+    button: Option<Single<&Children, With<OnlineButton>>>,
+    mut texts: Query<&mut Text>,
+) {
+    let Some(button) = button.filter(|_| together.is_changed()) else {
+        return;
+    };
+    let here = together
+        .players
+        .values()
+        .filter(|player| player.connected)
+        .count();
+    let label = if here == 0 {
+        "Play together".to_string()
+    } else {
+        format!("Play together · {}", here + 1)
+    };
+    for &child in *button {
+        if let Ok(mut text) = texts.get_mut(child)
+            && text.0 != label
+        {
+            text.0.clone_from(&label);
+        }
+    }
+}
+
+const PANEL: Color = Color::srgb(0.16, 0.12, 0.08);
 const BUTTON: Color = Color::srgb(0.33, 0.26, 0.17);
 const HOVER: Color = Color::srgb(0.45, 0.35, 0.22);
 const INK: Color = Color::srgb(0.95, 0.91, 0.8);

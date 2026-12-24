@@ -119,7 +119,11 @@ pub(crate) enum Section {
     Villagers = 4,
     /// The village's flag and its designer (Village pane).
     Flag = 5,
+    /// Everything that can go up a tier, and what the stores can pay for now (Village pane).
+    Upgrades = 6,
 }
+/// How many sheets there are.
+pub(super) const SECTIONS: usize = 7;
 #[derive(Component)]
 pub(super) struct SectionBody(Section);
 #[derive(Component)]
@@ -659,6 +663,7 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                     Some(Action::StewardMode(true)),
                 );
             });
+            sheet(pane, fonts, Section::Upgrades, "Upgrades");
             sheet(pane, fonts, Section::Winter, "Winter");
             sheet(pane, fonts, Section::Work, "Workers");
             sheet(pane, fonts, Section::Villagers, "Villagers");
@@ -824,7 +829,7 @@ pub(crate) fn steady_rates(flat: &[i32], extras: &[&str], resources: usize) -> V
         .collect()
 }
 
-fn food_reserve_text(days: f64) -> String {
+pub(super) fn food_reserve_text(days: f64) -> String {
     if days < 0.0 {
         return "There is no food demand at the current headcount.".into();
     }
@@ -1087,7 +1092,7 @@ pub(super) fn update_sheets(
     mut bodies: Query<(Entity, &SectionBody, &mut Node), Without<Risks>>,
     mut chevrons: Query<(&SectionChevron, &mut Text), Without<Risks>>,
     mut risks: Query<(&mut Text, &mut Node), With<Risks>>,
-    mut seen: Local<[String; 7]>,
+    mut seen: Local<[String; SECTIONS + 1]>,
     roster: Res<crate::villagers::Roster>,
     mut images: ResMut<Assets<Image>>,
     mut resume: Query<&mut Node, (With<ResumeRow>, Without<SectionBody>, Without<Risks>)>,
@@ -1138,7 +1143,7 @@ pub(super) fn update_sheets(
     let world = session.world();
     let status = world.steward_status();
     let warnings = crate::village_report::risks(status.first().copied().unwrap_or(0)).join("\n");
-    if seen[6] != warnings {
+    if seen[SECTIONS] != warnings {
         for (mut text, mut node) in &mut risks {
             node.display = if warnings.is_empty() {
                 Display::None
@@ -1147,7 +1152,7 @@ pub(super) fn update_sheets(
             };
             text.0 = warnings.clone();
         }
-        seen[6] = warnings;
+        seen[SECTIONS] = warnings;
     }
     for (chevron, mut text) in &mut chevrons {
         let mark = if menu.sections[chevron.0 as usize] {
@@ -1220,17 +1225,40 @@ pub(super) fn update_sheets(
                         }
                     });
             }
+            Section::Upgrades => {
+                let stocks = world.stocks();
+                let rows = crate::upgrades::overview(
+                    &world.buildings_flat(),
+                    &stocks,
+                    &world.house_needs(),
+                    |index| !world.construction_status(index).is_empty(),
+                    game_core::max_tier,
+                    crate::upgrades::cost,
+                );
+                let short: Vec<_> = rows
+                    .iter()
+                    .map(|row| crate::upgrades::short(&row.cost, &stocks))
+                    .collect();
+                let signature = format!("{rows:?}{short:?}{}", world.battle_active());
+                if *slot == signature {
+                    continue;
+                }
+                *slot = signature;
+                commands
+                    .entity(entity)
+                    .despawn_children()
+                    .with_children(|sheet| {
+                        upgrade_sheet(sheet, &fonts, &atlas.0, &rows, &short, world.battle_active());
+                    });
+            }
             Section::Flow => {
                 let resource = menu.flow_resource;
-                let flow = crate::village_report::flow(&world.ledger_flat(), resource);
-                let stored = world.stocks().get(resource).copied().unwrap_or(0);
+                let flow = super::topbar::flow_of(&world.ledger_flat(), resource);
+                let stored = super::topbar::amount(resource, &world.stocks());
                 let storage = world.storage();
                 let names = game_core::ledger_extra_names();
                 let extras: Vec<&str> = names.split(',').collect();
-                let steady = steady_rates(&world.ledger_flat(), &extras, RESOURCES.len())
-                    .get(resource)
-                    .copied()
-                    .unwrap_or(0);
+                let steady = super::topbar::rates(world)[resource];
                 let flat = world.buildings_flat();
                 let label = |category: i32| -> String {
                     if category < flow.kinds {
@@ -1779,9 +1807,9 @@ fn flow_sheet(
             ..default()
         })
         .with_children(|title| {
-            title.spawn(icon_node(icons, BUILDING_ICONS + resource, 22.0));
+            title.spawn(icon_node(icons, super::topbar::icon_of(resource), 22.0));
             title.spawn((
-                Text::new(RESOURCES[resource]),
+                Text::new(super::topbar::name_of(resource)),
                 TextFont::from_font_size(19.0).with_font(fonts.roman.clone()),
                 TextColor(PAPER_INK),
             ));
@@ -1805,9 +1833,11 @@ fn flow_sheet(
         })
         .unwrap_or_default();
     sheet.spawn((
-        Text::new(format!(
-            "{stored} / {storage} stored · steady rate {rate}{runs_out}"
-        )),
+        Text::new(if resource == super::topbar::FOOD {
+            format!("{stored} meals · steady rate {rate}{runs_out}")
+        } else {
+            format!("{stored} / {storage} stored · steady rate {rate}{runs_out}")
+        }),
         TextFont::from_font_size(13.5),
         TextColor(if steady < 0 && !measuring {
             BAD
@@ -2164,6 +2194,119 @@ fn work_row(
                 },
             ));
         });
+}
+
+/// Everything that can go up a tier: a card for every kind and tier with what the next tier is
+/// called, what one costs, and buttons to upgrade one, all the stores can pay for, or choose them.
+fn upgrade_sheet(
+    sheet: &mut ChildSpawnerCommands,
+    fonts: &UiFonts,
+    icons: &Handle<Image>,
+    rows: &[crate::upgrades::Row],
+    short: &[crate::upgrades::Cost],
+    battle: bool,
+) {
+    let payable = rows.iter().filter(|row| row.payable > 0).count();
+    let line = |sheet: &mut ChildSpawnerCommands, text: String, size: f32, colour: Color| {
+        sheet.spawn((
+            Text::new(text),
+            TextFont::from_font_size(size),
+            TextColor(colour),
+        ));
+    };
+    if rows.is_empty() {
+        line(sheet, "Every building is at its highest tier.".into(), 13.5, INK_SOFT);
+        return;
+    }
+    if battle {
+        line(sheet, "Nothing is upgraded while the fighting goes on.".into(), 13.5, BAD);
+    } else if payable == 0 {
+        line(sheet, "The stores cannot pay for an upgrade yet.".into(), 13.5, INK_SOFT);
+    }
+    for (row, short) in rows.iter().zip(short) {
+        let ready = row.payable > 0 && !battle;
+        sheet
+            .spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(5.0),
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(7.0)),
+                    border: UiRect::left(Val::Px(3.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    ..default()
+                },
+                BorderColor::all(if ready { GOOD } else { PAPER_EDGE }),
+                BackgroundColor(Color::srgba_u8(255, 250, 235, if ready { 120 } else { 50 })),
+            ))
+            .with_children(|card| {
+                card.spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(6.0),
+                    ..default()
+                })
+                .with_children(|title| {
+                    let name = |tier| {
+                        (
+                            Text::new(crate::village_report::tier_name(row.kind, tier)),
+                            TextFont::from_font_size(15.0),
+                            TextColor(PAPER_INK),
+                        )
+                    };
+                    title.spawn(name(row.tier));
+                    title.spawn(super::selected::arrow(fonts, 10.0));
+                    title.spawn((
+                        name(row.tier + 1),
+                        Node {
+                            flex_grow: 1.0,
+                            ..default()
+                        },
+                    ));
+                    title.spawn((
+                        Text::new(match (row.payable, row.all.len()) {
+                            (0, count) => format!("{count} here"),
+                            (now, count) => format!("{now} of {count} now"),
+                        }),
+                        TextFont::from_font_size(13.0),
+                        TextColor(if ready { GOOD } else { INK_SOFT }),
+                    ));
+                });
+                super::selected::price_row(card, icons, &row.cost, short);
+                if !row.needs.is_empty() {
+                    line(card, format!("The village still needs {}.", row.needs.join(", ")), 12.5, BAD);
+                }
+                card.spawn(Node {
+                    column_gap: Val::Px(5.0),
+                    row_gap: Val::Px(5.0),
+                    flex_wrap: FlexWrap::Wrap,
+                    ..default()
+                })
+                .with_children(|buttons| {
+                    if ready {
+                        list_button(
+                            buttons,
+                            "Upgrade one",
+                            Some(Action::UpgradeOne(row.kind, row.tier)),
+                        );
+                    }
+                    if ready && row.payable > 1 {
+                        list_button(
+                            buttons,
+                            &format!("Upgrade {}", row.payable),
+                            Some(Action::UpgradeAll(row.kind, row.tier)),
+                        );
+                    }
+                    if let [only] = row.all[..] {
+                        list_button(buttons, "Look", Some(Action::WorkGo(only)));
+                    } else {
+                        list_button(
+                            buttons,
+                            &format!("Choose all {}", row.all.len()),
+                            Some(Action::ChooseAll(row.kind, row.tier)),
+                        );
+                    }
+                });
+            });
+    }
 }
 
 #[cfg(test)]

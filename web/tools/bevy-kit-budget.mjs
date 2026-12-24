@@ -19,7 +19,8 @@ import { fileURLToPath } from 'node:url';
 export const LEVEL0_MAX = 60_000;
 export const LEVEL1_MAX = 30_000;
 export const LEVEL1_RATIO = 0.7;
-export const LEVEL1_FLOOR = 2_000;
+/** A near level lighter than this is cheap enough to be drawn from further away: its middle level need not save much. */
+export const LEVEL1_FLOOR = 10_000;
 export const FAR_MAX = 1_500;
 
 const here = path.dirname(fileURLToPath(import.meta.url));

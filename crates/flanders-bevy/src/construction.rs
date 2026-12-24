@@ -27,12 +27,21 @@ pub(crate) mod ledger;
 use ledger::{LedgerArea, LedgerScroll, Pane};
 #[path = "market.rs"]
 mod market;
+#[path = "crown_market.rs"]
+mod crown_market;
+#[path = "manor_page.rs"]
+mod manor_page;
+#[path = "topbar.rs"]
+mod topbar;
 #[path = "selected.rs"]
 mod selected;
+#[path = "wild_page.rs"]
+mod wild_page;
 pub(crate) use selected::GarrisonOrder;
 pub(crate) use selected::option_block;
 #[path = "village_choices.rs"]
 mod village_choices;
+use topbar::StockStrip;
 use village_choices::DecisionPanel;
 
 use crate::{
@@ -49,6 +58,7 @@ const ACTIVE: Color = Color::srgb_u8(100, 79, 45);
 const PAPER: Color = Color::srgb_u8(239, 228, 200);
 const PAPER_EDGE: Color = Color::srgb_u8(205, 185, 141);
 const PAPER_INK: Color = Color::srgb_u8(56, 40, 26);
+const BAD_INK: Color = Color::srgb_u8(176, 62, 46);
 const GOLD: Color = Color::srgb_u8(217, 181, 106);
 pub(crate) const RESOURCES: [&str; 17] = [
     "Wood",
@@ -162,9 +172,11 @@ pub(crate) struct ConstructionMenu {
     /// The pane to go back to when the selection is cleared.
     before_selection: Option<Pane>,
     /// Which sheets of the Village pane are open (`ledger::Section`).
-    sections: [bool; 6],
+    sections: [bool; ledger::SECTIONS],
     /// The resource the Stock pane's breakdown shows.
+    /// Whose comings and goings the Stock pane breaks down: a resource, or all the food.
     flow_resource: usize,
+    rounds: topbar::Rounds,
     map_context: Option<MapContext>,
     map_context_revision: u64,
 }
@@ -221,6 +233,10 @@ impl ConstructionMenu {
     pub(crate) fn open_siege_chapter(&mut self, session: &mut Session) {
         self.guide.choose(realm_guide::SIEGE_CHAPTER);
         self.show(Pane::Realm, session);
+    }
+
+    pub(crate) fn open_military(&mut self, session: &mut Session) {
+        self.show(Pane::Military, session);
     }
 
     pub(crate) fn army_selection(&self) -> impl Iterator<Item = u32> + '_ {
@@ -404,7 +420,7 @@ impl StartPanel {
             "search",
             "market",
             "ruin",
-            "intro",
+            "", // was the start screen, now a page of its own (title.rs)
             "people",
             "figures",
             "showcase",
@@ -421,9 +437,14 @@ impl StartPanel {
             "ruin-basin",
             "model-village",
             "building-lineup",
+            "upgrades",
+            "group",
+            "place",
+            "crown",
+            "march",
         ]
         .iter()
-        .position(|panel| *panel == name.to_ascii_lowercase())?;
+        .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
         Some(Self(Some(index as u8)))
     }
 }
@@ -437,7 +458,6 @@ fn open_start_panel(
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut layers: ResMut<crate::map_layers::Layers>,
     mut confirm: ResMut<crate::confirm::Confirm>,
-    mut intro: ResMut<crate::intro::Intro>,
     (mut travellers, mut photo, mut battle): (
         ResMut<crate::travellers::Travellers>,
         ResMut<crate::photo::Photo>,
@@ -473,6 +493,32 @@ fn open_start_panel(
     }
     if panel >= 100 {
         session.preview_building(panel - 100);
+        return;
+    }
+    if panel == 38 {
+        // Every house of the first one's tier chosen together.
+        session.select_first(0);
+        session.choose_alike();
+        return;
+    }
+    if panel == 40 {
+        menu.guide.choose(realm_guide::CROWN_CHAPTER);
+        menu.show(Pane::Realm, &mut session);
+        return;
+    }
+    if panel == 39 {
+        // The first wild place that has been found, chosen as if it were clicked.
+        let origin = scene.ground().origin();
+        let found = session.world().neutrals_flat();
+        if let [_, x, y, _, ..] = found[..] {
+            let at = Vec2::new(x, y);
+            session.select_place(at);
+            if let Some(camera) = camera {
+                let local = at - origin;
+                let y = scene.ground().height(local).unwrap_or(scene.centre_height());
+                camera.into_inner().recenter(Vec3::new(local.x, y, local.y));
+            }
+        }
         return;
     }
     if panel == 36 {
@@ -590,10 +636,6 @@ fn open_start_panel(
         }
         return;
     }
-    if panel == 20 {
-        intro.show();
-        return;
-    }
     if panel == 19 {
         // A ruin's page, with the rubble in view.
         if let Some(at) = session.preview_ruin()
@@ -651,6 +693,15 @@ fn open_start_panel(
             menu.sections[ledger::Section::Work as usize] = true;
             Action::Pane(Pane::Village)
         }
+        // The first field army chosen, for the route to where the pointer is.
+        41 => {
+            menu.army.apply(&mut session, army_menu::ArmyAction::Select);
+            Action::Pane(Pane::Military)
+        }
+        37 => {
+            menu.sections[ledger::Section::Upgrades as usize] = true;
+            Action::Pane(Pane::Village)
+        }
         28 => {
             menu.sections[ledger::Section::Villagers as usize] = true;
             Action::Pane(Pane::Village)
@@ -703,14 +754,15 @@ impl Plugin for ConstructionPlugin {
             shown: true,
             pane: Pane::Build,
             before_selection: None,
-            sections: [false; 6],
+            sections: [false; ledger::SECTIONS],
             flow_resource: 10,
+            rounds: default(),
             map_context: None,
             map_context_revision: 0,
         })
         .init_resource::<StartPanel>()
         .insert_resource(village_choices::Definitions::load())
-        .add_systems(Startup, (layout, map_context_layout))
+        .add_systems(Startup, (layout, map_context_layout, topbar::spawn_rings))
         .add_systems(Update, realm_guide::update_domain)
         .add_systems(
             PreUpdate,
@@ -725,9 +777,10 @@ impl Plugin for ConstructionPlugin {
             Update,
             (
                 update_palette,
-                update_stocks,
+                (topbar::update, topbar::explain, topbar::ring_the_makers),
                 update_inspector,
                 selected::update_details.after(update_inspector),
+                crown_market::update,
                 realm_guide::update,
                 open_start_panel,
                 army_menu::update,
@@ -809,16 +862,6 @@ fn map_context_view(
 #[derive(Component)]
 struct PaletteEntries;
 #[derive(Component)]
-enum StockStrip {
-    Date,
-    Resource(usize),
-    Population,
-    Army,
-    Happiness,
-    Sick,
-    Workforce,
-}
-#[derive(Component)]
 struct Inspector;
 #[derive(Component)]
 struct InspectionText;
@@ -879,6 +922,18 @@ enum Action {
     AllRoadOptions(u8, bool),
     UpgradeWallRun(bool),
     SelectWallRun,
+    /// Choose every building of the selected one's kind and tier.
+    ChooseAlike,
+    /// Upgrade the buildings chosen together, raise their walls to stone, make them ramparts.
+    UpgradeGroup,
+    RaiseGroup,
+    RampartGroup,
+    ClearSelection,
+    /// The Upgrades sheet: upgrade as many of a kind and tier as the stores can pay for, only
+    /// one of them, or choose them all.
+    UpgradeAll(u8, u8),
+    UpgradeOne(u8, u8),
+    ChooseAll(u8, u8),
     UndoWallStroke,
     WallBrush(Option<crate::walls::WallBrush>),
     /// Take a lord into the barracks' service (main.ts `hero`).
@@ -900,8 +955,18 @@ enum Action {
     RealmToggle,
     Lesson(usize),
     Decree(Decree),
+    /// Send a bailiff to this neighbour for the runaway villeins there.
+    Bailiff(usize),
     BishopOrder(u8),
     FiefOrder(u8, u32),
+    /// A cart to the king: `amount` of `good`, for `want` (gold, a good or the licence).
+    CrownCart {
+        good: i32,
+        amount: i32,
+        want: i32,
+    },
+    /// An order for the chosen wild place.
+    Place(wild_page::PlaceOrder),
     NextHolding,
     SendTribute,
     CrownResponse {
@@ -921,8 +986,20 @@ enum Action {
         kind: Option<u8>,
         pause: bool,
     },
+    /// The Villagers sheet, narrowed to who works in this kind of building.
+    FindWorkers(u8),
+    /// The forester's zone: choose it on the ground (true), or round the hut again.
+    PlantZone(bool),
+    /// The Realm page at the manor's chapter.
+    ManorAffairs,
+    /// The Stock page at the reserves.
+    AdjustReserves,
     /// Show what makes and uses a resource (a row of the Stock pane).
     Flow(usize),
+    /// The same from the top bar, where the Stock pane may not be open.
+    FlowOf(usize),
+    /// Look at the next building that makes or uses a store.
+    NextBehind(usize),
     /// Change the grain or firewood reserve by so much.
     Reserve {
         wood: bool,
@@ -969,6 +1046,35 @@ fn catalog_matches(haystack: &str, query: &str) -> bool {
         .all(|term| words.iter().any(|word| word.starts_with(term)))
 }
 
+/// What a button does, where its word alone does not say it (the browser's titles).
+fn tip_of(action: &Action) -> Option<&'static str> {
+    Some(match action {
+        Action::Home => "Go to your town hall",
+        Action::Together => "Play with others in this world",
+        Action::Settings => "Display, sound, controls, your data (F10)",
+        Action::Playback(0) => "Pause",
+        Action::Playback(1) => "Normal speed (calm)",
+        Action::Playback(2) => "Fast, twice the speed",
+        Action::Playback(4) => "Very fast, four times the speed",
+        Action::Repair => "Mend the damage for part of the price",
+        Action::Demolish => "Pull it down; part of the price comes back",
+        Action::SelectWallRun => "Select every wall piece joined to this one",
+        Action::Army(order) => match order {
+            ArmyAction::Halt => "The army stops where it is",
+            ArmyAction::Recall => "The army marches back to the barracks",
+            ArmyAction::Split => "Split the army in two halves",
+            ArmyAction::SplitPace => "Riders, foot and engines each march at their own pace",
+            ArmyAction::Merge => "Join the nearest other army; it marches over when that is far away",
+            ArmyAction::Bridges => "Armies may fell trees and bridge a river where that is quicker",
+            _ => return None,
+        },
+        Action::Decree(realm_guide::Decree::Manumission) => {
+            "Free tenants are 10% more productive and pay rent instead of service"
+        }
+        _ => return None,
+    })
+}
+
 fn button(parent: &mut ChildSpawnerCommands, text: String, action: Action) {
     button_marked(parent, text, action, ());
 }
@@ -1008,6 +1114,7 @@ fn button_marked(
             | Action::Workers(_)
             | Action::Field(_)
     );
+    let tip = tip_of(&action);
     let mut button = parent.spawn((
         Node {
             padding: UiRect::axes(Val::Px(9.0), Val::Px(6.0)),
@@ -1041,6 +1148,9 @@ fn button_marked(
     ));
     if sheet {
         button.insert(ledger::PaperStyle);
+    }
+    if let Some(tip) = tip {
+        button.insert(crate::tooltip::Tip::new(tip));
     }
 }
 
@@ -1236,60 +1346,6 @@ fn amount(parent: &mut ChildSpawnerCommands, icons: &Handle<Image>, resource: us
         });
 }
 
-fn stock_pill(
-    row: &mut ChildSpawnerCommands,
-    stock: StockStrip,
-    fonts: &UiFonts,
-    icons: &Handle<Image>,
-) {
-    let (index, label) = match stock {
-        StockStrip::Resource(index) => (BUILDING_ICONS + index, RESOURCES[index]),
-        StockStrip::Population => (HUD_ICONS, "Population and housing"),
-        StockStrip::Army => (HUD_ICONS + 1, "Army"),
-        StockStrip::Sick => (HUD_ICONS + 2, "Sick villagers"),
-        StockStrip::Happiness => (HUD_ICONS + 3, "Happiness"),
-        StockStrip::Workforce => (BUILDING_ICONS + 11, "Workforce: share of the jobs filled"),
-        StockStrip::Date => return,
-    };
-    row.spawn((
-        Node {
-            width: Val::Px(if matches!(stock, StockStrip::Population) {
-                73.0
-            } else {
-                51.0
-            }),
-            column_gap: Val::Px(4.0),
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
-            padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(2.0)),
-            ..default()
-        },
-        BackgroundColor(Color::srgb_u8(42, 32, 23)),
-        BorderColor::all(Color::srgb_u8(77, 61, 41)),
-        AccessibleLabel(label.into()),
-    ))
-    .insert_if(
-        (
-            Interaction::None,
-            FocusPolicy::Block,
-            Action::Villagers,
-            crate::audio::ClickSound,
-        ),
-        || matches!(stock, StockStrip::Population),
-    )
-    .with_children(|pill| {
-        pill.spawn(icon_node(icons, index, 16.0));
-        pill.spawn((
-            stock,
-            Text::new(""),
-            TextFont::from_font_size(15.0).with_font(fonts.roman.clone()),
-            TextColor(INK),
-        ));
-    });
-}
-
 fn layout(
     mut commands: Commands,
     menu: Res<ConstructionMenu>,
@@ -1349,9 +1405,16 @@ fn layout(
                         ),
                         (
                             StockStrip::Date,
+                            topbar::season_note(),
                             Text::new(""),
                             TextFont::from_font_size(13.0).with_font(fonts.roman.clone()),
                             TextColor(INK)
+                        ),
+                        (
+                            topbar::obligations_line(),
+                            Text::new(""),
+                            TextFont::from_font_size(12.0),
+                            TextColor(GOLD)
                         ),
                     ],
                 ));
@@ -1370,8 +1433,8 @@ fn layout(
                     BorderColor::all(Color::srgb_u8(77, 61, 41)),
                 ))
                 .with_children(|treasury| {
-                    for index in 0..RESOURCES.len() {
-                        stock_pill(treasury, StockStrip::Resource(index), &fonts, &icons);
+                    for store in topbar::STORES {
+                        topbar::pill(treasury, StockStrip::Resource(store), &fonts, &icons);
                     }
                 });
             });
@@ -1390,7 +1453,7 @@ fn layout(
                     StockStrip::Happiness,
                     StockStrip::Workforce,
                 ] {
-                    stock_pill(controls, stock, &fonts, &icons);
+                    topbar::pill(controls, stock, &fonts, &icons);
                 }
                 controls
                     .spawn(Node {
@@ -1425,13 +1488,21 @@ fn layout(
                                     BackgroundColor(BUTTON),
                                     BorderColor::all(Color::srgb_u8(107, 85, 54)),
                                     AccessibleLabel(label.into()),
+                                    crate::tooltip::Tip::new(
+                                        tip_of(&Action::Playback(multiplier)).unwrap_or(label),
+                                    ),
                                 ))
                                 .with_children(|button| {
                                     button.spawn(icon_node(&icons, HUD_ICONS + 4 + index, 18.0));
                                 });
                         }
                         button(speed, "Home".into(), Action::Home);
-                        button(speed, "Play together".into(), Action::Together);
+                        button_marked(
+                            speed,
+                            "Play together".into(),
+                            Action::Together,
+                            crate::together::OnlineButton,
+                        );
                         button(speed, "Settings".into(), Action::Settings);
                     });
             });
@@ -1725,10 +1796,11 @@ fn input(
     scene: Res<WorldScene>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut together: ResMut<crate::together::Together>,
-    (layers, mut confirm, intro, mut roster, mut watch): (
+    (real_time, layers, mut confirm, opening, mut roster, mut watch): (
+        Res<Time<Real>>,
         Res<crate::map_layers::Layers>,
         ResMut<crate::confirm::Confirm>,
-        Res<crate::intro::Intro>,
+        Res<crate::opening::Opening>,
         ResMut<crate::villagers::Roster>,
         ResMut<crate::steward::Watch>,
     ),
@@ -1739,7 +1811,7 @@ fn input(
     // An open Settings sheet or full map covers the world: nothing under it reacts to the pointer.
     let pointer_over = settings.is_open()
         || confirm.is_open()
-        || intro.is_open()
+        || opening.covers()
         || layers.map
         || areas
             .iter()
@@ -1747,7 +1819,7 @@ fn input(
     if menu.pointer_over != pointer_over {
         menu.pointer_over = pointer_over;
     }
-    if help.captures_input() || confirm.is_open() || intro.is_open() {
+    if help.captures_input() || confirm.is_open() || opening.covers() {
         keyboard.clear();
         return;
     }
@@ -1852,6 +1924,21 @@ fn input(
                 return;
             }
         }
+    }
+    // U upgrades what is selected (in a battle it doubles the ranks).
+    if !menu.is_open()
+        && keys.just_pressed(KeyCode::KeyU)
+        && !session.world().battle_active()
+        && !session.is_placing()
+        && session.selected().is_some()
+    {
+        if session.group().is_empty() {
+            session.upgrade_building();
+        } else {
+            let group = session.group_indices();
+            session.upgrade_many(&group);
+        }
+        return;
     }
     for (key, action) in [
         (KeyCode::KeyB, Action::Toggle),
@@ -1982,8 +2069,8 @@ fn input(
             Some(Action::HireLord) => session.hire_lord(),
             Some(Action::DesignOption(bit, on)) => {
                 let name = session
-                    .inspect_building()
-                    .and_then(|(_, kind)| menu.definitions.iter().find(|d| d.id == kind))
+                    .selected()
+                    .and_then(|key| menu.definitions.iter().find(|d| d.id == key.kind))
                     .and_then(|d| d.opts.get(usize::from(*bit)))
                     .map_or_else(|| "That".to_string(), |o| o.n.clone());
                 session.set_design_option(*bit, *on, &name);
@@ -2035,7 +2122,29 @@ fn input(
             Some(Action::ResurfaceRoads(tier)) => session.resurface_roads(*tier),
             Some(Action::AllRoadOptions(bit, on)) => session.set_all_road_options(*bit, *on),
             Some(Action::UpgradeWallRun(stone)) => session.upgrade_wall_run(*stone),
-            Some(Action::SelectWallRun) => session.toggle_wall_group(),
+            Some(Action::SelectWallRun) => session.choose_wall_run(),
+            Some(Action::ChooseAlike) => session.choose_alike(),
+            Some(Action::UpgradeGroup) => {
+                let group = session.group_indices();
+                session.upgrade_many(&group);
+            }
+            Some(Action::RaiseGroup) => session.raise_group(),
+            Some(Action::RampartGroup) => session.rampart_group(),
+            Some(Action::ClearSelection) => session.clear_building_selection(),
+            Some(Action::UpgradeAll(kind, tier)) => {
+                let all = session.of_tier(*kind, *tier);
+                session.upgrade_many(&all);
+            }
+            Some(Action::UpgradeOne(kind, tier)) => {
+                let one: Vec<_> = session.of_tier(*kind, *tier).into_iter().take(1).collect();
+                session.upgrade_many(&one);
+            }
+            Some(Action::ChooseAll(kind, tier)) => {
+                let all = session.of_tier(*kind, *tier);
+                session.choose_group(&all);
+                menu.show(Pane::Selected, session);
+                return;
+            }
             Some(Action::UndoWallStroke) => session.undo_wall_stroke(),
             Some(Action::WallBrush(brush)) => session.choose_wall_brush(*brush),
             Some(Action::Workers(order)) => session.adjust_workers(*order),
@@ -2064,6 +2173,53 @@ fn input(
                 }
             }
             Some(Action::WorkAll { kind, pause }) => session.work_all(*kind, *pause),
+            Some(Action::FindWorkers(kind)) => {
+                let name = menu
+                    .definitions
+                    .iter()
+                    .find(|definition| definition.id == *kind)
+                    .map(|definition| definition.name.clone());
+                menu.villager_query = name.unwrap_or_default();
+                menu.sections[ledger::Section::Villagers as usize] = true;
+                menu.show(Pane::Village, session);
+            }
+            Some(Action::PlantZone(true)) => session.pick_zone(),
+            Some(Action::PlantZone(false)) => {
+                if let Some(key) = session.selected() {
+                    session.set_zone(key, None);
+                }
+            }
+            Some(Action::ManorAffairs) => {
+                menu.guide.choose(realm_guide::MANOR_CHAPTER);
+                menu.show(Pane::Realm, session);
+            }
+            Some(Action::AdjustReserves) => {
+                menu.sections[ledger::Section::Reserves as usize] = true;
+                menu.show(Pane::Stock, session);
+            }
+            Some(Action::FlowOf(store)) => {
+                menu.flow_resource = *store;
+                menu.sections[ledger::Section::Flow as usize] = true;
+                menu.show(Pane::Stock, session);
+                for (mut position, ..) in &mut scrolls {
+                    position.0.y = 0.0;
+                }
+            }
+            Some(Action::NextBehind(store)) => {
+                let now = real_time.elapsed_secs();
+                let menu = &mut *menu;
+                let at = topbar::next_behind(
+                    &mut menu.rounds,
+                    &menu.definitions,
+                    session,
+                    *store,
+                    now,
+                );
+                if let (Some(at), Some(camera)) = (at, camera.as_mut()) {
+                    let y = scene.ground().height(at).unwrap_or(scene.centre_height());
+                    camera.recenter(Vec3::new(at.x, y, at.y));
+                }
+            }
             Some(Action::Flow(resource)) => {
                 menu.flow_resource = *resource;
                 menu.sections[ledger::Section::Flow as usize] = true;
@@ -2083,8 +2239,25 @@ fn input(
             }
             Some(Action::Lesson(chapter)) => menu.guide.choose(*chapter),
             Some(Action::Decree(decree)) => menu.guide.decree(session, *decree),
+            Some(Action::Bailiff(index)) => menu.guide.bailiff(session, *index),
             Some(Action::BishopOrder(action)) => menu.guide.bishop(session, *action),
-            Some(Action::FiefOrder(action, site)) => menu.guide.fief(session, *action, *site),
+            Some(Action::FiefOrder(action, site)) => {
+                let from_page = menu.pane == Pane::Selected;
+                let said = menu.guide.fief(session, *action, *site).to_string();
+                if from_page && !said.is_empty() {
+                    session.tell(said, crate::news::Tone::Info);
+                }
+            }
+            Some(Action::CrownCart { good, amount, want }) => {
+                session.crown_cart(*good, *amount, *want);
+            }
+            Some(Action::Place(order)) => match *order {
+                wild_page::PlaceOrder::Enter(army) => session.enter_place(army),
+                wild_page::PlaceOrder::Send(army) => session.send_to_selected_place(army),
+                wild_page::PlaceOrder::Tithe => session.pay_tithe(),
+                wild_page::PlaceOrder::Abandon => session.abandon_shaft(),
+                wild_page::PlaceOrder::Road => session.road_to_shaft(),
+            },
             Some(Action::NextHolding) => menu.guide.next_holding(session.world()),
             Some(Action::SendTribute) => menu.guide.send_tribute(session),
             Some(Action::CrownResponse { demand, option }) => {
@@ -2259,54 +2432,14 @@ fn update_palette(
     }
 }
 
-fn update_stocks(
-    session: Option<NonSend<Session>>,
-    mut labels: Query<(&StockStrip, &mut Text)>,
-    mut revision: Local<Option<u64>>,
-) {
-    let Some(session) = session else { return };
-    if *revision == Some(session.revision()) {
-        return;
-    }
-    *revision = Some(session.revision());
-    let world = session.world();
-    let stocks = world.stocks();
-    let day = world.tick() / game_core::DAY;
-    for (stock, mut text) in &mut labels {
-        text.0 = match *stock {
-            StockStrip::Date => {
-                let minutes =
-                    (crate::atmosphere::day_phase(world.tick(), 0.0) * 24.0 * 60.0) as u32;
-                format!(
-                    "Day {} · {} · {:02}:{:02}",
-                    day + 1,
-                    ["Spring", "Summer", "Autumn", "Winter"][world.season() as usize],
-                    minutes / 60 % 24,
-                    minutes % 60
-                )
-            }
-            StockStrip::Resource(index) => stocks[index].to_string(),
-            StockStrip::Population => format!("{}/{}", world.population(), world.capacity()),
-            StockStrip::Army => world.army().into_iter().sum::<u32>().to_string(),
-            StockStrip::Happiness => world.happiness().to_string(),
-            StockStrip::Sick => world.sick().to_string(),
-            StockStrip::Workforce => {
-                if world.jobs() > 0 {
-                    format!("{}%", world.efficiency())
-                } else {
-                    "–".into()
-                }
-            }
-        };
-    }
-}
-
 type InspectionState = (
     u64,
+    usize,
     Option<crate::session::BuildingKey>,
     Option<crate::session::RuinKey>,
     &'static str,
     bool,
+    Option<Vec2>,
 );
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2329,6 +2462,7 @@ fn update_inspector(
     mut last_selected: Local<(
         Option<crate::session::BuildingKey>,
         Option<crate::session::RuinKey>,
+        Option<Vec2>,
     )>,
 ) {
     let (Some(session), Some(mut panel), Some(mut text), Some(mut title)) =
@@ -2339,32 +2473,36 @@ fn update_inspector(
     // A new selection opens the Selected page; clearing it goes back to the pane before.
     let selected = session.selected();
     let ruin = session.selected_ruin();
-    if (selected, ruin) != *last_selected {
-        *last_selected = (selected, ruin);
-        if (selected.is_some() || ruin.is_some()) && menu.pane != Pane::Selected {
+    let place = session.selected_place();
+    let place_at = place.map(|place| place.at);
+    if (selected, ruin, place_at) != *last_selected {
+        *last_selected = (selected, ruin, place_at);
+        if (selected.is_some() || ruin.is_some() || place.is_some()) && menu.pane != Pane::Selected {
             menu.before_selection = Some(menu.pane);
             menu.pane = Pane::Selected;
             menu.shown = true;
             menu.sync();
         }
     }
-    if selected.is_none() && ruin.is_none() && menu.pane == Pane::Selected {
+    if selected.is_none() && ruin.is_none() && place.is_none() && menu.pane == Pane::Selected {
         menu.pane = menu.before_selection.take().unwrap_or(Pane::Build);
         menu.sync();
     }
     let state = (
         session.revision(),
+        session.group().len(),
         selected,
         ruin,
         session.building_notice(),
         !(menu.shown && menu.pane == Pane::Selected),
+        place_at,
     );
     if *previous == Some(state) {
         return;
     }
     *previous = Some(state);
     panel.display = Display::None;
-    if state.4 {
+    if state.5 {
         return;
     }
     if let Some(ruin) = ruin {
@@ -2381,9 +2519,9 @@ fn update_inspector(
             "\nA Builders' Yard will rebuild ruins and mend damaged buildings on its own while \
              you have the materials.",
         );
-        if !state.3.is_empty() {
+        if !state.4.is_empty() {
             label.push('\n');
-            label.push_str(state.3);
+            label.push_str(state.4);
         }
         text.0 = label;
         for mut node in &mut text_node {
@@ -2398,12 +2536,28 @@ fn update_inspector(
         }
         return;
     }
-    let (Some(key), Some((index, tier))) = (state.1, session.inspect_building()) else {
+    if let Some(place) = place {
+        // The rest of a wild place's page is wild_page.rs's.
+        panel.display = Display::Flex;
+        title.0 = place.name().into();
+        text.0.clear();
+        for (_, mut row) in &mut tools {
+            row.display = Display::None;
+        }
+        for mut node in &mut text_node {
+            node.display = Display::None;
+        }
+        return;
+    }
+    let (Some(key), Some((index, tier))) = (state.2, session.inspect_building()) else {
         return;
     };
     panel.display = Display::Flex;
     // The rest of a building's page is selected.rs's.
-    title.0 = crate::village_report::tier_name(key.kind, tier).into();
+    title.0 = match session.group().len() {
+        0 => crate::village_report::tier_name(key.kind, tier).into(),
+        count => format!("{count} buildings"),
+    };
     text.0.clear();
     let _ = index;
     for (_, mut row) in &mut tools {

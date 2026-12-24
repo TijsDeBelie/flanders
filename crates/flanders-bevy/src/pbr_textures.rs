@@ -2,11 +2,12 @@
 //!
 //! The browser paints its building textures at 256–512 pixels on a canvas.
 //! When `web/tools/bevy-textures.mjs` has put Poly Haven's CC0 sets in
-//! `assets/textures`, the building maps use 512px, 2K and 4K according to the preset:
+//! `assets/textures`, the building maps use 1K, 2K and 4K according to the preset:
 //! albedo, normal map and the packed occlusion/roughness/metal map, which feeds
-//! both Bevy's occlusion and metallic-roughness slots. Each set is recoloured
-//! to the average colour of the painted texture it replaces, so the village
-//! keeps its palette and gains the detail of real stone, brick and thatch.
+//! both Bevy's occlusion and metallic-roughness slots. Each set is brought towards
+//! the average colour of the painted texture it replaces, so the village keeps its
+//! palette. It does not go all the way (`SetSpec::light` and `hue`): the photo's own
+//! colours, such as grey mortar between red bricks, are what makes it look real.
 //! Low keeps the painted textures, as the browser draws them.
 //!
 //! Source maps are read on demand and released as each processed map is prepared. The GPU gets the result,
@@ -25,6 +26,7 @@ use bevy::{
     math::Affine2,
     pbr::ParallaxMappingMethod,
     prelude::*,
+    render::render_resource::TextureFormat,
     tasks::{AsyncComputeTaskPool, Task},
 };
 
@@ -36,6 +38,7 @@ use crate::{
     graphics::Quality,
     scene::Graphics,
     texture_compression::{self, Target},
+    wall_wear::{Wall, Wear},
 };
 
 /// How processed maps reach the GPU: block-compressed copies from `directory` when the GPU
@@ -46,6 +49,34 @@ struct Upload<'a> {
 }
 
 impl Upload<'_> {
+    fn copy(&self, folder: &str, map: &str, size: u32, key: u64, target: Target) -> Option<PathBuf> {
+        let directory = self.directory.filter(|_| self.compressed)?;
+        Some(texture_compression::cache_path(
+            &directory.join("textures").join(folder),
+            map,
+            size,
+            (key, target),
+        ))
+    }
+
+    /// The copy of a building map that an earlier start made.
+    fn ready(&self, folder: &str, map: &str, (size, colour): (u32, bool), key: u64, target: Target) -> Option<Image> {
+        let path = self.copy(folder, map, size, key, target)?;
+        let mut like = Image {
+            sampler: repeated(),
+            ..default()
+        };
+        let descriptor = &mut like.texture_descriptor;
+        (descriptor.size.width, descriptor.size.height) = (size, size);
+        descriptor.mip_level_count = size.ilog2() + 1;
+        descriptor.format = if colour {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba8Unorm
+        };
+        texture_compression::load(&path, &like, target)
+    }
+
     /// Gives `image` (processed and mipmapped) its GPU form: the compressed copy if one was
     /// made before, else the image itself while a background thread makes that copy.
     fn finish(
@@ -58,15 +89,9 @@ impl Upload<'_> {
         target: Target,
     ) -> Image {
         image.asset_usage = RenderAssetUsages::RENDER_WORLD;
-        let Some(directory) = self.directory.filter(|_| self.compressed) else {
+        let Some(path) = self.copy(folder, map, size, key, target) else {
             return image;
         };
-        let path = texture_compression::cache_path(
-            &directory.join("textures").join(folder),
-            map,
-            size,
-            (key, target),
-        );
         if let Some(compressed) = texture_compression::load(&path, &image, target) {
             return compressed;
         }
@@ -87,11 +112,11 @@ impl Upload<'_> {
     }
 }
 
-/// A stable key for what goes into a processed map: the source file and the recolouring.
-fn source_key(directory: Option<&Path>, folder: &str, map: &str, gain: Vec3) -> u64 {
+/// A stable key for what goes into a processed map: the source file and what is done to it.
+fn source_key(directory: Option<&Path>, folder: &str, map: &str, recipe: impl std::hash::Hash) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (folder, map, gain.to_array().map(f32::to_bits)).hash(&mut hasher);
+    (folder, map, recipe).hash(&mut hasher);
     if let Some(meta) = directory.and_then(|d| {
         std::fs::metadata(d.join("textures").join(folder).join(format!("{map}.jpg"))).ok()
     }) {
@@ -100,70 +125,206 @@ fn source_key(directory: Option<&Path>, folder: &str, map: &str, gain: Vec3) -> 
     hasher.finish()
 }
 
+fn bits(colour: Vec3) -> [u32; 3] {
+    colour.to_array().map(f32::to_bits)
+}
+
+/// Goes up when the same photo and settings come out differently, so that copies made before are not used.
+const RECIPE: u32 = 2;
+
 /// A painted texture with a photo replacement: its name in the model library, the
-/// set's folder, how many times the photo repeats over one painted tile, and whether
+/// folder of its photos, how many times the photo repeats over one painted tile, and whether
 /// it must turn a quarter so planks and rows run the painted way.
 struct SetSpec {
     name: &'static str,
+    folder: &'static str,
+    /// The average colour of the painted texture (sRGB).
+    painted: [u8; 3],
     scale: f32,
     turn: bool,
+    /// How far the photo goes towards the painted brightness and hue: 0 leaves it as it is, 1 gives it the painted average.
+    light: f32,
+    hue: f32,
+    /// Below 1 the colours are duller than in the photo.
+    vivid: f32,
+    wear: Option<Wall>,
+}
+
+impl SetSpec {
+    /// What the photo's linear colour is multiplied by, from the painted and the photographed average.
+    fn gain(&self, painted: Vec3, photo: Vec3) -> Vec3 {
+        let luminance = |colour: Vec3| colour.dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(1e-4);
+        let whole = painted / photo.max(Vec3::splat(1e-4));
+        let light = luminance(painted) / luminance(photo);
+        (whole / light).powf(self.hue) * light.powf(self.light)
+    }
 }
 
 const SETS: &[SetSpec] = &[
     SetSpec {
         name: "stone",
+        folder: "stone",
+        painted: [150, 144, 133],
         scale: 0.45,
         turn: false,
+        light: 0.8,
+        hue: 0.3,
+        vivid: 1.0,
+        wear: None,
     },
     SetSpec {
         name: "darkstone",
+        folder: "darkstone",
+        painted: [106, 103, 99],
         scale: 0.4,
         turn: false,
+        light: 0.85,
+        hue: 0.5,
+        vivid: 1.0,
+        wear: None,
     },
     SetSpec {
         name: "brick",
+        folder: "brick",
+        painted: [151, 80, 61],
         scale: 0.4,
         turn: false,
+        light: 0.6,
+        hue: 0.2,
+        vivid: 1.0,
+        wear: None,
     },
     SetSpec {
         name: "cobble",
+        folder: "cobble",
+        painted: [105, 99, 90],
         scale: 1.0,
         turn: false,
+        light: 0.8,
+        hue: 0.4,
+        vivid: 1.0,
+        wear: None,
     },
     SetSpec {
         name: "wood",
+        folder: "wood",
+        painted: [119, 82, 54],
         scale: 0.67,
         turn: false,
+        light: 0.9,
+        hue: 0.55,
+        vivid: 1.0,
+        wear: None,
     },
     SetSpec {
         name: "darkwood",
+        folder: "darkwood",
+        painted: [75, 53, 38],
         scale: 0.85,
         turn: true,
+        light: 1.0,
+        hue: 0.6,
+        vivid: 1.0,
+        wear: None,
     },
     SetSpec {
         name: "thatch",
+        folder: "thatch",
+        painted: [166, 138, 86],
         scale: 0.5,
         turn: false,
+        light: 0.85,
+        hue: 0.68,
+        vivid: 1.0,
+        wear: None,
     },
     SetSpec {
         name: "tile",
+        folder: "tile",
+        painted: [168, 84, 55],
         scale: 0.5,
         turn: false,
+        light: 0.45,
+        hue: 0.0,
+        vivid: 0.68,
+        wear: None,
     },
     SetSpec {
         name: "slate",
+        folder: "slate",
+        painted: [81, 90, 105],
         scale: 0.3,
         turn: false,
+        light: 0.9,
+        hue: 0.55,
+        vivid: 1.0,
+        wear: None,
     },
     SetSpec {
         name: "plaster",
+        folder: "plaster",
+        painted: [234, 226, 206],
         scale: 0.5,
         turn: false,
+        light: 0.4,
+        hue: 0.7,
+        vivid: 1.0,
+        wear: Some(Wall::Plaster),
     },
     SetSpec {
         name: "mud",
+        folder: "mud",
+        painted: [171, 142, 102],
         scale: 0.5,
         turn: false,
+        light: 0.68,
+        hue: 0.7,
+        vivid: 1.0,
+        wear: Some(Wall::Mud),
+    },
+    SetSpec {
+        name: "ashlar",
+        folder: "mud",
+        painted: [140, 129, 109],
+        scale: 0.5,
+        turn: false,
+        light: 1.0,
+        hue: 1.0,
+        vivid: 1.0,
+        wear: Some(Wall::Blocks),
+    },
+    SetSpec {
+        name: "limestone",
+        folder: "mud",
+        painted: [140, 129, 109],
+        scale: 0.5,
+        turn: false,
+        light: 1.0,
+        hue: 1.0,
+        vivid: 1.0,
+        wear: Some(Wall::Dressed),
+    },
+    SetSpec {
+        name: "gravel",
+        folder: "ground-gravel",
+        painted: [184, 170, 137],
+        scale: 0.5,
+        turn: false,
+        light: 0.5,
+        hue: 0.3,
+        vivid: 1.0,
+        wear: None,
+    },
+    SetSpec {
+        name: "soil",
+        folder: "ground-earth",
+        painted: [89, 74, 53],
+        scale: 0.5,
+        turn: false,
+        light: 0.6,
+        hue: 0.4,
+        vivid: 1.0,
+        wear: None,
     },
 ];
 
@@ -181,7 +342,7 @@ pub(crate) struct PhotoSets {
     painted: HashMap<AssetId<Image>, usize>,
     /// Processed sets by (set, edge length).
     ready: HashMap<(usize, u32), [Handle<Image>; 3]>,
-    building_job: Option<(usize, u32, Task<Option<[Image; 3]>>)>,
+    building_jobs: Vec<(usize, u32, Task<Option<[Image; 3]>>)>,
     attempted: HashSet<(usize, u32)>,
     relief: HashMap<usize, Handle<Image>>,
     relief_ready: HashMap<usize, Handle<Image>>,
@@ -198,6 +359,23 @@ pub(crate) struct PhotoSets {
 }
 
 impl PhotoSets {
+    /// Has the model library told its textures' names yet?
+    pub(crate) fn names_known(&self) -> bool {
+        !self.painted.is_empty()
+    }
+
+    /// Is this the material of the clay roof tiles, painted or photographed?
+    pub(crate) fn is_roof_tile(
+        &self,
+        id: AssetId<BuildingMaterial>,
+        material: &BuildingMaterial,
+    ) -> bool {
+        let set = self.originals.get(&id).map(|original| original.set).or_else(|| {
+            let texture = material.base.base_color_texture.as_ref()?;
+            self.painted.get(&texture.id()).copied()
+        });
+        set.is_some_and(|set| SETS[set].name == "tile")
+    }
     pub(crate) fn ready_for(&self, quality: Quality) -> bool {
         let buildings_ready = self.loading.is_empty()
             || self.painted.is_empty()
@@ -250,7 +428,11 @@ pub(crate) struct PbrTexturesPlugin;
 impl Plugin for PbrTexturesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PhotoSets>()
-            .add_systems(Startup, load_sets)
+            // At start, or on the title screen once the game's art is known to be complete.
+            .add_systems(
+                Update,
+                load_sets.run_if(resource_exists_and_changed::<AssetDirectory>),
+            )
             .add_systems(PostUpdate, ((find_painted, apply).chain(), apply_ground));
     }
 }
@@ -283,12 +465,12 @@ fn load_sets(
         })
     };
     for (index, spec) in SETS.iter().enumerate() {
-        if available(spec.name) {
+        if available(spec.folder) {
             sets.loading.push(index);
             if matches!(
                 spec.name,
                 "stone" | "darkstone" | "brick" | "cobble" | "tile" | "slate" | "thatch"
-            ) && let Some(map) = height(spec.name)
+            ) && let Some(map) = height(spec.folder)
             {
                 sets.relief.insert(index, map);
             }
@@ -315,6 +497,8 @@ fn load_sets(
 fn find_painted(
     library: Option<Res<crate::scene::ModelLibrary>>,
     native: Option<Res<crate::scene::NativeBuildingLibrary>>,
+    // The same files while the title screen is still up, before the village uses them.
+    early: Option<Res<crate::opening::EarlyModels>>,
     directory: Option<Res<AssetDirectory>>,
     gltfs: Res<Assets<Gltf>>,
     materials: Res<Assets<bevy::gltf::GltfMaterial>>,
@@ -327,11 +511,17 @@ fn find_painted(
     let Some(directory) = directory else { return };
     for (library, path) in [
         (
-            library.as_ref().map(|library| &library.0),
+            library
+                .as_ref()
+                .map(|library| &library.0)
+                .or(early.as_ref().and_then(|early| early.models.as_ref())),
             crate::scene::MODEL_LIBRARY,
         ),
         (
-            native.as_ref().map(|library| &library.0),
+            native
+                .as_ref()
+                .map(|library| &library.0)
+                .or(early.as_ref().and_then(|early| early.buildings.as_ref())),
             crate::scene::NATIVE_BUILDINGS,
         ),
     ] {
@@ -425,7 +615,7 @@ fn ground_size(quality: Quality) -> Option<u32> {
 fn building_size(quality: Quality) -> Option<u32> {
     match quality {
         Quality::Low => None,
-        Quality::Medium => Some(512),
+        Quality::Medium => Some(1024),
         Quality::High => Some(2048),
         Quality::Ultra => Some(4096),
     }
@@ -454,12 +644,8 @@ fn apply(
         &graphics,
         crate::renderer_options::Group::Textures,
     ));
-    if sets
-        .building_job
-        .as_ref()
-        .is_some_and(|job| Some(job.1) != wanted)
-    {
-        sets.building_job = None;
+    if sets.building_jobs.iter().any(|job| Some(job.1) != wanted) {
+        sets.building_jobs.clear();
     }
     if sets.painted.is_empty()
         || (!*pending && !quality.is_changed() && !options.is_changed() && sets.applied == wanted)
@@ -498,7 +684,11 @@ fn apply(
     }
     *pending = false;
     let sets = &mut *sets;
-    for (id, material) in materials.iter_mut() {
+    let all: Vec<_> = materials.iter().map(|(id, _)| id).collect();
+    for id in all {
+        let Some(mut material) = materials.get_mut(id) else {
+            continue;
+        };
         let original = match sets.originals.get(&id) {
             Some(original) => original.clone(),
             None => {
@@ -526,7 +716,7 @@ fn apply(
             }
         };
         let photo = wanted.and_then(|size| sets.ready.get(&(original.set, size)));
-        let base = &mut material.base;
+        let mut base = material.base.clone();
         match photo {
             Some([albedo, normal, arm]) => {
                 let spec = &SETS[original.set];
@@ -561,6 +751,10 @@ fn apply(
                 base.anisotropy_strength = original.anisotropy;
             }
         }
+        // A material that is changed goes to the graphics card again.
+        if surface(&base) != surface(&material.base) {
+            material.base = base;
+        }
     }
     sets.applied = wanted;
     // Once the materials have the new handles, free textures from the previous preset.
@@ -569,6 +763,27 @@ fn apply(
     if relief_steps.is_none() {
         sets.relief_ready.clear();
     }
+}
+
+/// All that `apply` sets.
+fn surface(material: &StandardMaterial) -> impl PartialEq + use<> {
+    let relief = match material.parallax_mapping_method {
+        ParallaxMappingMethod::Occlusion => 0,
+        ParallaxMappingMethod::Relief { max_steps } => max_steps + 1,
+    };
+    (
+        [
+            &material.base_color_texture,
+            &material.normal_map_texture,
+            &material.metallic_roughness_texture,
+            &material.occlusion_texture,
+            &material.depth_map,
+        ]
+        .map(|texture| texture.as_ref().map(Handle::id)),
+        material.uv_transform,
+        material.anisotropy_strength,
+        (relief, material.parallax_depth_scale, material.max_parallax_layer_count),
+    )
 }
 
 fn process_relief(sets: &mut PhotoSets, images: &mut Assets<Image>) {
@@ -728,7 +943,7 @@ fn ground_arrays(
                     .then(|| read_scan(upload.directory?, layer, "height"))
                     .flatten();
                 pack_height(&mut image, height.as_ref());
-                key.push(source_key(upload.directory, layer, "height", Vec3::ONE));
+                key.push(source_key(upload.directory, layer, "height", bits(Vec3::ONE)));
             }
             if !crate::building_textures::mipmapped_at(&mut image, kind, size) {
                 return None;
@@ -740,7 +955,7 @@ fn ground_arrays(
                 gain = Vec3::splat(0.214) / balance.max(Vec3::splat(1e-4));
                 recolour(&mut image, gain);
             }
-            key.push(source_key(upload.directory, layer, MAPS[map], gain));
+            key.push(source_key(upload.directory, layer, MAPS[map], bits(gain)));
             match &mut stacked {
                 None => stacked = Some(image),
                 Some(array) => {
@@ -815,36 +1030,35 @@ fn prepare_buildings(
     size: u32,
     upload: &Upload,
 ) -> bool {
-    if let Some((set, _, task)) = &mut sets.building_job {
+    let PhotoSets { building_jobs, ready, attempted, .. } = sets;
+    building_jobs.retain_mut(|(set, _, task)| {
         let Some(result) = block_on(poll_once(task)) else {
-            return false;
+            return true;
         };
         if let Some(maps) = result {
-            sets.ready
-                .insert((*set, size), maps.map(|image| images.add(image)));
+            ready.insert((*set, size), maps.map(|image| images.add(image)));
         }
-        sets.attempted.insert((*set, size));
-        sets.building_job = None;
-    }
+        attempted.insert((*set, size));
+        false
+    });
+    // Several sets at once, each on its own thread; the 4K maps of Ultra take half a gigabyte a set on the way.
+    let pool = AsyncComputeTaskPool::get();
+    let together = pool.thread_num().clamp(1, if size > 2048 { 2 } else { 4 });
     for &set in &sets.loading {
-        if sets.attempted.contains(&(set, size)) {
+        if sets.building_jobs.len() >= together {
+            break;
+        }
+        if sets.attempted.contains(&(set, size)) || sets.building_jobs.iter().any(|job| job.0 == set) {
             continue;
         }
-        let painted = sets.painted.iter().find_map(|(id, index)| {
-            (*index == set)
-                .then(|| images.get(*id))
-                .flatten()
-                .and_then(mean_linear)
-        });
         let root = upload.directory.map(Path::to_path_buf);
         let compressed = upload.compressed;
-        sets.building_job = Some((
+        sets.building_jobs.push((
             set,
             size,
-            AsyncComputeTaskPool::get().spawn(async move {
+            pool.spawn(async move {
                 prepare_building(
                     set,
-                    painted,
                     size,
                     &Upload {
                         directory: root.as_deref(),
@@ -853,19 +1067,19 @@ fn prepare_buildings(
                 )
             }),
         ));
-        return false;
     }
-    true
+    sets.building_jobs.is_empty()
 }
 
 fn prepare_building(
     set: usize,
-    painted: Option<Vec3>,
     size: u32,
     upload: &Upload,
 ) -> Option<[Image; 3]> {
     let time = std::time::Instant::now();
-    let name = SETS[set].name;
+    let spec = &SETS[set];
+    let (name, folder) = (spec.name, spec.folder);
+    let mut wear = None;
     let mut result = Vec::with_capacity(3);
     for (i, ((map, kind), target)) in MAPS
         .into_iter()
@@ -873,33 +1087,65 @@ fn prepare_building(
         .zip([Target::Bc7, Target::Bc5, Target::Bc7])
         .enumerate()
     {
-        let mut image = read_scan(upload.directory?, name, map)?;
+        let recipe = (
+            RECIPE,
+            spec.painted,
+            [spec.light, spec.hue, spec.vivid].map(f32::to_bits),
+            spec.wear,
+        );
+        let key = source_key(upload.directory, folder, map, recipe);
+        // A copy made before saves reading and shrinking the photo.
+        if let Some(ready) = upload.ready(folder, map, (size, i == 0), key, target) {
+            result.push(ready);
+            continue;
+        }
+        let mut image = read_scan(upload.directory?, folder, map)?;
         if !crate::building_textures::mipmapped_at(&mut image, kind, size) {
             warn!("The {name} photo texture set has an unexpected format");
             return None;
         }
-        let mut gain = Vec3::ONE;
         if i == 0
-            && let (Some(target), Some(photo)) = (painted, mean_linear(&image))
+            && let Some(photo) = mean_linear(&image)
         {
-            gain = target / photo.max(Vec3::splat(1e-4));
-            recolour(&mut image, gain);
+            let painted = Vec3::from_array(spec.painted.map(srgb_to_linear));
+            tone(&mut image, spec.gain(painted, photo), spec.vivid);
         }
-        let mut sampler = bevy::image::ImageSamplerDescriptor {
-            address_mode_u: bevy::image::ImageAddressMode::Repeat,
-            address_mode_v: bevy::image::ImageAddressMode::Repeat,
-            ..bevy::image::ImageSamplerDescriptor::linear()
-        };
-        sampler.set_anisotropic_filter(16);
-        image.sampler = ImageSampler::Descriptor(sampler);
-        let key = source_key(upload.directory, name, map, gain);
-        result.push(upload.finish(image, name, map, size, key, target));
+        if let Some(wall) = spec.wear {
+            let descriptor = &mut image.texture_descriptor;
+            let side = descriptor.size.width as usize;
+            if descriptor.size.width != descriptor.size.height {
+                warn!("The {name} photo texture set is not square");
+                return None;
+            }
+            descriptor.mip_level_count = 1;
+            let data = image.data.as_mut()?;
+            data.truncate(side * side * 4);
+            let wear = wear.get_or_insert_with(|| Wear::new(wall, side));
+            match kind {
+                Kind::Colour => wear.colour(data, side, srgb_to_linear, linear_to_srgb),
+                Kind::Normal => wear.normal(data, side),
+                _ => wear.shade(data, side),
+            }
+            crate::building_textures::mipmapped_at(&mut image, kind, size);
+        }
+        image.sampler = repeated();
+        result.push(upload.finish(image, folder, map, size, key, target));
     }
     info!(
         "Prepared {size}px {name} maps in {:.0} ms",
         time.elapsed().as_secs_f64() * 1000.0
     );
     result.try_into().ok()
+}
+
+fn repeated() -> ImageSampler {
+    let mut sampler = bevy::image::ImageSamplerDescriptor {
+        address_mode_u: bevy::image::ImageAddressMode::Repeat,
+        address_mode_v: bevy::image::ImageAddressMode::Repeat,
+        ..bevy::image::ImageSamplerDescriptor::linear()
+    };
+    sampler.set_anisotropic_filter(16);
+    ImageSampler::Descriptor(sampler)
 }
 
 fn read_scan(root: &Path, name: &str, map: &str) -> Option<Image> {
@@ -975,9 +1221,39 @@ pub(crate) fn recolour(image: &mut Image, gain: Vec3) {
     }
 }
 
+/// Multiplies the linear colour by `gain` and brings it closer to grey where `vivid` is below 1.
+fn tone(image: &mut Image, gain: Vec3, vivid: f32) {
+    recolour(image, gain);
+    if vivid == 1.0 {
+        return;
+    }
+    let linear: [f32; 256] = std::array::from_fn(|code| srgb_to_linear(code as u8));
+    if let Some(data) = image.data.as_mut() {
+        for texel in data.chunks_exact_mut(4) {
+            let colour = Vec3::from_array(std::array::from_fn(|channel| linear[texel[channel] as usize]));
+            let grey = Vec3::splat(colour.dot(Vec3::new(0.2126, 0.7152, 0.0722)));
+            for (channel, value) in grey.lerp(colour, vivid).to_array().into_iter().enumerate() {
+                texel[channel] = linear_to_srgb(value);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_set_goes_part_of_the_way_to_the_painted_colour() {
+        let brick = SETS.iter().find(|spec| spec.name == "brick").expect("a brick set");
+        let (painted, photo) = (Vec3::new(0.31, 0.08, 0.047), Vec3::new(0.39, 0.3, 0.21));
+        let gain = brick.gain(painted, photo);
+        // Darker and redder than the photo, but the mortar stays closer to grey than to the painted red.
+        assert!(gain.max_element() < 1.0 && gain.x > gain.y);
+        assert!(gain.x / gain.y < 1.4, "{gain}");
+        let whole = SetSpec { light: 1.0, hue: 1.0, ..*brick };
+        assert!((whole.gain(painted, photo) * photo - painted).length() < 1e-4);
+    }
 
     #[test]
     fn loading_progress_waits_for_the_materials_to_be_applied() {
@@ -989,12 +1265,12 @@ mod tests {
         };
         let quality = Quality::Medium;
         assert_eq!(sets.fraction_prepared(quality), 0.0);
-        sets.attempted.insert((0, 512));
+        sets.attempted.insert((0, 1024));
         assert_eq!(sets.fraction_prepared(quality), 0.35);
-        sets.attempted.insert((1, 512));
+        sets.attempted.insert((1, 1024));
         sets.ground_applied = Some(Some(512));
         assert!(sets.fraction_prepared(quality) < 1.0);
-        sets.applied = Some(512);
+        sets.applied = Some(1024);
         assert_eq!(sets.fraction_prepared(quality), 1.0);
     }
 
@@ -1008,19 +1284,21 @@ mod tests {
     #[test]
     fn every_set_has_a_painted_counterpart() {
         let painted = include_str!("../../../web/src/render/painted.ts");
-        for spec in SETS {
-            assert!(
-                painted.contains(&format!("finish(p, '{}'", spec.name)),
-                "{} is not a painted texture",
-                spec.name
-            );
-        }
+        let buildings = include_str!("../../../web/src/render/buildings.ts");
         let tool = include_str!("../../../web/tools/bevy-textures.mjs");
         for spec in SETS {
             assert!(
-                tool.contains(&format!("  {}: '", spec.name)),
-                "{}",
+                painted.contains(&format!("finish(p, '{}'", spec.name))
+                    || buildings.contains(&format!("named('{}'", spec.name)),
+                "{} is not a painted texture",
                 spec.name
+            );
+            assert!(
+                [format!("  {}: '", spec.folder), format!("  '{}': '", spec.folder)]
+                    .iter()
+                    .any(|line| tool.contains(line)),
+                "{}",
+                spec.folder
             );
         }
     }

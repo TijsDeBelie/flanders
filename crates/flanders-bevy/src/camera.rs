@@ -15,7 +15,7 @@ use bevy::{
 use crate::{
     colour_grade::SceneExposure,
     scene::{Graphics, PendingModels, WorldScene},
-    terrain::Ground,
+    terrain::{Ground, REACH},
 };
 
 pub struct OrbitPlugin;
@@ -168,7 +168,7 @@ impl Orbit {
         } else {
             2.5
         };
-        if let Some(height) = ground.height(eye.xz()) {
+        if let Some(height) = ground.height_afar(eye.xz()) {
             eye.y = eye.y.max(height.max(0.0) + clearance);
         }
         // At street level the view lifts toward the horizon, as in the browser camera.
@@ -293,10 +293,11 @@ fn orbit(
             let scale = goal.distance * 0.0016;
             goal.centre += (-right * delta.x + forward * delta.y) * scale;
         }
-        goal.centre.x = goal.centre.x.clamp(-480.0, 480.0);
-        goal.centre.z = goal.centre.z.clamp(-480.0, 480.0);
+        // An army on the march or the outer ring of a siege can be far from the hall.
+        goal.centre.x = goal.centre.x.clamp(-REACH, REACH);
+        goal.centre.z = goal.centre.z.clamp(-REACH, REACH);
     }
-    if let Some(height) = scene.ground().height(orbit.goal.centre.xz()) {
+    if let Some(height) = scene.ground().height_afar(orbit.goal.centre.xz()) {
         orbit.goal.centre.y = height.max(0.0);
     }
     if smoothing.0 {
@@ -351,6 +352,18 @@ fn hide_strategy_ui(
             }
             commands.entity(entity).remove::<HiddenStrategyUi>();
         }
+    }
+}
+
+/// Where a point of the scene is on the screen.
+pub(crate) trait OnScreen {
+    fn on_screen(&self, view: &GlobalTransform, at: Vec3) -> Option<Vec2>;
+}
+
+impl OnScreen for Camera {
+    /// A point level with the camera itself has no place: Bevy gives infinity, and quits when a label is put there.
+    fn on_screen(&self, view: &GlobalTransform, at: Vec3) -> Option<Vec2> {
+        self.world_to_viewport(view, at).ok().filter(|at| at.is_finite())
     }
 }
 
@@ -418,7 +431,7 @@ pub(crate) fn sample_benchmark(
         let centre =
             orbit.goal.centre + Vec3::new(benchmark.focus_offset.x, 0.0, benchmark.focus_offset.y);
         orbit.centre = centre;
-        if let Some(height) = scene.ground().height(centre.xz()) {
+        if let Some(height) = scene.ground().height_afar(centre.xz()) {
             orbit.centre.y = height.max(0.0);
         }
         let next = orbit.transform(scene.ground());
@@ -441,7 +454,7 @@ pub(crate) fn sample_benchmark(
         orbit.goal.yaw = orbit.yaw;
         // A start panel may have moved the view to what it shows.
         orbit.centre = orbit.goal.centre;
-        if let Some(height) = scene.ground().height(orbit.centre.xz()) {
+        if let Some(height) = scene.ground().height_afar(orbit.centre.xz()) {
             orbit.centre.y = height.max(0.0);
         }
         *transform = orbit.transform(scene.ground());

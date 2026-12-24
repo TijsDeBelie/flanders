@@ -150,7 +150,7 @@ fn decide(
 /// folder came from the downloader and a newer pack has been published. Setting
 /// `FLANDERS_NO_ASSET_UPDATE` skips the check. A check that cannot reach GitHub keeps what
 /// is installed.
-pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
+pub(crate) fn ensure(assets: &Path, forced: bool, report: &mut Report) -> Result<(), String> {
     let library = assets.join(scene::MODEL_LIBRARY).is_file();
     let (stamp, installed) = read_stamp(assets);
     let checking = library && !forced;
@@ -211,7 +211,7 @@ pub(crate) fn ensure(assets: &Path, forced: bool) -> Result<(), String> {
         println!("A newer asset pack is available: updating {}", assets.display());
     }
     let latest = latest.ok_or("The published asset pack could not be read.")?;
-    install_published(&client, &base, assets, latest, installed)
+    install_published(&client, &base, assets, latest, installed, report)
 }
 
 /// Downloads the published pack (checked against its published digest),
@@ -222,6 +222,7 @@ fn install_published(
     assets: &Path,
     latest: Published,
     installed: Installed,
+    report: &mut Report,
 ) -> Result<(), String> {
     println!("Downloading the asset pack into {}", assets.display());
     let expected = latest.digest;
@@ -233,7 +234,7 @@ fn install_published(
     let staging = parent.join(".flanders-assets-download");
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
-    let result = download_and_unpack(client, &format!("{base}/{ARCHIVE}"), &expected, &staging)
+    let result = download_and_unpack(client, &format!("{base}/{ARCHIVE}"), &expected, &staging, report)
         .and_then(|()| install(&staging.join("assets"), assets))
         .and_then(|()| {
             // keep the highest version ever installed, so a repair cannot lower the bar
@@ -307,6 +308,7 @@ fn download_and_unpack(
     url: &str,
     expected: &str,
     staging: &Path,
+    report: &mut Report,
 ) -> Result<(), String> {
     let mut response = get(client, url, None)?;
     let total = response.content_length().filter(|&length| length > 0);
@@ -333,12 +335,12 @@ fn download_and_unpack(
         digest.update(&buffer[..count]);
         file.write_all(&buffer[..count])
             .map_err(|error| format!("Cannot write the asset pack: {error}"))?;
-        if shown.elapsed().as_secs() >= 1 {
+        if shown.elapsed().as_millis() >= 250 {
             shown = Instant::now();
-            print_progress(received, total);
+            report(received, total);
         }
     }
-    print_progress(received, total);
+    report(received, total);
     println!();
     drop(file);
     let hex: String = digest
@@ -356,7 +358,11 @@ fn download_and_unpack(
     Ok(())
 }
 
-fn print_progress(received: u64, total: Option<u64>) {
+/// Told how many bytes of the pack are in, and of how many.
+pub(crate) type Report<'a> = dyn FnMut(u64, Option<u64>) + 'a;
+
+/// The progress of a download, for the console.
+pub(crate) fn print_progress(received: u64, total: Option<u64>) {
     let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
     match total {
         Some(total) => print!(

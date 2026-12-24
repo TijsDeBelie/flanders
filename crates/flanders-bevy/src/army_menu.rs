@@ -149,6 +149,11 @@ impl ArmyMenu {
     }
 
     pub(super) fn march_group(&mut self, session: &mut Session, at: Vec2, keep_spacing: bool) {
+        if session.foe_near(at) {
+            let armies: Vec<u32> = self.selection().collect();
+            session.defend_with(&armies);
+            return;
+        }
         let positions = session.world().det_flat();
         let armies: Vec<_> = self.selection().filter_map(|id| {
             let row = positions.chunks_exact(17).find(|row| row[0] as u32 == id)?;
@@ -158,12 +163,17 @@ impl ArmyMenu {
             self.apply(session, ArmyAction::March(at));
             return;
         }
-        let centre = armies.iter().map(|(_, position)| *position).sum::<Vec2>() / armies.len() as f32;
+        // The first army takes the click itself (battlefield.ts `marchDestination`): the others
+        // keep their places beside it, or gather round it.
+        let leader = armies[0].1;
         for (index, (id, position)) in armies.iter().copied().enumerate() {
             let offset = if keep_spacing {
-                position - centre
+                position - leader
+            } else if index > 0 {
+                let step = index as f32;
+                Vec2::from_angle(step * 2.4) * (3.0 + 2.0 * step.sqrt())
             } else {
-                Vec2::new((index as f32 - (armies.len() - 1) as f32 * 0.5) * 7.0, 0.0)
+                Vec2::ZERO
             };
             self.notice = session.apply_army_order(ArmyAction::March(at + offset), Some(id)).0;
         }
@@ -253,6 +263,38 @@ impl ArmyMenu {
             self.muster = [0; 8];
         }
     }
+}
+
+/// What an army is doing (field.ts `STATE_TEXT`, main.ts `updateDets`), from its row in
+/// `det_flat`; `slowed` while its foot soldiers wait for riders or engines.
+fn army_state(army: &[f32], slowed: bool) -> String {
+    const STATES: [&str; 11] = [
+        "Waiting for orders",
+        "Marching",
+        "Felling trees",
+        "Building a bridge",
+        "Crossing by boat",
+        "Arrived, ready to attack",
+        "Waiting for materials",
+        "Returning home",
+        "Fighting in the battle",
+        "Route blocked: it will try again, or give it another order",
+        "Taking position",
+    ];
+    let state = army[8] as usize;
+    let text = STATES.get(state).copied().unwrap_or("On its way");
+    if state == 1 && army[10] == 0.0 {
+        return "Waiting for its riders and engines".into();
+    }
+    if slowed && matches!(state, 1 | 7) {
+        let engines = army[7] + army[16] > 0.0;
+        let who = if engines { "siege engines" } else { "riders" };
+        return format!("{text} at the pace of its {who}");
+    }
+    if matches!(state, 2 | 3) {
+        return format!("{text} ({:.0}%)", army[11] * 100.0);
+    }
+    text.into()
 }
 
 fn home_armies(world: &game_core::World) -> Vec<u32> {
@@ -850,8 +892,10 @@ pub(super) fn update_details(
         .det_flat()
         .chunks_exact(17)
         .zip(world.det_ally_flat())
-        .filter(|(_, ally)| *ally == 0)
-        .map(|(d, _)| {
+        .zip(world.det_pace_flat())
+        .filter(|((_, ally), _)| *ally == 0)
+        .map(|((d, _), slowed)| {
+            let slowed = slowed != 0;
             let counts = [d[3], d[4], d[5], d[6], d[7], d[16]];
             let total: f32 = counts.iter().sum();
             let mix = counts
@@ -870,8 +914,9 @@ pub(super) fn update_details(
             (
                 id,
                 format!(
-                    "{mark}Army {id} · {total:.0} soldier{} · {mix}",
-                    if total == 1.0 { "" } else { "s" }
+                    "{mark}Army {id} · {total:.0} soldier{} · {mix}\n{}",
+                    if total == 1.0 { "" } else { "s" },
+                    army_state(d, slowed)
                 ),
             )
         })
@@ -946,5 +991,29 @@ mod study_tests {
         );
         assert!(study_state(mail, &all, 1, 2, &rich).1);
         assert_eq!(study_state(mail, &all, 1 | 2, 2, &rich).0, "Studied");
+    }
+
+    #[test]
+    fn an_army_says_what_it_is_doing() {
+        let army = |state: f32, legs: f32, engines: f32, work: f32| {
+            let mut row = [0.0; 17];
+            (row[7], row[8], row[10], row[11]) = (engines, state, legs, work);
+            row
+        };
+        assert_eq!(army_state(&army(0.0, 0.0, 0.0, 0.0), false), "Waiting for orders");
+        assert_eq!(army_state(&army(1.0, 3.0, 0.0, 0.0), false), "Marching");
+        assert_eq!(
+            army_state(&army(1.0, 0.0, 0.0, 0.0), false),
+            "Waiting for its riders and engines"
+        );
+        assert_eq!(
+            army_state(&army(7.0, 2.0, 1.0, 0.0), true),
+            "Returning home at the pace of its siege engines"
+        );
+        assert_eq!(
+            army_state(&army(1.0, 2.0, 0.0, 0.0), true),
+            "Marching at the pace of its riders"
+        );
+        assert_eq!(army_state(&army(3.0, 1.0, 0.0, 0.4), false), "Building a bridge (40%)");
     }
 }

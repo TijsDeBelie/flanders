@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
 use bevy::{
+    asset::RenderAssetUsages,
     gltf::{Gltf, GltfMaterial},
     image::{ImageSampler, ImageSamplerDescriptor},
     prelude::*,
     render::render_resource::{TextureDimension, TextureFormat},
+    tasks::{AsyncComputeTaskPool, Task},
 };
 
 #[derive(Clone, Copy)]
@@ -20,6 +22,54 @@ pub(crate) fn prepare(
     materials: &Assets<GltfMaterial>,
     images: &mut Assets<Image>,
 ) -> usize {
+    textures(library, materials)
+        .into_iter()
+        .filter(|(id, normal)| {
+            let Some(mut image) = images.get_mut(*id) else {
+                return false;
+            };
+            finish(&mut image, *normal)
+        })
+        .count()
+}
+
+/// The same on other threads, for a library whose images were loaded for the main world only: they are taken out
+/// meanwhile, and each has to be put back when its task is done.
+pub(crate) fn prepare_beside(
+    library: &Gltf,
+    materials: &Assets<GltfMaterial>,
+    images: &mut Assets<Image>,
+) -> Vec<Task<(AssetId<Image>, Image)>> {
+    let pool = AsyncComputeTaskPool::get();
+    textures(library, materials)
+        .into_iter()
+        .filter_map(|(id, normal)| {
+            let mut slot = images.get_mut(id)?;
+            let empty = Image { asset_usage: RenderAssetUsages::MAIN_WORLD, ..Image::default() };
+            let mut image = std::mem::replace(&mut *slot, empty);
+            Some(pool.spawn(async move {
+                finish(&mut image, normal);
+                (id, image)
+            }))
+        })
+        .collect()
+}
+
+/// Mipmaps for one texture, which is then ready for the graphics card.
+fn finish(image: &mut Image, normal: bool) -> bool {
+    let filter = if normal {
+        Filter::Normal
+    } else if image.texture_descriptor.format.is_srgb() {
+        Filter::Srgb
+    } else {
+        Filter::Linear
+    };
+    image.asset_usage = RenderAssetUsages::default();
+    prepare_image(image, filter)
+}
+
+/// Every texture of the library's materials, and whether it is a normal map.
+fn textures(library: &Gltf, materials: &Assets<GltfMaterial>) -> BTreeMap<AssetId<Image>, bool> {
     let mut textures = BTreeMap::new();
     for handle in &library.materials {
         let Some(material) = materials.get(handle) else {
@@ -41,21 +91,6 @@ pub(crate) fn prepare(
         }
     }
     textures
-        .into_iter()
-        .filter(|(id, normal)| {
-            let Some(mut image) = images.get_mut(*id) else {
-                return false;
-            };
-            let filter = if *normal {
-                Filter::Normal
-            } else if image.texture_descriptor.format.is_srgb() {
-                Filter::Srgb
-            } else {
-                Filter::Linear
-            };
-            prepare_image(&mut image, filter)
-        })
-        .count()
 }
 
 pub(crate) fn prepare_normal_map(image: &mut Image) {

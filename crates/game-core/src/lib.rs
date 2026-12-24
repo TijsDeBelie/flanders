@@ -11,7 +11,7 @@ mod ai_tests;
 mod bribe;
 mod build_time;
 mod catalog;
-pub use catalog::SITE;
+pub use catalog::{SITE, max_tier};
 mod lend;
 mod ledger;
 mod market;

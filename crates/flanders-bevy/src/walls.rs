@@ -14,7 +14,7 @@ use crate::{
     building_surfaces::{self, BuildingMaterial},
     scene::{ModelLibrary, WorldScene},
     session::Session,
-    terrain::RADIUS,
+    terrain::REACH,
 };
 
 const WALL: u8 = 2;
@@ -604,7 +604,7 @@ impl WallDraw<'_> {
         let axis = (run.stop - run.start) / length;
         let normal = axis.perp();
         let centre = (run.start + run.stop) * 0.5;
-        if (centre - self.origin).abs().max_element() > RADIUS {
+        if (centre - self.origin).abs().max_element() > REACH {
             return;
         }
         let (half, level) = (run.width * 0.5, run.level);
@@ -756,7 +756,7 @@ impl WallDraw<'_> {
     }
 
     fn pillar(&mut self, at: Vec2, axis: Vec2, half: f32, top: f32, style: usize, cap: bool) {
-        if (at - self.origin).abs().max_element() > RADIUS {
+        if (at - self.origin).abs().max_element() > REACH {
             return;
         }
         let mut base = self.height(at);
@@ -795,7 +795,7 @@ impl WallDraw<'_> {
     }
 
     fn stair(&mut self, at: Vec2, axis: Vec2, level: usize, wide: bool) {
-        if (at - self.origin).abs().max_element() > RADIUS {
+        if (at - self.origin).abs().max_element() > REACH {
             return;
         }
         let normal = axis.perp() * self.inside(at + axis * 1.2, axis.perp());
@@ -845,7 +845,7 @@ impl WallDraw<'_> {
     }
 
     fn gate(&mut self, at: Vec2, axis: Vec2, level: usize, options: u32, shut: bool) {
-        if (at - self.origin).abs().max_element() > RADIUS {
+        if (at - self.origin).abs().max_element() > REACH {
             return;
         }
         let half = (0.72 + level as f32 * 0.06).max(WIDTH[level] * 0.5 + 0.12);
@@ -1018,7 +1018,7 @@ impl WallDraw<'_> {
     }
 
     fn log(&mut self, at: Vec2, height: f32, radius: f32, variation: f32) {
-        if (at - self.origin).abs().max_element() > RADIUS {
+        if (at - self.origin).abs().max_element() > REACH {
             return;
         }
         let ground = self.height(at);

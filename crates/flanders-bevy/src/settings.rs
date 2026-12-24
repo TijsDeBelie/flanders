@@ -77,6 +77,13 @@ pub(crate) struct Prefs {
     pub show_fps: bool,
     pub(crate) show_paths: bool,
     pub(crate) adaptive_resolution: bool,
+    /// What of the world is drawn (the browser's World settings); nothing of the game changes.
+    pub(crate) trees: bool,
+    pub(crate) smoke: bool,
+    pub(crate) figures: bool,
+    pub(crate) googly_eyes: bool,
+    /// Blurs the near and the far, as in a photo of a model village.
+    pub(crate) miniature: bool,
     pub camera_speed: f32,
     pub mute_in_background: bool,
     pub pause_in_background: bool,
@@ -98,6 +105,11 @@ impl Default for Prefs {
             show_fps: false,
             show_paths: false,
             adaptive_resolution: false,
+            trees: true,
+            smoke: true,
+            figures: true,
+            googly_eyes: false,
+            miniature: false,
             camera_speed: 1.0,
             mute_in_background: true,
             pause_in_background: false,
@@ -114,7 +126,37 @@ fn prefs_path() -> Option<std::path::PathBuf> {
         .map(|dir| dir.join("native-settings.json"))
 }
 
+/// The switches for what is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sight {
+    Trees,
+    Smoke,
+    Figures,
+    GooglyEyes,
+    Miniature,
+}
+
 impl Prefs {
+    fn sight(&mut self, sight: Sight) -> &mut bool {
+        match sight {
+            Sight::Trees => &mut self.trees,
+            Sight::Smoke => &mut self.smoke,
+            Sight::Figures => &mut self.figures,
+            Sight::GooglyEyes => &mut self.googly_eyes,
+            Sight::Miniature => &mut self.miniature,
+        }
+    }
+
+    fn shows(&self, sight: Sight) -> bool {
+        match sight {
+            Sight::Trees => self.trees,
+            Sight::Smoke => self.smoke,
+            Sight::Figures => self.figures,
+            Sight::GooglyEyes => self.googly_eyes,
+            Sight::Miniature => self.miniature,
+        }
+    }
+
     pub(crate) fn frame_limit(&self) -> FrameLimit {
         self.frame_limit.unwrap_or(if self.unlimited_frames {
             FrameLimit::Unlimited
@@ -215,6 +257,7 @@ enum Choice {
     UiScale(i8),
     ShowFps,
     ShowPaths,
+    Sight(Sight),
     Volume(i8),
     MusicVolume(i8),
     Sound,
@@ -599,6 +642,16 @@ fn layout(
                         if caps.ray_lighting {
                             row(body, &fonts, "Ultra RT", "Ray-traced lighting with NVIDIA Ray Reconstruction.", &[(Choice::RayLighting, "")]);
                         }
+                        heading(body, &fonts, "World");
+                        for (sight, title, hint) in [
+                            (Sight::Trees, "Trees", "Forests. Without them the land is bare but much faster."),
+                            (Sight::Smoke, "Fire, smoke and dust", "Particle effects."),
+                            (Sight::Figures, "People, soldiers and animals", "The moving figures. Turning them off does not change the game, only what you see."),
+                            (Sight::Miniature, "Miniature blur", "Blurs the near and the far, as in a photo of a model village."),
+                            (Sight::GooglyEyes, "Googly Eyes", "Give animals oversized eyes that seem to look in two directions at once."),
+                        ] {
+                            row(body, &fonts, title, hint, &[(Choice::Sight(sight), "")]);
+                        }
                         heading(body, &fonts, "Window");
                         row(body, &fonts, "Full screen", "Fills the whole screen.", &[(Choice::Fullscreen, "")]);
                         heading(body, &fonts, "Interface");
@@ -942,6 +995,10 @@ fn press(
             }
             Choice::ShowFps => prefs.show_fps = !prefs.show_fps,
             Choice::ShowPaths => prefs.show_paths = !prefs.show_paths,
+            Choice::Sight(sight) => {
+                let shown = prefs.sight(sight);
+                *shown = !*shown;
+            }
             Choice::Volume(delta) => {
                 if let Some(sound) = sound.as_mut() {
                     let volume = sound.volume();
@@ -1288,6 +1345,7 @@ fn refresh(
             Choice::UiScale(0) => format!("{:.0}%", prefs.ui_scale * 100.0),
             Choice::ShowFps => on_off(prefs.show_fps),
             Choice::ShowPaths => on_off(prefs.show_paths),
+            Choice::Sight(sight) => on_off(prefs.shows(sight)),
             Choice::Volume(0) => sound.as_ref().map_or("–".into(), |sound| {
                 format!("{:.0}%", sound.volume() * 100.0)
             }),

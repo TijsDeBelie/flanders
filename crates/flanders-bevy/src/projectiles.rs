@@ -140,7 +140,7 @@ fn launch(
     // A boss's slam (2), a warlord's horn (3), a wall or siege tower coming down (4).
     for s in shots.chunks_exact(7).filter(|s| matches!(s[0], 2.0..=4.0)) {
         let at = Vec2::new(s[1], s[2]) - origin;
-        let Some(y) = ground.height(at) else { continue };
+        let Some(y) = ground.height_afar(at) else { continue };
         let at = Vec3::new(at.x, y, at.y);
         match s[0] as u8 {
             2 => effects.slam(at, 3.5),
@@ -161,7 +161,7 @@ fn launch(
     {
         let a = Vec2::new(s[1], s[2]) - origin;
         let b = Vec2::new(s[3], s[4]) - origin;
-        let (Some(y0), Some(y1)) = (ground.height(a), ground.height(b)) else {
+        let (Some(y0), Some(y1)) = (ground.height_afar(a), ground.height_afar(b)) else {
             continue;
         };
         let stone = s[0] == 1.0;

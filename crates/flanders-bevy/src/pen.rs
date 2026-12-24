@@ -122,6 +122,8 @@ pub(crate) struct Pen {
     pub(crate) start: Option<(Vec2, Vec2)>,
     /// When and where the last corner was clicked (a quick second click builds the path).
     pub(crate) last_click: Option<(f64, Vec2)>,
+    /// Whether a road being drawn began on a node or another road.
+    pub(crate) joined: bool,
 }
 
 impl Pen {
@@ -129,6 +131,7 @@ impl Pen {
         self.path.clear();
         self.start = None;
         self.last_click = None;
+        self.joined = false;
     }
 
     /// The outline the pen would draw with the pointer at `to`: corners in order and whether it

@@ -41,44 +41,57 @@ struct Photo {
 // copy breaks up repeating blades and stones and stays readable at map height.
 const PHOTO_SCALE = array<f32, 7>(0.40, 0.32, 0.29, 0.43, 0.36, 0.78, 0.32);
 
-fn photo_layer(uv: vec2<f32>, layer: u32, coarse: f32) -> Photo {
+// Every sample here is one of eighteen a pixel, over most of the screen: what would not show is not taken. That needs
+// the texture's step per pixel (`dx`, `dy`) beforehand, as a shader cannot measure it inside a branch.
+fn photo_layer(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, coarse: f32) -> Photo {
     let scale = PHOTO_SCALE[layer];
     let rotation = mat2x2(vec2(0.819152, 0.573576), vec2(-0.573576, 0.819152));
-    let near_uv = uv * scale;
-    let far_uv = (rotation * uv) * (scale * 0.38) + vec2(0.37, 0.11);
-    var result: Photo;
-    result.albedo = mix(
-        textureSample(photo_albedo, photo_sampler, near_uv, layer).rgb,
-        textureSample(photo_albedo, photo_sampler, far_uv, layer).rgb,
-        coarse,
-    );
-    let near_normal = textureSample(photo_normal, photo_sampler, near_uv, layer).xy * 2.0 - vec2(1.0);
-    let far_normal = textureSample(photo_normal, photo_sampler, far_uv, layer).xy * 2.0 - vec2(1.0);
-    result.normal = mix(
-        vec3(near_normal, 0.0),
-        vec3(transpose(rotation) * far_normal, 0.0),
-        coarse,
-    );
-    result.arm = mix(
-        textureSample(photo_arm, photo_sampler, near_uv, layer),
-        textureSample(photo_arm, photo_sampler, far_uv, layer),
-        coarse,
-    );
+    var result = Photo(vec3(0.0), vec3(0.0), vec4(0.0));
+    let near = 1.0 - coarse;
+    if near > 0.0 {
+        let at = uv * scale;
+        let x = dx * scale;
+        let y = dy * scale;
+        result.albedo = textureSampleGrad(photo_albedo, photo_sampler, at, layer, x, y).rgb * near;
+        result.normal = vec3(textureSampleGrad(photo_normal, photo_sampler, at, layer, x, y).xy * 2.0 - vec2(1.0), 0.0) * near;
+        result.arm = textureSampleGrad(photo_arm, photo_sampler, at, layer, x, y) * near;
+    }
+    if coarse > 0.0 {
+        let turned = rotation * (scale * 0.38);
+        let at = turned * uv + vec2(0.37, 0.11);
+        let x = turned * dx;
+        let y = turned * dy;
+        let normal = textureSampleGrad(photo_normal, photo_sampler, at, layer, x, y).xy * 2.0 - vec2(1.0);
+        result.albedo += textureSampleGrad(photo_albedo, photo_sampler, at, layer, x, y).rgb * coarse;
+        result.normal += vec3(transpose(rotation) * normal, 0.0) * coarse;
+        result.arm += textureSampleGrad(photo_arm, photo_sampler, at, layer, x, y) * coarse;
+    }
     return result;
 }
 
-fn cliff_photo(pos: vec3<f32>, normal: vec3<f32>, far: f32) -> Photo {
-    let weights = pow(abs(normal), vec3(4.0));
+fn cliff_photo(pos: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, normal: vec3<f32>, far: f32) -> Photo {
+    // A side that would give less than a fiftieth is left out.
+    let weights = max(pow(abs(normal), vec3(4.0)) - vec3(0.01), vec3(0.0));
     let blend = weights / max(dot(weights, vec3(1.0)), 1e-4);
-    let x = photo_layer(pos.zy, 2u, far);
-    let y = photo_layer(pos.xz, 2u, far);
-    let z = photo_layer(pos.xy, 2u, far);
-    var result: Photo;
-    result.albedo = x.albedo * blend.x + y.albedo * blend.y + z.albedo * blend.z;
-    result.arm = x.arm * blend.x + y.arm * blend.y + z.arm * blend.z;
-    result.normal = vec3(0.0, x.normal.y, x.normal.x) * blend.x
-        + vec3(y.normal.x, 0.0, y.normal.y) * blend.y
-        + vec3(z.normal.x, z.normal.y, 0.0) * blend.z;
+    var result = Photo(vec3(0.0), vec3(0.0), vec4(0.0));
+    if blend.x > 0.0 {
+        let x = photo_layer(pos.zy, dx.zy, dy.zy, 2u, far);
+        result.albedo += x.albedo * blend.x;
+        result.arm += x.arm * blend.x;
+        result.normal += vec3(0.0, x.normal.y, x.normal.x) * blend.x;
+    }
+    if blend.y > 0.0 {
+        let y = photo_layer(pos.xz, dx.xz, dy.xz, 2u, far);
+        result.albedo += y.albedo * blend.y;
+        result.arm += y.arm * blend.y;
+        result.normal += vec3(y.normal.x, 0.0, y.normal.y) * blend.y;
+    }
+    if blend.z > 0.0 {
+        let z = photo_layer(pos.xy, dx.xy, dy.xy, 2u, far);
+        result.albedo += z.albedo * blend.z;
+        result.arm += z.arm * blend.z;
+        result.normal += vec3(z.normal.x, z.normal.y, 0.0) * blend.z;
+    }
     return result;
 }
 
@@ -132,25 +145,45 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let upward = pbr.N.y;
     if scan {
         let far = smoothstep(18.0, 108.0, range);
-        let coarse = mix(smoothstep(0.22, 0.79, middle.g) * 0.40, 0.94, far);
+        let coarse = mix(smoothstep(0.22, 0.79, middle.g) * 0.40, 1.0, far);
         let steep = 1.0 - smoothstep(0.60, 0.84, upward + (middle.b - 0.5) * 0.10);
-        let g = photo_layer(ground, 0u, coarse);
-        var e = photo_layer(ground, 1u, coarse);
-        var r: Photo;
-        if map_offset.w > 0.5 {
-            r = cliff_photo(vec3(ground.x, pos.y, ground.y), pbr.N, coarse);
-            let sands = 1.0 - smoothstep(0.65, 1.85, pos.y + broad.r * 0.2);
-            let gravel = smoothstep(0.52, 0.82, middle.b) * (1.0 - sands) * 0.72;
-            let mud = wet * smoothstep(0.38, 0.72, 1.0 - broad.r) * (1.0 - sands);
-            e = mix_photo(e, photo_layer(ground, 5u, coarse), gravel);
-            e = mix_photo(e, photo_layer(ground, 3u, coarse), mud);
-            e = mix_photo(e, photo_layer(ground, 4u, coarse), sands);
-        } else {
-            r = photo_layer(ground, 2u, coarse);
-            r.normal = vec3(r.normal.x, 0.0, r.normal.y);
-        }
         let turf = grass * mix(0.68, 0.98, smoothstep(0.25, 0.71, broad.g + (middle.g - 0.5) * 0.42));
         let masks = vec3(turf * (1.0 - steep), (1.0 - turf) * (1.0 - steep), steep);
+        // Layers that `surfaces` below brings to nothing whatever their height: 0.22 of height cannot make up for
+        // a mask that is this much smaller than the largest.
+        let shown = masks * 0.72 + vec3(0.54) > vec3(max(masks.x, max(masks.y, masks.z)) * 0.72);
+        let drawn = shown & (masks > vec3(0.0));
+        var g = Photo(vec3(0.0), vec3(0.0), vec4(0.0));
+        var e = g;
+        var r = g;
+        if drawn.x {
+            g = photo_layer(ground, dx, dy, 0u, coarse);
+        }
+        if drawn.y {
+            e = photo_layer(ground, dx, dy, 1u, coarse);
+            if map_offset.w > 0.5 {
+                let sands = 1.0 - smoothstep(0.65, 1.85, pos.y + broad.r * 0.2);
+                let gravel = smoothstep(0.52, 0.82, middle.b) * (1.0 - sands) * 0.72;
+                let mud = wet * smoothstep(0.38, 0.72, 1.0 - broad.r) * (1.0 - sands);
+                if gravel > 0.0 {
+                    e = mix_photo(e, photo_layer(ground, dx, dy, 5u, coarse), gravel);
+                }
+                if mud > 0.0 {
+                    e = mix_photo(e, photo_layer(ground, dx, dy, 3u, coarse), mud);
+                }
+                if sands > 0.0 {
+                    e = mix_photo(e, photo_layer(ground, dx, dy, 4u, coarse), sands);
+                }
+            }
+        }
+        if drawn.z {
+            if map_offset.w > 0.5 {
+                r = cliff_photo(vec3(ground.x, pos.y, ground.y), surface_x, surface_y, pbr.N, coarse);
+            } else {
+                r = photo_layer(ground, dx, dy, 2u, coarse);
+                r.normal = vec3(r.normal.x, 0.0, r.normal.y);
+            }
+        }
         let height = masks * 0.72 + vec3(g.arm.a, e.arm.a, r.arm.a) * 0.22;
         let crest = max(height.x, max(height.y, height.z));
         let surfaces = max(height - crest + 0.32, vec3(0.0)) * masks;

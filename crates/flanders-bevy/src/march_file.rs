@@ -11,9 +11,9 @@ use game_core::World;
 /// Room across one soldier marching abreast.
 const LANE: f32 = 0.9;
 /// The army states of the core that matter here.
-const IDLE: u8 = 0;
-const ARRIVED: u8 = 5;
-const FORMING: u8 = 10;
+pub(crate) const IDLE: u8 = 0;
+pub(crate) const ARRIVED: u8 = 5;
+pub(crate) const FORMING: u8 = 10;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spot {
@@ -173,16 +173,53 @@ fn abreast_slot(
     })
 }
 
-struct Track<'a> {
-    dispatch: f32,
-    gap: f32,
-    points: &'a [f32],
+/// The track of one group of an army: the main column (0), the riders (3) or the engines (4).
+pub(crate) struct Track<'a> {
+    /// How far along the track its first soldier has got.
+    pub dispatch: f32,
+    pub gap: f32,
+    /// [x, z, mode, distance] per waypoint.
+    pub points: &'a [f32],
+}
+
+impl Track<'_> {
+    /// An army that stands still has a track of one point: the place itself.
+    pub(crate) fn parked(&self) -> bool {
+        self.points.len() == 4
+    }
+
+    /// The waypoint this many from the end.
+    pub(crate) fn from_end(&self, back: usize) -> Option<Vec2> {
+        let start = self.points.len().checked_sub(4 * (back + 1))?;
+        Some(Vec2::new(self.points[start], self.points[start + 1]))
+    }
+
+    pub(crate) fn length(&self) -> f32 {
+        self.points.last().copied().unwrap_or(0.0)
+    }
 }
 
 /// The tracks and approaches of every field army, as the core packs them.
+#[derive(Default)]
 pub(crate) struct Files {
     tracks: Vec<f32>,
     approaches: Vec<f32>,
+    /// (army, group) → where its record starts in `tracks`.
+    track_at: HashMap<(u32, u8), usize>,
+    /// (army, group, rank) → where its record starts in `approaches`.
+    approach_at: HashMap<(u32, u8, usize), usize>,
+}
+
+/// Who asks for a place on the road.
+#[derive(Clone, Copy)]
+pub(crate) struct Marcher {
+    pub army: u32,
+    pub group: u8,
+    pub rank: usize,
+    /// How many march in the army.
+    pub troops: usize,
+    pub state: u8,
+    pub facing: f32,
 }
 
 thread_local! {
@@ -192,68 +229,67 @@ thread_local! {
 
 impl Files {
     pub(crate) fn of(world: &World) -> Self {
-        Self {
-            tracks: world.det_files_flat(),
-            approaches: world.det_approaches_flat(),
-        }
+        Self::packed(world.det_files_flat(), world.det_approaches_flat())
     }
 
-    fn track(&self, army: u32, group: u8) -> Option<Track<'_>> {
+    fn packed(tracks: Vec<f32>, approaches: Vec<f32>) -> Self {
+        let (mut track_at, mut approach_at) = (HashMap::new(), HashMap::new());
         let mut at = 0;
-        while at + 5 <= self.tracks.len() {
-            let head = &self.tracks[at..at + 5];
-            let end = at + 5 + head[4] as usize * 4;
-            if head[0] as u32 == army && head[1] as u8 == group {
-                return Some(Track {
-                    dispatch: head[2],
-                    gap: head[3],
-                    points: self.tracks.get(at + 5..end)?,
-                });
-            }
-            at = end;
+        while at + 5 <= tracks.len() {
+            track_at.insert((tracks[at] as u32, tracks[at + 1] as u8), at);
+            at += 5 + tracks[at + 4] as usize * 4;
         }
-        None
+        at = 0;
+        while at + 4 <= approaches.len() {
+            let head = &approaches[at..at + 4];
+            approach_at.insert((head[0] as u32, head[1] as u8, head[2] as usize), at);
+            at += 4 + head[3] as usize * 4;
+        }
+        Self {
+            tracks,
+            approaches,
+            track_at,
+            approach_at,
+        }
     }
 
-    pub(crate) fn travels_apart(&self, army: u32, group: u8) -> bool {
-        self.track(army, group).is_some()
+    pub(crate) fn track(&self, army: u32, group: u8) -> Option<Track<'_>> {
+        let at = *self.track_at.get(&(army, group))?;
+        let end = at + 5 + self.tracks[at + 4] as usize * 4;
+        Some(Track {
+            dispatch: self.tracks[at + 2],
+            gap: self.tracks[at + 3],
+            points: self.tracks.get(at + 5..end)?,
+        })
     }
 
     fn approach(&self, army: u32, group: u8, rank: usize) -> Option<&[f32]> {
-        let mut at = 0;
-        while at + 4 <= self.approaches.len() {
-            let head = &self.approaches[at..at + 4];
-            let end = at + 4 + head[3] as usize * 4;
-            if head[0] as u32 == army && head[1] as u8 == group && head[2] as usize == rank {
-                return self.approaches.get(at + 4..end);
-            }
-            at = end;
-        }
-        None
+        let at = *self.approach_at.get(&(army, group, rank))?;
+        let end = at + 4 + self.approaches[at + 3] as usize * 4;
+        self.approaches.get(at + 4..end)
     }
 
-    /// Where the soldier of this rank in an army's group stands; `None` while they have no
-    /// place on the road (not yet set out, or already at its end).
-    pub(crate) fn slot(
-        &self,
-        world: &World,
-        army: u32,
-        group: u8,
-        rank: usize,
-        troops: usize,
-        state: u8,
-        facing: f32,
-    ) -> Option<Spot> {
+    /// Where a soldier stands once the head of their group is `dispatch` along its track;
+    /// `None` while they have no place on the road (not yet set out, or already at its end).
+    pub(crate) fn slot(&self, world: &World, who: Marcher, dispatch: f32) -> Option<Spot> {
+        let Marcher {
+            army,
+            group,
+            rank,
+            troops,
+            state,
+            facing,
+        } = who;
         let track = self.track(army, group)?;
         let approach = self.approach(army, group, rank);
-        let parked = track.points.len() == 4;
-        let progress = track.dispatch - rank as f32 * track.gap;
+        let parked = track.parked();
+        let progress = dispatch - rank as f32 * track.gap;
         if let Some(approach) = approach {
             if state == FORMING && parked {
-                return arrival_slot(approach, track.dispatch, rank, troops, facing, false);
+                return arrival_slot(approach, dispatch, rank, troops, facing, false);
             }
             if (state == IDLE || state == ARRIVED) && parked {
-                return arrival_slot(approach, track.dispatch, rank, 0, facing, true);
+                return arrival_slot(approach, dispatch, rank, 0, facing, true);
             }
             if progress <= 0.0 {
                 return march_point(approach, progress);
@@ -261,7 +297,7 @@ impl Files {
         }
         let lanes = if group == 0 { march_lanes(troops) } else { 1 };
         if lanes == 1 {
-            return march_slot(track.points, track.dispatch, rank, track.gap);
+            return march_slot(track.points, dispatch, rank, track.gap);
         }
         ROOMS.with_borrow_mut(|cache| {
             let n = track.points.len();
@@ -278,7 +314,7 @@ impl Files {
                 });
                 entry.0 = route;
             }
-            abreast_slot(track.points, track.dispatch, rank, track.gap, lanes, &entry.1)
+            abreast_slot(track.points, dispatch, rank, track.gap, lanes, &entry.1)
         })
     }
 }
@@ -297,6 +333,23 @@ mod tests {
         let third = march_slot(&TRACK, 14.0, 3, 2.0).unwrap();
         assert!(third.at.abs_diff_eq(Vec2::new(8.0, 0.0), 1e-4));
         assert!(march_slot(&TRACK, 3.0, 2, 2.0).is_none(), "not yet set out");
+    }
+
+    #[test]
+    fn records_are_found_by_army_group_and_rank() {
+        let mut tracks = vec![7.0, 0.0, 14.0, 2.0, 3.0];
+        tracks.extend(TRACK);
+        tracks.extend([9.0, 3.0, 0.0, 2.0, 1.0, 5.0, 6.0, 0.0, 0.0]);
+        let approaches = vec![7.0, 0.0, 2.0, 1.0, 1.0, 1.0, 0.0, -3.0];
+        let files = Files::packed(tracks, approaches);
+        let track = files.track(7, 0).unwrap();
+        assert_eq!((track.dispatch, track.length(), track.parked()), (14.0, 20.0, false));
+        assert_eq!(track.from_end(1), Some(Vec2::new(10.0, 0.0)));
+        let riders = files.track(9, 3).unwrap();
+        assert!(riders.parked() && riders.from_end(1).is_none());
+        assert!(files.track(7, 3).is_none());
+        assert_eq!(files.approach(7, 0, 2), Some(&[1.0, 1.0, 0.0, -3.0][..]));
+        assert!(files.approach(7, 0, 1).is_none());
     }
 
     #[test]

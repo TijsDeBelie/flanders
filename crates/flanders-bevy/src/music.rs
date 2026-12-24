@@ -435,6 +435,7 @@ fn play(
     library: Option<ResMut<Library>>,
     sound: Option<Res<crate::audio::Sound>>,
     session: Option<NonSend<crate::session::Session>>,
+    opening: Res<crate::opening::Opening>,
     mut pieces: Query<(Entity, &mut Piece, Option<&mut AudioSink>)>,
 ) {
     let (Some(mut library), Some(sound)) = (library, sound) else { return };
@@ -446,8 +447,13 @@ fn play(
     let listening = sound.listening();
     let playing = pieces.iter().find(|(_, piece, _)| !piece.leaving).map(|(_, piece, _)| piece.mood);
     let wanted = if session.is_some() { mood_for(&listening, playing.or(library.last)) } else { Mood::Day };
-    if session.is_none() {
-        // menus and loading: no music, only what is already playing fades out
+    let title = opening.covers();
+    if title {
+        // the first piece starts as soon as it is composed
+        library.quiet = library.quiet.min(0.0);
+    }
+    if session.is_none() && !title {
+        // no game: no music, only what is already playing fades out
         for (_, mut piece, _) in &mut pieces {
             piece.leaving = true;
         }
@@ -480,7 +486,7 @@ fn play(
             sink.set_volume(Volume::Linear(listening.level * piece.gain * MUSIC_GAIN));
         }
     }
-    if any || session.is_none() {
+    if any || (session.is_none() && !title) {
         return;
     }
     library.quiet -= dt;

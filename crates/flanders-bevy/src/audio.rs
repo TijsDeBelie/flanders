@@ -697,12 +697,55 @@ impl Plugin for AudioPlugin {
             .add_systems(Startup, setup)
             .add_systems(
                 Update,
-                (keys, cues, bells, footsteps, soundscape, play_queue, show_notice).chain(),
+                (receive, keys, cues, bells, footsteps, soundscape, play_queue, show_notice).chain(),
             );
     }
 }
 
-fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start: Res<StartMuted>) {
+/// The effects are worked out from scratch; a thread does it, so the first picture does not wait for them.
+enum Made {
+    Effect(Sfx, Vec<AudioSource>),
+    Places(Vec<AudioSource>),
+    Bed(Bed, AudioSource),
+}
+
+#[derive(Resource)]
+struct Making(std::sync::Mutex<std::sync::mpsc::Receiver<Made>>);
+
+fn receive(
+    mut commands: Commands,
+    making: Option<Res<Making>>,
+    sound: Option<ResMut<Sound>>,
+    mut sources: ResMut<Assets<AudioSource>>,
+) {
+    let (Some(making), Some(mut sound)) = (making, sound) else { return };
+    let Ok(receiver) = making.0.lock() else { return };
+    loop {
+        match receiver.try_recv() {
+            Ok(Made::Effect(sfx, variants)) => {
+                let variants = variants.into_iter().map(|source| sources.add(source)).collect();
+                sound.effects.push((sfx, variants));
+            }
+            Ok(Made::Places(places)) => {
+                sound.places = places.into_iter().map(|source| sources.add(source)).collect();
+            }
+            Ok(Made::Bed(kind, source)) => {
+                commands.spawn((
+                    BedSound(kind),
+                    AudioPlayer(sources.add(source)),
+                    PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
+                ));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                commands.remove_resource::<Making>();
+                return;
+            }
+        }
+    }
+}
+
+fn setup(mut commands: Commands, start: Res<StartMuted>) {
     let path = crate::construction::realm_guide::settings_directory()
         .map(|dir| dir.join("native-audio.json"));
     let settings: AudioSettings = path
@@ -738,9 +781,10 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
         Sfx::StepSnow,
         Sfx::StepWet,
     ];
-    let effects = all
-        .into_iter()
-        .map(|sfx| {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    commands.insert_resource(Making(std::sync::Mutex::new(receiver)));
+    std::thread::spawn(move || {
+        for sfx in all {
             let variants = if matches!(
                 sfx,
                 Sfx::Bird
@@ -760,17 +804,15 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
             } else {
                 1
             };
-            (
-                sfx,
-                (0..variants)
-                    .map(|v| sources.add(render(sfx, v as u64 + 1)))
-                    .collect(),
-            )
-        })
-        .collect();
-    let places = (0..6).map(|w| sources.add(render(Sfx::Place, w))).collect();
-    for kind in BEDS {
-        let source = match kind {
+            let made = (0..variants).map(|v| render(sfx, v as u64 + 1)).collect();
+            if sender.send(Made::Effect(sfx, made)).is_err() {
+                return;
+            }
+        }
+        let places = (0..6).map(|w| render(Sfx::Place, w)).collect();
+        let _ = sender.send(Made::Places(places));
+        for kind in BEDS {
+            let source = match kind {
             Bed::Wind => bed(9.0, 11, &[(Filter::Low, 420.0, 0.7)], Some((0.07, 0.5))),
             Bed::Water => bed(
                 7.0,
@@ -786,16 +828,15 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>, start
             ),
             Bed::Hum => bed(8.0, 14, &[(Filter::Band, 380.0, 1.1)], Some((0.4, 0.35))),
             Bed::Fire => bed(5.0, 15, &[(Filter::High, 1400.0, 0.7)], None),
-        };
-        commands.spawn((
-            BedSound(kind),
-            AudioPlayer(sources.add(source)),
-            PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
-        ));
-    }
+            };
+            if sender.send(Made::Bed(kind, source)).is_err() {
+                return;
+            }
+        }
+    });
     commands.insert_resource(Sound {
-        effects,
-        places,
+        effects: Vec::new(),
+        places: Vec::new(),
         muted: settings.muted || start.0,
         backgrounded: false,
         volume: settings.volume.unwrap_or(0.7).clamp(0.0, 1.0),
@@ -994,12 +1035,27 @@ fn soundscape(
     close: Res<crate::close_camera::CloseCamera>,
     sound: Option<ResMut<Sound>>,
     mut beds: Query<(&BedSound, &mut AudioSink)>,
+    opening: Res<crate::opening::Opening>,
 ) {
     let Some(mut sound) = sound else { return };
     let dt = time.delta_secs().min(0.25);
     let (Some(session), Some(camera)) = (session, camera) else {
-        for (_, mut sink) in &mut beds {
-            sink.set_volume(Volume::Linear(0.0));
+        // Beside the river on the title screen: a breeze, the water and now and then a bird.
+        let level = if opening.covers() { sound.level() } else { 0.0 };
+        for (bed, mut sink) in &mut beds {
+            let goal = match bed.0 {
+                Bed::Wind => 0.05,
+                Bed::Water => 0.045,
+                _ => 0.0,
+            } * level
+                * 2.5;
+            let now = sink.volume().to_linear();
+            sink.set_volume(Volume::Linear(now + (goal - now) * (dt * 1.2).min(1.0)));
+        }
+        sound.clocks[0] -= dt;
+        if level > 0.0 && sound.clocks[0] <= 0.0 {
+            sound.clocks[0] = 3.0 + sound.pick.next() * 7.0;
+            sound.play(Sfx::Bird);
         }
         return;
     };
@@ -1160,7 +1216,9 @@ fn play_queue(mut commands: Commands, sound: Option<ResMut<Sound>>) {
         }
     }
     for weight in places {
-        let handle = sound.places[usize::from(weight - 1)].clone();
+        let Some(handle) = sound.places.get(usize::from(weight - 1)).cloned() else {
+            continue;
+        };
         commands.spawn((
             AudioPlayer(handle),
             PlaybackSettings::DESPAWN.with_volume(Volume::Linear(level * 2.0)),

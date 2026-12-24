@@ -1,9 +1,13 @@
 use bevy::{
+    asset::RenderAssetUsages,
     camera::Exposure,
     light::{FogVolume, SunDisk},
     pbr::{DistanceFog, FogFalloff},
     prelude::*,
-    render::storage::ShaderBuffer,
+    render::{
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
+        storage::ShaderBuffer,
+    },
     shader::load_shader_library,
 };
 
@@ -15,8 +19,13 @@ use crate::{
 
 /// Direct sunlight above the atmosphere, in lux, for the physical sky.
 const SUNLIGHT: f32 = 128_000.0;
-/// Moonlight for the physical sky. Far brighter than a real moon, so a night village stays playable.
-const MOONLIGHT: f32 = 2_400.0;
+/// Far brighter than the real moon, so a village can be run by night: with the physical sky (High
+/// and Ultra), and with the plain one (Low and Medium).
+const MOONLIGHT: f32 = 14_000.0;
+const PLAIN_MOONLIGHT: f32 = 6_500.0;
+/// Light from all round at night, so the sides turned from the moon keep their shape.
+const NIGHT_FILL: f32 = 2_500.0;
+const PLAIN_NIGHT_FILL: f32 = 1_400.0;
 
 const DAY: u64 = 240;
 const SEASON: u64 = 10 * DAY;
@@ -24,7 +33,7 @@ const YEAR: u64 = 4 * SEASON;
 pub(crate) const NOON_SUN: f32 = 12_400.0;
 const NOON_SKY: f32 = 560.0;
 /// How much more than the plain sky light fills the shadows by day.
-const SHADOW_FILL: f32 = 1.7;
+const SHADOW_FILL: f32 = 2.7;
 
 pub(crate) fn noon_ambient() -> GlobalAmbientLight {
     GlobalAmbientLight {
@@ -42,13 +51,16 @@ impl Plugin for AtmospherePlugin {
         app.add_plugins(crate::sky::SkyPlugin)
             .init_resource::<WeatherState>()
             .add_systems(PreStartup, setup_scene_motion)
-            .add_systems(Update, (weather, animate_scene).chain());
+            .add_systems(Update, (weather, animate_scene, night_edges).chain());
     }
 }
 
 #[derive(Resource)]
 pub(crate) struct SceneMotion {
     pub buffer: Handle<ShaderBuffer>,
+    /// Snow, wetness and daylight as a picture of one pixel, for materials that share their bindings
+    /// (`BuildingWeather`).
+    pub climate: Handle<Image>,
     elapsed: f32,
     snowfall: f32,
     conditions: [f32; 5],
@@ -81,15 +93,35 @@ impl SceneMotion {
     }
 }
 
-fn setup_scene_motion(mut commands: Commands, mut buffers: ResMut<Assets<ShaderBuffer>>) {
+/// The pixel of `SceneMotion::climate`.
+fn climate([_, snow, wetness, cloud_light, _]: [f32; 5]) -> [u8; 4] {
+    [snow, wetness, cloud_light, 0.0].map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+fn setup_scene_motion(
+    mut commands: Commands,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut images: ResMut<Assets<Image>>,
+) {
     let mut initial = vec![[0.0; 4]; 14];
     initial[0][1] = crate::water::tide(0.0);
+    // Daylight, as `conditions` below: a village that opens paused by day never writes the buffer,
+    // and its windows would glow.
+    initial[1][1] = 1.0;
     let buffer = buffers.add(ShaderBuffer::from(initial));
+    let conditions = [0.0, 0.0, 0.0, 1.0, 0.0];
     commands.insert_resource(SceneMotion {
         buffer,
+        climate: images.add(Image::new(
+            Extent3d::default(),
+            TextureDimension::D2,
+            climate(conditions).to_vec(),
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+        )),
         elapsed: 0.0,
         snowfall: 0.0,
-        conditions: [0.0, 0.0, 0.0, 1.0, 0.0],
+        conditions,
         wakes: Vec::new(),
     });
 }
@@ -99,7 +131,7 @@ fn animate_scene(
     time: Res<Time>,
     weather: Res<WeatherState>,
     mut motion: ResMut<SceneMotion>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    (mut buffers, mut images): (ResMut<Assets<ShaderBuffer>>, ResMut<Assets<Image>>),
     vessels: Query<(&Transform, &Visibility), With<crate::water::Wake>>,
     camera: Option<Single<&Transform, With<Camera3d>>>,
     quality: Res<crate::graphics::Quality>,
@@ -151,6 +183,11 @@ fn animate_scene(
     }
     if elapsed == motion.elapsed && conditions == motion.conditions && wakes == motion.wakes {
         return;
+    }
+    if climate(conditions) != climate(motion.conditions)
+        && let Some(mut picture) = images.get_mut(&motion.climate)
+    {
+        picture.data = Some(climate(conditions).to_vec());
     }
     motion.elapsed = elapsed;
     motion.snowfall = weather.snowfall;
@@ -320,10 +357,10 @@ fn weather(
     } else {
         light.0.color = color(daylight);
         light.0.illuminance =
-            (NOON_SUN - warm * 3_900.0).lerp(2_850.0, night) * (1.0 - 0.72 * rain);
+            (NOON_SUN - warm * 3_900.0).lerp(PLAIN_MOONLIGHT, night) * (1.0 - 0.72 * rain);
         *light.1 = Transform::from_translation(ray).looking_at(Vec3::ZERO, Vec3::Y);
     }
-    let night_fog = Vec3::new(0.04, 0.06, 0.13);
+    let night_fog = Vec3::new(0.05, 0.08, 0.17);
     let haze = Vec3::new(0.58 + warm * 0.2, 0.67 - warm * 0.1, 0.78 - warm * 0.2)
         .lerp(night_fog, night)
         .lerp(
@@ -351,13 +388,31 @@ fn weather(
     ambient.brightness = if physical.0 {
         // The atmosphere's environment light does this job, but under a forest canopy the ground is lit by almost
         // nothing else: by day keep a real fill so shade reads as shade, not as a black floor.
-        60.0 + 1500.0 * (1.0 - night) * (1.0 - 0.3 * rain)
+        NIGHT_FILL + 5_000.0 * (1.0 - night) * (1.0 - 0.3 * rain)
     } else {
         // The browser's sky environment and hemisphere light fill the faces turned away from the sun.
         // (a fuller fill by day: shadows under trees and walls are dim, not black)
-        (NOON_SKY * SHADOW_FILL).lerp(100.0, night) * (1.0 - 0.15 * rain)
+        (NOON_SKY * SHADOW_FILL).lerp(PLAIN_NIGHT_FILL, night) * (1.0 - 0.15 * rain)
     };
     clear.0 = fog.color;
+}
+
+/// The warm vignette at the screen's edges (the browser's) turns a deep blue at night, where the
+/// brown would lie over the dark as a haze.
+fn night_edges(
+    motion: Res<SceneMotion>,
+    photo: Res<crate::photo::Photo>,
+    mut vignettes: Query<&mut bevy::post_process::effect_stack::Vignette>,
+) {
+    if photo.cinema {
+        return;
+    }
+    let edge = Color::srgb_u8(38, 27, 12).mix(&Color::srgb_u8(7, 11, 26), motion.night());
+    for mut vignette in &mut vignettes {
+        if vignette.color != edge {
+            vignette.color = edge;
+        }
+    }
 }
 
 /// The hour photo mode holds the light at (photo.rs), as f32 bits; NaN when the game's clock

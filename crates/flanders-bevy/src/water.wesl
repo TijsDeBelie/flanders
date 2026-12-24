@@ -252,6 +252,9 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         slope += rain_rings(world, time) * rain * 0.22;
     }
     var pbr = pbr_input_from_standard_material(vertex, front);
+    // By moonlight water is dark and nearly grey; the blue is the day sky's.
+    let night = 1.0 - climate[1].y;
+    color = mix(color, vec3(dot(color, vec3(0.3, 0.55, 0.15))) * vec3(0.42, 0.55, 0.72), night * 0.8);
     pbr.material.base_color = vec4(color, alpha * coverage);
     pbr.N = normalize(vec3(slope.x, wave.z, slope.y));
     var lit = apply_pbr_lighting(pbr);

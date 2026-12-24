@@ -9,12 +9,98 @@ use crate::{
     session::Session,
 };
 
-const GROUPS: [&str; 5] = ["Infantry", "Archers", "Cavalry", "Engines", "All troops"];
+/// The troop groups as the core numbers them (battlefield.ts `TROOP_GROUPS`), and all of them.
+const GROUPS: [&str; 5] = ["Infantry", "Archers", "Knights", "Siege", "All troops"];
+/// battlefield.ts `ORDER_NAMES`.
+const ORDER_NAMES: [&str; 7] = [
+    "Automatic",
+    "Hold line",
+    "Attack here",
+    "Fall back",
+    "Flank",
+    "Aggressive",
+    "Defensive",
+];
+/// Stances, from this order on, need no point on the field.
+const FIRST_STANCE: u8 = 5;
+
+/// An order's button: the core's number, its words with the key, and its note.
+const ORDERS: [(u8, &str, &str); 7] = [
+    (
+        1,
+        "Hold (H)",
+        "Hold this point. Spearmen brace against enemies in front of them.",
+    ),
+    (
+        2,
+        "Attack (J)",
+        "Advance and focus on enemies near the point.",
+    ),
+    (
+        3,
+        "Fall back (V)",
+        "Break contact and regroup at a point.",
+    ),
+    (
+        4,
+        "Flank (L)",
+        "Move around the enemy to the selected flank before engaging.",
+    ),
+    (
+        5,
+        "Aggressive (F7)",
+        "Stance: fight harder (+15% damage) but take 10% more, and look further for a fight.",
+    ),
+    (
+        6,
+        "Defensive (F8)",
+        "Stance: fight tighter (−10% damage) and take 15% less; steadier nerve, less eager to chase.",
+    ),
+    (
+        0,
+        "Clear order (F9)",
+        "Clear the selected troop group's order.",
+    ),
+];
+
+/// What to click for an order that needs a point (ui.ts `BATTLE_TARGET_HINTS`).
+fn target_hint(mode: u8) -> &'static str {
+    match mode {
+        1 => "Click the position to hold · Esc cancels",
+        2 => "Click the enemy or position to attack · Esc cancels",
+        3 => "Click a safe position to regroup · Esc cancels",
+        _ => "Click a point around the enemy to flank · Esc cancels",
+    }
+}
+
+/// The orders in force, one word for all when they agree (ui.ts `battleControls`).
+fn orders_in_force(modes: &[u8]) -> String {
+    let name = |mode: u8| {
+        ORDER_NAMES
+            .get(usize::from(mode))
+            .copied()
+            .unwrap_or("Automatic")
+    };
+    if let [first, rest @ ..] = modes
+        && *first != 0
+        && rest.iter().all(|mode| mode == first)
+    {
+        return format!("All troops · {}", name(*first));
+    }
+    modes
+        .iter()
+        .zip(GROUPS)
+        .filter(|(mode, _)| **mode != 0)
+        .map(|(mode, group)| format!("{group} · {}", name(*mode)))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
 
 #[derive(Resource)]
 pub(crate) struct BattleControls {
     group: u8,
-    point: Option<(u8, &'static str)>,
+    /// The order that waits for a click on the field.
+    point: Option<u8>,
     notice: &'static str,
     pub(crate) consumed_click: bool,
     /// The command screen (K): both sides' strength and every troop type's health and morale.
@@ -24,6 +110,27 @@ pub(crate) struct BattleControls {
 impl BattleControls {
     pub(crate) fn waiting_for_point(&self) -> bool {
         self.point.is_some()
+    }
+
+    pub(crate) fn screen_open(&self) -> bool {
+        self.screen
+    }
+
+    /// Gives the chosen group an order: a stance at once, any other after a click on the field.
+    fn give(&mut self, session: &mut Session, mode: u8) {
+        if (1..FIRST_STANCE).contains(&mode) {
+            self.point = Some(mode);
+            self.notice = "";
+            return;
+        }
+        self.point = None;
+        self.notice = if !session.command_battle(self.group, mode, Vec2::ZERO) {
+            "Order unavailable"
+        } else if mode == 0 {
+            "Orders cleared"
+        } else {
+            ""
+        };
     }
 
     /// Opens the command screen (the start panel `battle`, for captures).
@@ -61,7 +168,7 @@ impl Plugin for BattleControlsPlugin {
                     .after(ConstructionInput)
                     .after(crate::key_bindings::BindingsInput),
             )
-            .add_systems(Update, (draw, draw_bribe, command_screen));
+            .add_systems(Update, (draw, mark_orders, draw_bribe, command_screen));
     }
 }
 
@@ -70,6 +177,13 @@ pub(crate) struct OrdersHud;
 
 #[derive(Component)]
 struct OrdersText;
+
+/// A button of the battle orders.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub(crate) enum OrderButton {
+    Group(u8),
+    Order(u8),
+}
 
 #[derive(Component)]
 pub(crate) struct BribeButton;
@@ -143,7 +257,34 @@ fn side_summary(flat: &[f32], side: usize) -> (Vec<RosterRow>, RosterRow) {
     (rows, total)
 }
 
-fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
+fn order_button(row: &mut ChildSpawnerCommands, order: OrderButton, name: &str, tip: &str) {
+    row.spawn((
+        order,
+        Interaction::None,
+        FocusPolicy::Block,
+        crate::audio::ClickSound,
+        crate::tooltip::Tip(tip.into()),
+        BackgroundColor(ORDER),
+        BorderColor::all(ORDER_EDGE),
+        Node {
+            padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            ..default()
+        },
+    ))
+    .with_child((
+        Text::new(name),
+        TextFont::from_font_size(13.0),
+        TextColor(CREAM),
+    ));
+}
+
+fn layout(
+    mut commands: Commands,
+    fonts: Res<crate::ui_fonts::UiFonts>,
+    session: Option<NonSend<Session>>,
+) {
     if session.is_none() {
         return;
     }
@@ -176,11 +317,11 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
         BackgroundColor(Color::srgb_u8(46, 37, 26)),
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(108.0),
-            // Beside the ledger on the right, not under it.
-            right: Val::Px(400.0),
-            padding: UiRect::all(Val::Px(10.0)),
-            max_width: Val::Percent(40.0),
+            // `raid_alert::make_room` stands it on the company bar and sets its width.
+            bottom: Val::Px(14.0),
+            left: Val::Px(216.0),
+            padding: UiRect::all(Val::Px(8.0)),
+            width: Val::Px(660.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(6.0),
             display: Display::None,
@@ -188,9 +329,30 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
         },
     )).with_children(|panel| {
         panel.spawn((
+            Text::new("Battle orders"),
+            TextFont::from_font_size(16.0).with_font(fonts.display.clone()),
+            TextColor(Color::srgb_u8(217, 181, 106)),
+        ));
+        let row = Node {
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: Val::Px(4.0),
+            row_gap: Val::Px(4.0),
+            ..default()
+        };
+        panel.spawn(row.clone()).with_children(|row| {
+            for (group, name) in [(4, "All (F2)"), (0, "Infantry (F3)"), (1, "Archers (F4)"), (2, "Knights (F5)"), (3, "Siege (F6)")] {
+                order_button(row, OrderButton::Group(group), name, "");
+            }
+        });
+        panel.spawn(row).with_children(|row| {
+            for (mode, name, tip) in ORDERS {
+                order_button(row, OrderButton::Order(mode), name, tip);
+            }
+        });
+        panel.spawn((
             OrdersText,
             Text::new(""),
-            TextFont::from_font_size(15.0),
+            TextFont::from_font_size(13.5),
             TextColor(CREAM),
         ));
         panel.spawn((
@@ -217,6 +379,7 @@ pub(crate) fn input(
     menu: Res<ConstructionMenu>,
     hud: Option<Single<&Interaction, With<OrdersHud>>>,
     bribe: Option<Single<&Interaction, With<BribeButton>>>,
+    buttons: Query<(&Interaction, &OrderButton)>,
     session: Option<NonSendMut<Session>>,
     mut battle: ResMut<BattleControls>,
     companies: Res<crate::companies::CompanyControl>,
@@ -242,6 +405,21 @@ pub(crate) fn input(
     {
         battle.notice = session.bribe_raiders();
         battle.point = None;
+        battle.consumed_click = true;
+        return;
+    }
+    if mouse.just_pressed(MouseButton::Left)
+        && let Some((_, button)) = buttons
+            .iter()
+            .find(|(interaction, _)| **interaction != Interaction::None)
+    {
+        match *button {
+            OrderButton::Group(group) => {
+                battle.group = group;
+                battle.notice = "";
+            }
+            OrderButton::Order(mode) => battle.give(&mut session, mode),
+        }
         battle.consumed_click = true;
         return;
     }
@@ -272,33 +450,21 @@ pub(crate) fn input(
     if keys.just_pressed(KeyCode::Escape) && battle.point.is_some() {
         battle.point = None;
     }
-    for (key, mode, label) in [
-        (KeyCode::KeyH, 1, "Hold position"),
-        (KeyCode::KeyJ, 2, "Focus attack"),
-        (KeyCode::KeyV, 3, "Fall back"),
-        (KeyCode::KeyL, 4, "Flank"),
+    for (key, mode) in [
+        (KeyCode::KeyH, 1),
+        (KeyCode::KeyJ, 2),
+        (KeyCode::KeyV, 3),
+        (KeyCode::KeyL, 4),
+        (KeyCode::F7, 5),
+        (KeyCode::F8, 6),
+        (KeyCode::F9, 0),
     ] {
         // with companies selected, L holds their line (companies.rs)
         if keys.just_pressed(key) && !(key == KeyCode::KeyL && companies.wants_right()) {
-            battle.point = Some((mode, label));
-            battle.notice = "";
+            battle.give(&mut session, mode);
         }
     }
-    for (key, mode, label) in [
-        (KeyCode::F7, 5, "Aggressive stance"),
-        (KeyCode::F8, 6, "Defensive stance"),
-        (KeyCode::F9, 0, "Orders cleared"),
-    ] {
-        if keys.just_pressed(key) {
-            battle.notice = if session.command_battle(battle.group, mode, Vec2::ZERO) {
-                label
-            } else {
-                "Order unavailable"
-            };
-            battle.point = None;
-        }
-    }
-    if let Some((mode, label)) = battle.point
+    if let Some(mode) = battle.point
         && mouse.just_pressed(MouseButton::Left)
     {
         battle.consumed_click = true;
@@ -310,7 +476,7 @@ pub(crate) fn input(
             battle.notice =
                 if session.command_battle(battle.group, mode, at + scene.ground().origin()) {
                     battle.point = None;
-                    label
+                    ""
                 } else {
                     "Order unavailable at this position"
                 };
@@ -323,6 +489,7 @@ fn draw(
     battle: Res<BattleControls>,
     help: Res<HelpState>,
     menu: Res<ConstructionMenu>,
+    companies: Res<crate::companies::CompanyControl>,
     hud: Option<Single<&mut Node, With<OrdersHud>>>,
     text: Option<Single<&mut Text, With<OrdersText>>>,
     mut visible: Local<bool>,
@@ -330,7 +497,13 @@ fn draw(
     let (Some(session), Some(mut hud), Some(mut text)) = (session, hud, text) else {
         return;
     };
-    let show = !session.is_replay() && session.world().battle_active() && !help.is_open() && !menu.is_open();
+    // The orders for everyone make way for those of the selected companies, as in the browser,
+    // unless the raiders can still be paid off: that button is here.
+    let show = !session.is_replay()
+        && session.world().battle_active()
+        && !help.is_open()
+        && !menu.is_open()
+        && (companies.selected.is_empty() || session.world().bribe_price() >= 0);
     if *visible != show {
         *visible = show;
         hud.display = if show { Display::Flex } else { Display::None };
@@ -340,14 +513,61 @@ fn draw(
     if !show {
         return;
     }
-    let status = battle.point.map_or_else(
-        || battle.notice.to_owned(),
-        |(_, label)| format!("{label} | Click the battlefield"),
-    );
-    text.0 = format!(
-        "Battle orders | {}\nF2 all | F3 infantry | F4 archers\nF5 cavalry | F6 engines\nH hold | J focus | V fall back | L flank\nF7 aggressive | F8 defensive | F9 clear\n{status}",
-        GROUPS[usize::from(battle.group)],
-    );
+    let status = battle
+        .point
+        .map_or(battle.notice, target_hint);
+    let force = orders_in_force(&session.world().battle_orders(0));
+    text.0 = [force.as_str(), status]
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+}
+
+/// Marks the chosen group and the order that waits for a point, and lights the button under the
+/// pointer. The clear button is there only while there is something to clear.
+fn mark_orders(
+    session: Option<NonSend<Session>>,
+    battle: Res<BattleControls>,
+    mut buttons: Query<(
+        &OrderButton,
+        &Interaction,
+        &mut BackgroundColor,
+        &mut BorderColor,
+        &mut Node,
+    )>,
+) {
+    let Some(session) = session.filter(|session| session.world().battle_active()) else {
+        return;
+    };
+    let given = session
+        .world()
+        .battle_orders(0)
+        .iter()
+        .any(|&mode| mode != 0);
+    for (button, interaction, mut colour, mut edge, mut node) in &mut buttons {
+        let on = match *button {
+            OrderButton::Group(group) => group == battle.group,
+            OrderButton::Order(mode) => battle.point == Some(mode),
+        };
+        let lit = *interaction != Interaction::None;
+        colour.set_if_neq(BackgroundColor(if on {
+            ORDER_ON
+        } else if lit {
+            ORDER_LIT
+        } else {
+            ORDER
+        }));
+        edge.set_if_neq(BorderColor::all(if on { CREAM } else { ORDER_EDGE }));
+        let display = if *button == OrderButton::Order(0) && !given {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
 }
 
 fn draw_bribe(
@@ -360,7 +580,10 @@ fn draw_bribe(
     };
     let world = session.world();
     let price = world.bribe_price();
-    button.0.display = if price >= 0 { Display::Flex } else { Display::None };
+    let display = if price >= 0 { Display::Flex } else { Display::None };
+    if button.0.display != display {
+        button.0.display = display;
+    }
     if price >= 0
         && let Some(&child) = button.1.first()
         && let Ok(mut text) = labels.get_mut(child)
@@ -373,6 +596,10 @@ fn draw_bribe(
 }
 
 const CREAM: Color = Color::srgb_u8(238, 224, 193);
+const ORDER: Color = Color::srgb_u8(58, 45, 31);
+const ORDER_LIT: Color = Color::srgb_u8(84, 66, 44);
+const ORDER_ON: Color = Color::srgb_u8(122, 90, 44);
+const ORDER_EDGE: Color = Color::srgb_u8(107, 85, 54);
 const SOFT: Color = Color::srgb_u8(186, 168, 136);
 
 /// The browser's `.cs-bar`: green above 60%, amber above 30%, red below.
@@ -631,6 +858,17 @@ fn command_screen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orders_in_force_read_as_in_the_browser() {
+        assert_eq!(orders_in_force(&[0, 0, 0, 0]), "");
+        assert_eq!(orders_in_force(&[]), "");
+        assert_eq!(orders_in_force(&[1, 1, 1, 1]), "All troops · Hold line");
+        assert_eq!(
+            orders_in_force(&[2, 0, 4, 0]),
+            "Infantry · Attack here / Knights · Flank"
+        );
+    }
 
     #[test]
     fn a_side_sums_its_troops() {

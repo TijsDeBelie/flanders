@@ -88,25 +88,7 @@ impl SaveLibrary {
     }
 
     pub(crate) fn step(&mut self, delta: i32) -> Result<(), String> {
-        let root = library_root()?;
-        let default = root.join(CHECKPOINT);
-        let mut saves: Vec<_> = fs::read_dir(root.join("villages"))
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok().map(|dir| dir.path().join(CHECKPOINT)))
-            .filter(|path| path.is_file())
-            .collect();
-        saves.sort_by_key(|path| {
-            path.parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_prefix("Village "))
-                .and_then(|number| number.parse::<u64>().ok())
-                .unwrap_or(u64::MAX)
-        });
-        if default.is_file() {
-            saves.insert(0, default);
-        }
+        let mut saves = saves_in(&library_root()?);
         if saves.is_empty() {
             return Err("There are no villages in the save library yet.".into());
         }
@@ -124,13 +106,7 @@ impl SaveLibrary {
     pub(crate) fn label(&self) -> String {
         self.selected.as_ref().map_or_else(
             || "Browse saved villages".into(),
-            |save| {
-                save.parent()
-                    .and_then(Path::file_name)
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("Village")
-                    .to_string()
-            },
+            |save| village_name(save),
         )
     }
 
@@ -153,6 +129,123 @@ impl SaveLibrary {
     }
 }
 
+/// The save files under `root`: the first village, then the numbered ones in order.
+fn saves_in(root: &Path) -> Vec<PathBuf> {
+    let mut saves: Vec<_> = fs::read_dir(root.join("villages"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok().map(|dir| dir.path().join(CHECKPOINT)))
+        .collect();
+    saves.sort_by_key(|path| {
+        path.parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("Village "))
+            .and_then(|number| number.parse::<u64>().ok())
+            .unwrap_or(u64::MAX)
+    });
+    saves.insert(0, root.join(CHECKPOINT));
+    saves.retain(|path| played(path).is_some());
+    saves
+}
+
+/// When a village was last saved. The previous checkpoint counts too: the loader falls back to it.
+fn played(path: &Path) -> Option<SystemTime> {
+    [path.to_path_buf(), storage::previous_checkpoint(path)]
+        .iter()
+        .filter_map(|file| fs::metadata(file).ok().filter(fs::Metadata::is_file))
+        .filter_map(|file| file.modified().ok())
+        .max()
+}
+
+/// What the player knows a save by: its slot's name, or "First village" for the one outside the numbered slots.
+pub(crate) fn village_name(path: &Path) -> String {
+    let folder = path.parent();
+    if folder
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "villages")
+    {
+        folder
+            .and_then(Path::file_name)
+            .map_or_else(|| "Village".into(), |name| name.to_string_lossy().into_owned())
+    } else {
+        "First village".into()
+    }
+}
+
+/// A saved village as the start screen lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SavedVillage {
+    pub path: PathBuf,
+    pub played: SystemTime,
+}
+
+impl SavedVillage {
+    /// How far the village had come, and when it was last played. Reads the save, so only for the ones on show.
+    pub(crate) fn detail(&self) -> String {
+        let ago = ago(
+            SystemTime::now()
+                .duration_since(self.played)
+                .unwrap_or_default()
+                .as_secs(),
+        );
+        match storage::load_checkpoint(&self.path) {
+            Ok((world, _)) => format!(
+                "Day {} · {} villagers · played {ago}",
+                world.tick() / game_core::DAY + 1,
+                world.population(),
+            ),
+            Err(_) => format!("This save cannot be read · played {ago}"),
+        }
+    }
+}
+
+fn ago(seconds: u64) -> String {
+    let (count, unit) = match seconds {
+        0..60 => return "just now".into(),
+        60..3_600 => (seconds / 60, "minute"),
+        3_600..86_400 => (seconds / 3_600, "hour"),
+        _ => (seconds / 86_400, "day"),
+    };
+    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
+}
+
+fn list(root: &Path) -> Vec<SavedVillage> {
+    let mut saves: Vec<_> = saves_in(root)
+        .into_iter()
+        .filter_map(|path| played(&path).map(|played| SavedVillage { path, played }))
+        .collect();
+    saves.sort_by_key(|save| std::cmp::Reverse(save.played));
+    saves
+}
+
+/// Every saved village on this computer, the last played first.
+pub(crate) fn saved_villages() -> Vec<SavedVillage> {
+    library_root().map(|root| list(&root)).unwrap_or_default()
+}
+
+/// One saved village by its file.
+pub(crate) fn saved_village(path: &Path) -> Option<SavedVillage> {
+    Some(SavedVillage { path: path.to_path_buf(), played: played(path)? })
+}
+
+/// Opens the title screen in a new copy of the game, with this village as the one to go on with.
+pub(crate) fn spawn_title(current: Option<&Path>) -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new(executable);
+    command.arg("--play");
+    if let Some(path) = current {
+        command.arg("--save").arg(path);
+    }
+    command.spawn().map(|_| ()).map_err(|error| format!("Could not open the title screen ({error})."))
+}
+
+/// The village to go on with when the game starts without being told which.
+pub(crate) fn last_played() -> Option<PathBuf> {
+    saved_villages().into_iter().next().map(|save| save.path)
+}
+
 fn library_root() -> Result<PathBuf, String> {
     storage::default_campaign_path()
         .and_then(|path| path.parent().map(Path::to_path_buf))
@@ -166,7 +259,7 @@ fn stamp() -> u128 {
         .as_nanos()
 }
 
-fn new_slot() -> Result<PathBuf, String> {
+pub(crate) fn new_slot() -> Result<PathBuf, String> {
     let parent = library_root()?.join("villages");
     fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
     for number in 1..=100_000 {
@@ -180,12 +273,14 @@ fn new_slot() -> Result<PathBuf, String> {
     Err("The save library has no more village slots.".into())
 }
 
-fn spawn_campaign(path: &Path) -> Result<(), String> {
+/// Opens a village in a new copy of the game, straight into play: it was chosen already, so no start screen.
+pub(crate) fn spawn_campaign(path: &Path) -> Result<(), String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     std::process::Command::new(executable)
         .arg("--play")
         .arg("--save")
         .arg(path)
+        .arg("--skip-start-screen")
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Could not open the village ({error})."))
@@ -245,6 +340,44 @@ fn import_file(path: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn villages_are_listed_by_when_they_were_played() {
+        let root = std::env::temp_dir().join(format!("flanders-library-{}", stamp()));
+        let slot = |name: &str| root.join("villages").join(name).join(CHECKPOINT);
+        let write = |path: &Path, age: u64| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = File::create(path).unwrap();
+            let at = SystemTime::now() - std::time::Duration::from_secs(age);
+            file.set_modified(at).unwrap();
+        };
+        write(&root.join(CHECKPOINT), 500);
+        write(&slot("Village 2"), 20);
+        write(&slot("Village 10"), 9_000);
+        // only the previous checkpoint is left of this one, which the loader can still open
+        write(&storage::previous_checkpoint(&slot("Village 3")), 100);
+        fs::create_dir_all(root.join("villages/Village 4")).unwrap();
+        let names = |paths: Vec<PathBuf>| -> Vec<String> {
+            paths.iter().map(|path| village_name(path)).collect()
+        };
+        assert_eq!(
+            names(saves_in(&root)),
+            ["First village", "Village 2", "Village 3", "Village 10"]
+        );
+        assert_eq!(
+            names(list(&root).into_iter().map(|save| save.path).collect()),
+            ["Village 2", "Village 3", "First village", "Village 10"]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn times_read_as_words() {
+        assert_eq!(ago(5), "just now");
+        assert_eq!(ago(60), "1 minute ago");
+        assert_eq!(ago(7_300), "2 hours ago");
+        assert_eq!(ago(200_000), "2 days ago");
+    }
 
     #[test]
     fn backup_contains_the_complete_village_and_neighbours() {

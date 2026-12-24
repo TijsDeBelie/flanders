@@ -1,0 +1,574 @@
+//! Lighter shapes for buildings that stand far off.
+//!
+//! The building kit is made of beams, stones and boards with bevelled edges: fine up close, but at a hundred metres a
+//! bevel is a fraction of a pixel and still costs as much as a wall. For every building part in use two lighter meshes
+//! are made in the background, in which the corners of one piece that lie within a hand's breadth are one corner, except
+//! for those on opposite sides of a thin board. What is left keeps its own normals and texture coordinates, so the look
+//! stays.
+
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
+};
+
+use crate::{
+    building_surfaces::{BuildingMaterial, BuildingShell},
+    graphics::Quality,
+    scene::Graphics,
+};
+
+/// The distance from which each lighter mesh is used, and how close two corners are to become one, both in metres. At
+/// 70 metres a pixel of a full-size window covers about 6 centimetres, and a corner moves by a part of this distance.
+const LEVELS: [(f32, f32); 2] = [(70.0, 0.07), (125.0, 0.12)];
+/// So a part does not change to and fro at the boundary.
+const SLACK: f32 = 5.0;
+const PER_TASK: usize = 24;
+const TASKS: usize = 4;
+/// Anything lighter than this is not worth a second mesh.
+const LEAST: usize = 60;
+
+pub(crate) struct BuildingLodPlugin;
+
+impl Plugin for BuildingLodPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Shapes>()
+            .add_systems(PostUpdate, (adopt, make, choose).chain().before(bevy::camera::visibility::VisibilitySystems::CalculateBounds));
+    }
+}
+
+/// The mesh a building part has up close, and which of its shapes it shows now.
+#[derive(Component)]
+struct Part {
+    full: Handle<Mesh>,
+    level: usize,
+}
+
+type Lighter = [Option<Handle<Mesh>>; LEVELS.len()];
+type Made = Vec<(AssetId<Mesh>, [Option<Mesh>; LEVELS.len()])>;
+
+#[derive(Resource, Default)]
+struct Shapes {
+    ready: HashMap<AssetId<Mesh>, Lighter>,
+    asked: HashSet<AssetId<Mesh>>,
+    waiting: Vec<Handle<Mesh>>,
+    tasks: Vec<Task<Made>>,
+}
+
+fn adopt(
+    mut commands: Commands,
+    mut shapes: ResMut<Shapes>,
+    added: Query<(Entity, &Mesh3d), Added<MeshMaterial3d<BuildingMaterial>>>,
+    parents: Query<&ChildOf>,
+    buildings: Query<(), With<BuildingShell>>,
+) {
+    for (entity, mesh) in &added {
+        if !parents
+            .iter_ancestors(entity)
+            .any(|parent| buildings.contains(parent))
+        {
+            continue;
+        }
+        commands.entity(entity).insert(Part {
+            full: mesh.0.clone(),
+            level: 0,
+        });
+        if shapes.asked.insert(mesh.id()) {
+            shapes.waiting.push(mesh.0.clone());
+        }
+    }
+}
+
+fn make(quality: Res<Quality>, mut shapes: ResMut<Shapes>, mut meshes: ResMut<Assets<Mesh>>) {
+    if shapes.tasks.is_empty() && (shapes.waiting.is_empty() || !used(*quality)) {
+        return;
+    }
+    let mut made = Vec::new();
+    shapes.tasks.retain_mut(|task| match block_on(poll_once(task)) {
+        Some(all) => {
+            made.extend(all);
+            false
+        }
+        None => true,
+    });
+    for (id, lighter) in made {
+        let lighter = lighter.map(|mesh| mesh.map(|mesh| meshes.add(mesh)));
+        shapes.ready.insert(id, lighter);
+    }
+    while shapes.tasks.len() < TASKS && !shapes.waiting.is_empty() {
+        let rest = shapes.waiting.len().saturating_sub(PER_TASK);
+        let batch = shapes
+            .waiting
+            .split_off(rest)
+            .into_iter()
+            .filter_map(|handle| Some((handle.id(), Source::of(meshes.get(&handle)?)?)))
+            .collect::<Vec<_>>();
+        if batch.is_empty() {
+            continue;
+        }
+        shapes.tasks.push(AsyncComputeTaskPool::get().spawn(async move {
+            batch
+                .into_iter()
+                .map(|(id, source)| (id, source.lighter()))
+                .collect()
+        }));
+    }
+}
+
+/// Low has the browser's models, which have lighter versions of their own, and Ultra keeps every detail.
+fn used(quality: Quality) -> bool {
+    matches!(quality, Quality::Medium | Quality::High)
+}
+
+fn level(quality: Quality, distance: f32, now: usize) -> usize {
+    if !used(quality) {
+        return 0;
+    }
+    let reach = if quality == Quality::High { 1.6 } else { 1.0 };
+    LEVELS
+        .iter()
+        .enumerate()
+        .take_while(|(at, (from, _))| {
+            let slack = if now > *at { -SLACK } else { SLACK };
+            distance > from * reach + slack
+        })
+        .count()
+}
+
+fn choose(
+    quality: Res<Quality>,
+    graphics: Res<Graphics>,
+    shapes: Res<Shapes>,
+    camera: Query<&GlobalTransform, With<Camera3d>>,
+    mut parts: Query<(&GlobalTransform, &mut Part, &mut Mesh3d)>,
+    mut previous: Local<Option<Vec3>>,
+) {
+    let Ok(eye) = camera.single().map(GlobalTransform::translation) else {
+        return;
+    };
+    let still = previous.is_some_and(|before| before.distance_squared(eye) < 9.0);
+    // New parts and new shapes both change `Shapes`.
+    if still && !quality.is_changed() && !shapes.is_changed() {
+        return;
+    }
+    *previous = Some(eye);
+    for (at, mut part, mut mesh) in &mut parts {
+        let Some(lighter) = shapes.ready.get(&part.full.id()) else {
+            continue;
+        };
+        let wanted = if graphics.full_building_detail {
+            0
+        } else {
+            level(*quality, at.translation().distance(eye), part.level)
+        };
+        if wanted == part.level {
+            continue;
+        }
+        // Something else changed the mesh meanwhile: leave it alone.
+        let shown = part.level.checked_sub(1).map_or(Some(&part.full), |at| lighter[at].as_ref());
+        if shown.is_some_and(|shown| *shown != mesh.0) && mesh.0 != part.full {
+            continue;
+        }
+        part.level = wanted;
+        // Without a mesh for this level the one before it serves.
+        let next = lighter[..wanted]
+            .iter()
+            .rev()
+            .find_map(Option::as_ref)
+            .unwrap_or(&part.full);
+        if mesh.0 != *next {
+            mesh.0 = next.clone();
+        }
+    }
+}
+
+/// What a lighter mesh is made from.
+struct Source {
+    positions: Vec<Vec3>,
+    normals: Vec<Vec3>,
+    triangles: Vec<[u32; 3]>,
+    mesh: Mesh,
+}
+
+impl Source {
+    fn of(mesh: &Mesh) -> Option<Self> {
+        let floats = |name| {
+            mesh.try_attribute(name)
+                .ok()?
+                .as_float3()
+                .map(|all| all.iter().copied().map(Vec3::from_array).collect::<Vec<_>>())
+        };
+        if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
+            return None;
+        }
+        let triangles = mesh
+            .try_indices()
+            .ok()?
+            .iter()
+            .map(|index| index as u32)
+            .collect::<Vec<_>>()
+            .as_chunks::<3>()
+            .0
+            .to_vec();
+        if triangles.len() < LEAST {
+            return None;
+        }
+        Some(Self {
+            positions: floats(Mesh::ATTRIBUTE_POSITION)?,
+            normals: floats(Mesh::ATTRIBUTE_NORMAL)?,
+            triangles,
+            mesh: mesh.clone(),
+        })
+    }
+
+    fn lighter(&self) -> [Option<Mesh>; LEVELS.len()] {
+        let (spot, pieces) = self.pieces();
+        let mut before = self.triangles.len();
+        LEVELS.map(|(_, reach)| {
+            let (corners, triangles) = self.merged(&spot, &pieces, reach);
+            // Only where it pays.
+            if triangles.is_empty() || triangles.len() * 10 > before * 9 {
+                return None;
+            }
+            before = triangles.len();
+            self.build(&corners, triangles)
+        })
+    }
+
+    /// For each vertex the number of its place, as one corner has a vertex for each of its sides, and the places of each
+    /// separate piece.
+    fn pieces(&self) -> (Vec<usize>, Vec<Vec<usize>>) {
+        let mut known = HashMap::new();
+        let spot = self
+            .positions
+            .iter()
+            .map(|at| {
+                let next = known.len();
+                *known.entry((*at * 5000.0).round().as_ivec3()).or_insert(next)
+            })
+            .collect::<Vec<_>>();
+        let mut up: Vec<usize> = (0..known.len()).collect();
+        fn root(up: &mut [usize], mut at: usize) -> usize {
+            while up[at] != at {
+                up[at] = up[up[at]];
+                at = up[at];
+            }
+            at
+        }
+        for [a, b, c] in &self.triangles {
+            let first = root(&mut up, spot[*a as usize]);
+            for other in [b, c] {
+                let other = root(&mut up, spot[*other as usize]);
+                up[other] = first;
+            }
+        }
+        let mut pieces: HashMap<usize, Vec<usize>> = HashMap::new();
+        for at in 0..up.len() {
+            pieces.entry(root(&mut up, at)).or_default().push(at);
+        }
+        (spot, pieces.into_values().collect())
+    }
+
+    /// The new place of every vertex, and the triangles that are still triangles.
+    fn merged(&self, spot: &[usize], pieces: &[Vec<usize>], reach: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        let count = pieces.iter().map(Vec::len).sum();
+        let mut places = vec![Vec3::ZERO; count];
+        // The sides that meet there.
+        let mut sides: Vec<Vec<Vec3>> = vec![Vec::new(); count];
+        for ((vertex, at), normal) in spot.iter().zip(&self.positions).zip(&self.normals) {
+            places[*vertex] = *at;
+            if !sides[*vertex].iter().any(|side| side.dot(*normal) > 0.99) {
+                sides[*vertex].push(*normal);
+            }
+        }
+        let mut corner = vec![usize::MAX; count];
+        let mut moved = places.clone();
+        for piece in pieces {
+            let middle = piece.iter().map(|at| places[*at]).sum::<Vec3>() / piece.len() as f32;
+            // From the outside in, so a piece keeps its size.
+            let mut order = piece.clone();
+            order.sort_by(|a, b| {
+                let far = |at: usize| places[at].distance_squared(middle);
+                far(*b).total_cmp(&far(*a)).then(a.cmp(b))
+            });
+            for at in 0..order.len() {
+                let first = order[at];
+                if corner[first] != usize::MAX {
+                    continue;
+                }
+                let (mut sum, mut near) = (Vec3::ZERO, 0.0);
+                let mut met: Vec<Vec3> = Vec::new();
+                for other in &order[at..] {
+                    if corner[*other] == usize::MAX
+                        && places[*other].distance_squared(places[first]) < reach * reach
+                        // The top of a slab must not sink to its foot.
+                        && !sides[*other].iter().any(|side| met.iter().any(|met| met.dot(*side) < -0.5))
+                    {
+                        corner[*other] = first;
+                        met.extend(&sides[*other]);
+                        sum += places[*other];
+                        near += 1.0;
+                    }
+                }
+                moved[first] = sum / near;
+            }
+        }
+        let mut seen = HashSet::new();
+        let triangles = self
+            .triangles
+            .iter()
+            .copied()
+            .filter(|triangle| {
+                let [a, b, c] = triangle.map(|vertex| corner[spot[vertex as usize]]);
+                if a == b || b == c || a == c {
+                    return false;
+                }
+                // The same triangle again, whichever corner it starts with; its back is another.
+                let least = a.min(b).min(c);
+                seen.insert(if a == least {
+                    [a, b, c]
+                } else if b == least {
+                    [b, c, a]
+                } else {
+                    [c, a, b]
+                })
+            })
+            .collect();
+        let corners = spot.iter().map(|at| moved[corner[*at]]).collect();
+        (corners, triangles)
+    }
+
+    /// Only the vertices still in use, one for all that are the same to the eye.
+    fn build(&self, corners: &[Vec3], mut triangles: Vec<[u32; 3]>) -> Option<Mesh> {
+        let shade = self
+            .mesh
+            .try_attribute(Mesh::ATTRIBUTE_UV_0)
+            .ok()
+            .and_then(|uv| match uv {
+                VertexAttributeValues::Float32x2(uv) => Some(uv),
+                _ => None,
+            });
+        let mut kept: Vec<usize> = Vec::new();
+        let mut at_corner: HashMap<[u32; 3], Vec<u32>> = HashMap::new();
+        for vertex in triangles.iter_mut().flatten() {
+            let old = *vertex as usize;
+            let same = at_corner.entry(corners[old].to_array().map(f32::to_bits)).or_default();
+            let found = same.iter().copied().find(|new| {
+                let other = kept[*new as usize];
+                self.normals[old].dot(self.normals[other]) > 0.97
+                    && shade.is_none_or(|uv| Vec2::from(uv[old]).distance_squared(Vec2::from(uv[other])) < 0.01)
+            });
+            *vertex = found.unwrap_or_else(|| {
+                kept.push(old);
+                same.push(kept.len() as u32 - 1);
+                kept.len() as u32 - 1
+            });
+        }
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+        for (attribute, values) in self.mesh.try_attributes().ok()? {
+            let values = if attribute.id == Mesh::ATTRIBUTE_POSITION.id {
+                VertexAttributeValues::Float32x3(kept.iter().map(|at| corners[*at].to_array()).collect())
+            } else {
+                picked(values, &kept)?
+            };
+            mesh.insert_attribute(*attribute, values);
+        }
+        let flat = triangles.into_flattened();
+        mesh.insert_indices(if kept.len() <= usize::from(u16::MAX) {
+            Indices::U16(flat.into_iter().map(|index| index as u16).collect())
+        } else {
+            Indices::U32(flat)
+        });
+        Some(mesh)
+    }
+}
+
+fn picked(values: &VertexAttributeValues, kept: &[usize]) -> Option<VertexAttributeValues> {
+    fn pick<T: Copy>(all: &[T], kept: &[usize]) -> Vec<T> {
+        kept.iter().map(|at| all[*at]).collect()
+    }
+    use VertexAttributeValues::{Float32x2, Float32x3, Float32x4, Unorm8x4, Unorm16x4};
+    Some(match values {
+        Float32x2(all) => Float32x2(pick(all, kept)),
+        Float32x3(all) => Float32x3(pick(all, kept)),
+        Float32x4(all) => Float32x4(pick(all, kept)),
+        Unorm8x4(all) => Unorm8x4(pick(all, kept)),
+        Unorm16x4(all) => Unorm16x4(pick(all, kept)),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A box with every edge cut off, flat shaded.
+    fn beam(half: Vec3, bevel: f32, at: Vec3) -> Vec<[Vec3; 3]> {
+        let mut faces: Vec<Vec<Vec3>> = Vec::new();
+        for axis in 0..3 {
+            for side in [-1.0, 1.0] {
+                let corner = |u: f32, v: f32| {
+                    let mut p = Vec3::ZERO;
+                    p[axis] = half[axis] * side;
+                    p[(axis + 1) % 3] = (half[(axis + 1) % 3] - bevel) * u;
+                    p[(axis + 2) % 3] = (half[(axis + 2) % 3] - bevel) * v;
+                    p
+                };
+                let mut face = vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
+                if side < 0.0 {
+                    face.reverse();
+                }
+                faces.push(face);
+            }
+        }
+        // The strips along the twelve edges and the eight cut corners.
+        let point = |signs: Vec3, axis: usize| {
+            let mut p = signs * (half - bevel);
+            p[axis] = signs[axis] * half[axis];
+            p
+        };
+        for axis in 0..3 {
+            let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
+            for (sb, sc) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                let mut low = Vec3::ZERO;
+                (low[axis], low[b], low[c]) = (-1.0, sb, sc);
+                let mut high = low;
+                high[axis] = 1.0;
+                let mut strip = vec![point(low, b), point(high, b), point(high, c), point(low, c)];
+                if (strip[1] - strip[0]).cross(strip[2] - strip[0]).dot(low + high) < 0.0 {
+                    strip.reverse();
+                }
+                faces.push(strip);
+            }
+        }
+        for signs in 0..8 {
+            let signs = Vec3::new(
+                if signs & 1 == 0 { -1.0 } else { 1.0 },
+                if signs & 2 == 0 { -1.0 } else { 1.0 },
+                if signs & 4 == 0 { -1.0 } else { 1.0 },
+            );
+            let mut cut = vec![point(signs, 0), point(signs, 1), point(signs, 2)];
+            if (cut[1] - cut[0]).cross(cut[2] - cut[0]).dot(signs) < 0.0 {
+                cut.reverse();
+            }
+            faces.push(cut);
+        }
+        faces
+            .iter()
+            .flat_map(|face| (1..face.len() - 1).map(|i| [face[0] + at, face[i] + at, face[i + 1] + at]))
+            .collect()
+    }
+
+    fn mesh(triangles: &[[Vec3; 3]]) -> Mesh {
+        let normals = triangles
+            .iter()
+            .flat_map(|[a, b, c]| [(b - a).cross(c - a).normalize().to_array(); 3])
+            .collect::<Vec<_>>();
+        let count = triangles.len() as u32 * 3;
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                triangles.iter().flatten().map(|at| at.to_array()).collect::<Vec<_>>(),
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0_f32, 0.0]; count as usize])
+            .with_inserted_indices(Indices::U32((0..count).collect()))
+    }
+
+    #[test]
+    fn a_bevelled_beam_becomes_a_plain_box() {
+        // Two beams that nearly touch: they stay two.
+        let half = Vec3::new(1.0, 0.15, 0.15);
+        let mut all = beam(half, 0.02, Vec3::ZERO);
+        all.extend(beam(half, 0.02, Vec3::Y * 0.31));
+        assert_eq!(all.len(), 88);
+        let source = Source::of(&mesh(&all)).unwrap();
+        let light = source.lighter()[0].take().unwrap();
+        assert_eq!(light.indices().unwrap().len(), 2 * 12 * 3);
+        assert_eq!(light.count_vertices(), 2 * 24);
+        let positions = light.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+        let normals = light.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap().as_float3().unwrap();
+        let indices = light.indices().unwrap().iter().collect::<Vec<_>>();
+        for [a, b, c] in indices.as_chunks::<3>().0 {
+            let [p, q, r] = [a, b, c].map(|at| Vec3::from(positions[*at]));
+            let flat = (q - p).cross(r - p).normalize();
+            assert!(flat.dot(Vec3::from(normals[*a])) > 0.99);
+        }
+        let low = positions.iter().map(|at| Vec3::from(*at)).reduce(Vec3::min).unwrap();
+        assert!(low.distance(-half) < 0.03);
+    }
+
+    #[test]
+    fn a_thin_slab_keeps_its_height() {
+        let half = Vec3::new(2.0, 0.03, 1.0);
+        let all = beam(half, 0.005, Vec3::ZERO).repeat(2);
+        let source = Source::of(&mesh(&all)).unwrap();
+        for light in source.lighter().into_iter().flatten() {
+            let positions = light.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+            let top = positions.iter().map(|at| at[1]).fold(f32::MIN, f32::max);
+            assert!(top > 0.02, "{top}");
+            assert!(light.indices().unwrap().len() < all.len() * 3 / 2);
+        }
+    }
+
+    #[test]
+    fn a_part_far_off_gets_its_lighter_mesh_and_back() {
+        AsyncComputeTaskPool::get_or_init(Default::default);
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<BuildingMaterial>()
+            .insert_resource(Quality::Medium)
+            .insert_resource(Graphics {
+                full_building_detail: false,
+                software: false,
+            })
+            .init_resource::<Shapes>()
+            .add_systems(Update, (adopt, make, choose).chain());
+        let full = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(mesh(&beam(Vec3::splat(0.5), 0.02, Vec3::ZERO).repeat(2)));
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), GlobalTransform::from_xyz(0.0, 0.0, 300.0)))
+            .id();
+        let house = app.world_mut().spawn(BuildingShell::at(Vec2::ZERO)).id();
+        let part = app
+            .world_mut()
+            .spawn((
+                Mesh3d(full.clone()),
+                MeshMaterial3d::<BuildingMaterial>::default(),
+                GlobalTransform::default(),
+                ChildOf(house),
+            ))
+            .id();
+        let shown = |app: &App| app.world().get::<Mesh3d>(part).unwrap().0.clone();
+        for _ in 0..500 {
+            app.update();
+            if shown(&app) != full {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_ne!(shown(&app), full);
+        *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() = GlobalTransform::from_xyz(0.0, 0.0, 20.0);
+        app.update();
+        assert_eq!(shown(&app), full);
+    }
+
+    #[test]
+    fn further_off_is_lighter_and_does_not_flicker() {
+        assert_eq!(level(Quality::Medium, 30.0, 0), 0);
+        assert_eq!(level(Quality::Medium, 100.0, 0), 1);
+        assert_eq!(level(Quality::Medium, 300.0, 0), 2);
+        for (now, distance) in [(0, 71.0), (1, 69.0), (1, 126.0), (2, 124.0)] {
+            assert_eq!(level(Quality::Medium, distance, now), now);
+        }
+        assert_eq!(level(Quality::High, 100.0, 0), 0);
+        assert_eq!(level(Quality::Ultra, 300.0, 0), 0);
+        assert_eq!(level(Quality::Low, 300.0, 0), 0);
+    }
+}

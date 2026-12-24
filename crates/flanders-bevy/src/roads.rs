@@ -19,7 +19,7 @@ use game_core::World;
 use crate::{
     scene::WorldScene,
     session::Session,
-    terrain::{Ground, RADIUS},
+    terrain::{Ground, REACH},
 };
 
 const HALF: f32 = 1.3;
@@ -120,7 +120,7 @@ fn parse(flat: &[f32], origin: Vec2) -> Vec<Line> {
         if points.len() >= 2
             && points
                 .iter()
-                .any(|point| point.abs().max_element() < RADIUS + 4.0)
+                .any(|point| point.abs().max_element() < REACH)
         {
             lines.push(Line {
                 kind: *kind as u8,
@@ -215,9 +215,9 @@ struct MeshBuilder {
 }
 
 fn road_height(ground: &Ground, at: Vec2) -> Option<f32> {
-    let height = ground.height(at)?;
-    let dx = (ground.height(at + Vec2::X * 0.8).unwrap_or(height) - height).abs();
-    let dz = (ground.height(at + Vec2::Y * 0.8).unwrap_or(height) - height).abs();
+    let height = ground.height_afar(at)?;
+    let dx = (ground.height_afar(at + Vec2::X * 0.8).unwrap_or(height) - height).abs();
+    let dz = (ground.height_afar(at + Vec2::Y * 0.8).unwrap_or(height) - height).abs();
     Some(height + 0.09 + (dx.max(dz) * 0.25).min(0.14))
 }
 

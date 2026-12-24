@@ -108,6 +108,8 @@ pub(crate) enum Pose {
     Walk,
     Work,
     Fight,
+    /// Seated, as the soldiers in a boat.
+    Sit,
 }
 
 /// One person to show this frame, in scene coordinates.
@@ -750,7 +752,7 @@ fn rig(d: &Draw) -> Rig {
         )
     });
 
-    let hip = 0.8;
+    let hip = if d.pose == Pose::Sit { 0.38 } else { 0.8 };
     let pelvis = joint(0.0, hip + bob, 0.0, 0.0, 0.0, -twist * 0.6);
     let torso = joint(0.0, hip + bob + idle * 0.012, 0.0, lean, twist, 0.0);
     let head = joint(
@@ -774,6 +776,8 @@ fn rig(d: &Draw) -> Rig {
     let knee = (0.45 + 0.22 * speed).clamp(0.4, 1.5);
     let (fl, fr, kl, kr) = if mounted {
         (1.15, 1.15, 1.25, 1.25)
+    } else if d.pose == Pose::Sit {
+        (FRAC_PI_2, FRAC_PI_2, FRAC_PI_2, FRAC_PI_2)
     } else if walk {
         (
             stride * s,
@@ -842,6 +846,12 @@ fn rig(d: &Draw) -> Rig {
             }
             ul = 0.8;
             el = -0.8;
+        }
+        Pose::Sit => {
+            ur = 0.65 + 0.14 * (phase * 2.0).sin();
+            ul = ur;
+            er = -0.85;
+            el = -0.85;
         }
         Pose::Walk => {}
     }
@@ -1029,6 +1039,7 @@ fn pose(
         Res<crate::renderer_options::RendererOptions>,
         Res<crate::atmosphere::SceneMotion>,
     ),
+    (prefs, roster): (Res<crate::settings::Prefs>, Res<crate::villagers::Roster>),
     camera: Option<Single<&GlobalTransform, With<Camera3d>>>,
     mut players: Query<&mut AnimationPlayer>,
     mut motion_materials: ResMut<Assets<MotionMaterial>>,
@@ -1037,8 +1048,14 @@ fn pose(
     let Some(mut parts) = parts else {
         return;
     };
+    // The browser hides everybody too, but never the one the camera goes along with.
+    let people = if prefs.figures || roster.following().is_some() {
+        &crowd.people[..]
+    } else {
+        &[]
+    };
     // grow the pool (new figures are posed from the next frame on)
-    while pool.len() < crowd.people.len() {
+    while pool.len() < people.len() {
         let figure = spawn_figure(&mut commands, &parts);
         pool.push(figure);
     }
@@ -1046,7 +1063,7 @@ fn pose(
         let Ok(mut figure) = figures.get_mut(entity) else {
             continue;
         };
-        let Some(draw) = crowd.people.get(index) else {
+        let Some(draw) = people.get(index) else {
             if let Ok(mut v) = visibility.get_mut(entity) {
                 v.set_if_neq(Visibility::Hidden);
             }
@@ -1239,7 +1256,7 @@ fn pose(
             && let Some(atlas) = &art.motion
         {
             let clip = match draw.pose {
-                Pose::Idle => 0,
+                Pose::Idle | Pose::Sit => 0,
                 Pose::Walk if tool::carried(draw.look.tool) => 3,
                 Pose::Walk if draw.speed > 3.6 => 2,
                 Pose::Walk => 1,
@@ -1735,13 +1752,47 @@ impl Geo {
         self
     }
 
-    /// The mesh, with tangents for the normal maps.
+    /// Flat faces: every triangle gets its own corners and one normal.
+    pub(crate) fn faceted(self) -> Self {
+        let mut g = Geo::default();
+        for corners in self.indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(self.positions[corners[k] as usize]));
+            let normal = (b - a).cross(c - a).normalize_or(Vec3::Y).to_array();
+            for &corner in corners {
+                g.indices.push(g.positions.len() as u32);
+                g.positions.push(self.positions[corner as usize]);
+                g.normals.push(normal);
+                g.uvs.push(self.uvs[corner as usize]);
+                g.colours.push(self.colours[corner as usize]);
+            }
+        }
+        g
+    }
+
+    /// Loose triangles in one colour, three corners each.
+    pub(crate) fn triangles(corners: &[[Vec3; 3]], hex: u32) -> Self {
+        let mut g = Geo::default();
+        for triangle in corners {
+            let [a, b, c] = *triangle;
+            let normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
+            for corner in triangle {
+                g.indices.push(g.positions.len() as u32);
+                g.positions.push(corner.to_array());
+                g.normals.push(normal.to_array());
+                g.uvs.push([corner.x, -corner.y]);
+                g.colours.push(linear(hex));
+            }
+        }
+        g
+    }
+
     /// The raw vertices, normals and triangles (for meshes rebuilt every frame from many
     /// copies of one part, as travellers.rs does).
     pub(crate) fn raw(&self) -> (&[[f32; 3]], &[[f32; 3]], &[[f32; 4]], &[u32]) {
         (&self.positions, &self.normals, &self.colours, &self.indices)
     }
 
+    /// The mesh, with tangents for the normal maps.
     pub(crate) fn mesh(self) -> Mesh {
         let mesh = Mesh::new(
             PrimitiveTopology::TriangleList,

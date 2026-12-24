@@ -188,6 +188,7 @@ fn spawn(
 
 #[allow(clippy::type_complexity)]
 fn fly(
+    prefs: Res<crate::settings::Prefs>,
     time: Res<crate::simclock::SimClock>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
@@ -215,7 +216,7 @@ fn fly(
     let centre = orbit.centre().xz();
     let night = atmosphere::sun_at(atmosphere::day_phase(session.world().tick(), 0.0)).night;
     // the birds roost after dusk
-    if night >= 0.5 {
+    if night >= 0.5 || !prefs.figures {
         for (_, _, mut visibility, ..) in &mut birds {
             *visibility = Visibility::Hidden;
         }

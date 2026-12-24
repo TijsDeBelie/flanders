@@ -7,7 +7,8 @@ use super::{ACTIVE, Action, BUTTON, PAPER_INK, button};
 use crate::{help::HelpState, session::Session, storage::replace_snapshot};
 
 const CHAPTERS: [&str; 5] = ["manor", "crown", "homage", "fiefs", "siege"];
-const CROWN_CHAPTER: usize = 1;
+pub(super) const MANOR_CHAPTER: usize = 0;
+pub(super) const CROWN_CHAPTER: usize = 1;
 pub(super) const SIEGE_CHAPTER: usize = 4;
 
 #[derive(Clone, Copy)]
@@ -66,7 +67,8 @@ pub(super) struct Guide {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Decree {
-    Demesne,
+    /// The villeins' week-work in steps of a quarter, 0 to 3.
+    Demesne(u8),
     Dues(u8),
     Harvest,
     Manumission,
@@ -77,7 +79,7 @@ pub(crate) enum Decree {
 impl Decree {
     fn chapter(self) -> usize {
         match self {
-            Self::Demesne | Self::Dues(_) | Self::Harvest | Self::Manumission => 0,
+            Self::Demesne(_) | Self::Dues(_) | Self::Harvest | Self::Manumission => 0,
             Self::Licence => CROWN_CHAPTER,
             Self::Truce => 3,
         }
@@ -85,10 +87,7 @@ impl Decree {
 
     pub(crate) fn apply(self, world: &mut game_core::World) -> &'static str {
         let result = match self {
-            Self::Demesne => {
-                let current = world.manor_flat()[3];
-                world.realm_act(6, (current + 1) % 4)
-            }
+            Self::Demesne(step) => world.realm_act(6, i32::from(step)),
             Self::Dues(mask) => world.realm_act(7, world.manor_flat()[4] ^ i32::from(mask)),
             Self::Harvest => world.realm_act(8, 1),
             Self::Manumission => world.realm_act(9, 0),
@@ -102,7 +101,7 @@ impl Decree {
             }
         };
         match (self, result) {
-            (Self::Demesne, 0) => "Demesne updated",
+            (Self::Demesne(_), 0) => "Demesne updated",
             (Self::Dues(_), 0) => "Manorial dues updated",
             (Self::Harvest, 0) => "Boon-work called",
             (Self::Harvest, -4) => "Available during harvest when no boon-work is active",
@@ -182,16 +181,38 @@ impl Guide {
         }
     }
 
+    /// Sends a bailiff to a neighbour for the runaway villeins there.
+    pub(super) fn bailiff(&mut self, session: &mut Session, neighbour: usize) {
+        if self.unlocked(0, session.world().tick()) {
+            self.notice = session
+                .send_errand(neighbour, crate::campaign::Errand::Reclaim)
+                .unwrap_or_else(|refusal| refusal);
+        }
+    }
+
     pub(super) fn bishop(&mut self, session: &mut Session, action: u8) {
         if self.unlocked(3, session.world().tick()) {
             self.notice = session.bishop_act(action).into();
         }
     }
 
-    pub(super) fn fief(&mut self, session: &mut Session, action: u8, site: u32) {
-        if self.unlocked(3, session.world().tick()) {
+    /// Is the Crown's chapter on the page, and may its carts go yet?
+    pub(super) fn shows_crown_market(&self, session: &Session) -> bool {
+        self.chapter == CROWN_CHAPTER
+            && !session.is_replay()
+            && self.unlocked(CROWN_CHAPTER, session.world().tick())
+    }
+
+    pub(super) fn fiefs_open(&self, session: &Session) -> bool {
+        self.unlocked(3, session.world().tick())
+    }
+
+    /// Builds or grants a holding; what came of it.
+    pub(super) fn fief(&mut self, session: &mut Session, action: u8, site: u32) -> &str {
+        if self.fiefs_open(session) {
             self.notice = session.fief_act(action, site).into();
         }
+        &self.notice
     }
 
     pub(super) fn next_holding(&mut self, world: &game_core::World) {
@@ -298,16 +319,8 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
             ));
             for (chapter, decrees) in [
                 (
-                    0,
-                    &[
-                        (Decree::Demesne, "Cycle demesne"),
-                        (Decree::Harvest, "Call boon-work"),
-                        (Decree::Manumission, "Free villeins"),
-                    ][..],
-                ),
-                (
                     CROWN_CHAPTER,
-                    &[(Decree::Licence, "Buy licence to crenellate")],
+                    &[(Decree::Licence, "Buy licence to crenellate")][..],
                 ),
                 (3, &[(Decree::Truce, "Toggle Sunday truce")]),
                 (SIEGE_CHAPTER, &[][..]),
@@ -343,6 +356,15 @@ pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
                         }
                     });
             }
+            panel.spawn((
+                super::crown_market::CrownMarket,
+                Node {
+                    display: Display::None,
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(7.0),
+                    ..default()
+                },
+            ));
             panel
                 .spawn((
                     SiegeChoice,
@@ -417,7 +439,7 @@ fn holding_sites(world: &game_core::World) -> Vec<[f32; 4]> {
         .collect()
 }
 
-fn domain_text(parent: &mut ChildSpawnerCommands, text: impl Into<String>) {
+pub(super) fn domain_text(parent: &mut ChildSpawnerCommands, text: impl Into<String>) {
     parent.spawn((
         Text::new(text.into()),
         TextFont::from_font_size(15.0),
@@ -456,13 +478,7 @@ pub(super) fn update_domain(
             ..default()
         };
         if chapter == 0 {
-            let dues = world.manor_flat()[4] as u8;
-            panel.spawn(group).with_children(|row| {
-                for (mask, name) in [(1, "Birth dues"), (2, "Death dues"), (4, "Mill fees"), (8, "Oven fees")] {
-                    let state = if dues & mask != 0 { "On" } else { "Off" };
-                    button(row, format!("{name} · {state}"), Action::Decree(Decree::Dues(mask)));
-                }
-            });
+            super::manor_page::orders(panel, &session);
             return;
         }
         let bishop = world.bishop_flat();
@@ -648,16 +664,7 @@ pub(super) fn update(
             format!("{} opens on Day {}", lesson.title, lesson.day)
         } else {
             let overview = match guide.chapter {
-                0 => {
-                    let manor = world.manor_flat();
-                    format!(
-                        "{} villeins | {} free tenants | {}% demesne\nGrievances {}",
-                        manor[1],
-                        manor[2],
-                        manor[3] * 25,
-                        manor[10]
-                    )
-                }
+                0 => super::manor_page::text(world),
                 CROWN_CHAPTER => {
                     let crown = world.crown_flat();
                     let licence = if crown[8] != 0 {
