@@ -64,7 +64,9 @@ pub fn settle_output() -> Option<PathBuf> {
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
     const STD_OUTPUT_HANDLE: u32 = -11_i32 as u32;
     const STD_ERROR_HANDLE: u32 = -12_i32 as u32;
+    const FILE_TYPE_DISK: u32 = 1;
     const FILE_TYPE_CHAR: u32 = 2;
+    const FILE_TYPE_PIPE: u32 = 3;
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn AttachConsole(process: u32) -> i32;
@@ -90,7 +92,17 @@ pub fn settle_output() -> Option<PathBuf> {
     };
     // SAFETY: plain calls on this process's own handles, before any other thread is started. A handle that is put in
     // place is never closed.
-    let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0;
+    let attached = unsafe {
+        let given = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| (which, GetStdHandle(which)));
+        let attached = AttachConsole(ATTACH_PARENT_PROCESS) != 0;
+        // That puts the terminal in the place of a file or program the output was sent to.
+        for (which, handle) in given {
+            if matches!(GetFileType(handle), FILE_TYPE_DISK | FILE_TYPE_PIPE) {
+                SetStdHandle(which, handle);
+            }
+        }
+        attached
+    };
     let missing: Vec<u32> = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].into_iter().filter(|&which| !works(which)).collect();
     if missing.is_empty() {
         return None;
