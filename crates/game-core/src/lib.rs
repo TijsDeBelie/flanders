@@ -795,6 +795,11 @@ impl World {
         if self.buildings.iter().any(|b| b.kind as usize >= DEFS.len() || b.tier > max_tier(b.kind) || !fin(b.x) || !fin(b.y) || !fin(b.hp) || !fin(b.burning) || !fin(b.pad_h)
             || (DEFS[b.size_kind() as usize].req == 1 && b.aux >= self.deposits.len() as i32)) { return false; }
         if self.ruins.iter().any(|r| r.iter().any(|v| !v.is_finite()) || r[3] < 0.0 || r[3].fract() != 0.0 || r[3] as u8 >= SITE || r[4] < 0.0 || r[4] > max_tier(r[3] as u8) as f32) { return false; }
+        // the bridges and marching armies: walking over a line of a million kilometres, a metre at a time, would hang the game (well past the map's edge, so that no real village is refused)
+        let on_map = |x: f32, y: f32| fin(x) && fin(y) && x.abs() <= MAP_LIMIT * 2.0 && y.abs() <= MAP_LIMIT * 2.0;
+        if self.bridges.iter().any(|b| !on_map(b[0], b[1]) || !on_map(b[2], b[3])) { return false; }
+        if self.dets.iter().any(|d| !on_map(d.x, d.y) || !on_map(d.sx, d.sy) || d.path.iter().any(|w| !on_map(w.x, w.y))
+            || d.grp.iter().any(|g| !on_map(g.x, g.y) || g.path.iter().any(|w| !on_map(w.x, w.y)))) { return false; }
         self.widen_fog();
         if self.explored.len() != (FOG_NX * FOG_NY) as usize { return false; }
         let places = terrain::neutrals(self.seed).len();

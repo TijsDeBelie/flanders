@@ -6,7 +6,7 @@ export interface SpanRec { cx: number; cz: number; ang: number; length: number; 
 /** Where a bridge goes that was ordered along the line (ax, az) to (bx, bz): it runs from the first dry ground before the water to the first dry ground after it, in the direction of
  *  the line. `ground` is the height of the land (the bed under water), `water` that of the water there (0 for the sea; a river inland lies higher). With `frac` < 1 the bridge is part built, growing from the near bank. */
 export function spanAcross(ax: number, az: number, bx: number, bz: number, ground: (x: number, z: number) => number, frac = 1, water: (x: number, z: number) => number = () => 0): SpanRec | null {
-  const l0 = Math.hypot(bx - ax, bz - az); if (l0 < 0.5) return null;
+  const l0 = Math.hypot(bx - ax, bz - az); if (!(l0 >= 0.5 && l0 <= 200)) return null;   // (no water that soldiers bridge is anywhere near 200 wide: a longer line comes from a damaged save)
   const ux = (bx - ax) / l0, uz = (bz - az) / l0, at = (s: number) => [ax + ux * s, az + uz * s] as const;
   const wet = (s: number) => { const [x, z] = at(s); return ground(x, z) < water(x, z) + 0.2; };
   let sIn = Infinity, sOut = -Infinity;

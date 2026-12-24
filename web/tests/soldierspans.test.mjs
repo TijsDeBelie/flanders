@@ -40,3 +40,8 @@ test('the records have the stride and the negative index that mark them as not b
 });
 
 test('nothing to draw for a zero-length order', () => { assert.equal(spanAcross(1, 1, 1, 1, moat), null); });
+
+test('nothing to draw for a line without end, as in a damaged save', () => {
+  assert.equal(spanAcross(0, 0, 1e15, 0, moat), null);
+  assert.equal(spanAcross(0, 0, NaN, 0, moat), null);
+});

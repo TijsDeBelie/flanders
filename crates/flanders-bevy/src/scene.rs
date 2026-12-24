@@ -711,9 +711,11 @@ fn span_across(
     done: f32,
 ) -> Option<[f32; 9]> {
     const SHORE: f32 = 0.2;
+    /// No water that soldiers bridge is anywhere near as wide.
+    const LONGEST: f32 = 200.0;
     let line = b - a;
     let length = line.length();
-    let way = line.try_normalize().filter(|_| length >= 0.5)?;
+    let way = line.try_normalize().filter(|_| (0.5..=LONGEST).contains(&length))?;
     let (mut from, mut to) = (0.0, length);
     let wet = |s: &f32| ground(a + way * s) < water(a + way * s) + SHORE;
     let steps = || (0..=((length + 16.0) * 2.0) as usize).map(|i| i as f32 * 0.5 - 8.0);
@@ -1599,6 +1601,8 @@ mod tests {
         assert!((half[0] - half[3] * 0.5 - (whole[0] - whole[3] * 0.5)).abs() < 1e-3, "same bank");
         assert!((half[3] - 3.8).abs() < 1e-3);
         assert!(span_across(Vec2::ZERO, Vec2::X * 0.1, ground, sea, 1.0).is_none());
+        // a line without end, as in a damaged save, is no bridge
+        assert!(span_across(Vec2::ZERO, Vec2::X * 1e15, ground, sea, 1.0).is_none());
         // over a river that lies high it stays above the water
         let bed = |at: Vec2| 4.0 + (at.x - 9.0).abs();
         let high = span_across(Vec2::ZERO, Vec2::X * 18.0, bed, |_| 7.0, 1.0).unwrap();
