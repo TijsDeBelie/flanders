@@ -910,58 +910,21 @@ fn burn(
 /// off an enraged boss (army.ts `onHit`, fx.ts `rageSpark`).
 fn wounds(
     time: Res<crate::simclock::SimClock>,
-    session: Option<NonSend<Session>>,
-    scene: Res<WorldScene>,
+    marks: Res<crate::battle_view::Marks>,
+    mut toll: ResMut<crate::fight::Toll>,
     mut effects: ResMut<Effects>,
-    mut last: Local<(u64, Vec<(f32, bool)>, f32)>,
+    mut ember: Local<f32>,
 ) {
-    let Some(session) = session else { return };
-    let world = session.world();
-    let (tick, before, ember) = &mut *last;
-    *ember -= time.delta_secs();
-    let fresh = world.tick() != *tick;
-    if !fresh && *ember > 0.0 {
-        return;
+    for (at, died) in toll.struck.drain(..) {
+        effects.hit(at, died);
     }
-    let jumped = world.tick() > *tick + 8 || world.tick() < *tick;
-    *tick = world.tick();
-    let units = if world.battle_active() {
-        world.battle_units_flat()
-    } else {
-        Vec::new()
-    };
-    let origin = scene.ground().origin();
-    let at = |u: &[f32]| {
-        let p = Vec2::new(u[2], u[3]);
-        let y = crate::scene::walk_ground(world, &[], p) + u[9];
-        Vec3::new(p.x - origin.x, y, p.y - origin.y)
-    };
+    *ember -= time.delta_secs();
     if *ember <= 0.0 {
         *ember = 0.25;
-        for u in units.chunks_exact(14) {
-            if u[6] != 0.0 && u[10] > 0.0 && u[11] == 1.0 {
-                effects.rage(at(u));
-            }
+        if let Some(boss) = marks.boss.filter(|boss| boss.enraged) {
+            effects.rage(boss.at);
         }
     }
-    if !fresh {
-        return;
-    }
-    let now: Vec<(f32, bool)> = units
-        .chunks_exact(14)
-        .map(|u| (u[4], u[6] != 0.0))
-        .collect();
-    if !jumped && now.len() == before.len() {
-        for (u, (&(hp, alive), &(was_hp, was_alive))) in
-            units.chunks_exact(14).zip(now.iter().zip(before.iter()))
-        {
-            let died = was_alive && !alive;
-            if died || (alive && hp < was_hp - 0.01) {
-                effects.hit(at(u) + Vec3::Y * 1.1, died);
-            }
-        }
-    }
-    *before = now;
 }
 
 fn draw(

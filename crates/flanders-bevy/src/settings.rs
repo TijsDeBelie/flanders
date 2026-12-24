@@ -192,6 +192,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_paused_game_that_nobody_touches_rests_until_it_is_touched() {
+        let mut resting = Resting::default();
+        for _ in 0..100 {
+            resting.update(false, false, 0.1); // running
+        }
+        assert!(!resting.on);
+        for _ in 0..16 {
+            resting.update(false, true, 0.1);
+        }
+        assert!(resting.on);
+        resting.update(true, true, 0.1);
+        assert!(!resting.on && resting.spaced, "the long frame just before is not counted");
+        resting.update(false, true, 0.016);
+        assert!(!resting.on && !resting.spaced);
+    }
+
+    #[test]
     fn older_frame_preferences_and_explicit_limits_are_preserved() {
         let legacy: Prefs = serde_json::from_str(r#"{"unlimited_frames":true}"#).unwrap();
         assert_eq!(legacy.frame_limit(), FrameLimit::Unlimited);
@@ -376,7 +393,9 @@ impl Plugin for SettingsPlugin {
                 binding: None,
             })
             .add_systems(Startup, (layout, apply_window_at_start))
+            .init_resource::<Resting>()
             .add_systems(First, pace_frames.before(bevy::time::TimeSystems))
+            .add_systems(PreUpdate, rest)
             .add_systems(
                 Update,
                 (press, backup_files, refresh, scroll, apply, background, frame_rate).chain(),
@@ -1466,6 +1485,60 @@ fn apply(
     }
     if (scale.0 - prefs.ui_scale).abs() > 1e-4 {
         scale.0 = prefs.ui_scale;
+    }
+}
+
+/// Whether the game draws only now and then: it is paused, and nobody touches it. The people, the
+/// water and the fires stand still then, so a full rate would only heat the computer. Any key or
+/// movement of the mouse wakes it at once (web/src/idle.ts).
+#[derive(Resource, Default)]
+pub(crate) struct Resting {
+    on: bool,
+    /// The time since the last frame says nothing about how fast this computer is.
+    pub(crate) spaced: bool,
+    quiet: f32,
+}
+
+const REST_AFTER: f32 = 1.5;
+const REST_FRAME: Duration = Duration::from_millis(100);
+
+impl Resting {
+    fn update(&mut self, touched: bool, may_rest: bool, seconds: f32) {
+        self.quiet = if touched || !may_rest { 0.0 } else { self.quiet + seconds };
+        self.spaced = self.on;
+        self.on = self.quiet > REST_AFTER;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rest(
+    mut input: MessageReader<bevy::window::WindowEvent>,
+    time: Res<Time<Real>>,
+    session: Option<NonSend<Session>>,
+    benchmark: Option<Res<crate::camera::Benchmark>>,
+    roster: Option<Res<crate::villagers::Roster>>,
+    winit: Option<ResMut<bevy::winit::WinitSettings>>,
+    mut resting: ResMut<Resting>,
+) {
+    use bevy::window::WindowEvent;
+    let touched = input
+        .read()
+        .filter(|event| !matches!(event, WindowEvent::RequestRedraw(_) | WindowEvent::WindowOccluded(_)))
+        .count()
+        > 0;
+    let still = session.is_some_and(|session| !session.is_running() && !session.is_replay())
+        && benchmark.is_none()
+        && roster.is_none_or(|roster| roster.following().is_none());
+    let before = resting.on;
+    resting.update(touched, still, time.delta_secs());
+    if resting.on != before
+        && let Some(mut winit) = winit
+    {
+        winit.focused_mode = if resting.on {
+            bevy::winit::UpdateMode::reactive(REST_FRAME)
+        } else {
+            bevy::winit::UpdateMode::Continuous
+        };
     }
 }
 

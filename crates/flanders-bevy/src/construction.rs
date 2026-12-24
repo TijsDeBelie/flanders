@@ -500,6 +500,7 @@ impl StartPanel {
             "village-menu",
             "ally",
             "night",
+            "follow",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -569,6 +570,13 @@ fn open_start_panel(
         session.showcase_village(scene.ground().origin());
         session.let_pass(300);
         crate::atmosphere::set_photo_phase(Some(0.97));
+        return;
+    }
+    if panel == 47 {
+        // The camera with the first villager of the list.
+        commands.queue(|world: &mut World| {
+            world.resource_mut::<crate::villagers::Roster>().follow_first = true;
+        });
         return;
     }
     if panel == 42 {

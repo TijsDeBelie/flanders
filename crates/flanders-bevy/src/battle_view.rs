@@ -5,7 +5,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    f32::consts::{FRAC_PI_2, FRAC_PI_4},
+    f32::consts::{FRAC_PI_2, PI},
 };
 
 use bevy::{light::NotShadowCaster, prelude::*, ui::FocusPolicy};
@@ -14,16 +14,16 @@ use crate::camera::OnScreen as _;
 use crate::{
     construction::ConstructionMenu,
     figure::Geo,
+    joinery::{FRAME, Joinery, SAWN},
     help::HelpState,
-    scene::WorldScene,
+    scene::{ScenePalette, WorldScene},
     session::Session,
     simclock::SimClock,
 };
 
-const WOOD: u32 = 0x7a5a36;
-const DARK_WOOD: u32 = 0x4c3822;
-const PLANK: u32 = 0x8a6a42;
-const HIDE: u32 = 0x8c7a58;
+/// Raw hides: the hair side, and the darker stains.
+const HIDE: u32 = 0x84654a;
+const HIDE_DARK: u32 = 0x4b3526;
 const IRON: u32 = 0x40444a;
 const EARTH: u32 = 0x5a4630;
 /// Planks in a crossing thrown over a moat.
@@ -189,87 +189,207 @@ enum Piece {
     Heap,
 }
 
-fn ladder() -> Geo {
+fn at(x: f32, y: f32, z: f32) -> Transform {
+    Transform::from_xyz(x, y, z)
+}
+
+fn ladder() -> Joinery {
     let (high, lean) = (3.8_f32, 0.9_f32);
-    let rail = |side: f32| {
-        Geo::taper(
-            Vec3::new(side, 0.0, 0.0),
-            Vec3::new(side, high, -lean),
-            0.05,
-            0.05,
-            PLANK,
-        )
-    };
-    (1..9).fold(rail(-0.3).with(rail(0.3)), |ladder, rung| {
+    let mut ladder = Joinery::default();
+    for side in [-0.3, 0.3] {
+        ladder.beam(Vec3::new(side, 0.0, 0.0), Vec3::new(side, high, -lean), 0.09, SAWN);
+    }
+    for rung in 1..9 {
         let t = rung as f32 / 9.0;
-        ladder.with(Geo::boxed(
-            Vec3::new(0.66, 0.06, 0.06),
-            PLANK,
-            Vec3::new(0.0, high * t, -lean * t),
-        ))
-    })
+        ladder.board(at(0.0, high * t, -lean * t), Vec3::new(0.68, 0.06, 0.06), SAWN);
+    }
+    ladder
 }
 
-fn crossing(planks: u8) -> Geo {
-    (0..planks).fold(Geo::default(), |bridge, plank| {
-        bridge.with(Geo::boxed(
-            Vec3::new(2.6, 0.14, 0.42),
-            PLANK,
-            Vec3::new(0.0, 0.0, -2.5 + f32::from(plank) * 0.5),
-        ))
-    })
+fn crossing(planks: u8) -> Joinery {
+    let mut crossing = Joinery::default();
+    let length = f32::from(planks) * 0.5;
+    for side in [-0.9, 0.9] {
+        let place = at(side, -0.15, -2.75 + length * 0.5);
+        crossing.board(place, Vec3::new(0.2, 0.18, length), FRAME);
+    }
+    for plank in 0..planks {
+        let askew = Quat::from_rotation_y((f32::from(plank) * 2.4).sin() * 0.03);
+        let place = at(0.0, 0.0, -2.5 + f32::from(plank) * 0.5).with_rotation(askew);
+        crossing.board(place, Vec3::new(2.6, 0.12, 0.46), SAWN);
+    }
+    crossing
 }
 
-/// A four-storey timber frame on wheels under wet hides; it faces +z.
-fn siege_tower() -> Geo {
-    let block = |x: f32, y: f32, z: f32, hex: u32, at: [f32; 3]| {
-        Geo::boxed(Vec3::new(x, y, z), hex, Vec3::from(at))
-    };
-    let mut tower = Geo::default();
-    for x in [-1.0, 1.0] {
-        for z in [-1.0, 1.0] {
-            tower = tower
-                .with(block(0.28, 7.4, 0.28, WOOD, [x * 1.5, 4.1, z * 1.5]))
-                .with(
-                    Geo::cylinder(0.55, 0.55, 0.3, 12, DARK_WOOD)
-                        .turned(Quat::from_rotation_z(FRAC_PI_2))
-                        .moved(Vec3::new(x * 1.75, 0.55, z * 1.2)),
-                );
+fn gangway() -> Joinery {
+    let mut gangway = Joinery::default();
+    for plank in 0..5 {
+        let place = at(plank as f32 * 0.37 - 0.74, 0.0, 0.0);
+        gangway.board(place, Vec3::new(0.35, 0.1, 2.6), SAWN);
+    }
+    for batten in [-1.0, 0.0, 1.0] {
+        gangway.board(at(0.0, 0.08, batten), Vec3::new(1.84, 0.07, 0.12), FRAME);
+    }
+    gangway
+}
+
+/// Boards from `low` to `high` side by side over the face of the tower at 1.66 from its middle
+/// that is turned by `turn`, but for those that `open` leaves out.
+fn clad(tower: &mut Joinery, turn: f32, low: f32, high: f32, open: impl Fn(f32) -> bool) {
+    let turn = Quat::from_rotation_y(turn);
+    for board in 0..11 {
+        let across = board as f32 * 0.305 - 1.525;
+        if open(across) {
+            continue;
+        }
+        let ragged = (board as f32 * 5.3 + low).sin() * 0.07;
+        let middle = Vec3::new(across, (low + ragged + high) * 0.5, 1.66);
+        let place = Transform::from_translation(turn * middle).with_rotation(turn);
+        tower.board(place, Vec3::new(0.285, high - low - ragged, 0.07), SAWN);
+    }
+}
+
+/// A four-storey timber frame on wheels, boarded up; it faces +z, where the men come out on top.
+fn siege_tower() -> Joinery {
+    let mut tower = Joinery::default();
+    let wheel = Geo::cylinder(0.6, 0.6, 0.2, 14, 0xffffff);
+    let hub = Geo::cylinder(0.16, 0.16, 0.34, 8, 0xffffff);
+    let on_axle = Quat::from_rotation_z(FRAC_PI_2);
+    for z in [-1.15, 1.15] {
+        tower.board(at(0.0, 0.6, z), Vec3::new(3.9, 0.2, 0.2), FRAME);
+        for x in [-1.95, 1.95] {
+            tower.round(&wheel, at(x, 0.6, z).with_rotation(on_axle), [0.7, 0.55, 0.4]);
+            tower.round(&hub, at(x, 0.6, z).with_rotation(on_axle), [0.4, 0.31, 0.24]);
         }
     }
-    for y in [0.9, 3.0, 5.1, 7.3] {
-        tower = tower.with(block(3.4, 0.2, 3.4, DARK_WOOD, [0.0, y, 0.0]));
+    for x in [-1.5, 1.5] {
+        for z in [-1.5, 1.5] {
+            tower.beam(Vec3::new(x, 0.75, z), Vec3::new(x, 8.6, z), 0.27, FRAME);
+        }
     }
-    for side in [-1.62, 1.62] {
-        tower = tower
-            .with(block(3.3, 6.2, 0.14, HIDE, [0.0, 4.0, side]))
-            .with(block(0.14, 6.2, 3.3, HIDE, [side, 4.0, 0.0]));
+    // the floors, and the beams round them that show between the boards
+    for (floor, y) in [0.95, 3.0, 5.0, 7.0].into_iter().enumerate() {
+        tower.board(at(0.0, y, 0.0), Vec3::new(3.1, 0.12, 3.1), SAWN);
+        for side in [-1.72, 1.72] {
+            tower.board(at(side, y, 0.0), Vec3::new(0.14, 0.24, 3.72), FRAME);
+            tower.board(at(0.0, y, side), Vec3::new(3.72, 0.24, 0.14), FRAME);
+        }
+        if floor < 3 {
+            let (low, high) = (y + 0.15, y + 1.9);
+            for x in [-1.75, 1.75] {
+                let way = if floor % 2 == 0 { 1.0 } else { -1.0 };
+                tower.beam(Vec3::new(x, low, -1.45 * way), Vec3::new(x, high, 1.45 * way), 0.13, FRAME);
+            }
+        }
     }
-    tower = tower.with(block(3.6, 0.5, 3.6, WOOD, [0.0, 7.7, 0.0]));
-    for x in [-1.5, -0.5, 0.5, 1.5] {
-        tower = tower.with(block(0.3, 0.45, 0.3, WOOD, [x, 8.1, 1.7]));
+    for turn in [0.0, FRAC_PI_2, -FRAC_PI_2] {
+        clad(&mut tower, turn, 1.0, 7.0, |_| false);
     }
+    // behind, the way up stays open
+    clad(&mut tower, PI, 1.0, 7.0, |across| across.abs() < 0.5);
+    for side in [-0.42, 0.42] {
+        tower.beam(Vec3::new(side, 0.3, -1.95), Vec3::new(side, 7.6, -1.72), 0.09, SAWN);
+    }
+    for rung in 0..18 {
+        let y = 0.6 + rung as f32 * 0.39;
+        tower.board(at(0.0, y, -1.95 + y * 0.031), Vec3::new(0.84, 0.06, 0.07), SAWN);
+    }
+    // breast-high boards round the top, open where the gangway falls
+    for turn in [FRAC_PI_2, PI, -FRAC_PI_2] {
+        clad(&mut tower, turn, 7.1, 8.1, |_| false);
+        clad(&mut tower, turn, 8.1, 8.6, |across| (across * 3.28).round().rem_euclid(3.0) == 0.0);
+    }
+    clad(&mut tower, 0.0, 7.1, 8.6, |across| across.abs() < 1.0);
+    tower.beam(Vec3::new(-1.3, 7.0, -1.3), Vec3::new(-1.3, 11.0, -1.3), 0.09, FRAME);
     tower
-        .with(block(0.06, 1.1, 0.9, 0x8a1c1c, [0.0, 9.0, 0.0]))
-        .with(block(0.06, 1.8, 0.06, DARK_WOOD, [0.0, 8.6, -0.4]))
 }
 
-/// The low roof under hides over a sapper's shaft.
-fn sapping_shed() -> Geo {
-    let block = |size: [f32; 3], hex: u32, at: [f32; 3]| {
-        Geo::boxed(Vec3::from(size), hex, Vec3::from(at))
+/// A raw hide as wide and high as this, hung with its middle at `place` and looking along +z.
+fn raw_hide(size: Vec2, place: Transform, seed: f32) -> Geo {
+    const N: usize = 6;
+    let point = |i: usize, j: usize| {
+        let (x, y) = (i as f32 / N as f32 - 0.5, j as f32 / N as f32 - 0.5);
+        // drawn in at the middle, with ragged legs at its corners
+        let waist = 0.72 + 1.1 * y * y + 0.06 * (y * 9.0 + seed).sin();
+        let hem = 0.86 + 0.5 * x * x + 0.05 * (x * 11.0 + seed * 2.0).sin();
+        let fold = 0.012 * (x * 9.0 + y * 4.0 + seed).sin();
+        Vec3::new(x * size.x * waist, y * size.y * hem, 0.03 + fold)
     };
-    let mut shed = Geo::cylinder(0.01, 1.7, 1.2, 4, HIDE)
-        .turned(Quat::from_rotation_y(FRAC_PI_4))
-        .scaled(Vec3::new(1.5, 1.0, 1.0))
-        .moved(Vec3::Y * 1.25);
+    let mut corners = Vec::new();
+    for i in 0..N {
+        for j in 0..N {
+            let (a, b, c, d) = (point(i, j), point(i + 1, j), point(i + 1, j + 1), point(i, j + 1));
+            corners.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    Geo::triangles(&corners, HIDE)
+        .coat(HIDE, HIDE_DARK, |at| {
+            let stain = (at.x * 3.1 + seed).sin() * (at.y * 2.3 - seed).cos();
+            (0.35 + 0.65 * stain).clamp(0.0, 1.0)
+        })
+        .turned(place.rotation)
+        .moved(place.translation)
+}
+
+/// The wet hides nailed over a siege tower against fire, and its pennant.
+fn tower_hides() -> Geo {
+    let mut hides = Geo::default();
+    for (index, turn) in [0.0, FRAC_PI_2, -FRAC_PI_2].into_iter().enumerate() {
+        let turn = Quat::from_rotation_y(turn);
+        for patch in 0..6 {
+            let seed = (index * 6 + patch) as f32 * 1.7;
+            let across = (patch % 2) as f32 * 1.5 - 0.75 + seed.sin() * 0.12;
+            let high = 2.1 + (patch / 2) as f32 * 1.85 + (seed * 2.0).cos() * 0.2;
+            let tilt = Quat::from_rotation_z((seed * 3.0).sin() * 0.12);
+            let place = Transform::from_translation(turn * Vec3::new(across, high, 1.8))
+                .with_rotation(turn * tilt);
+            hides = hides.with(raw_hide(Vec2::new(1.75, 2.0), place, seed));
+        }
+    }
+    let pole = Vec3::new(-1.3, 0.0, -1.3);
+    let point = |out: f32, y: f32, wave: f32| pole + Vec3::new(wave, y, out);
+    let (top, low) = (10.9, 9.9);
+    let (a, b) = (point(0.05, low, 0.0), point(0.05, top, 0.0));
+    let (c, d) = (point(0.8, low + 0.12, 0.12), point(0.8, top - 0.12, 0.12));
+    let tip = point(1.9, (top + low) * 0.5, -0.08);
+    hides.with(Geo::triangles(&[[a, c, d], [a, d, b], [c, tip, d]], 0x9b2c22))
+}
+
+/// The low roof over a sapper's shaft, his spoil box and his pick.
+fn sapping_shed() -> Joinery {
+    let mut shed = Joinery::default();
     for x in [-1.2, 1.2] {
         for z in [-0.8, 0.8] {
-            shed = shed.with(block([0.16, 1.2, 0.16], WOOD, [x, 0.6, z]));
+            shed.beam(Vec3::new(x, 0.0, z), Vec3::new(x, 1.25, z), 0.16, FRAME);
+        }
+        shed.beam(Vec3::new(x, 1.2, -1.0), Vec3::new(x, 1.95, 0.0), 0.12, FRAME);
+        shed.beam(Vec3::new(x, 1.95, 0.0), Vec3::new(x, 1.2, 1.0), 0.12, FRAME);
+    }
+    shed.board(at(0.0, 1.98, 0.0), Vec3::new(3.0, 0.12, 0.12), FRAME);
+    for side in [-1.0, 1.0] {
+        let slope = Quat::from_rotation_x(side * 0.63);
+        for board in 0..8 {
+            let place = at(board as f32 * 0.37 - 1.295, 1.62, side * 0.56).with_rotation(slope);
+            shed.board(place, Vec3::new(0.35, 0.06, 1.35), SAWN);
         }
     }
-    shed.with(block([0.5, 0.4, 0.8], DARK_WOOD, [0.2, 0.2, 1.0]))
-        .with(block([0.1, 0.9, 0.1], IRON, [-0.9, 0.5, 1.1]))
+    shed.board(at(0.2, 0.2, 1.3), Vec3::new(0.5, 0.4, 0.8), FRAME);
+    shed.beam(Vec3::new(-0.9, 0.0, 1.3), Vec3::new(-0.75, 1.0, 1.15), 0.06, SAWN);
+    shed
+}
+
+/// Hides over its roof, and the iron of the pick.
+fn shed_hides() -> Geo {
+    let mut hides = Geo::boxed(Vec3::new(0.06, 0.06, 0.6), IRON, Vec3::new(-0.75, 1.0, 1.15));
+    for (index, x) in [-0.8, 0.1, 0.9].into_iter().enumerate() {
+        for side in [0.0, PI] {
+            let turn = Quat::from_rotation_y(side) * Quat::from_rotation_x(0.63 - FRAC_PI_2);
+            let out = Quat::from_rotation_y(side) * Vec3::new(0.0, 0.0, 0.56);
+            let place = Transform::from_translation(out + Vec3::new(x, 1.68, 0.0)).with_rotation(turn);
+            hides = hides.with(raw_hide(Vec2::new(1.1, 1.5), place, index as f32 * 2.1 + side));
+        }
+    }
+    hides
 }
 
 /// The warlord's standard without its cloth: the pole, its gilt tip and the war horn.
@@ -302,8 +422,11 @@ fn banner() -> Geo {
 
 #[derive(Resource)]
 struct BattleArt {
-    wood: Handle<StandardMaterial>,
+    /// What is not of wood, in its own colours.
+    plain: Handle<StandardMaterial>,
     meshes: HashMap<Piece, Handle<Mesh>>,
+    /// The hides on a piece.
+    hides: HashMap<Piece, Handle<Mesh>>,
     horn: Handle<StandardMaterial>,
     rage: Handle<StandardMaterial>,
 }
@@ -331,7 +454,7 @@ fn prepare(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let wood = materials.add(StandardMaterial {
+    let plain = materials.add(StandardMaterial {
         perceptual_roughness: 0.92,
         double_sided: true,
         cull_mode: None,
@@ -340,12 +463,13 @@ fn prepare(
     let mut pieces = HashMap::from([
         (Piece::Ladder, meshes.add(ladder().mesh())),
         (Piece::Tower, meshes.add(siege_tower().mesh())),
-        (
-            Piece::Gangway,
-            meshes.add(Geo::boxed(Vec3::new(1.8, 0.16, 2.6), WOOD, Vec3::ZERO).mesh()),
-        ),
+        (Piece::Gangway, meshes.add(gangway().mesh())),
         (Piece::Shed, meshes.add(sapping_shed().mesh())),
         (Piece::Heap, meshes.add(Geo::cone(1.0, 1.0, 10, EARTH).mesh())),
+    ]);
+    let hides = HashMap::from([
+        (Piece::Tower, meshes.add(tower_hides().mesh())),
+        (Piece::Shed, meshes.add(shed_hides().mesh())),
     ]);
     for planks in 1..=PLANKS as u8 {
         pieces.insert(Piece::Bridge(planks), meshes.add(crossing(planks).mesh()));
@@ -371,8 +495,8 @@ fn prepare(
             Mesh::from(Circle::new(1.0)).rotated_by(flat),
             &rage,
         ),
-        (BossPart::Standard, standard().mesh(), &wood),
-        (BossPart::Cloth, banner().mesh(), &wood),
+        (BossPart::Standard, standard().mesh(), &plain),
+        (BossPart::Cloth, banner().mesh(), &plain),
     ] {
         commands.spawn((
             part,
@@ -384,8 +508,9 @@ fn prepare(
         ));
     }
     commands.insert_resource(BattleArt {
-        wood,
+        plain,
         meshes: pieces,
+        hides,
         horn,
         rage,
     });
@@ -463,7 +588,7 @@ fn siege_works(
     mut commands: Commands,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
-    art: Res<BattleArt>,
+    (art, palette): (Res<BattleArt>, Res<ScenePalette>),
     mut works: ResMut<Works>,
     mut shown: Query<(&mut Transform, &mut Visibility), With<WorkPiece>>,
 ) {
@@ -503,13 +628,15 @@ fn siege_works(
             *transform = place;
             visibility.set_if_neq(Visibility::Inherited);
         } else {
-            let entity = commands.spawn((
-                WorkPiece,
-                Mesh3d(art.meshes[&piece].clone()),
-                MeshMaterial3d(art.wood.clone()),
-                place,
-                Visibility::Inherited,
-            ));
+            let shape = Mesh3d(art.meshes[&piece].clone());
+            let mut entity = commands.spawn((WorkPiece, shape, place, Visibility::Inherited));
+            match &palette.masonry {
+                Some([wood, _]) if piece != Piece::Heap => entity.insert(MeshMaterial3d(wood.clone())),
+                _ => entity.insert(MeshMaterial3d(art.plain.clone())),
+            };
+            if let Some(hides) = art.hides.get(&piece) {
+                entity.with_child((Mesh3d(hides.clone()), MeshMaterial3d(art.plain.clone())));
+            }
             entities.insert(*next, entity.id());
         }
         *next += 1;

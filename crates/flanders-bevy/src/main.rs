@@ -34,6 +34,7 @@ mod effects;
 mod field;
 mod field_art;
 mod field_pointer;
+mod fight;
 mod figure;
 mod foe_arrow;
 mod flag;
@@ -57,6 +58,10 @@ mod map_layers;
 mod march_file;
 mod menu;
 mod minimap;
+mod moving_parts;
+mod landing;
+mod joinery;
+mod follow_label;
 mod net;
 mod news;
 mod night;
@@ -149,6 +154,8 @@ const DEFAULT_SEED: u64 = 1337;
 #[derive(Default)]
 struct Options {
     play: bool,
+    /// Start with the clock running, not paused (moving benchmark shots).
+    run: bool,
     seed: Option<u64>,
     village: Option<usize>,
     snapshot: Option<PathBuf>,
@@ -206,6 +213,7 @@ impl Options {
             match arg.as_str() {
                 "-h" | "--help" => return Ok(None),
                 "--play" => options.play = true,
+                "--run" => options.run = true,
                 "--test-hall" => options.test_hall = true,
                 "--watch-replay" => {
                     options.watch_replay = Some(args.next().ok_or("--watch-replay needs a path")?.into());
@@ -769,6 +777,9 @@ fn load_view(options: &mut Options, assets: &Path, start: Instant) -> Result<Opt
         if tape.is_some() {
             session.enter_replay();
         }
+        if options.run {
+            session.set_running(true);
+        }
         if options.play {
             session.save_on_close();
         }
@@ -830,7 +841,7 @@ fn run() -> Result<(), String> {
              flanders-bevy --test-hall\n\
              flanders-bevy --convert-browser-replay PATH [--backup-key KEY]\n\
              Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --profile-gpu, --window WIDTH HEIGHT, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --pointer X Y, --skip-start-screen, --title-script STEPS, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|upgrades|group|place|crown|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
-             Fixed benchmark shots: --still [--focus-offset X Z]\n\
+             Fixed benchmark shots: --still [--focus-offset X Z] [--run]\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
                           --peer-send ADDRESS KEY_FILE REMOTE_PUBLIC SNAPSHOT ORDERS TICKS\n\
@@ -982,7 +993,12 @@ fn run() -> Result<(), String> {
                 perf::PerfPlugin,
                 photo::PhotoPlugin,
                 close_camera::CloseCameraPlugin,
-                door_motion::DoorMotionPlugin,
+                (
+                    door_motion::DoorMotionPlugin,
+                    moving_parts::MovingPartsPlugin,
+                    landing::LandingPlugin,
+                    follow_label::FollowLabelPlugin,
+                ),
                 flag::FlagPlugin,
                 steward::StewardPlugin,
             ),
@@ -1013,7 +1029,7 @@ fn run() -> Result<(), String> {
                 field::FieldPlugin,
                 garrison::GarrisonPlugin,
                 roadside::RoadsidePlugin,
-                (scene::lands::LandsPlugin, lands_people::LandsPeoplePlugin),
+                (scene::lands::LandsPlugin, fight::FightPlugin, lands_people::LandsPeoplePlugin),
                 (foe_arrow::FoeArrowPlugin, wall_hover::WallHoverPlugin),
                 (remains::RemainsPlugin, tunnels::TunnelsPlugin, wear::WearPlugin),
                 field_pointer::FieldPointerPlugin,
@@ -1102,6 +1118,10 @@ mod start_tests {
         check("titles over the halls", hall_label::HallLabelPlugin);
         check("raids", raid_alert::RaidAlertPlugin);
         check("guards", garrison::GarrisonPlugin);
+        check("fights", fight::FightPlugin);
+        check("moving parts", moving_parts::MovingPartsPlugin);
+        check("landing", landing::LandingPlugin);
+        check("follow label", follow_label::FollowLabelPlugin);
         check("roadside", roadside::RoadsidePlugin);
         check("other places", scene::lands::LandsPlugin);
         check("people of other places", lands_people::LandsPeoplePlugin);

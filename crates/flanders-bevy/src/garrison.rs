@@ -31,6 +31,16 @@ const TOWER_RING: [f32; 4] = [1.0, 1.35, 1.68, 2.02];
 const KEEP_TOP: [f32; 4] = [6.4, 8.9, 11.5, 14.1];
 const KEEP_RING: [f32; 4] = [1.9, 2.8, 3.3, 3.7];
 const WALL_TOP: [f32; 4] = [2.4, 3.0, 3.8, 4.4];
+
+/// How far out and how high archers stand on a tower or keep, or none for other buildings.
+pub(crate) fn roof(kind: u8, tier: usize) -> Option<(f32, f32)> {
+    let tier = tier.min(3);
+    match kind {
+        TOWER => Some((TOWER_RING[tier], TOWER_TOP[tier])),
+        KEEP => Some((KEEP_RING[tier], KEEP_TOP[tier])),
+        _ => None,
+    }
+}
 /// How far apart the crossbowmen on one piece of wall stand.
 const POST_GAP: f32 = 0.7;
 /// How far the guards on the walls shoot.
@@ -273,7 +283,7 @@ impl Garrison {
             return;
         }
         self.seen = seen;
-        self.bridges = world.bridge_spans_flat();
+        self.bridges = crate::scene::spans(world);
         let rows: Vec<&[f32]> = flat.chunks_exact(10).collect();
         let Some(&hall) = rows.first() else {
             return;
@@ -327,12 +337,7 @@ impl Garrison {
         for (row, &men) in rows.iter().zip(&garrison) {
             let (kind, tier, at) = (row[0] as u8, (row[1] as usize).min(3), place(row));
             let n = men as f32;
-            if matches!(kind, TOWER | KEEP) {
-                let (ring, top) = if kind == KEEP {
-                    (KEEP_RING[tier], KEEP_TOP[tier])
-                } else {
-                    (TOWER_RING[tier], TOWER_TOP[tier])
-                };
+            if let Some((ring, top)) = roof(kind, tier) {
                 // everybody stands on one floor, whatever the slope beneath the tower
                 let floor = ground(at) + top;
                 for j in 0..men {

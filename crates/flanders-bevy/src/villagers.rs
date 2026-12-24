@@ -315,7 +315,7 @@ impl People {
                 .any(|(a, b)| a[..5] != b[..5]);
         if layout_changed {
             self.terrain = terrain;
-            self.bridges = world.bridge_spans_flat();
+            self.bridges = crate::scene::spans(world);
             self.places = buildings
                 .chunks_exact(STRIDE)
                 .enumerate()
@@ -1196,6 +1196,8 @@ pub(crate) struct Roster {
     pub(crate) rows: Vec<RosterRow>,
     pub(crate) sheltering: bool,
     pub(crate) follow: Option<u32>,
+    /// Follow the first of them as soon as they are known (`--panel follow`).
+    pub(crate) follow_first: bool,
     /// Where the followed villager stands now (scene coordinates).
     at: Option<Vec3>,
     yaw: f32,
@@ -1397,6 +1399,9 @@ fn follow(
         return;
     }
     let Some(mut orbit) = orbit else { return };
+    if roster.follow_first && let Some(first) = roster.rows.first().map(|row| row.id) {
+        (roster.follow, roster.follow_first) = (Some(first), false);
+    }
     if roster.follow.is_none() {
         roster.sent = None;
         return;

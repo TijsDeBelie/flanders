@@ -431,7 +431,7 @@ fn announce(
             Tone::Bad,
         );
         if let Some(sound) = &mut sound {
-            sound.play(Sfx::Horn);
+            sound.play(Sfx::Warhorn);
         }
         if prefs.pause_for_raids && window.focused {
             session.set_running(false);

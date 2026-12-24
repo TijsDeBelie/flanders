@@ -236,6 +236,9 @@ pub(crate) enum Sfx {
     Coin,
     Alert,
     Horn,
+    Warhorn,
+    Slam,
+    Hover,
     Train,
     Bird,
     Clash,
@@ -309,6 +312,18 @@ fn render(sfx: Sfx, seed: u64) -> AudioSource {
             s.tone(120.0, 1.2, Wave::Saw, 0.12, 0.0, Some(150.0));
             s.tone(180.0, 1.2, Wave::Saw, 0.06, 0.0, Some(225.0));
         }
+        // the raiders' horn: deeper and longer than our own
+        Sfx::Warhorn => {
+            s.tone(98.0, 1.6, Wave::Saw, 0.16, 0.0, Some(130.0));
+            s.tone(147.0, 1.6, Wave::Saw, 0.08, 0.05, Some(190.0));
+            s.tone(196.0, 1.2, Wave::Triangle, 0.05, 0.3, Some(240.0));
+        }
+        Sfx::Slam => {
+            s.tone(70.0, 0.5, Wave::Sine, 0.32, 0.0, Some(32.0));
+            s.burst(0.35, 160.0, 0.7, 0.45, 0.0, Filter::Band);
+            s.burst(0.2, 900.0, 1.2, 0.18, 0.05, Filter::Band);
+        }
+        Sfx::Hover => s.tone(900.0, 0.025, Wave::Sine, 0.025, 0.0, None),
         Sfx::Train => {
             s.tone(392.0, 0.2, Wave::Triangle, 0.08, 0.0, None);
             s.tone(587.0, 0.25, Wave::Triangle, 0.08, 0.1, None);
@@ -761,6 +776,9 @@ fn setup(mut commands: Commands, start: Res<StartMuted>) {
         Sfx::Coin,
         Sfx::Alert,
         Sfx::Horn,
+        Sfx::Warhorn,
+        Sfx::Slam,
+        Sfx::Hover,
         Sfx::Train,
         Sfx::Bird,
         Sfx::Clash,
@@ -988,11 +1006,20 @@ fn cues(
     session: Option<NonSend<Session>>,
     mut news: Option<ResMut<crate::news::News>>,
     sound: Option<ResMut<Sound>>,
-    buttons: Query<&Interaction, (Changed<Interaction>, With<ClickSound>)>,
+    buttons: Query<(Entity, &Interaction), (Changed<Interaction>, With<ClickSound>)>,
+    mut hovered: Local<Option<Entity>>,
 ) {
     let Some(mut sound) = sound else { return };
-    if buttons.iter().any(|i| *i == Interaction::Pressed) {
-        sound.play(Sfx::Click);
+    for (button, interaction) in &buttons {
+        match interaction {
+            Interaction::Pressed => sound.play(Sfx::Click),
+            // (once for each button: letting go of it is no new hover)
+            Interaction::Hovered if *hovered != Some(button) => {
+                *hovered = Some(button);
+                sound.play(Sfx::Hover);
+            }
+            _ => {}
+        }
     }
     if let Some(news) = news.as_mut() {
         let tones = news.take_cues();
@@ -1014,12 +1041,7 @@ fn cues(
     if let Some((old_count, old_tiers)) = sound.last_shape {
         if count > old_count {
             let kind = buildings[(count as usize - 1) * 10] as u8;
-            let weight = if FORGE.contains(&kind) || STONE.contains(&kind) {
-                3
-            } else {
-                2
-            };
-            sound.place(weight);
+            sound.place(crate::placement::weight(kind) as u8);
         } else if count < old_count {
             sound.play(Sfx::Demolish);
         } else if tiers > old_tiers {
@@ -1176,7 +1198,10 @@ fn soundscape(
         }
     }
     if battle && !sound.battle {
-        sound.play(Sfx::Horn);
+        // (a lord among the raiders has a horn of his own)
+        let units = session.world().battle_units_flat();
+        let led = units.chunks_exact(14).any(|unit| unit[10] > 0.0);
+        sound.play(if led { Sfx::Warhorn } else { Sfx::Horn });
     }
     sound.battle = battle;
     sound.battle_clock -= dt;

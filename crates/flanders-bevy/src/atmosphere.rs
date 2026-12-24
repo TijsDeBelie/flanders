@@ -166,7 +166,7 @@ fn animate_scene(
                 sources.push((at, direction));
             }
         }
-        for bridge in world.bridge_spans_flat().chunks_exact(10) {
+        for bridge in crate::scene::spans(world).chunks_exact(10) {
             let centre = Vec2::new(bridge[1], bridge[2]) - origin;
             let span = Vec2::from_angle(bridge[3]) * (bridge[4] * 0.21);
             sources.extend([(centre - span, Vec2::ZERO), (centre + span, Vec2::ZERO)]);

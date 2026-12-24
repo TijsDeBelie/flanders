@@ -4,17 +4,14 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use bevy::{gltf::Gltf, prelude::*};
+use bevy::prelude::*;
 use game_core::{World, footprint_of};
 use serde_json::{Value, json};
 
 use crate::{
     construction::army_menu::ArmyAction,
     journal::Journal,
-    scene::{
-        ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene, battle_poses,
-        bridge_hit,
-    },
+    scene::{WorldScene, bridge_hit},
     storage::write_checkpoint,
 };
 
@@ -87,8 +84,10 @@ pub struct Session {
     journal: Option<Journal>,
     replay_recording: Option<crate::replay_viewer::Recording>,
     replay_only: bool,
-    frame: Option<Vec<Option<TroopPose>>>,
-    units: Vec<Option<Entity>>,
+    /// The shots of the last tick, wherever they were fired.
+    loosed: Vec<f32>,
+    /// How each fight that ended lately stood at its end, with the village's tag and the tick.
+    ended: Vec<(i32, u64, Vec<f32>)>,
     projectiles: Vec<f32>,
     navigation: Option<JoinHandle<game_core::PreparedNavigation>>,
     navigation_started: bool,
@@ -127,7 +126,6 @@ impl Session {
             rally_pick: None,
             zone_pick: None,
             kind: WorldKind::of(&world),
-            frame: Some(battle_poses(&world)),
             world,
             revision: 0,
             build: None,
@@ -151,7 +149,8 @@ impl Session {
             journal: None,
             replay_recording: None,
             replay_only: false,
-            units: Vec::new(),
+            loosed: Vec::new(),
+            ended: Vec::new(),
             projectiles: Vec::new(),
             navigation: None,
             navigation_started: false,
@@ -190,7 +189,6 @@ impl Session {
         self.check_visits();
         self.check_join_ups();
         self.revision += 1;
-        self.frame = Some(battle_poses(&self.world));
         let events = self.world.take_events();
         self.events.extend(events);
         let shots = self.world.take_shots();
@@ -198,15 +196,26 @@ impl Session {
             .saturating_sub(self.projectiles.len())
             .min(shots.len());
         self.projectiles.extend_from_slice(&shots[..available]);
-        self.world.take_last_battle_frame();
+        self.loosed = shots;
+        let tick = self.world.tick();
+        self.ended.retain(|&(_, at, _)| at + 40 > tick);
+        let mine = self.my_tag();
+        let mut close = |tag, world: &mut World| {
+            let frame = world.take_last_battle_frame();
+            if !frame.is_empty() {
+                self.ended.push((tag, world.tick(), frame));
+            }
+        };
+        close(mine, &mut self.world);
         // what flies in the other villages and before the royal city
         if let Some(campaign) = &mut self.campaign {
-            let rivals = campaign.rivals.iter_mut().map(|rival| &mut rival.world);
-            for world in rivals.chain([&mut campaign.royal.world]) {
+            let rivals = campaign.rivals.iter_mut().map(|rival| (rival.tag, &mut rival.world));
+            for (tag, world) in rivals.chain([(CROWN, &mut campaign.royal.world)]) {
                 let shots = world.take_shots();
                 let room = (crate::projectiles::CAPACITY * 7).saturating_sub(self.projectiles.len());
                 self.projectiles.extend_from_slice(&shots[..room.min(shots.len())]);
-                world.take_last_battle_frame();
+                self.loosed.extend(shots);
+                close(tag, world);
             }
         }
         if self.world.tick() > previous_tick && self.world.tick().is_multiple_of(AUTOSAVE_TICKS) {
@@ -227,6 +236,21 @@ impl Session {
 
     pub(crate) fn take_projectiles(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.projectiles)
+    }
+
+    /// Every shot of the last tick, as `World::take_shots` lists them.
+    pub(crate) fn loosed(&self) -> &[f32] {
+        &self.loosed
+    }
+
+    /// How a fight that ended after the tick `since` stood at its end.
+    pub(crate) fn last_stand(&self, tag: i32, since: Option<u64>) -> Option<&[f32]> {
+        let since = since?;
+        self.ended
+            .iter()
+            .rev()
+            .find(|&&(village, tick, _)| village == tag && tick > since)
+            .map(|(.., frame)| &frame[..])
     }
 
     fn install_navigation(&mut self) {
@@ -279,7 +303,6 @@ impl Session {
         world.take_terrain_box();
         world.take_events();
         self.world = world;
-        self.frame = Some(battle_poses(&self.world));
         self.projectiles.clear();
         self.revision += 1;
         if redraw_ground {
@@ -564,7 +587,6 @@ impl Session {
             }
         };
         self.revision += 1;
-        self.frame = Some(battle_poses(&self.world));
         (result, formed)
     }
 
@@ -674,7 +696,6 @@ impl Session {
         };
         let result = campaign.royal.march(&mut self.world, army, confirmed);
         self.revision += 1;
-        self.frame = Some(battle_poses(&self.world));
         result
     }
 
@@ -749,7 +770,6 @@ impl Session {
             });
         }
         self.revision += 1;
-        self.frame = Some(battle_poses(&self.world));
         result
     }
 
@@ -773,7 +793,6 @@ impl Session {
             campaign.send_guests_home(&mut self.world, index)
         };
         self.revision += 1;
-        self.frame = Some(battle_poses(&self.world));
         result
     }
 
@@ -1000,7 +1019,6 @@ impl Session {
         self.place = None;
         self.projectiles.clear();
         self.events.clear();
-        self.frame = Some(battle_poses(&self.world));
         self.ground_changed_everywhere();
         self.revision += 1;
         self.save();
@@ -1306,8 +1324,7 @@ impl Session {
         if code >= 0 {
             self.record(json!({"op":"visit","idx":id}));
             self.revision += 1;
-            self.frame = Some(battle_poses(&self.world));
-        }
+            }
         self.notes.push((text.into(), tone, self.world.tick()));
     }
 
@@ -3625,9 +3642,7 @@ impl Plugin for SessionPlugin {
                 Update,
                 (
                     poll_background_jobs,
-                    update_units,
-                    interpolate_units,
-                    (draw_soldiers, draw_lineup).in_set(crate::figure::FillCrowd),
+                    draw_lineup.in_set(crate::figure::FillCrowd),
                     update_title.run_if(resource_exists::<DeveloperWindowTitle>),
                 )
                     .chain(),
@@ -4007,32 +4022,6 @@ fn step(session: Option<NonSendMut<Session>>) {
     }
 }
 
-#[derive(Component)]
-pub(crate) struct MovingTroop {
-    from: Transform,
-    to: Transform,
-    model: Option<AssetId<WorldAsset>>,
-    /// Drawn as an articulated figure (see `draw_soldiers`).
-    figure: bool,
-}
-
-/// A soldier drawn as an articulated figure: its side, kind and the gait it has walked.
-#[derive(Component)]
-pub(crate) struct Soldier {
-    side: u8,
-    kind: u8,
-    gait: f32,
-    seed: f32,
-    share: f32,
-    /// See `TroopPose::boss`.
-    boss: Option<(u8, i32, bool, bool)>,
-}
-
-/// The kinds drawn as figures: every kind but the catapult (4) and the ram (5).
-fn is_figure(kind: u8) -> bool {
-    !matches!(kind, 4 | 5)
-}
-
 /// The main colour of the village's flag, which its soldiers and their banners wear.
 pub(crate) fn friend_colour(world: &World) -> u32 {
     crate::flag::Flag::unpack(world.style()).map_or(0x2f5fa8, |flag| {
@@ -4301,220 +4290,6 @@ fn draw_row(
             scale,
             swing: None,
         });
-    }
-}
-
-/// Every soldier drawn as a figure joins the crowd at its place this frame: walking while it
-/// moves (at the speed it covers ground), squaring up and striking in a battle, at ease
-/// otherwise.
-pub(crate) fn draw_soldiers(
-    session: Option<NonSend<Session>>,
-    time: Res<Time>,
-    clock: Res<Time<Fixed>>,
-    mut crowd: ResMut<crate::figure::Crowd>,
-    mut marks: ResMut<crate::battle_view::Marks>,
-    mut soldiers: Query<(&Transform, &MovingTroop, &mut Soldier)>,
-) {
-    use crate::battle_view::{BossMark, boss_look, boss_size};
-    use crate::figure::{Draw, Pose};
-    marks.boss = None;
-    marks.wounded.clear();
-    let Some(session) = session else { return };
-    let battle = session.world.battle_active();
-    let tick = clock.timestep().as_secs_f32().max(1e-3);
-    let dt = time.delta_secs();
-    let now = time.elapsed_secs();
-    let colours = session.colours();
-    for (transform, troop, mut soldier) in &mut soldiers {
-        let speed = if session.running {
-            troop
-                .from
-                .translation
-                .xz()
-                .distance(troop.to.translation.xz())
-                / tick
-        } else {
-            0.0
-        };
-        let walking = speed > 0.3;
-        if walking {
-            soldier.gait += std::f32::consts::PI * speed * dt / (0.55 + 0.13 * speed);
-        }
-        let yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
-        let (look, scale) = match soldier.boss {
-            Some((kind, name, enraged, horn)) => {
-                marks.boss = Some(BossMark {
-                    at: transform.translation,
-                    yaw,
-                    kind,
-                    name,
-                    share: soldier.share,
-                    enraged,
-                    horn,
-                });
-                (boss_look(kind, enraged, now), boss_size(kind).0)
-            }
-            None => {
-                if battle && soldier.share < 0.999 {
-                    let foe = soldier.side == 1;
-                    marks.wounded.push((transform.translation, foe, soldier.share));
-                }
-                let look = soldier_look(soldier.side, soldier.kind, soldier.seed, colours);
-                (look, 1.0)
-            }
-        };
-        let pose = if walking {
-            Pose::Walk
-        } else if battle {
-            Pose::Fight
-        } else {
-            Pose::Idle
-        };
-        // a blow every second or so, each soldier in his own time
-        let beat = (now / 1.2 + soldier.seed).fract();
-        crowd.people.push(Draw {
-            at: transform.translation,
-            yaw,
-            pose,
-            phase: if walking {
-                soldier.gait
-            } else {
-                now + soldier.seed * 3.0
-            },
-            speed: if walking { speed } else { 0.0 },
-            look,
-            scale,
-            swing: (pose == Pose::Fight).then(|| (1.0 - beat * 3.0).max(0.0)),
-        });
-    }
-}
-
-fn update_units(
-    mut commands: Commands,
-    session: Option<NonSendMut<Session>>,
-    palette: Res<ScenePalette>,
-    pending: Option<Res<PendingModels>>,
-    library: Option<Res<ModelLibrary>>,
-    assets: Res<Assets<Gltf>>,
-    mut units: Query<(
-        &Transform,
-        &mut MovingTroop,
-        Option<&mut MeshMaterial3d<StandardMaterial>>,
-        Option<&mut Soldier>,
-    )>,
-) {
-    let Some(mut session) = session else { return };
-    if pending.is_some() {
-        return;
-    }
-    let Some(frame) = session.frame.take() else {
-        return;
-    };
-    let origin = Vec3::new(
-        session.world.origin_x() as f32,
-        0.0,
-        session.world.origin_y() as f32,
-    );
-    let keep = frame.len().min(session.units.len());
-    for entity in session.units.drain(keep..).flatten() {
-        commands.entity(entity).despawn();
-    }
-    session.units.resize(frame.len(), None);
-    let models = library.as_ref().and_then(|library| assets.get(&library.0));
-    for (entity, pose) in session.units.iter_mut().zip(frame) {
-        let Some(pose) = pose else {
-            if let Some(id) = entity.take() {
-                commands.entity(id).despawn();
-            }
-            continue;
-        };
-        let art = models.and_then(|models| {
-            let key = format!("unit-{}-{}", pose.side, pose.kind);
-            models.named_scenes.get(key.as_str())
-        });
-        let figure = pose.boss.is_some() || is_figure(pose.kind);
-        let art = art.filter(|_| !figure);
-        let model = art.map(Handle::id);
-        let mut to = Transform::from_translation(pose.position - origin)
-            .with_rotation(Quat::from_rotation_y(pose.yaw));
-        if art.is_some() || figure {
-            to.translation.y -= TROOP_SIZE.y * 0.5;
-        } else {
-            to.scale = TROOP_SIZE;
-        }
-        let material = &palette.surfaces[pose.surface as usize];
-        if let Some(id) = *entity
-            && let Ok((transform, mut troop, current_material, soldier)) = units.get_mut(id)
-        {
-            if troop.model == model && troop.figure == figure {
-                troop.from = *transform;
-                troop.to = to;
-                if let Some(mut soldier) = soldier {
-                    soldier.share = pose.share;
-                    soldier.boss = pose.boss;
-                }
-                if let Some(mut current_material) = current_material
-                    && current_material.0 != *material
-                {
-                    current_material.0 = material.clone();
-                }
-                continue;
-            }
-            commands.entity(id).despawn();
-        }
-        let mut unit = commands.spawn((
-            to,
-            MovingTroop {
-                from: to,
-                to,
-                model,
-                figure,
-            },
-        ));
-        if figure {
-            let seed = (pose.position.x * 7.3 + pose.position.z * 13.1).sin() * 3.7;
-            unit.insert((
-                Soldier {
-                    side: pose.side,
-                    kind: pose.kind,
-                    gait: seed.abs(),
-                    seed,
-                    share: pose.share,
-                    boss: pose.boss,
-                },
-                Visibility::default(),
-            ));
-        } else if let Some(art) = art {
-            unit.insert(WorldAssetRoot(art.clone()));
-        } else {
-            unit.insert((
-                Mesh3d(palette.unit_box.clone()),
-                MeshMaterial3d(material.clone()),
-            ));
-        }
-        *entity = Some(unit.id());
-    }
-}
-
-fn interpolate_units(
-    session: Option<NonSend<Session>>,
-    time: Res<Time<Fixed>>,
-    mut units: Query<(&mut MovingTroop, &mut Transform)>,
-) {
-    let Some(session) = session else { return };
-    let fraction = if session.running {
-        time.overstep_fraction()
-    } else {
-        1.0
-    };
-    for (mut unit, mut transform) in &mut units {
-        if !session.running {
-            unit.from = unit.to;
-            transform.set_if_neq(unit.to);
-            continue;
-        }
-        transform.translation = unit.from.translation.lerp(unit.to.translation, fraction);
-        transform.rotation = unit.from.rotation.slerp(unit.to.rotation, fraction);
     }
 }
 

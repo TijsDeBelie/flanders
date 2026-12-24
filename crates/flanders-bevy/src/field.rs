@@ -38,7 +38,7 @@ use crate::{
 const FELLING: u8 = 2;
 const FIGHTING: u8 = 8;
 /// The length of a siege engine, for its tilt on a slope.
-const SIEGE_LENGTH: f32 = 3.2;
+pub(crate) const SIEGE_LENGTH: f32 = 3.2;
 /// Metres a second.
 const PATROL_SPEED: f32 = 1.15;
 const HORSE_COATS: [u32; 6] = [0x896044, 0x4a3426, 0x2e2622, 0xa89478, 0x6b4a30, 0x9b9488];
@@ -230,7 +230,7 @@ fn sync(
     let field = &mut *field;
     field.seen = Some(now);
     field.origin = scene.ground().origin();
-    field.bridges = world.bridge_spans_flat();
+    field.bridges = crate::scene::spans(world);
     field.files = Files::of(world);
     let flat = world.det_flat();
     let t = field.t;
@@ -1206,7 +1206,7 @@ fn find_axles(
     }
 }
 
-fn is_axle(half: Vec3A) -> bool {
+pub(crate) fn is_axle(half: Vec3A) -> bool {
     half.x > 0.8 && (0.38..0.52).contains(&half.y) && (0.38..0.52).contains(&half.z)
 }
 

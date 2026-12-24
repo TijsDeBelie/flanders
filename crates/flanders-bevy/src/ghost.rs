@@ -660,10 +660,22 @@ fn update_ghost(
                 *shown = Some(state);
                 return;
             }
+            // (its race, jetty or piles are fitted to the place as those of the real one will be)
+            let floor = transform.translation;
+            let on = floor.xz() + origin;
+            let place = [on.x, on.y, floor.y];
+            let site = crate::moving_parts::Site {
+                kind,
+                at: floor.xz(),
+                yaw: transform.rotation.to_euler(EulerRot::YXZ).0,
+                floor: floor.y,
+                clearance: crate::moving_parts::clearance(world, kind, place, target.rotation),
+            };
             let mut current = false;
             for (entity, model, mut model_transform) in &mut models {
                 if model.0 == kind {
                     *model_transform = transform;
+                    commands.entity(entity).insert(site);
                     current = true;
                 } else {
                     commands.entity(entity).despawn();
@@ -673,7 +685,7 @@ fn update_ghost(
                 spawn_model(
                     &mut commands,
                     kind,
-                    transform,
+                    (transform, site),
                     library.as_deref().and_then(|library| gltfs.get(&library.0)),
                     &ghost_materials,
                     &mut meshes,
@@ -727,7 +739,7 @@ fn hide(
 fn spawn_model(
     commands: &mut Commands,
     kind: u8,
-    transform: Transform,
+    place: (Transform, crate::moving_parts::Site),
     models: Option<&Gltf>,
     materials: &GhostMaterials,
     meshes: &mut Assets<Mesh>,
@@ -747,7 +759,7 @@ fn spawn_model(
             })
             .cloned()
     });
-    let mut ghost = commands.spawn((GhostModel(kind), transform, Visibility::default()));
+    let mut ghost = commands.spawn((GhostModel(kind), place, Visibility::default()));
     match scene {
         Some(scene) => {
             ghost.insert(WorldAssetRoot(scene));

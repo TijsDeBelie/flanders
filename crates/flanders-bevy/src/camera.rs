@@ -41,6 +41,8 @@ pub(crate) struct Orbit {
     pitch: f32,
     distance: f32,
     goal: Pose,
+    /// How hard the view still shakes, and for how long it has.
+    shaking: (f32, f32),
 }
 
 #[derive(Clone, Copy)]
@@ -124,8 +126,25 @@ impl Orbit {
         self.goal.distance = distance;
     }
 
+    /// Gives the view a knock: something heavy came down.
+    pub(crate) fn shake(&mut self, hard: f32) {
+        self.shaking = ((self.shaking.0 + hard).min(1.2), 0.0);
+    }
+
+    /// How far the eye is off its place now, dying out within half a second.
+    fn sway(&mut self, seconds: f32) -> Vec3 {
+        let (hard, t) = self.shaking;
+        if hard < 0.002 {
+            return Vec3::ZERO;
+        }
+        self.shaking = (hard * (-9.0 * seconds).exp(), t + seconds);
+        let (x, y, z) = ((t * 71.0).cos(), (t * 97.0).cos(), (t * 83.0).sin());
+        Vec3::new(x, y * 0.6, z) * hard * 0.4
+    }
+
     fn new(centre: Vec3, yaw: f32, pitch: f32, distance: f32) -> Self {
         Self {
+            shaking: (0.0, 0.0),
             centre,
             yaw,
             pitch,
@@ -314,7 +333,8 @@ fn orbit(
     } else {
         orbit.snap();
     }
-    let next = orbit.transform(scene.ground());
+    let mut next = orbit.transform(scene.ground());
+    next.translation += orbit.sway(time.delta_secs().min(0.1));
     if *transform != next {
         *transform = next;
     }

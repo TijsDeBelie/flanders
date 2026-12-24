@@ -37,6 +37,8 @@ struct Rule {
     arg: u8,
     #[serde(default)]
     cost: Vec<(usize, i32)>,
+    #[serde(default)]
+    weight: f32,
 }
 
 fn rule(kind: u8) -> Option<&'static Rule> {
@@ -46,6 +48,11 @@ fn rule(kind: u8) -> Option<&'static Rule> {
             serde_json::from_str(&game_core::catalog()).expect("valid building catalogue")
         })
         .get(kind as usize)
+}
+
+/// How heavy a building is: how hard it lands when it is put down (0 to 6).
+pub(crate) fn weight(kind: u8) -> f32 {
+    rule(kind).map_or(1.0, |rule| rule.weight)
 }
 
 /// The kind of deposit a mine, quarry or clay pit must stand against.

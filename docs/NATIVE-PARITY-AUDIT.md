@@ -50,6 +50,7 @@ PWA installation and offline caching, browser storage, and browser touch gesture
 - [x] Order peace between a pair of the player's AI vassals when they are at war. The two orders travel by herald and each peace takes effect on arrival.
 - [x] Show the AI neighbours and the royal city in the player's own world, where the camera can fly to them. This replaces the read-only snapshot in a separate window.
 - [x] Compare every browser feature with the native game again (2026-12-24, branch `claude/browser-parity`): wall fittings, garrisons, roadside things, tunnel portals, battle remains, worn paths, the arrow to raiders, right-click orders for armies, the neighbours' opinions and flags, help between allies, the battle's closing line and the release notes were added. [The parity list](NATIVE-PARITY.md) has the result and what is still open.
+- [x] Go over the browser code a second time (2026-12-24): turning mill wheels and sails, castle doors, shore fitting, the soldiers' movements in a fight, bridges of an army, camera shake, the name over a followed villager, resting while paused, and sounds. Siege works, rafts and bridges got the wood and stone textures.
 - [ ] Add browser multiplayer interoperability and the live automation bridge.
 - [ ] Recheck fresh campaign defaults, migration and the complete feature matrix.
 

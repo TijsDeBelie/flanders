@@ -80,6 +80,12 @@ The [prerelease audit and implementation checklist](NATIVE-PARITY-AUDIT.md) reco
 - [x] Wild places (`wild.rs`, `wild_page.rs`): the places as models on the map, and their page.
 - [x] Town hall: the realm (decrees, title, charters, focus, pay), as in `realmHtml()` (the manor and crown cards are on the Realm pane).
 
+- [x] Moving parts (`moving_parts.rs`, `web/tools/bevy-reference.ts` names them): mill wheels and sails turn, slowly when nobody works there; castle doors shut while there is a battle; boats at a jetty rock. Mill races, jetties, boats and piles fit the height of the water and the ground at their place, also in the placement ghost.
+- [x] Dust and a short shake of the camera when a building goes up, is upgraded or is pulled down (`landing.rs`), the heavier the building the harder.
+- [x] The name over the villager you follow (`follow_label.rs`).
+- [x] Bridges are one textured shape each for wood and stone, with those an army has built or is building (`scene.rs` `spans`). A soldiers' bridge lies above the water of its own river; both games used to start from the height of the sea, so a half-built one over a high river was under water.
+- [x] Sounds: the warhorn when a raid is seen and when a warlord leads the attack, a slam, a soft tick on buttons, and a building's own weight when it is placed.
+
 ## Dialogs and screens
 
 - [x] The title screen (`title.rs`): a moving painting with the ways into a game (continue, new game, load, play together), your name, the graphics quality and the settings. No village is loaded behind it; a choice shows the loading screen, and the cover lifts once the village is complete (`opening.rs`). `--skip-start-screen` starts on the loading screen; `--title-script` goes through the pages and photographs them.
@@ -99,7 +105,9 @@ The [prerelease audit and implementation checklist](NATIVE-PARITY-AUDIT.md) reco
 - [x] Play together (native iroh panel replaces the browser's shared-world dialog: invite instead of link).
 - [x] Restart dialog (Settings > Data & updates > Start again): blockers, what is lost and what stays, `World::restart` on the same ground, the old village kept once and brought back. (No typed confirmation phrase: the paper confirm sheet asks instead.)
 - [x] Command screen during a battle (K): both sides' strength, each troop type's men, health and morale, fleeing and rallied, and our companies (click to select, Shift adds).
-- [x] The battle on the field (`battle_view.rs`): siege works, the boss, health bars, order pins and army plates; the notice with both sides' numbers, the clock, the raid's objective and its buttons, also for your own attack on a neighbour, with Retreat (`raid_alert.rs`). Not seen running yet: the boss and the siege works.
+- [x] The battle on the field (`battle_view.rs`): siege works, the boss, health bars, order pins and army plates; the notice with both sides' numbers, the clock, the raid's objective and its buttons, also for your own attack on a neighbour, with Retreat (`raid_alert.rs`).
+- [x] The fight itself (`fight.rs`, one drawing for the player's village and every other place): blows, flinches, falls and rallies, comrades beside a soldier who stands for several, rafts and boats on the water, catapults that wind and throw, rams that swing. Soldiers who run from the field leave no body.
+- [x] Ladders, crossings, siege towers, sapping sheds and rafts are of boards and beams with the wood texture and hides (`joinery.rs`).
 - [x] Companies (`companies.rs`, the browser's companyui.ts): select by clicking a soldier, a plate, a kind in the bar or a command-screen row; right-click marches (or attacks the enemy company clicked), right-drag forms a line with the places shown; the bar's Hold (L), Attack, Fall back, Hold fire (O), Double rank (U), Aggressive, Defensive, Clear; a plate over every company, goal labels and routes for the selected. A dragged rectangle selects several (`selection_box.rs`). The orders for troop groups are buttons with notes, beside their keys.
 - [~] Performance monitor (F3, `perf.rs`): frame-time graph, fps and 1% low, percentiles, scene counts, a saved report; the corner counter coloured as in the browser. Missing: the automatic cost profiler.
 - [x] Photo mode (F9, `photo.rs`): the interface hidden, a bar with the light of any hour, the miniature blur, Save picture (to Pictures) and Back to the game.
@@ -132,7 +140,7 @@ The two computer neighbours and the royal city stand in the player's own world, 
 
 - [x] Land (`land.rs`): the ground, water, trees and grass of the other settlements join the player's own.
 - [x] Buildings, walls, roads, flags and names of the neighbours and the royal city, built and upgraded as they grow (`lands.rs`).
-- [x] Their people, guards, armies, siege works and shots (`lands_people.rs`). Not yet there: their rowing boats, farm animals and moving gate doors.
+- [x] Their people, guards, armies, siege works and shots (`lands_people.rs`). Not yet there: their rowing boats, farm animals and moving town gate doors.
 - [x] The king's road goes through the gates and the city walls are closed (`royal.rs`, `royal_tests.rs`): both games.
 - [x] An arrow to raiders out of sight, with a camera that follows them (`foe_arrow.rs`).
 - [x] Beside the roads (`roadside.rs`): trees, hedges, flower beds, benches, lanterns and stalls, at the browser's own places, and the paid road designs. Portals of mountain tunnels (`tunnels.rs`).
@@ -148,6 +156,7 @@ Graphics presets (F10), the iroh Play together panel, signed updates, the Esc ga
 - Graphics come as presets with groups (textures, shadows, vegetation, water, effects, physics, people). The browser's separate switches for contact shadows, glow, tree detail and draw distance are part of them.
 - Help from a computer ally: the browser has an "Ask for help" button that computer lords never answer. The native game leaves it out. "Call my soldiers home" works at once.
 - Worker rows have − and + instead of a slider.
+- While the game is paused and untouched it draws ten times a second instead of holding the picture still, and wakes at the first key or movement of the mouse (`settings.rs`).
 - Play together uses invitations between native games (iroh). It does not connect with the browser's shared world.
 
 ## Still open

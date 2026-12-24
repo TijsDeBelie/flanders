@@ -358,8 +358,8 @@ fn raise(
                 commands.entity(part).despawn();
             }
             place.built = std::mem::take(&mut place.rising);
-            for bridge in &made.bridges {
-                let part = commands.spawn((bridge.bundle(&palette), ChildOf(place.root))).id();
+            for part in spawn_structures(&made.bridges, &mut commands, &palette, &mut meshes) {
+                commands.entity(part).insert(ChildOf(place.root));
                 place.built.push(part);
             }
             place.joined = std::mem::take(&mut made.joined);

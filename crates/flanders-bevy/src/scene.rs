@@ -112,6 +112,8 @@ struct BuildingArt {
     joined: bool,
     position: Vec3,
     yaw: f32,
+    /// How far the floor of a house at the water is above it.
+    clearance: f32,
 }
 
 #[derive(Component)]
@@ -269,6 +271,7 @@ impl BuildingArt {
                     && joined_towers.is_some_and(|towers| towers.contains(&index)),
                 position: Vec3::new(at.x, b[5], at.y),
                 yaw: b[4] * std::f32::consts::FRAC_PI_4,
+                clearance: crate::moving_parts::clearance(world, kind, [b[2], b[3], b[5]], b[4] as u8),
             });
         }
         buildings
@@ -401,7 +404,14 @@ impl BuildingArt {
                 .id();
         }
         if let Some((model, detail)) = self.models(libraries) {
-            let mut building = commands.spawn((WorldAssetRoot(model), shell, transform));
+            let site = crate::moving_parts::Site {
+                kind: self.kind,
+                at: self.position.xz(),
+                yaw: self.yaw,
+                floor: self.position.y,
+                clearance: self.clearance,
+            };
+            let mut building = commands.spawn((WorldAssetRoot(model), shell, transform, site));
             if self.kind == crate::door_motion::DRAWBRIDGE {
                 building.insert(crate::door_motion::DrawbridgeRoot(self.position.xz()));
             }
@@ -545,9 +555,50 @@ impl Structure {
         )
     }
 
-    fn spawn(&self, commands: &mut Commands, palette: &ScenePalette) -> Entity {
-        commands.spawn(self.bundle(palette)).id()
+    fn is_masonry(&self) -> bool {
+        matches!(self.material, Surface::Stone | Surface::Timber)
     }
+
+    /// Where it stands, without its size.
+    fn place(&self) -> Transform {
+        Transform::from_translation(self.position)
+            .with_rotation(Quat::from_rotation_y(self.yaw) * Quat::from_rotation_z(self.pitch))
+    }
+}
+
+/// The bridges among these as one shape of wood and one of stone, and everything else by itself.
+fn spawn_structures(
+    structures: &[Structure],
+    commands: &mut Commands,
+    palette: &ScenePalette,
+    meshes: &mut Assets<Mesh>,
+) -> Vec<Entity> {
+    use crate::joinery::{Joinery, SAWN, STONE};
+    let mut spawned: Vec<Entity> = structures
+        .iter()
+        .filter(|part| !part.is_masonry())
+        .map(|part| commands.spawn(part.bundle(palette)).id())
+        .collect();
+    let (mut wood, mut stone) = (Joinery::default(), Joinery::default());
+    for part in structures {
+        match part.material {
+            Surface::Timber => wood.board(part.place(), part.size, SAWN),
+            Surface::Stone => stone.block(part.place(), part.size, STONE),
+            _ => {}
+        }
+    }
+    for (index, shape) in [wood, stone].into_iter().enumerate() {
+        if shape.is_empty() {
+            continue;
+        }
+        let mut shape = commands.spawn(Mesh3d(meshes.add(shape.mesh())));
+        match &palette.masonry {
+            Some(masonry) => shape.insert(MeshMaterial3d(masonry[index].clone())),
+            None => shape.insert(MeshMaterial3d(palette.surfaces[1 - index].clone())),
+        };
+        spawned.push(shape.insert((Transform::default(), Visibility::default())).id());
+    }
+    spawned
 }
 
 #[derive(Resource)]
@@ -625,6 +676,58 @@ fn bridge_deck(span: &[f32], distance: f32) -> f32 {
         + (std::f32::consts::PI * along).sin() * [0.0, 0.0, 0.45, 0.7][tier]
 }
 
+/// Every bridge there is to draw and to walk over: the player's, and those that armies in the
+/// field have built or are building, in the rows of `World::bridge_spans_flat` (a soldiers' bridge
+/// belongs to no building, so its index is negative).
+pub(crate) fn spans(world: &World) -> Vec<f32> {
+    let mut spans = world.bridge_spans_flat();
+    let ground = |at: Vec2| world.height_at(at.x, at.y);
+    let water = |at: Vec2| world.walk_water_level(at.x, at.y);
+    let mut add = |a: Vec2, b: Vec2, done: f32| {
+        if let Some(row) = span_across(a, b, ground, water, done) {
+            spans.push(-1.0 - (spans.len() / 10) as f32);
+            spans.extend(row);
+        }
+    };
+    for b in world.bridges_flat().chunks_exact(4) {
+        add(Vec2::new(b[0], b[1]), Vec2::new(b[2], b[3]), 1.0);
+    }
+    for army in world.det_flat().chunks_exact(17).filter(|army| army[8] == 3.0) {
+        if let [ax, ay, _, bx, by, ..] = world.det_path(army[0] as u32)[..] {
+            add(Vec2::new(ax, ay), Vec2::new(bx, by), army[11]);
+        }
+    }
+    spans
+}
+
+/// A bridge that soldiers lay along the line from `a` to `b` (web/src/render/soldierspans.ts):
+/// from the last dry ground before the water to the first beyond it, as far as it is `done`, and
+/// growing from the near bank. What follows the index in a row of `World::bridge_spans_flat`.
+fn span_across(
+    a: Vec2,
+    b: Vec2,
+    ground: impl Fn(Vec2) -> f32,
+    water: impl Fn(Vec2) -> f32,
+    done: f32,
+) -> Option<[f32; 9]> {
+    const SHORE: f32 = 0.2;
+    let line = b - a;
+    let length = line.length();
+    let way = line.try_normalize().filter(|_| length >= 0.5)?;
+    let (mut from, mut to) = (0.0, length);
+    let wet = |s: &f32| ground(a + way * s) < water(a + way * s) + SHORE;
+    let steps = || (0..=((length + 16.0) * 2.0) as usize).map(|i| i as f32 * 0.5 - 8.0);
+    if let (Some(first), Some(last)) = (steps().find(wet), steps().filter(wet).last()) {
+        (from, to) = (first - 0.8, last + 0.8); // a little onto each bank
+    }
+    let done = done.clamp(0.05, 1.0);
+    let (near, far) = (ground(a + way * from), ground(a + way * to));
+    let built = ((to - from) * done).max(1.5);
+    let centre = a + way * (from + built * 0.5);
+    let end = near + (far - near) * done;
+    Some([centre.x, centre.y, way.to_angle(), built, 0.0, 0.0, near, end, 0.0])
+}
+
 /// Whether `at` is over the deck of a bridge.
 pub(crate) fn on_bridge(bridges: &[f32], at: Vec2) -> bool {
     bridges.chunks_exact(10).any(|span| {
@@ -671,7 +774,7 @@ fn over_bridges(ground: f32, bridges: &[f32], at: Vec2) -> f32 {
 }
 
 fn connected_structures(world: &World, origin: Vec2) -> Vec<Structure> {
-    connected_structures_with_bridges(world, origin, &world.bridge_spans_flat())
+    connected_structures_with_bridges(world, origin, &spans(world))
 }
 
 fn connected_structures_with_bridges(
@@ -822,13 +925,15 @@ fn append_bridge(world: &World, origin: Vec2, span: &[f32], structures: &mut Vec
                     0.0,
                     material,
                 );
-                if s + 1.2 < half {
+                // (the last rail ends at the end of the bridge, not out over the water)
+                let end = (s + 2.4).min(half);
+                if end - s > 0.4 {
                     add(
-                        s + 1.2,
+                        (s + end) * 0.5,
                         t,
-                        deck(s + 1.2) + 0.95,
-                        Vec3::new(2.4, 0.12, 0.12),
-                        pitch(s, s + 2.4),
+                        deck((s + end) * 0.5) + 0.95,
+                        Vec3::new(end - s, 0.12, 0.12),
+                        pitch(s, end),
                         material,
                     );
                 }
@@ -969,6 +1074,7 @@ impl WorldScene {
                     joined: false,
                     position: Vec3::new(at.x, crate::test_hall::FLOOR, at.y),
                     yaw: 0.0,
+                    clearance: 0.0,
                 });
             }
         }
@@ -1006,14 +1112,8 @@ impl WorldScene {
             (Vec::new(), Vec::new())
         };
         if freeze_battle && reference.is_none() {
-            for pose in battle_poses(world).into_iter().flatten() {
-                structures.push(Structure::new(
-                    pose.position.xz() - origin,
-                    pose.position.y - TROOP_SIZE.y * 0.5,
-                    TROOP_SIZE,
-                    pose.yaw,
-                    pose.surface,
-                ));
+            for (at, yaw, side) in battle_poses(world) {
+                structures.push(Structure::new(at.xz() - origin, at.y, TROOP_SIZE, yaw, side));
             }
         }
         Self {
@@ -1066,44 +1166,20 @@ impl WorldScene {
     }
 }
 
-pub(crate) const TROOP_SIZE: Vec3 = Vec3::new(0.65, 1.75, 0.5);
+const TROOP_SIZE: Vec3 = Vec3::new(0.65, 1.75, 0.5);
 
-pub(crate) struct TroopPose {
-    pub position: Vec3,
-    pub yaw: f32,
-    pub surface: Surface,
-    pub side: u8,
-    pub kind: u8,
-    /// Share of health left.
-    pub share: f32,
-    /// A boss: his kind (from 1) and name, whether he is enraged and whether his horn sounds.
-    pub boss: Option<(u8, i32, bool, bool)>,
-}
-
-pub(crate) fn battle_poses(world: &World) -> Vec<Option<TroopPose>> {
-    let bridges = world.bridge_spans_flat();
+/// Where every soldier of a fight stands and which way he faces, for a picture that holds still.
+fn battle_poses(world: &World) -> Vec<(Vec3, f32, Surface)> {
+    let bridges = spans(world);
     world
         .battle_units_flat()
         .chunks_exact(14)
+        .filter(|u| u[6] != 0.0)
         .map(|u| {
-            (u[6] != 0.0).then(|| TroopPose {
-                position: Vec3::new(
-                    u[2],
-                    troop_ground(world, &bridges, Vec2::new(u[2], u[3]), u[9]) + TROOP_SIZE.y * 0.5,
-                    u[3],
-                ),
-                yaw: std::f32::consts::FRAC_PI_2 - u[8],
-                side: u[0] as u8,
-                kind: u[1] as u8,
-                share: if u[5] > 0.0 { u[4] / u[5] } else { 1.0 },
-                boss: (u[10] > 0.0)
-                    .then(|| (u[10] as u8, u[12] as i32, u[11] > 0.0, u[13] > 0.0)),
-                surface: if u[0] == 0.0 {
-                    Surface::Defenders
-                } else {
-                    Surface::Attackers
-                },
-            })
+            let at = Vec2::new(u[2], u[3]);
+            let side = if u[0] == 0.0 { Surface::Defenders } else { Surface::Attackers };
+            let feet = troop_ground(world, &bridges, at, u[9]);
+            (at.extend(feet).xzy(), std::f32::consts::FRAC_PI_2 - u[8], side)
         })
         .collect()
 }
@@ -1114,6 +1190,8 @@ pub(crate) struct ScenePalette {
     pub icicle: Handle<Mesh>,
     pub ice: Handle<StandardMaterial>,
     pub surfaces: [Handle<StandardMaterial>; 5],
+    /// Painted wood and stone, the materials of the walls (none in a world without any).
+    pub masonry: Option<[Handle<crate::building_surfaces::BuildingMaterial>; 2]>,
 }
 
 fn render_world(
@@ -1184,6 +1262,7 @@ fn render_world(
         commands.insert_resource(views);
     }
 
+    let mut masonry = None;
     if let Some((layout, geometry)) = scene.fortifications.take() {
         let views = WallViews::spawn(
             layout,
@@ -1194,6 +1273,7 @@ fn render_world(
             origin,
             &motion,
         );
+        masonry = Some([views.masonry(0), views.masonry(2)]);
         commands.insert_resource(views);
     }
     let palette = [
@@ -1219,12 +1299,10 @@ fn render_world(
             ..default()
         }),
         surfaces: palette,
+        masonry,
     };
     let structures = std::mem::take(&mut scene.structures);
-    let entities = structures
-        .iter()
-        .map(|b| b.spawn(&mut commands, &palette))
-        .collect();
+    let entities = spawn_structures(&structures, &mut commands, &palette, &mut meshes);
     commands.insert_resource(StructureViews {
         structures,
         entities,
@@ -1476,6 +1554,7 @@ fn sync_connected_structures(
     mut views: ResMut<StructureViews>,
     scene: Res<WorldScene>,
     palette: Res<ScenePalette>,
+    mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Some(session) = session else { return };
     if views.revision == Some(session.revision()) {
@@ -1487,7 +1566,7 @@ fn sync_connected_structures(
         buildings: world.building_count(),
         terrain: world.terrain_version(),
         map: world.map_version(),
-        bridges: world.bridge_spans_flat(),
+        bridges: spans(world),
     };
     if views.state.as_ref() == Some(&state) {
         return;
@@ -1497,27 +1576,34 @@ fn sync_connected_structures(
     if views.structures == next {
         return;
     }
-    let keep = next.len().min(views.entities.len());
-    for entity in views.entities.drain(keep..) {
+    for entity in std::mem::take(&mut views.entities) {
         commands.entity(entity).despawn();
     }
-    for (i, structure) in next.iter().enumerate() {
-        if i >= keep {
-            views
-                .entities
-                .push(structure.spawn(&mut commands, &palette));
-        } else if structure != &views.structures[i] {
-            commands
-                .entity(views.entities[i])
-                .insert(structure.bundle(&palette));
-        }
-    }
+    views.entities = spawn_structures(&next, &mut commands, &palette, &mut meshes);
     views.structures = next;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_soldiers_bridge_runs_from_bank_to_bank_and_grows_from_the_near_one() {
+        // a stream from 10 to 16, between banks of different height
+        let ground = |at: Vec2| if (10.0..=16.0).contains(&at.x) { -1.0 } else { 1.0 + at.x * 0.01 };
+        let sea = |_: Vec2| 0.0;
+        let whole = span_across(Vec2::ZERO, Vec2::X * 30.0, ground, sea, 1.0).unwrap();
+        assert!((whole[0] - 13.0).abs() < 1e-3 && (whole[3] - 7.6).abs() < 1e-3, "{whole:?}");
+        assert!((whole[6] - 1.092).abs() < 1e-3 && (whole[7] - 1.168).abs() < 1e-3);
+        let half = span_across(Vec2::ZERO, Vec2::X * 30.0, ground, sea, 0.5).unwrap();
+        assert!((half[0] - half[3] * 0.5 - (whole[0] - whole[3] * 0.5)).abs() < 1e-3, "same bank");
+        assert!((half[3] - 3.8).abs() < 1e-3);
+        assert!(span_across(Vec2::ZERO, Vec2::X * 0.1, ground, sea, 1.0).is_none());
+        // over a river that lies high it stays above the water
+        let bed = |at: Vec2| 4.0 + (at.x - 9.0).abs();
+        let high = span_across(Vec2::ZERO, Vec2::X * 18.0, bed, |_| 7.0, 1.0).unwrap();
+        assert!(high[6] > 7.0 && high[7] > 7.0 && high[3] < 9.5, "{high:?}");
+    }
 
     #[test]
     fn building_detail_stays_stable_near_the_switch_distance() {

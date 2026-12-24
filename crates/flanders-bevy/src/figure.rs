@@ -869,6 +869,9 @@ fn rig(d: &Draw) -> Rig {
         if walk {
             // shouldered on the march
             (ur, er, ul, el) = (0.5, -1.0, 0.35, -0.9);
+        } else if d.pose == Pose::Work {
+            // its nose on the ground, while he turns the windlass
+            (ur, er, ul, el) = (0.45, -0.5, 0.75, -0.9 - 0.25 * (phase * 9.0).sin());
         } else {
             // levelled
             (ur, er, ul, el) = (1.3, -0.15, 1.25, -0.4);
@@ -905,7 +908,14 @@ fn rig(d: &Draw) -> Rig {
                     0.28
                 }
         }
-        tool::CROSSBOW => ur - er + if walk { 0.25 } else { 1.57 },
+        tool::CROSSBOW => {
+            ur - er
+                + match d.pose {
+                    _ if walk => 0.25,
+                    Pose::Work => 2.6,
+                    _ => 1.57,
+                }
+        }
         _ => {
             TOOL_ROT[usize::from(t).min(TOOL_ROT.len() - 1)]
                 + match t {
