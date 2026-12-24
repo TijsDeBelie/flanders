@@ -338,7 +338,7 @@ fn press(
 }
 
 /// Starts the game again with the same arguments.
-fn restart() -> std::io::Result<()> {
+pub(crate) fn restart() -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     std::process::Command::new(exe)
         .args(std::env::args_os().skip(1))

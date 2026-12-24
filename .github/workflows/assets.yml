@@ -13,6 +13,12 @@ on:
     branches: [master, main, claude/pensive-sagan-h3u6mf]
     paths:
       - 'web/tools/bevy-*.mjs'
+      # Not the tools that only sign, check or package: a new pack is a large download for every player.
+      - '!web/tools/bevy-assets-manifest.mjs'
+      - '!web/tools/bevy-assets-verify.mjs'
+      - '!web/tools/bevy-release-manifest.mjs'
+      - '!web/tools/bevy-update-key.mjs'
+      - '!web/tools/bevy-package.mjs'
       - 'web/tools/bake-*.py'
       - 'web/tools/people_base.py'
       - 'web/tools/people-base/**'

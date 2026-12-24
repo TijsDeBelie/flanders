@@ -40,6 +40,7 @@ use crate::{
     settings::{Prefs, SettingsScreen},
     together::StartRoom,
     ui_fonts::UiFonts,
+    update::{Status, Updates},
 };
 
 const CREAM: Color = Color::srgb_u8(248, 236, 208);
@@ -117,6 +118,8 @@ enum Choice {
     Quit,
     /// Fetch the game's art again after that failed.
     Retry,
+    /// Start again, as the version that was downloaded.
+    Update,
     Quality(Quality),
     /// The field with the player's name.
     Name,
@@ -140,6 +143,7 @@ impl Choice {
             "settings" => Self::Settings,
             "quit" => Self::Quit,
             "retry" => Self::Retry,
+            "update" => Self::Update,
             "name" => Self::Name,
             "found" => Self::Found,
             "newer" => Self::Newer,
@@ -173,6 +177,8 @@ struct Title {
     current: String,
     current_detail: String,
     notice: String,
+    /// A newer version is downloaded.
+    updated: bool,
     invite: Option<ClipboardRead<String>>,
     /// Seconds since the painting came into view.
     age: f32,
@@ -194,6 +200,7 @@ impl Title {
             Choice::Continue => launch.saved,
             Choice::Load => self.saves.len() > usize::from(launch.saved),
             Choice::Retry => matches!(opening.pack(), Some(Pack::Failed(_))),
+            Choice::Update => self.updated,
             Choice::Saved(row) => self.saves.get(self.first + row).is_some(),
             Choice::Newer => self.first > 0,
             Choice::Older => self.first + ROWS < self.saves.len(),
@@ -212,6 +219,7 @@ impl Title {
                 Choice::Settings,
                 Choice::Quit,
                 Choice::Retry,
+                Choice::Update,
             ]
             .to_vec(),
             Page::New => [Choice::Name, Choice::Found, Choice::Back].to_vec(),
@@ -362,6 +370,7 @@ enum Words {
     Host,
     Notice,
     Pack,
+    Update,
     Village,
     Message,
     Percent,
@@ -698,6 +707,8 @@ fn graphics_corner(corner: &mut ChildSpawnerCommands, fonts: &UiFonts) {
     line(corner, Words::Notice, AMBER, 2.1, 0.0);
     line(corner, Words::Pack, CREAM_SOFT, 1.9, 0.0);
     text_button(corner, Choice::Retry, "Try again", 2.6, 0.0, fonts);
+    line(corner, Words::Update, CREAM_SOFT, 1.9, 0.0);
+    text_button(corner, Choice::Update, "Restart now", 2.6, 0.0, fonts);
     corner
         .spawn(Node { align_items: AlignItems::Baseline, column_gap: v(0.6), ..default() })
         .with_children(|row| {
@@ -1117,7 +1128,9 @@ fn act(
         ResMut<QualityTransition>,
     ),
     mut exit: MessageWriter<AppExit>,
+    updates: Option<Res<Updates>>,
 ) {
+    title.updated = updates.is_some_and(|updates| matches!(updates.status, Status::Ready(_)));
     if let Some(notice) = opening.take_notice() {
         title.open(Page::Menu, None);
         title.notice = notice;
@@ -1156,6 +1169,12 @@ fn act(
             exit.write(AppExit::Success);
         }
         Some(Choice::Retry) => opening.retry_pack(),
+        Some(Choice::Update) => match crate::menu::restart() {
+            Ok(()) => {
+                exit.write(AppExit::Success);
+            }
+            Err(error) => title.notice = format!("Start the game again to update ({error})."),
+        },
         Some(Choice::Quality(_)) if graphics.software => {
             title.notice = "Software rendering stays on Low.".into();
         }
@@ -1329,8 +1348,19 @@ fn pack_words(pack: Option<&Pack>) -> String {
     }
 }
 
+fn update_words(status: Option<&Status>) -> String {
+    match status {
+        Some(Status::Downloading { version, percent }) => format!("Fetching Flanders {version}: {percent}%"),
+        Some(Status::Ready(version)) => {
+            format!("Flanders {version} is here. It is installed when the game starts again.")
+        }
+        _ => String::new(),
+    }
+}
+
 fn write(
     opening: Res<Opening>,
+    updates: Option<Res<Updates>>,
     title: Res<Title>,
     prefs: Res<Prefs>,
     time: Res<Time<Real>>,
@@ -1361,6 +1391,7 @@ fn write(
             Words::Host => format!("You bring {} · {}", title.current, title.current_detail),
             Words::Notice => title.notice.clone(),
             Words::Pack => pack_words(opening.pack()),
+            Words::Update => update_words(updates.as_ref().map(|updates| &updates.status)),
             Words::Village => village.clone(),
             Words::Message => match opening.pack() {
                 Some(pack @ Pack::Downloading { .. }) => pack_words(Some(pack)),
