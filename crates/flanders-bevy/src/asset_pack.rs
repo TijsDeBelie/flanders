@@ -175,13 +175,17 @@ pub(crate) fn ensure(assets: &Path, forced: bool, report: &mut Report) -> Result
     {
         return Ok(());
     }
+    let key = update::public_key();
+    if key.is_none() && update::has_key() {
+        return Err("This build's update key is damaged.".into());
+    }
     let source = Source {
         client: update::client()?,
         base: format!(
             "https://github.com/{}/releases/download/{RELEASE_TAG}",
             update::REPOSITORY
         ),
-        key: update::public_key(),
+        key,
     };
     let chosen = std::env::var_os("FLANDERS_ASSETS").is_some();
     bring_up_to_date(&source, assets, forced, chosen, report)
@@ -273,8 +277,10 @@ fn install_published(
     let result = download_and_unpack(&source.client, &url, &latest.digest, &staging, report)
         .and_then(|()| install(&staging, assets))
         .and_then(|()| {
-            // keep the highest version ever installed, so a repair cannot lower the bar
-            let floor = installed.floor.map_or(latest.version, |floor| floor.max(latest.version));
+            // Keep the highest version ever installed, so a repair cannot lower the bar. Without a signature a
+            // manifest can say any version: it does not raise the bar.
+            let floor = if latest.signed { installed.floor.max(Some(latest.version)) } else { installed.floor };
+            let floor = floor.map(|floor| floor.to_string()).unwrap_or_default();
             let provenance = if latest.signed { "signed" } else { "unsigned" };
             fs::write(assets.join(STAMP), format!("{}\n{floor}\n{provenance}\n", latest.digest))
                 .map_err(|error| format!("Cannot record the installed asset pack: {error}"))
@@ -670,6 +676,18 @@ mod tests {
             assert_eq!(release.read(file), "old", "{file}");
         }
         assert_eq!(release.read(STAMP), "");
+    }
+
+    #[test]
+    fn a_build_without_the_key_takes_the_pack_but_not_its_version() {
+        let mut release = Release::new("keyless", new_art(), &new_art(), true);
+        release.source.key = None;
+        release.old_art(48 * HOUR);
+        release.start(false, false).unwrap();
+        assert_eq!(release.read(scene::MODEL_LIBRARY), "new");
+        assert!(release.read(STAMP).ends_with("\n\nunsigned\n"));
+        release.start(false, false).unwrap();
+        assert_eq!(release.downloads(), 1);
     }
 
     #[test]

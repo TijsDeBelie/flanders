@@ -119,6 +119,11 @@ pub(crate) fn verify_manifest(
     Ok(manifest)
 }
 
+/// Whether this build was given a key, usable or not.
+pub(crate) fn has_key() -> bool {
+    PUBLIC_KEY.is_some()
+}
+
 pub(crate) fn public_key() -> Option<Vec<u8>> {
     let key = URL_SAFE_NO_PAD.decode(PUBLIC_KEY?.trim()).ok()?;
     (key.len() == 32).then_some(key)
