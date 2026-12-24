@@ -5,9 +5,9 @@
 //! workflow (windows-prerelease.yml) does the same for release candidates, with the manifest on
 //! the rolling `tester` release. The game reads the manifest of the latest release, and a
 //! release candidate that of the testers too. It checks the signature against the public key
-//! built into it, and downloads the package for its platform in the background. The package
-//! is checked against the manifest's SHA-256, unpacked beside the game and installed the next
-//! time the game starts, before anything is loaded. The old files are kept until then, and
+//! built into it, and downloads the package for its platform in the background, beside the game.
+//! The next time the game starts, before anything is loaded, the package and the manifest are
+//! checked once more and installed. The old files are kept until then, and
 //! put back if installing fails.
 //!
 //! Only a game built by those workflows, with the update key, updates itself. Saves and settings
@@ -39,7 +39,11 @@ const PUBLIC_KEY: Option<&str> = option_env!("FLANDERS_UPDATE_PUBLIC_KEY");
 pub(crate) const SIGNED_PREFIX: &[u8] = b"flanders-native-update-v1\n";
 const MAX_MANIFEST: u64 = 64 * 1024;
 const MAX_PACKAGE: u64 = 2 * 1024 * 1024 * 1024;
-const UPDATE_DIRECTORY: &str = "update";
+/// Beside the game, with a name nobody else uses: it may stand in a folder with other things.
+const UPDATE_DIRECTORY: &str = ".flanders-update";
+const ARCHIVE: &str = "package.tar.gz";
+const MANIFEST: &str = "latest.json";
+const SIGNATURE: &str = "latest.json.sig";
 /// The rolling release with the manifest of the newest release candidate.
 const TESTER_TAG: &str = "tester";
 
@@ -65,11 +69,6 @@ pub(crate) struct Package {
 #[derive(Deserialize)]
 struct Install {
     platform: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Ready {
-    version: String,
 }
 
 /// "1.2.10-rc.3" as (1, 2, 10) and 3. A release comes after all its candidates, and any other addition before them.
@@ -165,50 +164,74 @@ fn install_directory() -> Result<(PathBuf, String), String> {
 /// Installs an update downloaded last time, before the game loads anything. Returns true when
 /// the new version was started in this one's place, and this process should end.
 pub(crate) fn install_staged() -> bool {
-    let Ok((directory, _)) = install_directory() else {
+    let (Ok((directory, platform)), Some(key)) = (install_directory(), public_key()) else {
         return false;
     };
-    let update = directory.join(UPDATE_DIRECTORY);
-    let ready: Option<Ready> = fs::read(update.join("ready.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let Some(ready) = ready else {
-        // Old files from the last update are no longer in use.
-        let _ = fs::remove_dir_all(update.join("old"));
-        return false;
-    };
-    let staged = update.join("staged");
-    let old = update.join("old");
-    if !newer(&ready.version, version()) {
-        let _ = fs::remove_dir_all(&update);
-        return false;
+    match install_downloaded(&key, version(), &directory, &platform) {
+        Ok(Some(version)) => println!("Updated to Flanders {version}"),
+        Ok(None) => return false,
+        Err(error) => {
+            eprintln!("The downloaded update could not be installed: {error}");
+            let _ = fs::remove_dir_all(directory.join(UPDATE_DIRECTORY));
+            return false;
+        }
     }
-    let _ = fs::remove_dir_all(&old);
-    let mut moved = Vec::new();
-    let result = swap_in(&staged, &staged, &directory, &old, &mut moved);
-    if let Err(error) = result {
-        eprintln!(
-            "The update to {} could not be installed: {error}",
-            ready.version
-        );
-        put_back(moved);
-        let _ = fs::remove_dir_all(&update);
-        return false;
-    }
-    let _ = fs::remove_file(update.join("ready.json"));
-    let _ = fs::remove_dir_all(&staged);
-    println!("Updated to Flanders {}", ready.version);
-    match std::env::current_exe().and_then(|exe| {
+    if let Err(error) = std::env::current_exe().and_then(|exe| {
         std::process::Command::new(exe)
             .args(std::env::args_os().skip(1))
             .spawn()
     }) {
-        Ok(_) => true,
-        Err(error) => {
-            eprintln!("Restart Flanders to finish the update ({error}).");
-            true
+        eprintln!("Restart Flanders to finish the update ({error}).");
+    }
+    true
+}
+
+/// Puts a downloaded update in place, and says which version it is. What lies in the folder is
+/// checked again first: anybody could have put it there.
+fn install_downloaded(key: &[u8], current: &str, directory: &Path, platform: &str) -> Result<Option<String>, String> {
+    let update = directory.join(UPDATE_DIRECTORY);
+    let old = update.join("old");
+    // Old files from the last update are no longer in use.
+    let _ = fs::remove_dir_all(&old);
+    let (Ok(manifest), Ok(signature)) = (fs::read(update.join(MANIFEST)), fs::read_to_string(update.join(SIGNATURE)))
+    else {
+        return Ok(None);
+    };
+    let manifest = verify_manifest(key, &manifest, &signature)?;
+    if !newer(&manifest.version, current) {
+        return Err(format!("version {} is not newer than this one.", manifest.version));
+    }
+    let package = manifest.packages.get(platform).ok_or("it is for another computer.")?;
+    let archive = update.join(ARCHIVE);
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut file = fs::File::open(&archive).map_err(|error| error.to_string())?;
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        match file.read(&mut buffer).map_err(|error| error.to_string())? {
+            0 => break,
+            count => digest.update(&buffer[..count]),
         }
     }
+    if hex(digest.finish()) != package.sha256.to_ascii_lowercase() {
+        return Err("it does not match its signed manifest.".into());
+    }
+    let staged = update.join("staged");
+    let _ = fs::remove_dir_all(&staged);
+    unpack(&archive, &staged)?;
+    let mut moved = Moved::new();
+    if let Err(error) = swap_in(&staged, &staged, directory, &old, &mut moved) {
+        put_back(moved);
+        return Err(error.to_string());
+    }
+    for name in [MANIFEST, SIGNATURE, ARCHIVE] {
+        let _ = fs::remove_file(update.join(name));
+    }
+    let _ = fs::remove_dir_all(&staged);
+    Ok(Some(manifest.version))
+}
+
+fn hex(digest: ring::digest::Digest) -> String {
+    digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The files put in place, each with where the one it replaced went.
@@ -442,21 +465,29 @@ struct Source {
     key: Vec<u8>,
 }
 
+/// A manifest with a good signature, and both as they were published.
+struct Latest {
+    manifest: Manifest,
+    bytes: Vec<u8>,
+    signature: Vec<u8>,
+}
+
 /// The newest version there is for a game of this version: a release candidate follows the
 /// testers' manifest and the latest release, whichever is newer.
-fn latest(source: &Source, current: &str) -> Result<Manifest, String> {
+fn latest(source: &Source, current: &str) -> Result<Latest, String> {
     let read = |place: &str| {
         let base = format!("{}/{place}", source.releases);
-        let manifest = read_small(&source.client, &format!("{base}/latest.json"))?;
-        let signature = read_small(&source.client, &format!("{base}/latest.json.sig"))?;
-        verify_manifest(&source.key, &manifest, &String::from_utf8_lossy(&signature))
+        let bytes = read_small(&source.client, &format!("{base}/{MANIFEST}"))?;
+        let signature = read_small(&source.client, &format!("{base}/{SIGNATURE}"))?;
+        let manifest = verify_manifest(&source.key, &bytes, &String::from_utf8_lossy(&signature))?;
+        Ok(Latest { manifest, bytes, signature })
     };
     let release = read("latest/download");
     if !is_candidate(current) {
         return release;
     }
     match (read(&format!("download/{TESTER_TAG}")), release) {
-        (Ok(tester), Ok(release)) if newer(&release.version, &tester.version) => Ok(release),
+        (Ok(tester), Ok(release)) if newer(&release.manifest.version, &tester.manifest.version) => Ok(release),
         (Ok(tester), _) => Ok(tester),
         (Err(_), Ok(release)) => Ok(release),
         (Err(why), Err(_)) => Err(why),
@@ -470,7 +501,7 @@ fn fetch(
     platform: &str,
     progress: &mpsc::Sender<Status>,
 ) -> Result<Status, String> {
-    let manifest = latest(source, current)?;
+    let Latest { manifest, bytes, signature } = latest(source, current)?;
     if !newer(&manifest.version, current) {
         return Ok(Status::Current);
     }
@@ -493,7 +524,7 @@ fn fetch(
     let update = directory.join(UPDATE_DIRECTORY);
     let _ = fs::remove_dir_all(&update);
     fs::create_dir_all(&update).map_err(|error| format!("Cannot write the update: {error}"))?;
-    let archive = update.join("package.tar.gz");
+    let archive = update.join(ARCHIVE);
     // The manifest names the file inside the same release, so it is fetched by the tag.
     let url = format!("{}/download/v{}/{}", source.releases, manifest.version, package.file);
     let mut response = download(&source.client, &url, package.size)?;
@@ -526,23 +557,14 @@ fn fetch(
         }
     }
     drop(file);
-    let hex: String = digest
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if received != package.size || hex != package.sha256.to_ascii_lowercase() {
+    if received != package.size || hex(digest.finish()) != package.sha256.to_ascii_lowercase() {
         let _ = fs::remove_dir_all(&update);
         return Err("The downloaded update does not match its signed manifest: removed.".into());
     }
-    unpack(&archive, &update.join("staged"))?;
-    let _ = fs::remove_file(&archive);
-    let ready = serde_json::to_vec(&Ready {
-        version: manifest.version.clone(),
-    })
-    .expect("ready serializes");
-    fs::write(update.join("ready.json"), ready).map_err(|error| error.to_string())?;
+    // The manifest goes last: without it there is nothing to install.
+    fs::write(update.join(SIGNATURE), signature)
+        .and_then(|()| fs::write(update.join(MANIFEST), bytes))
+        .map_err(|error| format!("Cannot write the update: {error}"))?;
     Ok(Status::Ready(manifest.version))
 }
 
@@ -749,13 +771,18 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let (send, _receive) = mpsc::channel();
         let get = |source: &Source, current: &str| fetch(source, current, &dir, "windows-x86_64", &send);
-        let staged = || fs::read_to_string(dir.join("update/staged/flanders-bevy.exe")).unwrap_or_default();
+        // The next start: what is the game then?
+        let start = |source: &Source, current: &str| {
+            fs::write(dir.join("flanders-bevy.exe"), current).unwrap();
+            let installed = install_downloaded(&source.key, current, &dir, "windows-x86_64");
+            (installed, fs::read_to_string(dir.join("flanders-bevy.exe")).unwrap())
+        };
 
         let testers = releases(&[(TESTERS, "0.2.1-rc.10", true)]);
         assert_eq!(get(&testers, "0.2.1-rc.9").unwrap(), Status::Ready("0.2.1-rc.10".into()));
-        assert_eq!(staged(), "0.2.1-rc.10");
-        let ready: Ready = serde_json::from_slice(&fs::read(dir.join("update/ready.json")).unwrap()).unwrap();
-        assert!(newer(&ready.version, "0.2.1-rc.9"));
+        assert_eq!(start(&testers, "0.2.1-rc.9"), (Ok(Some("0.2.1-rc.10".into())), "0.2.1-rc.10".into()));
+        // once
+        assert_eq!(start(&testers, "0.2.1-rc.10"), (Ok(None), "0.2.1-rc.10".into()));
         // the newest itself has nothing to fetch, and a release does not follow the testers
         assert_eq!(get(&testers, "0.2.1-rc.10").unwrap(), Status::Current);
         assert!(get(&testers, "0.2.0").is_err());
@@ -763,10 +790,18 @@ mod tests {
         // a candidate goes on to the release
         let both = releases(&[(TESTERS, "0.2.1-rc.10", true), (PLAYERS, "0.2.1", true)]);
         assert_eq!(get(&both, "0.2.1-rc.10").unwrap(), Status::Ready("0.2.1".into()));
-        assert_eq!(staged(), "0.2.1");
+        assert_eq!(start(&both, "0.2.1-rc.10"), (Ok(Some("0.2.1".into())), "0.2.1".into()));
         let ahead = releases(&[(TESTERS, "0.3.0-rc.1", true), (PLAYERS, "0.2.1", true)]);
         assert_eq!(get(&ahead, "0.2.1-rc.10").unwrap(), Status::Ready("0.3.0-rc.1".into()));
         assert_eq!(get(&ahead, "0.2.1").unwrap(), Status::Current);
+
+        // what lies ready is checked again: another key, a changed package, an older version
+        assert!(start(&testers, "0.2.1-rc.10").0.is_err());
+        assert!(start(&ahead, "0.3.0").0.is_err());
+        fs::write(dir.join(UPDATE_DIRECTORY).join(ARCHIVE), "something else").unwrap();
+        let (result, game) = start(&ahead, "0.2.1-rc.10");
+        assert!(result.is_err());
+        assert_eq!(game, "0.2.1-rc.10");
 
         // somebody else's signature is not believed
         let forged = releases(&[(TESTERS, "0.2.1-rc.10", false)]);

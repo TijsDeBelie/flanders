@@ -45,4 +45,4 @@ Filename: "{app}\Flanders.exe"; Description: "Launch Flanders"; Flags: nowait po
 
 [UninstallDelete]
 ; What the game's own updater leaves behind. Saves and settings live elsewhere and are kept.
-Type: filesandordirs; Name: "{app}\update"
+Type: filesandordirs; Name: "{app}\.flanders-update"
