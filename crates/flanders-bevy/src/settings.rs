@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 use crate::{
+    dutch::Language,
     graphics::Quality,
     renderer_options::{self, Group, RendererOptions},
     scene::Graphics,
@@ -92,10 +93,13 @@ pub(crate) struct Prefs {
     pub(crate) classic_campaign: bool,
     /// The guide for new players.
     pub(crate) guide: crate::construction::tutorial::Progress,
+    /// The hints of the guide that have been read.
+    pub(crate) hints: Vec<String>,
     /// Every building, good and page open from the start, in every village (discovery.rs).
     pub(crate) everything: bool,
     /// Your name, over your town hall and to other players (the browser's "Your name").
     pub name: String,
+    pub(crate) language: Language,
 }
 
 impl Default for Prefs {
@@ -122,8 +126,10 @@ impl Default for Prefs {
             jump_to_raiders: false,
             classic_campaign: false,
             guide: default(),
+            hints: default(),
             everything: false,
             name: "Traveller".into(),
+            language: default(),
         }
     }
 }
@@ -279,6 +285,7 @@ enum Choice {
     Fullscreen,
     Frames(FrameLimit),
     UiScale(i8),
+    Language(Language),
     ShowFps,
     ShowPaths,
     Sight(Sight),
@@ -704,6 +711,7 @@ fn layout(
                         heading(body, &fonts, "Window");
                         row(body, &fonts, "Full screen", "Fills the whole screen.", &[(Choice::Fullscreen, "")]);
                         heading(body, &fonts, "Interface");
+                        row(body, &fonts, "Language", "What the game is read in. It changes at once.", &Language::ALL.map(|language| (Choice::Language(language), language.name())));
                         row(body, &fonts, "Interface size", "Makes the panels, buttons and text bigger or smaller. The map is not affected.", &[(Choice::UiScale(-1), "−"), (Choice::UiScale(0), ""), (Choice::UiScale(1), "+")]);
                         heading(body, &fonts, "Overlays");
                         row(body, &fonts, "Show frame rate", "A small counter in the corner.", &[(Choice::ShowFps, "")]);
@@ -721,10 +729,10 @@ fn layout(
                         heading(body, &fonts, "When you step away");
                         row(body, &fonts, "Pause village", "Pause while the game's window is not in front, and carry on when you come back.", &[(Choice::PauseBackground, "")]);
                         heading(body, &fonts, "Tutorial");
-                        row(body, &fonts, "Guide for new players", "A card that shows what to build next and why. Steps your village has already met are passed over.", &[(Choice::RestartGuide, "Restart the guide")]);
+                        row(body, &fonts, "Guide for new players", "A card that shows what to build first, and hints when something new matters. Steps your village has already met are passed over.", &[(Choice::RestartGuide, "Restart the guide")]);
                         row(body, &fonts, "Everything open from the start", "Off: buildings, goods and pages open step by step as your village grows.", &[(Choice::Everything, "")]);
                         muted(body, "The feudal chapters (all five at once or one by one as the days pass) are set in the Realm pane of the ledger.");
-                        row(body, &fonts, "Rules for new villages", "Classic follows the browser's instant construction and starting ration rules. This choice applies when you found a village.", &[(Choice::CampaignRules(false), "Native"), (Choice::CampaignRules(true), "Classic")]);
+                        row(body, &fonts, "Rules for new villages", "Classic follows the instant construction and starting ration rules. This choice applies when you found a village.", &[(Choice::CampaignRules(false), "Native"), (Choice::CampaignRules(true), "Classic")]);
                         heading(body, &fonts, "Raids");
                         row(body, &fonts, "Pause at bandit warnings", "Gives you time to check defences before the raid arrives.", &[(Choice::PauseForRaids, "")]);
                         row(body, &fonts, "Jump to raiders", "Moves the camera to the attackers when a raid starts.", &[(Choice::JumpToRaiders, "")]);
@@ -800,7 +808,7 @@ fn layout(
                         row(body, &fonts, "Showcase village", "A square wall with round bastions, ramparts with crossbows and guns, gun towers, and one of every building; every villager and soldier lined up before the gate.", &[(Choice::Showcase, "Build it")]);
                         row(body, &fonts, "Building lineup", "No enemies and no castle: every kind of building in a row of its own, one per tier, to compare side by side.", &[(Choice::BuildingLineup, "Build it")]);
                         row(body, &fonts, "Building test hall", "Inspect building tiers in a separate window without editing this village.", &[(Choice::TestHall, "Open hall")]);
-                        row(body, &fonts, "Figures lineup", "Every kind of villager and soldier in a row before the hall, to compare their looks.", &[(Choice::Lineup, "")]);
+                        row(body, &fonts, "Figures lineup", "Every kind of villager and soldier in rows where you look, and everything they do, to compare them.", &[(Choice::Lineup, "")]);
                         heading(body, &fonts, "Ground");
                         row(body, &fonts, "Level ground", "Levels the ground round your town hall to height 5. No materials required.", &[(Choice::Level(30), "Level 30"), (Choice::Level(50), "Level 50"), (Choice::Level(72), "Level 72")]);
                         heading(body, &fonts, "Repair");
@@ -811,7 +819,7 @@ fn layout(
                     });
                     sheet.spawn(section(Tab::About)).with_children(|body| {
                         heading(body, &fonts, "Flanders");
-                        muted(body, &format!("Native version {}. Built with Bevy; the game rules are the same Rust core as the browser game, so villages and replays agree between the two.", crate::update::version()));
+                        muted(body, &format!("Version {}. Built with Bevy, with game rules in Rust.", crate::update::version()));
                         muted(body, "Settings are kept on this computer beside the save.");
                         row(body, &fonts, "Release notes", "What is new, changed and fixed in each version of the game.", &[(Choice::Notes(-1), "Newer"), (Choice::Notes(1), "Older")]);
                         body.spawn((
@@ -1056,6 +1064,7 @@ fn press(
                     prefs.ui_scale = 0.8;
                 }
             }
+            Choice::Language(language) => prefs.language = language,
             Choice::ShowFps => prefs.show_fps = !prefs.show_fps,
             Choice::ShowPaths => prefs.show_paths = !prefs.show_paths,
             Choice::Sight(sight) => {
@@ -1089,6 +1098,7 @@ fn press(
             Choice::JumpToRaiders => prefs.jump_to_raiders = !prefs.jump_to_raiders,
             Choice::RestartGuide => {
                 prefs.guide = crate::construction::tutorial::Progress::Step(0);
+                prefs.hints.clear();
                 screen.close();
             }
             Choice::Everything => prefs.everything = !prefs.everything,
@@ -1351,6 +1361,7 @@ fn refresh(
         let selected =
             matches!(button.0, Choice::Preset(preset) if preset == *quality && !render.custom())
                 || matches!(button.0, Choice::CampaignRules(classic) if classic == prefs.classic_campaign)
+                || matches!(button.0, Choice::Language(language) if language == prefs.language)
                 || matches!(button.0, Choice::Frames(limit) if limit == prefs.frame_limit());
         background.0 = if selected || *interaction != Interaction::None {
             BUTTON_HOVER
@@ -1522,6 +1533,7 @@ fn rest(
     roster: Option<Res<crate::villagers::Roster>>,
     winit: Option<ResMut<bevy::winit::WinitSettings>>,
     portraits: Option<Res<crate::portraits::Portraits>>,
+    opening: Option<Res<crate::opening::Opening>>,
     mut resting: ResMut<Resting>,
 ) {
     use bevy::window::WindowEvent;
@@ -1530,7 +1542,9 @@ fn rest(
         .filter(|event| !matches!(event, WindowEvent::RequestRedraw(_) | WindowEvent::WindowOccluded(_)))
         .count()
         > 0;
-    let still = session.is_some_and(|session| !session.is_running() && !session.is_replay())
+    // (while a village opens, the village stands still too, but there is plenty to do)
+    let still = !opening.is_some_and(|opening| opening.covers())
+        && session.is_some_and(|session| !session.is_running() && !session.is_replay())
         && benchmark.is_none()
         && portraits.is_none()
         && roster.is_none_or(|roster| roster.following().is_none());

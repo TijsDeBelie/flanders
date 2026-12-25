@@ -521,6 +521,16 @@ impl OnScreen for Camera {
     }
 }
 
+/// How much smaller things look through this lens than through that of the view from above, for which the distances are at
+/// which things get lighter. On foot the lens is wider, so what is nearer covers the same number of pixels; a photograph can
+/// bring it closer.
+pub(crate) fn shrinking(lens: &Projection) -> f32 {
+    match lens {
+        Projection::Perspective(lens) => (lens.fov * 0.5).tan() / 22.5_f32.to_radians().tan(),
+        _ => 1.0,
+    }
+}
+
 pub(crate) fn sample_benchmark(
     mut commands: Commands,
     benchmark: Option<ResMut<Benchmark>>,

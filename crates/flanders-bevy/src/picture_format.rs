@@ -1,6 +1,6 @@
 //! The colour format the village is drawn in.
 //!
-//! Bevy draws a high-range picture with 16 bits a channel. On Low and Medium nothing needs that: no bloom, no measured
+//! Bevy draws a high-range picture with 16 bits a channel. Below Ultra nothing needs that: no bloom, no measured
 //! exposure, no opacity in the picture. Eleven bits a channel hold the same range in half the memory, and a graphics
 //! card that shares its memory with the processor spends much of a frame on moving that memory.
 
@@ -17,7 +17,7 @@ use bevy::{
     ui_render::RenderUiSystems,
 };
 
-use crate::{graphics::Quality, renderer_options::RendererOptions, scene::Graphics};
+use crate::{graphics::Quality, scene::Graphics};
 
 const FULL: TextureFormat = TextureFormat::Rgba16Float;
 const LIGHT: TextureFormat = TextureFormat::Rg11b10Ufloat;
@@ -64,17 +64,13 @@ fn supported(device: &RenderDevice, adapter: &RenderAdapter) -> bool {
 
 fn choose(
     quality: Extract<Res<Quality>>,
-    options: Extract<Res<RendererOptions>>,
     graphics: Extract<Res<Graphics>>,
     device: Res<RenderDevice>,
     adapter: Res<RenderAdapter>,
     mut formats: ResMut<CameraMainPassTextureFormats>,
     mut able: Local<Option<bool>>,
 ) {
-    let plain = matches!(**quality, Quality::Low | Quality::Medium)
-        // Water that mirrors the village copies the picture first.
-        && !matches!(options.resolve(**quality, &graphics, crate::renderer_options::Group::Water), Quality::High | Quality::Ultra);
-    if !plain || graphics.software || !*able.get_or_insert_with(|| supported(&device, &adapter)) {
+    if **quality == Quality::Ultra || graphics.software || !*able.get_or_insert_with(|| supported(&device, &adapter)) {
         return;
     }
     for format in formats.values_mut() {

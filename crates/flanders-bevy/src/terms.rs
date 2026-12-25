@@ -76,8 +76,27 @@ static WORDS: LazyLock<Vec<(&str, usize)>> = LazyLock::new(|| {
     words
 });
 
+/// The same in Dutch.
+static DUTCH_WORDS: LazyLock<Vec<(String, usize)>> = LazyLock::new(|| {
+    let mut words: Vec<(String, usize)> = WORDS
+        .iter()
+        .filter_map(|(form, entry)| Some((crate::dutch::of(form)?.to_lowercase(), *entry)))
+        .collect();
+    words.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
+    words
+});
+
 /// A text cut up where it uses a word of the dictionary: each word once, and never `except`.
 fn pieces(text: &str, except: Option<usize>) -> Vec<(Range<usize>, Option<usize>)> {
+    if crate::dutch::on() {
+        let words: Vec<(&str, usize)> = DUTCH_WORDS.iter().map(|(form, entry)| (form.as_str(), *entry)).collect();
+        cut(text, except, &words)
+    } else {
+        cut(text, except, &WORDS)
+    }
+}
+
+fn cut(text: &str, except: Option<usize>, words: &[(&str, usize)]) -> Vec<(Range<usize>, Option<usize>)> {
     let low = text.to_ascii_lowercase();
     let letter = |at: usize| low.as_bytes().get(at).is_some_and(u8::is_ascii_alphanumeric);
     let mut told: Vec<usize> = except.into_iter().collect();
@@ -86,7 +105,7 @@ fn pieces(text: &str, except: Option<usize>) -> Vec<(Range<usize>, Option<usize>
     while at < low.len() {
         let begins = low.is_char_boundary(at) && letter(at) && (at == 0 || !letter(at - 1));
         let found = begins.then(|| {
-            WORDS.iter().find(|(form, _)| low[at..].starts_with(form) && !letter(at + form.len()))
+            words.iter().find(|(form, _)| low[at..].starts_with(form) && !letter(at + form.len()))
         });
         let Some(&(form, entry)) = found.flatten() else {
             at += 1;
@@ -156,16 +175,19 @@ fn lay_out(
     mut texts: Query<(Entity, &Said, &TextFont, &TextColor, &mut Text), Changed<Said>>,
 ) {
     for (entity, said, font, ink, mut text) in &mut texts {
-        let pieces = pieces(&said.text, said.except);
+        let whole = crate::dutch::say(&said.text);
+        let pieces = pieces(&whole, said.except);
         let plain = pieces.first().is_none_or(|(_, entry)| entry.is_none());
         let first = pieces.first().filter(|_| plain).map_or(0..0, |(range, _)| range.clone());
-        text.0 = said.text[first].into();
+        text.0 = whole[first].into();
         let mut text = commands.entity(entity);
-        text.despawn_children();
+        // (a sentence can only be translated whole)
+        text.insert(crate::dutch::Verbatim).despawn_children();
         let mut words = Vec::new();
         text.with_children(|spans| {
             for (index, (range, entry)) in pieces.iter().skip(usize::from(plain)).enumerate() {
-                let mut span = spans.spawn((TextSpan::new(&said.text[range.clone()]), font.clone(), *ink));
+                let part = TextSpan::new(&whole[range.clone()]);
+                let mut span = spans.spawn((part, crate::dutch::Verbatim, font.clone(), *ink));
                 if let Some(entry) = entry {
                     // (the text itself is the first part, its spans come after it)
                     words.push((index as u32 + 1, *entry));

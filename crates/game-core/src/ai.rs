@@ -199,6 +199,8 @@ impl Ai {
         if w.tick % PLAN_EVERY != self.tag as u64 % PLAN_EVERY { return out; }
         if w.battle.is_some() { Self::buy_off(w); return out; }
         self.shop(w);
+        Self::resettle(w);
+        Self::before_winter(w);
         self.mend(w);
         Self::hands(w);
         self.build(w);
@@ -227,7 +229,7 @@ impl Ai {
         let day = w.tick / DAY; let pop = w.population; let cap = w.capacity();
         let (houses, farms) = (count(w, HOUSE), count(w, FARM));
         let heads = (pop + Self::force(w)) as i64; let stock = food_stock(w);
-        let (hungry, fed) = (stock < heads * 2, stock >= heads * 4);
+        let (hungry, fed) = (stock < heads * 2, stock >= heads * if w.season() >= 2 { 5 } else { 4 });   // (no more mouths before a winter than the stores can feed)
         let n = |k: u8| count(w, k);
         let barracks_ok = n(BARRACKS) > 0;
         let mut v: Vec<u8> = vec![];
@@ -243,12 +245,12 @@ impl Ai {
         want(cap < pop + 6 + pop / 5 && cap < max_pop + 10 && fed, HOUSE);
         want(barracks_ok && day >= 3 && n(TOWER) < 2 + (day as u32) / 3, TOWER);   // bandits come about once a week: the walls and towers matter more than comfort
         want(w.unburied > 0 && w.grave_plots() < w.graves_used + w.unburied, GRAVEYARD);   // (the dead lie in the open once the graves are full: sickness and gloom)
-        want(farms < pop / 9 + 2, FARM);
+        want(farms < pop / if w.season() == 0 { 9 } else { 7 } + 2, FARM);
         want(pop >= 14 && n(SAWMILL_KIND) < 1 + pop / 40 + (w.stock[PL as usize] < 30) as u32, SAWMILL_KIND);
         want((n(WOODCUTTER_K) < 1 + pop / 50 || w.stock[W as usize] < 80) && n(WOODCUTTER_K) < 4, WOODCUTTER_K);
         want(pop >= 12 && n(QUARRY) < 1, QUARRY);
         want(pop >= 15 && n(WELL) < 1, WELL);
-        want(pop >= 20 && n(STOREHOUSE) < 1 + pop / 45, STOREHOUSE);
+        want(pop >= 20 && n(STOREHOUSE) < 1 + pop / 30, STOREHOUSE);
         want(pop >= 16 && n(MARKET) < 1 && w.stock[PL as usize] >= 20, MARKET);
         want(pop >= 28 && n(CHAPEL) < 1, CHAPEL);
         want(barracks_ok && pop >= 30 && day >= 8 && n(LIBRARY) < 1, LIBRARY);   // the armoury's studies are made there
@@ -273,9 +275,10 @@ impl Ai {
                 if self.used[i] == 1 && !w.buildings.iter().any(|b| b.size_kind() == p.kind && b.hp > 0.0 && (b.x - (w.ox + p.dx) as f32).abs() < 10.0 && (b.y - (w.oy + p.dy) as f32).abs() < 10.0) { self.used[i] = 0; }
             }
         }
-        let mut looked = 0;
+        let (mut looked, mut saving) = (0, false);
         for kind in self.wants(w) {
-            if !affordable(w, kind) { if matches!(kind, HOUSE | FARM) { return; } continue; }
+            if saving && !matches!(kind, FARM | WOODCUTTER_K | GRAVEYARD) { continue; }   // what a village in ruins needs to get up again
+            if !affordable(w, kind) { saving |= matches!(kind, HOUSE | FARM); continue; }
             // the barracks come first: until they stand, the stone and planks they need are not spent on anything else
             if count(w, BARRACKS) == 0 && kind != BARRACKS && DEFS[kind as usize].cost.iter().any(|&(r, n)| (r == ST && w.stock[ST as usize] - n < 30) || (r == PL && w.stock[PL as usize] - n < 25)) { continue; }   // saving up for houses and farms comes first
             // a layout position first (the nearest unbuilt plot of that kind), then a scan for a spot
@@ -296,6 +299,17 @@ impl Ai {
                 self.scan_cool.retain(|&(_, t)| t > w.tick); self.scan_cool.push((kind, w.tick + DAY / 4));
             }
         }
+    }
+
+    /// A village with hardly anyone left gets another start: landless families come to live in it, bring what they own and lay the dead to rest. Once in eight days at most, and never
+    /// while it is fought over.
+    fn resettle(w: &mut World) {
+        if w.tick < 10 * DAY || w.tick % (8 * DAY) >= PLAN_EVERY || w.population >= 14 { return; }
+        let heads = w.capacity().saturating_sub(w.population).min(8); w.arrive(heads);
+        let laid = w.unburied.div_ceil(2); w.unburied -= laid; w.buried += laid;
+        let people = (w.population + Self::force(w)) as i32;
+        for (good, least) in [(GR, people * 12), (W, 90), (PL, 20)] { let have = &mut w.stock[good as usize]; *have = (*have).max(least); }
+        w.staffing();
     }
 
     fn after_build(&mut self, w: &World) { self.next_build = w.tick + 45 + self.rng.range(60) as u64; }
@@ -333,15 +347,32 @@ impl Ai {
     /// some days again. Hands shared out over every workshop is how a hungry village starves.
     fn hands(w: &mut World) {
         let heads = (w.population + Self::force(w)) as i64; let food = food_stock(w);
-        let (lean, fed) = (food < heads * 3, food >= heads * 5);
+        let (lean, fed) = (food < heads * 2, food >= heads * 3);
         let wood = w.stock[W as usize] < 60 + 2 * w.winter_need().max(0);
+        // without planks and stone nothing that burnt is raised again: one saw and one quarry go on unless there is no bread at all
+        let (planks, stone) = (w.stock[PL as usize] < 60 && w.stock[W as usize] > 60, w.stock[ST as usize] < 40);
+        let first = |w: &World, kind: u8| w.buildings.iter().position(|b| b.kind == kind);
+        let kept = if food < heads / 2 { [None; 2] } else { [first(w, SAWMILL_KIND).filter(|_| planks), first(w, QUARRY).filter(|_| stone)] };
         for i in 0..w.buildings.len() {
             let b = &w.buildings[i];
             if DEFS[b.kind as usize].jobs == 0 || matches!(b.kind, FARM | GRAVEYARD | HOSPITAL) { continue; }
-            let needed = crate::staffed_first(b.kind) && (b.kind != WOODCUTTER_K || wood);
+            let needed = crate::staffed_first(b.kind) && (b.kind != WOODCUTTER_K || wood) || kept.contains(&Some(i));
             if lean && !needed && b.target != 0 { w.set_workers(i as u32, 0); }
             else if (fed || needed) && b.target == 0 { w.set_workers(i as u32, -1); }
         }
+    }
+
+    /// Winter fields give a third of what autumn's do and the stores hold a few days: haystacks beside every field from the summer on, and smaller helpings while the bread runs low.
+    fn before_winter(w: &mut World) {
+        let heads = (w.population + Self::force(w)) as i64; let food = food_stock(w); let season = w.season();
+        let rations = if food < heads * 2 || season == 3 && food < heads * 4 { 1 } else if food >= heads * 5 || season != 3 && food >= heads * 3 { 0 } else { w.realm.rations as i32 };
+        if w.realm.rations as i32 != rations { w.realm_act(2, rations); }
+        if season == 0 { return; }
+        const HAYSTACKS: u8 = 1;
+        let firewood = 2 * w.winter_need().max(0) + 40;
+        let cost = crate::option_cost(FARM, HAYSTACKS, DEFS[FARM as usize].weight);
+        if cost.iter().any(|&(r, n)| w.stock[r as usize] < n + if r == W { firewood } else { 0 }) { return; }
+        if let Some(i) = w.buildings.iter().position(|b| b.kind == FARM && b.hp > 0.0 && b.opts & (1 << HAYSTACKS) == 0) { w.set_option(i as u32, HAYSTACKS, true); }
     }
 
     /// Pay raiders to turn back when they are far too many for the soldiers at home and there is gold enough left for bread. The price rises each time (see bribe.rs), so it is no way of life.
@@ -417,7 +448,11 @@ impl Ai {
     fn shop(&mut self, w: &mut World) {
         if count(w, MARKET) == 0 || w.tick % (DAY / 8) >= PLAN_EVERY { return; }
         let gold = w.stock[GD as usize];
-        if food_stock(w) < 5 * (w.population + Self::force(w)) as i64 && gold >= 60 { w.buy(GR, 40); }   // (bread before anything: a hungry village cannot work its fields either)
+        if food_stock(w) < 5 * (w.population + Self::force(w)) as i64 && gold >= 60 {   // (bread before anything: a hungry village cannot work its fields either)
+            let left = World::market_slot(GR).map_or(0, |slot| w.market_left(slot));   // (what the merchants still have: asking for more buys nothing)
+            for part in [4, 2, 1] { if left >= part * 20 && w.buy(GR, part * 20) == 0 { break; } }
+        }
+        else if count(w, BARRACKS) == 0 && gold >= 40 && DEFS[BARRACKS as usize].cost.iter().any(|&(r, n)| r == TL && w.stock[TL as usize] < n) { w.buy(TL, 1); }   // (no village makes tools before it has a smithy, and new barracks after a fire need some)
         else if w.stock[ST as usize] < 70 && gold >= 120 { w.buy(ST, 20); }
         else if w.stock[PL as usize] < 40 && gold >= 120 { w.buy(PL, 20); }
         else if w.stock[TL as usize] < 4 && gold >= 90 && count(w, BARRACKS) > 0 { w.buy(TL, 1); }

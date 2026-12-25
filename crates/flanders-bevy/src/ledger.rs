@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub(super) const RIGHT: f32 = 14.0;
-pub(super) const TOP: f32 = 96.0;
+pub(super) const TOP: f32 = 62.0;
 pub(super) const TABS: f32 = 40.0;
 pub(super) const WIDTH: f32 = 372.0;
 
@@ -1663,6 +1663,7 @@ fn villager_sheet(
         }),
         BackgroundColor(Color::srgb_u8(248, 240, 216)),
         children![(
+            crate::dutch::Verbatim,
             Text::new(if *typing {
                 format!("{query}|")
             } else {

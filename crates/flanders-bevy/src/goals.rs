@@ -52,7 +52,16 @@ impl Counts {
 
 type Goal = (&'static str, &'static str, fn(&Counts) -> bool);
 
-/// The browser's seventeen goals, and after them the two ways to win (ending.rs), so that a grown
+/// The goals that a village has outgrown, by the rank of its hall: whoever lives in a keep needs
+/// no woodcutter to learn from.
+const OUTGROWN: [(u32, usize); 2] = [(1, 7), (2, 12)];
+
+/// Whether the goal is met, or has been passed by.
+fn settled(index: usize, counts: &Counts) -> bool {
+    GOALS[index].2(counts) || OUTGROWN.iter().any(|&(hall, first)| counts.hall >= hall && index < first)
+}
+
+/// The first goals of a village, and after them the two ways to win (ending.rs), so that a grown
 /// village has something to reach for.
 pub(crate) const GOALS: [Goal; 19] = [
     (
@@ -230,6 +239,7 @@ fn update(
     mut chevron: Query<&mut Text, (With<GoalsChevron>, Without<GoalsCount>)>,
     battle: Res<crate::battle_controls::BattleControls>,
     prefs: Res<crate::settings::Prefs>,
+    guide: Res<crate::construction::tutorial::Guide>,
     mut previous: Local<Option<(u64, bool, bool)>>,
 ) {
     if keys.just_pressed(KeyCode::KeyO) || header.iter().any(|i| *i == Interaction::Pressed) {
@@ -238,6 +248,7 @@ fn update(
     let Some(session) = session else { return };
     // The battle view takes this corner of the screen, and so does the guide for new players.
     let covered = battle.screen_open() && session.world().battle_active()
+        || guide.is_open()
         || matches!(prefs.guide, crate::construction::tutorial::Progress::Step(_));
     let state = (session.revision(), shown.0, covered);
     if *previous == Some(state) {
@@ -245,10 +256,10 @@ fn update(
     }
     *previous = Some(state);
     let counts = Counts::of(session.world());
-    let done = GOALS.iter().filter(|(_, _, ok)| ok(&counts)).count();
-    let next: Vec<_> = GOALS
-        .iter()
-        .filter(|(_, _, ok)| !ok(&counts))
+    let done = (0..GOALS.len()).filter(|&index| settled(index, &counts)).count();
+    let next: Vec<_> = (0..GOALS.len())
+        .filter(|&index| !settled(index, &counts))
+        .map(|index| &GOALS[index])
         .take(3)
         .collect();
     let visible = !covered && !next.is_empty() && matches!(session.kind(), crate::session::WorldKind::Village);
@@ -333,6 +344,11 @@ mod tests {
         assert!(!GOALS[0].2(&counts));
         assert!(GOALS.iter().any(|(_, _, ok)| !ok(&counts)));
         assert!(!counts.king && !counts.peace);
+        // A castle is past its first woodcutter, but may still want soldiers.
+        let castle = Counts { hall: 3, ..counts };
+        let open: Vec<_> = (0..GOALS.len()).filter(|&index| !settled(index, &castle)).map(|index| GOALS[index].0).collect();
+        assert_eq!(open[0], "Build a barracks and train soldiers");
+        assert!(!open.contains(&"Build a woodcutter near a forest"));
         assert_eq!(
             camps_line(&[5, 4]),
             "Clear the bandit camps and lairs near your village, all at one time: 4 of 5"

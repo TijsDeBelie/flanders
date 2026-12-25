@@ -1029,7 +1029,8 @@ pub(crate) fn player_name(chosen: &str) -> String {
 }
 
 fn clean_name(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+    // (nor signs that nobody sees, or that turn the line around)
+    let name: String = crate::chat::clean(name).chars().take(40).collect();
     let name = name.trim();
     if name.is_empty() {
         "A lord".into()

@@ -313,8 +313,10 @@ pub const TIER_PACE: [u32; 4] = [100, 250, 400, 600];
 pub const AMENITIES: [(u8, u32, i32); 6] = [(PARK, 15, 16), (WELL, 20, 6), (GARDEN, 10, 8), (CHAPEL, 30, 20), (MARKET, 40, 8), (COURTHOUSE, 50, 8)];
 /// Villagers a house holds at each tier: every tier adds more room than the last (it was 5, 10, 15, 20).
 pub const HOUSE_BEDS: [u32; 4] = [5, 12, 20, 30];
+/// The people a town hall takes in at each tier. The first ten of a new village all sleep there (it was 8, so that two of them left before the first house stood).
+pub const HALL_BEDS: [u32; 4] = [10, 16, 24, 32];
 /// How many villagers a building of this kind and tier houses.
-pub fn beds(kind: u8, tier: u8) -> u32 { if kind == HOUSE { HOUSE_BEDS[(tier as usize).min(3)] } else { DEFS[kind as usize].housing * (tier as u32 + 1) } }
+pub fn beds(kind: u8, tier: u8) -> u32 { if kind == HOUSE { HOUSE_BEDS[(tier as usize).min(3)] } else if kind == TOWN_HALL { HALL_BEDS[(tier as usize).min(3)] } else { DEFS[kind as usize].housing * (tier as u32 + 1) } }
 const HALF_F: f32 = terrain::HALF;
 pub const SEASON_DAYS: u64 = 10;
 /// How far out from a waterwheel house's middle its wheel hangs (the model's axle), and the highest the house's pad may stand so the wheel reaches the water.
@@ -796,21 +798,31 @@ impl World {
     fn restorable(&mut self) -> bool {
         let fin = |v: f32| v.is_finite();
         if !self.validate_construction() { return false; }
-        if self.buildings.iter().any(|b| b.kind as usize >= DEFS.len() || b.tier > max_tier(b.kind) || !fin(b.x) || !fin(b.y) || !fin(b.hp) || !fin(b.burning) || !fin(b.pad_h)
-            || (DEFS[b.size_kind() as usize].req == 1 && b.aux >= self.deposits.len() as i32)) { return false; }
-        if self.ruins.iter().any(|r| r.iter().any(|v| !v.is_finite()) || r[3] < 0.0 || r[3].fract() != 0.0 || r[3] as u8 >= SITE || r[4] < 0.0 || r[4] > max_tier(r[3] as u8) as f32) { return false; }
-        // the bridges and marching armies: walking over a line of a million kilometres, a metre at a time, would hang the game (well past the map's edge, so that no real village is refused)
+        // everything lies on the map (well past its edge, so that no real village is refused): walking over a line of a million kilometres, a metre at a time, would hang the game
         let on_map = |x: f32, y: f32| fin(x) && fin(y) && x.abs() <= MAP_LIMIT * 2.0 && y.abs() <= MAP_LIMIT * 2.0;
+        if self.buildings.iter().any(|b| b.kind as usize >= DEFS.len() || b.tier > max_tier(b.kind) || !on_map(b.x, b.y) || !fin(b.hp) || !fin(b.burning) || !fin(b.pad_h)
+            || (DEFS[b.size_kind() as usize].req == 1 && b.aux >= self.deposits.len() as i32)) { return false; }
+        if self.ruins.iter().any(|r| r.iter().any(|v| !v.is_finite()) || !on_map(r[0], r[1]) || r[3] < 0.0 || r[3].fract() != 0.0 || r[3] as u8 >= SITE || r[4] < 0.0 || r[4] > max_tier(r[3] as u8) as f32) { return false; }
+        fn lie<const N: usize>(all: &[[f32; N]], on_map: impl Fn(f32, f32) -> bool) -> bool { all.iter().all(|at| on_map(at[0], at[1]) && at.iter().all(|v| v.is_finite() && v.abs() <= MAP_LIMIT * 2.0)) }
+        if !lie(&self.levels, on_map) || !lie(&self.flats, on_map) || !lie(&self.roads, on_map) || !lie(&self.craters, on_map) || !lie(&self.scorch, on_map) || !lie(&self.felled, on_map)
+            || !lie(&self.groves, on_map) || !lie(&self.moat_water, on_map) || self.shots.iter().any(|s| s.iter().any(|v| !fin(*v)))
+            || self.wildfires.iter().any(|w| !on_map(w.x, w.y) || !fin(w.r) || !fin(w.life)) || self.deposits.iter().any(|d| !on_map(d.x, d.y)) || self.sites.iter().chain(self.links.iter().flatten()).any(|at| !on_map(at.0, at.1)) { return false; }
         if self.bridges.iter().any(|b| !on_map(b[0], b[1]) || !on_map(b[2], b[3])) { return false; }
+        if self.planted.iter().any(|p| !on_map(p.0, p.1)) || self.plague_camp.is_some_and(|c| !on_map(c.x, c.y)) { return false; }
         if self.dets.iter().any(|d| !on_map(d.x, d.y) || !on_map(d.sx, d.sy) || d.path.iter().any(|w| !on_map(w.x, w.y))
             || d.grp.iter().any(|g| !on_map(g.x, g.y) || g.path.iter().any(|w| !on_map(w.x, w.y)))) { return false; }
+        if !self.ledger.sound(SITE as usize) { self.ledger = ledger::Ledger::new(SITE as usize); }
         self.widen_fog();
         if self.explored.len() != (FOG_NX * FOG_NY) as usize { return false; }
         let places = terrain::neutrals(self.seed).len();
         if self.neutral_done.len() > places { return false; }
         self.neutral_done.resize(places, false);
         if let Some(b) = &self.battle {
-            if b.units.iter().any(|u| (u.boss == 0 && u.kind as usize >= N_UNITS) || u.boss as usize > N_BOSSES || !fin(u.x) || !fin(u.y) || !fin(u.hp)) { return false; }
+            if b.units.iter().any(|u| (u.boss == 0 && u.kind as usize >= N_UNITS) || u.boss as usize > N_BOSSES || u.side > 1 || !on_map(u.x, u.y) || !on_map(u.hx, u.hy) || !fin(u.hp)) { return false; }
+            if b.tactics.companies.iter().any(|c| !on_map(c.cx, c.cy) || !on_map(c.gx, c.gy) || c.route.iter().any(|p| !on_map(p[0], p[1])) || [c.fx, c.fy, c.gfx, c.gfy].iter().any(|v| v.abs() > 2.0)) { return false; }
+            if b.tactics.orders.iter().flatten().any(|o| !on_map(o.x, o.y)) || b.tactics.strikes.iter().any(|s| !on_map(s.x, s.y) || ![s.at, s.dmg, s.reach, s.splash].iter().all(|v| fin(*v))) { return false; }
+            if b.siege.towers.iter().any(|t| !on_map(t.x, t.y) || !fin(t.face) || !fin(t.load)) || b.siege.saps.iter().any(|q| !on_map(q.x, q.y) || !fin(q.face) || !fin(q.done)) { return false; }
+            if !lie(&b.spots, on_map) || !lie(&b.sites, on_map) || !lie(&b.bridges, on_map) || !lie(&b.fixed, on_map) || !lie(&[b.spawn, b.lair_at], on_map) { return false; }
         }
         true
     }
@@ -2791,11 +2803,12 @@ impl World {
     }
     /// Once a day the dead are buried as far as plots and hands allow; the rest lie where they fell and breed sickness.
     fn death_care_step(&mut self) {
-        let plots = self.grave_plots(); let free = plots.saturating_sub(self.graves_used);
-        let (rate, any_site) = (self.burial_rate(), plots > 0);
+        let free = self.grave_plots().saturating_sub(self.graves_used);
         if self.unburied > 0 {
-            let n = if any_site { self.unburied.min(rate).min(free) } else { self.unburied.min(2) };   // with no consecrated ground the dead are buried in the fields
-            self.unburied -= n; self.buried += n; if any_site { self.graves_used += n; }
+            let dug = self.unburied.min(self.burial_rate()).min(free);
+            self.graves_used += dug;
+            let n = if free > 0 { dug } else { self.unburied.min(2) };   // with no plot left (or no consecrated ground at all) the dead are buried in the fields
+            self.unburied -= n; self.buried += n;
         }
         // the unburied: sickness spreads
         if self.unburied >= 3 && self.rng.range((140u32).saturating_sub(self.unburied * 8).max(20)) == 0 {
@@ -4199,7 +4212,7 @@ pub fn state_hash_part_names() -> String { HASH_PART_NAMES.to_string() }
 /// Cheap once the navigation grid of `seed` has been built (see `warm_navigation`).
 /// Moved by hand when a rule changes that the scripted village of `rules_fingerprint` never meets (a repair in a battle, the mint, a burning building pulled down...),
 /// so that builds which would replay a history differently still tell each other apart. 1: the fixes of the audit of 29 November 2026, second round; 2: the tier balance; 3: crossbow and gun batteries, ramparts; 4: the library and its studies, the armoury's among them (docs/AUDIT-FIXES.md); 5: crossbowmen on stone walls (their bolts, pace and armour, the walk's height, crossbows handed back), and the archers posted in towers and on walls eat; 10: opinion with reasons, honour and defiance (feudal.rs), and high ground in battle (bows reach farther downhill, blows up a slope are weaker, climbing in a fight is slower); 11: the Crown without the map (crown.rs): titles granted by the Crown, tribute, summons, aids, the royal progress, trade by cart, the licence to crenellate; 12: the Royal March (phase 2b): the map runs east to x = 3000, carts to the Crown travel the real way to the royal city, the navigation grid and the fog of war cover the March; 12 also: a tower standing in the line of a wall joins its run (wallnet.rs); 13: the siege of the Crown (phase 2c, siege_crown.rs): a refusal below -50 after a warning sends the royal punitive army, weighted soldiers, the Crown's war and its outcomes; 14: the manor (phase 3, manor.rs): villeins and free tenants, demesne, boon-work, dues, the custom of the manor and grievances, the manor court and manumission, flight to chartered towns, the labourers after a plague, the peasants' revolt; 20: the royal city's closed walls, its castle ramp and the king's road square to its gates.
-const RULES_REVISION: u64 = 20;
+const RULES_REVISION: u64 = 21;
 
 #[wasm_bindgen]
 pub fn rules_fingerprint(seed: u64) -> String {
@@ -6408,9 +6421,9 @@ mod care_tests {
         assert_eq!(w.grave_plots(), 20); w.kill(12, DIED_PLAGUE, 0);
         for d in 1..=4 { w.tick = DAY * d - 1; w.step(); w.stock[GR as usize] = 3000; }
         assert!(w.vitals()[10] >= 12, "the gravedigger buried them: {:?}", w.vitals()); assert!(w.vitals()[12] <= 20, "plots used never exceed the plots");
-        // fill it: the rest stay unburied
+        // fill it: the rest wait for a grave in the fields
         w.graves_used = 20; let u0 = w.unburied; w.kill(6, DIED_PLAGUE, 0); w.tick = DAY * 9 - 1; w.step();
-        assert!(w.unburied >= u0 + 5, "no plots left, so the dead lie unburied: {} -> {}", u0, w.unburied);
+        assert_eq!(w.unburied, u0 + 4, "no plots left, so only two a day are buried"); assert_eq!(w.vitals()[12], 20, "and not in the graveyard");
         // upgrading adds plots
         w.upgrade(g as u32); assert_eq!(w.grave_plots(), 40);
     }

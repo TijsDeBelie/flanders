@@ -55,9 +55,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FLANDERS_UPDATE_PUBLIC_KEY: ${{ needs.key.outputs.public-key }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          ./crates/flanders-bevy/installer/sign.ps1 target/fast/flanders-bevy.exe target/fast/flanders.exe
           New-Item -ItemType Directory -Path dist, 'stage/Flanders' | Out-Null
           gh release download assets --pattern 'flanders-assets.tar.gz' --pattern 'assets.json*' --dir dist
           $stamp = node web/tools/bevy-assets-verify.mjs dist
@@ -104,6 +107,7 @@ jobs:
           choco install innosetup -y --no-progress
           tar.exe -czf installer-stage.tar.gz -C stage Flanders
           ./crates/flanders-bevy/installer/build.ps1 -Package installer-stage.tar.gz -Version $env:GITHUB_REF_NAME.Substring(1) -OutputDirectory installer
+          ./crates/flanders-bevy/installer/sign.ps1 installer/Flanders-Setup-x64.exe
           Copy-Item installer/Flanders-Setup-x64.exe dist/
           @('flanders-bevy.exe', 'flanders-windows-x86_64.zip', 'flanders-windows-x86_64.tar.gz', 'Flanders-Setup-x64.exe') | ForEach-Object {
             $hash = (Get-FileHash "dist/$_" -Algorithm SHA256).Hash.ToLowerInvariant()

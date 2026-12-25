@@ -18,14 +18,15 @@
 //!
 //! Every message is signed with the player's key, because gossip passes
 //! messages on through other members. It has a number of its own as well: gossip
-//! drops what it has seen before, and a paused game says the same thing again.
+//! drops what it has seen before, and a paused game says the same thing again. The numbers
+//! also show when a member repeats what somebody else said earlier: see `Watch`.
 //!
 //! Members who are known but not connected are called again now and then, so a
 //! room heals after a router restarts, and whoever comes back another day finds
 //! the others without a new invite.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::{Mutex, mpsc},
     thread,
@@ -168,8 +169,8 @@ fn seal(key: &SecretKey, topic: TopicId, number: u64, body: &[u8]) -> Vec<u8> {
     sealed
 }
 
-/// Opens an envelope, checking that its sender signed it for this room.
-fn open(topic: TopicId, bytes: &[u8]) -> Option<(PublicKey, &[u8])> {
+/// Opens an envelope, checking that its sender signed it for this room: who that is, the message's number and its body.
+fn open(topic: TopicId, bytes: &[u8]) -> Option<(PublicKey, u64, &[u8])> {
     if bytes.len() > MAX_MESSAGE {
         return None;
     }
@@ -178,7 +179,123 @@ fn open(topic: TopicId, bytes: &[u8]) -> Option<(PublicKey, &[u8])> {
     let from = PublicKey::from_bytes(key.try_into().ok()?).ok()?;
     let signature = Signature::from_bytes(signature.try_into().ok()?);
     from.verify(&signed_bytes(topic, content), &signature).ok()?;
-    Some((from, content.get(NUMBER..)?))
+    let (number, body) = content.split_at_checked(NUMBER)?;
+    Some((from, u64::from_le_bytes(number.try_into().ok()?), body))
+}
+
+/// What one member may send, and what they sent lately. A game sends a greeting, letters and its village: some ten
+/// messages a second at most, and a village in up to 24 pieces at once.
+struct Watch {
+    /// The highest number so far, and the numbers a short while before it.
+    last: u64,
+    seen: BTreeSet<u64>,
+    /// Everything up to here was heard before they gave up their place in the list.
+    heard: u64,
+    /// How many more messages are taken now, and since when that is counted.
+    left: f32,
+    at: Instant,
+}
+
+impl Watch {
+    const PER_SECOND: f32 = 40.0;
+    const AT_ONCE: f32 = 160.0;
+    /// How much later than others a message may arrive, in the microseconds that numbers count.
+    const LATE: u64 = 20_000_000;
+
+    fn new(now: Instant, heard: u64) -> Self {
+        Self { last: heard, seen: BTreeSet::new(), heard, left: Self::AT_ONCE, at: now }
+    }
+
+    /// Whether a message is new, and not one too many.
+    fn takes(&mut self, number: u64, now: Instant) -> bool {
+        self.left = (self.left + now.duration_since(self.at).as_secs_f32() * Self::PER_SECOND).min(Self::AT_ONCE);
+        self.at = now;
+        let oldest = self.last.saturating_sub(Self::LATE);
+        if self.left < 1.0 || number <= self.heard || number < oldest || self.seen.contains(&number) {
+            return false;
+        }
+        self.left -= 1.0;
+        self.seen.insert(number);
+        self.last = self.last.max(number);
+        self.seen = self.seen.split_off(&self.last.saturating_sub(Self::LATE));
+        true
+    }
+}
+
+/// Shown once when somebody's messages are refused because of their time.
+pub(crate) const CLOCKS: &str = "The clock of another player differs hours from yours, so their messages are not read. Set the clock on both computers right.";
+
+/// Everybody who spoke lately, and what each of them sent.
+#[derive(Default)]
+struct Guard {
+    watched: HashMap<EndpointId, Watch>,
+    /// The highest number of those who gave up their place in that list, so that what they said is not heard again.
+    gone: HashMap<EndpointId, u64>,
+    /// Whether somebody's clock was already told to be wrong.
+    told: bool,
+}
+
+/// What becomes of a message.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Verdict {
+    Taken,
+    Dropped,
+    /// It is from hours ago or ahead, and this is the first one.
+    WrongClock,
+}
+
+impl Guard {
+    /// How far somebody's clock may be off, in microseconds. A computer that also runs another system is
+    /// often a time zone off for a while. Older messages are repeats, which a `Watch` that has just begun cannot tell.
+    const ASTRAY: u64 = 3 * 3600 * 1_000_000;
+    /// How long somebody has been silent when a newcomer may take their place in a full list.
+    const SILENT: Duration = Duration::from_secs(60);
+    /// Of how many who are gone the last number is kept.
+    const GONE: usize = 4096;
+
+    /// Takes somebody off the list, but remembers what was heard from them.
+    fn dismiss(&mut self, who: EndpointId, known: impl Fn(&EndpointId) -> bool, clock: u64) {
+        let Some(watch) = self.watched.remove(&who) else { return };
+        if self.gone.len() >= Self::GONE {
+            // (messages that old are refused by their time)
+            self.gone.retain(|_, last| *last + Self::ASTRAY >= clock);
+        }
+        if self.gone.len() >= Self::GONE {
+            // whoever makes up thousands of players only pushes out others like them
+            let first = self.gone.iter().min_by_key(|(id, last)| (known(id), **last)).map(|(id, _)| *id);
+            if let Some(id) = first {
+                self.gone.remove(&id);
+            }
+        }
+        self.gone.insert(who, watch.last);
+    }
+
+    /// Judges a message with its `number`, at `clock` in the same count. `known` tells who is a member we can
+    /// call or are connected with: strangers never keep them out.
+    fn judge(&mut self, from: EndpointId, known: impl Fn(&EndpointId) -> bool, number: u64, clock: u64, now: Instant) -> Verdict {
+        if number.abs_diff(clock) > Self::ASTRAY {
+            return if std::mem::replace(&mut self.told, true) { Verdict::Dropped } else { Verdict::WrongClock };
+        }
+        if self.watched.len() >= crate::together::CROWD && !self.watched.contains_key(&from) {
+            let member = known(&from);
+            let silent = self
+                .watched
+                .iter()
+                .filter(|(id, watch)| now.duration_since(watch.at) >= Self::SILENT || (member && !known(id)))
+                .min_by_key(|(id, watch)| (known(id), watch.at))
+                .map(|(id, _)| *id);
+            let Some(silent) = silent else { return Verdict::Dropped };
+            self.dismiss(silent, &known, clock);
+        }
+        let gone = &mut self.gone;
+        let watch = self.watched.entry(from).or_insert_with(|| Watch::new(now, gone.remove(&from).unwrap_or(0)));
+        if watch.takes(number, now) { Verdict::Taken } else { Verdict::Dropped }
+    }
+}
+
+/// The time in the count of the messages' numbers.
+fn clock() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_micros() as u64)
 }
 
 fn signed_bytes(topic: TopicId, content: &[u8]) -> Vec<u8> {
@@ -193,8 +310,7 @@ struct Numbers(u64);
 
 impl Numbers {
     fn next(&mut self) -> u64 {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_micros() as u64);
-        self.0 = now.max(self.0 + 1);
+        self.0 = clock().max(self.0 + 1);
         self.0
     }
 }
@@ -306,6 +422,7 @@ async fn run(
     let mut neighbours: HashMap<EndpointId, Option<bool>> = Default::default();
     let mut members: BTreeMap<EndpointId, EndpointAddr> = Default::default();
     let mut parcels: HashMap<EndpointId, Parcel> = Default::default();
+    let mut guard = Guard::default();
     let mut numbers = Numbers(0);
     let mut called = Instant::now();
     let mut addresses = tokio::time::interval(Duration::from_secs(3));
@@ -328,6 +445,7 @@ async fn run(
                         members.clear();
                         neighbours.clear();
                         parcels.clear();
+                        guard.told = false;
                         know(&mut members, &world, invites);
                         let bootstrap: Vec<EndpointId> = members.keys().copied().collect();
                         called = Instant::now();
@@ -386,10 +504,16 @@ async fn run(
                 match event {
                     Some(Ok(Event::Received(message))) => {
                         if let Some((_, id, _)) = &room
-                            && let Some((from, body)) = open(*id, &message.content)
+                            && let Some((from, number, body)) = open(*id, &message.content)
                             && from != me
                         {
-                            if !Parcel::is_piece(body) {
+                            let known = |id: &EndpointId| members.contains_key(id) || neighbours.contains_key(id);
+                            let verdict = guard.judge(from, known, number, clock(), Instant::now());
+                            if verdict != Verdict::Taken {
+                                if verdict == Verdict::WrongClock {
+                                    let _ = notify.send(Notice::Error(CLOCKS.into()));
+                                }
+                            } else if !Parcel::is_piece(body) {
                                 let _ = notify.send(Notice::Message { from: from.to_string(), body: body.to_vec() });
                             } else if (parcels.len() < MEMBERS || parcels.contains_key(&from))
                                 && let Some((life, snapshot)) = parcels.entry(from).or_default().add(body)
@@ -516,13 +640,101 @@ mod tests {
     }
 
     #[test]
+    fn nobody_repeats_what_was_said_or_talks_without_end() {
+        let begin = Instant::now();
+        let mut watch = Watch::new(begin, 0);
+        assert!(watch.takes(50_000_000, begin));
+        assert!(!watch.takes(50_000_000, begin), "the same message again");
+        assert!(watch.takes(49_000_000, begin), "one that was on the way a little longer");
+        assert!(watch.takes(90_000_000, begin));
+        assert!(!watch.takes(49_500_000, begin), "one from long ago");
+        let taken = (0..1000).filter(|n| watch.takes(91_000_000 + n, begin)).count();
+        assert!(taken < Watch::AT_ONCE as usize, "{taken} at once");
+        let later = begin + Duration::from_secs(2);
+        let taken = (0..1000).filter(|n| watch.takes(92_000_000 + n, later)).count();
+        assert_eq!(taken, 2 * Watch::PER_SECOND as usize);
+        assert!(watch.seen.len() < 400);
+    }
+
+    #[test]
+    fn a_crowd_of_strangers_keeps_no_friend_out() {
+        let begin = Instant::now();
+        let today = clock();
+        let mut guard = Guard::default();
+        let anybody: Vec<EndpointId> = (0..=crate::together::CROWD).map(|_| SecretKey::generate().public()).collect();
+        let nobody = |_: &EndpointId| false;
+        for id in &anybody[1..] {
+            assert_eq!(guard.judge(*id, nobody, today, today, begin), Verdict::Taken);
+        }
+        let friend = anybody[0];
+        assert_eq!(guard.judge(friend, nobody, today, today, begin), Verdict::Dropped, "the list is full of people who talk");
+        assert_eq!(guard.judge(friend, |id| *id == friend, today, today, begin), Verdict::Taken, "a member takes the place of a stranger");
+        assert_eq!(guard.watched.len(), crate::together::CROWD);
+        let newcomer = SecretKey::generate().public();
+        assert_eq!(guard.judge(newcomer, nobody, today, today, begin + Guard::SILENT), Verdict::Taken, "the others are gone");
+        assert_eq!(guard.watched.len(), crate::together::CROWD);
+    }
+
+    #[test]
+    fn what_was_said_hours_ago_is_not_heard_again() {
+        let (now, today) = (Instant::now(), clock());
+        let mut guard = Guard::default();
+        let somebody = SecretKey::generate().public();
+        let hour = 3_600_000_000;
+        assert_eq!(guard.judge(somebody, |_| true, today - 5 * hour, today, now), Verdict::WrongClock, "said once");
+        assert_eq!(guard.judge(somebody, |_| true, today + 5 * hour, today, now), Verdict::Dropped);
+        assert_eq!(guard.judge(somebody, |_| true, today - 2 * hour, today, now), Verdict::Taken, "a clock that is a time zone off");
+    }
+
+    #[test]
+    fn whoever_lost_their_place_is_not_heard_twice() {
+        let (begin, today) = (Instant::now(), clock());
+        let mut guard = Guard::default();
+        let friend = SecretKey::generate().public();
+        let known = |id: &EndpointId| *id == friend;
+        assert_eq!(guard.judge(friend, known, today, today, begin), Verdict::Taken);
+        // the friend is silent while strangers fill the list, and one more: a stranger goes first
+        let later = begin + Guard::SILENT;
+        let strangers: Vec<EndpointId> = (0..crate::together::CROWD).map(|_| SecretKey::generate().public()).collect();
+        for id in &strangers[1..] {
+            assert_eq!(guard.judge(*id, known, today, today, begin), Verdict::Taken);
+        }
+        assert_eq!(guard.judge(strangers[0], known, today, today, later), Verdict::Taken);
+        assert!(guard.watched.contains_key(&friend), "a member stays while there are strangers");
+        // even without their place, what they said stays said, also what may still have been on its way
+        guard.dismiss(friend, known, today);
+        for number in [today, today - 1, today - 3_600_000_000] {
+            assert_eq!(guard.judge(friend, known, number, today, later), Verdict::Dropped);
+        }
+        assert_eq!(guard.judge(friend, known, today + 1, today, later), Verdict::Taken);
+    }
+
+    #[test]
+    fn thousands_of_strangers_do_not_make_the_game_forget_a_member() {
+        let (now, today) = (Instant::now(), clock());
+        let mut guard = Guard::default();
+        let friend = SecretKey::generate().public();
+        let known = |id: &EndpointId| *id == friend;
+        let dismiss = |guard: &mut Guard, id: EndpointId, last: u64| {
+            guard.watched.insert(id, Watch::new(now, last));
+            guard.dismiss(id, known, today);
+        };
+        dismiss(&mut guard, friend, today - 60_000_000);
+        for i in 0..Guard::GONE as u64 + 10 {
+            dismiss(&mut guard, SecretKey::generate().public(), today + i);
+        }
+        assert_eq!(guard.gone.len(), Guard::GONE);
+        assert_eq!(guard.gone.get(&friend), Some(&(today - 60_000_000)));
+    }
+
+    #[test]
     fn messages_are_signed_for_their_room() {
         let key = SecretKey::generate();
         let mut numbers = Numbers(0);
         let (first, second) = (numbers.next(), numbers.next());
         assert!(second > first);
         let sealed = seal(&key, topic("Gent"), first, b"hello");
-        assert_eq!(open(topic("Gent"), &sealed), Some((key.public(), &b"hello"[..])));
+        assert_eq!(open(topic("Gent"), &sealed), Some((key.public(), first, &b"hello"[..])));
         assert_eq!(open(topic("Brugge"), &sealed), None);
         assert_ne!(sealed, seal(&key, topic("Gent"), second, b"hello"), "gossip drops what it has seen before");
         let mut forged = sealed.clone();

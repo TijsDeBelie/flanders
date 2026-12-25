@@ -51,6 +51,30 @@ fn leaves(p: vec3<f32>) -> f32 {
     return value_noise(p * 2.7) * 0.65 + value_noise(p * 7.9 + vec3(3.1)) * 0.35;
 }
 
+// The pictures of far trees hold plain light, but are marked as colours for the screen, so the
+// graphics card darkens them on reading. This takes that back; without it far woods were three
+// times as dark as the same trees near by.
+fn plain_light(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
+}
+
+fn flat_hash(p: vec2<f32>) -> f32 {
+    var q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + vec3(33.33));
+    return fract((q.x + q.y) * q.z);
+}
+
+fn flat_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(flat_hash(i), flat_hash(i + vec2(1.0, 0.0)), u.x),
+        mix(flat_hash(i + vec2(0.0, 1.0)), flat_hash(i + vec2(1.0, 1.0)), u.x),
+        u.y,
+    );
+}
+
 fn octahedral_frame(direction: vec3<f32>) -> vec2<f32> {
     let n = direction / max(1e-4, abs(direction.x) + abs(direction.y) + abs(direction.z));
     var xy = vec2(n.x, -n.z);
@@ -79,11 +103,19 @@ fn vertex(input: Vertex) -> VertexOutput {
         let right = normalize(select(vec3(1.0, 0.0, 0.0), axis, dot(axis, axis) > 1e-5));
         let upward = cross(direction, right);
         let horizontal = length(position.xz - centre.xz) * select(-1.0, 1.0, uv.x > 0.5);
+        let rise = sign(position.y - centre.y);
         position = centre + right * horizontal + upward * (position.y - centre.y);
-        normal = direction;
+        // (round like the crown it stands for: lit on the side of the sun, dark below)
+        let side = right * sign(horizontal) + upward * rise;
+        normal = normalize(direction * 0.75 + side * 0.9);
         let tile = octahedral_frame(direction);
         uv = (tile + mix(vec2(0.009), vec2(0.991), uv)) * 0.25;
         color.a = 1.0;
+    }
+    // Where on the tree a point of a leaf lies, before the wind moves it: `ragged` cuts by it.
+    @if(VERTEX_UVS_A && VERTEX_UVS_B)
+    if map_origin.w > 0.5 && map_origin.w < 1.5 {
+        uv = vec2(position.x + position.y * 0.53, position.z - position.y * 0.47);
     }
     @if(VERTEX_UVS_B)
     if map_origin.w > 0.5 && map_origin.w < 1.5 && map_origin.z > 0.5 {
@@ -124,8 +156,28 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     if map_origin.w >= 1.5 && pbr.material.base_color.a < 0.35 {
         discard;
     }
-    var color = pbr.material.base_color.rgb;
-    let seed = vertex.color.a;
+    // One leaf of a model is as large as a hand of leaves. Near by, its edge is bitten into and
+    // it gets light and dark spots, so that it reads as a tuft of small ones.
+    var dapple = 1.0;
+    @if(VERTEX_UVS_A && VERTEX_UVS_B)
+    if map_origin.w > 0.5 && map_origin.w < 1.5 && vertex.uv_b.y > 0.5 {
+        let near = 1.0 - smoothstep(70.0, 150.0, distance(vertex.world_position.xyz, view.world_position));
+        if near > 0.0 {
+            let tuft = flat_noise(vertex.uv * 5.3);
+            if tuft < 0.33 * near {
+                discard;
+            }
+            dapple = mix(1.0, 0.66 + 0.62 * tuft, near);
+        }
+    }
+    var color = pbr.material.base_color.rgb * dapple;
+    var seed = vertex.color.a;
+    if map_origin.w >= 1.5 {
+        let tint = max(vertex.color.rgb, vec3(0.01));
+        color = plain_light(color / tint) * tint;
+        @if(VERTEX_UVS_B)
+        seed = hash3(vec3(round(vertex.uv_b.x * 8.0), 7.0, round(vertex.uv_b.y * 8.0)));
+    }
     if map_origin.w > 0.5 && seasons.z > 0.5 && sun.w > 0.001 {
         let foliage = smoothstep(0.015, 0.15, color.g - color.r);
         let clusters = smoothstep(0.64, 0.85, value_noise(vertex.world_position.xyz * 2.0));

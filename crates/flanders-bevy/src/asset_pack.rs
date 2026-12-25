@@ -8,6 +8,9 @@
 //! downloads the published pack, checks it against that digest, and puts it in the place of
 //! the old one before anything is loaded. When that fails the old pack stays, and the next
 //! start tries again.
+//!
+//! Each file of the pack is published on its own as well, under its digest, and the manifest
+//! names the list of them. So a game that has a pack already only downloads the files that changed.
 
 use std::{
     fs,
@@ -28,6 +31,7 @@ const STAMP: &str = ".pack-sha256";
 /// What the asset manifest's signature covers before its bytes.
 const SIGNED_PREFIX: &[u8] = b"flanders-assets-v1\n";
 const MAX_MANIFEST: u64 = 16 * 1024;
+const MAX_LIST: u64 = 4 * 1024 * 1024;
 /// How long the start-up freshness check waits for GitHub before it carries on offline.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -66,11 +70,47 @@ struct AssetManifest {
     sha256: String,
     /// Only ever grows, so an old pack cannot be replayed.
     version: u64,
+    /// The digest of the list of files, for packs that have one.
+    list: Option<String>,
+}
+
+/// The files of a pack, each of them published as `<sha256>.gz`; the list itself as `files-<sha256>.json`.
+#[derive(serde::Deserialize)]
+struct List {
+    files: Vec<PackFile>,
+}
+
+#[derive(serde::Deserialize)]
+struct PackFile {
+    path: String,
+    sha256: String,
+    size: u64,
+    /// How large the download is, about.
+    packed: u64,
+}
+
+impl PackFile {
+    /// Whether it is a file inside the asset folder, with a digest that can be looked for.
+    fn is_sound(&self) -> bool {
+        is_digest(&self.sha256)
+            && self.size <= MAX_ARCHIVE
+            && !self.path.is_empty()
+            && Path::new(&self.path).components().all(|part| matches!(part, Component::Normal(_)))
+    }
+}
+
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn hex(digest: ring::digest::Digest) -> String {
+    digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// What is published.
 struct Published {
     digest: String,
+    list: Option<String>,
     version: u64,
     signed: bool,
     /// When it was published.
@@ -102,10 +142,11 @@ fn published(source: &Source) -> Result<Published, String> {
     let parsed: AssetManifest = serde_json::from_slice(&manifest)
         .map_err(|_| "The asset manifest is damaged.".to_string())?;
     let digest = parsed.sha256.to_ascii_lowercase();
-    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !is_digest(&digest) {
         return Err("The asset manifest's digest is not usable.".into());
     }
-    Ok(Published { digest, version: parsed.version, signed: source.key.is_some(), at })
+    let list = parsed.list.filter(|list| is_digest(list));
+    Ok(Published { digest, list, version: parsed.version, signed: source.key.is_some(), at })
 }
 
 /// What the stamp records about the installed pack.
@@ -254,8 +295,8 @@ fn bring_up_to_date(
     }
 }
 
-/// Downloads the published pack (checked against its published digest), unpacks it beside the
-/// asset folder and moves it in.
+/// Downloads the published pack, or only what changed in it, checked against its published digest,
+/// unpacks it beside the asset folder and moves it in.
 fn install_published(
     source: &Source,
     assets: &Path,
@@ -263,7 +304,6 @@ fn install_published(
     installed: Installed,
     report: &mut Report,
 ) -> Result<(), String> {
-    println!("Downloading the asset pack into {}", assets.display());
     // Beside the folder itself, not beside a link to it: files are moved, so it has to be the same drive.
     let place = fs::canonicalize(assets).unwrap_or_else(|_| assets.to_path_buf());
     let parent = place
@@ -273,9 +313,25 @@ fn install_published(
     let staging = parent.join(".flanders-assets-download");
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
+    let part = latest.list.as_ref().filter(|_| assets.join(scene::MODEL_LIBRARY).is_file()).is_some_and(|list| {
+        match fetch_changed(source, list, assets, &staging, report) {
+            Ok(done) => done,
+            Err(error) => {
+                println!("The changed files could not be fetched one by one ({error}); downloading the whole pack.");
+                let _ = fs::remove_dir_all(staging.join("assets"));
+                false
+            }
+        }
+    });
     let url = format!("{}/{ARCHIVE}", source.base);
-    let result = download_and_unpack(&source.client, &url, &latest.digest, &staging, report)
-        .and_then(|()| install(&staging, assets))
+    let fetched = if part {
+        Ok(())
+    } else {
+        println!("Downloading the asset pack into {}", assets.display());
+        download_and_unpack(&source.client, &url, &latest.digest, &staging, report)
+    };
+    let result = fetched
+        .and_then(|()| install(&staging, assets, !part))
         .and_then(|()| {
             // Keep the highest version ever installed, so a repair cannot lower the bar. Without a signature a
             // manifest can say any version: it does not raise the bar.
@@ -289,6 +345,106 @@ fn install_published(
     result?;
     println!("Asset pack installed.");
     Ok(())
+}
+
+/// Downloads the files of the pack `list` that are not in the asset folder yet. False when the whole archive is
+/// as good: nearly everything changed.
+fn fetch_changed(
+    source: &Source,
+    list: &str,
+    assets: &Path,
+    staging: &Path,
+    report: &mut Report,
+) -> Result<bool, String> {
+    let mut bytes = Vec::new();
+    get(&source.client, &format!("{}/files-{list}.json", source.base), Some(CHECK_TIMEOUT * 5))?
+        .take(MAX_LIST)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "The list of files was cut off.")?;
+    if hex(ring::digest::digest(&ring::digest::SHA256, &bytes)) != list {
+        return Err("The list of files does not match its digest.".into());
+    }
+    let List { files } = serde_json::from_slice(&bytes).map_err(|_| "The list of files is damaged.")?;
+    if !files.iter().all(PackFile::is_sound) {
+        return Err("The list of files is not usable.".into());
+    }
+    let changed = changed_files(&files, assets);
+    let size = |files: &mut dyn Iterator<Item = &PackFile>| files.fold(0u64, |sum, file| sum.saturating_add(file.packed));
+    let (needed, all) = (size(&mut changed.iter().copied()), size(&mut files.iter()));
+    if needed > all / 5 * 4 {
+        return Ok(false);
+    }
+    println!("{} of the {} files in the asset pack changed: downloading those.", changed.len(), files.len());
+    fs::create_dir_all(staging.join("assets")).map_err(|error| error.to_string())?;
+    let mut received = 0;
+    for file in changed {
+        let target = staging.join("assets").join(&file.path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let response = get(&source.client, &format!("{}/{}.gz", source.base, file.sha256), None)?;
+        let mut unpacked = flate2::read::GzDecoder::new(response).take(file.size + 1);
+        let mut out = fs::File::create(&target).map_err(|error| error.to_string())?;
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut buffer = vec![0; 256 * 1024];
+        let (mut written, mut shown) = (0u64, Instant::now());
+        loop {
+            let count = unpacked.read(&mut buffer).map_err(|_| format!("{} was cut off.", file.path))?;
+            if count == 0 {
+                break;
+            }
+            written += count as u64;
+            digest.update(&buffer[..count]);
+            out.write_all(&buffer[..count]).map_err(|error| format!("Cannot write the asset pack: {error}"))?;
+            if shown.elapsed().as_millis() >= 250 {
+                shown = Instant::now();
+                let part = file.packed as f64 * written as f64 / file.size.max(1) as f64;
+                report(received + (part as u64).min(file.packed), Some(needed));
+            }
+        }
+        if hex(digest.finish()) != file.sha256 {
+            return Err(format!("{} does not match its digest.", file.path));
+        }
+        received += file.packed;
+        report(received, Some(needed));
+    }
+    println!();
+    Ok(true)
+}
+
+/// The files that are missing in the asset folder, or are not the same there.
+fn changed_files<'a>(files: &'a [PackFile], assets: &Path) -> Vec<&'a PackFile> {
+    let differs = |file: &PackFile| -> std::io::Result<bool> {
+        let mut there = fs::File::open(assets.join(&file.path))?;
+        if there.metadata()?.len() != file.size {
+            return Ok(true);
+        }
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut buffer = vec![0; 1 << 20];
+        loop {
+            match there.read(&mut buffer)? {
+                0 => return Ok(hex(digest.finish()) != file.sha256),
+                count => digest.update(&buffer[..count]),
+            }
+        }
+    };
+    // (a gigabyte to read: four at a time)
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let changed = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(file) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    if differs(file).unwrap_or(true) {
+                        changed.lock().unwrap().push(file);
+                    }
+                }
+            });
+        }
+    });
+    let mut changed = changed.into_inner().unwrap();
+    changed.sort_by(|a, b| a.path.cmp(&b.path));
+    changed
 }
 
 fn get(
@@ -357,13 +513,7 @@ fn download_and_unpack(
     report(received, total);
     println!();
     drop(file);
-    let hex: String = digest
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if hex != expected {
+    if hex(digest.finish()) != expected {
         return Err("The downloaded asset pack does not match its digest: removed.".into());
     }
     println!("Unpacking the asset pack...");
@@ -425,19 +575,22 @@ fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Moves the unpacked files into the asset folder, over those already there. The model library
-/// goes last, so a first install that is interrupted is seen as missing. When a file cannot be
+/// Moves the unpacked files into the asset folder, over those already there; `whole`: they are all of the
+/// pack, and not only what changed. The model library goes last, so a first install that is interrupted is seen as missing. When a file cannot be
 /// replaced, everything is put back.
-fn install(staging: &Path, assets: &Path) -> Result<(), String> {
+fn install(staging: &Path, assets: &Path, whole: bool) -> Result<(), String> {
     let from = staging.join("assets");
     let last = staging.join("last");
     let failed = |error: std::io::Error| format!("Cannot install the asset pack: {error}.");
-    if !from.join(scene::MODEL_LIBRARY).is_file() {
+    let library = from.join(scene::MODEL_LIBRARY).is_file();
+    if whole && !library {
         return Err(format!("The asset pack has no {}.", scene::MODEL_LIBRARY));
     }
     fs::create_dir_all(assets).map_err(failed)?;
     fs::create_dir_all(&last).map_err(failed)?;
-    fs::rename(from.join(scene::MODEL_LIBRARY), last.join(scene::MODEL_LIBRARY)).map_err(failed)?;
+    if library {
+        fs::rename(from.join(scene::MODEL_LIBRARY), last.join(scene::MODEL_LIBRARY)).map_err(failed)?;
+    }
     let mut moved = update::Moved::new();
     for part in [&from, &last] {
         if let Err(error) = update::swap_in(part, part, assets, &staging.join("old"), &mut moved) {
@@ -475,7 +628,7 @@ mod tests {
 
     #[test]
     fn an_older_signed_pack_is_a_rollback() {
-        let pack = |version| Published { digest: String::new(), version, signed: true, at: None };
+        let pack = |version| Published { digest: String::new(), list: None, version, signed: true, at: None };
         let signed = Installed { floor: Some(10), signed: true };
         let unsigned = Installed { floor: Some(10), signed: false };
         assert!(is_rollback(signed, &pack(10)));
@@ -520,13 +673,43 @@ mod tests {
         root: std::path::PathBuf,
     }
 
+    fn digest_of(bytes: &[u8]) -> String {
+        hex(ring::digest::digest(&ring::digest::SHA256, bytes))
+    }
+
+    fn gz(bytes: &[u8]) -> Vec<u8> {
+        let mut packer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        packer.write_all(bytes).unwrap();
+        packer.finish().unwrap()
+    }
+
     impl Release {
         fn new(name: &str, pack: Vec<u8>, promised: &[u8], sign_as_published: bool) -> Self {
+            Self::with_files(name, pack, promised, sign_as_published, &[], &[])
+        }
+
+        /// Also with these files on their own; `spoilt` are not what the list says.
+        fn with_files(
+            name: &str,
+            pack: Vec<u8>,
+            promised: &[u8],
+            sign_as_published: bool,
+            alone: &[(&str, &str)],
+            spoilt: &[&str],
+        ) -> Self {
             use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
             use ring::{rand::SystemRandom, signature::{Ed25519KeyPair, KeyPair}};
-            let digest = ring::digest::digest(&ring::digest::SHA256, promised);
-            let hex: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
-            let manifest = format!(r#"{{"sha256":"{hex}","size":{},"version":7}}"#, promised.len()).into_bytes();
+            let entries: Vec<String> = alone
+                .iter()
+                .map(|(path, body)| {
+                    let (sha256, size) = (digest_of(body.as_bytes()), body.len());
+                    format!(r#"{{"path":"{path}","sha256":"{sha256}","size":{size},"packed":{size}}}"#)
+                })
+                .collect();
+            let list = format!(r#"{{"files":[{}]}}"#, entries.join(",")).into_bytes();
+            let named = if alone.is_empty() { String::new() } else { format!(r#","list":"{}""#, digest_of(&list)) };
+            let hex = digest_of(promised);
+            let manifest = format!(r#"{{"sha256":"{hex}","size":{},"version":7{named}}}"#, promised.len()).into_bytes();
             let pair = Ed25519KeyPair::from_pkcs8(
                 Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref(),
             )
@@ -534,11 +717,16 @@ mod tests {
             let mut signed = if sign_as_published { SIGNED_PREFIX.to_vec() } else { b"other\n".to_vec() };
             signed.extend_from_slice(&manifest);
             let signature = URL_SAFE_NO_PAD.encode(pair.sign(&signed).as_ref()).into_bytes();
-            let files = std::collections::BTreeMap::from([
+            let mut files = std::collections::BTreeMap::from([
                 ("assets.json".to_string(), manifest),
                 ("assets.json.sig".to_string(), signature),
                 (ARCHIVE.to_string(), pack),
+                (format!("files-{}.json", digest_of(&list)), list),
             ]);
+            for (path, body) in alone {
+                let sent = if spoilt.contains(path) { "???" } else { body };
+                files.insert(format!("{}.gz", digest_of(body.as_bytes())), gz(sent.as_bytes()));
+            }
             let (base, asked) = update::test_site::serve(files, SystemTime::now() - HOUR);
             let client = update::test_site::client();
             let root = std::env::temp_dir().join(format!("flanders-pack-{name}-{}", std::process::id()));
@@ -609,6 +797,65 @@ mod tests {
         // now it is the latest: nothing is downloaded again
         release.start(false, false).unwrap();
         assert_eq!(release.downloads(), 1);
+    }
+
+    const BIG: &str = "a large file that stays as it was, so that one by one is less to download than the whole pack";
+
+    fn files() -> [(&'static str, &'static str); 4] {
+        [(scene::MODEL_LIBRARY, BIG), (scene::NATIVE_BUILDINGS, BIG), ("textures/a.jpg", "new"), ("textures/c/d.jpg", "also new")]
+    }
+
+    fn whole() -> Vec<u8> {
+        let files = files().map(|(path, body)| (format!("assets/{path}"), body));
+        archive(&files.each_ref().map(|(path, body)| (path.as_str(), *body)))
+    }
+
+    #[test]
+    fn only_the_files_that_changed_are_downloaded() {
+        let release = Release::with_files("changed", whole(), &whole(), true, &files(), &[]);
+        release.old_art(48 * HOUR);
+        release.stamp(&"0".repeat(64));
+        for file in [scene::MODEL_LIBRARY, scene::NATIVE_BUILDINGS] {
+            fs::write(release.root.join("assets").join(file), BIG).unwrap();
+        }
+        release.start(false, false).unwrap();
+        for (path, body) in files() {
+            assert_eq!(release.read(path), body, "{path}");
+        }
+        assert_eq!(release.downloads(), 0, "not the whole pack");
+        let alone = release.asked.lock().unwrap().iter().filter(|path| path.ends_with(".gz") && *path != ARCHIVE).count();
+        assert_eq!(alone, 2);
+        assert!(release.read(STAMP).starts_with(&digest_of(&whole())) && release.read(STAMP).ends_with("\n7\nsigned\n"));
+        release.start(false, false).unwrap();
+        assert_eq!(release.asked.lock().unwrap().iter().filter(|path| path.starts_with("files-")).count(), 1);
+    }
+
+    #[test]
+    fn the_whole_pack_comes_when_the_files_alone_do_not() {
+        // everything changed; one of the files is not what the list promises
+        for (name, unchanged, spoilt) in [("all", false, &[][..]), ("spoilt", true, &["textures/a.jpg"][..])] {
+            let release = Release::with_files(name, whole(), &whole(), true, &files(), spoilt);
+            release.old_art(48 * HOUR);
+            release.stamp(&"0".repeat(64));
+            if unchanged {
+                for file in [scene::MODEL_LIBRARY, scene::NATIVE_BUILDINGS] {
+                    fs::write(release.root.join("assets").join(file), BIG).unwrap();
+                }
+            }
+            release.start(false, false).unwrap();
+            assert_eq!(release.downloads(), 1, "{name}");
+            assert_eq!(release.read("textures/a.jpg"), "new", "{name}");
+        }
+    }
+
+    #[test]
+    fn a_list_cannot_name_files_elsewhere() {
+        let file = |path: &str| PackFile { path: path.into(), sha256: "a".repeat(64), size: 1, packed: 1 };
+        assert!(file("textures/a.jpg").is_sound());
+        for path in ["", "../a.jpg", "/a.jpg", "textures/../../a.jpg"] {
+            assert!(!file(path).is_sound(), "{path}");
+        }
+        assert!(!PackFile { sha256: "../x".into(), ..file("a") }.is_sound());
     }
 
     #[test]

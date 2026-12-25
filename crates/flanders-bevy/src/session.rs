@@ -136,11 +136,8 @@ impl Session {
     pub fn new(mut world: World, save: Option<PathBuf>) -> Self {
         world.take_terrain_box();
         let loaded_events = world.take_events();
-        let visits = save
-            .as_deref()
-            .and_then(|path| std::fs::read(orders_path(path)).ok())
-            .map(|bytes| read_visits(&bytes, &world))
-            .unwrap_or_default();
+        let orders = save.as_deref().and_then(|path| std::fs::read(orders_path(path)).ok()).unwrap_or_default();
+        let (visits, join_ups) = (read_visits(&orders, &world), read_join_ups(&orders, &world));
         Self {
             discovery: crate::discovery::Discovery::new(&world, save.as_deref()),
             no_help_until: 0,
@@ -151,7 +148,7 @@ impl Session {
             asked_speed: None,
             notes: Vec::new(),
             visits,
-            join_ups: Vec::new(),
+            join_ups,
             rally_pick: None,
             zone_pick: None,
             kind: WorldKind::of(&world),
@@ -1240,8 +1237,8 @@ impl Session {
         self.save_at_exit = true;
     }
 
-    /// Orders the core does not keep (the wild places armies are bound for) go beside the save, as in
-    /// the browser (armyorders.ts): without them a reload left the army standing at the place's edge.
+    /// Orders the core does not keep (the wild places armies are bound for, and the armies they are to join) go beside
+    /// the save: without them a reload left the army standing where it stopped.
     fn save_orders(&self) {
         let Some(path) = self.save.as_deref() else {
             return;
@@ -1252,6 +1249,10 @@ impl Session {
             bytes.extend(army.to_le_bytes());
             bytes.extend(place.x.to_le_bytes());
             bytes.extend(place.y.to_le_bytes());
+        }
+        bytes.extend((self.join_ups.len() as u32).to_le_bytes());
+        for &(army, to, tries) in &self.join_ups {
+            bytes.extend([army, to, tries.into()].into_iter().flat_map(u32::to_le_bytes));
         }
         if let Err(error) = crate::storage::replace_snapshot(&orders_path(path), &bytes) {
             error!("Could not save the armies' orders: {error}");
@@ -4840,8 +4841,9 @@ pub(crate) fn soldier_look(side: u8, kind: u8, seed: f32, colours: SideColours) 
     }
 }
 
-/// The `figures` start panel: villagers and every kind of soldier of both sides in a row in
-/// front of the hall, facing the camera, to compare the figures with the browser's.
+/// The `figures` start panel: villagers and every kind of soldier of both sides in rows where the
+/// camera looked when they came, facing it, and before them everything that people do, seen from
+/// the side.
 #[derive(Resource, Default)]
 pub(crate) struct Lineup(pub bool, pub Option<Vec2>);
 
@@ -4850,22 +4852,20 @@ fn draw_lineup(
     session: Option<NonSend<Session>>,
     time: Res<Time>,
     scene: Res<WorldScene>,
-    camera: Option<Single<&Transform, With<Camera3d>>>,
+    camera: Option<Single<(&Transform, &crate::camera::Orbit), With<Camera3d>>>,
     mut crowd: ResMut<crate::figure::Crowd>,
+    mut stand: Local<Option<(Vec2, Vec2)>>,
 ) {
     use crate::figure::Pose;
     let (true, Some(session), Some(camera)) = (lineup.0, session, camera) else {
+        *stand = None;
         return;
     };
-    let origin = scene.ground().origin();
-    let flat = session.world.buildings_flat();
-    let hall = Vec2::new(flat[2], flat[3]) - origin;
-    let centre = lineup.1.unwrap_or(hall);
-    let toward = (camera.translation.xz() - centre).normalize_or(Vec2::Y);
-    let centre = if lineup.1.is_some() {
-        centre
-    } else {
-        hall + toward * 11.0
+    // (they come along when the camera goes somewhere else, and stay put while it goes round them)
+    let wanted = lineup.1.unwrap_or(camera.1.centre().xz());
+    let (centre, toward) = match *stand {
+        Some(stand) if stand.0.distance(wanted) < 40.0 => stand,
+        _ => *stand.insert((wanted, (camera.0.translation.xz() - wanted).normalize_or(Vec2::Y))),
     };
     let across = toward.perp();
     let villagers = crate::villagers::variants();
@@ -4894,6 +4894,48 @@ fn draw_lineup(
             t,
         );
     }
+    if lineup.1.is_none() {
+        for (row, women) in [false, true].into_iter().enumerate() {
+            let line = centre + toward * (3.0 + 3.0 * row as f32);
+            for (i, mut draw) in deeds(women, t).into_iter().enumerate() {
+                let at = line + across * (i as f32 - 7.5) * 1.7;
+                draw.at = at.extend(scene.ground().height(at).unwrap_or(0.0)).xzy();
+                draw.yaw = across.x.atan2(across.y) + if i % 2 == 0 { 0.0 } else { 0.6 };
+                crowd.people.push(draw);
+            }
+        }
+    }
+}
+
+/// Somebody in the middle of everything that people do.
+fn deeds(woman: bool, t: f32) -> Vec<crate::figure::Draw> {
+    use crate::figure::{Draw, Pose, tool};
+    let (person, _, _) = crate::villagers::variants().swap_remove(if woman { 3 } else { 0 });
+    let deed = |pose: Pose, tool: u8, phase: f32, speed: f32| {
+        let mut draw = Draw { pose, phase, speed, look: person, scale: 1.0, ..default() };
+        draw.look.tool = tool;
+        draw
+    };
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let blow = 1.0 - (t * 0.8).fract();
+    vec![
+        deed(Pose::Idle, 0, t, 0.0),
+        deed(Pose::Walk, 0, 0.0, 1.3),
+        deed(Pose::Walk, 0, quarter, 1.3),
+        deed(Pose::Walk, 0, t * 4.0, 1.3),
+        deed(Pose::Walk, 0, t * 9.0, 4.2),
+        deed(Pose::Walk, tool::SACK, t * 3.6, 1.1),
+        deed(Pose::Work, 0, t, 0.0),
+        deed(Pose::Work, tool::HAMMER, t, 0.0),
+        deed(Pose::Work, tool::AXE, t, 0.0),
+        deed(Pose::Work, tool::HOE, t, 0.0),
+        deed(Pose::Work, tool::FORK, t, 0.0),
+        deed(Pose::Sit, 0, t, 0.0),
+        Draw { swing: Some(blow), ..deed(Pose::Fight, tool::SWORD, t, 0.0) },
+        Draw { swing: Some(blow), ..deed(Pose::Fight, tool::SPEAR, t, 0.0) },
+        deed(Pose::Fight, tool::BOW, t, 0.0),
+        deed(Pose::Fight, tool::CROSSBOW, t, 0.0),
+    ]
 }
 
 /// A row of figures across `centre`, each facing along `toward`.
@@ -5195,6 +5237,16 @@ mod tests {
         );
         assert_eq!(read_visits(&bytes[..10], &world), [], "a cut-off file");
         assert_eq!(read_visits(&[], &world), []);
+        assert_eq!(read_join_ups(&bytes, &world), [], "saved before they were kept");
+        assert!(world.cheat(2, 0, 12));
+        let other = world.det_form(&world.army());
+        assert!(other > 0 && other != army);
+        for word in [4, army, other, 1, army, 999, 0, army, army, 0, other, army, 77] {
+            bytes.extend(word.to_le_bytes());
+        }
+        assert_eq!(read_join_ups(&bytes, &world), [(army, other, 1), (other, army, 2)]);
+        assert_eq!(read_visits(&bytes, &world).len(), 1);
+        assert_eq!(read_join_ups(&bytes[..bytes.len() - 1], &world), [(army, other, 1)], "a cut-off file");
     }
 
     #[test]
@@ -5290,6 +5342,24 @@ fn read_visits(bytes: &[u8], world: &World) -> Vec<(u32, Vec2)> {
         .filter(|(army, place)| {
             place.is_finite() && armies.chunks_exact(17).any(|a| a[0] as u32 == *army)
         })
+        .collect()
+}
+
+/// The armies on their way to join another, saved behind the visits by `save_orders`.
+fn read_join_ups(bytes: &[u8], world: &World) -> Vec<(u32, u32, u8)> {
+    let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let Some(start) = word(0).and_then(|visits| (visits as usize).checked_mul(12)?.checked_add(4)) else {
+        return Vec::new();
+    };
+    let count = start.checked_add(4).and_then(|_| word(start)).unwrap_or(0);
+    let armies = world.det_flat();
+    let there = |army: u32| armies.chunks_exact(17).any(|a| a[0] as u32 == army);
+    (0..count.min(500) as usize)
+        .map_while(|i| {
+            let at = start + 4 + i * 12;
+            Some((word(at)?, word(at + 4)?, word(at + 8)?.min(2) as u8))
+        })
+        .filter(|&(army, to, _)| army != to && there(army) && there(to))
         .collect()
 }
 

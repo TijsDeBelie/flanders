@@ -21,9 +21,10 @@ use bevy::{
 
 use crate::{
     building_surfaces::{BuildingMaterial, BuildingShell},
+    camera::shrinking,
     door_motion::{DrawbridgeRoot, Hinge},
     graphics::Quality,
-    mesh_memory::weight,
+    mesh_memory::{Choosing, MeshRoom, compact, on_card},
     outside,
     scene::Graphics,
 };
@@ -37,8 +38,6 @@ const FEWER_LEAVES_FROM: usize = 2;
 const SLACK: f32 = 5.0;
 const PER_TASK: usize = 2;
 const TASKS: usize = 4;
-/// How much goes to the graphics card in a frame, in bytes. More made the game stutter.
-const BYTES_A_FRAME: usize = 2 * 1024 * 1024;
 /// How finely a building, and a wide stretch of wall, is looked at for the faces nobody sees, in metres a pixel: 6
 /// centimetres is what a pixel of the screen covers at 70 metres.
 const FINE: f32 = 0.06;
@@ -56,6 +55,8 @@ impl Plugin for BuildingLodPlugin {
                 PostUpdate,
                 (adopt, make, choose)
                     .chain()
+                    .in_set(Choosing)
+                    .after(TransformSystems::Propagate)
                     .before(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
                     // A mesh and the part that shows it get to the graphics card in the same frame.
                     .before(bevy::asset::AssetEventSystems),
@@ -125,7 +126,7 @@ fn adopt(
     parents: Query<&ChildOf>,
     buildings: Query<(Option<&WorldAssetRoot>, Has<DrawbridgeRoot>), With<BuildingShell>>,
     places: Query<(Option<&Transform>, Has<Hinge>)>,
-    materials: Res<Assets<BuildingMaterial>>,
+    (materials, meshes): (Res<Assets<BuildingMaterial>>, Res<Assets<Mesh>>),
 ) {
     if added.is_empty() {
         return;
@@ -164,6 +165,9 @@ fn adopt(
             level: 0,
             own: wall.is_some(),
         });
+        if meshes.get(&mesh.0).is_some_and(|mesh| !on_card(mesh)) {
+            commands.entity(entity).insert(Unseen);
+        }
         let (new, model) = models.entry((root, wall.map_or(0, |wall| wall.0))).or_insert_with(|| {
             let pieces = Vec::new();
             (false, Model { id, pieces })
@@ -220,7 +224,7 @@ fn make(quality: Res<Quality>, mut shapes: ResMut<Shapes>, mut meshes: ResMut<As
             .collect::<Vec<_>>();
         shapes.tasks.push(
             AsyncComputeTaskPool::get()
-                .spawn(async move { batch.into_iter().flat_map(Sources::lighter).collect() }),
+                .spawn(async move { batch.into_iter().flat_map(Sources::lighter).map(|(of, made)| (of, made.map(|mesh| mesh.map(compact)))).collect() }),
         );
     }
 }
@@ -245,68 +249,47 @@ fn level(quality: Quality, distance: f32, now: usize) -> usize {
         .count()
 }
 
-/// Sends a mesh that was kept ready to the graphics card, unless enough goes there this frame.
-fn bring(
-    meshes: &mut Assets<Mesh>,
-    mesh: &Handle<Mesh>,
-    usage: RenderAssetUsages,
-    room: &mut usize,
-) -> bool {
-    match meshes.get(mesh) {
-        Some(waiting) if !waiting.asset_usage.contains(RenderAssetUsages::RENDER_WORLD) => {
-            if *room == 0 {
-                return false;
-            }
-            *room = room.saturating_sub(weight(waiting));
-        }
-        _ => return true,
-    }
-    if let Some(mut mesh) = meshes.get_mut(mesh) {
-        mesh.asset_usage = usage;
-    }
-    true
-}
-
 fn choose(
     mut commands: Commands,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     shapes: Res<Shapes>,
-    camera: Query<&GlobalTransform, With<Camera3d>>,
+    camera: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut parts: Query<(Entity, &GlobalTransform, &mut Part, &mut Mesh3d, Option<&Aabb>, Has<Unseen>)>,
-    (mut previous, mut behind): (Local<Option<Vec3>>, Local<bool>),
+    mut room: ResMut<MeshRoom>,
+    (mut previous, mut behind): (Local<Option<(Vec3, f32)>>, Local<bool>),
 ) {
-    let Ok(eye) = camera.single().map(GlobalTransform::translation) else {
+    let Ok((eye, shrinking)) = camera.single().map(|(at, lens)| (at.translation(), shrinking(lens))) else {
         return;
     };
-    let still = previous.is_some_and(|before| before.distance_squared(eye) < 9.0);
+    let still = previous.is_some_and(|(before, lens)| before.distance_squared(eye) < 9.0 && (lens - shrinking).abs() < 0.02);
     // New parts and new shapes both change `Shapes`.
     if still && !quality.is_changed() && !shapes.is_changed() && !*behind {
         return;
     }
-    *previous = Some(eye);
+    *previous = Some((eye, shrinking));
     *behind = false;
-    let mut room = BYTES_A_FRAME;
     const NONE: &Lighter = &[const { None }; LEVELS.len()];
     for (entity, at, mut part, mut mesh, bounds, unseen) in &mut parts {
-        let lighter = match shapes.ready.get(&part.of) {
-            Some(lighter) => lighter,
-            // Without lighter shapes there is nothing to wait for.
-            None if unseen && !used(*quality) => NONE,
-            None => continue,
-        };
+        let ready = shapes.ready.get(&part.of);
+        if ready.is_none() && !unseen {
+            continue;
+        }
         // (a stretch of wall has its origin far from where it stands)
         let middle = if part.of.0.is_none() {
             bounds.map_or(Vec3::ZERO, |bounds| bounds.center.into())
         } else {
             Vec3::ZERO
         };
-        let wanted = if graphics.full_building_detail {
-            0
-        } else {
-            level(*quality, at.transform_point(middle).distance(eye), part.level)
-        };
+        let distance = at.transform_point(middle).distance(eye) * shrinking;
+        let wanted = if graphics.full_building_detail { 0 } else { level(*quality, distance, part.level) };
+        // Nobody misses what is far off for a moment. Nearby the full mesh stands there until there is a lighter one, as
+        // it does where no lighter ones are made.
+        if ready.is_none() && (part.own || wanted == LEVELS.len()) && wanted > 0 {
+            continue;
+        }
+        let lighter = ready.unwrap_or(NONE);
         if wanted == part.level && !unseen {
             continue;
         }
@@ -320,11 +303,11 @@ fn choose(
         let next = lighter.unwrap_or(&part.full).clone();
         // (from the full one others may still have to be made)
         let usage = lighter.map_or(RenderAssetUsages::default(), |_| RenderAssetUsages::RENDER_WORLD);
-        if !bring(&mut meshes, &next, usage, &mut room) {
+        if !room.bring(&mut meshes, &next, usage) {
             *behind = true;
             continue;
         }
-        part.level = wanted;
+        part.level = if ready.is_some() { wanted } else { 0 };
         if unseen {
             commands.entity(entity).remove::<Unseen>();
         }
@@ -428,17 +411,16 @@ impl Source {
         if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
             return None;
         }
+        let positions = floats(Mesh::ATTRIBUTE_POSITION)?;
+        // (without indices each three vertices are a triangle)
         let triangles = mesh
             .try_indices()
-            .ok()?
-            .iter()
-            .map(|index| index as u32)
-            .collect::<Vec<_>>()
+            .map_or_else(|_| (0..positions.len() as u32).collect(), |indices| indices.iter().map(|index| index as u32).collect::<Vec<_>>())
             .as_chunks::<3>()
             .0
             .to_vec();
         Some(Self {
-            positions: floats(Mesh::ATTRIBUTE_POSITION)?,
+            positions,
             normals: floats(Mesh::ATTRIBUTE_NORMAL)?,
             seen: vec![true; triangles.len()],
             triangles,
@@ -830,6 +812,7 @@ mod tests {
                 software: false,
             })
             .init_resource::<Shapes>()
+            .insert_resource(MeshRoom::plenty())
             .add_systems(Update, (adopt, make, choose).chain());
         let full = app
             .world_mut()
@@ -876,6 +859,7 @@ mod tests {
                 software: false,
             })
             .init_resource::<Shapes>()
+            .insert_resource(MeshRoom::plenty())
             .add_observer(forget)
             .add_systems(Update, (adopt, make, choose).chain());
         let full = app
@@ -921,6 +905,17 @@ mod tests {
         app.world_mut().despawn(wall);
         let shapes = app.world().resource::<Shapes>();
         assert!(shapes.ready.is_empty() && shapes.asked.is_empty());
+    }
+
+    #[test]
+    fn a_wide_lens_makes_things_smaller_and_a_long_one_larger() {
+        let through = |fov: f32| {
+            shrinking(&Projection::Perspective(PerspectiveProjection { fov: fov.to_radians(), ..default() }))
+        };
+        assert!((through(45.0) - 1.0).abs() < 0.001);
+        assert_eq!(level(Quality::Medium, 60.0 * through(45.0), 0), 0);
+        assert_eq!(level(Quality::Medium, 60.0 * through(69.0), 0), 1, "on foot");
+        assert_eq!(level(Quality::Medium, 100.0 * through(22.0), 0), 0, "in a photograph from afar");
     }
 
     #[test]

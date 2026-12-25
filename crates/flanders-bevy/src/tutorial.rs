@@ -1,9 +1,10 @@
 #![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
-//! The guide for new players (web/src/tutorial.ts): a card that says what to do next and why, with
-//! the control to use outlined in gold. A step with a condition completes by itself when the
-//! village has what it asks for; one without waits for Next. The guide begins by itself in a new
-//! village, can be skipped, and starts again from the settings. It stands where the goals are, which
-//! come back when it ends. The day a feudal chapter opens, a notice says so.
+//! The guide for new players: a card that says what to do next and why, with the control to use
+//! outlined in gold. It asks for a handful of things, one at a time, and goes on by itself when the
+//! village has them. What only needs explaining comes as a hint, once, at the moment it matters.
+//! While there is something to read the time stands still, unless other players share it. The guide
+//! begins by itself in a new village, can be skipped, and starts again from the settings. It stands
+//! where the goals are, which come back when it ends. The day a feudal chapter opens, a notice says so.
 
 use bevy::{prelude::*, ui::FocusPolicy};
 use serde::{Deserialize, Serialize};
@@ -44,172 +45,260 @@ enum Point {
     Help,
 }
 
-struct Step {
-    title: String,
+/// Something the guide asks for, or explains when `done` is empty.
+struct Lesson {
+    title: &'static str,
     /// `{W}` stands for the key that does what W does before the player changes it.
-    text: String,
+    text: &'static str,
     done: Option<fn(&Counts) -> bool>,
+    point: Option<Point>,
 }
 
-type Lesson = (&'static str, &'static str, Option<fn(&Counts) -> bool>, Option<Point>);
-
-const FIRST: [Lesson; 21] = [
-    (
-        "Welcome to Flanders",
-        "You rule a small village, and this guide takes you from a few huts to a castle. First look around: move with {W} {A} {S} {D}, turn with {Q} and {E}, and zoom with the wheel.",
-        None,
-        None,
-    ),
-    (
-        "The time",
-        "These buttons stop the time or let it go faster; {Space} stops it too. Left of them, under the name of the game, you read the day, the season and the hour. You can build while the time stands still.",
-        None,
-        Some(Point::Speed),
-    ),
-    (
-        "Your stores",
-        "Up here you see your goods. There are only a few now: more appear when you can make them. Point at one to read what it is for.",
-        None,
-        Some(Point::Stores),
-    ),
-    (
-        "Grain for the table",
-        "Food comes first. Pick Farm in the list on the right and click open, flat ground. {R} turns it before you put it down. Farms give less in winter.",
-        Some(|c| c.n(1) >= 1),
-        Some(Point::Card(1)),
-    ),
-    (
-        "A home for new villagers",
-        "Pick House and give it a place. New villagers move in while there is room for them.",
-        Some(|c| c.n(0) >= 1),
-        Some(Point::Card(0)),
-    ),
-    (
-        "Your people",
-        "How many people you have, and how many can sleep here. Beside it: how happy they are and how many of the jobs are filled. Click a figure to read more.",
-        None,
-        Some(Point::People),
-    ),
-    (
-        "Wood",
-        "Almost everything starts as wood. Build a Woodcutter next to a forest; the button below shows you a good place.",
-        Some(|c| c.n(4) >= 1),
-        Some(Point::Card(4)),
-    ),
-    (
-        "Something new",
-        "What you build opens new buildings, with the goods they need. They are marked \"new\" on the Build page. At its foot you read what comes next, and there you can see all buildings, from hut to castle.",
-        None,
-        Some(Point::Tab(Pane::Build)),
-    ),
-    (
-        "Planks",
-        "Better buildings need planks. Build a Sawmill: it saws wood into planks.",
-        Some(|c| c.n(5) >= 1),
-        Some(Point::Card(5)),
-    ),
-    (
-        "The bell",
-        "What happens in your village is written down behind the bell. A dot says that there is something new to read; a number, that something went wrong or that a letter waits for your answer.",
-        None,
-        Some(Point::Bell),
-    ),
-    (
-        "The stock page",
-        "Open the Stock page. It shows how long your meals will last, and what every good is made of. Look at food and firewood before each winter.",
-        None,
-        Some(Point::Tab(Pane::Stock)),
-    ),
-    (
-        "Stone",
-        "Build a Quarry right beside a stone deposit. {V} shows all the deposits on the map.",
-        Some(|c| c.n(6) >= 1),
-        Some(Point::Card(6)),
-    ),
-    (
-        "The map",
-        "The small map shows the land round your village; click it to look there. Its buttons show the border, the deposits and the whole country.",
-        None,
-        Some(Point::Map),
-    ),
-    (
-        "Water against fire",
-        "Fires will come. Build a Well: the villagers use it to put them out, and it keeps them healthy.",
-        Some(|c| c.n(16) >= 1),
-        Some(Point::Card(16)),
-    ),
-    (
-        "A watchtower",
-        "Raiders can come from the fourth day on. Build a Watchtower: its archers shoot at them, once you give it a garrison.",
-        Some(|c| c.n(3) >= 1),
-        Some(Point::Card(3)),
-    ),
-    (
-        "A barracks",
-        "Build a Barracks. This is where you train soldiers.",
-        Some(|c| c.n(19) >= 1),
-        Some(Point::Card(19)),
-    ),
-    (
-        "Train archers",
-        "Open the Military page and train at least 5 archers. They man the watchtower and defend the village.",
-        Some(|c| c.army >= 5),
-        Some(Point::Tab(Pane::Military)),
-    ),
-    (
-        "A growing village",
-        "Keep building houses and farms until you have 20 villagers. Gardens, parks and chapels keep them happy.",
-        Some(|c| c.pop >= 20),
-        None,
-    ),
-    (
-        "Look after the soil",
-        "Click a farm to see its soil. A field sown every season wears out: set it to Rotate to let it rest.",
-        None,
-        None,
-    ),
-    (
-        "A grander hall",
-        "Click your town hall and upgrade it. A better hall widens your border and opens new buildings. Keep the ground around it clear.",
-        Some(|c| c.hall >= 1),
-        None,
-    ),
-    (
-        "Your village is kept",
-        "Your village is saved on this computer, and the settings can keep a copy of it. Press {F9} for photo mode. To play with friends, go to the start screen and choose Play together: everybody begins there with a new village. Have a good reign!",
-        None,
-        None,
-    ),
+const STEPS: [Lesson; 9] = [
+    Lesson {
+        title: "Welcome to Flanders",
+        text: "You rule a small village, and it can grow into a town with a castle. First look around: move with {W} {A} {S} {D}, turn with {Q} and {E}, and zoom with the wheel.",
+        done: None,
+        point: None,
+    },
+    Lesson {
+        title: "Grain for the table",
+        text: "Food comes first. Pick Farm in the list on the right and click open, flat ground. {R} turns it before you put it down.",
+        done: Some(|c| c.n(1) >= 1),
+        point: Some(Point::Card(1)),
+    },
+    Lesson {
+        title: "A home for new villagers",
+        text: "Every bed in your village is taken. Pick House and give it a place: new villagers move in while there is room for them.",
+        done: Some(|c| c.n(0) >= 1),
+        point: Some(Point::Card(0)),
+    },
+    Lesson {
+        title: "Wood",
+        text: "Almost everything starts as wood. Build a Woodcutter next to a forest; the button below shows you a good place.",
+        done: Some(|c| c.n(4) >= 1),
+        point: Some(Point::Card(4)),
+    },
+    Lesson {
+        title: "Planks",
+        text: "Better buildings need planks. Build a Sawmill: it saws wood into planks.",
+        done: Some(|c| c.n(5) >= 1),
+        point: Some(Point::Card(5)),
+    },
+    Lesson {
+        title: "Stone",
+        text: "Build a Quarry right beside a stone deposit. {V} shows all the deposits on the map.",
+        done: Some(|c| c.n(6) >= 1),
+        point: Some(Point::Card(6)),
+    },
+    Lesson {
+        title: "Water against fire",
+        text: "Fires will come. Build a Well: the villagers use it to put them out, and it keeps them healthy.",
+        done: Some(|c| c.n(16) >= 1),
+        point: Some(Point::Card(16)),
+    },
+    Lesson {
+        title: "A watchtower",
+        text: "Raiders can come from the fourth day on. Build a Watchtower: its archers shoot at them, once you give it a garrison.",
+        done: Some(|c| c.n(3) >= 1),
+        point: Some(Point::Card(3)),
+    },
+    Lesson {
+        title: "The rest is yours",
+        text: "You know how to build a village. The goals show what you can reach for next, and a hint comes by when something new matters. Under the question mark you find every medieval word. Your village is saved by itself. Have a good reign!",
+        done: None,
+        point: Some(Point::Help),
+    },
 ];
 
-/// The first people of a village get a hand: the crown's cart, on the card while it is on offer.
-const HELP: usize = usize::MAX - 1;
+/// The village as the hints look at it.
+struct Moment<'a> {
+    counts: &'a Counts,
+    world: &'a game_core::World,
+    /// Tidings behind the bell, and how many of them are bad.
+    told: u64,
+    grave: u64,
+    /// How far the camera has gone from the town hall.
+    away: f32,
+}
 
-/// All the steps: the first half hour, the five lessons of the realm and where to look things up.
-fn steps(menu: &ConstructionMenu) -> Vec<Step> {
-    let first = FIRST.iter().map(|&(title, text, done, _)| Step {
-        title: title.into(),
-        text: text.into(),
-        done,
-    });
-    let lessons = menu.guide.lessons().map(|(day, title, text)| Step {
-        title: title.into(),
-        text: format!("Day {day}. {}", text.replace('’', "'")),
-        done: None,
-    });
-    let last = Step {
-        title: "A guide you can search".into(),
-        text: "Use the question mark to look up medieval terms or to read about the five days again. If you know the rules already, the Realm page can open every feudal chapter at once.".into(),
-        done: None,
-    };
-    first.chain(lessons).chain([last]).collect()
+impl Moment<'_> {
+    fn building(&self) -> bool {
+        self.world.buildings_flat().chunks_exact(10).any(|row| row[0] as u8 == game_core::SITE)
+    }
+
+    /// The most worn-out field, in hundredths of a percent.
+    fn soil(&self) -> Option<i32> {
+        (0..self.world.building_count() as u32)
+            .filter_map(|index| self.world.field_info(index).first().copied())
+            .min()
+    }
+
+    fn food_runs_low(&self) -> bool {
+        self.world.steward_status().first().is_some_and(|risks| risks & (1 << 4) != 0)
+    }
+
+    /// Whether the stores hold what a manor costs.
+    fn manor_paid(&self) -> bool {
+        let stock = self.world.stocks();
+        game_core::upgrade_cost_flat(HALL, 1)
+            .chunks_exact(2)
+            .all(|cost| stock.get(cost[0] as usize).is_some_and(|have| *have >= cost[1]))
+    }
+}
+
+const HALL: u8 = 15;
+
+/// Something that is explained once, when it comes up.
+struct Hint {
+    /// How it is kept in the settings once it has been read.
+    name: &'static str,
+    title: &'static str,
+    text: &'static str,
+    point: Option<Point>,
+    when: fn(&Moment) -> bool,
+}
+
+const HINTS: [Hint; 11] = [
+    Hint {
+        name: "time",
+        title: "Building takes time",
+        text: "Your builders have begun. These buttons stop the time or let it go faster; {Space} stops it too. You can choose and place buildings while the time stands still.",
+        point: Some(Point::Speed),
+        when: |now| now.building(),
+    },
+    Hint {
+        name: "danger",
+        title: "Bad news",
+        text: "What happens in your village is written down behind the bell. A number on it says that something went wrong, or that a letter waits for your answer.",
+        point: Some(Point::Bell),
+        when: |now| now.grave > 0 || now.told >= 5,
+    },
+    Hint {
+        name: "food",
+        title: "Think of the winter",
+        text: "The Stock page shows how long your meals will last, and what every good is made of. Farms give little in winter: look at food and firewood before it begins.",
+        point: Some(Point::Tab(Pane::Stock)),
+        when: |now| now.counts.n(1) >= 1 && (now.food_runs_low() || now.world.season() == 2),
+    },
+    Hint {
+        name: "stores",
+        title: "Your stores",
+        text: "Up here you see your goods. There are only a few now: more appear when you can make them. Point at one to read what it is for.",
+        point: Some(Point::Stores),
+        when: |now| now.counts.n(1) >= 1,
+    },
+    Hint {
+        name: "people",
+        title: "Your people",
+        text: "How many people you have, and how many can sleep here. Beside it: how happy they are and how many of the jobs are filled. Click a figure to read more.",
+        point: Some(Point::People),
+        when: |now| now.counts.n(0) >= 1,
+    },
+    Hint {
+        name: "new",
+        title: "Something new",
+        text: "What you build opens new buildings, with the goods they need. They are marked \"new\" on the Build page. At its foot you can see all buildings, from hut to castle.",
+        point: Some(Point::Tab(Pane::Build)),
+        when: |now| now.counts.n(4) >= 1,
+    },
+    Hint {
+        name: "map",
+        title: "The way home",
+        text: "You are a long way from your town hall. The small map shows the land round your village: click it to look there. Its buttons show the border, the deposits and the whole country.",
+        point: Some(Point::Map),
+        when: |now| now.away > 190.0,
+    },
+    Hint {
+        name: "soldiers",
+        title: "Men for the tower",
+        text: "A watchtower needs archers. Build a Barracks, then train at least 5 of them on the Military page: they man the tower and defend the village.",
+        point: Some(Point::Tab(Pane::Military)),
+        when: |now| now.counts.n(3) >= 1 && now.counts.army == 0,
+    },
+    Hint {
+        name: "happy",
+        title: "Unhappy villagers",
+        text: "Unhappy people work less and may leave. Gardens, parks and chapels cheer them up, and so do lower taxes. Click the happiness at the top to read what they think.",
+        point: Some(Point::People),
+        when: |now| now.counts.pop >= 14 && now.world.happiness() < 40,
+    },
+    Hint {
+        name: "soil",
+        title: "Look after the soil",
+        text: "One of your fields is wearing out, and its harvest shrinks. Click the farm and set it to Rotate, so that it rests in time.",
+        point: None,
+        when: |now| now.soil().is_some_and(|soil| soil < 6_500),
+    },
+    Hint {
+        name: "hall",
+        title: "A grander hall",
+        text: "You have what a manor costs. Click your town hall and upgrade it: that widens your border and opens new buildings. Keep the ground around it clear.",
+        point: None,
+        when: |now| now.counts.hall == 0 && now.counts.pop >= 18 && now.manor_paid(),
+    },
+];
+
+/// Seconds without a card before a hint may come.
+const PEACE: f32 = 12.0;
+
+/// The hint whose moment it is.
+fn due(read: &[String], now: &Moment) -> Option<usize> {
+    HINTS.iter().position(|hint| !read.iter().any(|name| name == hint.name) && (hint.when)(now))
 }
 
 /// The first step from `step` on that still asks for something.
-fn next_open(steps: &[Step], step: usize, counts: &Counts) -> usize {
-    (step..steps.len())
-        .find(|&n| !steps[n].done.is_some_and(|done| done(counts)))
-        .unwrap_or(steps.len())
+fn next_open(step: usize, counts: &Counts) -> usize {
+    (step..STEPS.len())
+        .find(|&n| !STEPS[n].done.is_some_and(|done| done(counts)))
+        .unwrap_or(STEPS.len())
+}
+
+/// What the card shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Page {
+    Step(usize),
+    Hint(usize),
+    /// The first people of a village get a hand: the crown's cart, while it is on offer.
+    Help,
+}
+
+impl Page {
+    fn point(self) -> Option<Point> {
+        match self {
+            Page::Step(step) => STEPS[step].point,
+            Page::Hint(hint) => HINTS[hint].point,
+            Page::Help => None,
+        }
+    }
+
+    /// Whether it only wants to be read.
+    fn explains(self) -> bool {
+        !matches!(self, Page::Step(step) if STEPS[step].done.is_some())
+    }
+}
+
+/// What the card shows now, if anything.
+#[derive(Resource, Default)]
+pub(crate) struct Guide(Option<Page>);
+
+impl Guide {
+    pub(crate) fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// Stops the time for a new page that wants to be read, and sets it going again after the last one.
+/// The player may let it run meanwhile; a clock that stood still before stays so.
+fn hold(held: &mut Option<(Page, bool)>, reading: Option<Page>, running: &mut bool) {
+    if held.map(|(page, _)| page) == reading {
+        return;
+    }
+    let ours = held.is_some_and(|(_, ours)| ours);
+    *held = reading.map(|page| (page, std::mem::replace(running, false) || ours));
+    if held.is_none() && ours {
+        *running = true;
+    }
 }
 
 /// The text with the keys as they are set and printed on this keyboard.
@@ -303,6 +392,7 @@ pub(super) struct TutorialPlugin;
 impl Plugin for TutorialPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Spot>()
+            .init_resource::<Guide>()
             .add_systems(Startup, layout)
             .add_systems(Update, ((follow, point).chain(), announce_lesson));
     }
@@ -397,10 +487,14 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn follow(
     session: Option<NonSendMut<Session>>,
-    menu: Res<ConstructionMenu>,
-    battle: Res<crate::battle_controls::BattleControls>,
-    opening: Res<crate::opening::Opening>,
+    (battle, opening, news, time): (
+        Res<crate::battle_controls::BattleControls>,
+        Res<crate::opening::Opening>,
+        Option<Res<News>>,
+        Res<Time<Real>>,
+    ),
     mut prefs: ResMut<Prefs>,
+    mut guide: ResMut<Guide>,
     (camera, scene, mut spot): (
         Option<Single<&mut crate::camera::Orbit, With<Camera3d>>>,
         Res<crate::scene::WorldScene>,
@@ -412,43 +506,55 @@ fn follow(
     mut line: Single<&mut Node, (With<Line>, Without<Card>, Without<Press>)>,
     mut words: Query<(&Words, &mut Text)>,
     mut lines: Single<&mut crate::terms::Said, With<Lines>>,
-    (mut fresh, mut all, mut drawn, mut counted, mut stood): (
+    (mut fresh, mut drawn, mut counted, mut stood, mut held, mut quiet): (
         Local<bool>,
-        Local<Vec<Step>>,
-        Local<Option<(usize, Option<u32>, std::collections::BTreeMap<String, String>)>>,
+        Local<Option<(Page, Option<u32>, std::collections::BTreeMap<String, String>)>>,
         Local<Option<(u64, usize)>>,
         Local<Option<(Vec3, f32)>>,
+        Local<Option<(Page, bool)>>,
+        Local<f32>,
     ),
 ) {
-    let mut hide = || {
-        if card.display != Display::None {
-            card.display = Display::None;
+    let mut show = |page: Option<Page>| {
+        let display = if page.is_some() { Display::Flex } else { Display::None };
+        if card.display != display {
+            card.display = display;
+        }
+        if guide.0 != page {
+            guide.0 = page;
         }
     };
     let Some(mut session) = session
         .filter(|session| session.is_village() && !session.is_replay() && !opening.covers())
     else {
-        *fresh = false;
-        return hide();
+        (*fresh, *held) = (false, None);
+        return show(None);
     };
     let world = session.world();
     // A village that has just been founded.
     let founded = world.tick() < 5 && world.building_count() <= 1;
     let begins = founded && !std::mem::replace(&mut *fresh, founded);
-    if begins && matches!(prefs.guide, Progress::New | Progress::Step(1..)) {
+    if begins && matches!(prefs.guide, Progress::New | Progress::Step(_)) {
         prefs.guide = Progress::Step(0);
+        prefs.hints.clear();
         prefs.save();
     }
-    let Progress::Step(saved) = prefs.guide else {
-        return hide();
+    let mut step = match prefs.guide {
+        Progress::Step(step) => step,
+        // (who finished the guide before there were hints has had them all)
+        Progress::Done if !prefs.hints.is_empty() => STEPS.len(),
+        _ => {
+            stop_or_go(&mut held, None, &mut session);
+            return show(None);
+        }
     };
-    if all.is_empty() {
-        *all = steps(&menu);
-    }
-    let mut step = saved;
     let mut skipped = false;
     let mut place = false;
     let mut help = session.crown_help();
+    let mut hint = drawn.as_ref().and_then(|(page, ..)| match page {
+        Page::Hint(hint) => Some(*hint),
+        _ => None,
+    });
     for (press, interaction) in &presses {
         if *interaction != Interaction::Pressed {
             continue;
@@ -456,8 +562,15 @@ fn follow(
         match press {
             Press::Where => place = true,
             press if help.take().is_some() => session.answer_crown(*press == Press::Next),
-            Press::Next => step += 1,
             Press::Skip => skipped = true,
+            Press::Next => match hint.take() {
+                Some(read) => {
+                    prefs.hints.push(HINTS[read].name.into());
+                    prefs.save();
+                    *quiet = 0.0;
+                }
+                None => step += 1,
+            },
         }
     }
     let mut camera = camera.map(|camera| camera.into_inner());
@@ -471,7 +584,7 @@ fn follow(
     if step != 0 {
         *stood = None;
     }
-    if place && let Some(Some(Point::Card(kind))) = FIRST.get(step).map(|lesson| lesson.3) {
+    if place && let Some(Some(Point::Card(kind))) = STEPS.get(step).map(|lesson| lesson.point) {
         match good_spot(session.world(), kind) {
             // (says what it waits for)
             _ if !session.discovery().knows(kind) => session.choose_known(kind),
@@ -490,77 +603,131 @@ fn follow(
         }
     }
     let world = session.world();
-    if *counted != Some((session.revision(), step)) {
-        step = next_open(&all, step, &Counts::of(world));
+    let looks = *counted != Some((session.revision(), step));
+    if looks {
+        let counts = Counts::of(world);
+        step = next_open(step, &counts);
         *counted = Some((session.revision(), step));
+    }
+    // A hint waits until the player has done what the card asked, and for a quiet moment.
+    *quiet += time.delta_secs();
+    if hint.is_none() && step > 0 && *quiet > PEACE && !session.is_placing() && !world.battle_active() && world.raid_warning_ticks() == 0 {
+        // (it looks again only now and then)
+        *quiet = PEACE - 1.0;
+        let news = news.as_deref();
+        hint = due(&prefs.hints, &Moment {
+            counts: &Counts::of(world),
+            world,
+            told: news.map_or(0, News::told),
+            grave: news.map_or(0, News::grave),
+            // (the town hall stands in the middle)
+            away: camera.as_deref().map_or(0.0, |camera| camera.goal_centre().xz().length()),
+        });
     }
     let now = match step {
         _ if skipped => Progress::Skipped,
-        step if step >= all.len() => Progress::Done,
+        step if step >= STEPS.len() => Progress::Done,
         step => Progress::Step(step),
     };
     if prefs.guide != now {
         prefs.guide = now;
         prefs.save();
     }
-    let Progress::Step(step) = now else {
-        return hide();
+    let page = match (help.is_some(), hint, now) {
+        // The battle view takes this corner of the screen.
+        _ if skipped || battle.screen_open() && world.battle_active() => None,
+        (true, ..) => Some(Page::Help),
+        (_, Some(hint), _) => Some(Page::Hint(hint)),
+        (.., Progress::Step(step)) => Some(Page::Step(step)),
+        _ => None,
     };
-    // The battle view takes this corner of the screen.
-    if battle.screen_open() && world.battle_active() {
-        return hide();
-    }
-    if card.display != Display::Flex {
-        card.display = Display::Flex;
-    }
+    let alone = session.room().is_none();
+    stop_or_go(&mut held, page.filter(|page| alone && page.explains()), &mut session);
+    show(page);
     if spot.0.is_some() && !session.is_placing() {
         spot.0 = None;
     }
-    let page = if help.is_some() { HELP } else { step };
-    let wanted = match FIRST.get(page) {
-        Some((.., Some(Point::Card(kind)))) => Some(*kind),
+    let Some(page) = page else {
+        *drawn = None;
+        return;
+    };
+    let wanted = match page {
+        Page::Step(_) => page.point().and_then(|point| match point {
+            Point::Card(kind) => Some(kind),
+            _ => None,
+        }),
         _ => None,
     };
-    let work = wanted.and_then(|kind| at_work(world, kind));
+    let work = wanted.and_then(|kind| at_work(session.world(), kind));
     if drawn.as_ref().is_some_and(|(at, done, keys)| (*at, *done) == (page, work) && *keys == prefs.key_bindings) {
         return;
     }
     if drawn.replace((page, work, prefs.key_bindings.clone())).is_none_or(|(at, ..)| at != page) {
         spot.0 = None;
     }
-    let letter = help.map(|goods| Step {
-        title: "The benevolence of the crown".into(),
-        text: format!(
-            "Your stores are running low. On your first day the crown helps you for nothing: it offers {goods}."
+    let (title, text) = match page {
+        Page::Step(step) => (STEPS[step].title, STEPS[step].text.to_string()),
+        Page::Hint(hint) => (HINTS[hint].title, HINTS[hint].text.to_string()),
+        Page::Help => (
+            "The benevolence of the crown",
+            format!(
+                "Your stores are running low. On your first day the crown helps you for nothing: it offers {}.",
+                help.unwrap_or_default()
+            ),
         ),
-        done: None,
-    });
-    let shown = letter.as_ref().unwrap_or(&all[step]);
-    let place = wanted.is_some() && work.is_none();
+    };
     lines.text = match work {
         Some(share) => format!(
             "Your builders are at work: {share}%. You go on when it stands; the buttons at the top let the time go faster."
         ),
-        None => with_keys(&shown.text, &prefs.key_bindings),
+        None => with_keys(&text, &prefs.key_bindings),
     };
+    let last = matches!(page, Page::Step(step) if step + 1 == STEPS.len());
     for (word, mut text) in &mut words {
         text.0 = match word {
-            Words::Title => shown.title.clone(),
+            Words::Title => title,
             Words::Where => continue,
-            Words::Skip => if letter.is_some() { "Not now" } else { "Skip guide" }.into(),
-            Words::Count if letter.is_some() => String::new(),
-            Words::Count => format!("{} / {}", step + 1, all.len()),
-            Words::Next if letter.is_some() => "Take the gift".into(),
-            Words::Next => if step + 1 == all.len() { "Finish" } else { "Next" }.into(),
-        };
+            Words::Skip => match page {
+                Page::Help => "Not now",
+                Page::Hint(_) if now == Progress::Done => "No more hints",
+                _ => "Skip guide",
+            },
+            Words::Count => match page {
+                Page::Step(step) => {
+                    text.0 = format!("{} / {}", step + 1, STEPS.len());
+                    continue;
+                }
+                _ => "",
+            },
+            Words::Next => match page {
+                Page::Help => "Take the gift",
+                Page::Hint(_) => "Got it",
+                Page::Step(_) if last => "Finish",
+                Page::Step(_) => "Next",
+            },
+        }
+        .into();
     }
-    line.width = Val::Percent((step + 1) as f32 / all.len() as f32 * 100.0);
+    line.width = Val::Percent(match page {
+        Page::Step(step) => (step + 1) as f32 / STEPS.len() as f32 * 100.0,
+        _ => 100.0,
+    });
+    let place = wanted.is_some() && work.is_none();
     for (press, mut node) in &mut buttons {
         node.display = match press {
-            Press::Next if shown.done.is_some() => Display::None,
+            Press::Next if !page.explains() => Display::None,
+            Press::Skip if last => Display::None,
             Press::Where if !place => Display::None,
             _ => Display::Flex,
         };
+    }
+}
+
+fn stop_or_go(held: &mut Option<(Page, bool)>, reading: Option<Page>, session: &mut Session) {
+    let mut running = session.is_running();
+    hold(held, reading, &mut running);
+    if running != session.is_running() {
+        session.set_running(running);
     }
 }
 
@@ -569,9 +736,8 @@ fn follow(
 fn point(
     mut commands: Commands,
     menu: Res<ConstructionMenu>,
-    prefs: Res<Prefs>,
+    guide: Res<Guide>,
     time: Res<Time<Real>>,
-    card: Single<&Node, With<Card>>,
     buttons: Query<(Entity, &Action, &ComputedNode, &UiGlobalTransform, Has<ledger::Tab>)>,
     list: Query<(&ComputedNode, &UiGlobalTransform), With<PaletteEntries>>,
     help: Query<Entity, With<crate::help::HelpButton>>,
@@ -583,10 +749,6 @@ fn point(
     ),
     mut lit: Query<(Entity, &mut Outline), With<Pointed>>,
 ) {
-    let step = match prefs.guide {
-        Progress::Step(step) if card.display == Display::Flex => step,
-        _ => usize::MAX,
-    };
     let find = |wanted: &dyn Fn(&Action, bool) -> bool| {
         buttons
             .iter()
@@ -601,13 +763,7 @@ fn point(
             ledger_button()
         }
     };
-    // (the steps after the first ones are all looked up under the question mark)
-    let target = match FIRST.get(step).map(|step| step.3) {
-        _ if step == usize::MAX => None,
-        None => Some(Point::Help),
-        Some(point) => point,
-    };
-    let target = target.and_then(|point| match point {
+    let target = guide.0.and_then(Page::point).and_then(|point| match point {
         Point::Help => help.iter().next(),
         Point::Speed => find(&|action, _| matches!(action, Action::Playback(0))),
         Point::Stores => stores.iter().next(),
@@ -691,23 +847,69 @@ mod tests {
 
     #[test]
     fn the_guide_moves_past_what_the_village_already_has() {
-        let menu = ConstructionMenu::for_tests();
-        let steps = steps(&menu);
-        assert_eq!(steps.len(), FIRST.len() + 6);
         let mut world = game_core::World::new(24_718_116_680_949, 0, -300);
         let counts = Counts::of(&world);
         // The welcome waits for Next, the farm for a farm.
-        let farm = FIRST.iter().position(|lesson| lesson.3 == Some(Point::Card(1))).unwrap();
-        assert_eq!(next_open(&steps, 0, &counts), 0);
-        assert_eq!(next_open(&steps, farm, &counts), farm);
+        let farm = STEPS.iter().position(|lesson| lesson.point == Some(Point::Card(1))).unwrap();
+        assert_eq!(next_open(0, &counts), 0);
+        assert_eq!(next_open(farm, &counts), farm);
         world.cheat(3, 0, 0);
         let spot = good_spot(&world, 1).unwrap();
         assert!(world.place(1, spot.x as i32, spot.y as i32, 0) >= 0);
         for _ in 0..200 {
             world.step();
         }
-        assert_eq!(next_open(&steps, farm, &Counts::of(&world)), farm + 1);
-        assert_eq!(next_open(&steps, steps.len(), &counts), steps.len());
+        assert_eq!(next_open(farm, &Counts::of(&world)), farm + 1);
+        assert_eq!(next_open(STEPS.len(), &counts), STEPS.len());
+    }
+
+    #[test]
+    fn the_time_stands_still_only_while_there_is_something_to_read() {
+        let (mut held, mut running) = (None, true);
+        hold(&mut held, Some(Page::Step(0)), &mut running);
+        assert!(!running);
+        // The player sets it going again: it is not stopped twice for one page.
+        running = true;
+        hold(&mut held, Some(Page::Step(0)), &mut running);
+        assert!(running);
+        hold(&mut held, Some(Page::Hint(3)), &mut running);
+        assert!(!running, "but it is for the next");
+        hold(&mut held, None, &mut running);
+        assert!(running);
+        // A clock that the player stopped stays so.
+        running = false;
+        hold(&mut held, Some(Page::Hint(4)), &mut running);
+        hold(&mut held, None, &mut running);
+        assert!(!running);
+    }
+
+    #[test]
+    fn hints_come_when_they_matter_and_only_once() {
+        let mut world = game_core::World::new(24_718_116_680_949, 0, -300);
+        world.set_build_time(true);
+        let at = |world: &game_core::World, read: &[String], away: f32| {
+            let counts = Counts::of(world);
+            due(read, &Moment { counts: &counts, world, told: 0, grave: 0, away }).map(|hint| HINTS[hint].name)
+        };
+        assert_eq!(at(&world, &[], 0.0), None, "a new village needs no hint yet");
+        assert_eq!(at(&world, &[], 400.0), Some("map"));
+        world.cheat(3, 0, 0);
+        let spot = good_spot(&world, 1).unwrap();
+        world.place(1, spot.x as i32, spot.y as i32, 0);
+        world.step();
+        assert_eq!(at(&world, &[], 0.0), Some("time"));
+        assert_eq!(at(&world, &["time".into()], 0.0), None);
+        let mut waited = 0;
+        while at(&world, &[], 0.0) == Some("time") {
+            world.step();
+            waited += 1;
+            assert!(waited < 10_000, "the farm never gets finished");
+        }
+        assert_eq!(at(&world, &["time".into()], 0.0), Some("stores"));
+        let mut names: Vec<_> = HINTS.iter().map(|hint| hint.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), HINTS.len());
     }
 
     #[test]
@@ -726,31 +928,25 @@ mod tests {
         let menu = ConstructionMenu::for_tests();
         let mut keys = std::collections::BTreeMap::new();
         crate::key_bindings::assign(&mut keys, KeyCode::KeyV, KeyCode::KeyX);
-        for step in steps(&menu) {
-            let text = with_keys(&step.text, &keys);
+        for text in STEPS.iter().map(|step| step.text).chain(HINTS.iter().map(|hint| hint.text)) {
+            let text = with_keys(text, &keys);
             assert!(!text.contains('{') && !text.is_empty(), "{text}");
-        }
-        for (_, text, _, point) in FIRST {
-            if let Some(Point::Card(kind)) = point {
-                assert!(super::super::available(kind));
-                assert!(text.contains(menu.name(kind)), "{text}");
-            }
         }
         // What the guide asks for is open by then: it follows the order of the tree.
         let mut built = Vec::new();
-        for (.., point) in FIRST {
-            if let Some(Point::Card(kind)) = point {
-                let step = crate::discovery::step_of(kind).unwrap();
-                for ask in step.after {
-                    if let crate::discovery::Ask::Built(needed, _) = ask {
-                        assert!(built.contains(needed), "{} before {}", menu.name(kind), menu.name(*needed));
-                    }
+        for step in &STEPS {
+            let Some(Point::Card(kind)) = step.point else { continue };
+            assert!(super::super::available(kind));
+            assert!(step.text.contains(menu.name(kind)), "{}", step.text);
+            for ask in crate::discovery::step_of(kind).unwrap().after {
+                if let crate::discovery::Ask::Built(needed, _) = ask {
+                    assert!(built.contains(needed), "{} before {}", menu.name(kind), menu.name(*needed));
                 }
-                built.push(kind);
             }
+            built.push(kind);
         }
-        let stone = FIRST.iter().find(|lesson| lesson.3 == Some(Point::Card(6))).unwrap();
-        let stone = with_keys(stone.1, &keys);
+        let stone = STEPS.iter().find(|step| step.point == Some(Point::Card(6))).unwrap();
+        let stone = with_keys(stone.text, &keys);
         assert!(stone.contains(&crate::key_bindings::label(KeyCode::KeyX)));
     }
 }

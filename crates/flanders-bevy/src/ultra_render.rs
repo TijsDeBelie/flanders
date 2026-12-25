@@ -210,7 +210,7 @@ mod nvidia {
     use crate::{graphics::Quality, renderer_options::RendererOptions};
     use bevy::anti_alias::{
         dlss::{Dlss, DlssSuperResolutionFeature, DlssSuperResolutionSupported},
-        taa::TemporalAntiAliasing,
+        smaa::Smaa,
     };
 
     pub(super) fn install(app: &mut App) {
@@ -237,13 +237,13 @@ mod nvidia {
             if enabled && !active {
                 commands
                     .entity(entity)
-                    .remove::<TemporalAntiAliasing>()
+                    .remove::<Smaa>()
                     .insert(Dlss::<DlssSuperResolutionFeature>::default());
             } else if !enabled && active {
                 let mut entity = commands.entity(entity);
                 entity.remove::<Dlss<DlssSuperResolutionFeature>>();
                 if *quality == Quality::Ultra && !options.ray_lighting {
-                    entity.insert(TemporalAntiAliasing::default());
+                    entity.insert(Smaa::default());
                 }
             }
         }
@@ -260,7 +260,7 @@ mod rays {
     use bevy::{
         anti_alias::{
             dlss::{Dlss, DlssRayReconstructionFeature, DlssRayReconstructionSupported},
-            taa::TemporalAntiAliasing,
+            smaa::Smaa,
         },
         core_pipeline::prepass::DeferredPrepass,
         pbr::{DefaultOpaqueRendererMethod, OpaqueRendererMethod},
@@ -316,7 +316,7 @@ mod rays {
                 *opaque = DefaultOpaqueRendererMethod::deferred();
                 commands
                     .entity(entity)
-                    .remove::<TemporalAntiAliasing>()
+                    .remove::<Smaa>()
                     .insert((
                         SolariLighting::default(),
                         Dlss::<DlssRayReconstructionFeature>::default(),
@@ -330,7 +330,7 @@ mod rays {
                     DeferredPrepass,
                 )>();
                 if *quality == Quality::Ultra && !options.dlss {
-                    entity.insert(TemporalAntiAliasing::default());
+                    entity.insert(Smaa::default());
                 }
             }
         }

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use bevy::{
     asset::RenderAssetUsages,
+    camera::visibility::VisibilityRange,
     light::{NotShadowCaster, NotShadowReceiver},
     prelude::*,
     render::render_resource::PrimitiveTopology,
@@ -17,6 +18,9 @@ use crate::{
 };
 
 const TILE: f32 = 128.0;
+/// From how far off the middle of a tile its rocks have a lighter shape, and how close two corners are to become one in it,
+/// in metres. On foot the land is in view up to the horizon: the rocks out there were a third of all triangles.
+const FAR: [(f32, f32); 2] = [(190.0, 0.45), (450.0, 1.2)];
 const STONE: usize = 0;
 const CLAY: usize = 1;
 const WET_CLAY: usize = 2;
@@ -316,19 +320,31 @@ impl Palette {
                 }
                 continue;
             };
-            let mesh = Mesh3d(meshes.add(mesh));
+            let mut show = |mesh| Mesh3d(meshes.add(crate::mesh_memory::compact(mesh)));
+            let rock = (surface <= CLAY).then(|| if surface == STONE { &self.rock } else { &self.clay });
+            let further = rock.map(|rock| {
+                let ends = [FAR[1].0, 100_000.0];
+                FAR.into_iter().zip(ends).filter_map(|((from, reach), to)| {
+                    let mesh = crate::building_lod::coarser(&mesh, reach)?;
+                    Some((show(mesh), MeshMaterial3d(rock.clone()), between(from, to), NotShadowCaster))
+                }).collect::<Vec<_>>()
+            });
+            let mesh = show(mesh);
             if let Some(existing) = *entity {
-                commands.entity(existing).insert(mesh);
+                commands.entity(existing).despawn_related::<Children>().insert(mesh).with_children(|tile| {
+                    for shape in further.into_iter().flatten() {
+                        tile.spawn(shape);
+                    }
+                });
                 continue;
             }
             let mut added = commands.spawn((mesh, Transform::IDENTITY));
-            if surface <= CLAY {
-                let material = if surface == STONE {
-                    &self.rock
-                } else {
-                    &self.clay
-                };
-                added.insert(MeshMaterial3d(material.clone()));
+            if let Some(rock) = rock {
+                added.insert((MeshMaterial3d(rock.clone()), between(0.0, FAR[0].0))).with_children(|tile| {
+                    for shape in further.into_iter().flatten() {
+                        tile.spawn(shape);
+                    }
+                });
             } else {
                 added.insert((
                     MeshMaterial3d(self.details[surface - WET_CLAY].clone()),
@@ -341,6 +357,11 @@ impl Palette {
     }
 }
 
+/// Seen from this far to that far.
+fn between(from: f32, to: f32) -> VisibilityRange {
+    VisibilityRange { start_margin: from..from, end_margin: to..to, use_aabb: true }
+}
+
 fn color(rgb: u32) -> Vec3 {
     let c = Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8).to_linear();
     Vec3::new(c.red, c.green, c.blue)
@@ -351,74 +372,80 @@ fn random(seed: f64) -> f32 {
     (x - x.floor()) as f32
 }
 
+/// The points of one boulder, about one across from its middle.
+type Boulder = Vec<Vec3>;
+
 struct Shapes {
-    rocks: [[Vec3; 20]; 12],
+    rocks: [Boulder; 12],
+    rubble: [Boulder; 6],
     ore: [Vec3; 6],
+    faces: Vec<[usize; 3]>,
+    rubble_faces: Vec<[usize; 3]>,
+}
+
+/// A ball of triangles: an icosahedron with every edge cut in `cuts`.
+fn ball(cuts: u32) -> (Vec<Vec3>, Vec<[usize; 3]>) {
+    let mesh = Sphere::new(1.0).mesh().ico(cuts - 1).expect("a small ball");
+    let points: Vec<Vec3> = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|values| values.as_float3())
+        .expect("a ball has points")
+        .iter()
+        .map(|&point| Vec3::from_array(point))
+        .collect();
+    // (the ball has a seam where its texture ends; for a stone the two sides are one point)
+    let first = |at: Vec3| points.iter().position(|p| p.distance_squared(at) < 1e-6);
+    let same: Vec<usize> = points.iter().map(|&p| first(p).unwrap_or(0)).collect();
+    let corners: Vec<usize> = mesh
+        .indices()
+        .map(|indices| indices.iter().map(|index| same[index]).collect())
+        .unwrap_or_default();
+    let faces = corners.as_chunks::<3>().0.to_vec();
+    (points, faces)
+}
+
+/// A weathered boulder: a ball with flat sides broken off, their edges only a little worn.
+fn boulder(ball: &[Vec3], variant: usize) -> Boulder {
+    let noise = |n: usize| random((9001 + variant * 137 + n * 11) as f64);
+    let sides: [(Vec3, f32); 10] = std::array::from_fn(|side| {
+        // (spread over the ball, then pushed about, so that no big part is left round)
+        let up = 1.0 - (side as f32 + 0.5) / 10.0 * 2.0;
+        let turn = side as f32 * 2.399 + noise(side) * 1.1;
+        let flat = Vec2::from_angle(turn) * (1.0 - up * up).max(0.0).sqrt();
+        let lean = Vec3::new(noise(side + 20), noise(side + 40), noise(side + 60)) - 0.5;
+        let normal = (Vec3::new(flat.x, up, flat.y) + lean * 0.7).normalize();
+        (normal, 0.58 + noise(side + 80) * 0.36)
+    });
+    ball.iter()
+        .map(|&point| {
+            // The nearest side cuts the point off; near an edge two sides share the work.
+            const WORN: f32 = 46.0;
+            let near: f32 = sides
+                .iter()
+                .map(|&(normal, away)| (WORN * point.dot(normal).max(0.0) / away).exp())
+                .sum();
+            let out = (WORN / near.ln()).min(1.3) * 1.1;
+            let pitted = 1.0 + ((point * 11.0 + variant as f32).sin().element_sum()) * 0.02;
+            point * Vec3::new(1.0, 0.75, 1.0) * out * pitted
+        })
+        .collect()
 }
 
 impl Shapes {
     fn new() -> Self {
-        let phi = 1.618_034;
-        let r = 1.0 / phi;
-        // A unit dodecahedron, cut into triangles to match the browser's rock.
-        let points = [
-            [-1., -1., -1.],
-            [-1., -1., 1.],
-            [-1., 1., -1.],
-            [-1., 1., 1.],
-            [1., -1., -1.],
-            [1., -1., 1.],
-            [1., 1., -1.],
-            [1., 1., 1.],
-            [0., -r, -phi],
-            [0., -r, phi],
-            [0., r, -phi],
-            [0., r, phi],
-            [-r, -phi, 0.],
-            [-r, phi, 0.],
-            [r, -phi, 0.],
-            [r, phi, 0.],
-            [-phi, 0., -r],
-            [phi, 0., -r],
-            [-phi, 0., r],
-            [phi, 0., r],
-        ]
-        .map(|point| Vec3::from_array(point).normalize());
+        // (there are thousands of these in a realm)
+        let (large, faces) = ball(3);
+        let (small, rubble_faces) = ball(1);
         Self {
-            rocks: std::array::from_fn(|variant| {
-                points.map(|p| {
-                    let key = f64::from(p.dot(Vec3::new(10.0, 7.0, 13.0)));
-                    let amplitude =
-                        0.75 + 0.5 * random((9001 + variant * 37) as f64 + (key + 0.5).floor());
-                    p * Vec3::new(1.0, 0.75, 1.0) * amplitude
-                })
-            }),
-            ore: [
-                Vec3::X,
-                Vec3::NEG_X,
-                Vec3::Y,
-                Vec3::NEG_Y,
-                Vec3::Z,
-                Vec3::NEG_Z,
-            ],
+            rocks: std::array::from_fn(|variant| boulder(&large, variant)),
+            rubble: std::array::from_fn(|variant| boulder(&small, variant + 50)),
+            ore: [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z],
+            faces,
+            rubble_faces,
         }
     }
 }
 
-const ROCK_FACES: [[usize; 5]; 12] = [
-    [3, 11, 7, 15, 13],
-    [7, 19, 17, 6, 15],
-    [17, 4, 8, 10, 6],
-    [8, 0, 16, 2, 10],
-    [0, 12, 1, 18, 16],
-    [6, 10, 2, 13, 15],
-    [2, 16, 18, 3, 13],
-    [18, 1, 9, 11, 3],
-    [4, 14, 12, 0, 8],
-    [11, 9, 5, 19, 7],
-    [19, 5, 14, 4, 17],
-    [1, 12, 14, 5, 9],
-];
 const ORE_FACES: [[usize; 3]; 8] = [
     [0, 2, 4],
     [0, 4, 3],
@@ -448,6 +475,34 @@ impl Geometry {
             .extend(vertices.map(|point| point.to_array()));
         self.normals.extend([normal.to_array(); 3]);
         self.colors.extend([color.to_array(); 3]);
+    }
+
+    /// A stone: rounded where it is worn, sharp where a side broke off, darker towards the ground.
+    fn stone(&mut self, points: &[Vec3], faces: &[[usize; 3]], tint: Vec3, floor: f32, high: f32) {
+        let mut round = vec![Vec3::ZERO; points.len()];
+        for face in faces {
+            let [a, b, c] = face.map(|index| points[index]);
+            let normal = (b - a).cross(c - a);
+            for &index in face {
+                round[index] += normal;
+            }
+        }
+        for face in faces {
+            let [a, b, c] = face.map(|index| points[index]);
+            let flat = (b - a).cross(c - a).normalize_or_zero();
+            if flat == Vec3::ZERO {
+                continue;
+            }
+            for &index in face {
+                let point = points[index];
+                let normal = (round[index].normalize_or(flat) * 0.3 + flat * 0.7).normalize();
+                let grain = 0.94 + 0.12 * random(f64::from((point.x * 3.0).floor() + point.z));
+                let shade = 0.58 + 0.42 * ((point.y - floor) / (high * 0.6)).clamp(0.0, 1.0);
+                self.positions.push(point.to_array());
+                self.normals.push(normal.to_array());
+                self.colors.push((tint * grain * shade).extend(1.0).to_array());
+            }
+        }
     }
 
     fn mesh(self) -> Option<Mesh> {
@@ -561,15 +616,30 @@ impl Deposit {
             };
             let position = in_scene(at, altitude, origin);
             let orientation = Quat::from_rotation_y(angle);
-            let rock = shapes.rocks[(seed + k) % shapes.rocks.len()]
-                .map(|point| position + orientation * (point * dimensions));
-            for face in ROCK_FACES {
-                for j in 1..4 {
-                    batches[surface].triangle(
-                        [rock[face[0]], rock[face[j]], rock[face[j + 1]]],
-                        tint.extend(1.0),
-                    );
+            let rock: Vec<Vec3> = shapes.rocks[(seed + k) % shapes.rocks.len()]
+                .iter()
+                .map(|&point| position + orientation * (point * dimensions))
+                .collect();
+            if pit {
+                for face in &shapes.faces {
+                    batches[surface].triangle(face.map(|index| rock[index]), tint.extend(1.0));
                 }
+                continue;
+            }
+            batches[surface].stone(&rock, &shapes.faces, tint, seat, dimensions.y);
+            // Broken pieces lie at the foot of the boulder.
+            let away = angle + 1.9 + noise(seed + k * 5) * 1.3;
+            let at = at + Vec2::from_angle(away) * dimensions.x * 1.15;
+            let bit = (0.16 + noise(seed * 7 + k) * 0.2) * self.scale;
+            let buried = self.work.is_some_and(|work| work.buries(self.kind, at, bit));
+            if !buried {
+                let level = height(at);
+                let position = in_scene(at, level + bit * 0.18, origin);
+                let piece: Vec<Vec3> = shapes.rubble[(seed + k * 5) % shapes.rubble.len()]
+                    .iter()
+                    .map(|&point| position + orientation * (point * bit))
+                    .collect();
+                batches[surface].stone(&piece, &shapes.rubble_faces, tint, level, bit);
             }
             if self.kind >= 2 && !self.dormant {
                 for chip in 0..3 {
@@ -729,36 +799,90 @@ impl Work {
             .collect();
 
         let (rock, cut) = match kind {
-            0 => (0x9b978f, 0xc4baa2),
-            3 => (0x8a857d, 0x8a8378),
-            _ => (0x746c65, 0x766c63),
+            0 => (0x8d8a82, 0xa89e88),
+            3 => (0x827d75, 0x857e73),
+            _ => (0x6f6862, 0x71685f),
         };
-        let (rock, cut, turf) = (color(rock), color(cut), color(0x5d7436));
+        let (rock, cut, turf) = (color(rock), color(cut), color(0x566b35));
         let ore = color(if kind == 3 { 0xc9a02c } else { 0x8e4a2b });
-        let mut face = 0;
-        for row in 0..row_count - 1 {
-            for col in 0..CELLS {
-                let a = row * STRIDE + col;
-                for winding in [[a, a + 1, a + STRIDE], [a + 1, a + STRIDE + 1, a + STRIDE]] {
-                    let [a, b, c] = winding.map(|i| vertices[i]);
-                    let normal = (b - a).cross(c - a).normalize_or_zero();
-                    let n = random(seed as f64 + f64::from(face) * 0.37);
-                    face += 3;
-                    let above = (a.y + b.y + c.y) / 3.0 - height(a.xz() + origin);
-                    let tint = if normal.y < 0.55 {
-                        cut.lerp(ore, if !quarry && n < 0.16 { 0.75 } else { 0.0 })
-                    } else if quarry && normal.y > 0.9 && above < rise * 0.9 {
-                        color(0xa8a090)
-                    } else if normal.y > 0.8 && above > 0.6 {
-                        turf.lerp(rock, n * 0.35)
-                    } else {
-                        rock.lerp(turf, n * 0.3)
-                    };
-                    batch.triangle([a, b, c], (tint * (0.92 + n * 0.16)).extend(1.0));
+        let faces: Vec<[usize; 3]> = (0..row_count - 1)
+            .flat_map(|row| (0..CELLS).map(move |col| row * STRIDE + col))
+            .flat_map(|a| [[a, a + 1, a + STRIDE], [a + 1, a + STRIDE + 1, a + STRIDE]])
+            .collect();
+        let mut leans = vec![Vec3::ZERO; vertices.len()];
+        for face in &faces {
+            let [a, b, c] = face.map(|i| vertices[i]);
+            for &i in face {
+                leans[i] += (b - a).cross(c - a);
+            }
+        }
+        let leans: Vec<Vec3> = leans.into_iter().map(|lean| lean.normalize_or(Vec3::Y)).collect();
+        // Every large face is cut in smaller ones, which stick out or lie back a little.
+        const CUTS: usize = 3;
+        for face in faces {
+            let corners = face.map(|i| vertices[i]);
+            let around = face.map(|i| leans[i]);
+            let above = corners.map(|at| at.y - height(at.xz() + origin)).iter().sum::<f32>() / 3.0;
+            let mix = |three: [Vec3; 3], [i, j]: [usize; 2]| {
+                let (u, v) = (i as f32 / CUTS as f32, j as f32 / CUTS as f32);
+                three[0] * (1.0 - u - v) + three[1] * u + three[2] * v
+            };
+            let point = |at: [usize; 2]| {
+                let base = mix(corners, at);
+                base + mix(around, at).normalize_or(Vec3::Y) * roughness(base) * 0.6
+            };
+            let paint = |at: Vec3, normal: Vec3| {
+                let smooth = |v: f32, low: f32, high: f32| {
+                    let t = ((v - low) / (high - low)).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                };
+                let n = roughness(at * 0.7 + 40.0) + 0.5;
+                let steep = 1.0 - smooth(normal.y, 0.45, 0.75);
+                let layers = 0.9 + 0.1 * (at.y * 4.2 + n * 4.0).sin();
+                let vein = if quarry { 0.0 } else { smooth(n, 0.6, 0.68) * steep * 0.75 };
+                let worked = quarry && above < rise * 0.9;
+                let moss = if worked { 0.0 } else { smooth(normal.y, 0.6, 0.92) * smooth(n, 0.32, 0.6) * 0.85 };
+                let stone = (rock.lerp(cut, steep) * layers).lerp(ore, vein);
+                stone.lerp(turf, moss) * (0.88 + 0.24 * n)
+            };
+            for i in 0..CUTS {
+                for j in 0..CUTS - i {
+                    let up = [[i, j], [i + 1, j], [i, j + 1]];
+                    let down = [[i + 1, j], [i + 1, j + 1], [i, j + 1]];
+                    for small in [Some(up), (i + j + 1 < CUTS).then_some(down)].into_iter().flatten() {
+                        let [a, b, c] = small.map(point);
+                        let flat = (b - a).cross(c - a).normalize_or_zero();
+                        if flat == Vec3::ZERO {
+                            continue;
+                        }
+                        for (at, place) in [a, b, c].into_iter().zip(small) {
+                            let normal = (flat * 0.6 + mix(around, place).normalize_or(flat) * 0.4).normalize_or(flat);
+                            batch.positions.push(at.to_array());
+                            batch.normals.push(normal.to_array());
+                            batch.colors.push(paint(at, normal).extend(1.0).to_array());
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/// How far rough stone sticks out here, from -0.5 to 0.5: the same for two faces that meet.
+fn roughness(at: Vec3) -> f32 {
+    let noise = |at: Vec3| {
+        let cell = at.floor();
+        let t = at - cell;
+        let t = t * t * (Vec3::splat(3.0) - 2.0 * t);
+        let corner = |x: f32, y: f32, z: f32| {
+            let corner = cell + Vec3::new(x, y, z);
+            random(f64::from(corner.x * 157.0 + corner.y * 311.0 + corner.z * 73.0))
+        };
+        let along = |y, z| corner(0.0, y, z).lerp(corner(1.0, y, z), t.x);
+        let level = |z| along(0.0, z).lerp(along(1.0, z), t.y);
+        level(0.0).lerp(level(1.0), t.z) - 0.5
+    };
+    noise(at * 1.2) * 0.7 + noise(at * 3.4) * 0.3
 }
 
 #[cfg(test)]
@@ -784,6 +908,26 @@ mod tests {
     }
 
     #[test]
+    fn boulders_are_closed_and_face_outwards() {
+        let shapes = Shapes::new();
+        for rock in &shapes.rocks {
+            assert!(rock.iter().all(|point| (0.38..1.6).contains(&point.length())), "{rock:?}");
+            for face in &shapes.faces {
+                let [a, b, c] = face.map(|index| rock[index]);
+                assert!((b - a).cross(c - a).dot(a + b + c) > 0.0);
+            }
+        }
+        // (every edge is shared by two faces, so there is no hole or seam)
+        let mut edges = BTreeMap::new();
+        for face in &shapes.faces {
+            for (from, to) in [(0, 1), (1, 2), (2, 0)] {
+                *edges.entry((face[from], face[to])).or_insert(0) += 1;
+            }
+        }
+        assert!(edges.iter().all(|(&(a, b), &n)| n == 1 && edges.get(&(b, a)) == Some(&1)));
+    }
+
+    #[test]
     fn worked_deposit_has_a_terrain_following_face_and_clear_door() {
         let layout = DepositLayout::from_rows(
             &[0., 0., -5., 100., 100.],
@@ -800,5 +944,30 @@ mod tests {
         assert!(face.positions.iter().any(|point| point[1] > 4.0));
         assert!(face.normals.iter().any(|normal| normal[1] > 0.9));
         assert!(face.normals.iter().any(|normal| normal[2] > 0.9));
+    }
+
+    #[test]
+    fn rocks_far_off_are_lighter_but_do_not_vanish() {
+        let layout = DepositLayout::from_rows(
+            &[0., 0., -5., 100., 100.],
+            &[0],
+            &[6., 1., 0., 0., 0., 3., 0., 0., 0., 0.],
+            0,
+        );
+        let [stone, ..] = meshes_for(&layout.tiles[&(0, -1)], &Shapes::new(), Vec2::ZERO, &|at| Some(3.0 + at.y * 0.1));
+        let full = stone.mesh().unwrap();
+        let measure = |mesh: &Mesh| {
+            let points = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+            let (low, high) = points.iter().map(|at| Vec3::from(*at)).fold((Vec3::MAX, Vec3::MIN), |(low, high), at| (low.min(at), high.max(at)));
+            (mesh.indices().map_or(points.len(), |indices| indices.len()) / 3, high - low)
+        };
+        let (mut before, size) = measure(&full);
+        for (from, reach) in FAR {
+            let (triangles, now) = measure(&crate::building_lod::coarser(&full, reach).expect("nothing left"));
+            println!("{from} m: {triangles} of {before} triangles, {now:.1} of {size:.1}");
+            assert!(triangles * 3 < before * 2, "{from} m: {triangles} of {before}");
+            assert!((now - size).abs().max_element() < reach * 1.5, "{from} m: {now} for {size}");
+            before = triangles;
+        }
     }
 }

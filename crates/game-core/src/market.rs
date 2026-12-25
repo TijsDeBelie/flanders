@@ -28,10 +28,10 @@ impl World {
         pcts.sort_unstable_by(|a, b| b.cmp(a));
         pcts.iter().enumerate().map(|(i, p)| if i == 0 { *p } else { p * EXTRA_PCT / 100 }).sum()
     }
-    fn market_slot(res: u8) -> Option<usize> { MARKET_GOODS.iter().position(|g| g.0 == res) }
+    pub(crate) fn market_slot(res: u8) -> Option<usize> { MARKET_GOODS.iter().position(|g| g.0 == res) }
     /// The most of a good the markets hold, and the amount that comes back each day.
     fn market_cap_refill(&self, slot: usize) -> (i32, i32) { let s = self.market_scale(); (MARKET_GOODS[slot].1 * s / 100, MARKET_GOODS[slot].2 * s / 100) }
-    fn market_left(&self, slot: usize) -> i32 { (self.market_cap_refill(slot).0 - self.market_sold[slot]).max(0) }
+    pub(crate) fn market_left(&self, slot: usize) -> i32 { (self.market_cap_refill(slot).0 - self.market_sold[slot]).max(0) }
     /// What `n` units of a good cost at the market now, in coins.
     pub(crate) fn market_cost(&self, res: u8, n: i32) -> i32 {
         if res == TL { return n.saturating_mul(TOOL_PRICE); }

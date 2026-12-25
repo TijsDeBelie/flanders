@@ -1231,7 +1231,9 @@ fn sample_relief(image: &Image, position: Vec2) -> Option<f32> {
     let data = image.data.as_ref()?;
     let x = uv.x as usize % size.width as usize;
     let z = uv.y as usize % size.height as usize;
-    data.get((z * size.width as usize + x) * 4)
+    // (one number for a point, or four of which the first counts)
+    let each = data.len() / (size.width * size.height).max(1) as usize;
+    data.get((z * size.width as usize + x) * each)
         .map(|height| f32::from(*height) / 255.0 - 0.5)
 }
 
