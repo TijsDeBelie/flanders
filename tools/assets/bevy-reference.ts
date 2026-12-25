@@ -3,7 +3,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import init, { World, catalog, world_restore } from './src/wasm/game_core.js';
 import { ArmyView } from './src/render/army';
-import { buildModel, buildStoneRuin, metalMat, setCharred, wallMats } from './src/render/buildings';
+import { buildModel, BuildingModel, buildStoneRuin, metalMat, setCharred, wallMats } from './src/render/buildings';
 import { Crowd } from './src/render/crowd';
 import { moatSurface } from './src/render/moatwater';
 import { Paths } from './src/render/paths';
@@ -20,7 +20,7 @@ import { wallTowers } from './src/render/wallgraph';
 import { buildingSimplifier } from './bevy-building-lod';
 import { loadBuildingParts, NativeBuildingKit } from './native-building-kit';
 import { BuildingImpostors } from './bevy-building-impostor';
-import { carried } from './bevy-designs';
+import { type Definition, extrasOf, makesWay } from './bevy-extras';
 
 const TERRAIN_HALF = 520;
 const STEP = 2.5;
@@ -46,8 +46,8 @@ function markChimneys(model: THREE.Object3D) {
 const FITTED = ['millrace', 'rowboat', 'jettyPosts'];
 
 /** Names for the parts the native game moves or fits to the place (moving_parts.rs), which the game keeps in `userData`: the wheels and sails of the mills, the leaves
- *  of the castle's gates (standing open), and what follows the water and the ground at the shore. */
-function markMoving(model: THREE.Object3D) {
+ *  of the castle's gates (standing open), what follows the water and the ground at the shore, and what makes way for an extra. */
+function markMoving(model: THREE.Object3D, kind: number) {
   for (const part of (model.userData.spin ?? []) as THREE.Object3D[]) {
     if (part.userData.gate) part.name = 'native-gate-leaf';
     else if (!part.userData.deck && !part.name) part.name = 'native-rotor';   // (flags have a name of their own)
@@ -55,7 +55,9 @@ function markMoving(model: THREE.Object3D) {
   model.traverse(node => {
     const slot = node.userData.slot as string | undefined;
     if (!slot) return;
-    if (FITTED.includes(slot)) node.name = `native-${slot}`;
+    const until = makesWay(kind, slot);
+    if (until) node.name = until;
+    else if (FITTED.includes(slot)) node.name = `native-${slot}`;
     else if (slot.startsWith('port-pile-')) node.name = `native-pile:${node.userData.info.x}:${node.userData.info.z}`;
   });
 }
@@ -235,7 +237,7 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
       template = buildModel(kind, tier, 0xd4af37, variant, options[i], undefined, true, [], 0, inWall);
       if (damaged) setCharred(template, true, variant);
       markChimneys(template);
-      markMoving(template);
+      markMoving(template, kind);
       // The game's model objects contain circular animation references outside glTF.
       template.traverse(node => { node.userData = {}; });
       templates.set(key, template);
@@ -274,49 +276,55 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
 export async function exportModels(world: World): Promise<ArrayBuffer> {
   const contents = new Map<string, THREE.Scene>();
   const simplify = await buildingSimplifier();
-  const add = (kind: number, tier: number, opts: number, variant: number, damaged: boolean, joined = false) => {
-    if (kind === SITE || WALL_OR_GROUND.has(kind)) return;
-    const key = buildingKey(kind, tier, opts, variant, damaged, joined);
-    if (contents.has(key)) return;
+  /** The model as a scene, and a lighter one for far away where that saves anything. */
+  const put = (name: string, model: THREE.Group, kind: number) => {
+    markChimneys(model);
+    markMoving(model, kind);
+    model.traverse(node => { node.userData = {}; });
     const scene = new THREE.Scene();
-    scene.name = key;
-    const model = buildModel(kind, tier, 0xd4af37, variant, opts, undefined, true, [], 0, joined, true);
-    if (kind === 1 && tier === 0 && variant === 0 && opts === 0 && !damaged) {
+    scene.name = name;
+    scene.add(model);
+    contents.set(name, scene);
+    const lod = simplify(model);
+    if (lod) {
+      const distant = new THREE.Scene();
+      distant.name = `${name}-lod`;
+      distant.add(lod);
+      contents.set(distant.name, distant);
+    }
+  };
+  const add = (kind: number, tier: number, variant: number, damaged: boolean, joined = false) => {
+    if (kind === SITE || WALL_OR_GROUND.has(kind)) return;
+    const key = buildingKey(kind, tier, 0, variant, damaged, joined);
+    if (contents.has(key)) return;
+    const model = buildModel(kind, tier, 0xd4af37, variant, 0, undefined, true, [], 0, joined, true);
+    if (kind === 1 && tier === 0 && variant === 0 && !damaged) {
       const marker = new THREE.Object3D();
       marker.name = 'native-crop-beds';
       model.add(marker);
     }
     if (damaged) setCharred(model, true, variant);
-    markChimneys(model);
-    markMoving(model);
-    model.traverse(node => { node.userData = {}; });
-    scene.add(model);
-    contents.set(key, scene);
-    const lod = simplify(model);
-    if (lod) {
-      const distant = new THREE.Scene();
-      distant.name = `${key}-lod`;
-      distant.add(lod);
-      contents.set(distant.name, distant);
-    }
+    put(key, model, kind);
   };
-  for (const def of JSON.parse(catalog()) as { id: number; maxTier: number }[]) {
+  for (const def of JSON.parse(catalog()) as Definition[]) {
     const variants = [0, 1, 3, 15, 26].includes(def.id) ? 4 : 1;
     for (let tier = 0; tier <= def.maxTier; tier++) {
       for (let variant = 0; variant < variants; variant++) {
-        add(def.id, tier, 0, variant, false);
-        if (def.id === 3) add(def.id, tier, 0, variant, false, true);
+        add(def.id, tier, variant, false);
+        if (def.id === 3) add(def.id, tier, variant, false, true);
       }
+      if (WALL_OR_GROUND.has(def.id) || !def.opts.length) continue;
+      const building = new BuildingModel(def.id, tier, 0xd4af37, 0);
+      for (const { bit, beside, scene } of extrasOf(def, tier)) put(scene, building.extra(bit, beside), def.id);
     }
   }
-  const flat = world.buildings_flat(), options = world.options_flat(), health = world.building_health();
+  const flat = world.buildings_flat(), health = world.building_health();
   for (let i = 0; i < flat.length / 10; i++) {
     const [kind, tier, x, z] = flat.subarray(i * 10, i * 10 + 4);
     const variant = Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4;
     const damaged = isDamaged(health, i);
-    if (!carried(kind, tier, options[i])) continue;
-    add(kind, tier, options[i], variant, damaged);
-    if (kind === 3) add(kind, tier, options[i], variant, damaged, true);
+    add(kind, tier, variant, damaged);
+    if (kind === 3) add(kind, tier, variant, damaged, true);
   }
   const flatGround = { walkAt: () => 0, heightAt: () => 0, renderedWaterAt: () => -0.5 } as unknown as Terrain;
   const crowd = new Crowd();
@@ -386,6 +394,22 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
   return serializeScenes([...contents.values()]);
 }
 
+/** Gives `to` the meshes of `from` that are the same, so that they are in the file once. */
+function shareMeshes(from: THREE.Object3D, to: THREE.Object3D) {
+  const meshes: THREE.BufferGeometry[] = [];
+  from.traverse(node => { if (node instanceof THREE.Mesh) meshes.push(node.geometry); });
+  const same = (a: THREE.BufferGeometry, b: THREE.BufferGeometry) => {
+    const names = Object.keys(a.attributes);
+    return names.length === Object.keys(b.attributes).length && !a.index && !b.index && names.every(name => {
+      const [x, y] = [a.getAttribute(name)?.array, b.getAttribute(name)?.array];
+      return x && y && x.length === y.length && x.every((value, i) => value === y[i]);
+    });
+  };
+  to.traverse(node => {
+    if (node instanceof THREE.Mesh) node.geometry = meshes.find(mesh => same(mesh, node.geometry)) ?? node.geometry;
+  });
+}
+
 async function exportNativeBuildings(world: World, file: File, landmarksOnly = false, kindOnly?: number) {
   const parts = await loadBuildingParts(file);
   const levels = [new NativeBuildingKit(parts, 0), new NativeBuildingKit(parts, 1)];
@@ -397,20 +421,20 @@ async function exportNativeBuildings(world: World, file: File, landmarksOnly = f
     scene.add(buildStoneRuin(kit));
     contents.set(scene.name, scene);
   }
-  const add = (kind: number, tier: number, opts: number, variant: number, damaged: boolean, joined = false) => {
-    const key = buildingKey(kind, tier, opts, variant, damaged, joined);
+  const add = (kind: number, tier: number, variant: number, damaged: boolean, joined = false) => {
+    const key = buildingKey(kind, tier, 0, variant, damaged, joined);
     for (const [level, kit] of levels.entries()) {
       const name = `${key}-kit-${level}`;
       if (contents.has(name)) continue;
       const scene = new THREE.Scene();
       scene.name = name;
-      const model = buildModel(kind, tier, 0xd4af37, variant, opts, undefined, true, [], 0, joined, true, kit);
+      const model = buildModel(kind, tier, 0xd4af37, variant, 0, undefined, true, [], 0, joined, true, kit);
       if (damaged) setCharred(model, true, variant);
       markChimneys(model);
-      markMoving(model);
+      markMoving(model, kind);
       scene.add(model);
       contents.set(name, scene);
-      if (level === 1 && opts === 0 && variant === 0 && !damaged) {
+      if (level === 1 && variant === 0 && !damaged) {
         const far = new THREE.Scene();
         far.name = `${key}-kit-far`;
         far.add(impostors.bake(model));
@@ -418,33 +442,55 @@ async function exportNativeBuildings(world: World, file: File, landmarksOnly = f
       }
     }
   };
+  const addExtras = (definition: Definition, tier: number) => {
+    if (WALL_OR_GROUND.has(definition.id) || !definition.opts.length) return;
+    const models = levels.map(kit => new BuildingModel(definition.id, tier, 0xd4af37, 0, undefined, true, [], 0, false, true, kit));
+    models[1].standAs(models[0]);
+    for (const { bit, beside, scene: name } of extrasOf(definition, tier)) {
+      const extras = models.map(model => model.extra(bit, beside));
+      shareMeshes(extras[0], extras[1]);
+      for (const [level, extra] of extras.entries()) {
+        const scene = new THREE.Scene();
+        scene.name = `${name}-kit-${level}`;
+        markChimneys(extra);
+        markMoving(extra, definition.id);
+        scene.add(extra);
+        contents.set(scene.name, scene);
+      }
+    }
+  };
   if (landmarksOnly) {
-    for (const [kind, tier] of [[15, 2], [31, 0], [31, 2]]) add(kind, tier, 0, 0, false);
+    for (const [kind, tier] of [[15, 2], [31, 0], [31, 2]]) add(kind, tier, 0, false);
     impostors.dispose();
     return serializeScenes([...contents.values()]);
   }
-  const definitions = JSON.parse(catalog()) as { id: number; maxTier: number }[];
+  const definitions = JSON.parse(catalog()) as Definition[];
   if (kindOnly !== undefined) {
     const definition = definitions.find(({ id }) => id === kindOnly);
     if (!definition) throw new Error(`Unknown building kind ${kindOnly}`);
-    for (let tier = 0; tier <= definition.maxTier; tier++) add(kindOnly, tier, 0, 0, false);
+    for (let tier = 0; tier <= definition.maxTier; tier++) {
+      add(kindOnly, tier, 0, false);
+      addExtras(definition, tier);
+    }
     impostors.dispose();
     return serializeScenes([...contents.values()]);
   }
   // Large buildings can share the same per-instance surface variation as ordinary houses.
-  for (const { id, maxTier } of definitions) {
+  for (const definition of definitions) {
+    const { id, maxTier } = definition;
     for (let tier = 0; tier <= maxTier; tier++) {
-      add(id, tier, 0, 0, false);
-      if (id === 3) add(id, tier, 0, 0, false, true);
+      add(id, tier, 0, false);
+      if (id === 3) add(id, tier, 0, false, true);
+      addExtras(definition, tier);
     }
   }
-  const buildings = world.buildings_flat(), options = world.options_flat(), health = world.building_health();
-  for (let i = 0; i < options.length; i++) {
+  const buildings = world.buildings_flat(), health = world.building_health();
+  for (let i = 0; i < buildings.length / 10; i++) {
     const [kind, tier, x, z] = buildings.subarray(i * 10, i * 10 + 4);
-    if (kind === SITE || WALL_OR_GROUND.has(kind) || !carried(kind, tier, options[i]) || (!options[i] && !isDamaged(health, i))) continue;
+    if (kind === SITE || WALL_OR_GROUND.has(kind) || !isDamaged(health, i)) continue;
     const variant = Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4;
-    add(kind, tier, options[i], variant, isDamaged(health, i));
-    if (kind === 3) add(kind, tier, options[i], variant, isDamaged(health, i), true);
+    add(kind, tier, variant, true);
+    if (kind === 3) add(kind, tier, variant, true, true);
   }
   impostors.dispose();
   return serializeScenes([...contents.values()]);

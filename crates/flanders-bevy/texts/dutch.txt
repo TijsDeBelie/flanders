@@ -2900,6 +2900,7 @@ What is new, changed and fixed in each version of the game.	Wat er nieuw, verand
 What stays	Wat blijft
 What the game is read in. It changes at once.	De taal van het spel. Die verandert meteen.
 What you build opens new buildings, with the goods they need. They are marked "new" on the Build page. At its foot you can see all buildings, from hut to castle.	Wat je bouwt opent nieuwe gebouwen, met de goederen die ze nodig hebben. Ze staan als "nieuw" op de pagina Bouwen. Onderaan die pagina zie je alle gebouwen, van hut tot kasteel.
+What you buy for a building shows on it: a second chimney, flower boxes, a woodshed, banners and all the rest. Before, most of it stayed out of sight and the building turned plainer.	Wat je voor een gebouw koopt, zie je er ook aan: een tweede schoorsteen, bloembakken, een houtschuur, vaandels en al het andere. Eerst bleef het meeste onzichtbaar en werd het gebouw juist soberder.
 What you lose	Wat je verliest
 Wheat	Tarwe
 Wheat does not sow itself, you know.	Tarwe zaait zichzelf niet, weet je.

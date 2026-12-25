@@ -6,6 +6,8 @@
 //   level 0   at most LEVEL0_MAX triangles
 //   level 1   at most LEVEL1_MAX triangles, and at most LEVEL1_RATIO of its level 0 once that has LEVEL1_FLOOR or more
 //   far       at most FAR_MAX triangles
+// The extras that hang on a building (extra-KIND-TIER-BIT-kit-LEVEL) have a limit of their own, EXTRA_MAX for each level: a
+// building may have eight of them.
 // Scenes that are over budget today are listed in kit-budget.json with the triangles they have now: they may get lighter
 // but never heavier, and a scene that is not listed may not go over at all (a ratchet). After making a model lighter,
 // run with --update to lower its entry (it only ever lowers entries and drops ones that now pass).
@@ -22,6 +24,7 @@ export const LEVEL1_RATIO = 0.7;
 /** A near level lighter than this is cheap enough to be drawn from further away: its middle level need not save much. */
 export const LEVEL1_FLOOR = 10_000;
 export const FAR_MAX = 1_500;
+export const EXTRA_MAX = [4_000, 3_500];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const EXCEPTIONS = path.join(here, 'kit-budget.json');
@@ -60,6 +63,10 @@ export function sceneTriangles(gltf) {
 export function violations(triangles) {
   const found = [];
   for (const [scene, count] of triangles) {
+    const extra = /^extra-.*-kit-([01])$/.exec(scene);
+    if (extra && count > EXTRA_MAX[extra[1]]) {
+      found.push({ scene, triangles: count, limit: EXTRA_MAX[extra[1]], rule: 'extra over the triangle limit' });
+    }
     const match = /^(building-.*)-kit-(0|1|far)$/.exec(scene);
     if (!match) continue;
     const [, key, level] = match;

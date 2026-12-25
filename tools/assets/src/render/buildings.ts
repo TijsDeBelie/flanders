@@ -13,6 +13,7 @@ import { batteryParts } from './battery';
 import { clump, finishFoliage, merge, treeModel, trunk } from './treemodels';
 import { growIvy, type IvyFace } from './ivy';
 import { chamferBox, bevelFor } from './chamfer';
+import { DEPENDS, REPLACES } from './extras';
 import { layTexture } from './laytexture';
 import { addSnow, keepSnow, type PatchFn } from './snow';
 import { groundMaterial } from './groundtex';
@@ -862,6 +863,21 @@ class B {
       const long = (k + (sx > 0 ? 1 : 0) + (sz > 0 ? 1 : 0)) % 2 === 0;
       this.box(long ? 0.78 : 0.42, 0.56, long ? 0.42 : 0.78, mat, sx * (w / 2 + 0.02), y0 + k * 0.62, sz * (d / 2 + 0.02));
     }
+  }
+  /** The four sails of a small mill, turning about (x, y, z) and facing +z: a stock each with a boarded sail along one side. */
+  sails(x: number, y: number, z: number, length: number) {
+    const rotor = new THREE.Group(), linen = new THREE.MeshStandardMaterial({ color: 0xd9cdb2, roughness: 0.95 });
+    for (let i = 0; i < 4; i++) {
+      const arm = new THREE.Group();
+      for (const [w, h, d, mat, dx, dy] of [[0.09, length, 0.07, M().darkwood, 0, length / 2], [0.34, length * 0.72, 0.03, linen, 0.2, length * 0.62]] as const) {
+        const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+        part.position.set(dx, dy, 0); part.castShadow = part.receiveShadow = true; arm.add(part);
+      }
+      arm.rotation.z = 0.5 + i * Math.PI / 2;
+      rotor.add(arm);
+    }
+    rotor.position.set(x, y, z);
+    this.g.add(rotor); this.spin.push(rotor);
   }
   flag(x: number, y: number, z: number, h = 2.2, width = 1.1) { this.flagOf(this.flagDesign, x, y, z, h, width); }
   /** A pole with a flag of the given design (the plain banner colour when there is none). */
@@ -6091,6 +6107,21 @@ export class BuildingModel {
     return { added, removed };
   }
 
+  /** Upgrade `bit` by itself, looking as it does beside the upgrades `beside` (a bit mask): the native game hangs it on the bare building. */
+  extra(bit: number, beside = 0): THREE.Group {
+    this.setOptions(beside | 1 << bit);
+    const g = this.parts.get(bit)!;
+    this.group.remove(g); this.parts.delete(bit);
+    this.opts = beside; this.ctx.opts = beside;
+    return g;
+  }
+
+  /** Put the upgrades where they are on `other`, the same building in another level of detail, so that they stay in place when the camera draws back. */
+  standAs(other: BuildingModel) {
+    this.ctx = { ...other.ctx, opts: this.opts, slots: this.slots };
+    this.reserved = other.reserved;
+  }
+
   /** What stands in the way of upgrade `bit`: the bare building, and the room that every lower-numbered upgrade takes up whether it is on or not, so that two upgrades never grow
    *  into each other and where an upgrade goes never depends on which others are on. */
   private reserved = new Map<number, THREE.Box3[]>();
@@ -6147,9 +6178,6 @@ const OPT_BITS = 8;
 /** One optional upgrade of a building, drawn into its own group `b` (see BuildingModel). Where it goes is worked out from the bare building, never from the other upgrades, so each can be
  *  added or taken away on its own and the result is the same whatever the order. */
 interface OptionCtx { solid: THREE.Box3[]; all: THREE.Box3; cx: number; cz: number; hw: number; hd: number; reach: number; top: number; seed: number; tier: number; opts: number; slots: Map<string, THREE.Group> }
-/** Which slot of the base model an option takes the place of, and which options an option's look depends on (it is drawn again when one of them is switched). */
-const REPLACES: Record<number, Record<number, string>> = { 3: { 2: 'roof' }, 35: { 3: 'warehouseFooting' } };
-const DEPENDS: Record<number, Record<number, number[]>> = { 3: { 0: [2] } };
 /** Where the fishing hut's land ends in its model frame (+x is towards the water): the jetty starts here, so nothing but the jetty goes past it. */
 const hutLandX = (tier: number) => (3.0 + tier * 0.3) / 2 - 0.45;
 /** How far past its fields a farm's yard reaches: the footprint and the levelled ground (FARM_YARD in lib.rs) include it, so the extras stand on flat ground that is the farm's own. */
@@ -6173,13 +6201,15 @@ function houseOption(b: B, bit: number, c: OptionCtx) {
   /** (along the ridge, across it) to (x, z), and a box laid out the same way. */
   const P = (s: number, u: number): [number, number] => rx ? [s, u] : [u, s];
   const bx = (ds: number, dh: number, du: number, mat: THREE.Material, s: number, y: number, u: number) => { const [x, z] = P(s, u); return rx ? b.box(ds, dh, du, mat, x, y, z) : b.box(du, dh, ds, mat, x, y, z); };
-  const bloom = (x: number, y: number, z: number, r = 0.085, k = 0) => b.sphere(r, m.bloom[k % 4], x, y, z);
+  /** A plant of loose leaves with a few flowers in it (`k` picks their colour). */
+  const FLOWERS = [0xd9404f, 0xf2c14e, 0xf4f1e8, 0xc862b8];
+  const plant = (x: number, y: number, z: number, spread: number, height: number, k: number, leaf = 0.3) => b.underplant(x, y, z, spread, height, 7 + k + x * 3.1 + y, FLOWERS[k % 4], false, leaf);
   /** A flower box hung under a front window: a trough with leaves and blooms. */
   const windowBox = (x: number, y: number, zFace: number, wid: number) => {
     const z = zFace + 0.16; b.box(wid, 0.2, 0.3, m.darkwood, x, y, z); b.box(wid - 0.08, 0.05, 0.22, m.soil, x, y + 0.2, z);
-    const n = Math.round(wid / 0.19); for (let i = 0; i < n; i++) { const px = x - wid / 2 + 0.12 + i * ((wid - 0.24) / Math.max(1, n - 1)); b.dome(0.12, m.leaf, px, y + 0.2, z, 0.9); bloom(px + (i % 2 ? 0.03 : -0.03), y + 0.36 + (i % 2) * 0.05, z + 0.02, 0.075, i + (zFace > 2 ? 1 : 0)); }
+    const n = Math.round(wid / 0.28); for (let i = 0; i < n; i++) plant(x - wid / 2 + 0.14 + i * ((wid - 0.28) / Math.max(1, n - 1)), y + 0.18, z, 0.16, 0.24, i + (zFace > 2 ? 1 : 0));
   };
-  const pot = (x: number, z: number, k: number) => { b.cyl(0.2, 0.15, 0.32, m.clay, x, 0, z, 10); b.dome(0.24, m.leaf, x, 0.3, z, 0.85); for (let i = 0; i < 3; i++) bloom(x + Math.cos(i * 2.1 + k) * 0.13, 0.55 + (i % 2) * 0.06, z + Math.sin(i * 2.1 + k) * 0.13, 0.08, k + i); };
+  const pot = (x: number, z: number, k: number) => { b.cyl(0.2, 0.15, 0.32, m.clay, x, 0, z, 10); plant(x, 0.28, z, 0.22, 0.36, k, 0.34); };
   const roofMat = t === 0 ? m.thatch : t === 1 ? m.tile : m.slate, dormerRoof = t === 1 ? m.slate : m.tile;   // (a dormer roof never matches the roof it grows out of)
   switch (bit) {
     case 0: {   // a second chimney on the ridge, its foot sunk in the roof
@@ -6230,21 +6260,30 @@ function houseOption(b: B, bit: number, c: OptionCtx) {
       for (const [i, x] of xs.entries()) {
         b.box(1.0, 0.24, 1.1, m.soil, x, 0, zc);
         for (const sx of [-1, 1]) b.box(0.06, 0.34, 1.16, m.wood, x + sx * 0.52, 0, zc); for (const sz of [-1, 1]) b.box(1.04, 0.34, 0.06, m.wood, x, 0, zc + sz * 0.56);
-        if (i === 0) for (const px of [-0.25, 0.25]) for (const pz of [-0.28, 0.28]) b.dome(0.23, m.leaf, x + px, 0.22, zc + pz, 0.8);
-        if (i === 1) { for (const px of [-0.4, 0.4]) b.cyl(0.03, 0.03, 1.3, m.darkwood, x + px, 0.2, zc); b.box(0.9, 0.04, 0.04, m.darkwood, x, 1.42, zc); for (let k = 0; k < 6; k++) b.sphere(0.13, m.leaf, x - 0.4 + (k % 3) * 0.4, 0.55 + Math.floor(k / 3) * 0.5, zc + (k % 2 ? 0.1 : -0.1)); }
-        if (i === 2) for (let k = 0; k < 5; k++) { const px = x + ((k % 3) - 1) * 0.3, pz = zc + (k < 3 ? -0.25 : 0.25); b.dome(0.15, m.leaf, px, 0.22, pz, 0.9); if (k % 2) bloom(px, 0.46, pz, 0.06, k); }
+        if (i === 0) for (const px of [-0.25, 0.25]) for (const pz of [-0.28, 0.28]) b.underplant(x + px, 0.2, zc + pz, 0.2, 0.2, i + px * 5 + pz * 9, 0x9db56a, false, 0.62);
+        if (i === 1) { for (const px of [-0.4, 0.4]) b.cyl(0.03, 0.03, 1.3, m.darkwood, x + px, 0.2, zc); b.box(0.9, 0.04, 0.04, m.darkwood, x, 1.42, zc); for (const px of [-0.28, 0.28]) b.underplant(x + px, 0.22, zc, 0.2, 1.25, 3 + px, 0xf4f1e8, false, 0.5); }
+        if (i === 2) for (let k = 0; k < 5; k++) { const px = x + ((k % 3) - 1) * 0.3, pz = zc + (k < 3 ? -0.25 : 0.25); plant(px, 0.2, pz, 0.14, 0.24, k, 0.26); }
       }
       break;
     }
-    case 6: {   // a carved and painted gable end on the front-facing end of the roof: bargeboards, a tie beam, a sunburst
+    case 6: {   // a carved and painted gable end on the front-facing end of the roof: scalloped bargeboards, a tie beam, half a sun rising from it
       const end = len / 2 + o + 0.05, ang = Math.atan(h / e), L = Math.hypot(e, h) * 0.98;
       const face = (lat: number, y: number, tw: number, th: number, mat: THREE.Material, rot = 0) => rx ? (() => { const q = b.box(0.12, th, tw, mat, end, y - th / 2, lat); q.rotation.x = rot; return q; })() : (() => { const q = b.box(tw, th, 0.12, mat, lat, y - th / 2, end); q.rotation.z = rot; return q; })();
-      for (const sd of [-1, 1]) { const lat = sd * e / 2, y = eaveY + h / 2 - 0.1; if (rx) face(lat, y, L, 0.2, m.shutterRed, sd * ang); else face(lat, y, L, 0.2, m.shutterRed, -sd * ang); }
-      face(0, eaveY + h * 0.3, e * 1.3, 0.16, m.darkwood);
-      for (const sd of [-1, 1]) face(sd * e * 0.65, eaveY + h * 0.3 + 0.03, 0.2, 0.22, m.gold);
-      const disc = rx ? b.cyl(0.36, 0.36, 0.08, m.gold, end, eaveY + h * 0.62, 0, 16) : b.cyl(0.36, 0.36, 0.08, m.gold, 0, eaveY + h * 0.62, end, 16); if (rx) disc.rotation.z = Math.PI / 2; else disc.rotation.x = Math.PI / 2;
-      face(0, eaveY + h * 0.62 + 0.14, 0.16, 0.28, m.shutterBlue); face(0, eaveY + h * 0.3 - 0.1, 0.1, 0.4, m.shutterRed);
-      for (const q of [-1, 1]) face(q * 0.3, eaveY + h * 0.78, 0.1, 0.18, m.shutterBlue);
+      const paint = (color: number) => new THREE.MeshStandardMaterial({ color, roughness: 0.85 }), oxide = paint(0x74352a), ochre = paint(0xb58a45), turn = rx ? -1 : 1;
+      for (const sd of [-1, 1]) {
+        const slope = -sd * ang, down = [Math.sin(slope), -Math.cos(slope)] as const, n = Math.round(L / 0.34);
+        face(sd * e / 2, eaveY + h / 2 - 0.1, L, 0.2, oxide, turn * slope);
+        for (let i = 0; i < n; i++) {   // the carved lower edge
+          const s = ((i + 0.5) / n - 0.5) * L * 0.94;
+          face(sd * e / 2 + Math.cos(slope) * s + down[0] * 0.1, eaveY + h / 2 - 0.1 + Math.sin(slope) * s + down[1] * 0.1, 0.15, 0.15, oxide, turn * (slope + Math.PI / 4));
+        }
+      }
+      const beam = eaveY + h * 0.3; face(0, beam, e * 1.36, 0.16, m.darkwood);
+      for (let i = 0; i < 7; i++) {   // the rays, longer in turn
+        const a = (i + 0.5) / 7 * Math.PI, ray = i % 2 ? 0.34 : 0.42;
+        face(Math.cos(a) * (0.17 + ray / 2), beam + 0.08 + Math.sin(a) * (0.17 + ray / 2), ray, 0.07, ochre, turn * a);
+      }
+      const sun = rx ? b.cyl(0.17, 0.17, 0.15, ochre, end, beam + 0.02, 0, 14) : b.cyl(0.17, 0.17, 0.15, ochre, 0, beam + 0.02, end, 14); if (rx) sun.rotation.z = Math.PI / 2; else sun.rotation.x = Math.PI / 2;
       break;
     }
     case 7: {   // a cellar hatch against the back-left wall: stepped stone cheeks, sloping doors and a barrel
@@ -6364,7 +6403,7 @@ function addOption(b: B, kind: number, bit: number, c: OptionCtx) {
       if (has(2)) { const f = farmFields(c.tier), fw = f.max.x - f.min.x, fx = (f.min.x + f.max.x) / 2, fz = f.max.z + 0.5, n = Math.ceil(fw / 0.9); for (let i = 0; i <= n; i++) b.box(0.1, 0.9, 0.1, m.darkwood, f.min.x + i * fw / n, 0, fz); b.box(fw, 0.08, 0.06, m.wood, fx, 0.55, fz); b.box(fw, 0.08, 0.06, m.wood, fx, 0.8, fz); }   // (along the front edge of the fields)
       if (has(3)) { const p = spot(3.4, 2.6, 3.4); if (p) { b.box(3.2, 2.0, 2.4, m.wood, p[0], 0, p[1]); b.gable(3.4, 2.6, 1.4, m.thatch, p[0], 2.0, p[1], 0.3); b.box(1.2, 1.6, 0.1, m.door, p[0], 0, p[1] + 1.22); } }
       // second tier: windmill, granary, orchard, bee skeps
-      if (has(4)) { const p = spot(2.6, 2.6, 5.4); if (p) { b.cyl(0.9, 1.3, 3.0, m.plaster, p[0], 0, p[1], 10); b.cone(1.1, 1.0, m.thatch, p[0], 3.0, p[1], 10); for (const a of [0.5, 0.5 + Math.PI / 2]) { const bl = b.box(0.22, 3.6, 0.05, m.wood, p[0], 2.6 - 1.8, p[1] + 1.15); bl.rotation.z = a; } b.cyl(0.1, 0.1, 0.4, m.darkwood, p[0], 2.5, p[1] + 1.0, 6).rotation.x = Math.PI / 2; b.box(0.7, 1.1, 0.1, m.door, p[0], 0, p[1] + 1.25); } }
+      if (has(4)) { const p = spot(2.6, 2.6, 5.4); if (p) { b.cyl(0.9, 1.3, 3.0, m.plaster, p[0], 0, p[1], 10); b.cone(1.1, 1.0, m.thatch, p[0], 3.0, p[1], 10); b.sails(p[0], 2.6, p[1] + 1.2, 1.8); b.cyl(0.1, 0.1, 0.4, m.darkwood, p[0], 2.5, p[1] + 1.0, 6).rotation.x = Math.PI / 2; b.box(0.7, 1.1, 0.1, m.door, p[0], 0, p[1] + 1.25); } }
       if (has(5)) { const p = spot(2.2, 1.8, 2.6); if (p) { for (const dx of [-0.8, 0.8]) for (const dz of [-0.55, 0.55]) b.cyl(0.18, 0.22, 0.45, m.stone, p[0] + dx, 0, p[1] + dz, 8); b.box(2.0, 1.2, 1.6, m.wood, p[0], 0.45, p[1]); b.gable(2.2, 1.8, 0.8, m.thatch, p[0], 1.65, p[1], 0.3); b.box(0.6, 0.8, 0.1, m.door, p[0], 0.45, p[1] + 0.82); } }
       if (has(6)) for (let i = 0; i < 3; i++) { const p = spot(1.5, 1.5, 2.6); if (p) { b.tree(1, 0.3, p[0], 0, p[1], i * 2.3); for (let k = 0; k < 4; k++) b.sphere(0.1, new THREE.MeshStandardMaterial({ color: 0xd8402f }), p[0] + Math.cos(k * 1.6) * 0.7, 1.4 + (k % 2) * 0.35, p[1] + Math.sin(k * 1.6) * 0.7); } }
       if (has(7)) { const p = spot(1.9, 0.9, 1.3); if (p) { b.box(1.8, 0.1, 0.6, m.wood, p[0], 0.55, p[1]); for (const dx of [-0.8, 0.8]) b.box(0.1, 0.55, 0.5, m.darkwood, p[0] + dx, 0, p[1]); for (let k = 0; k < 3; k++) { b.dome(0.28, m.hay, p[0] - 0.55 + k * 0.55, 0.65, p[1], 1.1); b.cyl(0.1, 0.1, 0.1, m.hay, p[0] - 0.55 + k * 0.55, 0.9, p[1], 6); } } }
