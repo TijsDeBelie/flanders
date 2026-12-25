@@ -123,3 +123,47 @@ fn the_realm_survives_a_snapshot_and_is_in_the_hash() {
     assert_eq!(back.realm, w.realm); assert_eq!(back.state_hash(), w.state_hash());
     let mut other = back; other.realm.muster = true; assert_ne!(other.state_hash(), w.state_hash());
 }
+
+/// The first year is gentler: raids grow to full strength over it, half of the villagers struck down live, and a small village is never raided by a horde.
+#[test]
+fn the_first_year_is_survivable() {
+    let mut w = World::new(5, 0, 0);
+    w.population = 60; w.realm.bandit_raids = 3; w.realm.title = 0;
+    let men = |w: &mut World, day: u64| { w.tick = day * DAY; let full: u32 = w.bandit_force(0.5).iter().sum(); let came: u32 = w.bandit_raid_force(0.5).iter().sum(); came as f32 / full as f32 };
+    let (early, late) = (men(&mut w, 5), men(&mut w, 45));
+    assert!(early < 0.7, "{early}"); assert!((late - 1.0).abs() < 0.05, "{late}");
+    w.tick = 80 * DAY; w.population = 20;
+    let few: u32 = w.bandit_force(0.5).iter().sum();
+    w.population = 200;
+    let many: u32 = w.bandit_force(0.5).iter().sum();
+    assert!(few < 25 && many > 2 * few, "{few} {many}");
+}
+
+/// People who lost their home stay a while, so that there is time to build again.
+#[test]
+fn the_homeless_do_not_all_leave_in_a_day() {
+    let mut w = World::new(5, 0, 0);
+    w.stock = [500; N_RES];
+    let roofs = w.capacity();
+    w.arrive(roofs + 100 - w.population);
+    for _ in 0..DAY { w.step(); w.stock[GR as usize] = 500; w.battle = None; w.raid_warning_ticks = 0; }
+    let gone = w.left;
+    assert!((10..=25).contains(&gone), "{gone} left in a day");
+}
+
+/// The raiders are broken when the camps near the village are cleared; those at the far end of the map do not count.
+#[test]
+fn the_camps_near_the_village_decide() {
+    for seed in [1u64, 2, 3, 7, 11, 1337, 99999, 424242] {
+        let mut w = World::new(seed, 0, 0);
+        let near = w.raider_camps();
+        let all = terrain::neutrals(seed).iter().filter(|n| n.0 >= 2).count();
+        assert!(near.len() >= 3.min(all) && near.len() <= 9, "seed {seed}: {} of {all}", near.len());
+        w.neutral_done = vec![false; terrain::neutrals(seed).len()];
+        for &i in &near { assert!(!w.raiders_broken()); assert!(w.troubles_village(i as u32)); w.neutral_done[i] = true; }
+        assert!(w.raiders_broken(), "seed {seed}");
+        assert_eq!(w.raider_camps_cleared(), [near.len() as u32; 2]);
+        w.neutral_done[near[0]] = false;
+        assert!(!w.raiders_broken(), "outlaws moved back in");
+    }
+}

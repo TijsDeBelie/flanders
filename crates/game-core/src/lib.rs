@@ -281,6 +281,8 @@ fn staffed_first(kind: u8) -> bool {   // (4 is the woodcutter)
 /// Bandit raids: after the first three days, about one a week on average (a roll every tick).
 const RAID_FROM_TICK: u64 = 3 * DAY;
 const RAID_ONE_IN: u32 = 7 * DAY as u32;
+/// Ticks between two homeless villagers leaving (they used to go one a tick: a burnt street emptied a village within half a day).
+const HOMELESS_LEAVE_EVERY: u64 = 12;
 /// Warning time before a bandit raid: 30 game seconds.
 const RAID_WARNING_TICKS: u32 = 45;
 /// Raiders form up between `RAID_SPAWN_NEAR` and `RAID_SPAWN_FAR` units beyond the build limit: as far out as the ground along their line stays dry (so they come from the country, not from a lake).
@@ -1107,12 +1109,24 @@ impl World {
     }
     /// Raiders can only be seen coming if a watchtower (tower or keep) stands: otherwise there is no warning, they are simply noticed when they reach the fields.
     pub fn raid_spotted(&self) -> bool { self.buildings.iter().any(|b| matches!(b.kind, TOWER | KEEP)) }
-    /// True when every bandit camp and lair of this world has been cleared (there is at least one): the raiders are broken. Raids still come: the game goes on.
-    pub fn raiders_broken(&self) -> bool {
-        let list = terrain::neutrals(self.seed);
-        let camps: Vec<usize> = list.iter().enumerate().filter(|(_, n)| n.0 >= 2).map(|(i, _)| i).collect();
-        !camps.is_empty() && camps.iter().all(|&i| self.neutral_done.get(i).copied().unwrap_or(false))
+    /// The bandit camps and lairs that trouble this village (indices into `terrain::neutrals`): those within `wilds::PRESSURE_REACH`, and the nearest three where fewer lie that near.
+    /// (Every camp of the map used to count for the victory. There are up to 23, and outlaws move back into a cleared one after some weeks, so it could hardly be won.)
+    pub(crate) fn raider_camps(&self) -> Vec<usize> {
+        let (ox, oy) = (self.ox as f32, self.oy as f32);
+        let mut camps: Vec<(f32, usize)> = terrain::neutrals(self.seed).iter().enumerate().filter(|(_, n)| n.0 >= 2)
+            .map(|(i, n)| (world_math::hypot(n.1 - ox, n.2 - oy), i)).collect();
+        camps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        camps.iter().enumerate().filter(|(k, c)| *k < 3 || c.0 < wilds::PRESSURE_REACH).map(|(_, c)| c.1).collect()
     }
+    /// How many bandit camps and lairs trouble this village, and how many of those are cleared now.
+    pub fn raider_camps_cleared(&self) -> Vec<u32> {
+        let camps = self.raider_camps();
+        vec![camps.len() as u32, camps.iter().filter(|&&i| self.neutral_done.get(i).copied().unwrap_or(false)).count() as u32]
+    }
+    /// Is neutral place `i` one of the camps and lairs that trouble this village?
+    pub fn troubles_village(&self, i: u32) -> bool { self.raider_camps().contains(&(i as usize)) }
+    /// True when every bandit camp and lair that troubles this village is cleared (there is at least one): the raiders are broken. Raids still come: the game goes on.
+    pub fn raiders_broken(&self) -> bool { matches!(self.raider_camps_cleared()[..], [all, cleared] if all > 0 && all == cleared) }
     /// Neutral places you know about: [kind, x, y, done] each (kind 0 abbey, 1 ruined castle, 2 bandit camp, 3 lair, 4 the plague doctor's camp, 5 abandoned mineshaft:
     /// done there means you hold it). Unseen places are left out.
     pub fn neutrals_flat(&self) -> Vec<f32> {
@@ -2598,9 +2612,8 @@ impl World {
                 let s = (used as i64 * share / eat.max(1) as i64) as i32; self.ledger.note(c1, r as usize, -s); self.ledger.note(c2, r as usize, -(used - s));
             }
         }
-        // overcrowding pressure if capacity shrank (demolished houses)
-        let cap_pop = self.capacity();
-        if self.population > cap_pop { self.leave(1); }
+        // people without a roof (burnt or demolished houses) sleep at the neighbours' and in the barns for a while, and leave a few at a time: there is time to build again
+        if self.tick % HOMELESS_LEAVE_EVERY == 0 && self.battle.is_none() && self.population > self.capacity() { self.leave(1); }
 
         // tax
         // (a tenth of a coin a head, by happiness and the tax rate, worked out exactly: the share of this payment is what the running total owes since the last one,
@@ -4088,7 +4101,7 @@ impl World {
     pub fn recovery_ruin(&self) -> i32 {
         self.ruins.iter().enumerate().min_by_key(|(_, r)| {
             let (kind, tier) = (r[3] as u8, r[4] as u8);
-            let blocked = !self.rebuild_site_clear(r[0], r[1], DEFS[kind as usize].r);
+            let blocked = !self.rebuild_site_clear(r[0], r[1], kind);
             let expensive = !self.can_afford(&Self::rebuild_cost(kind, tier));
             (blocked, expensive, Self::recovery_priority(kind))
         }).map_or(-1, |(i, _)| i as i32)

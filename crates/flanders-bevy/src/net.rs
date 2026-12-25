@@ -460,6 +460,13 @@ pub(crate) fn load_key() -> SecretKey {
         && let Ok(text) = std::fs::read_to_string(path)
         && let Ok(key) = text.trim().parse::<SecretKey>()
     {
+        // (earlier versions left the file open to everybody on the computer)
+        #[cfg(unix)]
+        if std::fs::metadata(path).is_ok_and(|file| std::os::unix::fs::PermissionsExt::mode(&file.permissions()) & 0o077 != 0)
+            && let Err(error) = crate::storage::replace_secret(path, text.as_bytes())
+        {
+            bevy::log::warn!("Could not close the network key to others: {error}");
+        }
         return key;
     }
     let key = SecretKey::generate();
@@ -468,7 +475,7 @@ pub(crate) fn load_key() -> SecretKey {
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| crate::storage::replace_snapshot(&path, hex.as_bytes()));
+            .and_then(|()| crate::storage::replace_secret(&path, hex.as_bytes()));
         if let Err(error) = written {
             bevy::log::warn!("Could not save the network key: {error}");
         }

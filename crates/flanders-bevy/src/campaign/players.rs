@@ -107,6 +107,10 @@ fn out_of_proportion(world: &World) -> bool {
         || soldiers > 5000.0
         || fighters > 10_000
         || paths > 100_000
+        // (the lines they march in, and each soldier's way to his place in them)
+        || world.det_groups_flat().len() / 8 > 2000
+        || world.det_files_flat().len() > 200_000
+        || world.det_approaches_flat().len() > 400_000
         || world.building_count() > 5000
         || world.journeys_flat().len() / 7 > 500
         || world.ruins_flat().len() / 6 > 5000
@@ -658,6 +662,43 @@ impl Campaign {
                     player.manor_keep(tag, n);
                     peer.mail.send(Deed::Kept { n });
                     say(format!("You keep the runaway villeins of {name}."), Tone::Info);
+                }
+            }
+        }
+    }
+
+    /// What a computer lord in a room says to whoever asks it something (see together/computers.rs).
+    pub(crate) fn decide(&mut self, village: &mut World, say: Say) {
+        let asks = self.room.as_ref().map(|room| room.asks.clone()).unwrap_or_default();
+        for ask in asks {
+            let Some(index) = self.index_of(&ask.from) else { continue };
+            let rival = &self.rivals[index];
+            let yes = match ask.matter {
+                Matter::Offer { kind, .. } => village.treaty_acceptable_with(rival.tag, kind, rival.world.honour()),
+                Matter::Reclaim { .. } => village.manor_would_return(rival.tag),
+            };
+            self.answer(village, ask.number, yes, say);
+        }
+        for index in 0..self.rivals.len() {
+            let rival = &self.rivals[index];
+            let (tag, distance) = (rival.tag, self.road_to(village, index));
+            let liked = village.relation_with_honour(tag, rival.world.honour()) >= 0;
+            let sworn_to_us = rival.world.liege_tag() == self.my_tag;
+            for row in village.homage_inbox().chunks_exact(4).filter(|row| row[0] == tag) {
+                match row[1] {
+                    // Somebody swears to it, or asks it to swear.
+                    kind @ (1 | 2) if liked && (kind == 1 || !sworn_to_us) => {
+                        village.homage_send(tag, kind as u8 + 2, row[2], distance);
+                    }
+                    // A summons to serve: it pays instead when it can.
+                    5 => {
+                        if !village.homage_send(tag, 6, 0, distance) {
+                            village.homage_send(tag, 7, 0, distance);
+                        }
+                    }
+                    9 => _ = village.homage_send(tag, 13, row[2], distance),
+                    18 => _ = village.homage_send(tag, 19, 0, distance),
+                    _ => {}
                 }
             }
         }

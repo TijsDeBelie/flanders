@@ -180,7 +180,7 @@ fn hunters_bring_meat_and_a_smokehouse_smokes_fish_or_meat() {
     let keep = |w: &mut World| { w.stock[GR as usize] = 10_000; w.stock[W as usize] = 200; w.population = 40; };
     for _ in 0..(DAY as usize) { w.step(); keep(&mut w); }
     assert!(w.stock[SF as usize] > 0 && w.stock[SM as usize] == 0, "set to fish: smoked fish {} smoked meat {}", w.stock[SF as usize], w.stock[SM as usize]);
-    assert_eq!(w.set_field_mode(s as u32, 1), 0); assert_eq!(w.smoke_mode(s as u32), 1);
+    assert_eq!(w.set_field_mode(s as u32, 1), 0); assert_eq!(w.smoke_mode(s as u32), 1); w.stock[ME as usize] = 60;   // (the villagers ate from it all day)
     for _ in 0..(DAY as usize) { w.step(); keep(&mut w); }
     assert!(w.stock[SM as usize] > 0, "set to meat: smoked meat {}", w.stock[SM as usize]);
     assert!(w.stock[ME as usize] < 60, "it used the meat");

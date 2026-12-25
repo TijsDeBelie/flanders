@@ -20,6 +20,9 @@ use crate::{
 /// The map's pixels a side, and how large the small map shows them.
 const SIDE: usize = 384;
 const SHOWN: f32 = 192.0;
+const MARGIN: f32 = 6.0;
+/// How wide the whole card is, with its edges.
+pub(crate) const CARD: f32 = SHOWN + 2.0 * (MARGIN + 1.0);
 const DIAMETER: f32 = RADIUS * 2.0;
 
 pub struct MinimapPlugin;
@@ -171,7 +174,7 @@ fn layout(
                 left: Val::Px(14.0),
                 bottom: Val::Px(14.0),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::all(Val::Px(6.0)),
+                padding: UiRect::all(Val::Px(MARGIN)),
                 row_gap: Val::Px(4.0),
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::all(Val::Px(3.0)),

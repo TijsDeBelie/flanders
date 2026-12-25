@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use bevy::{
     camera::{Camera3d, ClearColorConfig, RenderTarget},
     post_process::dof::{DepthOfField, DepthOfFieldMode},
-    post_process::effect_stack::{ChromaticAberration, Vignette},
+    post_process::effect_stack::ChromaticAberration,
     prelude::*,
     render::{
         render_resource::{TextureFormat, TextureUsages},
@@ -22,7 +22,7 @@ use bevy::{
 
 use bevy_camera_controller::free_camera::{FreeCamera, FreeCameraPlugin, FreeCameraState};
 
-use crate::{camera::Orbit, graphics::Quality, session::Session, ui_fonts::UiFonts};
+use crate::{camera::Orbit, colour_grade::Edges, graphics::Quality, session::Session, ui_fonts::UiFonts};
 
 const BAR: Color = Color::srgba_u8(29, 21, 13, 217);
 const EDGE: Color = Color::srgb_u8(201, 162, 74);
@@ -167,13 +167,7 @@ fn toggle(
         commands
             .entity(game_camera)
             .remove::<(FreeCamera, FreeCameraState, ChromaticAberration)>()
-            .insert(Vignette {
-                intensity: 0.34,
-                radius: 0.85,
-                smoothness: 1.5,
-                color: Color::srgb_u8(38, 27, 12),
-                ..default()
-            });
+            .insert(Edges::default());
         if let Some(mut cursor) = cursor {
             cursor.grab_mode = CursorGrabMode::None;
             cursor.visible = true;
@@ -410,24 +404,13 @@ fn motion(
                     max_samples: 5,
                     ..default()
                 },
-                Vignette {
-                    intensity: 0.52,
-                    radius: 0.75,
-                    smoothness: 1.65,
-                    ..default()
-                },
+                Edges { intensity: 0.52, radius: 0.75, smoothness: 1.65, colour: Color::BLACK },
             ));
         } else {
             commands
                 .entity(entity)
                 .remove::<ChromaticAberration>()
-                .insert(Vignette {
-                    intensity: 0.34,
-                    radius: 0.85,
-                    smoothness: 1.5,
-                    color: Color::srgb_u8(38, 27, 12),
-                    ..default()
-                });
+                .insert(Edges::default());
         }
     }
     if controls && photo.playing.is_some() {

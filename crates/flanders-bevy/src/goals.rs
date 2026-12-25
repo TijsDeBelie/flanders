@@ -13,8 +13,8 @@ pub(crate) struct Counts {
     pub(crate) hall: u32,
     pub(crate) army: u32,
     pacts: u32,
-    /// Bandit camps and lairs cleared, and those known that still stand.
-    camps: [u32; 2],
+    /// Bandit camps and lairs near the village, and how many of them are cleared.
+    camps: Vec<u32>,
     peace: bool,
     king: bool,
 }
@@ -33,14 +33,8 @@ impl Counts {
             .chunks_exact(4)
             .filter(|r| r[3] != 0 || r[2] == 1)
             .count() as u32;
-        let mut camps = [0; 2];
-        for place in world.neutrals_flat().chunks_exact(4) {
-            if matches!(place[0] as u8, 2 | 3) {
-                camps[usize::from(place[3] == 0.0)] += 1;
-            }
-        }
         Self {
-            camps,
+            camps: world.raider_camps_cleared(),
             peace: world.raiders_broken(),
             king: world.crown_is_king(),
             kinds,
@@ -119,9 +113,9 @@ pub(crate) const GOALS: [Goal; 19] = [
 /// A goal that counts along.
 const CAMPS: &str = "Break the raiders";
 
-fn camps_line([cleared, standing]: [u32; 2]) -> String {
-    let known = if standing == 1 { "1 known one stands".into() } else { format!("{standing} known ones stand") };
-    format!("Clear every bandit camp and lair on the map: {cleared} cleared, {known}")
+fn camps_line(camps: &[u32]) -> String {
+    let [all, cleared] = camps[..] else { return String::new() };
+    format!("Clear the bandit camps and lairs near your village, all at one time: {cleared} of {all}")
 }
 
 /// Whether the goal list is folded up under its header (O, or a click on the header).
@@ -314,7 +308,7 @@ fn update(
                             TextFont::from_font_size(14.0),
                             TextColor(PAPER),
                         ));
-                        let detail = if *goal == CAMPS { camps_line(counts.camps) } else { (*detail).into() };
+                        let detail = if *goal == CAMPS { camps_line(&counts.camps) } else { (*detail).into() };
                         if !detail.is_empty() {
                             words.spawn((
                                 Text::new(detail),
@@ -340,8 +334,8 @@ mod tests {
         assert!(GOALS.iter().any(|(_, _, ok)| !ok(&counts)));
         assert!(!counts.king && !counts.peace);
         assert_eq!(
-            camps_line([4, 1]),
-            "Clear every bandit camp and lair on the map: 4 cleared, 1 known one stands"
+            camps_line(&[5, 4]),
+            "Clear the bandit camps and lairs near your village, all at one time: 4 of 5"
         );
     }
 }

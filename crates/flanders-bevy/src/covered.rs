@@ -15,6 +15,7 @@ use bevy::{
     prelude::*,
     render::{
         Render, RenderApp, RenderStartup, RenderSystems,
+        diagnostic::RecordDiagnostics,
         extract_resource::{ExtractResource, ExtractResourcePlugin},
         render_resource::{binding_types::uniform_buffer, *},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
@@ -207,6 +208,9 @@ fn block(
         &cache.get_bind_group_layout(&blocker.layout),
         &BindGroupEntries::single(areas),
     );
+    let diagnostics = context.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(context.command_encoder(), "covered");
     let mut pass = context
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
@@ -220,6 +224,8 @@ fn block(
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &bind, &[]);
     pass.draw(0..covered.0.len() as u32 * 6, 0..1);
+    drop(pass);
+    span.end(context.command_encoder());
 }
 
 #[cfg(test)]

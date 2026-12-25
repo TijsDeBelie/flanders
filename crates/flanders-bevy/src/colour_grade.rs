@@ -3,9 +3,11 @@ use bevy::{
     asset::embedded_asset,
     core_pipeline::tonemapping::tonemapping,
     core_pipeline::{Core3dSystems, FullscreenShader, schedule::Core3d},
+    post_process::effect_stack::Vignette,
     prelude::*,
     render::{
         RenderApp, RenderStartup,
+        diagnostic::RecordDiagnostics,
         extract_component::{
             ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
             UniformComponentPlugin,
@@ -26,6 +28,57 @@ pub(crate) struct SceneExposure {
     pub(crate) multiplier: f32,
     pub(crate) grain: f32,
     pub(crate) tonemap: u32,
+    /// From `Edges`: how strong, how wide the clear middle, and how soft; and the colour.
+    pub(crate) edges: Vec4,
+    pub(crate) edge_colour: Vec4,
+}
+
+/// The darker edges of the picture. Bevy's `Vignette` draws the whole screen once more for them; where the colours are
+/// graded here anyway, that does both in one go.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub(crate) struct Edges {
+    pub intensity: f32,
+    pub radius: f32,
+    pub smoothness: f32,
+    pub colour: Color,
+}
+
+impl Default for Edges {
+    /// The browser's warm vignette (style.css `.vignette`).
+    fn default() -> Self {
+        Self { intensity: 0.34, radius: 0.85, smoothness: 1.5, colour: Color::srgb_u8(38, 27, 12) }
+    }
+}
+
+fn shade_edges(
+    mut commands: Commands,
+    mut cameras: Query<(Entity, &Edges, Option<&mut SceneExposure>, Option<&mut Vignette>)>,
+) {
+    for (camera, edges, look, bevys) in &mut cameras {
+        let own = look.as_ref().is_some_and(|look| look.tonemap != 0);
+        let Edges { intensity, radius, smoothness, colour } = *edges;
+        if let Some(mut look) = look {
+            let strength = if own { intensity } else { 0.0 };
+            let (shape, tint) = (Vec4::new(strength, radius, smoothness, 0.0), colour.to_srgba().to_vec4());
+            if (look.edges, look.edge_colour) != (shape, tint) {
+                (look.edges, look.edge_colour) = (shape, tint);
+            }
+        }
+        match bevys {
+            Some(_) if own => _ = commands.entity(camera).remove::<Vignette>(),
+            Some(mut vignette) => {
+                if (vignette.intensity, vignette.radius, vignette.smoothness, vignette.color)
+                    != (intensity, radius, smoothness, colour)
+                {
+                    *vignette = Vignette { intensity, radius, smoothness, color: colour, ..default() };
+                }
+            }
+            None if !own => {
+                commands.entity(camera).insert(Vignette { intensity, radius, smoothness, color: colour, ..default() });
+            }
+            None => {}
+        }
+    }
 }
 
 impl SceneExposure {
@@ -34,6 +87,8 @@ impl SceneExposure {
             multiplier: 0.92 + 0.35 * night,
             grain: 0.0,
             tonemap: 1,
+            edges: Vec4::ZERO,
+            edge_colour: Vec4::ZERO,
         }
     }
 }
@@ -47,7 +102,8 @@ impl Plugin for ColourGradePlugin {
         app.add_plugins((
             ExtractComponentPlugin::<SceneExposure>::default(),
             UniformComponentPlugin::<SceneExposure>::default(),
-        ));
+        ))
+        .add_systems(PostUpdate, shade_edges);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(RenderStartup, prepare).add_systems(
                 Core3d,
@@ -63,9 +119,24 @@ impl Plugin for ColourGradePlugin {
 }
 
 #[derive(Resource)]
-struct Pipeline {
+pub(crate) struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     formats: crate::picture_format::Pipelines,
+    template: RenderPipelineDescriptor,
+}
+
+impl Pipeline {
+    pub(crate) fn for_format(&self, pipelines: &PipelineCache, format: TextureFormat) -> CachedRenderPipelineId {
+        pipelines.queue_render_pipeline(with_format(&self.template, format))
+    }
+}
+
+fn with_format(template: &RenderPipelineDescriptor, format: TextureFormat) -> RenderPipelineDescriptor {
+    let mut descriptor = template.clone();
+    if let Some(fragment) = &mut descriptor.fragment {
+        fragment.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
+    }
+    descriptor
 }
 
 fn prepare(
@@ -84,22 +155,20 @@ fn prepare(
             ),
         ),
     );
-    let formats = crate::picture_format::Pipelines::new(|format| pipelines.queue_render_pipeline(RenderPipelineDescriptor {
+    let template = RenderPipelineDescriptor {
         label: Some("flanders_colour_grade".into()),
         layout: vec![layout.clone()],
         vertex: fullscreen.to_vertex_state(),
         fragment: Some(FragmentState {
             shader: assets.load("embedded://flanders_bevy/colour_grade.wesl"),
-            targets: vec![Some(ColorTargetState {
-                format,
-                blend: None,
-                write_mask: ColorWrites::ALL,
-            })],
             ..default()
         }),
         ..default()
-    }));
-    commands.insert_resource(Pipeline { layout, formats });
+    };
+    let formats = crate::picture_format::Pipelines::new(|format| {
+        pipelines.queue_render_pipeline(with_format(&template, format))
+    });
+    commands.insert_resource(Pipeline { layout, formats, template });
 }
 
 #[derive(Default)]
@@ -117,6 +186,7 @@ fn grade(
     pipeline: Res<Pipeline>,
     pipelines: Res<PipelineCache>,
     settings: Res<ComponentUniforms<SceneExposure>>,
+    straight: Res<crate::to_window::Straight>,
     mut cache: Local<CachedBindings>,
     mut context: RenderContext,
 ) {
@@ -124,8 +194,9 @@ fn grade(
     let (Some(buffer), Some(binding)) = (uniforms.buffer(), uniforms.binding()) else {
         return;
     };
+    let straight = straight.of(view.entity());
     let (target, index, look) = view.into_inner();
-    let id = pipeline.formats.of(target.main_texture_format());
+    let id = straight.unwrap_or_else(|| pipeline.formats.of(target.main_texture_format()));
     let Some(render_pipeline) = pipelines.get_render_pipeline(id) else {
         return;
     };
@@ -152,20 +223,32 @@ fn grade(
     let Some((_, group)) = &cache.textures[0] else {
         return;
     };
-    let output = target.post_process_write();
+    let attachment = if straight.is_some() {
+        target.out_texture_color_attachment(None)
+    } else {
+        Some(RenderPassColorAttachment {
+            view: target.post_process_write().destination,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations::default(),
+        })
+    };
+    if attachment.is_none() {
+        return;
+    }
+    let diagnostics = context.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(context.command_encoder(), "colour_grade");
     let mut pass = context
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
             label: Some("flanders_colour_grade"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: output.destination,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations::default(),
-            })],
+            color_attachments: &[attachment],
             ..default()
         });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, group, &[index.index()]);
     pass.draw(0..3, 0..1);
+    drop(pass);
+    span.end(context.command_encoder());
 }

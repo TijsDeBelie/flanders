@@ -73,7 +73,9 @@ mod follow_label;
 mod net;
 mod news;
 mod night;
+mod mesh_memory;
 mod one_pass;
+mod to_window;
 mod opening;
 mod orders;
 mod outside;
@@ -993,7 +995,7 @@ fn run() -> Result<(), String> {
             idle::IdlePlugin,
             building_lod::BuildingLodPlugin,
             covered::CoveredPlugin,
-            one_pass::OnePassPlugin,
+            (one_pass::OnePassPlugin, to_window::ToWindowPlugin, mesh_memory::MeshMemoryPlugin),
             raid_alert::RaidAlertPlugin,
             portraits::PortraitsPlugin,
             replay_viewer::ReplayViewerPlugin,

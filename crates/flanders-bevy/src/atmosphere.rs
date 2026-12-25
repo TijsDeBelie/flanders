@@ -406,15 +406,15 @@ fn weather(
 fn night_edges(
     motion: Res<SceneMotion>,
     photo: Res<crate::photo::Photo>,
-    mut vignettes: Query<&mut bevy::post_process::effect_stack::Vignette>,
+    mut all: Query<&mut crate::colour_grade::Edges>,
 ) {
     if photo.cinema {
         return;
     }
     let edge = Color::srgb_u8(38, 27, 12).mix(&Color::srgb_u8(7, 11, 26), motion.night());
-    for mut vignette in &mut vignettes {
-        if vignette.color != edge {
-            vignette.color = edge;
+    for mut edges in &mut all {
+        if edges.colour != edge {
+            edges.colour = edge;
         }
     }
 }

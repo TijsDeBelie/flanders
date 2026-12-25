@@ -195,7 +195,7 @@ impl Rival {
 }
 
 /// Whether nothing will come of a computer village any more.
-fn hopeless(world: &World) -> bool {
+pub(crate) fn hopeless(world: &World) -> bool {
     use crate::ending::{HANDFUL, TOO_FEW, has_fallen};
     let soldiers: u32 = [world.army(), world.away(), world.queued()].iter().flatten().sum();
     has_fallen(world) || world.tick() > SETTLED && world.population() < HANDFUL && soldiers < TOO_FEW
@@ -1261,7 +1261,7 @@ impl Campaign {
     }
 
     /// The length of the road to a neighbour (main.ts `roadTo`).
-    fn road_to(&self, player: &World, index: usize) -> f32 {
+    pub(crate) fn road_to(&self, player: &World, index: usize) -> f32 {
         let (x, z) = self.rivals[index].origin();
         let points = player.link_points(x, z);
         let length: f32 = points

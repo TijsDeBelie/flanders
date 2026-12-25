@@ -97,7 +97,7 @@ fn mode(
     mut camera: Single<(&mut Orbit, &Transform, &mut Projection), With<Camera3d>>,
     mut cursor: Option<Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>>,
     mut start_walking: ResMut<StartWalking>,
-    mut vignette: Query<&mut bevy::post_process::effect_stack::Vignette, With<Camera3d>>,
+    mut edges: Query<&mut crate::colour_grade::Edges, With<Camera3d>>,
 ) {
     let Some(session) = session else {
         return;
@@ -160,8 +160,8 @@ fn mode(
         return;
     }
     // On foot the screen edges stay clear: the strategy view's warm vignette would read as a dark band over the ground.
-    for mut vignette in &mut vignette {
-        vignette.intensity = if close.active() { 0.08 } else { 0.34 };
+    for mut edges in &mut edges {
+        edges.intensity = if close.active() { 0.08 } else { 0.34 };
     }
     if close.active() {
         let start = camera.0.centre().xz() + offset;

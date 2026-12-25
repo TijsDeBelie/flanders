@@ -294,6 +294,9 @@ pub(crate) fn set_members(save: &Path, room: &str, invites: &[&str]) -> std::io:
 /// Remembers the room a new village is founded for, or that it has none.
 pub(crate) fn set_room(save: &Path, room: Option<&str>) -> std::io::Result<()> {
     let file = room_file(save);
+    if room.is_none() || room_of(save).as_deref() != room {
+        crate::together::forget(save);
+    }
     match room {
         Some(room) => storage::publish_checkpoint(&file, room.as_bytes()),
         None => match fs::remove_file(&file) {

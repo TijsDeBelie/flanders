@@ -313,7 +313,9 @@ impl World {
 
     /// Raiders scale with how long the village has existed and how rich it is.
     pub(crate) fn bandit_force(&self, rf: f32) -> [u32; NK] {
-        let s = (3.0 + self.population as f32 / 7.0 + self.tick as f32 / 500.0) * (0.75 + rf * 0.5) * (1.0 + self.greed as f32 / 400.0);
+        let folk = self.population as f32;
+        let age = (self.tick as f32 / 500.0).min(4.0 + folk / 3.0);   // (a band is no bigger than the village is worth: one that was brought low can get up again)
+        let s = (3.0 + folk / 7.0 + age) * (0.75 + rf * 0.5) * (1.0 + self.greed as f32 / 400.0);
         let s = s as u32;
         [2 + s / 2, s / 3, s / 6, if s > 14 { (s - 14) / 6 } else { 0 }, if s > 20 { (s - 20) / 12 } else { 0 }, if s > 26 { (s - 26) / 14 } else { 0 }]
     }
@@ -1624,7 +1626,8 @@ impl World {
             let (archers, crossbows) = (homeless(ARCHER), homeless(CROSSBOW));
             self.stand_down(archers, false); self.stand_down(crossbows, true);   // (a crossbowman hands his crossbow in, as when he is taken down)
         }
-        self.kill(b.militia_dead, DIED_WAR, 3);
+        let hurt = if self.tick < 4 * SEASON_DAYS * DAY { b.militia_dead / 2 } else { b.militia_dead / 4 };   // (not every villager struck down is dead: some are carried home, more of them in the first year)
+        self.kill(b.militia_dead - hurt, DIED_WAR, 3);
         let mut surv = [0u32; NK];
         for u in b.units.iter().filter(|u| u.side == 1 && u.alive) { surv[u.kind as usize] += 1; }
         for k in 0..NK { surv[k] += b.fled_kinds[k]; }   // the ones who ran off come home too
@@ -1731,8 +1734,9 @@ impl World {
         0
     }
 
-    pub(crate) fn rebuild_site_clear(&self, x: f32, y: f32, radius: f32) -> bool {
-        self.buildings.iter().all(|b| (b.x - x).powi(2) + (b.y - y).powi(2) >= (b.foot() + radius - 0.4).powi(2))
+    /// Is there room for a ruin's building again? The yard round a farm's fields does not count: a farm may be laid out right beside a house, and that house must be able to rise again.
+    pub(crate) fn rebuild_site_clear(&self, x: f32, y: f32, kind: u8) -> bool {
+        !self.buildings.iter().enumerate().any(|(i, b)| Self::building_blocks_placement(kind, x, y, b, self.placed_foot(i) - if b.kind == FARM { FARM_YARD } else { 0.0 }))
     }
 
     /// Rebuild a ruin where it stood. 0 ok, -1 invalid, -3 something else was built there, -6 cannot afford.
@@ -1741,7 +1745,7 @@ impl World {
         let (x, y, kind, tier, rot) = (r[0], r[1], r[3] as u8, r[4] as u8, r[5] as u8);
         let d = &DEFS[kind as usize];
         if self.battle.is_some() { return -104; }   // nor is a wall raised again under the attackers' feet (audit A2)
-        if !self.rebuild_site_clear(x, y, d.r) { return -3; }
+        if !self.rebuild_site_clear(x, y, kind) { return -3; }
         let cost = Self::rebuild_cost(kind, tier);
         if !self.can_afford(&cost) { return -6; }
         self.pay(&cost);
@@ -1794,7 +1798,7 @@ impl World {
                 let kind = r[3] as u8;
                 let rank = (Self::recovery_priority(kind), (r[0] - lx).powi(2) + (r[1] - ly).powi(2));
                 if repair.as_ref().is_some_and(|(best, ..)| best.0 <= rank.0) || rebuild.is_some_and(|(best, _)| best <= rank) { continue; }
-                if can_spend(&Self::rebuild_cost(kind, r[4] as u8)) && self.rebuild_site_clear(r[0], r[1], DEFS[kind as usize].r) {
+                if can_spend(&Self::rebuild_cost(kind, r[4] as u8)) && self.rebuild_site_clear(r[0], r[1], kind) {
                     rebuild = Some((rank, i));
                 }
             }

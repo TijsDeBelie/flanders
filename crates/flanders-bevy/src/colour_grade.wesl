@@ -2,13 +2,26 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import flanders_bevy::neutral_colour::neutral;
 
 @group(0) @binding(0) var hdr: texture_2d<f32>;
-struct Grade { multiplier: f32, grain: f32, tonemap: u32 }
+struct Grade {
+    multiplier: f32,
+    grain: f32,
+    tonemap: u32,
+    /// How strong the edges are, how wide the clear middle is, and how soft they begin.
+    edges: vec4<f32>,
+    edge_colour: vec4<f32>,
+}
 @group(0) @binding(1) var<uniform> grade: Grade;
 
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let input = textureLoad(hdr, vec2<i32>(in.position.xy), 0);
     var color = input.rgb;
+    // The darker edges (Bevy's vignette, for a round one in the middle that fits the window).
+    if grade.edges.x > 1e-4 {
+        let far = (in.uv - 0.5) / grade.edges.y;
+        let clear = pow(clamp(1.0 - dot(far, far), 0.0, 1.0), grade.edges.z);
+        color = mix(color, grade.edge_colour.rgb, (1.0 - clear) * grade.edges.x);
+    }
     if grade.tonemap != 0u {
         color = neutral(max(color, vec3(0.0)) * grade.multiplier);
     let luma = dot(color, vec3(0.2126, 0.7152, 0.0722));

@@ -20,7 +20,7 @@ const HERBS: i32 = 40;
 const ABOUT: [&str; 7] = [
     "Monks who tend the sick. An army that enters ends any plague in your village and lifts spirits for fifteen days.",
     "An abandoned castle with a hoard of stone, iron, gold and planks in its cellars. An army that enters carries it home.",
-    "Outlaws behind a stockade. A strong enough army clears it and takes its coin and iron; a weak one loses half its men. Clearing every camp and lair breaks the raiders.",
+    "Outlaws behind a stockade. A strong enough army clears it and takes its coin and iron; a weak one loses half its men.",
     "A warlord holds out among the boulders. Entering starts a real battle against the boss and his band.",
     "The Plague Doctor spreads sickness from here. Entering starts a battle: kill the doctor to end it.",
     "An old mine in the hills. An army that enters claims it and leaves up to eight foot soldiers as a garrison; while they hold it, ore comes home every day. Outlaws from camps nearby attack it now and then: a bigger garrison is attacked less often.",
@@ -60,6 +60,8 @@ pub(super) struct PlaceFacts {
     holding: Option<[u32; 2]>,
     fiefs_open: bool,
     battle: bool,
+    /// Of a camp or lair that troubles the village: how many there are, and how many are cleared.
+    near: Option<[u32; 2]>,
 }
 
 pub(super) fn gather(session: &Session, fiefs_open: bool) -> Option<PlaceFacts> {
@@ -99,6 +101,10 @@ pub(super) fn gather(session: &Session, fiefs_open: bool) -> Option<PlaceFacts> 
             .map(|record| [record[1] as u32, record[2] as u32]),
         fiefs_open,
         battle: world.battle_active(),
+        near: world
+            .troubles_village(place.index)
+            .then(|| world.raider_camps_cleared())
+            .and_then(|counts| counts.try_into().ok()),
         place,
     })
 }
@@ -128,6 +134,12 @@ pub(super) fn page(
         muted(body, &place.status());
     }
     paragraph(body, ABOUT[usize::from(place.kind.min(6))]);
+    if let Some([all, cleared]) = facts.near {
+        paragraph(
+            body,
+            &format!("One of the {all} camps and lairs that trouble your village; {cleared} of them cleared now. Clear them all at one time and the raiders are broken."),
+        );
+    }
     if place.kind == 6 || (place.kind == 2 && place.done) {
         holding(body, facts);
     }

@@ -387,6 +387,8 @@ pub(crate) enum Matter {
 pub(crate) struct Hello {
     pub v: u32,
     pub name: String,
+    /// Nobody sits there: a computer lord of another player's game.
+    pub computer: bool,
     pub seed: u64,
     pub rules: String,
     pub life: u64,

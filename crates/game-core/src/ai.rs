@@ -6,7 +6,7 @@
 //! its own seeded stream, the village's real numbers and the few numbers the page tells it about its target.
 use crate::catalog::*;
 use crate::march::{S_ARRIVED, S_BLOCKED, S_IDLE};
-use crate::{terrain, wilds, realm};
+use crate::{battle, terrain, wilds, realm};
 use crate::military::*;
 use crate::{Rng, World, DAY, JK_ENVOY, TREATY_TRADE, TREATY_PEACE, TREATY_ALLIANCE, CH_TRIBUTE, CH_SUMMONS, CH_AID, CH_PROGRESS, CH_COMMUTATION, CH_REVOLT};
 use wasm_bindgen::prelude::*;
@@ -196,8 +196,11 @@ impl Ai {
     pub fn step(&mut self, w: &mut World) -> Vec<i32> {
         let mut out = vec![];
         self.army_step(w, &mut out);
-        if w.tick % PLAN_EVERY != self.tag as u64 % PLAN_EVERY || w.battle.is_some() { return out; }
+        if w.tick % PLAN_EVERY != self.tag as u64 % PLAN_EVERY { return out; }
+        if w.battle.is_some() { Self::buy_off(w); return out; }
         self.shop(w);
+        self.mend(w);
+        Self::hands(w);
         self.build(w);
         self.military(w);
         self.diplomacy(w);
@@ -220,7 +223,7 @@ impl Ai {
 
     // ------------------------------------------------------------------------------------------------ building
     /// The kinds the village needs, most needed first (the layout then says where).
-    fn wants(&self, w: &World) -> Vec<u8> {
+    pub(crate) fn wants(&self, w: &World) -> Vec<u8> {
         let day = w.tick / DAY; let pop = w.population; let cap = w.capacity();
         let (houses, farms) = (count(w, HOUSE), count(w, FARM));
         let heads = (pop + Self::force(w)) as i64; let stock = food_stock(w);
@@ -239,12 +242,13 @@ impl Ai {
         want(hungry && farms < pop / 6 + 2, FARM);
         want(cap < pop + 6 + pop / 5 && cap < max_pop + 10 && fed, HOUSE);
         want(barracks_ok && day >= 3 && n(TOWER) < 2 + (day as u32) / 3, TOWER);   // bandits come about once a week: the walls and towers matter more than comfort
-        want(farms < pop / 12 + 2, FARM);
+        want(w.unburied > 0 && w.grave_plots() < w.graves_used + w.unburied, GRAVEYARD);   // (the dead lie in the open once the graves are full: sickness and gloom)
+        want(farms < pop / 9 + 2, FARM);
         want(pop >= 14 && n(SAWMILL_KIND) < 1 + pop / 40 + (w.stock[PL as usize] < 30) as u32, SAWMILL_KIND);
         want((n(WOODCUTTER_K) < 1 + pop / 50 || w.stock[W as usize] < 80) && n(WOODCUTTER_K) < 4, WOODCUTTER_K);
         want(pop >= 12 && n(QUARRY) < 1, QUARRY);
         want(pop >= 15 && n(WELL) < 1, WELL);
-        want(pop >= 20 && n(STOREHOUSE) < 1 + pop / 60, STOREHOUSE);
+        want(pop >= 20 && n(STOREHOUSE) < 1 + pop / 45, STOREHOUSE);
         want(pop >= 16 && n(MARKET) < 1 && w.stock[PL as usize] >= 20, MARKET);
         want(pop >= 28 && n(CHAPEL) < 1, CHAPEL);
         want(barracks_ok && pop >= 30 && day >= 8 && n(LIBRARY) < 1, LIBRARY);   // the armoury's studies are made there
@@ -325,6 +329,53 @@ impl Ai {
         false
     }
 
+    /// When the bread runs out every hand goes to the fields (and to the woods while there is little wood): the workshops, the quarries and the drill-masters wait until there is food for
+    /// some days again. Hands shared out over every workshop is how a hungry village starves.
+    fn hands(w: &mut World) {
+        let heads = (w.population + Self::force(w)) as i64; let food = food_stock(w);
+        let (lean, fed) = (food < heads * 3, food >= heads * 5);
+        let wood = w.stock[W as usize] < 60 + 2 * w.winter_need().max(0);
+        for i in 0..w.buildings.len() {
+            let b = &w.buildings[i];
+            if DEFS[b.kind as usize].jobs == 0 || matches!(b.kind, FARM | GRAVEYARD | HOSPITAL) { continue; }
+            let needed = crate::staffed_first(b.kind) && (b.kind != WOODCUTTER_K || wood);
+            if lean && !needed && b.target != 0 { w.set_workers(i as u32, 0); }
+            else if (fed || needed) && b.target == 0 { w.set_workers(i as u32, -1); }
+        }
+    }
+
+    /// Pay raiders to turn back when they are far too many for the soldiers at home and there is gold enough left for bread. The price rises each time (see bribe.rs), so it is no way of life.
+    fn buy_off(w: &mut World) {
+        let price = w.bribe_price();
+        if price < 0 || w.stock[GD as usize] < price + 150 { return; }
+        let Some(b) = &w.battle else { return };
+        let count = |side: u8| b.units.iter().filter(|u| u.side == side && u.alive && u.kind != MILITIA).map(|u| u.men()).sum::<u32>();
+        if count(1) > count(0) + count(0) / 2 + 4 { w.bribe(); }
+    }
+
+    /// Mend what a raid or a fire left, as a player would by hand: the hall before anything, then what feeds, houses and warms people, then the rest, the worst first. Ruins are
+    /// raised again only with the homes and farms standing whole. One thing a look, and never the last of the firewood.
+    pub(crate) fn mend(&mut self, w: &mut World) {
+        let firewood = if w.season() >= 2 { 2 * w.winter_need().max(0) } else { 0 };
+        let spare = |w: &World, cost: &[Amount]| w.can_afford(cost) && cost.iter().all(|&(r, n)| r != W || w.stock[W as usize] - n >= firewood);
+        let mut hurt: Vec<((bool, u8, u32), usize)> = w.buildings.iter().enumerate()
+            .filter(|(_, b)| b.burning <= 0.0 && b.hp < 0.8 * battle::max_hp(b.kind, b.tier))
+            .map(|(i, b)| ((b.kind != TOWN_HALL, World::recovery_priority(b.kind), (b.hp / battle::max_hp(b.kind, b.tier) * 100.0) as u32), i)).collect();
+        hurt.sort();
+        for &(_, i) in hurt.iter().take(8) {
+            let b = &w.buildings[i];
+            let cost = World::repair_cost_frac(b.kind, b.tier, 1.0 - b.hp / battle::max_hp(b.kind, b.tier));
+            if spare(w, &cost) && w.repair(i as u32) == 0 { return; }
+        }
+        if hurt.first().is_some_and(|((_, supplies, _), _)| *supplies == 0) { return; }
+        let mut ruins: Vec<(u8, usize)> = w.ruins.iter().enumerate().map(|(i, r)| (World::recovery_priority(r[3] as u8), i)).collect();
+        ruins.sort();
+        for &(_, i) in &ruins {   // (many cannot be raised again, something else stands there now: `rebuild` refuses those)
+            let r = w.ruins[i];
+            if spare(w, &World::rebuild_cost(r[3] as u8, r[4] as u8)) && w.rebuild(i as u32) == 0 { return; }
+        }
+    }
+
     /// Upgrade something when there is plenty to spare. Returns whether one was done.
     fn upgrades(&mut self, w: &mut World) -> bool {
         self.next_up = w.tick + 15;
@@ -366,7 +417,8 @@ impl Ai {
     fn shop(&mut self, w: &mut World) {
         if count(w, MARKET) == 0 || w.tick % (DAY / 8) >= PLAN_EVERY { return; }
         let gold = w.stock[GD as usize];
-        if w.stock[ST as usize] < 70 && gold >= 120 { w.buy(ST, 20); }
+        if food_stock(w) < 5 * (w.population + Self::force(w)) as i64 && gold >= 60 { w.buy(GR, 40); }   // (bread before anything: a hungry village cannot work its fields either)
+        else if w.stock[ST as usize] < 70 && gold >= 120 { w.buy(ST, 20); }
         else if w.stock[PL as usize] < 40 && gold >= 120 { w.buy(PL, 20); }
         else if w.stock[TL as usize] < 4 && gold >= 90 && count(w, BARRACKS) > 0 { w.buy(TL, 1); }
     }
@@ -391,7 +443,7 @@ impl Ai {
         if w.tick < self.next_train { return; }
         self.next_train = w.tick + 12;
         let have = Self::force(w);
-        let want = (6 + 2 * day as u32 + pop / 6 + self.aggr * 2).min(pop / 2).min(200);
+        let want = (6 + 2 * day as u32 + pop / 6 + self.aggr * 2).min(pop / 3).min(200);   // (one soldier for three at work: more leaves the fields and the woods without hands)
         let heads = (pop + have) as i64;
         if w.queue.iter().sum::<u32>() >= 4 { return; }
         if have >= want || food_stock(w) < heads * 2 { return; }

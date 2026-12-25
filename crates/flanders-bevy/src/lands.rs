@@ -8,11 +8,19 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 
 use super::*;
 use crate::terrain::land::{self, Land, LandChanges, Owner};
+use crate::{
+    building_lod::{LighterFarOff, Unseen, kept},
+    mesh_memory::weight,
+};
 
 /// Past this the haze hides a place altogether (its share of the light is under a hundredth).
 const SIGHT: f32 = 1350.0;
-const BUILDINGS_A_FRAME: usize = 24;
-const MESHES_A_FRAME: usize = 12;
+/// For all villages together. Each building is some twenty parts, and putting up hundreds at once made the game stutter.
+const BUILDINGS_A_FRAME: usize = 5;
+/// How much of the roads and the land goes to the graphics card in a frame, in bytes. More made the game stutter.
+const BYTES_A_FRAME: usize = 2 * 1024 * 1024;
+/// What a part of a wall counts for: it goes there later, and only in the shape that is seen (building_lod.rs).
+const WALL: usize = BYTES_A_FRAME / 12;
 /// How often a place is looked at for new buildings, and for new land and walls, in seconds.
 const LOOK: f64 = 1.0;
 const SURVEY: f64 = 2.5;
@@ -263,6 +271,7 @@ fn raise(
         Res<crate::roadside::RoadsideArt>,
         ResMut<crate::roadside::Roadside>,
     ),
+    unseen: Query<(), With<Unseen>>,
 ) {
     if !art.ready() {
         return;
@@ -274,6 +283,7 @@ fn raise(
     let Some(ground) = grounds.iter().next() else {
         return;
     };
+    let mut room = BYTES_A_FRAME;
     for (index, group) in lands.groups.iter_mut().enumerate() {
         let Some(next) = &mut group.arriving else {
             continue;
@@ -312,7 +322,6 @@ fn raise(
                 }
             }
         }
-        let mut room = MESHES_A_FRAME;
         while room > 0
             && let Some(cell) = next.land.cells.pop()
         {
@@ -320,7 +329,7 @@ fn raise(
             if group.cells.get(&key).is_some_and(|(stamp, _)| *stamp == cell.stamp) {
                 continue;
             }
-            room = room.saturating_sub(cell.size());
+            room = room.saturating_sub(cell.weight());
             changes.add_cell(&cell);
             let stamp = cell.stamp;
             let entity = cell.spawn(&mut commands, &mut meshes, &ground.0, water.material_ref());
@@ -335,14 +344,15 @@ fn raise(
             while let Some(walls::WallPart { style, tile: next, at, mesh }) =
                 made.walls.pop_if(|part| room > 0 || tile == Some(part.tile))
             {
-                room = room.saturating_sub(1);
+                room = room.saturating_sub(WALL);
                 tile = Some(next);
                 let part = commands
                     .spawn((
-                        Mesh3d(meshes.add(mesh)),
+                        Mesh3d(meshes.add(kept(mesh))),
                         MeshMaterial3d(walls.masonry(style)),
                         Transform::from_xyz(at.x, 0.0, at.y),
-                        crate::building_lod::LighterFarOff(next),
+                        LighterFarOff(next),
+                        Unseen,
                         ChildOf(place.root),
                     ))
                     .id();
@@ -351,7 +361,7 @@ fn raise(
             while room > 0
                 && let Some(mesh) = made.roads.pop()
             {
-                room -= 1;
+                room = room.saturating_sub(weight(&mesh));
                 let part = commands
                     .spawn((
                         Mesh3d(meshes.add(mesh)),
@@ -366,7 +376,7 @@ fn raise(
             while room > 0
                 && let Some(mesh) = made.furniture.meshes.pop()
             {
-                room -= 1;
+                room = room.saturating_sub(weight(&mesh.0));
                 if let Some(part) = art.show(mesh, &mut commands, &mut meshes) {
                     commands.entity(part).insert(ChildOf(place.root));
                     place.rising.push(part);
@@ -374,7 +384,8 @@ fn raise(
             }
             waiting |= !made.walls.is_empty()
                 || !made.roads.is_empty()
-                || !made.furniture.meshes.is_empty();
+                || !made.furniture.meshes.is_empty()
+                || place.rising.iter().any(|part| unseen.contains(*part));
         }
         if waiting {
             continue;
@@ -443,6 +454,7 @@ fn raise_buildings(
         || native.as_ref().is_some_and(|library| library.is_added());
     let now = time.elapsed_secs_f64();
     let mut looked = false;
+    let mut room = BUILDINGS_A_FRAME;
     for (index, group) in lands.groups.iter_mut().enumerate() {
         if group.shapes.is_empty() {
             continue;
@@ -465,11 +477,13 @@ fn raise_buildings(
                     place.stale = true;
                 }
             }
-            if !place.stale && place.raised >= place.buildings.len() {
+            let more = place.buildings.len().saturating_sub(place.raised).min(room);
+            if !place.stale && more == 0 {
                 continue;
             }
+            room -= more;
             place.stale = false;
-            place.raised = (place.raised + BUILDINGS_A_FRAME).min(place.buildings.len());
+            place.raised = (place.raised + more).min(place.buildings.len());
             place.views.parent = Some(place.root);
             place.views.update(
                 place.buildings[..place.raised].iter().cloned(),

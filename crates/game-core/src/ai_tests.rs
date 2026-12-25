@@ -161,3 +161,38 @@ fn the_computer_rules_takes_up_a_focus_and_grants_charters() {
     }
     assert!(events > 0 && focused > 0, "the computers took up a focus ({events} times)");
 }
+
+/// A computer village mends its hall after a raid, raises ruins again, and buries its dead in a graveyard of its own.
+#[test]
+fn the_computer_mends_what_a_raid_left() {
+    let (mut w, mut ai) = play(424242, 2, 12);
+    w.battle = None; w.raid_warning_ticks = 0;
+    w.stock = [600; N_RES];
+    let hall = battle::max_hp(TOWN_HALL, w.buildings[0].tier);
+    w.buildings[0].hp = hall * 0.1;
+    let house = w.buildings.iter().position(|b| b.kind == HOUSE).unwrap();
+    let homes = |w: &World| w.buildings.iter().filter(|b| b.kind == HOUSE).count();
+    let before = homes(&w); w.ruins.clear(); w.ruin_extra.clear();
+    w.buildings[house].hp = 0.0; w.collect_destroyed();
+    assert_eq!((homes(&w), w.ruins.len()), (before - 1, 1));
+    w.unburied = w.grave_plots() + 5;
+    ai.mend(&mut w);
+    assert!(w.buildings[0].hp > hall * 0.9, "the hall comes first");
+    for _ in 0..3 { ai.mend(&mut w); }
+    assert_eq!((homes(&w), w.ruins.len()), (before, 0), "the house stands again");
+    assert!(ai.wants(&w).contains(&GRAVEYARD));
+}
+
+/// Raiders far too strong for the soldiers at home are paid to turn back, but not with the money for bread.
+#[test]
+fn the_computer_buys_off_raiders_it_cannot_beat() {
+    let run = |gold: i32| {
+        let (mut w, mut ai) = play(424242, 2, 3);
+        w.battle = None; w.army = [0; NK]; w.stock[GD as usize] = gold;
+        assert!(w.begin_battle([12, 6, 2, 0, 0, 0], 1.0, 0));
+        for _ in 0..10 { w.tick += 1; ai.step(&mut w); }
+        w.battle.as_ref().unwrap().bought
+    };
+    assert!(run(2000));
+    assert!(!run(150));
+}
