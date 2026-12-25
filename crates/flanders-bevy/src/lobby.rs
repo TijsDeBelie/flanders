@@ -84,7 +84,9 @@ pub(crate) fn enter(
                 Notice::Online { id, relayed } => online = Some((id, relayed)),
                 Notice::Error(error) => {
                     bevy::log::warn!("Network: {error}");
-                    trouble = Some(error);
+                    if trouble.as_deref() != Some(crate::net::CLOCKS) {
+                        trouble = Some(error);
+                    }
                 }
                 Notice::Neighbour { up: true, .. } => said = None,
                 Notice::Invite(code) => own = Some(code),
@@ -109,6 +111,7 @@ pub(crate) fn enter(
         }
         if met.is_none() && started.elapsed() > patience.meet {
             return Err(match (&online, trouble) {
+                (_, Some(error)) if error == crate::net::CLOCKS => error,
                 (None, Some(error)) => format!("The network could not be reached. {error}"),
                 (Some((_, false)), _) => "Nobody answered, and no relay could be reached. Check your internet connection and firewall, and try again.".into(),
                 _ => "Nobody answered. Your friend must be in the room while you join: ask them to open it, to update their game, and to send a new invite.".into(),

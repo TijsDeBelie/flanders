@@ -404,7 +404,7 @@ struct Reading {
 impl EarlyModels {
     fn load(&mut self, server: &AssetServer, path: &'static str) {
         // Nothing goes to the graphics card by itself: the textures do once they have their mipmaps, and the meshes a
-        // few at a time (see `preload`).
+        // few at a time (see `preload`), or once they are shown (see `mesh_memory`).
         let handle: Handle<Gltf> = server
             .load_builder()
             .with_settings(|settings: &mut GltfLoaderSettings| {
@@ -565,7 +565,7 @@ fn preload(
                     && let Some(file) = files.get(&handle)
                 {
                     state.begun = true;
-                    state.textures = crate::building_textures::prepare_beside(file, &materials, &mut images);
+                    state.textures = crate::building_textures::prepare_beside(file, &materials, &mut images, u32::MAX);
                 }
                 // Few at a time: each goes to the graphics card in the same frame.
                 let mut taken = 0;
@@ -582,7 +582,9 @@ fn preload(
                 });
                 if state.begun && state.textures.is_empty() && !state.collected {
                     state.collected = true;
-                    if let Some(file) = files.get(&handle) {
+                    if state.path != scene::NATIVE_BUILDINGS
+                        && let Some(file) = files.get(&handle)
+                    {
                         let parts = file.meshes.iter().filter_map(|mesh| parts.get(mesh));
                         state.meshes = parts.flat_map(|mesh| &mesh.primitives).map(|part| part.mesh.clone()).collect();
                     }
@@ -614,9 +616,7 @@ fn preload(
     early.loading.retain(|state| !state.over);
 }
 
-/// How much of the models goes to the graphics card in one frame. The detailed buildings are 600 MB in ten thousand
-/// parts, and all of it at once is a picture that stands still for a second. (Bevy's own limit on uploads loses a
-/// texture that is touched again while it waits, and then there is no ground.)
+/// How much of the models goes to the graphics card in one frame: all of it at once is a picture that stands still.
 const MESH_BYTES: usize = 24 << 20;
 const MESHES: usize = 400;
 
@@ -631,6 +631,7 @@ fn measure(
     native: Option<Res<scene::PendingNativeBuildings>>,
     forest: Option<Res<crate::forest::PendingForest>>,
     ships: Option<Res<crate::ships::PendingShips>>,
+    room: Option<Res<crate::mesh_memory::MeshRoom>>,
 ) {
     if !matches!(opening.stage, Stage::Loading | Stage::Raising) {
         return;
@@ -657,7 +658,7 @@ fn measure(
     let painted = if unknown { 0.0 } else { photos.fraction_prepared(textures) };
     let standing = raised && models.is_none() && native.is_none() && forest.is_none() && ships.is_none();
     let shaders = opening.shaders;
-    let calm = standing && painted >= 1.0 && shaders == 0;
+    let calm = standing && painted >= 1.0 && shaders == 0 && room.is_none_or(|room| !room.behind);
     opening.calm = if calm { opening.calm + 1 } else { 0 };
     let last = if standing { 1.0 - (shaders as f32 / 60.0).min(1.0) * 0.8 } else { 0.0 };
     let made = 0.26 * village + 0.14 * read + 0.36 * painted + 0.24 * last;

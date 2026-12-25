@@ -32,6 +32,11 @@ impl Ledger {
         let ncat = nk + EXTRAS.len();
         Ledger { nk, ncat, gain: vec![0; WIN * ncat * N_RES], loss: vec![0; WIN * ncat * N_RES], stamp: [0; WIN], ticks: [0; WIN], last: None, start: [0; N_RES], noted: [0; N_RES], slot: 0 }
     }
+    /// Whether its tables have the size its numbers say (a damaged save may have others).
+    pub fn sound(&self, nk: usize) -> bool {
+        let size = WIN * (nk + EXTRAS.len()) * N_RES;
+        self.nk != nk || (self.ncat == nk + EXTRAS.len() && self.gain.len() == size && self.loss.len() == size && self.slot < WIN)
+    }
     pub fn extra(&self, e: usize) -> usize { self.nk + e }
     pub fn ensure_kinds(&mut self, nk: usize) {
         if self.nk != nk { *self = Self::new(nk); }

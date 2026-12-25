@@ -213,9 +213,10 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let coverage = smoothstep(0.01, 0.09, depth);
     let water_depth = depth * select(2.4, 1.0, sea);
     let shallow = exp(-water_depth * 0.62);
-    let deep = vec3(0.055, 0.215, 0.33);
-    let middle = vec3(0.10, 0.36, 0.46);
-    let shore = vec3(0.34, 0.66, 0.66);
+    // Rivers carry the brown and green of the land; the sea is a colder grey-blue.
+    let deep = select(vec3(0.030, 0.088, 0.092), vec3(0.028, 0.105, 0.150), sea);
+    let middle = select(vec3(0.060, 0.140, 0.130), vec3(0.050, 0.165, 0.200), sea);
+    let shore = select(vec3(0.150, 0.210, 0.160), vec3(0.170, 0.300, 0.290), sea);
     var color = mix(mix(deep, middle, 1.0 - smoothstep(1.2, 5.0, water_depth)), shore, shallow * 0.85);
     let coast_uv = world * select(0.11, 0.09, sea) + flow * 0.7;
     let coast = textureSample(ripples, ripple_sampler, coast_uv).g;
@@ -225,13 +226,15 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let bank_distance = abs(textureSample(shore_distance, shore_sampler, shore_uv).r - 0.5) * 12.0;
     if !sea {
         let bank = 1.0 - smoothstep(0.02, 0.22, depth + (coast - 0.5) * 0.12);
-        color = mix(color, vec3(0.62, 0.74, 0.70), bank * 0.45);
+        color = mix(color, vec3(0.30, 0.34, 0.27), bank * 0.4);
     }
     let toward_view = normalize(view.world_position - pos.xyz);
     let reflection = pow(1.0 - clamp(toward_view.y, 0.0, 1.0), 4.0);
     let traced_reflections = map_origin.z > 0.5;
-    if !traced_reflections {
-        color = mix(color, vec3(0.6, 0.72, 0.84), reflection * 0.45);
+    // Only Ultra has a real sky that lights the water; elsewhere its colour is painted.
+    let clear_water = traced_reflections && map_origin.w >= 3.0;
+    if !clear_water {
+        color = mix(color, vec3(0.42, 0.54, 0.64), reflection * 0.45);
     }
     var alpha = mix(0.985, 0.42, shallow) * smoothstep(0.0, 0.1, depth + 0.05);
     if map_origin.w > 0.5 {
@@ -240,7 +243,9 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         let edge = 1.0 - smoothstep(0.04, select(0.26, 0.5, sea), edge_distance + (coast - 0.5) * 0.24 + ripple);
         let flecks = smoothstep(0.78, 0.96, crest) * (1.0 - smoothstep(0.4, 2.2, depth)) * 0.35;
         let wake = select(0.0, wake_foam(pos.xz, time), map_origin.w >= 2.0);
-        let foam = clamp(edge * smoothstep(0.35, 0.7, coast + 0.25) + flecks + wake, 0.0, 1.0);
+        // Still banks have a broken line of foam, the sea a full one.
+        let broken = select(smoothstep(0.55, 0.85, coast + 0.1) * 0.45, smoothstep(0.35, 0.7, coast + 0.25), sea);
+        let foam = clamp(edge * broken + flecks * select(0.5, 1.0, sea) + wake, 0.0, 1.0);
         color = mix(color, vec3(0.93, 0.97, 0.98), foam * 0.54 * coverage);
         alpha = min(alpha + foam * 0.7, 1.0);
     }
@@ -265,9 +270,12 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         let hit = traced(pos.xyz + bent * 0.02, ray, length(view.world_position - pos.xyz));
         let facing = clamp(dot(bent, toward_view), 0.0, 1.0);
         let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-        let transmitted = refracted(vertex.position, slope, depth);
+        var transmitted = vec4(0.0);
+        if clear_water {
+            transmitted = refracted(vertex.position, slope, depth);
+        }
         var bed = transmitted.rgb * vec3(0.72, 0.88, 0.91);
-        if map_origin.w >= 3.0 {
+        if clear_water {
             let caustic = pow(max(1.0 - abs(wave_a.x - wave_b.y) * 9.0, 0.0), 3.0);
             bed *= 1.0 + 0.45 * caustic * (1.0 - rain);
         }

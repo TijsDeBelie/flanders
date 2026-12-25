@@ -2,7 +2,7 @@ use avian3d::prelude::*;
 use bevy::{app::AnimationSystems, prelude::*, transform::TransformSystems};
 
 use crate::{
-    character_art::{Actor, CharacterArt, Person},
+    character_art::{Actor, CharacterArt, Fabric, Person, Posture},
     figure::Parts,
     graphics::Quality,
     physics_motion::{Debris, dynamic},
@@ -24,8 +24,6 @@ pub(crate) fn register(app: &mut App) {
 struct Corpse {
     born: f32,
     resting: Transform,
-    rig: Entity,
-    fall_played: bool,
     skeleton: Vec<DrivenBone>,
     bodies: Vec<Entity>,
     joints: Vec<Entity>,
@@ -36,6 +34,23 @@ struct DrivenBone {
     parent: Option<usize>,
     local: Transform,
     driver: Option<(Entity, Transform)>,
+}
+
+/// Somebody who falls on their back: arms and legs lie as they fell.
+fn limp() -> Posture {
+    let turn = |forward: f32, aside: f32| Quat::from_euler(EulerRot::YXZ, 0.0, -forward, aside);
+    let legs = [(0.10, 0.24), (-0.02, 0.06)];
+    Posture {
+        pelvis: Quat::IDENTITY,
+        torso: Quat::from_rotation_y(0.12),
+        head: Quat::from_rotation_y(0.55),
+        thigh: [turn(legs[0].0, 0.16), turn(legs[1].0, -0.10)],
+        shin: legs.map(|(_, knee)| Quat::from_rotation_x(knee)),
+        arm: [turn(-0.05, 0.75), turn(0.02, -1.15)],
+        fore: [turn(0.25, 0.35), turn(0.15, -0.5)],
+        legs,
+        hop: 0.0,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -105,13 +120,17 @@ fn casualties(
             &mut commands,
             entity,
             usize::from(distance > 38.0_f32.powi(2)),
+            Some(&limp()),
         );
+        if let Some(linen) = person.linen(&actor, dead.look.dress)
+            && let Some(&(piece, _)) = actor.parts.iter().find(|(_, fabric)| *fabric == Fabric::Linen)
+        {
+            commands.entity(piece).insert(Mesh3d(linen));
+        }
         parts.dress_body(&mut commands, &mut materials, &actor, &dead.look);
         let mut corpse = Corpse {
             born: now,
             resting: standing,
-            rig: actor.root,
-            fall_played: false,
             skeleton: Vec::new(),
             bodies: Vec::new(),
             joints: Vec::new(),
@@ -211,23 +230,13 @@ fn physics_rig(
 
 fn pose_corpses(
     mut commands: Commands,
-    art: Res<CharacterArt>,
     time: Res<crate::simclock::SimClock>,
     mut corpses: Query<(&mut Corpse, &mut Transform), Without<Debris>>,
-    mut players: Query<&mut AnimationPlayer>,
     bodies: Query<(&Transform, Has<RigidBody>), With<Debris>>,
     mut bones: Query<&mut Transform, (Without<Corpse>, Without<Debris>)>,
 ) {
     for (mut corpse, mut root) in &mut corpses {
         if corpse.bodies.is_empty() {
-            if !corpse.fall_played {
-                if let (Some(person), Ok(mut player)) =
-                    (art.person.as_ref(), players.get_mut(corpse.rig))
-                {
-                    person.play_death(&mut player);
-                    corpse.fall_played = true;
-                }
-            }
             let fall = (time.elapsed_secs() - corpse.born).clamp(0.0, 0.79) / 0.79;
             root.rotation = corpse.resting.rotation * Quat::from_rotation_x(-1.57 * fall * fall);
             root.translation.y = corpse.resting.translation.y + fall * 0.18;

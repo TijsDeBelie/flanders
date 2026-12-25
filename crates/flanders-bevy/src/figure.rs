@@ -23,13 +23,14 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 
 use crate::{
     building_textures::{Kind, mipmapped_at},
     character_art::{self, Actor, CharacterArt, Fabric, MotionMaterial},
     graphics::Quality,
-    pbr_textures::{AssetDirectory, mean_linear, recolour},
+    pbr_textures::{AssetDirectory, undye},
     scene::Graphics,
 };
 
@@ -83,10 +84,6 @@ pub(crate) mod tool {
         matches!(tool, BUCKET | SACK | LOG | BASKET)
     }
 }
-
-const TOOL_ROT: [f32; 14] = [
-    0.0, -0.2, -0.2, -0.3, -0.1, -0.15, 0.0, -0.9, -0.1, -0.2, 0.0, -0.3, 0.0, 0.0,
-];
 
 /// What each hat is made of (straw, hood, feathered cap, helmet, kettle hat, great helm, coif,
 /// skullcap).
@@ -230,6 +227,8 @@ pub(crate) const PHOTO_SETS: [&str; 4] = [
     "figure-iron",
 ];
 
+const PHOTO_MAPS: [&str; 3] = ["albedo", "normal", "arm"];
+
 /// The average brightness (linear) the textures are brought to; the colours are raised by as
 /// much, so a textured part keeps its colour on average.
 const MEAN: f32 = 0.6;
@@ -238,8 +237,13 @@ const MEAN: f32 = 0.6;
 struct FigureTextures {
     /// A small woven texture for the clothes on Low and Medium.
     weave: Option<Handle<Image>>,
-    /// The photo sets as loaded (albedo, normal, arm), if they are on disk.
+    /// Whether the photo sets (albedo, normal, arm) are on disk.
+    found: bool,
+    /// The photos on their way from the disk: read once a preset wants them, and let go of once they have its size
+    /// (all twelve are 190 MB).
     sources: Option<Vec<[Handle<Image>; 3]>>,
+    /// The photos being brought to a size on another thread.
+    making: Option<(u32, Task<Option<Vec<[Image; 3]>>>)>,
     /// The processed photo sets by edge length.
     ready: HashMap<u32, Vec<[Handle<Image>; 3]>>,
     /// What the materials use now: the edge length of the photo sets, or none for the weave.
@@ -247,7 +251,6 @@ struct FigureTextures {
 }
 
 fn load_photos(
-    server: Res<AssetServer>,
     directory: Option<Res<AssetDirectory>>,
     graphics: Res<Graphics>,
     mut textures: ResMut<FigureTextures>,
@@ -258,9 +261,8 @@ fn load_photos(
     if graphics.software {
         return;
     }
-    let maps = ["albedo", "normal", "arm"];
     let found = PHOTO_SETS.iter().all(|set| {
-        maps.iter().all(|map| {
+        PHOTO_MAPS.iter().all(|map| {
             directory
                 .0
                 .join("textures")
@@ -269,26 +271,47 @@ fn load_photos(
                 .is_file()
         })
     });
-    if !found {
-        return;
-    }
-    textures.sources = Some(
-        PHOTO_SETS
-            .iter()
-            .map(|set| {
-                maps.map(|map| {
-                    let srgb = map == "albedo";
-                    server
-                        .load_builder()
-                        .with_settings(move |settings: &mut ImageLoaderSettings| {
-                            settings.is_srgb = srgb;
-                            settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
-                        })
-                        .load(format!("textures/{set}/{map}.jpg"))
-                })
+    textures.found = found;
+}
+
+fn read_photos(server: &AssetServer) -> Vec<[Handle<Image>; 3]> {
+    PHOTO_SETS
+        .iter()
+        .map(|set| {
+            PHOTO_MAPS.map(|map| {
+                let srgb = map == "albedo";
+                server
+                    .load_builder()
+                    .with_settings(move |settings: &mut ImageLoaderSettings| {
+                        settings.is_srgb = srgb;
+                        settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                    })
+                    .load(format!("textures/{set}/{map}.jpg"))
             })
-            .collect(),
-    );
+        })
+        .collect()
+}
+
+/// Brings the photos to `size`, with their colours at the same average.
+fn sized_photos(photos: Vec<[Image; 3]>, size: u32) -> Option<Vec<[Image; 3]>> {
+    photos
+        .into_iter()
+        .map(|[mut albedo, mut normal, mut arm]| {
+            undye(&mut albedo, MEAN);
+            for (image, kind) in [
+                (&mut albedo, Kind::Colour),
+                (&mut normal, Kind::Normal),
+                (&mut arm, Kind::Data),
+            ] {
+                if !mipmapped_at(image, kind, size) {
+                    return None;
+                }
+                repeating(image);
+                image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            }
+            Some([albedo, normal, arm])
+        })
+        .collect()
 }
 
 fn repeating(image: &mut Image) {
@@ -411,6 +434,7 @@ fn material(hex: u32, surface: Surface, textures: &InUse) -> StandardMaterial {
 fn texture_figures(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    server: Res<AssetServer>,
     mut textures: ResMut<FigureTextures>,
     parts: Option<ResMut<Parts>>,
     mut images: ResMut<Assets<Image>>,
@@ -418,44 +442,35 @@ fn texture_figures(
 ) {
     let Some(mut parts) = parts else { return };
     let size = photo_size(*quality, &graphics);
-    if let (Some(size), Some(sources)) = (size, textures.sources.clone())
+    if let Some(size) = size
+        && textures.found
         && !textures.ready.contains_key(&size)
     {
-        let loaded: Option<Vec<[Image; 3]>> = sources
-            .iter()
-            .map(|set| {
-                Some([
-                    images.get(&set[0])?.clone(),
-                    images.get(&set[1])?.clone(),
-                    images.get(&set[2])?.clone(),
-                ])
-            })
-            .collect();
-        if let Some(loaded) = loaded {
-            let mut processed = Vec::new();
-            for [mut albedo, mut normal, mut arm] in loaded {
-                if let Some(mean) = mean_linear(&albedo) {
-                    recolour(&mut albedo, Vec3::splat(MEAN) / mean.max(Vec3::splat(1e-4)));
-                }
-                let mut ok = true;
-                for (image, kind) in [
-                    (&mut albedo, Kind::Colour),
-                    (&mut normal, Kind::Normal),
-                    (&mut arm, Kind::Data),
-                ] {
-                    ok &= mipmapped_at(image, kind, size);
-                    repeating(image);
-                    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                }
-                if !ok {
+        let textures = &mut *textures;
+        if let Some((size, task)) = &mut textures.making {
+            if let Some(made) = block_on(poll_once(task)) {
+                if let Some(made) = made {
+                    info!("Prepared the figures' photo textures at {size} pixels");
+                    let made = made.into_iter().map(|set| set.map(|image| images.add(image))).collect();
+                    textures.ready.insert(*size, made);
+                } else {
                     warn!("Could not prepare the figures' photo textures");
-                    textures.sources = None;
-                    return;
+                    textures.found = false;
                 }
-                processed.push([images.add(albedo), images.add(normal), images.add(arm)]);
+                textures.making = None;
             }
-            info!("Prepared the figures' photo textures at {size} pixels");
-            textures.ready.insert(size, processed);
+        } else if let Some(sources) = &textures.sources {
+            let failed = |photo: &Handle<Image>| matches!(server.load_state(photo), bevy::asset::LoadState::Failed(_));
+            if sources.iter().flatten().any(failed) {
+                textures.found = false;
+                textures.sources = None;
+            } else if sources.iter().flatten().all(|photo| images.contains(photo)) {
+                let photos = sources.iter().map(|set| set.each_ref().map(|photo| images.remove(photo).unwrap_or_default())).collect();
+                textures.sources = None;
+                textures.making = Some((size, AsyncComputeTaskPool::get().spawn(async move { sized_photos(photos, size) })));
+            }
+        } else {
+            textures.sources = Some(read_photos(&server));
         }
     }
     let using = size.filter(|s| textures.ready.contains_key(s));
@@ -639,6 +654,38 @@ fn joint(x: f32, y: f32, z: f32, rx: f32, ry: f32, rz: f32) -> Transform {
     Transform::from_xyz(x, y, z).with_rotation(Quat::from_euler(EulerRot::YXZ, ry, rx, rz))
 }
 
+/// The bones of an arm of the model from the shoulder, which is this far from the middle of the back:
+/// to the elbow and on to the middle of the closed hand. They are those of the left arm.
+const SHOULDER: Vec3 = Vec3::new(0.203, 0.367, -0.056);
+const UPPER: Vec3 = Vec3::new(0.050, -0.235, -0.007);
+
+fn arm_bones(side: usize) -> [Vec3; 3] {
+    let mirror = Vec3::new(if side == 0 { 1.0 } else { -1.0 }, 1.0, 1.0);
+    [SHOULDER * mirror, UPPER * mirror, crate::clothes::HELD * mirror]
+}
+
+/// Where the hand of an arm is that is turned so, seen from the back.
+fn grip(side: usize, (upper, fore): (Quat, Quat)) -> Vec3 {
+    let [shoulder, elbow, hand] = arm_bones(side);
+    shoulder + upper * (elbow + fore * hand)
+}
+
+/// How the arm on this side is turned when its hand holds something there, or reaches out for it.
+fn grasp(side: usize, at: Vec3) -> (Quat, Quat) {
+    let [shoulder, elbow, hand] = arm_bones(side);
+    let reach = at - shoulder;
+    // the elbow bends until the hand is as far away as that: a cos + b sin = c
+    let a = elbow.y * hand.y + elbow.z * hand.z;
+    let b = elbow.y * hand.z - elbow.z * hand.y;
+    let c = (reach.length_squared() - elbow.length_squared() - hand.length_squared()) * 0.5
+        - elbow.x * hand.x;
+    let size = a.hypot(b);
+    let bend = (c / size).clamp(-0.85, 0.999).acos() + b.atan2(a);
+    let fore = Quat::from_rotation_x(-bend.clamp(0.0, 2.5));
+    let from = (elbow + fore * hand).normalize();
+    (Quat::from_rotation_arc(from, reach.normalize_or(Vec3::NEG_Y)), fore)
+}
+
 fn positive(v: f32) -> f32 {
     v.max(0.0)
 }
@@ -658,6 +705,42 @@ struct Rig {
     shield: Transform,
     horse: Transform,
     horse_legs: [Transform; 4],
+    legs: [crate::clothes::Leg; 2],
+    hop: f32,
+}
+
+/// Where the left foot is while walking, from 1 (in front) to -1 (behind): it stands still on the
+/// ground while the body goes past it, and then swings forward again.
+fn footfall(phase: f32) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let u = ((phase - FRAC_PI_2) / PI).rem_euclid(2.0);
+    if u < 1.0 {
+        1.0 - 2.0 * u
+    } else {
+        let t = u - 1.0;
+        ((12.0 - 8.0 * t) * t - 2.0) * t - 1.0
+    }
+}
+
+/// The joints of a figure, for the bodies with a skeleton (`character_art.rs`).
+pub(crate) fn posture(d: &Draw) -> character_art::Posture {
+    rig(d).posture()
+}
+
+impl Rig {
+    fn posture(&self) -> character_art::Posture {
+        character_art::Posture {
+            pelvis: self.pelvis.rotation,
+            torso: self.torso.rotation,
+            head: self.head.rotation,
+            thigh: self.thigh.map(|joint| joint.rotation),
+            shin: self.shin.map(|joint| joint.rotation),
+            arm: self.arm.map(|joint| joint.rotation),
+            fore: self.fore.map(|joint| joint.rotation),
+            legs: self.legs,
+            hop: self.hop,
+        }
+    }
 }
 
 fn rig(d: &Draw) -> Rig {
@@ -671,15 +754,17 @@ fn rig(d: &Draw) -> Rig {
         0.0
     };
     let s = if walk { phase.sin() } else { 0.0 };
-    let bob = if walk {
-        phase.sin().abs() * (0.02 + 0.014 * speed.clamp(0.0, 5.0))
-    } else {
-        0.0
-    };
+    let t = d.look.tool;
     let lean = if walk { 0.03 + 0.13 * fast } else { 0.0 }
         + if d.pose == Pose::Fight { 0.1 } else { 0.0 }
         + if d.pose == Pose::Work {
-            0.14 + 0.07 * (phase * 6.0).sin()
+            // over the ground, over a bench, or upright
+            let bow = match t {
+                tool::HOE | tool::FORK => 0.38,
+                tool::HAMMER | tool::CROSSBOW => 0.16,
+                _ => 0.24,
+            };
+            bow + 0.06 * (phase * 6.0).sin()
         } else {
             0.0
         };
@@ -752,9 +837,42 @@ fn rig(d: &Draw) -> Rig {
         )
     });
 
-    let hip = if d.pose == Pose::Sit { 0.38 } else { 0.8 };
-    let pelvis = joint(0.0, hip + bob, 0.0, 0.0, 0.0, -twist * 0.6);
-    let torso = joint(0.0, hip + bob + idle * 0.012, 0.0, lean, twist, 0.0);
+    // legs: the thigh swings at the hip, the shin folds at the knee
+    let legs = if mounted {
+        [(1.15, 1.25); 2]
+    } else if d.pose == Pose::Sit {
+        [(1.5, 0.75); 2]
+    } else if walk {
+        // half a step forward and half a step back (the gait takes such steps, `villagers.rs`)
+        let reach = ((0.55 + 0.13 * speed) * 0.5 / 0.93).min(0.72).asin();
+        let bend = (0.45 + 0.22 * speed).clamp(0.4, 1.5);
+        [phase, phase + PI].map(|step| {
+            let swing = positive((step + 0.25).cos()).powf(1.4);
+            (reach * footfall(step), bend * swing + 0.05)
+        })
+    } else if d.pose == Pose::Fight {
+        [(0.4, 0.25), (-0.28, 0.45)]
+    } else if d.pose == Pose::Work {
+        // one foot before the other, and the weight from one to the other
+        let shift = 0.05 * (phase * 6.0).sin();
+        [(0.28 + shift, 0.24 + shift), (-0.20 + shift, 0.14 - shift)]
+    } else {
+        let w = (phase * 0.35).sin() * 0.05;
+        [(w, 0.04), (-w, 0.04 + positive((phase * 0.35).sin()) * 0.06)]
+    };
+    // a runner is off the ground between two steps
+    let hop = if walk && !mounted {
+        phase.sin().abs() * 0.06 * ((speed - 2.4) / 2.4).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let hip = if mounted {
+        0.8
+    } else {
+        0.8 - crate::clothes::sink(&legs, 0.4, 0.4) + hop
+    };
+    let pelvis = joint(0.0, hip, 0.0, 0.0, 0.0, -twist * 0.6);
+    let torso = joint(0.0, hip + idle * 0.012, 0.0, lean, twist, 0.0);
     let head = joint(
         0.0,
         0.62,
@@ -772,25 +890,6 @@ fn rig(d: &Draw) -> Rig {
         0.0,
     );
 
-    // legs: the thigh swings at the hip, the shin folds at the knee
-    let knee = (0.45 + 0.22 * speed).clamp(0.4, 1.5);
-    let (fl, fr, kl, kr) = if mounted {
-        (1.15, 1.15, 1.25, 1.25)
-    } else if d.pose == Pose::Sit {
-        (FRAC_PI_2, FRAC_PI_2, FRAC_PI_2, FRAC_PI_2)
-    } else if walk {
-        (
-            stride * s,
-            -stride * s,
-            knee * positive((phase - 0.3).cos()).powf(1.4) + 0.05,
-            knee * positive(-(phase - 0.3).cos()).powf(1.4) + 0.05,
-        )
-    } else if d.pose == Pose::Fight {
-        (0.4, -0.28, 0.25, 0.45)
-    } else {
-        let w = (phase * 0.35).sin() * 0.05;
-        (w, -w, 0.04, 0.04 + positive((phase * 0.35).sin()) * 0.06)
-    };
     let spread = if mounted {
         0.25
     } else if d.pose == Pose::Fight {
@@ -799,25 +898,35 @@ fn rig(d: &Draw) -> Rig {
         0.0
     };
     let thigh = [
-        joint(0.11, 0.0, 0.0, -fl, 0.0, spread),
-        joint(-0.11, 0.0, 0.0, -fr, 0.0, -spread),
+        joint(0.11, 0.0, 0.0, -legs[0].0, 0.0, spread),
+        joint(-0.11, 0.0, 0.0, -legs[1].0, 0.0, -spread),
     ];
     let shin = [
-        joint(0.0, -0.4, 0.0, kl, 0.0, 0.0),
-        joint(0.0, -0.4, 0.0, kr, 0.0, 0.0),
+        joint(0.0, -0.4, 0.0, legs[0].1, 0.0, 0.0),
+        joint(0.0, -0.4, 0.0, legs[1].1, 0.0, 0.0),
     ];
 
     // arms swing opposite to the leg on the same side; elbows flex
-    let t = d.look.tool;
     let swing = if d.pose == Pose::Fight {
         d.swing.unwrap_or(0.0)
     } else {
         0.0
     };
+    // `r` is the right arm, which holds the tool, `l` the left
     let mut ur = stride * 0.85 * s;
     let mut ul = -stride * 0.85 * s;
     let mut er = -(0.2 + 0.1 * speed + 0.3 * positive(ur));
     let mut el = -(0.2 + 0.1 * speed + 0.3 * positive(ul));
+    let long = matches!(t, tool::SPEAR | tool::FORK | tool::STAFF | tool::HOE);
+    // how far the tool leans forward from upright, unless it just hangs from the hand
+    let mut aim = match t {
+        tool::AXE | tool::PICK | tool::HAMMER | tool::CLUB => None,
+        tool::SWORD => Some(0.32),
+        _ => Some(0.18),
+    };
+    // with both hands: where the right one is before the back, how far the tool points to the left,
+    // and how much further along it the left hand is
+    let mut both: Option<(Vec3, f32, f32)> = None;
     match d.pose {
         Pose::Idle => {
             ur = 0.04 * idle;
@@ -827,22 +936,54 @@ fn rig(d: &Draw) -> Rig {
         }
         Pose::Work => {
             let sw = (phase * 6.0).sin();
-            ur = 0.9 + 0.7 * sw;
-            er = -(0.5 + 0.9 * positive((phase * 6.0 + 1.0).sin()));
-            ul = 0.5;
-            el = -0.6;
+            match t {
+                // both hands swing it from above the head down
+                tool::AXE | tool::PICK => {
+                    let ahead = 0.36 + 0.12 * (1.0 - sw * sw) - 0.26 * positive(sw).powi(2);
+                    both = Some((Vec3::new(-0.05, 0.34 + 0.38 * sw, ahead), 0.0, -0.11));
+                    aim = Some(0.85 - 1.35 * sw);
+                }
+                // both hands push it to and fro low before the feet
+                tool::HOE | tool::FORK => {
+                    both = Some((Vec3::new(-0.15, 0.07 + 0.05 * sw, 0.14 + 0.05 * sw), 0.3, 0.24));
+                    aim = Some(if t == tool::HOE { 2.42 + 0.26 * sw } else { 1.85 - 0.35 * sw });
+                }
+                // busy with something on the bench
+                0 => {
+                    ur = 0.62 + 0.20 * sw;
+                    er = -0.72;
+                    ul = 0.62 - 0.20 * sw;
+                    el = -0.72;
+                }
+                _ => {
+                    ur = 0.9 + 0.7 * sw;
+                    er = -(0.5 + 0.9 * positive((phase * 6.0 + 1.0).sin()));
+                    ul = 0.55;
+                    el = -0.7;
+                    aim = Some(0.6 - 1.0 * sw);
+                }
+            }
         }
         Pose::Fight => {
-            if t == tool::SPEAR {
-                ur = 0.68 + 0.60 * (swing * PI).sin();
+            if long {
+                let thrust = (swing * PI).sin();
+                ur = 0.68 + 0.60 * thrust;
                 er = -0.48;
+                aim = Some(1.25 + 0.30 * thrust);
+                if d.look.shield.is_none() {
+                    // (it slides through the left hand)
+                    let at = Vec3::new(-0.17, 0.10, 0.06 + 0.22 * thrust);
+                    both = Some((at, 0.3, 0.28 - 0.20 * thrust));
+                }
             } else if swing > 0.0 {
                 let k = ((1.0 - swing) * FRAC_PI_2).sin();
-                ur = 2.4 - 2.3 * k;
+                ur = 2.4 - 1.9 * k;
                 er = -0.9 * (1.0 - k);
+                aim = Some(1.85 - 2.5 * swing);
             } else {
                 ur = 1.0 + 0.1 * (phase * 4.0).sin();
                 er = -0.9;
+                aim = Some(0.32);
             }
             ul = 0.8;
             el = -0.8;
@@ -855,77 +996,64 @@ fn rig(d: &Draw) -> Rig {
         }
         Pose::Walk => {}
     }
-    if (t == tool::SPEAR || t == tool::FORK || t == tool::STAFF) && d.pose != Pose::Fight {
+    if long && !matches!(d.pose, Pose::Fight | Pose::Work) {
         ur = 0.25;
         er = -0.9;
     }
+    // where the left hand is when it does not hold the tool itself: from the right one
+    let mut beside = None;
     if t == tool::BOW {
-        ur = 1.45;
-        ul = 1.45;
-        er = -0.1;
-        el = -0.1;
+        if matches!(d.pose, Pose::Fight | Pose::Work) {
+            // drawn: the bow before them, the other hand at the string
+            both = Some((Vec3::new(-0.05, 0.38, 0.50), 0.0, 0.0));
+            aim = Some(0.0);
+            beside = Some(Vec3::new(0.02, 0.0, -0.30));
+        } else {
+            aim = Some(0.12);
+        }
     }
     if t == tool::CROSSBOW {
         if walk {
             // shouldered on the march
             (ur, er, ul, el) = (0.5, -1.0, 0.35, -0.9);
+            aim = Some(0.25);
         } else if d.pose == Pose::Work {
             // its nose on the ground, while he turns the windlass
             (ur, er, ul, el) = (0.45, -0.5, 0.75, -0.9 - 0.25 * (phase * 9.0).sin());
+            aim = Some(2.6);
         } else {
-            // levelled
-            (ur, er, ul, el) = (1.3, -0.15, 1.25, -0.4);
+            // levelled, with its butt at the shoulder
+            both = Some((Vec3::new(-0.10, 0.28, 0.16), 0.0, 0.24));
+            aim = Some(FRAC_PI_2);
         }
     }
-    if tool::carried(t) && d.pose != Pose::Fight {
-        ur = 0.75;
-        er = -0.85;
-        ul = 0.35;
-        el = -0.5;
-    }
-    let wrist = match t {
-        tool::SPEAR => {
-            ur - er
-                + if d.pose == Pose::Fight {
-                    1.25 + 0.30 * (swing * PI).sin()
-                } else {
-                    0.18
-                }
-        }
-        tool::SWORD => {
-            ur - er
-                + if swing > 0.0 {
-                    1.85 - 2.5 * swing
-                } else {
-                    0.32
-                }
-        }
-        tool::HOE => {
-            ur - er
-                + if d.pose == Pose::Work {
-                    2.3 + 0.26 * (phase * 6.0).sin()
-                } else {
-                    0.28
-                }
-        }
-        tool::CROSSBOW => {
-            ur - er
-                + match d.pose {
-                    _ if walk => 0.25,
-                    Pose::Work => 2.6,
-                    _ => 1.57,
-                }
-        }
-        _ => {
-            TOOL_ROT[usize::from(t).min(TOOL_ROT.len() - 1)]
-                + match t {
-                    tool::AXE | tool::CLUB => -0.6,
-                    tool::FORK => -0.9,
-                    tool::BOW => -1.2,
-                    _ => 0.0,
-                }
-        }
+    let mut right = match both {
+        Some((at, ..)) => grasp(1, at),
+        None => (Quat::from_rotation_x(-ur), Quat::from_rotation_x(er)),
     };
+    let mut left = (Quat::from_rotation_x(-ul), Quat::from_rotation_x(el));
+    if tool::carried(t) && d.pose != Pose::Fight {
+        aim = Some(0.0);
+        if t == tool::BUCKET {
+            // it hangs from an arm that hardly swings
+            right = (Quat::from_rotation_x(-0.08 - 0.25 * ur), Quat::from_rotation_x(-0.12));
+        } else {
+            // before the belly, between both hands
+            let at = Vec3::new(-0.16, 0.03 + 0.012 * (phase * 2.0).sin(), 0.30);
+            right = grasp(1, at);
+            beside = Some(Vec3::X * 0.32);
+        }
+    }
+    // (the back leans too)
+    let aside = both.map_or(0.0, |both| both.1);
+    let points = Quat::from_euler(EulerRot::YXZ, aside, aim.unwrap_or(0.0) - lean, 0.0);
+    let wrist = match aim {
+        Some(_) => (right.0 * right.1).inverse() * points,
+        None => Quat::from_rotation_x(2.5),
+    };
+    if let Some(beside) = beside.or(both.map(|both| points * Vec3::Y * both.2)) {
+        left = grasp(0, grip(1, right) + beside);
+    }
     let arm_y = 0.56;
     Rig {
         root,
@@ -935,17 +1063,19 @@ fn rig(d: &Draw) -> Rig {
         thigh,
         shin,
         arm: [
-            joint(0.29, arm_y, 0.0, -ur, 0.0, 0.0),
-            joint(-0.29, arm_y, 0.0, -ul, 0.0, 0.0),
+            Transform::from_xyz(0.29, arm_y, 0.0).with_rotation(left.0),
+            Transform::from_xyz(-0.29, arm_y, 0.0).with_rotation(right.0),
         ],
         fore: [
-            joint(0.0, -0.29, 0.0, er, 0.0, 0.0),
-            joint(0.0, -0.29, 0.0, el, 0.0, 0.0),
+            Transform::from_xyz(0.0, -0.29, 0.0).with_rotation(left.1),
+            Transform::from_xyz(0.0, -0.29, 0.0).with_rotation(right.1),
         ],
-        tool: joint(0.0, -0.3, 0.04, wrist, 0.0, 0.0),
-        shield: Transform::from_xyz(-0.08, -0.12, 0.2),
+        tool: Transform::from_xyz(0.0, -0.3, 0.04).with_rotation(wrist),
+        shield: Transform::from_xyz(0.08, -0.12, 0.2),
         horse,
         horse_legs,
+        legs,
+        hop,
     }
 }
 
@@ -995,9 +1125,9 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
     commands.entity(torso).add_children(&[head, arm[0], arm[1]]);
     commands.entity(arm[0]).add_child(fore[0]);
     commands.entity(arm[1]).add_child(fore[1]);
-    commands.entity(fore[0]).add_child(tool);
+    commands.entity(fore[1]).add_child(tool);
     commands.entity(tool).add_child(bucket_water);
-    commands.entity(fore[1]).add_child(shield);
+    commands.entity(fore[0]).add_child(shield);
     commands.entity(thigh[0]).add_child(shin[0]);
     commands.entity(thigh[1]).add_child(shin[1]);
     commands.entity(pelvis).add_children(&thigh);
@@ -1050,7 +1180,7 @@ fn pose(
         Res<crate::atmosphere::SceneMotion>,
     ),
     (prefs, roster): (Res<crate::settings::Prefs>, Res<crate::villagers::Roster>),
-    camera: Option<Single<&GlobalTransform, With<Camera3d>>>,
+    camera: Option<Single<(&GlobalTransform, &Projection), With<Camera3d>>>,
     mut players: Query<&mut AnimationPlayer>,
     mut motion_materials: ResMut<Assets<MotionMaterial>>,
     mut motion_cache: Local<HashMap<(u8, u32, bool), Handle<MotionMaterial>>>,
@@ -1085,7 +1215,7 @@ fn pose(
         let profile = options.resolve(*quality, &graphics, crate::renderer_options::Group::People);
         let distance = camera
             .as_ref()
-            .map_or(0.0, |camera| camera.translation().distance(draw.at));
+            .map_or(0.0, |camera| camera.0.translation().distance(draw.at) * crate::camera::shrinking(camera.1));
         let wanted = art.person.as_ref().and_then(|person| {
             if profile == Quality::Low || draw.look.mounted {
                 return None;
@@ -1111,6 +1241,7 @@ fn pose(
                 level == 2 && art.motion.is_some() && person.has_motion_mesh(),
             ))
         });
+        let rig = rig(draw);
         let mut restored_rigid = false;
         if figure
             .actor
@@ -1121,15 +1252,15 @@ fn pose(
             let was_skinned = figure.actor.is_some();
             if let Some(actor) = figure.actor.take() {
                 commands.entity(figure.head).add_child(figure.hat);
-                commands.entity(figure.fore[0]).add_child(figure.tool);
-                commands.entity(figure.fore[1]).add_child(figure.shield);
+                commands.entity(figure.fore[1]).add_child(figure.tool);
+                commands.entity(figure.fore[0]).add_child(figure.shield);
                 commands.entity(actor.root).despawn();
             }
             if let Some((person, level, far)) = wanted {
                 let actor = if far {
                     person.spawn_distant(&mut commands, entity)
                 } else {
-                    let actor = person.spawn(&mut commands, entity, level);
+                    let actor = person.spawn(&mut commands, entity, level, Some(&rig.posture()));
                     commands.entity(actor.head).add_child(figure.hat);
                     commands.entity(actor.hand).add_child(figure.tool);
                     commands.entity(actor.shield_arm).add_child(figure.shield);
@@ -1167,7 +1298,7 @@ fn pose(
                 commands.entity(actor.root).despawn();
             }
             if let Some((horse, level)) = horse.zip(horse_level) {
-                figure.mounted_actor = Some(horse.spawn(&mut commands, figure.horse, level));
+                figure.mounted_actor = Some(horse.spawn(&mut commands, figure.horse, level, None));
                 for piece in std::iter::once(figure.horse).chain(figure.horse_legs) {
                     commands.entity(piece).remove::<Mesh3d>();
                 }
@@ -1184,6 +1315,8 @@ fn pose(
             }
             figure.look = None;
         }
+        // (the skeleton's own linen has the gown)
+        let bare = figure.actor.is_none();
         let appearance_changed = figure.look != Some(draw.look);
         if appearance_changed {
             figure.look = Some(draw.look);
@@ -1195,6 +1328,18 @@ fn pose(
                 &mut looks,
                 &mut visibility,
             );
+            if let Ok(mut shown) = visibility.get_mut(figure.dress) {
+                let on = bare && draw.look.dress && !(draw.look.mounted && draw.look.riderless);
+                shown.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
+            }
+            if let Some(actor) = &figure.actor
+                && let Some((person, ..)) = wanted
+                && let Some(linen) = person.linen(actor, draw.look.dress)
+                && let Some(&(piece, _)) =
+                    actor.parts.iter().find(|(_, fabric)| *fabric == Fabric::Linen)
+            {
+                commands.entity(piece).insert(Mesh3d(linen));
+            }
             if let Some(actor) = &figure.actor
                 && !actor.distant
             {
@@ -1255,26 +1400,11 @@ fn pose(
                 _ => {}
             }
         }
-        if let Some((person, _, false)) = wanted
-            && let Some(actor) = &mut figure.actor
-            && let Ok(mut player) = players.get_mut(actor.root)
-        {
-            person.animate(actor, &mut player, draw);
-        }
         if let Some(actor) = &mut figure.actor
             && actor.distant
             && let Some(atlas) = &art.motion
         {
-            let clip = match draw.pose {
-                Pose::Idle | Pose::Sit => 0,
-                Pose::Walk if tool::carried(draw.look.tool) => 3,
-                Pose::Walk if draw.speed > 3.6 => 2,
-                Pose::Walk => 1,
-                Pose::Work if matches!(draw.look.tool, tool::HOE | tool::FORK) => 7,
-                Pose::Work => 4,
-                Pose::Fight if matches!(draw.look.tool, tool::BOW | tool::CROSSBOW) => 6,
-                Pose::Fight => 5,
-            };
+            let clip = character_art::distant_clip(draw);
             if appearance_changed || actor.motion_clip != Some(clip) {
                 actor.motion_clip = Some(clip);
                 for &(piece, fabric) in &actor.parts {
@@ -1327,17 +1457,23 @@ fn pose(
                 .entity(figure.bucket_water)
                 .insert(MeshMaterial3d(water));
         }
-        let rig = rig(draw);
         let mut set = |e: Entity, t: Transform| {
             if let Ok(mut transform) = transforms.get_mut(e) {
                 *transform = t;
             }
         };
+        let mut tool = rig.tool;
+        if let Some((person, _, false)) = wanted
+            && let Some(actor) = &figure.actor
+        {
+            person.pose(actor, &rig.posture(), &mut set);
+            tool.translation = arm_bones(1)[2];
+        }
         set(entity, rig.root);
         set(figure.pelvis, rig.pelvis);
         set(figure.torso, rig.torso);
         set(figure.head, rig.head);
-        set(figure.tool, rig.tool);
+        set(figure.tool, tool);
         if carrying_bucket {
             let phase = draw.phase * 1.65;
             let slosh = if draw.pose == Pose::Walk {
@@ -2181,27 +2317,33 @@ fn tools() -> Vec<Geo> {
     let shaft = |r: f32, h: f32, y: f32| Geo::cylinder(r, r, h, 6, WOOD).moved(Vec3::Y * y);
     let b = |w, h, d, hex, x, y, z| Geo::boxed(Vec3::new(w, h, d), hex, Vec3::new(x, y, z));
     let point = |r, h, x, y| Geo::cone(r, h, 4, IRON).moved(Vec3::new(x, y, 0.0));
-    // a bent stave and its string
-    let bow = (0..7).fold(b(0.01, 0.9, 0.01, 0xd8d0b8, 0.0, 0.0, 0.0), |g, k| {
+    // the edge of a blade goes before
+    let ahead = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    // a bent stave in the hand and its string behind it
+    let bow = (0..7).fold(b(0.01, 0.9, 0.01, 0xd8d0b8, 0.0, 0.0, -0.2), |g, k| {
         let a = (k as f32 / 6.0 - 0.5) * std::f32::consts::PI * 0.9;
         g.with(
             b(0.04, 0.2, 0.04, WOOD, 0.0, 0.0, 0.0)
                 .turned(Quat::from_rotation_x(-a))
-                .moved(Vec3::new(0.0, a.sin() * 0.46, a.cos() * 0.2)),
+                .moved(Vec3::new(0.0, a.sin() * 0.46, (a.cos() - 1.0) * 0.2)),
         )
     });
     vec![
         // 1 axe
         shaft(0.03, 0.9, 0.3)
             .with(b(0.26, 0.2, 0.035, IRON, 0.13, 0.66, 0.0))
-            .with(b(0.06, 0.06, 0.05, IRON, 0.01, 0.6, 0.0)),
+            .with(b(0.06, 0.06, 0.05, IRON, 0.01, 0.6, 0.0))
+            .turned(ahead),
         // 2 pickaxe
         shaft(0.03, 0.95, 0.3)
             .with(b(0.55, 0.06, 0.06, IRON, 0.0, 0.76, 0.0))
             .with(point(0.03, 0.12, 0.3, 0.76))
-            .with(point(0.03, 0.12, -0.3, 0.76)),
+            .with(point(0.03, 0.12, -0.3, 0.76))
+            .turned(ahead),
         // 3 hammer
-        shaft(0.03, 0.55, 0.18).with(b(0.2, 0.13, 0.13, DARK, 0.0, 0.5, 0.0)),
+        shaft(0.03, 0.55, 0.18)
+            .with(b(0.2, 0.13, 0.13, DARK, 0.0, 0.5, 0.0))
+            .turned(ahead),
         // 4 pitchfork
         shaft(0.025, 1.5, 0.5)
             .with(b(0.28, 0.04, 0.04, IRON, 0.0, 1.25, 0.0))
@@ -2217,7 +2359,8 @@ fn tools() -> Vec<Geo> {
             .with(Geo::cone(0.043, 0.17, 4, 0xd6dae0).moved(Vec3::Y * 0.91))
             .with(b(0.26, 0.04, 0.055, 0xb49a59, 0.0, 0.1, 0.0))
             .with(Geo::cylinder(0.026, 0.026, 0.18, 6, LEATHER))
-            .with(Geo::cylinder(0.042, 0.038, 0.05, 8, IRON).moved(Vec3::Y * -0.12)),
+            .with(Geo::cylinder(0.042, 0.038, 0.05, 8, IRON).moved(Vec3::Y * -0.12))
+            .turned(ahead),
         // 8 staff
         shaft(0.025, 1.7, 0.5).with(Geo::sphere(0.07, 6, 5, 0xc8b070).moved(Vec3::Y * 1.38)),
         // 9 torch
@@ -2243,21 +2386,21 @@ fn tools() -> Vec<Geo> {
             .with(b(0.6, 0.012, 0.012, 0xd8d0b8, 0.0, 0.42, 0.0))
             .with(b(0.025, 0.5, 0.025, 0x6a4a2e, 0.0, 0.5, 0.05))
             .with(b(0.16, 0.035, 0.035, IRON, 0.0, 0.7, 0.0)),
-        // 14 linen sack, gathered above the hand
+        // 14 linen sack, between the hands
         Geo::sphere(0.20, 10, 7, 0xb9a376)
             .scaled(Vec3::new(0.88, 1.25, 0.72))
-            .moved(Vec3::new(0.0, -0.22, 0.06))
-            .with(b(0.07, 0.08, 0.07, LEATHER, 0.0, 0.0, 0.06)),
+            .moved(Vec3::new(0.16, -0.04, 0.05))
+            .with(b(0.07, 0.08, 0.07, LEATHER, 0.16, 0.2, 0.05)),
         // 15 split wood
         Geo::cylinder(0.12, 0.095, 0.71, 7, WOOD)
             .turned(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))
-            .moved(Vec3::new(-0.15, -0.11, 0.10)),
+            .moved(Vec3::new(0.16, 0.07, 0.04)),
         // 16 wicker basket
         Geo::cylinder(0.17, 0.13, 0.20, 10, 0xa07846)
-            .moved(Vec3::new(0.0, -0.18, 0.12))
-            .with(b(0.34, 0.026, 0.027, WOOD, 0.0, 0.025, 0.12))
-            .with(b(0.026, 0.11, 0.027, WOOD, 0.15, -0.026, 0.12))
-            .with(b(0.026, 0.11, 0.027, WOOD, -0.15, -0.026, 0.12)),
+            .moved(Vec3::new(0.16, -0.10, 0.02))
+            .with(b(0.34, 0.026, 0.027, WOOD, 0.16, 0.105, 0.02))
+            .with(b(0.026, 0.11, 0.027, WOOD, 0.31, 0.054, 0.02))
+            .with(b(0.026, 0.11, 0.027, WOOD, 0.01, 0.054, 0.02)),
     ]
 }
 
@@ -2344,6 +2487,95 @@ mod tests {
         assert!(forward(&b, 0) < -0.1 && forward(&b, 1) > 0.1);
     }
 
+    /// Somebody with a tool, and the way it points and where the hands are (from the back).
+    fn with_tool(tool: u8, pose: Pose, phase: f32, swing: Option<f32>) -> (Vec3, [Vec3; 2]) {
+        let mut d = Draw { pose, phase, swing, scale: 1.0, ..default() };
+        d.look.tool = tool;
+        let rig = rig(&d);
+        let arm = |side: usize| (rig.arm[side].rotation, rig.fore[side].rotation);
+        let torso = rig.torso.rotation;
+        let points = torso * arm(1).0 * arm(1).1 * rig.tool.rotation * Vec3::Y;
+        (points, [0, 1].map(|side| torso * grip(side, arm(side))))
+    }
+
+    #[test]
+    fn a_dyed_photo_keeps_nothing_of_its_own_colour() {
+        // yellow wool without any blue, and dark leather
+        for [light, dark] in [[[212, 112, 3, 255], [190, 88, 0, 255]], [[92, 52, 24, 255], [70, 38, 12, 255]]] {
+            let data: Vec<u8> = (0..64 * 64).flat_map(|i| if i % 3 == 0 { light } else { dark }).collect();
+            let size = Extent3d { width: 64, height: 64, depth_or_array_layers: 1 };
+            let format = TextureFormat::Rgba8UnormSrgb;
+            let mut image =
+                Image::new(size, TextureDimension::D2, data, format, RenderAssetUsages::MAIN_WORLD);
+            undye(&mut image, MEAN);
+            let mean = crate::pbr_textures::mean_linear(&image).unwrap();
+            assert!((mean - MEAN).abs().max_element() < 0.02, "{mean}");
+            let data = image.data.unwrap();
+            assert!(data.chunks_exact(4).all(|texel| texel[0] == texel[1] && texel[1] == texel[2]));
+            assert_ne!(data[0], data[4], "the pattern stays");
+        }
+    }
+
+    #[test]
+    fn a_hand_reaches_what_it_grasps() {
+        for side in [0, 1] {
+            for at in [[0.0, 0.0, 0.35], [0.1, 0.5, 0.3], [-0.05, 0.1, 0.35], [0.0, 0.7, 0.1]] {
+                let at = Vec3::from(at);
+                let hand = grip(side, grasp(side, at));
+                assert!(hand.distance(at) < 0.01, "side {side}: {hand} instead of {at}");
+            }
+        }
+        // and stretches out towards what is too far away
+        let far = Vec3::new(0.2, 0.4, 3.0);
+        assert!(grip(0, grasp(0, far)).z > 0.45);
+    }
+
+    #[test]
+    fn tools_point_where_they_are_used() {
+        for step in 0..24 {
+            let phase = step as f32 / 24.0 * std::f32::consts::TAU / 6.0;
+            let sw = (phase * 6.0).sin();
+            for tool in [tool::AXE, tool::PICK, tool::HAMMER] {
+                let (points, hands) = with_tool(tool, Pose::Work, phase, None);
+                assert!(sw < 0.95 || (points.y > 0.4 && hands[1].y > 0.45), "{tool} is lifted: {points} {hands:?}");
+                assert!(sw > -0.95 || (points.z > 0.8 && points.y < 0.35), "{tool} comes down in front: {points}");
+            }
+            let (points, _) = with_tool(tool::FORK, Pose::Work, phase, None);
+            assert!(points.z > 0.7, "a fork goes before: {points}");
+            let (points, hands) = with_tool(tool::HOE, Pose::Work, phase, None);
+            let blade = hands[1].y + 1.034 + points.y * 1.2;
+            assert!(points.z > 0.3 && (-0.15..0.45).contains(&blade), "a hoe is at the ground: {blade} {points}");
+            // the other hand is on the shaft
+            for (tool, pose) in [
+                (tool::AXE, Pose::Work),
+                (tool::PICK, Pose::Work),
+                (tool::HOE, Pose::Work),
+                (tool::FORK, Pose::Work),
+                (tool::SPEAR, Pose::Fight),
+                (tool::CROSSBOW, Pose::Fight),
+            ] {
+                let (points, [left, right]) = with_tool(tool, pose, phase, Some(step as f32 / 24.0));
+                let along = (left - right).dot(points);
+                let off = left.distance(right + points * along);
+                assert!(off < 0.06, "{tool} at {step}: the left hand is {off} m beside it, {along} m along");
+            }
+        }
+        for tool in [tool::SPEAR, tool::FORK, tool::HOE, tool::STAFF, tool::SWORD] {
+            for pose in [Pose::Idle, Pose::Walk] {
+                assert!(with_tool(tool, pose, 0.7, None).0.y > 0.9, "{tool} is carried upright");
+            }
+        }
+        // an axe hangs from the hand, without touching the ground
+        let (points, hands) = with_tool(tool::AXE, Pose::Idle, 0.0, None);
+        assert!(points.y < -0.5 && hands[1].y + 1.034 + points.y * 0.76 > 0.1);
+        assert!(with_tool(tool::CROSSBOW, Pose::Fight, 0.0, None).0.z > 0.95);
+        let (points, [left, right]) = with_tool(tool::BOW, Pose::Fight, 0.0, None);
+        assert!(points.y > 0.98 && right.z > left.z + 0.2, "a bow is drawn: {points} {left} {right}");
+        for tool in [tool::SACK, tool::LOG, tool::BASKET, tool::BUCKET] {
+            assert!(with_tool(tool, Pose::Walk, 0.7, None).0.y > 0.99, "{tool} stays level");
+        }
+    }
+
     #[test]
     fn shapes_face_outward_and_take_textures() {
         for g in [
@@ -2405,7 +2637,7 @@ mod tests {
     #[test]
     fn the_weave_is_a_neutral_grey_of_the_given_brightness() {
         let image = weave();
-        let mean = mean_linear(&image).expect("an RGBA8 image");
+        let mean = crate::pbr_textures::mean_linear(&image).expect("an RGBA8 image");
         assert!((mean.x - MEAN).abs() < 0.05, "{mean}");
         assert!((mean.x - mean.y).abs() < 1e-3 && (mean.y - mean.z).abs() < 1e-3);
     }

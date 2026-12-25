@@ -1,5 +1,44 @@
 [
   {
+    "version": "0.2.1",
+    "date": "2026-12-25",
+    "title": "A world to share, in Dutch too",
+    "added": [
+      "A start screen with your saved villages, a new game, playing together, achievements and settings. Nothing is loaded behind it, so it is there at once.",
+      "Play together: one of you opens a room and sends the invite, and everybody founds a new village on the same land. Visit each other, trade, make treaties, go to war, help an ally, and talk with Enter.",
+      "Computer lords join a room when you invite them. They run a village like any other player.",
+      "The neighbours and the royal city stand in your own world, and the camera can fly there.",
+      "The game in Dutch: Settings, Display, Language.",
+      "Buildings and goods open step by step, and a guide shows where to click and stops the time while it explains. A switch opens everything at once. The page \"From Hut to Castle\" shows what leads to what.",
+      "On the first day the Crown helps a village that runs out of food or wood, for free.",
+      "Achievements, and a page for the end of a game: the crown, a land at peace, or a fallen village. Some things you have to find yourself.",
+      "Medieval words are underlined. Point at one to read what it means, or click it for the dictionary.",
+      "Tools for the ground: level it, plant groves, and paint paths and fields, with the price before you click. Walls, fences, moats and rows of houses show themselves before you lay them.",
+      "A drill yard, patrols, archers and crossbowmen at their posts, and trees, benches, lanterns and stalls beside the roads."
+    ],
+    "changed": [
+      "Messages wait behind a bell instead of covering the picture. The goods at the top stand in groups, tell their names when you point at them, and turn red when one runs out.",
+      "Houses and other buildings have new surfaces, sharper corners and proper backs. High is clearer, and distant woods no longer end in a hard edge.",
+      "Nights are lighter, and lit windows and lanterns throw their light on the street.",
+      "The game runs much smoother: about 60 pictures a second on Medium on a laptop, and far fewer stutters after the start.",
+      "Walking through a village is smoother: what stands far off is drawn with less.",
+      "People have gowns and tunics that hang from the waist and move with their legs. They walk with their feet on the ground, and hold their tools and weapons as they should.",
+      "Deer and other animals go round walls, towers and houses instead of through them.",
+      "On High and Ultra, armour, leather and horses have their own colours instead of green and red.",
+      "A new village has a bed for everybody. The goals fit what your village has already done.",
+      "Computer villages lay in food for the winter, repair what a raid broke, and rebuild when they were nearly lost.",
+      "Raids on a village that was brought low are smaller, and part of a beaten militia is wounded instead of dead.",
+      "The game keeps itself and its art up to date, and fetches only the files that changed.",
+      "A building spot where nothing can stand shows stripes as well as red."
+    ],
+    "fixed": [
+      "Rivers and lakes on High have water again near the camera, and Ultra shows the village instead of a white picture.",
+      "Roads in the royal city no longer run through walls and slopes, and guns and hoardings on the walls point outwards.",
+      "No command windows open any more when the game checks its files.",
+      "A damaged village from somebody else, or an old message sent again, can no longer disturb your game."
+    ]
+  },
+  {
     "version": "0.10.0",
     "date": "2026-12-03",
     "title": "Paint the ground, tall grass and a camera at eye height",

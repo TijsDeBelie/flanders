@@ -20,8 +20,9 @@ use crate::{
 
 /// The place after the resources stands for all the foods together.
 pub(super) const FOOD: usize = RESOURCES.len();
-/// The stores along the bar, the foods in one.
-pub(super) const STORES: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, FOOD, 11];
+/// The stores along the bar, the foods in one: what keeps people alive, what buildings are made
+/// of, metal and tools, and gold.
+pub(super) const STORES: [&[usize]; 4] = [&[FOOD, 0, 9], &[1, 2, 3, 4], &[5, 6, 11], &[7, 8]];
 const BREAD: usize = 14;
 const MAX_RINGS: usize = 96;
 /// The people who are ill are counted from this building on, or when somebody is.
@@ -68,6 +69,42 @@ pub(super) enum StockStrip {
 /// The figure whose note this node shows: the pill, and the number in it.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Explains(pub(super) StockStrip);
+
+/// A group of goods, hidden while none of them is known.
+#[derive(Component)]
+pub(super) struct Group(usize);
+
+/// A dark panel at the top of the screen.
+pub(super) fn panel(node: Node) -> impl Bundle {
+    (
+        super::CoversWorld,
+        Interaction::None,
+        FocusPolicy::Block,
+        BackgroundColor(Color::srgba_u8(29, 22, 15, 232)),
+        BorderColor::all(Color::srgb_u8(92, 73, 47)),
+        Node {
+            padding: UiRect::axes(Val::Px(5.0), Val::Px(4.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(4.0)),
+            ..node
+        },
+    )
+}
+
+/// A group of goods, with a line between it and the one before.
+pub(super) fn group(index: usize) -> impl Bundle {
+    let first = index == 0;
+    (
+        Group(index),
+        BorderColor::all(Color::srgb_u8(77, 61, 41)),
+        Node {
+            border: UiRect::left(Val::Px(if first { 0.0 } else { 1.0 })),
+            margin: UiRect::left(Val::Px(if first { 0.0 } else { 3.0 })),
+            padding: UiRect::left(Val::Px(if first { 0.0 } else { 3.0 })),
+            ..default()
+        },
+    )
+}
 
 /// The box with all the goods.
 #[derive(Component)]
@@ -638,22 +675,26 @@ pub(super) fn pill(
         ),
         StockStrip::Date | StockStrip::Obligations | StockStrip::Rate(_) => return,
     };
+    // (the goods say their names when somebody points at them: see `store_note`)
+    let name = match strip {
+        StockStrip::Resource(_) => None,
+        StockStrip::Population => Some("People"),
+        StockStrip::Workforce => Some("Jobs filled"),
+        StockStrip::Sick => Some("Sick"),
+        _ => Some(label),
+    };
     let mut pill = row.spawn((
         Node {
-            min_width: Val::Px(match strip {
-                StockStrip::Population => 73.0,
-                StockStrip::Resource(_) => 58.0,
-                _ => 51.0,
-            }),
-            column_gap: Val::Px(4.0),
+            min_width: Val::Px(48.0),
+            flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
-            padding: UiRect::axes(Val::Px(5.0), Val::Px(2.0)),
+            padding: UiRect::new(Val::Px(2.0), Val::Px(2.0), Val::Px(1.0), Val::Px(2.0)),
             border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(2.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
             ..default()
         },
-        BackgroundColor(Color::srgb_u8(42, 32, 23)),
-        BorderColor::all(Color::srgb_u8(77, 61, 41)),
+        BackgroundColor(Color::NONE),
+        BorderColor::all(Color::NONE),
         AccessibleLabel(label.into()),
         Interaction::None,
         FocusPolicy::Block,
@@ -664,16 +705,18 @@ pub(super) fn pill(
         pill.insert((action, crate::audio::ClickSound));
     }
     pill.with_children(|pill| {
-        pill.spawn(icon_node(icons, icon, 16.0));
+        pill.spawn(Node {
+            column_gap: Val::Px(3.0),
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|pill| {
+        pill.spawn(icon_node(icons, icon, 18.0));
         let mut number = pill.spawn((
             strip,
             Text::new(""),
             TextFont::from_font_size(15.0).with_font(fonts.roman.clone()),
             TextColor(INK),
-            Node {
-                margin: UiRect::left(Val::Auto),
-                ..default()
-            },
         ));
         if let StockStrip::Resource(store) = strip {
             number.insert((
@@ -691,8 +734,43 @@ pub(super) fn pill(
                 TextColor(INK),
             ));
         }
+        });
+        if let Some(name) = name {
+            pill.spawn((
+                Text::new(name),
+                TextFont::from_font_size(11.0),
+                TextColor(QUIET),
+                TextLayout::no_wrap(),
+            ));
+        }
     });
 }
+
+/// How a store is doing, for its place in the bar.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Level {
+    /// Gone within a day.
+    Short,
+    Fine,
+    Full,
+}
+
+fn level(world: &game_core::World, store: usize, stored: i32, rate: i32) -> Level {
+    let food = store == FOOD;
+    let gone = rate < 0 && stored < -rate || food && (0.0..0.1).contains(&world.food_reserve_days());
+    if gone {
+        Level::Short
+    } else if !food && stored >= world.storage() {
+        Level::Full
+    } else {
+        Level::Fine
+    }
+}
+
+const QUIET: Color = Color::srgb_u8(185, 169, 130);
+/// Under and round a store that runs out.
+const SHORT_FIELD: Color = Color::srgb_u8(86, 34, 26);
+const SHORT_EDGE: Color = Color::srgb_u8(198, 92, 70);
 
 const GAIN: Color = Color::srgb_u8(157, 201, 125);
 const LOSS: Color = Color::srgb_u8(240, 138, 112);
@@ -701,16 +779,25 @@ const FULL: Color = Color::srgb_u8(232, 192, 96);
 pub(super) fn update(
     session: Option<NonSend<Session>>,
     mut labels: Query<(&StockStrip, &mut Text, &mut TextColor)>,
-    mut pills: Query<(&Explains, &mut Node), Without<StockStrip>>,
+    mut pills: Query<
+        (&Explains, &mut Node, Option<&mut BackgroundColor>, Option<&mut BorderColor>),
+        (Without<StockStrip>, Without<Group>),
+    >,
+    mut groups: Query<(&Group, &mut Node), Without<Explains>>,
     mut revision: Local<Option<u64>>,
     mut opened: Local<Option<u64>>,
 ) {
     let Some(session) = session else { return };
     let discovery = session.discovery();
     if opened.replace(discovery.revision()) != Some(discovery.revision()) || session.world().sick() > 0 {
-        for (Explains(strip), mut node) in &mut pills {
+        let known_store = |store: usize| store == FOOD || discovery.knows_good(store);
+        for (Group(index), mut node) in &mut groups {
+            let known = STORES[*index].iter().any(|&store| known_store(store));
+            node.display = if known { Display::Flex } else { Display::None };
+        }
+        for (Explains(strip), mut node, ..) in &mut pills {
             let known = match strip {
-                StockStrip::Resource(store) => *store == FOOD || discovery.knows_good(*store),
+                StockStrip::Resource(store) => known_store(*store),
                 StockStrip::Army => discovery.knows_page(super::Pane::Military),
                 StockStrip::Sick => discovery.knows(INFIRMARY) || session.world().sick() > 0,
                 _ => true,
@@ -728,8 +815,16 @@ pub(super) fn update(
     let world = session.world();
     let stocks = world.stocks();
     let rates = rates(world);
-    let storage = world.storage();
     let day = world.tick() / game_core::DAY;
+    let level = |store: usize| level(world, store, amount(store, &stocks), rates[store]);
+    for (Explains(strip), _, field, edge) in &mut pills {
+        let (StockStrip::Resource(store), Some(mut field), Some(mut edge)) = (*strip, field, edge) else {
+            continue;
+        };
+        let short = level(store) == Level::Short;
+        field.set_if_neq(BackgroundColor(if short { SHORT_FIELD } else { Color::NONE }));
+        edge.set_if_neq(BorderColor::all(if short { SHORT_EDGE } else { Color::NONE }));
+    }
     for (strip, mut text, mut colour) in &mut labels {
         let (words, tint) = match *strip {
             StockStrip::Obligations => (obligations(&world.homage_inbox()), FULL),
@@ -746,14 +841,7 @@ pub(super) fn update(
                 (date, INK)
             }
             StockStrip::Resource(store) => {
-                let short = store == FOOD && (0.0..0.1).contains(&world.food_reserve_days());
-                let tint = if short {
-                    LOSS
-                } else if store != FOOD && stocks[store] >= storage {
-                    FULL
-                } else {
-                    INK
-                };
+                let tint = if level(store) == Level::Full { FULL } else { INK };
                 (amount(store, &stocks).to_string(), tint)
             }
             StockStrip::Rate(store) => match rates[store] {

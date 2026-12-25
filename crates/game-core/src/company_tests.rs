@@ -229,6 +229,30 @@ fn companies_survive_a_snapshot_and_both_copies_go_on_alike() {
 }
 
 #[test]
+fn a_battle_with_places_off_the_map_is_refused() {
+    let mut w = village([30, 8, 0, 4, 0, 0]);
+    fight(&mut w);
+    assert!(world_restore(&w.snapshot()).is_some());
+    // a soldier walks to his place a metre at a time: one ten million kilometres away would never be reached
+    let far = 1e10;
+    type Change = fn(&mut crate::military::Battle, f32);
+    let changes: [Change; 7] = [
+        |b, far| b.tactics.companies[0].cx = far,
+        |b, far| b.tactics.companies[0].gy = far,
+        |b, far| b.tactics.companies[0].route = vec![[0.0, far]],
+        |b, far| b.tactics.companies[0].fx = far,
+        |b, far| b.tactics.orders[0][0].x = far,
+        |b, far| b.siege.towers.push(crate::siege::Tower { x: far, y: 0.0, face: 0.0, hp: 1.0, state: 0, load: 0.0, carried: 0 }),
+        |b, far| b.siege.saps.push(crate::siege::Sap { x: 0.0, y: far, face: 0.0, secs: 1.0, done: 0.0, state: 0 }),
+    ];
+    for (k, change) in changes.into_iter().enumerate() {
+        let mut odd = world_restore(&w.snapshot()).unwrap();
+        change(odd.battle.as_mut().unwrap(), far);
+        assert!(world_restore(&odd.snapshot()).is_none(), "change {k}");
+    }
+}
+
+#[test]
 fn a_damaged_company_block_is_refused() {
     let mut w = village([12, 0, 0, 0, 0, 0]);
     fight(&mut w);

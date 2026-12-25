@@ -1,34 +1,39 @@
 # Security notes
 
-> Written for the browser game, which is retired: files in `web/`, the Content-Security-Policy and the agent bridge are gone. The gates for what other players send, in the rules and in `crates/flanders-bevy/src/net.rs`, still work this way.
-
-Flanders has no server, so the things to protect are the players' browsers and their villages. This is the threat model, what the 2026-11 review checked and fixed, and what is still open.
+Flanders has no server. What there is to protect is the computer it runs on, the players' villages, and the honesty of a game between friends. This page says who could attack what, what stops them, and what does not. It describes the native game (`crates/flanders-bevy`); the browser game was retired in December 2026, and its notes are in the history of this file.
 
 ## Who can attack what
+
 | Attacker | Goal | Defence |
 |---|---|---|
-| Another player (a peer) | Crash or freeze your game; get free soldiers or goods; pretend to be someone else | Three gates for everything from the network (`web/src/net/p2p.ts`, `validate.ts`): a signed hello addressed to the receiver, a signature on every command, strict field, range, size and order checks; per-peer rate limits; peers that keep misbehaving are cut off. The Rust core also refuses absurd arguments: `crates/game-core/tests/hostile_input.rs` throws extreme numbers at every command and must never panic or allocate wildly. |
-| A page or link | Run script in the game's origin | Content-Security-Policy (`web/index.html`, and `web/public/_headers` for hosts that read it): scripts only from the site plus WebAssembly, no inline script, no `eval`. Player names are stripped of markup characters. |
-| A backup file someone hands you | Plant bad data | Restoring only accepts known keys, limits sizes, checks the Ed25519 key matches its public half, and the saved history is re-validated command by command on load (`web/src/backup.ts`). |
-| A local process or crafted link aimed at the agent bridge | Drive the game through the MCP bridge | The bridge is opt-in; the port must be 1024-65535 and the token 8-128 safe characters; the MCP server listens on 127.0.0.1 only, checks Origin, compares the token in constant time, requires it within 5 s, and caps message size and connections. The agent is rate-limited and cannot cheat. |
-| Supply chain | Malicious dependency | `npm audit` and `cargo audit` in CI, Dependabot weekly, lockfiles committed. |
+| Somebody without an invite | Get into a room | A room is an iroh-gossip topic made from the world's name and the version of the rules, and one gets in through the address of a member. Both are in the invite. The world's name works as a password, so an invite is something to give to friends only. |
+| Another player in the room | Speak as someone else | Every message is signed with its sender's key for this room (`seal` and `open` in `net.rs`). A message without a good signature is dropped. |
+| Another player in the room | Repeat what someone else said earlier | Every message has a number that is the time it was sent. What was heard before, or is more than 20 seconds behind the newest from that sender, is dropped (`Watch` in `net.rs`). So is everything more than three hours from the clock of this computer, also for somebody who has only just joined. Of somebody who was silent and lost their place in a full list, the last number is still remembered. Soldiers, goods and letters have numbers of their own besides, and each is carried out once (`peers.rs`). |
+| Another player in the room | Choke the game with messages | 40 messages a second for each sender, with 160 at once; at most 60 KB each; at most 64 senders are watched and 24 members remembered. When that list is full, members of the room take the place of strangers, and newcomers that of whoever has been silent for a minute (`Guard` in `net.rs`). |
+| Another player in the room | Send a village that stops the game | A village comes in pieces of a limited number and size. `world_restore` refuses one with values the rules cannot use, `out_of_proportion` one with more in it than any real village, and `crates/game-core/tests/damaged_village.rs` damages villages in thousands of places to see that nothing gets through that crashes or hangs the game. `tests/hostile_input.rs` does the same with the commands. |
+| Another player in the room | Fool the reader | Names and chat lose their control characters, invisible characters and those that turn the direction of writing (`chat::clean`), and have a greatest length. |
+| Another player in the room | Get goods or soldiers from nothing | Soldiers that come home are never more than were sent. Goods are paid for once, and never above the highest price there is. See also "What is trusted" below. |
+| Somebody between GitHub and the player | Slip in another program or other art | Updates and asset packs have a list with the size and SHA-256 of what belongs to them, signed with the project's key (Ed25519). The public half is built into the game. An update is checked when it has been downloaded and again before it is installed. A list cannot name files outside its own folder. |
+| A dependency | Bring in bad code | `cargo audit` and `npm audit` on every pull request, Dependabot every week, lock files in the repository. |
 
-## What the review found and fixed
-- **Peers could send testing-tool commands** (`cheat`, `flatten`) that were applied to their replica. They are no longer accepted from the network.
-- **Unvalidated network data**: any JSON a peer signed went straight into the core. It is now rebuilt field by field (`sanitizeCmd`).
-- **Identity could be hijacked**: a peer could announce someone else's public key in an unsigned hello and replay captured commands. The hello is now signed and addressed to the receiver; commands must have strictly increasing numbers and non-decreasing time. The protocol id changed to `v7`, so old clients do not mix with new ones.
-- **CPU denial of service**: a command with a huge `tick` made every client simulate millions of ticks, and a history could have unlimited entries. Time jumps, history length and message rates are now limited.
-- **Core crashes and runaway memory**, found by the fuzz test: `det_march` with NaN, infinite or far coordinates; `start_raid` with an invalid angle (a 60 GB allocation); `return_army` overflow, and forged returns that could mint up to 100 000 soldiers of each kind (which also froze every client simulating that village). The forged `return` is now clamped to what was really sent away.
-- **A throwing replica broke the client**: replay errors are now contained per rival, and that copy is rebuilt from its next history.
-- Debug handles (`window.__game`) exist only on localhost or with `?debug=1`.
-- Saved histories are re-validated on load, so a damaged save no longer crashes startup.
-- The `gate` command was missing from the typed command list; the list is now one source of truth.
-- MCP server hardening (above); the page now connects to `127.0.0.1` rather than `localhost`.
+## What is trusted
 
-## Known limits
-- **Peers see your IP address** (WebRTC). Only play with people you accept that from.
-- **Economic claims are trusted, within bounds.** The game has no referee. Caravan payment is cross-checked against the sender's copy. Battle loot is now cross-checked too: every player replays the defender's village, so the battle's real result is known and replaces the attacker's claimed survivors and loot (`web/src/ledger.ts`; a lie shows as "claimed false loot" in the neighbours list). It only works when a copy of the defender was watching the battle live; a history loaded later still takes the claim, bounded to 35 % of a full store per army sent. A peer can also accept goods that were not sent, bounded to 500 each time.
-- **Replaying a long history costs CPU** for whoever receives it (capped at 300 000 ticks and 40 000 commands, one history per 5 seconds). A malicious peer can still make you wait; leave the world to get rid of them.
-- **Your private key is in localStorage**, extractable so it can be backed up. Script running in this origin could read it; the CSP is the defence. A non-extractable key in IndexedDB would block that but rule out backups; backups were chosen.
-- A `<meta>` CSP cannot set `frame-ancestors`; use the `_headers` file on a host that supports it to prevent framing.
-- The public Nostr relays used for discovery can see that a world name exists and who joins it, not game data.
+- **A village is what its owner says it is.** Nobody referees. Somebody who changes their own game can have any village that the rules allow, with full stores and many soldiers, and their soldiers win accordingly. What they can do to *your* village stays within the rules: your own game works out every fight at your walls. Play with people you trust.
+- **Players see each other's internet address.** That is how they reach each other without a server.
+- **The relays** (from the makers of iroh) help where no direct way is found. They see which addresses talk with each other, and cannot read what is said.
+
+## What is kept on the computer
+
+- `native-network.key` in the settings folder says who you are in a room. Whoever has it can speak as you. On Linux and macOS only you can read the file; on Windows it is protected like everything in your user folder.
+- Saves and settings hold nothing secret. A damaged save is refused and never crashes the game.
+- The signing key for updates and asset packs is only a secret of the GitHub repository.
+
+## The server for agents
+
+The MCP server in `mcp/` lets a program play a village of its own, with the game's rules and without the game. It is separate from the game and off unless somebody starts it. It opens no port: it only talks with the program that started it, and writes only the save file it was given.
+
+## Not solved
+
+- **Windows warns about the installer**, because it is not signed: that needs a certificate that costs money. The release workflows sign with one as soon as the secrets `WINDOWS_CERTIFICATE` and `WINDOWS_CERTIFICATE_PASSWORD` exist (`crates/flanders-bevy/installer/sign.ps1`).
+- Somebody with the invite can pretend to be many players and fill a room, and in the first moments after you joined repeat what was said there in the last three hours. Goods, soldiers and letters still count once.
+- A player cannot be put out of a room. Start a new one, with a new invite, without them.

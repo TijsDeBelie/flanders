@@ -147,7 +147,7 @@ impl LandmarkShot {
         Self {
             centre: Vec3::new(position.x, height(position + origin) + 0.04, position.y),
             variant,
-            library: server.load(NATIVE_BUILDINGS),
+            library: crate::mesh_memory::load_waiting(server, NATIVE_BUILDINGS),
             model: None,
             lens: None,
             error: None,

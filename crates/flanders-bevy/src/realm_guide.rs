@@ -155,11 +155,6 @@ impl Guide {
         (self.unlocked(2, tick), self.lessons[2].day)
     }
 
-    /// The lessons in the order of their days: the day, the title and what to do.
-    pub(super) fn lessons(&self) -> impl Iterator<Item = (u64, &str, &str)> {
-        self.lessons.iter().map(|lesson| (lesson.day, lesson.title.as_str(), lesson.text.as_str()))
-    }
-
     /// The chapter that opens on this day and where to find it, unless all are open already.
     pub(super) fn opens_on(&self, day: u64) -> Option<(&str, &str)> {
         let lesson = self.lessons.iter().find(|lesson| lesson.day == day)?;

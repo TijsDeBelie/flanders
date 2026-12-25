@@ -30,13 +30,13 @@ fn report(
         .filter_map(|diagnostic| {
             let path = diagnostic.path().to_string();
             (path.starts_with("render")
-                && (path.ends_with("elapsed_gpu") || path.ends_with("elapsed_cpu")))
+                && ["elapsed_gpu", "elapsed_cpu", "invocations", "primitives_in"].iter().any(|end| path.ends_with(end)))
             .then(|| diagnostic.average().map(|average| (path, average)))
                 .flatten()
         })
         .collect();
     rows.sort_by(|a, b| b.1.total_cmp(&a.1));
-    for (path, value) in rows.iter().take(40) {
+    for (path, value) in rows.iter().take(80) {
         println!("profile {path} {value:.3}");
     }
     if rows.is_empty() {

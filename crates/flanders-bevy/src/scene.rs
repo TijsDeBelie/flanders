@@ -1412,7 +1412,7 @@ fn load_native_buildings(
     {
         *requested = true;
         if directory.0.join(NATIVE_BUILDINGS).is_file() {
-            commands.insert_resource(PendingNativeBuildings(server.load(NATIVE_BUILDINGS)));
+            commands.insert_resource(PendingNativeBuildings(crate::mesh_memory::load_waiting(&server, NATIVE_BUILDINGS)));
         }
     }
 }

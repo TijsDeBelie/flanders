@@ -71,6 +71,13 @@ jobs:
         run: cargo build --locked --release -p flanders-bevy
       - uses: actions/download-artifact@v6
         with: { name: assets, path: target/release/assets }
+      - name: Sign the Windows programs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: ./crates/flanders-bevy/installer/sign.ps1 target/release/flanders-bevy.exe target/release/flanders.exe
       - name: Package
         shell: bash
         env:
@@ -82,10 +89,13 @@ jobs:
         shell: pwsh
         env:
           FLANDERS_VERSION: ${{ needs.version.outputs.version }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           choco install innosetup -y --no-progress
           ./crates/flanders-bevy/installer/build.ps1 -Package flanders-windows-x86_64.tar.gz -OutputDirectory installer
+          ./crates/flanders-bevy/installer/sign.ps1 installer/Flanders-Setup-x64.exe
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v5
         with: { name: package-windows-installer, path: installer/Flanders-Setup-x64.exe, retention-days: 3 }

@@ -6,7 +6,6 @@
 //! shape, made once when the models are there.
 
 use bevy::{
-    asset::LoadState,
     gltf::{Gltf, GltfMesh, GltfNode},
     platform::collections::HashMap,
     prelude::*,
@@ -18,6 +17,7 @@ use crate::{
     graphics::Quality,
     pbr_textures::AssetDirectory,
     scene::{Graphics, WorldScene},
+    scenery::Scenery,
     session::Session,
     terrain::WaterTiles,
 };
@@ -90,6 +90,7 @@ fn path(name: &str) -> String {
 fn make(
     mut kit: ResMut<Kit>,
     server: Res<AssetServer>,
+    scenery: Res<Scenery>,
     files: Res<Assets<Gltf>>,
     (nodes, shapes): (Res<Assets<GltfNode>>, Res<Assets<GltfMesh>>),
     mut meshes: ResMut<Assets<Mesh>>,
@@ -121,7 +122,7 @@ fn make(
         return;
     }
     let settled = kit.files.iter().flatten().all(|file| {
-        server.is_loaded_with_dependencies(file) || matches!(server.load_state(file), LoadState::Failed(_))
+        !scenery.reads(file)
     });
     if !settled {
         return;
@@ -180,9 +181,9 @@ struct Dressed {
     loaded: bool,
 }
 
-fn prepare(mut commands: Commands, directory: Res<AssetDirectory>, server: Res<AssetServer>) {
+fn prepare(mut commands: Commands, directory: Res<AssetDirectory>, server: Res<AssetServer>, mut scenery: ResMut<Scenery>) {
     commands.insert_resource(Kit {
-        files: MODELS.map(|name| directory.0.join(path(name)).is_file().then(|| server.load(path(name)))),
+        files: MODELS.map(|name| directory.0.join(path(name)).is_file().then(|| scenery.read(&server, path(name)))),
         making: None,
         things: None,
     });
@@ -210,7 +211,7 @@ fn dress(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
-    camera: Single<&Transform, With<Camera3d>>,
+    camera: Single<(&Transform, &Projection), With<Camera3d>>,
     kit: Res<Kit>,
     scene: Res<WorldScene>,
     session: Option<NonSend<Session>>,
@@ -224,7 +225,8 @@ fn dress(
     );
     let Some(session) = session else { return };
     let world = session.world();
-    let eye = camera.translation;
+    let eye = camera.0.translation;
+    let near = near(quality) / crate::camera::shrinking(camera.1);
     let revision = Some((world.terrain_version(), world.building_count()));
     let origin = scene.ground().origin();
     let loaded = kit.things.is_some();
@@ -250,7 +252,7 @@ fn dress(
     let Some(kit) = &kit.things else { return };
     let mut put = |model: usize, pick: f32, place: Transform| {
         let Some(thing) = kit[model].get((pick * kit[model].len() as f32) as usize) else { return };
-        let up_close = place.translation.distance_squared(eye) < near(quality).powi(2);
+        let up_close = place.translation.distance_squared(eye) < near.powi(2);
         for (full, lighter, material) in &thing.parts {
             let mesh = if up_close { full } else { lighter };
             dressed.entities.push(commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), place)).id());

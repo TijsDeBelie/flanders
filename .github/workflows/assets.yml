@@ -96,6 +96,8 @@ jobs:
           tar -C pack -czf flanders-assets.tar.gz assets
           sha256sum flanders-assets.tar.gz | cut -d' ' -f1 > flanders-assets.tar.gz.sha256
           ls -l flanders-assets.tar.gz
+          # Each file on its own as well: a game that has a pack only downloads what changed.
+          node tools/release/bevy-assets-files.mjs pack/assets files
       - name: Signed manifest
         # The version is the workflow run number: it grows with every publish and does not change
         # when a run is repeated.
@@ -108,7 +110,7 @@ jobs:
           case "$GITHUB_REF" in refs/heads/master|refs/heads/main) tag=assets ;; esac
           if [ "$tag" = assets ]; then
             if [ -n "$FLANDERS_UPDATE_KEY" ]; then
-              node tools/release/bevy-assets-manifest.mjs flanders-assets.tar.gz .
+              node tools/release/bevy-assets-manifest.mjs flanders-assets.tar.gz . files/files-*.json
             else
               echo "FLANDERS_UPDATE_KEY is not set: refusing to replace the signed assets release."
               exit 1
@@ -126,9 +128,33 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --prerelease --target "$GITHUB_SHA" --title "Game assets ($RELEASE_TAG)" --notes "$notes"
           fi
+          # The files that are not there yet, in groups: GitHub limits how many go up in a minute.
+          release=$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq .id)
+          gh api --paginate "repos/$GH_REPO/releases/$release/assets?per_page=100" --jq '.[].name' | sort > there.txt
+          (cd files && ls) | sort > wanted.txt
+          # What the last pack replaced goes now, and what this one replaces at the next: somebody may be downloading it.
+          # It goes before the upload, since a release holds at most 1000 files: that is two whole packs and no more.
+          if [ "$(wc -l < wanted.txt)" -gt 480 ]; then
+            echo "Too many files for one release: put small ones together in bevy-assets-files.mjs."
+            exit 1
+          fi
+          if gh release download "$RELEASE_TAG" --pattern previous-files.txt --clobber 2>/dev/null; then
+            (grep -E '^([0-9a-f]{64}\.gz|files-[0-9a-f]{64}\.json)$' there.txt || true) | comm -23 - <(sort -u wanted.txt previous-files.txt) |
+              while read -r name; do gh release delete-asset "$RELEASE_TAG" "$name" --yes; done
+          fi
+          comm -13 there.txt wanted.txt | sed 's#^#files/#' > new.txt
+          echo "$(wc -l < new.txt) new files of $(wc -l < wanted.txt)"
+          split -l 40 new.txt group-
+          for group in group-*; do
+            [ -f "$group" ] || continue
+            xargs -d '\n' gh release upload "$RELEASE_TAG" --clobber < "$group"
+            sleep 20
+          done
           # The digest goes up last, so a game never sees a new digest beside an old archive for long.
           gh release upload "$RELEASE_TAG" flanders-assets.tar.gz --clobber
           gh release upload "$RELEASE_TAG" flanders-assets.tar.gz.sha256 --clobber
           if [ -f assets.json.sig ]; then
             gh release upload "$RELEASE_TAG" assets.json assets.json.sig --clobber
           fi
+          cp wanted.txt previous-files.txt
+          gh release upload "$RELEASE_TAG" previous-files.txt --clobber

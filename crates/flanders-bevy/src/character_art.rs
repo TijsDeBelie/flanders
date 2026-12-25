@@ -1,24 +1,24 @@
 //! Shared skinned character artwork and animation graphs.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, f32::consts::TAU};
 
 use bevy::{
     animation::{
         AnimatedBy, AnimationTargetId,
         graph::{AnimationGraph, AnimationGraphHandle, AnimationNodeIndex},
     },
-    asset::embedded_asset,
+    asset::{RenderAssetUsages, embedded_asset},
     gltf::{GltfMesh, GltfNode, GltfSkin},
-    image::ImageLoaderSettings,
     light::NotShadowCaster,
     mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin},
     prelude::*,
-    render::render_resource::AsBindGroup,
+    render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
     shader::ShaderRef,
 };
 
 use crate::{
+    clothes,
     figure::{Draw, Pose, tool},
     pbr_textures::AssetDirectory,
 };
@@ -68,14 +68,95 @@ pub(crate) struct Person {
     joints: Vec<usize>,
     inverse: Handle<SkinnedMeshInverseBindposes>,
     levels: [Level; 3],
-    motion_level: Option<Level>,
+    /// What only people have: their clothes, and how they move far away.
+    dressed: Option<Dressed>,
     graph: Handle<AnimationGraph>,
     clips: BTreeMap<String, AnimationNodeIndex>,
+}
+
+struct Dressed {
+    /// The linen with a gown instead of a tunic, for each level of detail.
+    gowns: [Handle<Mesh>; 3],
+    /// The places at rest of the skeleton and the skirt together, for the linen.
+    inverse: Handle<SkinnedMeshInverseBindposes>,
+    pelvis: usize,
+    /// For each bone the joint of a posture that turns it, between these two rotations.
+    joints: Vec<Option<(Joint, Quat, Quat)>>,
+    /// The body for far away, whose movements are in the atlas, and its linen with a gown.
+    distant: Vec<Part>,
+    distant_gown: Handle<Mesh>,
+}
+
+/// The joints that a posture turns (the sides: 0 is left).
+#[derive(Clone, Copy)]
+enum Joint {
+    Pelvis,
+    Torso,
+    Head,
+    Thigh(usize),
+    Shin(usize),
+    Arm(usize),
+    Fore(usize),
+}
+
+impl Joint {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "pelvis" => Self::Pelvis,
+            "torso" => Self::Torso,
+            "head" => Self::Head,
+            "thigh-l" => Self::Thigh(0),
+            "thigh-r" => Self::Thigh(1),
+            "shin-l" => Self::Shin(0),
+            "shin-r" => Self::Shin(1),
+            "arm-l" => Self::Arm(0),
+            "arm-r" => Self::Arm(1),
+            "fore-l" => Self::Fore(0),
+            "fore-r" => Self::Fore(1),
+            _ => return None,
+        })
+    }
+}
+
+/// How the joints of a body are turned, each from its parent (`figure.rs` poses them).
+#[derive(Clone, Copy)]
+pub(crate) struct Posture {
+    pub pelvis: Quat,
+    pub torso: Quat,
+    pub head: Quat,
+    pub thigh: [Quat; 2],
+    pub shin: [Quat; 2],
+    pub arm: [Quat; 2],
+    pub fore: [Quat; 2],
+    /// The same legs as angles, for the skirt and the height of the hips.
+    pub legs: [clothes::Leg; 2],
+    /// How far a runner is off the ground.
+    pub hop: f32,
+}
+
+impl Posture {
+    fn of(&self, joint: Joint) -> Quat {
+        match joint {
+            Joint::Pelvis => self.pelvis,
+            Joint::Torso => self.torso,
+            Joint::Head => self.head,
+            Joint::Thigh(side) => self.thigh[side],
+            Joint::Shin(side) => self.shin[side],
+            Joint::Arm(side) => self.arm[side],
+            Joint::Fore(side) => self.fore[side],
+        }
+    }
+
+    /// How far the whole body is above its place when standing upright.
+    fn rise(&self) -> f32 {
+        self.hop - clothes::sink(&self.legs, clothes::THIGH, clothes::SHIN)
+    }
 }
 
 pub(crate) struct Actor {
     pub(crate) root: Entity,
     pub(crate) bones: Vec<Entity>,
+    skirt: Vec<Entity>,
     pub(crate) tabard: Option<Entity>,
     pub(crate) head: Entity,
     pub(crate) hand: Entity,
@@ -89,6 +170,7 @@ pub(crate) struct Actor {
 }
 
 struct Foot {
+    /// The bones from the hips down to the shin.
     chain: Vec<Entity>,
     sole: Vec3,
 }
@@ -123,12 +205,7 @@ pub(crate) fn motion_material(
     iron: bool,
     clock: Handle<bevy::render::storage::ShaderBuffer>,
 ) -> MotionMaterial {
-    let cadence = match clip {
-        1 => 1.35,
-        2 => 2.05,
-        0 => 0.68,
-        _ => 1.0,
-    };
+    let cadence = DISTANT[usize::from(clip)].1;
     MotionMaterial {
         base: StandardMaterial {
             base_color: color,
@@ -158,14 +235,6 @@ pub(crate) fn load(
     if directory.0.join(PERSON_PACK).is_file() {
         art.pending = Some(server.load(PERSON_PACK));
     }
-    if directory.0.join("people/motion.png").is_file() {
-        art.motion = Some(
-            server
-                .load_builder()
-                .with_settings(|settings: &mut ImageLoaderSettings| settings.is_srgb = false)
-                .load("people/motion.png"),
-        );
-    }
 }
 
 pub(crate) fn prepare(
@@ -177,6 +246,8 @@ pub(crate) fn prepare(
     skins: Res<Assets<GltfSkin>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
     mut render_meshes: ResMut<Assets<Mesh>>,
+    mut inverses: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let Some(handle) = art.pending.as_ref() else {
         return;
@@ -294,38 +365,23 @@ pub(crate) fn prepare(
             "Loaded {species} with three skinned LODs and {} clips",
             clips.len()
         );
-        let motion_level = if species == "person" {
-            let distant: &Level = &levels[2];
-            distant
-                .primitives
-                .iter()
-                .map(|part| {
-                    let mesh = motion_mesh(render_meshes.get(&part.mesh)?)?;
-                    Some(Part {
-                        mesh: render_meshes.add(mesh),
-                        fabric: part.fabric,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()
-                .map(|primitives| Level {
-                    primitives,
-                    transform: distant.transform,
-                })
-        } else {
-            None
-        };
         Some(Person {
             skeleton,
             joints,
             inverse,
             levels,
-            motion_level,
+            dressed: None,
             graph: graphs.add(graph),
             clips,
         })
     };
     art.person = make_art("person");
-    if art.person.is_none() {
+    if let Some(person) = &mut art.person
+        && let Some((dressed, atlas)) = person.dress(&mut render_meshes, &mut inverses)
+    {
+        person.dressed = Some(dressed);
+        art.motion = Some(images.add(atlas));
+    } else {
         warn!("{PERSON_PACK} is missing the model or part of its skeleton");
     }
     for species in [
@@ -338,35 +394,279 @@ pub(crate) fn prepare(
     art.pending = None;
 }
 
-fn motion_mesh(source: &Mesh) -> Option<Mesh> {
-    if !source.contains_attribute(Mesh::ATTRIBUTE_UV_1) {
-        return None;
+/// How people move when they are far away: a figure in that pose at a share of the movement (which
+/// starts again after the last), and how many times a second it repeats.
+type Movement = (fn(f32) -> Draw, f32);
+const DISTANT: [Movement; 9] = [
+    (|t| distant_figure(Pose::Idle, 0, 1.6 * (t * TAU).sin(), 0.0), 0.12),
+    (|t| distant_figure(Pose::Walk, 0, t * TAU, 1.3), 0.92),
+    (|t| distant_figure(Pose::Walk, 0, t * TAU, 4.4), 1.95),
+    (|t| distant_figure(Pose::Walk, tool::SACK, t * TAU, 1.1), 0.80),
+    (|t| distant_figure(Pose::Work, tool::HAMMER, t * TAU / 6.0, 0.0), 1.05),
+    (|t| Draw { swing: Some(1.0 - t), ..distant_figure(Pose::Fight, tool::SWORD, 0.0, 0.0) }, 1.0),
+    (|_| distant_figure(Pose::Fight, tool::BOW, 0.0, 0.0), 1.0),
+    (|t| distant_figure(Pose::Work, tool::FORK, t * TAU / 6.0, 0.0), 1.05),
+    (|_| distant_figure(Pose::Sit, 0, 0.0, 0.0), 1.0),
+];
+/// How many poses the atlas holds of each movement (as `character_motion.wesl`).
+const POSES: usize = 16;
+
+fn distant_figure(pose: Pose, tool: u8, phase: f32, speed: f32) -> Draw {
+    let mut draw = Draw { pose, phase, speed, scale: 1.0, ..default() };
+    draw.look.tool = tool;
+    draw
+}
+
+/// The movement a distant figure is drawn in.
+pub(crate) fn distant_clip(draw: &Draw) -> u8 {
+    match draw.pose {
+        Pose::Idle => 0,
+        Pose::Sit => 8,
+        Pose::Walk if tool::carried(draw.look.tool) => 3,
+        Pose::Walk if draw.speed > 3.0 => 2,
+        Pose::Walk => 1,
+        Pose::Work if matches!(draw.look.tool, tool::HOE | tool::FORK) => 7,
+        Pose::Work => 4,
+        Pose::Fight if matches!(draw.look.tool, tool::BOW | tool::CROSSBOW) => 6,
+        Pose::Fight => 5,
     }
+}
+
+/// A number from 0 to 1 in 16 bits.
+fn half(v: f32) -> u16 {
+    let bits = v.clamp(0.0, 1.0).to_bits() + 0x1000;
+    let exponent = ((bits >> 23) as i32 - 112).max(0);
+    if exponent == 0 { 0 } else { (exponent as u16) << 10 | ((bits >> 13) & 0x3ff) as u16 }
+}
+
+/// A mesh whose corners are in the atlas from this column on.
+fn distant_mesh(source: &Mesh, column: usize, width: usize) -> Mesh {
     let mut mesh = source.clone();
+    let columns: Vec<[f32; 2]> = (0..source.count_vertices())
+        .map(|i| [((column + i) as f32 + 0.5) / width as f32, 0.5])
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, columns);
     // Bevy selects the skinned PBR pipeline from the vertex layout. Atlas-driven bodies
     // have no skin uniform, so their render meshes must have a matching rigid layout.
     mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
     mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT);
-    Some(mesh)
+    mesh
 }
 
 impl Person {
+    fn joint(&self, name: &str) -> Option<u16> {
+        let i = self.joints.iter().position(|&bone| self.skeleton[bone].name == name)?;
+        u16::try_from(i).ok()
+    }
+
+    /// Sews the clothes, and works out the movements of distant figures.
+    fn dress(
+        &mut self,
+        meshes: &mut Assets<Mesh>,
+        inverses: &mut Assets<SkinnedMeshInverseBindposes>,
+    ) -> Option<(Dressed, Image)> {
+        let pair = |a: &str, b: &str| Some([self.joint(a)?, self.joint(b)?]);
+        let bones = clothes::Bones {
+            pelvis: self.joint("pelvis")?,
+            torso: self.joint("torso")?,
+            shin: pair("shin-l", "shin-r")?,
+            fore: pair("fore-l", "fore-r")?,
+            arm: pair("arm-l", "arm-r")?,
+            skirt: u16::try_from(self.joints.len()).ok()?,
+        };
+        let mut gowns = Vec::new();
+        for (i, level) in self.levels.iter_mut().enumerate() {
+            for part in &mut level.primitives {
+                let body = meshes.get(&part.mesh)?;
+                let sewn = match part.fabric {
+                    Fabric::Linen => {
+                        let gown = clothes::sew_linen(body, i, true, &bones);
+                        let tunic = clothes::sew_linen(body, i, false, &bones);
+                        gowns.push(meshes.add(gown));
+                        tunic
+                    }
+                    Fabric::Leather => clothes::sew_leather(body, i, &bones),
+                    Fabric::Skin => clothes::close_hands(body),
+                    Fabric::Hose => {
+                        let mut mesh = body.clone();
+                        clothes::slim_legs(&mut mesh, &bones);
+                        mesh
+                    }
+                    _ => continue,
+                };
+                part.mesh = meshes.add(sewn);
+            }
+        }
+        let gowns: [Handle<Mesh>; 3] = gowns.try_into().ok()?;
+        let rest: Vec<Mat4> = self
+            .joints
+            .iter()
+            .map(|&bone| self.skeleton[bone].world_bind.to_matrix().inverse())
+            .chain(clothes::SKIRT.map(|hinge| Mat4::from_translation(-hinge)))
+            .collect();
+        let joints: Vec<_> = self
+            .skeleton
+            .iter()
+            .map(|bone| {
+                let above = bone.parent.map_or(Quat::IDENTITY, |i| self.skeleton[i].world_bind.rotation);
+                Some((Joint::named(&bone.name)?, above.inverse(), bone.world_bind.rotation))
+            })
+            .collect();
+        let pelvis = self.skeleton.iter().position(|bone| bone.name == "pelvis")?;
+
+        // the atlas: a column for each corner, a row for each pose of each movement
+        let sources: Vec<(Option<Fabric>, Handle<Mesh>)> = self.levels[2]
+            .primitives
+            .iter()
+            .map(|part| (Some(part.fabric), part.mesh.clone()))
+            .chain([(None, gowns[2].clone())])
+            .collect();
+        let corners: usize = sources
+            .iter()
+            .map(|(_, mesh)| meshes.get(mesh).map_or(0, Mesh::count_vertices))
+            .sum();
+        let width = corners.next_power_of_two();
+        let height = DISTANT.len() * POSES;
+        let mut texels = vec![[0_u16; 4]; width * height];
+        let mut distant = Vec::new();
+        let mut distant_gown = None;
+        let mut column = 0;
+        let poses: Vec<Vec<Mat4>> = (0..height)
+            .map(|row| {
+                let draw = DISTANT[row / POSES].0((row % POSES) as f32 / POSES as f32);
+                let places = self.places(&joints, &crate::figure::posture(&draw), pelvis);
+                places.iter().zip(&rest).map(|(place, rest)| *place * *rest).collect()
+            })
+            .collect();
+        for (fabric, handle) in sources {
+            let mesh = meshes.get(&handle)?;
+            for (row, places) in poses.iter().enumerate() {
+                for (i, at) in clothes::bent(mesh, places).into_iter().enumerate() {
+                    // (the shader's range: 2 by 2.3 by 2 metres)
+                    let at = (at + Vec3::new(1.0, 0.2, 1.0)) / Vec3::new(2.0, 2.3, 2.0);
+                    texels[row * width + column + i] =
+                        [at.x, at.y, at.z, 1.0].map(half);
+                }
+            }
+            let far = distant_mesh(mesh, column, width);
+            column += mesh.count_vertices();
+            let mesh = meshes.add(far);
+            match fabric {
+                Some(fabric) => distant.push(Part { mesh, fabric }),
+                None => distant_gown = Some(mesh),
+            }
+        }
+        let atlas = Image::new(
+            Extent3d {
+                width: u32::try_from(width).ok()?,
+                height: u32::try_from(height).ok()?,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            texels.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect(),
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        Some((
+            Dressed {
+                gowns,
+                inverse: inverses.add(rest),
+                pelvis,
+                joints,
+                distant,
+                distant_gown: distant_gown?,
+            },
+            atlas,
+        ))
+    }
+
+    /// Where the bones of the body's meshes are in a posture, and then those of the skirt.
+    fn places(
+        &self,
+        joints: &[Option<(Joint, Quat, Quat)>],
+        posture: &Posture,
+        pelvis: usize,
+    ) -> Vec<Mat4> {
+        let base = Mat4::from_translation(Vec3::Y * posture.rise());
+        let mut world: Vec<Mat4> = Vec::with_capacity(self.skeleton.len());
+        for (bone, joint) in self.skeleton.iter().zip(joints) {
+            let above = bone.parent.map_or(base, |i| world[i]);
+            world.push(above * turned(bone, joint, posture).to_matrix());
+        }
+        let mut skirt: Vec<Mat4> = Vec::with_capacity(4);
+        for (i, local) in self.skirt_pose(posture, pelvis).into_iter().enumerate() {
+            let above = clothes::HANGS_FROM[i].map_or(world[pelvis], |up| skirt[up]);
+            skirt.push(above * local.to_matrix());
+        }
+        self.joints.iter().map(|&bone| world[bone]).chain(skirt).collect()
+    }
+
+    fn skirt_pose(&self, posture: &Posture, pelvis: usize) -> [Transform; 4] {
+        let angles = clothes::drape(&posture.legs);
+        let hips = self.skeleton[pelvis].world_bind;
+        std::array::from_fn(|i| {
+            let hinge = clothes::SKIRT[i];
+            let turn = Quat::from_rotation_x(-angles[i]);
+            match clothes::HANGS_FROM[i] {
+                Some(up) => Transform::from_translation(hinge - clothes::SKIRT[up]).with_rotation(turn),
+                None => Transform {
+                    translation: hips.rotation.inverse() * (hinge - hips.translation),
+                    rotation: hips.rotation.inverse() * turn,
+                    scale: Vec3::ONE,
+                },
+            }
+        })
+    }
+
     pub(crate) fn has_motion_mesh(&self) -> bool {
-        self.motion_level.is_some()
+        self.dressed.is_some()
+    }
+
+    /// The linen with a gown or with a tunic, for a figure as it is drawn now.
+    pub(crate) fn linen(&self, actor: &Actor, gown: bool) -> Option<Handle<Mesh>> {
+        let dressed = self.dressed.as_ref()?;
+        let of = |parts: &[Part]| {
+            parts.iter().find(|part| part.fabric == Fabric::Linen).map(|part| part.mesh.clone())
+        };
+        match (actor.distant, gown) {
+            (true, true) => Some(dressed.distant_gown.clone()),
+            (true, false) => of(&dressed.distant),
+            (false, true) => Some(dressed.gowns[actor.level].clone()),
+            (false, false) => of(&self.levels[actor.level].primitives),
+        }
+    }
+
+    /// Puts the bones of a figure in a posture.
+    pub(crate) fn pose(
+        &self,
+        actor: &Actor,
+        posture: &Posture,
+        mut set: impl FnMut(Entity, Transform),
+    ) {
+        let Some(dressed) = &self.dressed else {
+            return;
+        };
+        set(actor.root, Transform::from_xyz(0.0, posture.rise(), 0.0));
+        for ((bone, joint), &entity) in self.skeleton.iter().zip(&dressed.joints).zip(&actor.bones) {
+            set(entity, turned(bone, joint, posture));
+        }
+        let skirt = self.skirt_pose(posture, dressed.pelvis);
+        for (&entity, local) in actor.skirt.iter().zip(skirt) {
+            set(entity, local);
+        }
     }
 
     pub(crate) fn spawn_distant(&self, commands: &mut Commands, parent: Entity) -> Actor {
-        let level = self.motion_level.as_ref().expect("motion mesh selected");
+        let distant = &self.dressed.as_ref().expect("motion mesh selected").distant;
         let root = commands
             .spawn((Transform::default(), Visibility::Inherited))
             .id();
         commands.entity(parent).add_child(root);
-        let parts = level
-            .primitives
+        let parts = distant
             .iter()
             .map(|part| {
                 let entity = commands
-                    .spawn((Mesh3d(part.mesh.clone()), level.transform, NotShadowCaster))
+                    .spawn((Mesh3d(part.mesh.clone()), self.levels[2].transform, NotShadowCaster))
                     .id();
                 commands.entity(root).add_child(entity);
                 (entity, part.fabric)
@@ -375,6 +675,7 @@ impl Person {
         Actor {
             root,
             bones: Vec::new(),
+            skirt: Vec::new(),
             tabard: None,
             head: root,
             hand: root,
@@ -388,32 +689,33 @@ impl Person {
         }
     }
 
-    pub(crate) fn spawn(&self, commands: &mut Commands, parent: Entity, level: usize) -> Actor {
-        let root = commands
-            .spawn((
-                Transform::default(),
-                Visibility::Inherited,
-                AnimationPlayer::default(),
-                AnimationGraphHandle(self.graph.clone()),
-            ))
-            .id();
+    /// An animal, which plays the movements of its model, or a person in a posture.
+    pub(crate) fn spawn(
+        &self,
+        commands: &mut Commands,
+        parent: Entity,
+        level: usize,
+        posture: Option<&Posture>,
+    ) -> Actor {
+        let mut root = commands.spawn((Transform::default(), Visibility::Inherited));
+        if self.dressed.is_none() {
+            root.insert((AnimationPlayer::default(), AnimationGraphHandle(self.graph.clone())));
+        }
+        let root = root.id();
         commands.entity(parent).add_child(root);
         let mut bones = Vec::with_capacity(self.skeleton.len());
         let mut sockets = [root; 3];
         for bone in &self.skeleton {
-            let joint = commands
-                .spawn((
-                    bone.bind,
-                    Visibility::Inherited,
-                    bone.target,
-                    AnimatedBy(root),
-                ))
-                .id();
+            let mut joint = commands.spawn((bone.bind, Visibility::Inherited));
+            if self.dressed.is_none() {
+                joint.insert((bone.target, AnimatedBy(root)));
+            }
+            let joint = joint.id();
             commands
                 .entity(bone.parent.map_or(root, |index| bones[index]))
                 .add_child(joint);
             bones.push(joint);
-            if let Some(index) = ["head", "fore-l", "fore-r"]
+            if let Some(index) = ["head", "fore-r", "fore-l"]
                 .iter()
                 .position(|name| *name == bone.name)
             {
@@ -428,6 +730,17 @@ impl Person {
             }
         }
         let joints: Vec<_> = self.joints.iter().map(|&i| bones[i]).collect();
+        let mut skirt: Vec<Entity> = Vec::new();
+        if let Some(dressed) = &self.dressed {
+            for up in clothes::HANGS_FROM {
+                let joint = commands.spawn((Transform::default(), Visibility::Inherited)).id();
+                commands
+                    .entity(up.map_or(bones[dressed.pelvis], |up| skirt[up]))
+                    .add_child(joint);
+                skirt.push(joint);
+            }
+        }
+        let with_skirt: Vec<_> = joints.iter().chain(&skirt).copied().collect();
         let feet = ["shin-l", "shin-r"]
             .into_iter()
             .filter_map(|name| {
@@ -442,6 +755,7 @@ impl Person {
                     chain.push(bones[index]);
                     next = self.skeleton[index].parent;
                 }
+                chain.push(root);
                 chain.reverse();
                 Some(Foot { chain, sole })
             })
@@ -450,12 +764,16 @@ impl Person {
             .primitives
             .iter()
             .map(|part| {
+                let (inverse, joints) = match &self.dressed {
+                    Some(dressed) if part.fabric == Fabric::Linen => (&dressed.inverse, &with_skirt),
+                    _ => (&self.inverse, &joints),
+                };
                 let entity = commands
                     .spawn((
                         Mesh3d(part.mesh.clone()),
                         self.levels[level].transform,
                         SkinnedMesh {
-                            inverse_bindposes: self.inverse.clone(),
+                            inverse_bindposes: inverse.clone(),
                             joints: joints.clone(),
                         },
                     ))
@@ -464,9 +782,10 @@ impl Person {
                 (entity, part.fabric)
             })
             .collect();
-        Actor {
+        let actor = Actor {
             root,
             bones,
+            skirt,
             tabard: None,
             head: sockets[0],
             hand: sockets[1],
@@ -477,7 +796,13 @@ impl Person {
             feet,
             distant: false,
             motion_clip: None,
+        };
+        if let Some(posture) = posture {
+            self.pose(&actor, posture, |entity, place| {
+                commands.entity(entity).insert(place);
+            });
         }
+        actor
     }
 
     pub(crate) fn tabard_anchor(&self, actor: &Actor) -> Option<(Entity, Transform)> {
@@ -487,66 +812,6 @@ impl Person {
         let local =
             Transform::from_matrix(bone.world_bind.to_matrix().inverse() * rest.to_matrix());
         Some((*actor.bones.get(i)?, local))
-    }
-
-    pub(crate) fn play_death(&self, player: &mut AnimationPlayer) {
-        if let Some(&clip) = self.clips.get("die") {
-            player.play(clip).set_speed(1.3);
-        }
-    }
-
-    pub(crate) fn animate(&self, actor: &mut Actor, player: &mut AnimationPlayer, draw: &Draw) {
-        let clip = match draw.pose {
-            Pose::Idle => "idle",
-            Pose::Sit => "sit",
-            Pose::Walk if tool::carried(draw.look.tool) => "carry",
-            Pose::Walk => "walk",
-            Pose::Work => match draw.look.tool {
-                tool::AXE => "chop",
-                tool::FORK => "reap",
-                tool::HOE => "sow",
-                tool::HAMMER => "hammer",
-                tool::PICK => "smith",
-                _ => "churn",
-            },
-            Pose::Fight => match draw.look.tool {
-                tool::BOW | tool::CROSSBOW => "shoot",
-                tool::SPEAR => "thrust",
-                _ => "slash",
-            },
-        };
-        if actor.playing != Some(clip) {
-            player.stop_all();
-            actor.playing = Some(clip);
-        }
-        let time = match draw.pose {
-            Pose::Walk => draw.phase.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU,
-            Pose::Fight => 1.0 - draw.swing.unwrap_or(0.35),
-            _ => draw.phase.rem_euclid(1.0),
-        };
-        let blend = if clip == "walk" {
-            ((draw.speed - 2.4) / 2.4).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        if let Some(&node) = self.clips.get(clip) {
-            player
-                .play(node)
-                .repeat()
-                .set_speed(0.0)
-                .set_weight(1.0 - blend)
-                .set_seek_time(time);
-        }
-        if clip == "walk"
-            && let Some(&node) = self.clips.get("run")
-        {
-            player
-                .play(node)
-                .repeat()
-                .set_speed(0.0)
-                .set_weight(blend)
-                .set_seek_time(time);
-        }
     }
 
     pub(crate) fn animate_animal(
@@ -586,71 +851,95 @@ impl Person {
     }
 }
 
+fn turned(bone: &Bone, joint: &Option<(Joint, Quat, Quat)>, posture: &Posture) -> Transform {
+    joint.map_or(bone.bind, |(joint, before, after)| Transform {
+        rotation: before * posture.of(joint) * after,
+        ..bone.bind
+    })
+}
+
+/// Turns a leg so that the foot is `lift` higher: the turned thigh and shin (in the world).
+fn reach(hip: Vec3, knee: Vec3, ankle: Vec3, lift: f32, forward: Vec3) -> Option<(Quat, Quat)> {
+    let old_upper = knee - hip;
+    let old_lower = ankle - knee;
+    let (a, b) = (old_upper.length(), old_lower.length());
+    let goal = ankle + Vec3::Y * lift - hip;
+    if a.min(b) < 0.002 || goal.length_squared() < 0.00001 {
+        return None;
+    }
+    let direction = goal.normalize_or_zero();
+    let distance = goal.length().clamp((a - b).abs() + 0.001, a + b - 0.001);
+    let cut = (a * a + distance * distance - b * b) / (2.0 * distance);
+    // the knee stays on the side where it is, or goes forwards
+    let planar = old_upper - direction * direction.dot(old_upper);
+    let ahead = forward - direction * direction.dot(forward);
+    let bend = if planar.length_squared() > 0.0004 { planar } else { ahead };
+    let desired_upper =
+        direction * cut + bend.normalize_or_zero() * (a * a - cut * cut).max(0.0).sqrt();
+    let desired_lower = direction * distance - desired_upper;
+    Some((
+        Quat::from_rotation_arc(old_upper.normalize(), desired_upper.normalize()),
+        Quat::from_rotation_arc(old_lower.normalize(), desired_lower.normalize()),
+    ))
+}
+
 impl Actor {
+    /// On uneven ground each foot is as much higher or lower as the ground is there.
     pub(crate) fn fit_feet(
         &self,
-        root: Transform,
+        figure: Transform,
         transforms: &mut Query<&mut Transform, Without<crate::figure::Figure>>,
         ground: &crate::terrain::Ground,
     ) {
+        let place = figure.translation;
+        // (not on a wall, a bridge, a floor or a boat)
+        if ground.height(place.xz()).is_none_or(|y| (y - place.y).abs() > 0.12) {
+            return;
+        }
+        let mut legs = Vec::with_capacity(2);
         for foot in &self.feet {
             let [ancestors @ .., thigh, shin] = foot.chain.as_slice() else {
-                continue;
+                return;
             };
-            let Some(parent) = ancestors.iter().try_fold(root, |pose, entity| {
+            let Some(parent) = ancestors.iter().try_fold(figure, |pose, entity| {
                 Some(pose.mul_transform(*transforms.get(*entity).ok()?))
             }) else {
-                continue;
+                return;
             };
             let (Ok(thigh_local), Ok(shin_local)) = (transforms.get(*thigh), transforms.get(*shin))
             else {
-                continue;
+                return;
             };
             let upper = parent.mul_transform(*thigh_local);
             let lower = upper.mul_transform(*shin_local);
-            let hip = upper.translation;
-            let knee = lower.translation;
             let ankle = lower.transform_point(foot.sole);
-            if ankle.y - root.translation.y > 0.16 * root.scale.y {
-                continue;
-            }
             let Some(y) = ground.height(ankle.xz()) else {
+                return;
+            };
+            let rise = (y - place.y).clamp(-0.2, 0.2);
+            legs.push((*thigh, *shin, parent, upper, lower, ankle, rise));
+        }
+        // the hips go down with the lower foot
+        let down = legs.iter().map(|leg| leg.6).fold(0.0, f32::min);
+        if legs.iter().all(|leg| leg.6.abs() < 0.008) {
+            return;
+        }
+        if let Ok(mut root) = transforms.get_mut(self.root) {
+            root.translation.y += down / figure.scale.y;
+        }
+        let forward = figure.rotation * Vec3::Z;
+        for (thigh, shin, parent, upper, lower, ankle, rise) in legs {
+            let Some((a, b)) =
+                reach(upper.translation, lower.translation, ankle, rise - down, forward)
+            else {
                 continue;
             };
-            let delta = (y + 0.015 - ankle.y).clamp(-0.15, 0.15);
-            if delta.abs() < 0.008 {
-                continue;
-            }
-            let old_upper = knee - hip;
-            let old_lower = ankle - knee;
-            let (a, b) = (old_upper.length(), old_lower.length());
-            let goal = ankle + Vec3::Y * delta - hip;
-            if a.min(b) < 0.002 || goal.length_squared() < 0.00001 {
-                continue;
-            }
-            let direction = goal.normalize_or_zero();
-            let distance = goal.length().clamp((a - b).abs() + 0.001, a + b - 0.001);
-            let cut = (a * a + distance * distance - b * b) / (2.0 * distance);
-            let planar = old_upper - direction * direction.dot(old_upper);
-            let forward = root.rotation * Vec3::Z;
-            let bend = if planar.length_squared() > 0.00001 {
-                planar
-            } else {
-                forward - direction * direction.dot(forward)
-            };
-            let desired_upper =
-                direction * cut + bend.normalize_or_zero() * (a * a - cut * cut).max(0.0).sqrt();
-            let desired_lower = direction * distance - desired_upper;
-            let upper_rotation =
-                Quat::from_rotation_arc(old_upper.normalize(), desired_upper.normalize())
-                    * upper.rotation;
-            let lower_rotation =
-                Quat::from_rotation_arc(old_lower.normalize(), desired_lower.normalize())
-                    * lower.rotation;
-            if let Ok(mut transform) = transforms.get_mut(*thigh) {
+            let upper_rotation = a * upper.rotation;
+            let lower_rotation = b * lower.rotation;
+            if let Ok(mut transform) = transforms.get_mut(thigh) {
                 transform.rotation = parent.rotation.inverse() * upper_rotation;
             }
-            if let Ok(mut transform) = transforms.get_mut(*shin) {
+            if let Ok(mut transform) = transforms.get_mut(shin) {
                 transform.rotation = upper_rotation.inverse() * lower_rotation;
             }
         }
@@ -663,25 +952,191 @@ mod tests {
     use bevy::mesh::VertexAttributeValues;
 
     #[test]
-    fn motion_mesh_preserves_atlas_coordinates_and_uses_the_rigid_pipeline_layout() {
+    fn distant_meshes_find_their_corners_in_the_atlas_and_need_no_bones() {
         let mut original: Mesh = Rectangle::new(1.0, 1.0).into();
-        assert!(motion_mesh(&original).is_none());
-        original.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.25, 0.75]; 4]);
         original.insert_attribute(
             Mesh::ATTRIBUTE_JOINT_INDEX,
             VertexAttributeValues::Uint16x4(vec![[0; 4]; 4]),
         );
         original.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 4]);
 
-        let distant = motion_mesh(&original).expect("distant mesh");
-        assert_eq!(distant.count_vertices(), original.count_vertices());
+        let distant = distant_mesh(&original, 8, 16);
         assert!(matches!(
             distant.attribute(Mesh::ATTRIBUTE_UV_1),
-            Some(VertexAttributeValues::Float32x2(uv)) if uv == &vec![[0.25, 0.75]; 4]
+            Some(VertexAttributeValues::Float32x2(uv)) if uv[0] == [8.5 / 16.0, 0.5] && uv[3] == [11.5 / 16.0, 0.5]
         ));
         assert!(!distant.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX));
         assert!(!distant.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT));
         assert!(original.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX));
-        assert!(original.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT));
+    }
+
+    #[test]
+    fn halves_are_what_the_graphics_card_reads() {
+        for (v, bits) in [(0.0, 0), (0.5, 0x3800), (1.0, 0x3c00), (0.25, 0x3400), (0.75, 0x3a00)] {
+            assert_eq!(half(v), bits, "{v}");
+        }
+    }
+
+    #[test]
+    fn every_distant_movement_is_chosen_for_its_own_pose() {
+        for (i, (figure, _)) in DISTANT.iter().enumerate() {
+            assert_eq!(usize::from(distant_clip(&figure(0.3))), i);
+        }
+    }
+
+    /// The bones of the model, as it stands at rest (`people.glb`).
+    fn person() -> Person {
+        let down = Quat::from_rotation_x(std::f32::consts::PI);
+        let mut skeleton: Vec<Bone> = Vec::new();
+        for (name, parent, at, rotation) in [
+            ("person-rig", None, Vec3::ZERO, Quat::IDENTITY),
+            ("pelvis", Some(0), Vec3::new(0.0, 0.917, -0.041), Quat::IDENTITY),
+            ("thigh-l", Some(1), Vec3::new(0.109, 0.938, -0.034), down),
+            ("shin-l", Some(2), Vec3::new(0.109, 0.528, -0.034), down),
+            ("thigh-r", Some(1), Vec3::new(-0.109, 0.938, -0.034), down),
+            ("shin-r", Some(4), Vec3::new(-0.109, 0.528, -0.034), down),
+            ("torso", Some(0), Vec3::new(0.0, 1.034, -0.007), Quat::IDENTITY),
+            ("head", Some(6), Vec3::new(0.0, 1.463, -0.04), Quat::IDENTITY),
+            ("arm-l", Some(6), Vec3::new(0.203, 1.401, -0.062), down),
+            ("fore-l", Some(8), Vec3::new(0.253, 1.166, -0.07), down),
+            ("arm-r", Some(6), Vec3::new(-0.203, 1.401, -0.062), down),
+            ("fore-r", Some(10), Vec3::new(-0.253, 1.166, -0.07), down),
+        ] {
+            let world_bind = Transform::from_translation(at).with_rotation(rotation);
+            let above = parent.map_or(Transform::IDENTITY, |i: usize| skeleton[i].world_bind);
+            skeleton.push(Bone {
+                name: name.into(),
+                target: std::iter::once(name).collect(),
+                parent,
+                bind: Transform::from_matrix(above.to_matrix().inverse() * world_bind.to_matrix()),
+                world_bind,
+            });
+        }
+        let level = || Level { primitives: Vec::new(), transform: Transform::IDENTITY };
+        Person {
+            joints: (1..skeleton.len()).collect(),
+            skeleton,
+            inverse: Handle::default(),
+            levels: [level(), level(), level()],
+            dressed: None,
+            graph: Handle::default(),
+            clips: BTreeMap::new(),
+        }
+    }
+
+    /// Moves a point of the body at rest with one of its bones, and with the skirt.
+    struct Moved(Vec<Mat4>, Person);
+
+    impl Moved {
+        fn new(draw: &Draw) -> Self {
+            let person = person();
+            let joints: Vec<_> = person
+                .skeleton
+                .iter()
+                .map(|bone| {
+                    let above =
+                        bone.parent.map_or(Quat::IDENTITY, |i| person.skeleton[i].world_bind.rotation);
+                    Some((Joint::named(&bone.name)?, above.inverse(), bone.world_bind.rotation))
+                })
+                .collect();
+            let places = person.places(&joints, &crate::figure::posture(draw), 1);
+            Self(places, person)
+        }
+
+        fn with(&self, bone: &str, at: [f32; 3]) -> Vec3 {
+            let i = self.1.joint(bone).expect("a bone of the skeleton");
+            let rest = self.1.skeleton[self.1.joints[usize::from(i)]].world_bind;
+            (self.0[usize::from(i)] * rest.to_matrix().inverse()).transform_point3(at.into())
+        }
+
+        fn soles(&self) -> [f32; 2] {
+            [("shin-l", 0.12), ("shin-r", -0.12)].map(|(shin, x)| {
+                self.with(shin, [x, 0.0, -0.11]).y.min(self.with(shin, [x, 0.0, 0.11]).y)
+            })
+        }
+    }
+
+    #[test]
+    fn a_foot_is_always_on_the_ground_and_none_goes_through_it() {
+        for (i, (figure, _)) in DISTANT.iter().enumerate() {
+            for step in 0..32 {
+                let draw = figure(step as f32 / 32.0);
+                let feet = Moved::new(&draw).soles();
+                let lowest = feet[0].min(feet[1]);
+                let most = if draw.speed > 2.4 { 0.09 } else { 0.03 };
+                assert!(
+                    (-0.03..most).contains(&lowest),
+                    "movement {i} at {step}: the feet are at {feet:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_standing_foot_keeps_its_place_while_the_body_walks_on() {
+        let speed = 1.3;
+        let stride = 0.55 + 0.13 * speed;
+        let foot = |phase: f32| {
+            let moved = Moved::new(&distant_figure(Pose::Walk, 0, phase, speed));
+            moved.with("shin-l", [0.12, 0.0, -0.03]).z + phase / std::f32::consts::PI * stride
+        };
+        let places: Vec<f32> = (0..=10).map(|i| foot((0.55 + 0.09 * i as f32) * std::f32::consts::PI)).collect();
+        let (least, most) = places.iter().fold((9.0_f32, -9.0_f32), |(a, b), &z| (a.min(z), b.max(z)));
+        assert!(most - least < 0.09, "the foot slides {} m: {places:?}", most - least);
+    }
+
+    #[test]
+    fn hands_work_and_strike_in_front_and_knees_bend_forwards() {
+        for (i, (figure, _)) in DISTANT.iter().enumerate() {
+            for step in 0..16 {
+                let draw = figure(step as f32 / 16.0);
+                let moved = Moved::new(&draw);
+                if matches!(draw.pose, Pose::Work | Pose::Fight | Pose::Sit) {
+                    let hand = moved.with("fore-r", [-0.3, 0.85, -0.05]);
+                    assert!(hand.z > 0.03, "movement {i} at {step}: the hand is at {hand}");
+                }
+                for (shin, x) in [("shin-l", 0.109), ("shin-r", -0.109)] {
+                    let thigh = shin.replace("shin", "thigh");
+                    let hip = moved.with(&thigh, [x, 0.938, -0.034]);
+                    let knee = moved.with(shin, [x, 0.528, -0.034]);
+                    let ankle = moved.with(shin, [x, 0.06, -0.034]);
+                    let straight = hip.lerp(ankle, (hip.y - knee.y) / (hip.y - ankle.y));
+                    assert!(knee.z > straight.z - 0.005, "movement {i} at {step}: a knee bends backwards");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_legs_stay_inside_the_skirt() {
+        for clip in [0, 1, 3, 4] {
+            for step in 0..16 {
+                let draw = DISTANT[clip].0(step as f32 / 16.0);
+                let moved = Moved::new(&draw);
+                let first = moved.1.joints.len();
+                for y in [0.60, 0.56, 0.40, 0.25] {
+                    // the cloth in front and behind at this height at rest, and the leg there
+                    let depth = 0.212 + (0.56 - y) * 0.19;
+                    let low = if y < 0.5 { 1 } else { 0 };
+                    let cloth = |half: usize, side: f32| {
+                        let hinge = clothes::SKIRT[half + low];
+                        (moved.0[first + half + low] * Mat4::from_translation(-hinge))
+                            .transform_point3(Vec3::new(0.0, y, -0.034 + side * depth))
+                            .z
+                    };
+                    for (shin, x) in [("shin-l", 0.12), ("shin-r", -0.12)] {
+                        let bone = if y > 0.528 { shin.replace("shin", "thigh") } else { shin.into() };
+                        let front = moved.with(&bone, [x, y, 0.025]).z;
+                        let back = moved.with(&bone, [x, y, -0.125]).z;
+                        assert!(
+                            front < cloth(0, 1.0) + 0.02 && back > cloth(2, -1.0) - 0.02,
+                            "movement {clip} at {step}: the leg at {y} m is from {back} to {front}, the skirt from {} to {}",
+                            cloth(2, -1.0),
+                            cloth(0, 1.0),
+                        );
+                    }
+                }
+            }
+        }
     }
 }
