@@ -127,8 +127,6 @@ jobs:
 
           New since rc.10: High is clearer and about twice as fast, rivers on High have water again and Ultra shows the village instead of a white picture. The game needs less memory and loads sooner. Villagers wear proper gowns and tunics and hold their tools and weapons as they should, animals go round walls, armour has its own colour on High and Ultra, and the woods, nights and the royal city look better. The game is there in Dutch (Settings, Display, Language), the guide is shorter and stops the time while it explains, and the About page tells what is new in each version.
 
-          This version comes with a new asset pack, which the game downloads once. After that it only downloads the art that changed.
-
           Playing together: everybody in a room starts with a new village on the same land. You can visit each other, trade, make treaties, go to war, help an ally and talk (Enter). One of you opens a room on the start screen and sends the invite; the others join with it while the first is there. Everybody needs this version.
 
           **F10** opens Display settings. For laptop testing, start on Low. The full catalogue can use substantial memory on Medium.

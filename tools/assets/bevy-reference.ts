@@ -20,6 +20,7 @@ import { wallTowers } from './src/render/wallgraph';
 import { buildingSimplifier } from './bevy-building-lod';
 import { loadBuildingParts, NativeBuildingKit } from './native-building-kit';
 import { BuildingImpostors } from './bevy-building-impostor';
+import { carried } from './bevy-designs';
 
 const TERRAIN_HALF = 520;
 const STEP = 2.5;
@@ -313,6 +314,7 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
     const [kind, tier, x, z] = flat.subarray(i * 10, i * 10 + 4);
     const variant = Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4;
     const damaged = isDamaged(health, i);
+    if (!carried(kind, tier, options[i])) continue;
     add(kind, tier, options[i], variant, damaged);
     if (kind === 3) add(kind, tier, options[i], variant, damaged, true);
   }
@@ -439,7 +441,7 @@ async function exportNativeBuildings(world: World, file: File, landmarksOnly = f
   const buildings = world.buildings_flat(), options = world.options_flat(), health = world.building_health();
   for (let i = 0; i < options.length; i++) {
     const [kind, tier, x, z] = buildings.subarray(i * 10, i * 10 + 4);
-    if (kind === SITE || WALL_OR_GROUND.has(kind) || (!options[i] && !isDamaged(health, i))) continue;
+    if (kind === SITE || WALL_OR_GROUND.has(kind) || !carried(kind, tier, options[i]) || (!options[i] && !isDamaged(health, i))) continue;
     const variant = Math.floor(Math.abs(x * 7.3 + z * 13.1)) % 4;
     add(kind, tier, options[i], variant, isDamaged(health, i));
     if (kind === 3) add(kind, tier, options[i], variant, isDamaged(health, i), true);
