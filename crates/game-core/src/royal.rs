@@ -54,6 +54,13 @@ const GATE_OPTS: u16 = 1 | (1 << 2) | (1 << 3);   // banners, spikes, guard hut
 const KEEP_OPTS: u16 = 1 | (1 << 1) | (1 << 2) | (1 << 3);   // banner, hoarding, turrets, beacon
 
 /// The turn (0..7) whose door faces the direction (dx, dy).
+/// The rows of houses in the town: how far from the middle, and whether they look away from it.
+const TERRACES: [(f32, bool); 5] = [(127.0, false), (141.0, true), (160.0, false), (173.5, true), (191.5, false)];
+/// The lanes that they look out on, and the yards behind them.
+const LANES: [(f32, f32); 2] = [(150.5, 3.4), (182.5, 3.4)];
+const YARDS: [(f32, f32); 2] = [(134.0, 3.0), (166.8, 3.0)];
+/// Which designs a house has (a second chimney, flower boxes, a woodshed ...: `catalog::options`), so that neighbours differ.
+const HOUSE_LOOKS: [u16; 7] = [0b0101_0011, 0b0100_0001, 0b0000_0010, 0b0010_0001, 0b0100_0010, 0b0001_1001, 0b0000_0100];
 /// Where the walls across the land bridge stand, as a share of the way from the old land to the neck: one well out on the bridge, one where it nears the neck (both where it is narrow, about 90 wide: past 0.9 it opens out into the March).
 const BRIDGE_LINES: [f32; 2] = [0.40, 0.85];
 /// The pieces of a wall across the land bridge stand this far apart (the gate's flanking towers two pieces out), and it runs at most this far each way.
@@ -243,18 +250,57 @@ impl World {
         for w in ring.windows(2) { lines.push((w[0], w[1])); }
         let castle_angle = atan2(castle_gate.1 - cy, castle_gate.0 - cx);
         lines.push((at(castle_angle, RAMP_FOOT), at(castle_angle, RAMP_TOP)));
-        // houses on rings, clear of the streets and the larger buildings
+        // Terraces in rings, clear of the streets and the larger buildings. Two rows stand back to back with their yards between them and look out on a lane; every few doors
+        // there is an alley, with a garden, a well or a workshop in it. Near the castle live the rich, by the wall the poor.
         let street_d = |x: f32, y: f32| lines.iter().map(|&(a, b)| { let (dx, dy) = (b.0 - a.0, b.1 - a.1); let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0); hypot(x - a.0 - dx * t, y - a.1 - dy * t) }).fold(f32::MAX, f32::min);
-        for (ri, r) in [128.0f32, 141.0, 158.0, 171.0, 188.0].into_iter().enumerate() {
-            let n = (TAU * r / 11.5) as usize;
-            for k in 0..n {
-                let a = (k as f32 + 0.5 * (ri % 2) as f32) * TAU / n as f32; let (x, y) = at(a, r);
-                if street_d(x, y) < 8.0 || taken.iter().any(|&(tx, ty, tr)| hypot(tx - x, ty - y) < tr + 6.5) { continue; }
-                let i = self.royal_put(HOUSE, x, y, facing(cx - x, cy - y), 3, if (k + ri) % 3 == 0 { 0b0101_0011 } else { 0b0100_0001 });
-                taken.push((x, y, footprint(HOUSE, self.buildings[i].tier)));
+        let roll = |ring: usize, k: usize, what: u32| { let mut h = (ring as u32 * 7919).wrapping_add(k as u32 * 104_729).wrapping_add(what.wrapping_mul(1_299_709)); h ^= h >> 13; h = h.wrapping_mul(0x5bd1_e995); h ^= h >> 15; h % 100 };
+        for (ring, (r, outward)) in TERRACES.into_iter().enumerate() {
+            let (mut arc, mut k, mut run) = (0.0f32, 0usize, 3 + roll(ring, 0, 9) % 4);
+            while arc < TAU * r - 6.0 {
+                k += 1;
+                let alley = run == 0;
+                run = if alley { 3 + roll(ring, k, 1) % 4 } else { run - 1 };
+                let (kind, tier, opts) = if alley {
+                    match roll(ring, k, 2) { 0..=34 => (GARDEN, 1, 1), 35..=49 => (WELL, 1, 1), 50..=61 => (BAKERY, 1, 1), 62..=70 => (SMOKEHOUSE, 1, 1), 71..=79 => (STABLE, 1, 1), 80..=85 => (LIBRARY, 1, 1), _ => (PARK, 1, 1) }
+                } else {
+                    let rich = [90, 70, 50, 30, 12][ring];
+                    let tier = match roll(ring, k, 3) { n if n < rich => 3, n if n < rich + 45 => 2, _ => 1 };
+                    (HOUSE, tier, HOUSE_LOOKS[roll(ring, k, 4) as usize % HOUSE_LOOKS.len()])
+                };
+                let half = footprint(kind, tier.min(max_tier(kind)));
+                let width = half * 2.0 + if alley { 4.0 } else { 1.7 };
+                let a = (arc + width / 2.0) / r;
+                arc += width;
+                let set_back = roll(ring, k, 5) as f32 / 100.0 * 1.6 - 0.8;   // (no two fronts quite in line)
+                let (x, y) = at(a, r + set_back);
+                if street_d(x, y) < half + 4.8 || taken.iter().any(|&(tx, ty, tr)| hypot(tx - x, ty - y) < tr + half + 1.2) { continue; }
+                let rot = if outward { facing(x - cx, y - cy) } else { facing(cx - x, cy - y) };
+                let i = self.royal_put(kind, x, y, rot, tier, opts);
+                taken.push((x, y, footprint(kind, self.buildings[i].tier)));
             }
         }
+        // the bailey between the two town walls: orchards, pens and gardens for a siege, clear of the way from gate to gate
+        let near_gate = |a: f32| OUTER_GATES.iter().chain(&INNER_GATES).any(|&g| (a - g).rem_euclid(TAU).min((g - a).rem_euclid(TAU)) < 0.2) || OUTER_GATES.iter().zip(&INNER_GATES).any(|(&g, &h)| { let (lo, hi) = (g.min(h), g.max(h)); (lo..hi).contains(&a) || (lo..hi).contains(&(a - TAU)) || (lo..hi).contains(&(a + TAU)) });
+        for k in 0..60usize {
+            let a = k as f32 * TAU / 60.0;
+            if near_gate(a) { continue; }
+            let kind = match roll(9, k, 6) { 0..=24 => PARK, 25..=49 => GARDEN, 50..=64 => PASTURE, 65..=74 => PIGSTY, 75..=82 => STABLE, _ => continue };
+            let (x, y) = at(a, 230.5 + roll(9, k, 7) as f32 / 100.0 * 4.0);
+            self.royal_put(kind, x, y, facing(cx - x, cy - y), 1, 1);
+        }
+        // the castle's yard: stores, stables and gardens under the inner curtain, clear of the gate, the keep and the palace
+        let gate_way = atan2(castle_gate.1 - cy, castle_gate.0 - cx);
+        let keep = self.buildings.iter().find(|b| b.kind == KEEP).map_or((cx, cy), |b| (b.x, b.y));
+        for (k, kind) in [STABLE, GARDEN, STOREHOUSE, PARK, SMOKEHOUSE, GARDEN, BARRACKS, PARK, WELL, GARDEN, BAKERY, PARK].into_iter().enumerate() {
+            let a = gate_way + (k as f32 + 0.5) * TAU / 12.0;
+            let (x, y) = at(a, 50.5);
+            if (a - gate_way).rem_euclid(TAU).min((gate_way - a).rem_euclid(TAU)) < 0.45 || hypot(x - keep.0, y - keep.1) < 17.0 { continue; }
+            self.royal_put(kind, x, y, facing(cx - x, cy - y), 2, 1);
+        }
+        self.royal_ground();
         for &(a, b) in &lines { self.royal_road(&[a, b], 3); }
+        // limes along the streets, and lamps between them
+        for (k, b) in self.buildings.iter_mut().filter(|b| b.kind == ROAD && (108.0..206.0).contains(&hypot(b.x - cx, b.y - cy))).enumerate() { b.opts = if k % 3 == 1 { 0b1000 } else { 0b0001 }; }
         // the ramp climbs evenly from the ring street to the castle gate, on a bank below and through a cutting above (its pieces would otherwise lie on the hill's steep side)
         let (ux, uy) = (cos(castle_angle), sin(castle_angle));
         let foot = self.height_ground(cx + ux * RAMP_FOOT, cy + uy * RAMP_FOOT);
@@ -262,6 +308,34 @@ impl World {
             let (dx, dy) = (b.x - cx, b.y - cy); let r = dx * ux + dy * uy;
             if (dy * ux - dx * uy).abs() < 1.0 && (RAMP_TOP - 0.5..RAMP_FOOT).contains(&r) { b.pad_h = MOUND_H + (foot - MOUND_H) * ((r - RAMP_TOP) / (RAMP_FOOT - RAMP_TOP)).clamp(0.0, 1.0); }
         }
+    }
+
+    /// The city's ground (`paint.rs`): lawns and yards instead of bare earth, gravel on the lanes and round the palace. No rule reads it.
+    fn royal_ground(&mut self) {
+        const LAWN: f32 = 1.0; const MEADOW: f32 = 2.0; const EARTH: f32 = 3.0; const GRAVEL: f32 = 4.0; const FLOWERS: f32 = 6.0;
+        let (cx, cy) = terrain::ROYAL_CITY;
+        let mut paints: Vec<[f32; 6]> = vec![];
+        // a ring of rectangles, each turned along it (a stroke is at most 60 to a side)
+        let mut ring = |r: f32, half: f32, ground: f32| {
+            let n = (TAU * r / 9.0).ceil() as usize;
+            for k in 0..n {
+                let a = k as f32 * TAU / n as f32;
+                paints.push([cx + cos(a) * r, cy + sin(a) * r, half, 5.2, a.to_degrees().round().rem_euclid(360.0), ground]);
+            }
+        };
+        ring(231.0, 15.0, LAWN);
+        ring(223.0, 2.4, EARTH);
+        for (lane, half) in LANES { ring(lane, half, GRAVEL); }
+        for (yard, half) in YARDS { ring(yard, half, LAWN); }
+        ring(203.0, 4.0, MEADOW);
+        ring(99.0, 7.0, LAWN);
+        ring(73.0, 9.0, LAWN);
+        ring(73.0, 2.2, GRAVEL);
+        ring(50.0, 9.0, LAWN);
+        ring(39.0, 3.6, GRAVEL);
+        for k in 0..9 { let a = k as f32 * TAU / 9.0 + 0.35; paints.push([cx + cos(a) * 73.0, cy + sin(a) * 73.0, 3.0, 0.0, 0.0, FLOWERS]); }
+        self.paints = paints;
+        self.paint_ver += 1;
     }
 }
 
