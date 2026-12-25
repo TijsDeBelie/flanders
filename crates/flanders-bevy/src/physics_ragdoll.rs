@@ -11,7 +11,7 @@ use crate::{
 };
 
 pub(crate) fn register(app: &mut App) {
-    app.add_systems(Update, casualties).add_systems(
+    app.add_systems(Update, casualties.after(crate::figure::FillCrowd)).add_systems(
         PostUpdate,
         pose_corpses
             .after(AnimationSystems)
@@ -38,13 +38,6 @@ struct DrivenBone {
     driver: Option<(Entity, Transform)>,
 }
 
-#[derive(Default)]
-struct LastBattle {
-    tick: u64,
-    seed: Option<(u64, Vec2)>,
-    alive: Vec<bool>,
-}
-
 #[allow(clippy::too_many_arguments)]
 fn casualties(
     mut commands: Commands,
@@ -59,93 +52,76 @@ fn casualties(
     session: Option<NonSend<Session>>,
     camera: Option<Single<&Transform, With<Camera3d>>>,
     corpses: Query<(Entity, &Corpse)>,
-    mut last: Local<LastBattle>,
+    // the map, its origin and the tick
+    mut last: Local<Option<(u64, Vec2, u64)>>,
+    (mut fallen, mut toll): (ResMut<crate::remains::Fallen>, ResMut<crate::fight::Toll>),
 ) {
     let (Some(session), Some(camera), Some(person), Some(mut parts)) =
         (session, camera, art.person.as_ref(), parts)
     else {
+        toll.felled.clear();
         return;
     };
     let world = session.world();
-    let tick = world.tick();
-    let ground = scene.ground();
-    let origin = ground.origin();
-    let seed = (world.map_seed(), origin);
+    let here = (world.map_seed(), scene.ground().origin(), world.tick());
+    let elsewhere =
+        last.is_none_or(|last| (last.0, last.1) != (here.0, here.1) || here.2 < last.2);
+    *last = Some(here);
     let quality = options.resolve(*quality, &graphics, crate::renderer_options::Group::Physics);
-    let enabled = world.battle_active() && matches!(quality, Quality::High | Quality::Ultra);
-    if !enabled || last.seed != Some(seed) || tick < last.tick {
-        for (entity, corpse) in &corpses {
+    let now = time.elapsed_secs();
+    // a body lies until it has rotted away, also after the battle; its bones stay a while longer
+    for (entity, corpse) in &corpses {
+        if elsewhere || now - corpse.born >= crate::remains::ROTTEN {
             for &part in corpse.joints.iter().chain(&corpse.bodies) {
                 commands.entity(part).despawn();
             }
             commands.entity(entity).despawn();
         }
-        last.alive.clear();
-        last.seed = Some(seed);
-        last.tick = tick;
+    }
+    if elsewhere {
+        fallen.clear();
+        toll.felled.clear();
         return;
     }
-    if tick == last.tick {
+    if toll.felled.is_empty() {
         return;
     }
-    let consecutive = tick - last.tick <= 8;
-    last.tick = tick;
-    let units = world.battle_units_flat();
-    let alive = units
-        .chunks_exact(14)
-        .map(|u| u[6] != 0.0)
-        .collect::<Vec<_>>();
-    if consecutive && last.alive.len() == alive.len() {
-        let now = time.elapsed_secs();
-        let mut open = 64_usize.saturating_sub(corpses.iter().count());
-        for (i, unit) in units.chunks_exact(14).enumerate() {
-            if open == 0 {
-                break;
-            }
-            if !last.alive[i] || alive[i] || matches!(unit[1], 4.0 | 5.0) {
-                continue;
-            }
-            let point = Vec2::new(unit[2], unit[3]) - origin;
-            let Some(y) = ground.height(point) else {
-                continue;
-            };
-            let at = Vec3::new(point.x, y + unit[9], point.y);
-            let distance = at.distance_squared(camera.translation);
-            if distance > 125.0_f32.powi(2) {
-                continue;
-            }
-            let standing = Transform::from_translation(at)
-                .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 - unit[8]));
-            let entity = commands.spawn((standing, Visibility::Inherited)).id();
-            let actor = person.spawn(
-                &mut commands,
-                entity,
-                usize::from(distance > 38.0_f32.powi(2)),
-            );
-            let look = crate::session::casualty_look(
-                world,
-                unit[0] as u8,
-                unit[1] as u8,
-                i as f32 * 0.731,
-            );
-            parts.dress_body(&mut commands, &mut materials, &actor, &look);
-            let mut corpse = Corpse {
-                born: now,
-                resting: standing,
-                rig: actor.root,
-                fall_played: false,
-                skeleton: Vec::new(),
-                bodies: Vec::new(),
-                joints: Vec::new(),
-            };
-            if quality == Quality::Ultra {
-                physics_rig(&mut commands, entity, &actor, person, &mut corpse);
-            }
-            commands.entity(entity).insert(corpse);
-            open -= 1;
+    let (most, near) = match quality {
+        Quality::Low => (12_usize, 50.0_f32),
+        Quality::Medium => (24, 80.0),
+        Quality::High | Quality::Ultra => (64, 125.0),
+    };
+    let mut open = most.saturating_sub(corpses.iter().count());
+    for dead in toll.felled.drain(..) {
+        fallen.add(dead.at, dead.yaw, dead.size, now);
+        let distance = dead.at.distance_squared(camera.translation);
+        if open == 0 || distance > near.powi(2) {
+            continue;
         }
+        let standing = Transform::from_translation(dead.at)
+            .with_rotation(Quat::from_rotation_y(dead.yaw));
+        let entity = commands.spawn((standing, Visibility::Inherited)).id();
+        let actor = person.spawn(
+            &mut commands,
+            entity,
+            usize::from(distance > 38.0_f32.powi(2)),
+        );
+        parts.dress_body(&mut commands, &mut materials, &actor, &dead.look);
+        let mut corpse = Corpse {
+            born: now,
+            resting: standing,
+            rig: actor.root,
+            fall_played: false,
+            skeleton: Vec::new(),
+            bodies: Vec::new(),
+            joints: Vec::new(),
+        };
+        if quality == Quality::Ultra {
+            physics_rig(&mut commands, entity, &actor, person, &mut corpse);
+        }
+        commands.entity(entity).insert(corpse);
+        open -= 1;
     }
-    last.alive = alive;
 }
 
 fn physics_rig(

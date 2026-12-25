@@ -567,7 +567,7 @@ impl Travellers {
     ) {
         self.t += dt;
         let now = f64::from(self.t);
-        let mut seen = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut ticks: HashMap<&str, u64> = HashMap::new();
         for v in places {
             let clock = self.clocks.entry(v.key.clone()).or_default();
@@ -582,7 +582,7 @@ impl Travellers {
                     "{}|{}|{}|{}|{}|{}|{}",
                     v.key, j.kind, j.to, j.start, j.arrive, j.a, j.b
                 );
-                seen.push(id.clone());
+                seen.insert(id.clone());
                 let key = format!("{}>{}", v.key, to.key);
                 if !self.roads.contains_key(&key) {
                     let pts = road_for(v, to);
@@ -624,7 +624,7 @@ impl Travellers {
         let gone: Vec<String> = self
             .lives
             .keys()
-            .filter(|id| !seen.contains(id))
+            .filter(|id| !seen.contains(*id))
             .cloned()
             .collect();
         for id in gone {
@@ -695,7 +695,8 @@ fn places(session: &Session) -> Vec<Place> {
     for (k, rival) in session.rivals().iter().enumerate() {
         let (x, z) = rival.origin();
         out.push(Place {
-            key: format!("r{k}"),
+            // (with the tag: another village may take the place of a fallen one)
+            key: format!("r{k}:{}", rival.tag),
             tag: rival.tag,
             name: rival.name.into(),
             at: Vec2::new(x, z),
@@ -744,7 +745,7 @@ fn follow(time: Res<crate::simclock::SimClock>, session: Option<NonSend<Session>
         } else {
             p.key
                 .strip_prefix('r')
-                .and_then(|k| k.parse::<usize>().ok())
+                .and_then(|k| k.split(':').next()?.parse::<usize>().ok())
                 .and_then(|k| session.rivals().get(k))
                 .map(|r| &r.world)
         }

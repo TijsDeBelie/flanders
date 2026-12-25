@@ -100,6 +100,8 @@ impl World {
         if b.siege.saps.iter().any(|s| s.state == S_DIG && (s.x - w.x).hypot(s.y - w.y) < 3.0) { return true; }
         let used = b.siege.saps.iter().filter(|s| s.state == S_DIG).count() as u32;
         if used >= b.siege.sap_allowed || self.sap_flooded(w.x, w.y) { return false; }
+        // (a shaft that was filled in is begun again: a new one beside it each time would make the list, and with it every save of the battle, grow without end)
+        b.siege.saps.retain(|s| s.state != S_FILLED || (s.x - w.x).hypot(s.y - w.y) >= 3.0);
         b.siege.saps.push(Sap { x: w.x, y: w.y, face, secs: SAP_BASE + SAP_TIER * (w.tier - 2) as f32, done: 0.0, state: S_DIG });
         true
     }

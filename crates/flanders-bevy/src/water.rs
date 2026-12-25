@@ -514,6 +514,19 @@ impl ChannelSurface {
     }
 
     pub fn mesh(&self, offset: Vec2, step: f32, size: usize, ground: &[f32]) -> Option<Mesh> {
+        self.mesh_within(offset, step, size, ground, 0..size, 0..size)
+    }
+
+    /// The water of these columns and rows of cells only.
+    pub(crate) fn mesh_within(
+        &self,
+        offset: Vec2,
+        step: f32,
+        size: usize,
+        ground: &[f32],
+        columns: Range<usize>,
+        rows: Range<usize>,
+    ) -> Option<Mesh> {
         let mut positions = Vec::new();
         let mut attributes = Vec::new();
         let mut flow = Vec::new();
@@ -536,6 +549,9 @@ impl ChannelSurface {
                 flow.push(direction.to_array());
             }
             for &[x, z] in &basin.cells {
+                if !columns.contains(&x) || !rows.contains(&z) {
+                    continue;
+                }
                 indices.extend(cell_triangles(
                     cell_corners(x, z).map(|key| ids[&key]),
                     water_diagonal(x, z, size, ground),

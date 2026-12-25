@@ -17,6 +17,7 @@ enum MenuAction {
     Save,
     NewVillage,
     Together,
+    Achievements,
     Update,
     AutoUpdate,
     Settings,
@@ -123,6 +124,7 @@ fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
                         MenuAction::Save,
                         MenuAction::NewVillage,
                         MenuAction::Together,
+                        MenuAction::Achievements,
                         MenuAction::Settings,
                         MenuAction::Graphics,
                         MenuAction::Sound,
@@ -177,6 +179,7 @@ pub(crate) fn escape(
     close: Res<crate::close_camera::CloseCamera>,
     photo: Res<crate::photo::Photo>,
     gallery: Option<Res<crate::landmarks::LandmarkShot>>,
+    bell: Option<ResMut<crate::construction::bell::Bell>>,
 ) {
     if !keys.just_pressed(KeyCode::Escape)
         || settings.is_open()
@@ -190,6 +193,10 @@ pub(crate) fn escape(
         && together.is_open()
     {
         together.close();
+        return;
+    }
+    if let Some(mut bell) = bell.filter(|bell| bell.is_open()) {
+        bell.close();
         return;
     }
     let mut construction = construction;
@@ -221,6 +228,7 @@ fn press(
     together: Option<ResMut<crate::together::Together>>,
     updates: Option<ResMut<crate::update::Updates>>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
+    mut achievements: ResMut<crate::achievements::Achievements>,
 ) {
     let Some(action) = buttons
         .iter()
@@ -311,6 +319,10 @@ fn press(
                 updates.set_automatic(automatic);
             }
         }
+        MenuAction::Achievements => {
+            menu.open = false;
+            achievements.show();
+        }
         MenuAction::Settings => {
             menu.open = false;
             settings.show();
@@ -326,10 +338,13 @@ fn press(
             }
         }
         MenuAction::Title => {
-            // main.rs opens the title once this village is saved and closed.
-            let village = session.as_ref().and_then(|s| s.checkpoint_path().map(std::path::Path::to_path_buf));
-            crate::opening::return_to_title(village);
-            exit.write(AppExit::Success);
+            match session.as_deref() {
+                Some(session) => crate::opening::leave_for_title(session, &mut exit),
+                None => {
+                    crate::opening::return_to_title(None);
+                    exit.write(AppExit::Success);
+                }
+            }
         }
         MenuAction::Quit => {
             exit.write(AppExit::Success);
@@ -353,10 +368,11 @@ fn update(
     quality: Res<Quality>,
     sound: Option<Res<crate::audio::Sound>>,
     session: Option<NonSend<Session>>,
+    together: Option<Res<crate::together::Together>>,
     panel: Option<Single<&mut Node, With<MenuPanel>>>,
     mut labels: Query<(&MenuLabel, &mut Text), Without<MenuStatus>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
-    mut buttons: Query<(&MenuButton, &Interaction, &mut BackgroundColor)>,
+    mut buttons: Query<(&MenuButton, &Interaction, &mut BackgroundColor, &mut Node), Without<MenuPanel>>,
 ) {
     let Some(mut panel) = panel else { return };
     let display = if menu.open {
@@ -384,7 +400,8 @@ fn update(
                     "Found a new village (saved games only)".into()
                 }
             }
-            MenuAction::Together => "Play together…".into(),
+            MenuAction::Together => "Your room…".into(),
+            MenuAction::Achievements => "Achievements…".into(),
             MenuAction::Settings => "Settings…".into(),
             MenuAction::Update => updates
                 .as_ref()
@@ -399,7 +416,7 @@ fn update(
             ),
             MenuAction::Graphics => format!("Graphics: {} (F10)", quality.name()),
             MenuAction::Sound => format!(
-                "Sound: {} (F11)",
+                "Sound: {} (Shift+F11)",
                 if sound.as_ref().is_some_and(|s| s.muted()) {
                     "off"
                 } else {
@@ -418,7 +435,13 @@ fn update(
     {
         status.0 = menu.notice.clone();
     }
-    for (_, interaction, mut colour) in &mut buttons {
+    let shared = together.is_some_and(|together| together.shared());
+    for (button, interaction, mut colour, mut node) in &mut buttons {
+        // A player alone goes into a room from the start screen, with a new village.
+        let display = if button.0 == MenuAction::Together && !shared { Display::None } else { Display::Flex };
+        if node.display != display {
+            node.display = display;
+        }
         let next = if *interaction == Interaction::None {
             BUTTON
         } else {

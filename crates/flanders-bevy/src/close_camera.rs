@@ -165,7 +165,7 @@ fn mode(
     }
     if close.active() {
         let start = camera.0.centre().xz() + offset;
-        let bridges = session.world().bridge_spans_flat();
+        let bridges = crate::scene::spans(session.world());
         let safe = safe_start(session.world(), scene.ground().origin(), start, &bridges);
         close.floor = safe;
         close.yaw = camera.1.rotation.to_euler(EulerRot::YXZ).0;
@@ -303,7 +303,7 @@ fn travel(
     let dt = time.delta_secs().min(0.06);
     let world = session.world();
     let origin = scene.ground().origin();
-    let bridges = world.bridge_spans_flat();
+    let bridges = crate::scene::spans(world);
     let buildings = world.buildings_flat();
     close.pitch = (close.pitch - motion.delta.y * 0.0025).clamp(-1.43, 1.43);
     close.yaw -= motion.delta.x * 0.0025;

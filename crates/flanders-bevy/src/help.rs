@@ -1,5 +1,7 @@
 #![allow(deprecated)] // Bevy 0.20 still provides Interaction for pointer input without a picking backend.
 
+use std::sync::LazyLock;
+
 use bevy::{
     input::{ButtonState, keyboard::KeyboardInput},
     prelude::*,
@@ -8,17 +10,38 @@ use bevy::{
 use serde::Deserialize;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use crate::camera::Benchmark;
+use crate::{
+    camera::Benchmark,
+    terms::{said, said_of},
+    ui_fonts::UiFonts,
+};
 
-const PAGE_SIZE: usize = 4;
+const PAGE_SIZE: usize = 5;
+
+const PAPER: Color = Color::srgb_u8(239, 228, 200);
+const PAPER_2: Color = Color::srgb_u8(228, 213, 176);
+const EDGE: Color = Color::srgb_u8(163, 136, 92);
+const INK: Color = Color::srgb_u8(56, 40, 26);
+const SOFT_INK: Color = Color::srgb_u8(104, 82, 57);
+const WINE: Color = Color::srgb_u8(138, 32, 26);
 
 #[derive(Deserialize)]
-struct Entry {
-    term: String,
-    meaning: String,
+pub(crate) struct Entry {
+    pub(crate) term: String,
+    pub(crate) meaning: String,
     #[serde(default)]
     aliases: String,
 }
+
+/// The dictionary, shared with the browser.
+pub(crate) static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
+    let mut entries: Vec<Entry> = serde_json::from_str(include_str!("../../../web/src/realm-glossary.json"))
+        .expect("the shared glossary is valid");
+    for entry in &mut entries {
+        entry.meaning = entry.meaning.replace('’', "'");
+    }
+    entries
+});
 
 /// A lesson of "Your first five days" (realm-lessons.json).
 #[derive(Deserialize)]
@@ -30,31 +53,22 @@ struct Lesson {
     text: String,
 }
 
-/// The lessons in the order of their days, as one text.
-fn lessons_text() -> String {
+/// The lessons in the order of their days.
+fn lessons_text() -> Vec<String> {
     let lessons: std::collections::BTreeMap<String, Lesson> =
         serde_json::from_str(include_str!("../../../web/src/realm-lessons.json"))
             .expect("the shared lessons are valid");
     let mut lessons: Vec<Lesson> = lessons.into_values().collect();
     lessons.sort_by_key(|lesson| lesson.day);
-    lessons
-        .iter()
-        .enumerate()
-        .map(|(i, lesson)| {
-            format!(
-                "{}. {} · {}\n{}",
-                i + 1,
-                lesson.title,
-                lesson.place,
-                lesson.text.replace('’', "'")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    let text = |lesson: &Lesson| {
+        format!("Day {} · {} · {}\n{}", lesson.day, lesson.title, lesson.place, lesson.text.replace('’', "'"))
+    };
+    lessons.iter().map(text).collect()
 }
 
 struct IndexedEntry {
-    entry: Entry,
+    /// Its number in the dictionary.
+    entry: usize,
     term: String,
     content: String,
 }
@@ -69,6 +83,13 @@ pub(crate) struct HelpState {
 }
 
 impl HelpState {
+    /// Opens the dictionary at one of its words.
+    pub(crate) fn look_up(&mut self, entry: usize) {
+        self.open = true;
+        self.query = ENTRIES[entry].term.clone();
+        self.page = 0;
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.open
     }
@@ -85,24 +106,7 @@ pub struct HelpPlugin;
 
 impl Plugin for HelpPlugin {
     fn build(&self, app: &mut App) {
-        let entries = serde_json::from_str::<Vec<Entry>>(include_str!(
-            "../../../web/src/realm-glossary.json"
-        ))
-        .expect("the shared glossary is valid")
-        .into_iter()
-        .map(|entry| IndexedEntry {
-            term: fold(&entry.term),
-            content: fold(&format!(
-                "{} {} {}",
-                entry.term, entry.aliases, entry.meaning
-            )),
-            entry,
-        })
-        .collect();
-        app.insert_resource(HelpState {
-            entries,
-            ..default()
-        })
+        app.insert_resource(HelpState { entries: indexed(), ..default() })
         .add_systems(Startup, spawn_help)
         .add_systems(
             PreUpdate,
@@ -111,12 +115,12 @@ impl Plugin for HelpPlugin {
                 .after(crate::key_bindings::BindingsInput)
                 .after(UiSystems::Focus),
         )
-        .add_systems(Update, refresh);
+        .add_systems(Update, (turn, refresh).chain());
     }
 }
 
 #[derive(Component)]
-struct HelpButton;
+pub(crate) struct HelpButton;
 #[derive(Component)]
 struct HelpPanel;
 #[derive(Component)]
@@ -125,108 +129,169 @@ struct QueryLabel;
 struct ResultsLabel;
 #[derive(Component)]
 struct PageLabel;
+#[derive(Component)]
+enum HelpPress {
+    Close,
+    /// All the words again, with the lessons.
+    All,
+    Before,
+    After,
+}
 /// "Your first five days", shown while nothing is searched.
 #[derive(Component)]
 struct LessonsLabel;
+
+/// The question mark that opens the help, in the place that `node` gives it.
+pub(crate) fn button(node: Node) -> impl Bundle {
+    (
+        Interaction::None,
+        FocusPolicy::Block,
+        HelpButton,
+        Node {
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..node
+        },
+        BackgroundColor(Color::srgb_u8(67, 55, 39)),
+        BorderColor::all(Color::srgb_u8(107, 85, 54)),
+        AccessibleLabel("Open help".into()),
+        crate::tooltip::Tip::new("Help and the glossary (F1)"),
+        children![(
+            Text::new("?"),
+            TextFont::from_font_size(17.0),
+            TextColor(Color::srgb_u8(238, 224, 193))
+        )],
+    )
+}
 
 fn spawn_help(
     mut commands: Commands,
     benchmark: Option<Res<Benchmark>>,
     session: Option<NonSend<crate::session::Session>>,
+    fonts: Res<UiFonts>,
 ) {
     if benchmark.is_some() {
         return;
     }
-    let ink = Color::srgb_u8(238, 224, 193);
-    let panel_color = Color::srgb_u8(46, 37, 26);
-    commands.spawn((
-        Interaction::None,
-        FocusPolicy::Block,
-        HelpButton,
-        Node {
-            position_type: PositionType::Absolute,
-            right: Val::Px(14.0),
-            top: Val::Px(if session.is_some_and(|session| session.is_village()) {
-                52.0
-            } else {
-                10.0
+    // (a village has it in the bar at the top)
+    if !session.is_some_and(|session| session.is_village()) {
+        commands.spawn((
+            button(Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(14.0),
+                top: Val::Px(10.0),
+                width: Val::Px(34.0),
+                height: Val::Px(34.0),
+                ..default()
             }),
-            width: Val::Px(34.0),
-            height: Val::Px(34.0),
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(3.0)),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        BackgroundColor(panel_color),
-        BorderColor::all(Color::srgb_u8(107, 85, 54)),
-        ZIndex(3),
-        AccessibleLabel("Open help".into()),
-        children![(
-            Text::new("?"),
-            TextFont::from_font_size(20.0),
-            TextColor(ink)
-        )],
-    ));
-    commands.spawn((
-        HelpPanel,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(18.0),
-            right: Val::Px(72.0),
-            top: Val::Px(16.0),
-            max_width: Val::Px(680.0),
-            padding: UiRect::all(Val::Px(22.0)),
-            row_gap: Val::Px(14.0),
-            flex_direction: FlexDirection::Column,
-            display: Display::None,
-            ..default()
-        },
-        BackgroundColor(panel_color),
-        ZIndex(4),
-        children![
-            (
-                Text::new("Help"),
-                TextFont::from_font_size(27.0),
-                TextColor(ink)
-            ),
-            (
-                LessonsLabel,
-                Text::new(format!("Your first five days\n\n{}", lessons_text())),
-                TextFont::from_font_size(15.0),
-                TextColor(ink),
-            ),
-            (
-                Text::new("Medieval glossary"),
-                TextFont::from_font_size(20.0),
-                TextColor(ink)
-            ),
-            (
+            ZIndex(3),
+        ));
+    }
+    let display = |size: f32| TextFont::from_font_size(size).with_font(fonts.display.clone());
+    let press = |press: HelpPress, words: &str| {
+        (
+            press,
+            Interaction::None,
+            FocusPolicy::Block,
+            crate::audio::ClickSound,
+            BackgroundColor(PAPER_2),
+            BorderColor::all(EDGE),
+            Node {
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                ..default()
+            },
+            children![(Text::new(words), TextFont::from_font_size(14.0), TextColor(INK))],
+        )
+    };
+    let line = |gap: f32| Node { column_gap: Val::Px(gap), align_items: AlignItems::Center, ..default() };
+    commands
+        .spawn((
+            HelpPanel,
+            Interaction::None,
+            FocusPolicy::Block,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(14.0),
+                top: Val::Px(14.0),
+                width: Val::Px(560.0),
+                max_width: Val::Percent(94.0),
+                padding: UiRect::axes(Val::Px(20.0), Val::Px(16.0)),
+                row_gap: Val::Px(11.0),
+                flex_direction: FlexDirection::Column,
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                display: Display::None,
+                ..default()
+            },
+            BorderColor::all(EDGE),
+            BackgroundColor(PAPER),
+            ZIndex(4),
+        ))
+        .with_children(|panel| {
+            panel.spawn(line(8.0)).with_children(|row| {
+                row.spawn((
+                    Text::new("Dictionary"),
+                    display(26.0),
+                    TextColor(WINE),
+                    Node { flex_grow: 1.0, ..default() },
+                ));
+                row.spawn(press(HelpPress::All, "All words"));
+                row.spawn(press(HelpPress::Close, "Close"));
+            });
+            panel.spawn((
                 QueryLabel,
                 Text::new(""),
-                TextFont::from_font_size(20.0),
-                TextColor(ink),
-                BackgroundColor(Color::srgb_u8(66, 53, 38)),
+                TextFont::from_font_size(16.0),
+                TextColor(INK),
+                BackgroundColor(Color::srgb_u8(248, 240, 219)),
+                BorderColor::all(EDGE),
                 Node {
-                    padding: UiRect::all(Val::Px(9.0)),
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
                     ..default()
-                }
-            ),
-            (
+                },
+            ));
+            panel.spawn((
                 ResultsLabel,
-                Text::new(""),
-                TextFont::from_font_size(18.0),
-                TextColor(ink)
-            ),
-            (
-                PageLabel,
-                Text::new(""),
-                TextFont::from_font_size(15.0),
-                TextColor(ink)
-            ),
-        ],
-    ));
+                Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() },
+            ));
+            panel.spawn(line(8.0)).with_children(|row| {
+                row.spawn(press(HelpPress::Before, "Previous"));
+                row.spawn(press(HelpPress::After, "Next"));
+                row.spawn((PageLabel, Text::new(""), TextFont::from_font_size(13.0), TextColor(SOFT_INK)));
+            });
+            panel
+                .spawn((
+                    LessonsLabel,
+                    Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(7.0), ..default() },
+                ))
+                .with_children(|lessons| {
+                    lessons.spawn((Text::new("Your first five days"), display(18.0), TextColor(INK)));
+                    for lesson in lessons_text() {
+                        lessons.spawn(said(lesson, TextFont::from_font_size(13.5), INK));
+                    }
+                });
+        });
+}
+
+/// The buttons of the panel.
+fn turn(presses: Query<(&HelpPress, &Interaction), Changed<Interaction>>, mut help: ResMut<HelpState>) {
+    for (press, _) in presses.iter().filter(|(_, interaction)| **interaction == Interaction::Pressed) {
+        match press {
+            HelpPress::Close => help.open = false,
+            HelpPress::All => {
+                help.query.clear();
+                help.page = 0;
+            }
+            HelpPress::Before => help.page = help.page.saturating_sub(1),
+            HelpPress::After => help.page += 1,
+        }
+    }
 }
 
 fn input(
@@ -275,67 +340,71 @@ fn input(
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn refresh(
+    mut commands: Commands,
     mut help: ResMut<HelpState>,
+    fonts: Res<UiFonts>,
     panel: Option<Single<&mut Node, With<HelpPanel>>>,
-    query: Option<Single<&mut Text, (With<QueryLabel>, Without<ResultsLabel>, Without<PageLabel>)>>,
-    results: Option<
-        Single<&mut Text, (With<ResultsLabel>, Without<QueryLabel>, Without<PageLabel>)>,
-    >,
-    page: Option<Single<&mut Text, (With<PageLabel>, Without<QueryLabel>, Without<ResultsLabel>)>>,
+    query: Option<Single<(&mut Text, &mut TextColor), (With<QueryLabel>, Without<PageLabel>)>>,
+    results: Option<Single<Entity, With<ResultsLabel>>>,
+    page: Option<Single<&mut Text, (With<PageLabel>, Without<QueryLabel>)>>,
     lessons: Option<Single<&mut Node, (With<LessonsLabel>, Without<HelpPanel>)>>,
 ) {
-    let (Some(mut panel), Some(mut query), Some(mut results), Some(mut page)) =
-        (panel, query, results, page)
+    let (Some(mut panel), Some(query), Some(results), Some(mut page), Some(mut lessons)) =
+        (panel, query, results, page, lessons)
     else {
         return;
     };
     if !help.is_changed() {
         return;
     }
-    panel.display = if help.open {
-        Display::Flex
-    } else {
-        Display::None
-    };
+    panel.display = if help.open { Display::Flex } else { Display::None };
     if !help.open {
         return;
     }
-    if let Some(mut lessons) = lessons {
-        lessons.display = if help.query.is_empty() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-    }
-    query.0 = if help.query.is_empty() {
-        "Type to search medieval terms: homage, scutage, crenellate…".into()
+    let searching = !help.query.is_empty();
+    lessons.display = if searching { Display::None } else { Display::Flex };
+    let (mut words, mut ink) = query.into_inner();
+    (words.0, ink.0) = if searching {
+        (help.query.clone(), INK)
     } else {
-        help.query.clone()
+        ("Type to search: homage, scutage, crenellate…".into(), SOFT_INK)
     };
-    // with the lessons on show, fewer terms fit
-    let size = if help.query.is_empty() { 2 } else { PAGE_SIZE };
+    // with the lessons on show, fewer words fit
+    let size = if searching { PAGE_SIZE } else { 2 };
     let matches = search(&help.entries, &help.query);
     let pages = matches.len().div_ceil(size).max(1);
     let current = help.page.min(pages - 1);
-    results.0 = if matches.is_empty() {
-        "No matching terms".into()
-    } else {
-        matches
-            .iter()
-            .skip(current * size)
-            .take(size)
-            .map(|entry| format!("{}\n{}", entry.term, entry.meaning.replace('’', "'")))
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    };
-    page.0 = format!(
-        "Page {} of {pages} | Up/Down to browse | Esc to close",
-        current + 1
-    );
+    commands.entity(*results).despawn_children().with_children(|list| {
+        if matches.is_empty() {
+            list.spawn((Text::new("No such word."), TextFont::from_font_size(15.0), TextColor(SOFT_INK)));
+        }
+        for &number in matches.iter().skip(current * size).take(size) {
+            let entry = &ENTRIES[number];
+            list.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|item| {
+                item.spawn((
+                    Text::new(&entry.term),
+                    TextFont::from_font_size(18.0).with_font(fonts.roman.clone()),
+                    TextColor(WINE),
+                ));
+                item.spawn(said_of(&entry.meaning, Some(number), TextFont::from_font_size(15.0), INK));
+            });
+        }
+    });
+    page.0 = format!("Page {} of {pages}", current + 1);
     if current != help.page {
         help.bypass_change_detection().page = current;
     }
+}
+
+fn indexed() -> Vec<IndexedEntry> {
+    let index = |(number, entry): (usize, &Entry)| IndexedEntry {
+        entry: number,
+        term: fold(&entry.term),
+        content: fold(&format!("{} {} {}", entry.term, entry.aliases, entry.meaning)),
+    };
+    ENTRIES.iter().enumerate().map(index).collect()
 }
 
 fn fold(text: &str) -> String {
@@ -345,7 +414,8 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
-fn search<'a>(entries: &'a [IndexedEntry], query: &str) -> Vec<&'a Entry> {
+/// The numbers of the words that fit, those with it in their name first.
+fn search(entries: &[IndexedEntry], query: &str) -> Vec<usize> {
     let query = fold(query);
     let words: Vec<_> = query
         .split(|ch: char| !ch.is_ascii_alphanumeric())
@@ -356,5 +426,19 @@ fn search<'a>(entries: &'a [IndexedEntry], query: &str) -> Vec<&'a Entry> {
         .filter(|entry| words.iter().all(|word| entry.content.contains(word)))
         .collect();
     matched.sort_by_key(|entry| !words.iter().all(|word| entry.term.contains(word)));
-    matched.into_iter().map(|indexed| &indexed.entry).collect()
+    matched.into_iter().map(|indexed| indexed.entry).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_that_is_looked_up_comes_first() {
+        let entries = indexed();
+        for (number, entry) in ENTRIES.iter().enumerate() {
+            assert_eq!(search(&entries, &entry.term).first(), Some(&number), "{}", entry.term);
+        }
+        assert_eq!(search(&entries, "").len(), ENTRIES.len());
+    }
 }

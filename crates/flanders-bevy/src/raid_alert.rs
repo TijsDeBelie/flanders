@@ -22,7 +22,7 @@ pub(crate) struct RaidAlertPlugin;
 
 impl Plugin for RaidAlertPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Folded>().add_systems(Startup, layout).add_systems(
+        app.insert_resource(Folded(true)).add_systems(Startup, layout).add_systems(
             Update,
             (announce, lent_bridges, refresh, make_room, press)
                 .chain()
@@ -49,15 +49,17 @@ enum Act {
     ManTowers,
     Resume,
     Retreat,
-    /// Fold the banner to its first line, or open it again (the browser's bell).
+    /// Unfold the strip to everything there is to say, or fold it again (the browser's bell).
     Fold,
 }
 
-/// Has the player folded the banner?
-#[derive(Resource, Default)]
+/// Is the banner folded to a strip? It is, until the player wants to know more.
+#[derive(Resource)]
 struct Folded(bool);
 
-const WIDTH: f32 = 470.0;
+const WIDTH: f32 = 390.0;
+/// Where the strip begins: beside the goals and the guide.
+const LEFT: f32 = 336.0;
 const RED: Color = Color::srgb_u8(115, 49, 35);
 const CREAM: Color = Color::srgb_u8(253, 231, 183);
 const SOFT: Color = Color::srgb_u8(236, 200, 160);
@@ -80,12 +82,12 @@ fn layout(mut commands: Commands) {
         Node {
             position_type: PositionType::Absolute,
             top: Val::Px(108.0),
-            left: Val::Percent(28.0),
+            left: Val::Px(LEFT),
             width: Val::Px(WIDTH),
             max_width: Val::Percent(44.0),
             flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(5.0),
-            padding: UiRect::axes(Val::Px(14.0), Val::Px(9.0)),
+            row_gap: Val::Px(4.0),
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
             border: UiRect::all(Val::Px(1.0)),
             border_radius: BorderRadius::all(Val::Px(4.0)),
             display: Display::None,
@@ -123,6 +125,10 @@ fn arrival_time(ticks: f32) -> String {
 #[derive(Clone, PartialEq, Debug, Default)]
 struct Facts {
     title: String,
+    /// The title on the folded strip.
+    brief: String,
+    /// Is this the strip?
+    slim: bool,
     /// Men on both sides, the clock and whose side of the fight comes first.
     tally: Option<(u32, u32, String)>,
     lines: Vec<String>,
@@ -134,18 +140,18 @@ struct Facts {
 }
 
 impl Facts {
-    /// With the button that folds the banner; folded, only its first line is left.
+    /// With the button that folds the banner. Folded, a strip is left: who fights, how it stands,
+    /// what is about to be lost, and what cannot wait.
     fn folded(mut self, folded: bool) -> Self {
         if folded {
-            self = Self {
-                title: self.title,
-                tally: self.tally,
-                buttons: vec![(Act::Fold, "Show".into())],
-                ..default()
-            };
-        } else {
-            self.buttons.push((Act::Fold, "Hide".into()));
+            let urgent = |act: Act| matches!(act, Act::Look | Act::Resume | Act::Retreat);
+            self.title = std::mem::take(&mut self.brief);
+            self.lines.clear();
+            self.goal = self.goal.filter(|(_, danger)| *danger);
+            self.buttons.retain(|(act, _)| urgent(*act));
+            self.slim = true;
         }
+        self.buttons.push((Act::Fold, if folded { "More" } else { "Less" }.into()));
         self
     }
 }
@@ -213,10 +219,11 @@ fn before_the_raid(session: &Session) -> Facts {
         buttons.push((Act::ManTowers, format!("Man towers ({ready})")));
     }
     if paused {
-        buttons.push((Act::Resume, "Resume countdown".into()));
+        buttons.push((Act::Resume, "Resume".into()));
     }
     Facts {
         title: "Raiders approaching".into(),
+        brief: format!("Raiders from the {from} in {time}"),
         lines: vec![
             format!("Raid approaching from the {from} in about {time} at 1×.{boss}{halted}"),
             briefing.into(),
@@ -288,6 +295,7 @@ fn in_the_fight(session: &Session, screen_open: bool) -> Facts {
     }
     Facts {
         title: if lair { "Battle at the lair" } else { "Battle at your village" }.into(),
+        brief: "Battle".into(),
         tally: Some((
             men.first().copied().unwrap_or(0),
             men.get(1).copied().unwrap_or(0),
@@ -297,6 +305,7 @@ fn in_the_fight(session: &Session, screen_open: bool) -> Facts {
         boss,
         goal: goal.map(|goal| objective_line(goal, deploying > 0.0)),
         buttons,
+        ..default()
     }
 }
 
@@ -308,6 +317,7 @@ fn the_attack(session: &Session) -> Option<Facts> {
     let count = |side: usize| men.get(side).copied().unwrap_or(0);
     Some(Facts {
         title: format!("Battle at {}'s village", rival.name),
+        brief: format!("Attack on {}", rival.name),
         tally: Some((
             count(1),
             count(0),
@@ -326,8 +336,6 @@ fn the_attack(session: &Session) -> Option<Facts> {
 struct Seen {
     warned: bool,
     fighting: bool,
-    /// Every camp and lair cleared; unknown until the first look.
-    broken: Option<bool>,
     /// The quarter of a day that was looked at last.
     day: Option<u64>,
     /// The day whose word on the coming winter has been given.
@@ -363,7 +371,7 @@ fn lent_bridges(
     });
     *seen = Some((seed, tick, lent));
     if fresh {
-        session.tell("Lowering the drawbridge for the army".into(), Tone::Info);
+        session.report("Lowering the drawbridge for the army".into(), Tone::Info);
     }
 }
 
@@ -375,7 +383,6 @@ fn announce(
     scene: Res<WorldScene>,
     mut sound: Option<ResMut<Sound>>,
     camera: Option<Single<&mut Orbit, With<Camera3d>>>,
-    mut folded: ResMut<Folded>,
     mut seen: Local<Seen>,
 ) {
     let Some(mut session) =
@@ -388,10 +395,7 @@ fn announce(
     let warned = !fighting && world.raid_warning_ticks() > 0;
     let (was_warned, was_fighting) = (seen.warned, seen.fighting);
     (seen.warned, seen.fighting) = (warned, fighting);
-    if warned && !was_warned || fighting && !was_fighting {
-        folded.0 = false;
-    }
-    // Clearing the last camp is the only way to break them, so a look every quarter of a day will do.
+    // The coming winter moves slowly: a look every quarter of a day will do.
     if seen.day != Some(world.tick() / 60) {
         seen.day = Some(world.tick() / 60);
         let season_day = world.tick() / game_core::DAY % 10 + 1;
@@ -405,12 +409,8 @@ fn announce(
                 )
             })
             .flatten();
-        let broken = world.raiders_broken();
         if let Some((words, short)) = winter {
-            session.tell(words, if short { Tone::Bad } else { Tone::Info });
-        }
-        if seen.broken.replace(broken) == Some(false) && broken {
-            session.tell("Every bandit camp and lair is cleared: the raiders are broken. You have won — but raiders still come, and the village carries on.".into(), Tone::Good);
+            session.report(words, if short { Tone::Bad } else { Tone::Info });
         }
     }
     let world = session.world();
@@ -424,16 +424,17 @@ fn announce(
             ),
             _ => String::new(),
         };
-        session.tell(
+        session.report(
             format!(
                 "Your watchtower sights bandits gathering to attack your village from the {from}.{source}"
             ),
             Tone::Bad,
         );
         if let Some(sound) = &mut sound {
-            sound.play(Sfx::Horn);
+            sound.play(Sfx::Warhorn);
         }
-        if prefs.pause_for_raids && window.focused {
+        // (in a room the clock is everybody's: the villages would drift apart in time)
+        if prefs.pause_for_raids && window.focused && session.room().is_none() {
             session.set_running(false);
         }
     }
@@ -457,7 +458,7 @@ fn announce(
             look(&mut camera.into_inner(), &scene, attackers(world));
         }
         if let Some((text, tone)) = told {
-            session.tell(text, tone);
+            session.report(text, tone);
         }
     }
 }
@@ -553,8 +554,9 @@ fn dock(window: f32) -> (f32, f32) {
 }
 
 /// Keeps the battle's panels clear of each other. The company bar and the battle orders stand on
-/// each other at the foot, as in the browser's battle panel. The banner hangs under the top bar
-/// with the notices under it, or tops that stack while the battle view fills the top.
+/// each other at the foot, as in the browser's battle panel. The banner hangs under the top bar, or
+/// tops that stack while the battle view fills the top. The notices come beside the ledger, under
+/// the bell, and under the banner where the window is too narrow for both.
 #[allow(clippy::type_complexity)]
 fn make_room(
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
@@ -576,10 +578,21 @@ fn make_room(
             Without<crate::battle_controls::OrdersHud>,
         ),
     >,
+    mut medal: Query<
+        (&mut Node, &ComputedNode),
+        (
+            With<crate::achievements::BannerPlate>,
+            Without<Banner>,
+            Without<crate::companies::Bar>,
+            Without<crate::battle_controls::OrdersHud>,
+        ),
+    >,
+    (menu, bell): (Res<ConstructionMenu>, Res<crate::construction::bell::Bell>),
     mut notices: Single<
         &mut Node,
         (
             With<crate::news::NoticeStack>,
+            Without<crate::achievements::BannerPlate>,
             Without<Banner>,
             Without<crate::companies::Bar>,
             Without<crate::battle_controls::OrdersHud>,
@@ -597,8 +610,8 @@ fn make_room(
             continue;
         }
         let place = (Val::Px(left), Val::Px(width), Val::Px(foot.round()));
-        if (node.left, node.width, node.bottom) != place {
-            (node.left, node.width, node.bottom) = place;
+        if (node.left, node.max_width, node.bottom) != place {
+            (node.left, node.max_width, node.bottom) = place;
         }
         foot += size_of(size).y + BETWEEN;
     }
@@ -610,19 +623,25 @@ fn make_room(
         let left = (left + (width - size.x) / 2.0).round();
         (Val::Px(left), Val::Auto, Val::Px(foot.round()))
     } else {
-        (Val::Percent(28.0), Val::Px(UNDER_THE_BAR), Val::Auto)
+        (Val::Px(LEFT), Val::Px(UNDER_THE_BAR), Val::Auto)
     };
     if (node.left, node.top, node.bottom) != place {
         (node.left, node.top, node.bottom) = place;
     }
-    let taken = if shown && !battle.screen_open() {
-        size.y + 8.0
-    } else {
-        0.0
-    };
-    let wanted = Val::Px((UNDER_THE_BAR + taken).round());
-    if notices.top != wanted {
-        notices.top = wanted;
+    let right = crate::construction::bell::notices_right(&menu, &bell);
+    let column = window.width() / ui_scale.0 - right - crate::news::COLUMN;
+    let beside = !shown || battle.screen_open() || LEFT + size.x + BETWEEN <= column;
+    let mut below = UNDER_THE_BAR + if beside { 0.0 } else { size.y + BETWEEN };
+    for (mut node, size) in &mut medal {
+        let place = (Val::Px(right), Val::Px(below.round()));
+        if (node.right, node.top) != place {
+            (node.right, node.top) = place;
+        }
+        below += size_of(size).y + BETWEEN;
+    }
+    let place = (Val::Px(right), Val::Px(below.round()));
+    if (notices.right, notices.top) != place {
+        (notices.right, notices.top) = place;
     }
 }
 
@@ -635,25 +654,26 @@ fn words(parent: &mut ChildSpawnerCommands, text: &str, size: f32, colour: Color
 }
 
 fn lay_out(banner: &mut ChildSpawnerCommands, facts: &Facts) {
+    let large = if facts.slim { 15.5 } else { 18.0 };
     banner
         .spawn(Node {
             column_gap: Val::Px(12.0),
-            align_items: AlignItems::Baseline,
-            flex_wrap: FlexWrap::Wrap,
+            align_items: if facts.slim { AlignItems::Center } else { AlignItems::Baseline },
+            flex_wrap: if facts.slim { FlexWrap::NoWrap } else { FlexWrap::Wrap },
             ..default()
         })
         .with_children(|head| {
-            words(head, &facts.title, 18.0, CREAM);
+            words(head, &facts.title, large, CREAM);
             if let Some((ours, theirs, clock)) = &facts.tally {
                 head.spawn((
                     Text::new(ours.to_string()),
-                    TextFont::from_font_size(18.0),
+                    TextFont::from_font_size(large),
                     TextColor(FRIEND),
                 ))
                 .with_children(|tally| {
                     for (text, size, colour) in [
                         (" vs ".to_string(), 14.0, SOFT),
-                        (theirs.to_string(), 18.0, Color::srgb_u8(255, 160, 130)),
+                        (theirs.to_string(), large, Color::srgb_u8(255, 160, 130)),
                         (format!("  ·  {clock}"), 14.0, SOFT),
                     ] {
                         tally.spawn((
@@ -664,16 +684,20 @@ fn lay_out(banner: &mut ChildSpawnerCommands, facts: &Facts) {
                     }
                 });
             }
+            if facts.slim {
+                head.spawn(Node { column_gap: Val::Px(5.0), ..default() })
+                    .with_children(|row| buttons(row, facts));
+            }
         });
     for line in &facts.lines {
         words(banner, line, 14.0, SOFT);
     }
     if let Some((line, percent, enraged)) = &facts.boss {
-        words(banner, line, 14.0, CREAM);
+        words(banner, line, if facts.slim { 13.0 } else { 14.0 }, CREAM);
         banner
             .spawn((
                 Node {
-                    height: Val::Px(7.0),
+                    height: Val::Px(if facts.slim { 5.0 } else { 7.0 }),
                     border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
@@ -691,40 +715,46 @@ fn lay_out(banner: &mut ChildSpawnerCommands, facts: &Facts) {
     }
     if let Some((line, danger)) = &facts.goal {
         let colour = if *danger { Color::srgb_u8(255, 170, 130) } else { CREAM };
-        words(banner, line, 14.0, colour);
+        words(banner, line, if facts.slim { 13.0 } else { 14.0 }, colour);
     }
-    banner
-        .spawn(Node {
-            flex_wrap: FlexWrap::Wrap,
-            column_gap: Val::Px(6.0),
-            row_gap: Val::Px(5.0),
-            margin: UiRect::top(Val::Px(3.0)),
-            ..default()
-        })
-        .with_children(|row| {
-            for (act, label) in &facts.buttons {
-                row.spawn((
-                    RaidAlert,
-                    *act,
-                    Interaction::None,
-                    FocusPolicy::Block,
-                    crate::audio::ClickSound,
-                    BackgroundColor(BUTTON),
-                    BorderColor::all(Color::srgb_u8(176, 104, 72)),
-                    Node {
-                        padding: UiRect::axes(Val::Px(9.0), Val::Px(4.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(3.0)),
-                        ..default()
-                    },
-                ))
-                .with_child((
-                    Text::new(label),
-                    TextFont::from_font_size(14.0),
-                    TextColor(CREAM),
-                ));
-            }
-        });
+    if !facts.slim {
+        banner
+            .spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(6.0),
+                row_gap: Val::Px(5.0),
+                margin: UiRect::top(Val::Px(3.0)),
+                ..default()
+            })
+            .with_children(|row| buttons(row, facts));
+    }
+}
+
+fn buttons(row: &mut ChildSpawnerCommands, facts: &Facts) {
+    let (size, high) = if facts.slim { (13.0, 2.0) } else { (14.0, 4.0) };
+    for (act, label) in &facts.buttons {
+        row.spawn((
+            RaidAlert,
+            *act,
+            Interaction::None,
+            FocusPolicy::Block,
+            crate::audio::ClickSound,
+            BackgroundColor(BUTTON),
+            BorderColor::all(Color::srgb_u8(176, 104, 72)),
+            Node {
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(high)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                flex_shrink: 0.0,
+                ..default()
+            },
+        ))
+        .with_child((
+            Text::new(label),
+            TextFont::from_font_size(size),
+            TextColor(CREAM),
+        ));
+    }
 }
 
 #[allow(clippy::type_complexity)]
@@ -735,6 +765,7 @@ fn press(
     mut battle: ResMut<BattleControls>,
     scene: Res<WorldScene>,
     camera: Option<Single<&mut Orbit, With<Camera3d>>>,
+    mut tracking: ResMut<crate::foe_arrow::Tracking>,
     mut buttons: Query<
         (&Act, &Interaction, &mut BackgroundColor, Has<Banner>),
         Changed<Interaction>,
@@ -756,6 +787,8 @@ fn press(
         match act {
             // An attack abroad is out of sight.
             Act::Look if session.attack_abroad().is_some() && !under_threat(session.world()) => {}
+            // the camera goes to the attackers and stays with them for a while
+            Act::Look if crate::foe_arrow::attacked(session.world()) => tracking.begin(),
             Act::Look | Act::Objective => {
                 let goal = objective(session.world())
                     .filter(|_| *act == Act::Objective || !session.world().battle_active())
@@ -801,20 +834,26 @@ mod tests {
     }
 
     #[test]
-    fn a_folded_banner_keeps_its_first_line() {
+    fn a_folded_banner_is_a_strip_with_what_cannot_wait() {
         let facts = Facts {
             title: "Battle at your village".into(),
+            brief: "Battle".into(),
             tally: Some((34, 8, "6s".into())),
             lines: vec!["Bandits attack from the south.".into()],
-            buttons: vec![(Act::Look, "Look".into())],
+            goal: Some(("The gate holds".into(), false)),
+            buttons: vec![(Act::Look, "Look".into()), (Act::Military, "Military".into()), (Act::Resume, "Resume".into())],
             ..default()
         };
         let open = facts.clone().folded(false);
-        assert_eq!(open.buttons.last(), Some(&(Act::Fold, "Hide".to_string())));
-        assert_eq!(open.lines, facts.lines);
-        let folded = facts.clone().folded(true);
-        assert_eq!((folded.title, folded.tally), (facts.title, facts.tally));
-        assert!(folded.lines.is_empty() && folded.buttons.len() == 1);
+        assert_eq!(open.buttons.last(), Some(&(Act::Fold, "Less".to_string())));
+        assert_eq!((&open.title, &open.lines), (&facts.title, &facts.lines));
+        let strip = facts.clone().folded(true);
+        assert_eq!((strip.title.as_str(), &strip.tally), ("Battle", &facts.tally));
+        assert!(strip.lines.is_empty() && strip.goal.is_none());
+        let acts: Vec<Act> = strip.buttons.iter().map(|(act, _)| *act).collect();
+        assert_eq!(acts, [Act::Look, Act::Resume, Act::Fold]);
+        let lost = Facts { goal: Some(("Gate lost".into(), true)), ..facts }.folded(true);
+        assert!(lost.goal.is_some(), "what is being lost is said on the strip too");
     }
 
     #[test]

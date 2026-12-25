@@ -566,6 +566,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
         w.ledger.ensure_kinds(SITE as usize);
         w.moat_water = w.compute_moat_water();
         if !w.restorable() { return None; }
+        w.derive_road_tiers();
         return Some(w);
     }
     let mut extras = ([0u32; NK], [0u32; NK]);
@@ -695,7 +696,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
         if let Some(sg) = siege {
             if w.battle.is_some() != sg.is_some() { return None; }
             if let Some((b, sg)) = w.battle.as_mut().zip(sg) {
-                if sg.towers.len() > 8 || sg.saps.len() > 64 || sg.towers.iter().any(|t| !t.x.is_finite() || !t.y.is_finite() || !t.hp.is_finite()) || sg.saps.iter().any(|q| !q.x.is_finite() || !q.y.is_finite() || !q.secs.is_finite() || q.secs <= 0.0) { return None; }
+                if sg.towers.len() > 8 || sg.saps.len() > 4096 /* (older versions kept every shaft that was filled in) */ || sg.towers.iter().any(|t| !t.x.is_finite() || !t.y.is_finite() || !t.hp.is_finite()) || sg.saps.iter().any(|q| !q.x.is_finite() || !q.y.is_finite() || !q.secs.is_finite() || q.secs <= 0.0) { return None; }
                 b.siege = sg;
             }
         }
@@ -759,6 +760,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
     w.build_time = construction;
     if !w.restorable() { return None; }
     w.ledger.ensure_kinds(SITE as usize);
+    w.derive_road_tiers();
     Some(w)
 }
 
@@ -795,6 +797,11 @@ impl World {
         if self.buildings.iter().any(|b| b.kind as usize >= DEFS.len() || b.tier > max_tier(b.kind) || !fin(b.x) || !fin(b.y) || !fin(b.hp) || !fin(b.burning) || !fin(b.pad_h)
             || (DEFS[b.size_kind() as usize].req == 1 && b.aux >= self.deposits.len() as i32)) { return false; }
         if self.ruins.iter().any(|r| r.iter().any(|v| !v.is_finite()) || r[3] < 0.0 || r[3].fract() != 0.0 || r[3] as u8 >= SITE || r[4] < 0.0 || r[4] > max_tier(r[3] as u8) as f32) { return false; }
+        // the bridges and marching armies: walking over a line of a million kilometres, a metre at a time, would hang the game (well past the map's edge, so that no real village is refused)
+        let on_map = |x: f32, y: f32| fin(x) && fin(y) && x.abs() <= MAP_LIMIT * 2.0 && y.abs() <= MAP_LIMIT * 2.0;
+        if self.bridges.iter().any(|b| !on_map(b[0], b[1]) || !on_map(b[2], b[3])) { return false; }
+        if self.dets.iter().any(|d| !on_map(d.x, d.y) || !on_map(d.sx, d.sy) || d.path.iter().any(|w| !on_map(w.x, w.y))
+            || d.grp.iter().any(|g| !on_map(g.x, g.y) || g.path.iter().any(|w| !on_map(w.x, w.y)))) { return false; }
         self.widen_fog();
         if self.explored.len() != (FOG_NX * FOG_NY) as usize { return false; }
         let places = terrain::neutrals(self.seed).len();
@@ -1226,6 +1233,12 @@ impl World {
     }
 
     fn base(&self, x: f32, y: f32) -> f32 { terrain::base_height_s(self.seed, &self.sites, x, y) }
+
+    /// The surface of each road segment, which a snapshot leaves out: without it an army walked every paved road of a loaded village at the pace of a dirt one until something was built.
+    fn derive_road_tiers(&mut self) {
+        let n = self.buildings.len();
+        self.road_tier = self.road_links.iter().map(|&(a, b)| if a == b || a as usize >= n || b as usize >= n { 0 } else { self.edge_style(a as usize, b as usize).0 }).collect();
+    }
 
     /// The graded roads of the village, rebuilt from what stands: the short stub of every building (from its door to the node at the edge of its plot) and the roads the player laid
     /// (chains of road pieces, see roadline.rs). Nothing is laid automatically: a building with no road to it still has its stub, and people walk over open ground to it.
@@ -2785,6 +2798,7 @@ impl World {
     /// All relations: [tag, value, marriage 0/1, treaty bits] each, for every village we hold an opinion of or are married to; treaty bits: 1 trade pact, 2 peace, 4 alliance.
     pub fn relations_flat(&self) -> Vec<i32> {
         let mut tags = self.opinion_tags(); for m in self.bonds_flat().chunks_exact(7).map(|row| row[0]) { if !tags.contains(&m) { tags.push(m); } } for &m in &self.married { if !tags.contains(&m) { tags.push(m); } }
+        for t in self.treaties.iter().filter(|t| t.until > self.tick) { if !tags.contains(&t.tag) { tags.push(t.tag); } }   // (peace can be made with a village nobody has an opinion of yet)
         tags.retain(|&t| t != CROWN);   // (the Crown has its own card: `crown_flat`)
         tags.into_iter().flat_map(|t| [t, self.relation(t), self.married.contains(&t) as i32, self.has_treaty(t, TREATY_TRADE) as i32 | (self.has_treaty(t, TREATY_PEACE) as i32) << 1 | (self.has_treaty(t, TREATY_ALLIANCE) as i32) << 2]).collect()
     }
@@ -4171,8 +4185,8 @@ pub fn state_hash_part_names() -> String { HASH_PART_NAMES.to_string() }
 /// Two builds that would play the same log differently give different fingerprints, so players on different versions are told apart from players whose copies merely drifted.
 /// Cheap once the navigation grid of `seed` has been built (see `warm_navigation`).
 /// Moved by hand when a rule changes that the scripted village of `rules_fingerprint` never meets (a repair in a battle, the mint, a burning building pulled down...),
-/// so that builds which would replay a history differently still tell each other apart. 1: the fixes of the audit of 29 November 2026, second round; 2: the tier balance; 3: crossbow and gun batteries, ramparts; 4: the library and its studies, the armoury's among them (docs/AUDIT-FIXES.md); 5: crossbowmen on stone walls (their bolts, pace and armour, the walk's height, crossbows handed back), and the archers posted in towers and on walls eat; 10: opinion with reasons, honour and defiance (feudal.rs), and high ground in battle (bows reach farther downhill, blows up a slope are weaker, climbing in a fight is slower); 11: the Crown without the map (crown.rs): titles granted by the Crown, tribute, summons, aids, the royal progress, trade by cart, the licence to crenellate; 12: the Royal March (phase 2b): the map runs east to x = 3000, carts to the Crown travel the real way to the royal city, the navigation grid and the fog of war cover the March; 12 also: a tower standing in the line of a wall joins its run (wallnet.rs); 13: the siege of the Crown (phase 2c, siege_crown.rs): a refusal below -50 after a warning sends the royal punitive army, weighted soldiers, the Crown's war and its outcomes; 14: the manor (phase 3, manor.rs): villeins and free tenants, demesne, boon-work, dues, the custom of the manor and grievances, the manor court and manumission, flight to chartered towns, the labourers after a plague, the peasants' revolt.
-const RULES_REVISION: u64 = 19;
+/// so that builds which would replay a history differently still tell each other apart. 1: the fixes of the audit of 29 November 2026, second round; 2: the tier balance; 3: crossbow and gun batteries, ramparts; 4: the library and its studies, the armoury's among them (docs/AUDIT-FIXES.md); 5: crossbowmen on stone walls (their bolts, pace and armour, the walk's height, crossbows handed back), and the archers posted in towers and on walls eat; 10: opinion with reasons, honour and defiance (feudal.rs), and high ground in battle (bows reach farther downhill, blows up a slope are weaker, climbing in a fight is slower); 11: the Crown without the map (crown.rs): titles granted by the Crown, tribute, summons, aids, the royal progress, trade by cart, the licence to crenellate; 12: the Royal March (phase 2b): the map runs east to x = 3000, carts to the Crown travel the real way to the royal city, the navigation grid and the fog of war cover the March; 12 also: a tower standing in the line of a wall joins its run (wallnet.rs); 13: the siege of the Crown (phase 2c, siege_crown.rs): a refusal below -50 after a warning sends the royal punitive army, weighted soldiers, the Crown's war and its outcomes; 14: the manor (phase 3, manor.rs): villeins and free tenants, demesne, boon-work, dues, the custom of the manor and grievances, the manor court and manumission, flight to chartered towns, the labourers after a plague, the peasants' revolt; 20: the royal city's closed walls, its castle ramp and the king's road square to its gates.
+const RULES_REVISION: u64 = 20;
 
 #[wasm_bindgen]
 pub fn rules_fingerprint(seed: u64) -> String {
@@ -6469,6 +6483,13 @@ mod relation_tests {
         let mut c = world(); c.rel_add(5, 30); for d in 1..=30 { c.tick = DAY * d - 1; c.step(); c.stock[GR as usize] = 3000; }
         assert!(c.relation(5) < 30 && c.relation(5) >= 0, "feelings cool towards indifference: {}", c.relation(5));
         assert_eq!(c.relations_flat().len() % 4, 0);
+    }
+
+    #[test]
+    fn a_treaty_with_a_stranger_is_listed_while_it_lasts() {
+        let mut w = world(); assert!(w.relations_flat().is_empty());
+        assert!(w.treaty_set(9, TREATY_PEACE, 2)); assert_eq!(w.relations_flat(), [9, 0, 0, 2]);
+        w.tick += 2 * DAY; assert!(w.relations_flat().is_empty(), "{:?}", w.relations_flat());
     }
 
     #[test]

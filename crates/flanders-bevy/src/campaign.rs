@@ -2,6 +2,12 @@
 //! two neighbours on village sites a good way off, each run by the core's `Ai` with one of
 //! the demo layouts. They grow, answer offers, sell goods and raid the player by the same
 //! rules as the browser game.
+//!
+//! A computer lord does not rebuild a hall that burnt down, so its village can fall (ending.rs has the
+//! rule). In the browser the ruin stays for the rest of the game. Here it is empty for a few days, and
+//! then another lord founds a new village on another site, from nothing and on a calendar of its own.
+//!
+//! In a room (together.rs) the neighbours are the other players instead: see `players`.
 
 use std::{
     fs, io,
@@ -11,6 +17,10 @@ use std::{
 use game_core::{World, ai::Ai, village_sites};
 
 use crate::news::Tone;
+
+mod players;
+
+pub(crate) use players::Lord;
 
 pub const AI_COUNT: usize = 2;
 const AI_NAMES: [&str; 10] = [
@@ -36,6 +46,14 @@ const JK_DEFY: i32 = 7;
 const JK_RECLAIM: i32 = 10;
 const RESOURCES: usize = 17;
 const RIVALS_MAGIC: &[u8; 8] = b"FLRIVAL3";
+/// The same with the villages that fell and came after; only written once there is one.
+const RIVALS_MAGIC_FATES: &[u8; 8] = b"FLRIVAL4";
+/// How long a fallen village is a ruin before a new one is founded elsewhere.
+const EMPTY: u64 = 4 * game_core::DAY;
+/// A computer village has had its chance by then: it must be more than a handful of people.
+const SETTLED: u64 = 15 * game_core::DAY;
+/// "No tick" in a save.
+const NEVER: u64 = u64::MAX;
 
 /// The browser's xorshift stream (pve.ts `stream`), for the same choices from the same names.
 fn stream(seed: u32) -> impl FnMut() -> f64 {
@@ -144,17 +162,50 @@ fn site_origin(site: (f32, f32)) -> (i32, i32) {
 
 pub struct Rival {
     pub name: &'static str,
+    key: String,
     pub tag: i32,
     pub world: World,
-    ai: Ai,
+    lord: Lord,
     /// The last battle report seen in this village (the player's armies fight here).
     report_seq: i32,
+    /// Which computer village of this game it is, counting all there have been.
+    number: usize,
+    /// The player's tick when it was founded: its own calendar starts there.
+    born: u64,
+    /// Since when it has looked hopeless, and when it fell, on the player's calendar.
+    failing: Option<u64>,
+    fallen: Option<u64>,
 }
 
 impl Rival {
     pub fn origin(&self) -> (f32, f32) {
         (self.world.origin_x() as f32, self.world.origin_y() as f32)
     }
+
+    /// Its own flag, or one made from its name that is always the same (main.ts `computerFlag`).
+    pub fn flag(&self) -> crate::flag::Flag {
+        crate::flag::Flag::unpack(self.world.style())
+            .unwrap_or_else(|| crate::flag::Flag::of_key(&self.key))
+    }
+
+    /// Whether only its ruins are left.
+    pub fn is_ruin(&self) -> bool {
+        self.fallen.is_some()
+    }
+}
+
+/// Whether nothing will come of a computer village any more.
+fn hopeless(world: &World) -> bool {
+    use crate::ending::{HANDFUL, TOO_FEW, has_fallen};
+    let soldiers: u32 = [world.army(), world.away(), world.queued()].iter().flatten().sum();
+    has_fallen(world) || world.tick() > SETTLED && world.population() < HANDFUL && soldiers < TOO_FEW
+}
+
+/// Where a place lies, seen from the player's village (north is towards smaller y).
+fn direction(from: (f32, f32), to: (f32, f32)) -> &'static str {
+    let turn = (to.0 - from.0).atan2(from.1 - to.1).to_degrees().rem_euclid(360.0);
+    ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
+        [(turn / 45.0).round() as usize % 8]
 }
 
 pub struct Campaign {
@@ -166,12 +217,45 @@ pub struct Campaign {
     /// The royal city, besieged from the player's village.
     pub royal: crate::royal_siege::RoyalSiege,
     seed: u64,
+    world_name: String,
+    /// What a room with other players needs; a game alone has none.
+    room: Option<players::Room>,
+    /// All the layouts a computer village can follow, in the order this game takes them.
+    layouts: Vec<u32>,
+    /// How many computer villages there have been.
+    founded: usize,
+    /// Where the fallen ones stood, the last one last.
+    graves: Vec<(i32, i32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MarchPurpose {
     Attack,
+    /// To stand with an ally's defenders.
+    Aid,
     Service { summons: i32 },
+}
+
+/// What stands in the place of the summons in the save of an army that goes to help.
+const AID_RECORD: i32 = -1;
+
+impl MarchPurpose {
+    fn record(self) -> i32 {
+        match self {
+            Self::Attack => 0,
+            Self::Aid => AID_RECORD,
+            Self::Service { summons } => summons,
+        }
+    }
+
+    fn of_record(record: i32) -> Option<Self> {
+        match record {
+            0 => Some(Self::Attack),
+            AID_RECORD => Some(Self::Aid),
+            1.. => Some(Self::Service { summons: record }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -202,7 +286,9 @@ pub enum Errand {
 }
 
 /// How the player stands with a neighbour.
+#[derive(Debug)]
 pub struct Standing {
+    #[allow(dead_code)] // the panel shows it with what their honour adds
     pub relation: i32,
     pub married: bool,
     pub trade: bool,
@@ -219,6 +305,26 @@ pub struct NeighbourView {
     pub people: u32,
     pub soldiers: u32,
     pub standing: Standing,
+    pub feelings: Feelings,
+    /// The flag it flies.
+    pub flag: crate::flag::Flag,
+    /// Only its ruins are left.
+    pub ruin: bool,
+    /// Another player, and whether they are here now.
+    pub player: Option<bool>,
+}
+
+/// How a neighbour and the player think of each other, and why (main.ts `standing`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Feelings {
+    /// The relation with what their honour adds.
+    pub relation: i32,
+    pub honour: i32,
+    pub my_honour: i32,
+    /// [reason, value, days left (0: no end)], strongest first.
+    pub why: Vec<[i32; 3]>,
+    /// Would a war on them now be lawful?
+    pub lawful: bool,
 }
 
 /// A feudal letter the player can send from the Neighbours panel.
@@ -235,7 +341,7 @@ pub enum FeudalOrder {
     OrderPeace(usize),
 }
 
-const TITLES: [&str; 4] = ["Lord", "Baron", "Count", "Duke"];
+pub(crate) const TITLES: [&str; 4] = ["Lord", "Baron", "Count", "Duke"];
 
 /// Relations at or below this are war (main.ts `WAR_BELOW`).
 const WAR_BELOW: i32 = -60;
@@ -309,34 +415,170 @@ impl Campaign {
                 d(a.1).total_cmp(&d(b.1))
             })
             .map_or(0, |(i, _)| i);
-        let layouts = pick_layouts(world_name, player_name, Ai::layout_count(), AI_COUNT);
+        let all = Ai::layout_count();
+        let layouts = pick_layouts(world_name, player_name, all, all as usize);
         let mut campaign = Self {
             rivals: Vec::new(),
             my_tag: Self::local_tag(),
             frame: 0,
             report_seq: Some(player.last_report().first().copied().unwrap_or(-1)),
             marches: Vec::new(),
-            royal: crate::royal_siege::RoyalSiege::new(seed, player),
+            royal: crate::royal_siege::RoyalSiege::new(seed, player, Self::local_tag()),
             seed,
+            world_name: world_name.into(),
+            room: None,
+            layouts,
+            founded: 0,
+            graves: Vec::new(),
         };
-        for (n, site) in pick_sites(&sites, mine, AI_COUNT).into_iter().enumerate() {
-            let (x, z) = site_origin(sites[site]);
-            let tag = tag_of(&ai_key(n));
-            let layout = layouts.get(n).copied().unwrap_or(n as u32);
-            let mut world = World::new(seed, x, z);
-            if player.build_time() {
-                world.enable_build_time();
-            }
-            campaign.rivals.push(Rival {
-                name: ai_name(world_name, n),
-                tag,
-                world,
-                ai: Ai::new(seed, n as u32, layout, tag),
-                report_seq: -1,
-            });
+        for site in pick_sites(&sites, mine, AI_COUNT) {
+            let rival = campaign.found(site_origin(sites[site]), 0, player.build_time());
+            campaign.rivals.push(rival);
         }
         campaign.link(player);
         campaign
+    }
+
+    /// The next computer village, on a site of its own.
+    fn found(&mut self, (x, z): (i32, i32), born: u64, build_time: bool) -> Rival {
+        let number = self.founded;
+        self.founded += 1;
+        let (key, layouts) = (ai_key(number), self.layouts.len().max(1));
+        let tag = tag_of(&key);
+        let layout = self.layouts.get(number % layouts).copied().unwrap_or(number as u32);
+        let mut world = World::new(self.seed, x, z);
+        if build_time {
+            world.enable_build_time();
+        }
+        Rival {
+            name: ai_name(&self.world_name, number),
+            key,
+            tag,
+            world,
+            lord: Lord::Computer(Ai::new(self.seed, number as u32, layout, tag)),
+            report_seq: -1,
+            number,
+            born,
+            failing: None,
+            fallen: None,
+        }
+    }
+
+    /// How many computer villages have fallen in this game.
+    pub(crate) fn fallen(&self) -> u32 {
+        (self.graves.len() + self.rivals.iter().filter(|rival| rival.is_ruin()).count()) as u32
+    }
+
+    pub(crate) fn give_up(&mut self, index: usize, now: u64) -> Option<(i32, i32)> {
+        let rival = self.rivals.get_mut(index).filter(|rival| !rival.is_player())?;
+        rival.fallen = Some(now);
+        Some((rival.world.origin_x(), rival.world.origin_y()))
+    }
+
+    /// Watches over the computer villages: one that is lost becomes a ruin, and a few days later another
+    /// lord begins somewhere else.
+    fn fates(&mut self, player: &mut World, now: u64, say: Say) {
+        for index in 0..self.rivals.len() {
+            let mine = self.my_tag;
+            let rival = &mut self.rivals[index];
+            if rival.is_player() {
+                continue;
+            }
+            if rival.world.battle_active() || player.battle_active() && player.battle_tag() == rival.tag {
+                continue;
+            }
+            if let Some(fell) = rival.fallen {
+                if now >= fell + EMPTY {
+                    self.replace(index, player, now, say);
+                }
+                continue;
+            }
+            if !hopeless(&rival.world) {
+                rival.failing = None;
+                continue;
+            }
+            if now < *rival.failing.get_or_insert(now) + crate::ending::GRACE {
+                continue;
+            }
+            rival.fallen = Some(now);
+            let (tag, name) = (rival.tag, rival.name);
+            // Nobody is left to keep a promise: soldiers go home, treaties and bonds end.
+            let ours = rival.world.release_guests(mine);
+            if ours.iter().any(|&n| n > 0) {
+                player.return_refused_army_from(tag, &ours);
+            }
+            player.release_guests(tag);
+            for kind in 0..3 {
+                player.treaty_end(tag, kind);
+            }
+            player.homage_epoch(tag, 1);
+            say(
+                format!("{name}'s village has fallen: its hall is lost and its people are leaving. Every treaty and bond with {name} is ended."),
+                Tone::Info,
+            );
+        }
+    }
+
+    /// Another lord founds a village where nobody lives, in the place of a fallen one.
+    fn replace(&mut self, index: usize, player: &mut World, now: u64, say: Say) {
+        let home = (player.origin_x(), player.origin_y());
+        let old = (self.rivals[index].world.origin_x(), self.rivals[index].world.origin_y());
+        let Some(site) = self.free_site(home, index) else { return };
+        let gone = self.rivals[index].name;
+        self.marches.retain(|march| march.neighbour != index);
+        self.graves.push(old);
+        let rival = self.found(site, now, player.build_time());
+        let (name, at) = (rival.name, rival.origin());
+        self.rivals[index] = rival;
+        self.link(player);
+        say(
+            format!(
+                "{name} founds a new village {} of you. The ruins of {gone}'s village are left to the grass.",
+                direction((home.0 as f32, home.1 as f32), at)
+            ),
+            Tone::Info,
+        );
+    }
+
+    /// The best site for a new village: never where one stands, nor where the last one there fell; ground
+    /// that nobody has held before comes first, then the oldest ruins; and as at the start of a game,
+    /// the nearest one that is a good way off.
+    fn free_site(&self, home: (i32, i32), leaving: usize) -> Option<(i32, i32)> {
+        const GAP: f32 = 150.0;
+        const FAR: f32 = 500.0;
+        let distance = |a: (i32, i32), b: (i32, i32)| ((a.0 - b.0) as f32).hypot((a.1 - b.1) as f32);
+        let left = (self.rivals[leaving].world.origin_x(), self.rivals[leaving].world.origin_y());
+        let held: Vec<_> = self
+            .rivals
+            .iter()
+            .map(|rival| (rival.world.origin_x(), rival.world.origin_y()))
+            .chain([home])
+            .collect();
+        sorted_sites(self.seed)
+            .into_iter()
+            .map(site_origin)
+            .filter(|&site| distance(site, left) >= GAP && held.iter().all(|&other| distance(site, other) >= GAP))
+            .min_by(|&a, &b| {
+                let rank = |site: (i32, i32)| {
+                    let grave = self.graves.iter().rposition(|&grave| distance(grave, site) < GAP);
+                    let away = distance(site, home);
+                    (grave.map_or(0, |at| at + 1), away < FAR, away)
+                };
+                let (a, b) = (rank(a), rank(b));
+                a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2))
+            })
+    }
+
+    /// Why nothing can be sent to a village that is no more.
+    fn stands(&self, index: usize) -> Result<(), String> {
+        match self.rivals.get(index) {
+            Some(rival) if rival.is_ruin() => {
+                Err(format!("{}'s village has fallen: only its ruins are left.", rival.name))
+            }
+            Some(rival) if rival.is_away() => Err(format!("{} is away.", rival.name)),
+            Some(_) => Ok(()),
+            None => Err("Choose a neighbour first.".into()),
+        }
     }
 
     /// The roads between the player's village and each neighbour, for the armies of both.
@@ -356,7 +598,7 @@ impl Campaign {
     /// The neighbours catch up with a saved village: they are not part of its history.
     pub fn grow_to(&mut self, player: &World, tick: u64) {
         for index in 0..self.rivals.len() {
-            while self.rivals[index].world.tick() < tick {
+            while self.rivals[index].world.tick() + self.rivals[index].born < tick {
                 self.tick_ai(index, player, None);
             }
         }
@@ -370,20 +612,23 @@ impl Campaign {
     ) {
         let my_tag = self.my_tag;
         let rival = &mut self.rivals[index];
+        let (x, z) = rival.origin();
+        let Lord::Computer(ai) = &mut rival.lord else {
+            return;
+        };
         if rival.world.tick().is_multiple_of(60) {
-            let (x, z) = rival.origin();
             let home = (player.origin_x() as f32, player.origin_y() as f32);
             let road = ((home.0 - x).hypot(home.1 - z) * 1.15).min(2900.0);
-            rival
-                .ai
-                .set_target(home.0, home.1, player.build_radius() as f32, my_tag, road);
-            rival
-                .ai
-                .observe(player.army().iter().sum::<u32>() + player.guards());
+            ai.set_target(home.0, home.1, player.build_radius() as f32, my_tag, road);
+            ai.observe(player.army().iter().sum::<u32>() + player.guards());
         }
         rival.world.step();
         rival.world.take_events();
-        let request = rival.ai.step(&mut rival.world);
+        // (nobody gives orders in a ruin)
+        if rival.fallen.is_some() {
+            return;
+        }
+        let request = ai.step(&mut rival.world);
         if let Some(raids) = raids {
             raids.extend(raid_requests(&request).into_iter().map(|u| (index, u)));
         }
@@ -395,23 +640,36 @@ impl Campaign {
         let now = player.tick();
         let mut raids = Vec::new();
         for index in 0..self.rivals.len() {
+            if self.rivals[index].is_player() {
+                self.rivals[index].follow();
+                continue;
+            }
             self.tick_ai(index, player, Some(&mut raids));
             self.deliveries(index, player, now, say);
         }
         for (index, units) in raids {
-            self.raid(index, player, units, say);
+            let tech = self.rivals[index].world.military_tech();
+            let sent = self.raid(index, player, units, tech, say);
+            let rival = &mut self.rivals[index];
+            if !sent && let Lord::Computer(ai) = &mut rival.lord {
+                ai.refused(&mut rival.world, &units);
+            }
         }
         self.battle_report(player);
         self.errands_arrived(player, now, say);
         self.armies_arrived(player, say);
         for index in 0..self.rivals.len() {
-            self.away_report(index, player, say);
+            if !self.rivals[index].is_player() {
+                self.away_report(index, player, say);
+            }
         }
+        self.attend(player, now, say);
         if now.is_multiple_of(10) {
             self.homage(player, say);
         }
         if now.is_multiple_of(60) {
             self.place_runaways(player, say);
+            self.fates(player, now, say);
         }
         self.royal.step(player, say);
     }
@@ -427,7 +685,7 @@ impl Campaign {
             .rivals
             .iter_mut()
             .filter(|r| {
-                r.world
+                !r.is_ruin() && !r.is_away() && r.world
                     .realm_flat()
                     .get(13..)
                     .is_some_and(|c| c.contains(&0))
@@ -443,7 +701,12 @@ impl Campaign {
         if player.manor_flee(town.tag, n) != 0 {
             return;
         }
-        town.world.manor_harbour(self.my_tag, n);
+        match &mut town.lord {
+            Lord::Computer(_) => {
+                town.world.manor_harbour(self.my_tag, n);
+            }
+            Lord::Player(them) => them.peer.mail.send(crate::peers::Deed::Runaways { n }),
+        }
         say(
             format!(
                 "{n} runaway villein{} found freedom in {}, a chartered town. You may send a bailiff to demand them back.",
@@ -504,45 +767,10 @@ impl Campaign {
             let distance = self.road_to(player, index);
             let rival = &mut self.rivals[index];
             let (idx, name) = (rival.tag, rival.name);
-            player.homage_epoch(idx, 0);
-            let letters = rival.world.homage_letters(mine, player.homage_seen(idx));
-            for letter in letters.chunks_exact(3) {
-                let (id, kind, x) = (letter[0], letter[1], letter[2]);
-                if !player.homage_receive(idx, id, kind as u8, x) {
-                    break;
-                }
-                match kind {
-                    32 => say(
-                        format!(
-                            "{name} has defied you: your treaties and marriage with them are ended. War may follow."
-                        ),
-                        Tone::Bad,
-                    ),
-                    33 => say(
-                        if x == 1 {
-                            format!("{name} has declared war on you, after defying you.")
-                        } else {
-                            format!(
-                                "{name} has declared war on you without defiance! Everyone will hear of their treachery."
-                            )
-                        },
-                        Tone::Bad,
-                    ),
-                    34 => {
-                        if player.married_to(idx) {
-                            say(
-                                format!("A royal marriage joins your house to {name}'s."),
-                                Tone::Good,
-                            );
-                        }
-                    }
-                    _ => say(
-                        format!(
-                            "A herald from {name} has arrived. See the Feudal chapter of the Realm panel (G)."
-                        ),
-                        Tone::Info,
-                    ),
-                }
+            player.homage_epoch(idx, rival.peer().map_or(0, |peer| peer.epoch));
+            // (a player's letters are read when their village comes)
+            if !rival.is_player() {
+                read_letters(player, &rival.world, idx, mine, name, say);
             }
             let hostages = player.hostage_flat();
             for h in hostages.chunks_exact(3) {
@@ -563,6 +791,10 @@ impl Campaign {
                 if row[0] == idx && row[1] == 11 {
                     player.homage_send(idx, 27, row[2], distance);
                 }
+            }
+            if let Lord::Player(them) = &mut rival.lord {
+                them.peer.recall |= guests_due.contains(&idx) && them.peer.hosting;
+                continue;
             }
             if guests_due.contains(&idx) && !player.battle_active() {
                 let back = player.release_guests(idx);
@@ -695,6 +927,102 @@ impl Campaign {
         }
     }
 
+    fn feelings(&self, player: &World, index: usize) -> Feelings {
+        let rival = &self.rivals[index];
+        let honour = rival.world.honour();
+        let mut why: Vec<[i32; 3]> = player
+            .opinion_flat(rival.tag)
+            .chunks_exact(3)
+            .map(|row| [row[0], row[1], row[2]])
+            .collect();
+        let relation = player.relation_with_honour(rival.tag, honour);
+        let from_honour = (honour.clamp(0, 100) - 50) / 5;
+        if from_honour != 0 {
+            why.push([10, from_honour, 0]);
+        }
+        why.sort_by_key(|[_, value, _]| -value.abs());
+        Feelings {
+            relation,
+            honour,
+            my_honour: player.honour(),
+            why,
+            lawful: player.war_lawful_now(rival.tag),
+        }
+    }
+
+    /// An ally, or a lord or vassal: its soldiers and ours may stand with each other (main.ts `isAlly`).
+    pub fn is_ally(&self, player: &World, index: usize) -> bool {
+        self.standing(player, index).alliance || bond(player, self.rivals[index].tag).is_some()
+    }
+
+    /// The neighbour's side of a trade pact and an alliance, for a picture. Returns its tag.
+    pub(crate) fn endear(&mut self, index: usize, player: &mut World, by: i32) {
+        if let Some(rival) = self.rivals.get(index) {
+            player.rel_add(rival.tag, by);
+        }
+    }
+
+    pub(crate) fn befriend(&mut self, index: usize) -> i32 {
+        let mine = self.my_tag;
+        let rival = &mut self.rivals[index];
+        rival.world.rel_add(mine, 70);
+        rival.world.treaty_set(mine, 0, 30);
+        rival.world.treaty_set(mine, 2, 30);
+        rival.tag
+    }
+
+    /// Sends the soldiers an ally has here home (main.ts `sendGuestsHome`).
+    pub fn send_guests_home(&mut self, player: &mut World, index: usize) -> Result<String, String> {
+        if self.rivals[index].is_player() {
+            return self.part_with_players(player, index);
+        }
+        let my_tag = self.my_tag;
+        let rival = &mut self.rivals[index];
+        let back = player.release_guests(rival.tag);
+        if back.iter().any(|&n| n > 0) {
+            rival.world.return_refused_army_from(my_tag, &back);
+            Ok(format!("{}'s soldiers are on their way home.", rival.name))
+        } else if player.battle_active() {
+            Err(format!("{}'s soldiers are fighting: they can leave when it is over.", rival.name))
+        } else {
+            Err(format!("{} has no soldiers in your village.", rival.name))
+        }
+    }
+
+    /// Calls the player's soldiers home from an ally's village (main.ts `recallAid`; a computer lord
+    /// lets them go at once).
+    pub fn recall_aid(&mut self, player: &mut World, index: usize) -> Result<String, String> {
+        if self.rivals[index].is_player() {
+            return self.recall_from_player(index);
+        }
+        let my_tag = self.my_tag;
+        let rival = &mut self.rivals[index];
+        let back = rival.world.release_guests(my_tag);
+        if back.iter().any(|&n| n > 0) {
+            player.return_refused_army_from(rival.tag, &back);
+            Ok(format!("Your soldiers leave {} and come home.", rival.name))
+        } else if rival.world.battle_active() {
+            Err(format!("Your soldiers at {} are fighting: they can leave when it is over.", rival.name))
+        } else {
+            Err(format!("You have no soldiers at {}.", rival.name))
+        }
+    }
+
+    /// Marches an army to an ally's village, to stand with its defenders (main.ts `doAssistSelected`).
+    pub fn assist(
+        &mut self,
+        player: &mut World,
+        army: u32,
+        index: usize,
+    ) -> Result<String, String> {
+        let name = self.rivals[index].name;
+        if !self.is_ally(player, index) {
+            return Err(format!("You are not allied with {name}."));
+        }
+        self.march_to_neighbour(player, army, index, MarchPurpose::Aid)
+            .map(|_| format!("Your army sets out to help {name}."))
+    }
+
     /// What the player can see of every neighbour.
     pub fn views(&self, player: &World) -> Vec<NeighbourView> {
         (0..self.rivals.len())
@@ -707,6 +1035,10 @@ impl Campaign {
                     people: rival.world.population(),
                     soldiers: rival.world.army().iter().sum::<u32>() + rival.world.guards(),
                     standing: self.standing(player, index),
+                    feelings: self.feelings(player, index),
+                    flag: rival.flag(),
+                    ruin: rival.is_ruin(),
+                    player: rival.is_player().then_some(!rival.is_away()),
                 }
             })
             .collect()
@@ -918,6 +1250,7 @@ impl Campaign {
         kind: u8,
         arg: i32,
     ) -> Result<String, String> {
+        self.stands(index)?;
         let distance = self.road_to(player, index);
         let rival = &self.rivals[index];
         if player.homage_send(rival.tag, kind, arg, distance) {
@@ -948,6 +1281,7 @@ impl Campaign {
         index: usize,
         errand: Errand,
     ) -> Result<String, String> {
+        self.stands(index)?;
         let distance = self.road_to(player, index);
         let rival = &self.rivals[index];
         let (tag, name) = (rival.tag, rival.name);
@@ -987,8 +1321,11 @@ impl Campaign {
             return Err(format!("None of your runaway villeins are in {name}."));
         }
         let unlawful = kind == JK_WAR && !player.war_lawful_now(tag);
+        // (a friend waits at the screen for this letter: it goes with fresh horses at every inn, and
+        // is there in minutes instead of a quarter of an hour)
+        let distance = if self.room.is_some() { distance / 8.0 } else { distance };
         match player.journey_start(kind as u8, tag, days, distance) {
-            0 => Ok(match kind {
+            0 => Ok(on_the_road(player, kind, tag, match kind {
                 JK_ENVOY => format!("An envoy with gifts sets out for {name}."),
                 JK_MARRIAGE => format!("A wedding party sets out for {name}."),
                 JK_RECLAIM => format!(
@@ -1014,7 +1351,7 @@ impl Campaign {
                         _ => "a trade pact",
                     }
                 ),
-            }),
+            })),
             code => Err(match code {
                 -7 if kind == JK_DEFY => "A herald with your defiance is already on his way.",
                 -7 if kind == JK_RECLAIM => "A bailiff is already on his way there.",
@@ -1040,39 +1377,20 @@ impl Campaign {
         let delivered = player.take_delivered();
         for d in delivered.chunks_exact(3) {
             let (res, amount, to) = (d[0], d[1], d[2]);
-            let Some(rival) = self.rivals.iter_mut().find(|r| r.tag == to) else {
-                continue;
-            };
-            let gift = res & 64 != 0;
-            let paid = rival.world.receive_goods_from(res as u8, amount, my_tag);
-            if paid < 0 {
-                if player.caravan_returned(res as u8, amount, rival.tag) {
-                    say(
-                        format!(
-                            "{} turned your caravan back. The goods are home again.",
-                            rival.name
-                        ),
-                        Tone::Bad,
-                    );
-                }
+            if self.goods_to_player(to, res as u8, amount) {
                 continue;
             }
-            let awaiting = player.is_awaiting(res as u8, amount, rival.tag);
-            let got = player.settle(res as u8, amount, rival.tag, if gift { 0 } else { paid });
-            if gift && awaiting {
-                say(format!("{} accepted your gift.", rival.name), Tone::Good);
-            } else if awaiting {
-                say(
-                    if got > 0 {
-                        format!("{} paid {got} gold for the goods.", rival.name)
-                    } else {
-                        format!(
-                            "{} took the goods but had no gold to pay for them.",
-                            rival.name
-                        )
-                    },
-                    if got > 0 { Tone::Good } else { Tone::Bad },
-                );
+            let Some(rival) = self.rivals.iter_mut().find(|r| r.tag == to && !r.is_ruin() && !r.is_away()) else {
+                if player.caravan_returned(res as u8, amount, to) {
+                    say("Your caravan found nobody there and came home with its goods.".into(), Tone::Info);
+                }
+                continue;
+            };
+            let paid = rival.world.receive_goods_from(res as u8, amount, my_tag);
+            if paid < 0 {
+                goods_refused(player, rival.name, rival.tag, res as u8, amount, say);
+            } else {
+                goods_paid(player, rival.name, rival.tag, res as u8, amount, paid, say);
             }
         }
         let arrived = player.take_arrivals();
@@ -1081,7 +1399,7 @@ impl Campaign {
             if now.saturating_sub(at.max(0) as u64) > 40 {
                 continue;
             }
-            let Some(index) = self.rivals.iter().position(|r| r.tag == tag) else {
+            let Some(index) = self.rivals.iter().position(|r| r.tag == tag && !r.is_ruin()) else {
                 continue;
             };
             let name = self.rivals[index].name;
@@ -1117,10 +1435,20 @@ impl Campaign {
             );
             if treachery {
                 for (other, rival) in self.rivals.iter_mut().enumerate() {
-                    if other != index {
-                        rival.world.hear(HEAR_TREACHERY, my_tag, false);
+                    if other == index {
+                        continue;
+                    }
+                    match &mut rival.lord {
+                        Lord::Computer(_) => {
+                            rival.world.hear(HEAR_TREACHERY, my_tag, false);
+                        }
+                        Lord::Player(them) => them.peer.mail.send(crate::peers::Deed::Treachery),
                     }
                 }
+            }
+            if self.rivals[index].is_player() {
+                self.errand_to_player(index, kind, days, player, say);
+                continue;
             }
             if matches!(kind, JK_WAR | JK_DEFY | JK_MARRIAGE) {
                 continue;
@@ -1247,6 +1575,7 @@ impl Campaign {
         index: usize,
         purpose: MarchPurpose,
     ) -> Result<String, String> {
+        self.stands(index)?;
         if player.battle_active() {
             return Err("You cannot march while your own village is under attack.".into());
         }
@@ -1263,6 +1592,7 @@ impl Campaign {
                 self.marches.push(NeighbourMarch { army, neighbour: index, purpose });
                 Ok(match purpose {
                     MarchPurpose::Attack => format!("Your army marches on {}.", rival.name),
+                    MarchPurpose::Aid => format!("Your army sets out to help {}.", rival.name),
                     MarchPurpose::Service { .. } => format!("Your service army marches to {}.", rival.name),
                 })
             }
@@ -1295,11 +1625,40 @@ impl Campaign {
             }
         });
         for NeighbourMarch { army: id, neighbour: index, purpose } in arrived {
+            if self.rivals[index].is_away() {
+                player.det_halt(id);
+                say(
+                    format!("{} is away. Your army halts outside the village.", self.rivals[index].name),
+                    Tone::Info,
+                );
+                continue;
+            }
             if let MarchPurpose::Service { summons } = purpose {
                 self.service_arrived(player, id, index, summons, say);
                 continue;
             }
+            if self.is_ally(player, index) {
+                self.help_arrived(player, id, index, say);
+                continue;
+            }
+            if let Err(why) = self.stands(index) {
+                player.det_halt(id);
+                say(format!("{why} Your army halts outside."), Tone::Info);
+                continue;
+            }
             let rival = &mut self.rivals[index];
+            if purpose == MarchPurpose::Aid {
+                // the alliance ended on the way: that is no reason to attack them
+                player.det_halt(id);
+                say(
+                    format!(
+                        "You are no longer allied with {}. Your army halts outside the village.",
+                        rival.name
+                    ),
+                    Tone::Info,
+                );
+                continue;
+            }
             if player.feudal_peace(rival.tag) {
                 player.det_halt(id);
                 say(
@@ -1316,6 +1675,11 @@ impl Campaign {
             let (x, z) = rival.origin();
             let angle = (home.1 - z).atan2(home.0 - x);
             let tech = player.military_tech();
+            if let Lord::Player(them) = &mut rival.lord {
+                them.attack(&sent, tech);
+                say(format!("Your army stands before {}'s village and attacks!", rival.name), Tone::Good);
+                continue;
+            }
             if rival.world.start_raid_equipped(angle, &sent, my_tag, tech) {
                 say(
                     format!(
@@ -1348,6 +1712,33 @@ impl Campaign {
         }
     }
 
+    /// An army that marched to an ally comes to help, not to attack.
+    fn help_arrived(&mut self, player: &mut World, id: u32, index: usize, say: Say) {
+        let distance = self.road_to(player, index);
+        let rival = &mut self.rivals[index];
+        let sent = player.det_send_to(id, rival.tag);
+        if sent.is_empty() {
+            return;
+        }
+        if let Lord::Player(them) = &mut rival.lord {
+            them.help(&sent, 0);
+            return;
+        }
+        if rival.world.host_guests(self.my_tag, &sent) {
+            player.homage_send(rival.tag, 20, 0, distance);
+            say(
+                format!("Your soldiers stand with the defenders of {}.", rival.name),
+                Tone::Good,
+            );
+        } else {
+            player.return_refused_army_from(rival.tag, &sent);
+            say(
+                format!("{} cannot take your soldiers in. They come home.", rival.name),
+                Tone::Info,
+            );
+        }
+    }
+
     fn service_arrived(&mut self, player: &mut World, id: u32, index: usize, summons: i32, say: Say) {
         let distance = self.road_to(player, index);
         let rival = &mut self.rivals[index];
@@ -1363,6 +1754,10 @@ impl Campaign {
         }
         let sent = player.det_send_to(id, rival.tag);
         if sent.is_empty() {
+            return;
+        }
+        if let Lord::Player(them) = &mut rival.lord {
+            them.help(&sent, summons);
             return;
         }
         if rival.world.host_service_guests(self.my_tag, summons, &sent) {
@@ -1396,21 +1791,7 @@ impl Campaign {
         let survivors: Vec<u32> = report[6..12].iter().map(|&n| n.max(0) as u32).collect();
         let loot = &report[12..12 + RESOURCES];
         player.return_army_from(rival.tag, &survivors, loot);
-        say(
-            if report[1] != 0 {
-                format!("Your army was destroyed at {}.", rival.name)
-            } else {
-                format!(
-                    "Victory! Your army returns from {} with {} gold and other spoils.",
-                    rival.name, loot[8]
-                )
-            },
-            if report[1] != 0 {
-                Tone::Bad
-            } else {
-                Tone::Good
-            },
-        );
+        attack_over(rival.name, report[1] != 0, loot[8], say);
     }
 
     /// What a neighbour sent the player arrived: offers, envoys and caravans of goods.
@@ -1419,8 +1800,9 @@ impl Campaign {
         let rival = &mut self.rivals[index];
         let arrived = rival.world.take_arrivals();
         for a in arrived.chunks_exact(4) {
-            let (kind, to, days, at) = (a[0], a[1], a[2], a[3]);
-            if to != my_tag || now.saturating_sub(at.max(0) as u64) > 40 {
+            // (sent and dated on their own calendar)
+            let (kind, to, days, at) = (a[0], a[1], a[2], a[3].max(0) as u64 + rival.born);
+            if to != my_tag || now.saturating_sub(at) > 40 {
                 continue;
             }
             if kind <= JK_ALLIANCE {
@@ -1439,45 +1821,20 @@ impl Campaign {
                 continue;
             }
             let paid = player.receive_goods_from(res as u8, amount, rival.tag);
-            let gift = res & 64 != 0;
-            let name = RESOURCE_NAMES
-                .get((res & !64) as usize)
-                .copied()
-                .unwrap_or("goods");
+            goods_came(rival.name, res as u8, amount, paid, say);
             if paid < 0 {
                 rival.world.caravan_returned(res as u8, amount, my_tag);
-                say(
-                    format!(
-                        "{}'s caravan was turned back: we want nothing from a hostile village.",
-                        rival.name
-                    ),
-                    Tone::Info,
-                );
-                continue;
+            } else {
+                rival.world.settle(res as u8, amount, my_tag, paid);
             }
-            rival.world.settle(res as u8, amount, my_tag, paid);
-            say(
-                if gift {
-                    format!("{} sends us a gift: {amount} {name}.", rival.name)
-                } else if paid > 0 {
-                    format!(
-                        "{}'s caravan arrived: {amount} {name}, we paid {paid} gold.",
-                        rival.name
-                    )
-                } else {
-                    format!("{}'s caravan arrived: {amount} {name}.", rival.name)
-                },
-                Tone::Good,
-            );
         }
     }
 
-    /// A neighbour's army stands at the border and attacks (main.ts `defendAgainst`).
-    fn raid(&mut self, index: usize, player: &mut World, units: [u32; 6], say: Say) {
-        let rival = &mut self.rivals[index];
+    /// A neighbour's army stands at the border and attacks (main.ts `defendAgainst`). Whether it could.
+    fn raid(&mut self, index: usize, player: &mut World, units: [u32; 6], tech: u16, say: Say) -> bool {
+        let rival = &self.rivals[index];
         let (x, z) = rival.origin();
         let angle = (z - player.origin_y() as f32).atan2(x - player.origin_x() as f32);
-        let tech = rival.world.military_tech();
         if player.start_raid_equipped(angle, &units, rival.tag, tech) {
             say(format!("{} attacks your village!", rival.name), Tone::Bad);
         } else if player.battle_active()
@@ -1489,8 +1846,9 @@ impl Campaign {
                 Tone::Bad,
             );
         } else {
-            rival.ai.refused(&mut rival.world, &units);
+            return false;
         }
+        true
     }
 
     /// A battle at the player's village ended: a neighbour's survivors go home with the loot.
@@ -1506,19 +1864,44 @@ impl Campaign {
         }
         if let Some(rival) = self.rivals.iter_mut().find(|r| r.tag == report[2]) {
             let survivors: Vec<u32> = report[6..12].iter().map(|&n| n.max(0) as u32).collect();
-            rival
-                .ai
-                .returned(&mut rival.world, &survivors, &report[12..12 + RESOURCES]);
+            let loot = &report[12..12 + RESOURCES];
+            match &mut rival.lord {
+                Lord::Computer(ai) => ai.returned(&mut rival.world, &survivors, loot),
+                Lord::Player(them) => them.report(report[1] != 0, &survivors, loot),
+            }
         }
     }
 
     /// The neighbours' worlds and controllers, for the save beside the player's checkpoint.
     pub fn snapshot(&self, tick: u64) -> Vec<u8> {
-        let mut bytes = Vec::from(&RIVALS_MAGIC[..]);
+        if let Some(room) = &self.room {
+            return self.room_snapshot(room, tick);
+        }
+        let fates = self.founded != self.rivals.len()
+            || self.rivals.iter().any(|rival| rival.failing.is_some() || rival.is_ruin());
+        let mut bytes = Vec::from(&(if fates { RIVALS_MAGIC_FATES } else { RIVALS_MAGIC })[..]);
         bytes.extend(tick.to_le_bytes());
         bytes.extend((self.rivals.len() as u32).to_le_bytes());
+        if fates {
+            bytes.extend((self.founded as u32).to_le_bytes());
+            bytes.extend((self.graves.len() as u32).to_le_bytes());
+            for (x, z) in &self.graves {
+                bytes.extend(x.to_le_bytes());
+                bytes.extend(z.to_le_bytes());
+            }
+            for rival in &self.rivals {
+                bytes.extend((rival.number as u32).to_le_bytes());
+                for tick in [Some(rival.born), rival.failing, rival.fallen] {
+                    bytes.extend(tick.unwrap_or(NEVER).to_le_bytes());
+                }
+            }
+        }
         for rival in &self.rivals {
-            for part in [rival.world.snapshot(), rival.ai.snapshot()] {
+            let ai = match &rival.lord {
+                Lord::Computer(ai) => ai.snapshot(),
+                Lord::Player(_) => Vec::new(),
+            };
+            for part in [rival.world.snapshot(), ai] {
                 bytes.extend((part.len() as u32).to_le_bytes());
                 bytes.extend(part);
             }
@@ -1544,18 +1927,25 @@ impl Campaign {
         }
         // The older sidecar ends here. Service dispatches add fixed-width records.
         for march in &self.marches {
-            if let MarchPurpose::Service { summons } = march.purpose {
-                bytes.extend(march.army.to_le_bytes());
-                bytes.extend((march.neighbour as u32).to_le_bytes());
-                bytes.extend(summons.to_le_bytes());
-            }
+            let summons = match march.purpose {
+                MarchPurpose::Attack => continue,
+                MarchPurpose::Aid => AID_RECORD,
+                MarchPurpose::Service { summons } => summons,
+            };
+            bytes.extend(march.army.to_le_bytes());
+            bytes.extend((march.neighbour as u32).to_le_bytes());
+            bytes.extend(summons.to_le_bytes());
         }
         bytes
     }
 
     /// Restores the neighbours saved at `tick`; None when the file is missing, damaged or of another tick.
     pub fn restore(&mut self, bytes: &[u8], tick: u64) -> Option<()> {
-        let mut at = bytes.strip_prefix(&RIVALS_MAGIC[..])?;
+        if self.room.is_some() {
+            return self.restore_room(bytes, tick);
+        }
+        let fates = bytes.starts_with(&RIVALS_MAGIC_FATES[..]);
+        let mut at = bytes.strip_prefix(&(if fates { RIVALS_MAGIC_FATES } else { RIVALS_MAGIC })[..])?;
         let mut take = |n: usize| -> Option<&[u8]> {
             let (head, rest) = at.split_at_checked(n)?;
             at = rest;
@@ -1566,14 +1956,39 @@ impl Campaign {
         if saved_tick != tick || count != self.rivals.len() {
             return None;
         }
+        let (mut founded, mut graves) = (count, Vec::new());
+        // (which village each one is, when it was founded, and how it fares)
+        let mut lives: Vec<(usize, u64, Option<u64>, Option<u64>)> = (0..count).map(|n| (n, 0, None, None)).collect();
+        if fates {
+            founded = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+            let many = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+            // each that fell made way for another one
+            if founded > 1_000_000 || many + count != founded {
+                return None;
+            }
+            for _ in 0..many {
+                let x = i32::from_le_bytes(take(4)?.try_into().ok()?);
+                graves.push((x, i32::from_le_bytes(take(4)?.try_into().ok()?)));
+            }
+            for life in &mut lives {
+                let number = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+                let mut when = || Some(u64::from_le_bytes(take(8)?.try_into().ok()?));
+                let (born, failing, fallen) = (when()?, when()?, when()?);
+                let past = |at: u64| at == NEVER || at <= tick;
+                if number >= founded || born > tick || !past(failing) || !past(fallen) {
+                    return None;
+                }
+                *life = (number, born, Some(failing).filter(|at| *at != NEVER), Some(fallen).filter(|at| *at != NEVER));
+            }
+        }
         let mut restored = Vec::new();
-        for _ in 0..count {
+        for life in &lives {
             let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
             let world = game_core::world_restore(take(len)?)?;
             let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
             let ai = Ai::restore(take(len)?)?;
             let seq = i32::from_le_bytes(take(4)?.try_into().ok()?);
-            if world.tick() != tick {
+            if world.tick() + life.1 != tick {
                 return None;
             }
             restored.push((world, ai, seq));
@@ -1608,19 +2023,35 @@ impl Campaign {
             let army = u32::from_le_bytes(service[..4].try_into().ok()?);
             let neighbour = u32::from_le_bytes(service[4..8].try_into().ok()?) as usize;
             let summons = i32::from_le_bytes(service[8..].try_into().ok()?);
-            if neighbour < restored.len() && summons > 0 {
-                marches.push(NeighbourMarch { army, neighbour, purpose: MarchPurpose::Service { summons } });
+            let purpose = match summons {
+                AID_RECORD => MarchPurpose::Aid,
+                1.. => MarchPurpose::Service { summons },
+                _ => continue,
+            };
+            if neighbour < restored.len() {
+                marches.push(NeighbourMarch { army, neighbour, purpose });
             }
         }
         if let Some(world) = royal {
-            self.royal = crate::royal_siege::RoyalSiege::with_world(self.seed, world);
+            self.royal = crate::royal_siege::RoyalSiege::with_world(self.seed, world, self.my_tag);
         }
         self.royal.set_marching(marching);
-        for (rival, (world, ai, seq)) in self.rivals.iter_mut().zip(restored) {
-            rival.world = world;
-            rival.ai = ai;
-            rival.report_seq = seq;
+        for ((rival, (world, ai, seq)), life) in self.rivals.iter_mut().zip(restored).zip(lives) {
+            let key = ai_key(life.0);
+            *rival = Rival {
+                name: ai_name(&self.world_name, life.0),
+                tag: tag_of(&key),
+                key,
+                world,
+                lord: Lord::Computer(ai),
+                report_seq: seq,
+                number: life.0,
+                born: life.1,
+                failing: life.2,
+                fallen: life.3,
+            };
         }
+        (self.founded, self.graves) = (founded, graves);
         self.marches = marches;
         Some(())
     }
@@ -1646,6 +2077,108 @@ pub(crate) const RESOURCE_NAMES: [&str; RESOURCES] = [
     "smoked meat",
 ];
 
+/// Tells that goods from `name` stand at our gate; `paid` below 0: we sent them back.
+fn goods_came(name: &str, res: u8, amount: i32, paid: i32, say: Say) {
+    let goods = RESOURCE_NAMES.get(usize::from(res & !64)).copied().unwrap_or("goods");
+    if paid < 0 {
+        say(
+            format!("{name}'s caravan was turned back: we want nothing from a hostile village."),
+            Tone::Info,
+        );
+        return;
+    }
+    say(
+        if res & 64 != 0 {
+            format!("{name} sends us a gift: {amount} {goods}.")
+        } else if paid > 0 {
+            format!("{name}'s caravan arrived: {amount} {goods}, we paid {paid} gold.")
+        } else {
+            format!("{name}'s caravan arrived: {amount} {goods}.")
+        },
+        Tone::Good,
+    );
+}
+
+/// A neighbour took our goods and paid for them.
+fn goods_paid(player: &mut World, name: &str, tag: i32, res: u8, amount: i32, paid: i32, say: Say) {
+    let gift = res & 64 != 0;
+    let awaiting = player.is_awaiting(res, amount, tag);
+    let got = player.settle(res, amount, tag, if gift { 0 } else { paid });
+    if !awaiting {
+        return;
+    }
+    if gift {
+        say(format!("{name} accepted your gift."), Tone::Good);
+    } else if got > 0 {
+        say(format!("{name} paid {got} gold for the goods."), Tone::Good);
+    } else {
+        say(format!("{name} took the goods but had no gold to pay for them."), Tone::Bad);
+    }
+}
+
+/// A neighbour did not want our goods.
+fn goods_refused(player: &mut World, name: &str, tag: i32, res: u8, amount: i32, say: Say) {
+    if player.caravan_returned(res, amount, tag) {
+        say(format!("{name} turned your caravan back. The goods are home again."), Tone::Bad);
+    }
+}
+
+/// Our attack on `name` is over.
+fn attack_over(name: &str, lost: bool, gold: i32, say: Say) {
+    if lost {
+        say(format!("Your army was destroyed at {name}."), Tone::Bad);
+    } else {
+        say(format!("Victory! Your army returns from {name} with {gold} gold and other spoils."), Tone::Good);
+    }
+}
+
+/// Takes in the letters that `other` sent us: homage, news of war and marriage (main.ts `pollHomage`).
+/// Returns whether one of them ends what was between us.
+fn read_letters(player: &mut World, other: &World, idx: i32, mine: i32, name: &str, say: Say) -> bool {
+    let mut hostile = false;
+    let letters = other.homage_letters(mine, player.homage_seen(idx));
+    for letter in letters.chunks_exact(3) {
+        let (id, kind, x) = (letter[0], letter[1], letter[2]);
+        if !player.homage_receive(idx, id, kind as u8, x) {
+            break;
+        }
+        hostile |= matches!(kind, 32 | 33);
+        match kind {
+            32 => say(
+                format!(
+                    "{name} has defied you: your treaties and marriage with them are ended. War may follow."
+                ),
+                Tone::Bad,
+            ),
+            33 => say(
+                if x == 1 {
+                    format!("{name} has declared war on you, after defying you.")
+                } else {
+                    format!(
+                        "{name} has declared war on you without defiance! Everyone will hear of their treachery."
+                    )
+                },
+                Tone::Bad,
+            ),
+            34 => {
+                if player.married_to(idx) {
+                    say(
+                        format!("A royal marriage joins your house to {name}'s."),
+                        Tone::Good,
+                    );
+                }
+            }
+            _ => say(
+                format!(
+                    "A herald from {name} has arrived. See the Neighbours page (P)."
+                ),
+                Tone::Info,
+            ),
+        }
+    }
+    hostile
+}
+
 fn answer_offer(rival: &Rival, player: &mut World, kind: i32, days: i32, say: Say) {
     let what = match kind {
         JK_ALLIANCE => "an alliance",
@@ -1670,6 +2203,23 @@ fn answer_offer(rival: &Rival, player: &mut World, kind: i32, days: i32, say: Sa
     }
 }
 
+/// Says after `text` how long the errand that just left is on the road.
+fn on_the_road(player: &World, kind: i32, tag: i32, text: String) -> String {
+    let arrives = player
+        .journeys_flat()
+        .chunks_exact(7)
+        .find(|journey| journey[..2] == [kind, tag])
+        .map_or(0, |journey| journey[6] as u64);
+    let hours = (arrives.saturating_sub(player.tick()) * 24).div_ceil(game_core::DAY);
+    let long = match hours {
+        0 => return text,
+        1 => "an hour".to_owned(),
+        2..=36 => format!("{hours} hours"),
+        _ => format!("{} days", (hours + 12) / 24),
+    };
+    format!("{text} It is about {long} on the road.")
+}
+
 fn arrived_text(kind: i32, from: &str) -> String {
     match kind {
         JK_TRADE => format!("{from} offers a trade pact."),
@@ -1690,12 +2240,27 @@ pub fn rivals_path(checkpoint: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub fn write_rivals(checkpoint: &Path, bytes: &[u8]) -> io::Result<()> {
-    crate::storage::replace_snapshot(&rivals_path(checkpoint), bytes)
+/// The neighbours of the save before the last one: when the game stops between writing the two files of a save,
+/// these are the ones that go with the village.
+fn previous_rivals_path(checkpoint: &Path) -> PathBuf {
+    let mut name = rivals_path(checkpoint).into_os_string();
+    name.push(".previous");
+    PathBuf::from(name)
 }
 
-pub fn read_rivals(checkpoint: &Path) -> Option<Vec<u8>> {
-    fs::read(rivals_path(checkpoint)).ok()
+pub fn write_rivals(checkpoint: &Path, bytes: &[u8]) -> io::Result<()> {
+    let path = rivals_path(checkpoint);
+    if let Err(error) = fs::rename(&path, previous_rivals_path(checkpoint))
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        bevy::log::warn!("Could not keep the neighbours of the last save: {error}");
+    }
+    crate::storage::replace_snapshot(&path, bytes)
+}
+
+/// The neighbours beside a save, the newest first.
+pub fn read_rivals(checkpoint: &Path) -> impl Iterator<Item = Vec<u8>> {
+    [rivals_path(checkpoint), previous_rivals_path(checkpoint)].into_iter().filter_map(|path| fs::read(path).ok())
 }
 
 #[cfg(test)]
@@ -1780,6 +2345,75 @@ mod tests {
         let restored: Vec<u64> = fresh.rivals.iter().map(|r| r.world.state_hash()).collect();
         assert_eq!(hashes, restored);
     }
+    #[test]
+    fn a_fallen_village_makes_way_for_another_one_elsewhere() {
+        let seed = 1337;
+        let sites = sorted_sites(seed);
+        let (x, z) = site_origin(sites[0]);
+        let mut player = World::new(seed, x, z);
+        let mut campaign = Campaign::new(seed, &mut player, "seed-1337", "player");
+        let first = (campaign.rivals[0].name, campaign.rivals[0].tag, campaign.rivals[0].origin());
+        let other = campaign.rivals[1].origin();
+        let mut said = Vec::new();
+        for _ in 0..60 {
+            player.step();
+            campaign.step(&mut player, &mut |text, _| said.push(text));
+        }
+        // as after a lost war: nobody has done anything about it for two days
+        let now = player.tick();
+        campaign.rivals[0].fallen = Some(now);
+        assert_eq!(campaign.fallen(), 1);
+        assert!(campaign.send(&mut player, 0, Errand::Envoy).unwrap_err().contains("has fallen"));
+        assert!(campaign.views(&player)[0].ruin);
+        let ruin = campaign.snapshot(now);
+        assert!(ruin.starts_with(RIVALS_MAGIC_FATES));
+        let days = |player: &mut World, campaign: &mut Campaign, said: &mut Vec<String>, ticks: u64| {
+            for _ in 0..ticks {
+                player.step();
+                campaign.step(player, &mut |text, _| said.push(text));
+            }
+        };
+        days(&mut player, &mut campaign, &mut said, EMPTY - 60);
+        assert_eq!(campaign.rivals[0].name, first.0, "the ruin stands for {EMPTY} ticks");
+        days(&mut player, &mut campaign, &mut said, 60);
+        let new = &campaign.rivals[0];
+        assert!(new.name != first.0 && new.name != campaign.rivals[1].name && new.tag != first.1);
+        assert!(said.iter().any(|text| text.starts_with(new.name) && text.contains("founds a new village")), "{said:?}");
+        assert_eq!((new.world.tick(), new.is_ruin(), campaign.fallen()), (0, false, 1));
+        let apart = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+        for place in [first.2, other, (x as f32, z as f32)] {
+            assert!(apart(new.origin(), place) >= 150.0, "{place:?}");
+        }
+        // it grows, and comes back from a save on its own calendar
+        days(&mut player, &mut campaign, &mut said, 400);
+        assert_eq!(campaign.rivals[0].world.tick(), 400);
+        assert!(campaign.rivals[0].world.building_count() > 1, "it builds");
+        let (tick, saved) = (player.tick(), campaign.snapshot(player.tick()));
+        let mut fresh = Campaign::new(seed, &mut player, "seed-1337", "player");
+        fresh.restore(&saved, tick).expect("the save is whole");
+        for (a, b) in fresh.rivals.iter().zip(&campaign.rivals) {
+            assert_eq!((a.name, a.tag, a.origin(), a.world.state_hash()), (b.name, b.tag, b.origin(), b.world.state_hash()));
+        }
+        assert_eq!((fresh.founded, &fresh.graves), (campaign.founded, &campaign.graves));
+        assert_eq!(saved, fresh.snapshot(tick));
+        for cut in [9, 24, 40, saved.len() / 2] {
+            assert!(fresh.restore(&saved[..cut], tick).is_none(), "cut at {cut}");
+        }
+        // the sites do not run out: the oldest ruins are settled again
+        for _ in 0..30 {
+            let now = player.tick();
+            campaign.replace(1, &mut player, now, &mut |_, _| {});
+            assert!(apart(campaign.rivals[0].origin(), campaign.rivals[1].origin()) >= 150.0);
+        }
+    }
+
+    #[test]
+    fn directions_are_seen_from_the_village() {
+        for (to, name) in [((0.0, -9.0), "north"), ((9.0, 0.0), "east"), ((-9.0, 9.0), "south-west"), ((-1.0, -9.0), "north")] {
+            assert_eq!(direction((0.0, 0.0), to), name);
+        }
+    }
+
     #[test]
     fn errands_are_refused_until_earned_and_war_comes_first() {
         let seed = 1337;
@@ -1883,6 +2517,48 @@ mod tests {
         campaign.homage(&mut player, &mut |_, _| {});
         assert_eq!(player.army()[0], 4);
         assert!(!campaign.rivals[0].world.det_ally_flat().contains(&mine));
+    }
+
+    #[test]
+    fn an_army_goes_to_help_an_ally_and_comes_home_when_called() {
+        let seed = 1337;
+        let (x, z) = site_origin(sorted_sites(seed)[0]);
+        let mut player = World::new(seed, x, z);
+        let mut campaign = Campaign::new(seed, &mut player, "seed-1337", "player");
+        let (mine, tag) = (campaign.my_tag, campaign.rivals[0].tag);
+        assert!(player.cheat(2, 0, 6));
+        let army = player.det_form(&[6, 0, 0, 0, 0, 0]);
+        assert!(army > 0);
+        assert!(campaign.assist(&mut player, army, 0).is_err(), "not an ally yet");
+        for (world, other) in [(&mut player, tag), (&mut campaign.rivals[0].world, mine)] {
+            world.rel_add(other, 70);
+            assert!(world.treaty_set(other, 0, 30));
+            assert!(world.treaty_set(other, 2, 30));
+        }
+        assert!(campaign.recall_aid(&mut player, 0).is_err(), "nobody there yet");
+        campaign.assist(&mut player, army, 0).unwrap();
+        let saved = campaign.snapshot(player.tick());
+        campaign.marches.clear();
+        campaign.restore(&saved, player.tick()).unwrap();
+        assert_eq!(campaign.marches[0].purpose, MarchPurpose::Aid, "kept through a save");
+        let mut said = Vec::new();
+        for _ in 0..1800 {
+            player.step();
+            campaign.rivals[0].world.step();
+            campaign.armies_arrived(&mut player, &mut |text, _| said.push(text));
+            if campaign.marches.is_empty() {
+                break;
+            }
+        }
+        assert!(said.iter().any(|text| text.contains("stand with the defenders")), "{said:?}");
+        assert!(!campaign.rivals[0].world.battle_active(), "they came to help");
+        assert!(campaign.rivals[0].world.det_ally_flat().contains(&mine));
+        campaign.recall_aid(&mut player, 0).unwrap();
+        assert!(!campaign.rivals[0].world.det_ally_flat().contains(&mine));
+        assert!(campaign.send_guests_home(&mut player, 0).is_err(), "no guests of theirs here");
+        let view = &campaign.views(&player)[0];
+        assert!(view.feelings.relation >= 50 && !view.feelings.why.is_empty());
+        assert_eq!(view.flag, crate::flag::Flag::of_key(&ai_key(0)));
     }
 
     #[test]

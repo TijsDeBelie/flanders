@@ -58,7 +58,13 @@ test('the piece beside a gate stays plain: the gate ends the run', () => {
   assert.equal(t[3], false); assert.equal(t[5], false); assert.equal(t[4], false);
 });
 
-import { insideSide } from '../src/render/wallgraph.ts';
+import { galleryLengths, insideSide } from '../src/render/wallgraph.ts';
+
+test('a timber gallery is low before a gun', () => {
+  assert.deepEqual(galleryLengths(0.9, 2.7, [4]), [[0.9, 2.7, false]]);
+  assert.deepEqual(galleryLengths(1, 3, [3]), [[1, 2.25, false], [2.25, 3, true]]);
+  assert.deepEqual(galleryLengths(1, 4, [2]), [[1, 1.25, false], [1.25, 2.75, true], [2.75, 4, false]]);
+});
 
 test('inside and outside: a square enclosure with a bastion pushed out at one corner', () => {
   // a square from (0,0) to (40,40), whose corner at (40,40) is replaced by a bastion bulging out to (52,52)
@@ -71,6 +77,10 @@ test('inside and outside: a square enclosure with a bastion pushed out at one co
   assert.equal(insideSide(0, 20, 1, 0, segs), 1);
   // the bastion's tip: inside is back towards the town
   assert.equal(insideSide(51, 46, -1, 0, segs), 1);
+  // a ring within a ring within a ring: each has its inside towards the middle
+  const ring = r => [[-r, -r, r, -r], [r, -r, r, r], [r, r, -r, r], [-r, r, -r, -r]];
+  const rings = [40, 60, 80].flatMap(ring);
+  for (const r of [40, 60, 80]) { assert.equal(insideSide(-r, 5, 1, 0, rings), 1); assert.equal(insideSide(r, 5, 1, 0, rings), -1); }
   // a lone straight wall encloses nothing
   assert.equal(insideSide(5, 0, 0, 1, [[0, 0, 10, 0]]), 0);
 });

@@ -103,6 +103,8 @@ pub(crate) struct BattleControls {
     point: Option<u8>,
     notice: &'static str,
     pub(crate) consumed_click: bool,
+    /// Are the orders for whole troop groups laid out over the company bar?
+    orders: bool,
     /// The command screen (K): both sides' strength and every troop type's health and morale.
     screen: bool,
 }
@@ -146,6 +148,7 @@ impl Default for BattleControls {
             point: None,
             notice: "",
             consumed_click: false,
+            orders: false,
             screen: false,
         }
     }
@@ -178,11 +181,17 @@ pub(crate) struct OrdersHud;
 #[derive(Component)]
 struct OrdersText;
 
+/// What the orders' panel shows only when it is laid out.
+#[derive(Component)]
+struct OrdersRow;
+
 /// A button of the battle orders.
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(crate) enum OrderButton {
     Group(u8),
     Order(u8),
+    /// Lays the orders out over the company bar, or puts them away.
+    Lay,
 }
 
 #[derive(Component)]
@@ -257,7 +266,7 @@ fn side_summary(flat: &[f32], side: usize) -> (Vec<RosterRow>, RosterRow) {
     (rows, total)
 }
 
-fn order_button(row: &mut ChildSpawnerCommands, order: OrderButton, name: &str, tip: &str) {
+pub(crate) fn order_button(row: &mut ChildSpawnerCommands, order: OrderButton, name: &str, tip: &str) {
     row.spawn((
         order,
         Interaction::None,
@@ -321,16 +330,20 @@ fn layout(
             bottom: Val::Px(14.0),
             left: Val::Px(216.0),
             padding: UiRect::all(Val::Px(8.0)),
-            width: Val::Px(660.0),
+            max_width: Val::Px(660.0),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(4.0)),
             flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(6.0),
+            row_gap: Val::Px(5.0),
             display: Display::None,
             ..default()
         },
+        BorderColor::all(ORDER_EDGE),
     )).with_children(|panel| {
         panel.spawn((
-            Text::new("Battle orders"),
-            TextFont::from_font_size(16.0).with_font(fonts.display.clone()),
+            OrdersRow,
+            Text::new("Orders by troop group"),
+            TextFont::from_font_size(15.0).with_font(fonts.display.clone()),
             TextColor(Color::srgb_u8(217, 181, 106)),
         ));
         let row = Node {
@@ -339,12 +352,12 @@ fn layout(
             row_gap: Val::Px(4.0),
             ..default()
         };
-        panel.spawn(row.clone()).with_children(|row| {
+        panel.spawn((OrdersRow, row.clone())).with_children(|row| {
             for (group, name) in [(4, "All (F2)"), (0, "Infantry (F3)"), (1, "Archers (F4)"), (2, "Knights (F5)"), (3, "Siege (F6)")] {
                 order_button(row, OrderButton::Group(group), name, "");
             }
         });
-        panel.spawn(row).with_children(|row| {
+        panel.spawn((OrdersRow, row)).with_children(|row| {
             for (mode, name, tip) in ORDERS {
                 order_button(row, OrderButton::Order(mode), name, tip);
             }
@@ -359,6 +372,8 @@ fn layout(
             Interaction::None,
             FocusPolicy::Block,
             BribeButton,
+            crate::audio::ClickSound,
+            crate::tooltip::Tip::default(),
             BackgroundColor(Color::srgb_u8(104, 77, 41)),
             Node {
                 padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
@@ -419,6 +434,7 @@ pub(crate) fn input(
                 battle.notice = "";
             }
             OrderButton::Order(mode) => battle.give(&mut session, mode),
+            OrderButton::Lay => battle.orders = !battle.orders,
         }
         battle.consumed_click = true;
         return;
@@ -491,37 +507,50 @@ fn draw(
     menu: Res<ConstructionMenu>,
     companies: Res<crate::companies::CompanyControl>,
     hud: Option<Single<&mut Node, With<OrdersHud>>>,
-    text: Option<Single<&mut Text, With<OrdersText>>>,
-    mut visible: Local<bool>,
+    text: Option<Single<(&mut Text, &mut Node), (With<OrdersText>, Without<OrdersHud>, Without<OrdersRow>)>>,
+    mut rows: Query<&mut Node, (With<OrdersRow>, Without<OrdersHud>)>,
 ) {
-    let (Some(session), Some(mut hud), Some(mut text)) = (session, hud, text) else {
+    let (Some(session), Some(mut hud), Some(text)) = (session, hud, text) else {
         return;
     };
-    // The orders for everyone make way for those of the selected companies, as in the browser,
-    // unless the raiders can still be paid off: that button is here.
-    let show = !session.is_replay()
+    let (mut text, mut line) = text.into_inner();
+    let set = |node: &mut Mut<Node>, shown: bool| {
+        let display = if shown { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    };
+    let fighting = !session.is_replay()
         && session.world().battle_active()
         && !help.is_open()
-        && !menu.is_open()
-        && (companies.selected.is_empty() || session.world().bribe_price() >= 0);
-    if *visible != show {
-        *visible = show;
-        hud.display = if show { Display::Flex } else { Display::None };
-    } else if !battle.is_changed() {
+        && !menu.is_open();
+    if !fighting {
+        set(&mut hud, false);
         return;
     }
-    if !show {
-        return;
+    // The orders for everyone make way for those of the selected companies, as in the browser.
+    let free = companies.selected.is_empty();
+    let laid = battle.orders && free;
+    for mut row in &mut rows {
+        set(&mut row, laid);
     }
     let status = battle
         .point
         .map_or(battle.notice, target_hint);
-    let force = orders_in_force(&session.world().battle_orders(0));
-    text.0 = [force.as_str(), status]
+    let force = if laid { orders_in_force(&session.world().battle_orders(0)) } else { String::new() };
+    let words = [force.as_str(), status]
         .into_iter()
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
+    // An order that waits for a click says so also when the panel is put away: the keys work too.
+    let told = free && !words.is_empty();
+    set(&mut line, told);
+    if text.0 != words {
+        text.0 = words;
+    }
+    // (the button to pay the raiders off is here)
+    set(&mut hud, laid || told || session.world().bribe_price() >= 0);
 }
 
 /// Marks the chosen group and the order that waits for a point, and lights the button under the
@@ -549,6 +578,7 @@ fn mark_orders(
         let on = match *button {
             OrderButton::Group(group) => group == battle.group,
             OrderButton::Order(mode) => battle.point == Some(mode),
+            OrderButton::Lay => battle.orders,
         };
         let lit = *interaction != Interaction::None;
         colour.set_if_neq(BackgroundColor(if on {
@@ -572,8 +602,8 @@ fn mark_orders(
 
 fn draw_bribe(
     session: Option<NonSend<Session>>,
-    button: Option<Single<(&mut Node, &Children), With<BribeButton>>>,
-    mut labels: Query<&mut Text>,
+    button: Option<Single<(&mut Node, &Children, &mut crate::tooltip::Tip), With<BribeButton>>>,
+    mut labels: Query<(&mut Text, &mut TextColor)>,
 ) {
     let (Some(session), Some(mut button)) = (session, button) else {
         return;
@@ -586,13 +616,42 @@ fn draw_bribe(
     }
     if price >= 0
         && let Some(&child) = button.1.first()
-        && let Ok(mut text) = labels.get_mut(child)
+        && let Ok((mut text, mut color)) = labels.get_mut(child)
     {
-        let label = format!("Pay the raiders {price} gold  ·  Greed {}", world.bribe_greed());
+        let greed = world.bribe_greed();
+        let label = format!("Pay the raiders {price} gold  ·  Greed {greed}");
+        let short = price - world.stocks()[GOLD];
+        color.set_if_neq(TextColor(if short > 0 { SOFT } else { CREAM }));
         if text.0 != label {
             text.0 = label;
         }
+        button.2.set_if_neq(crate::tooltip::Tip(bribe_note(price, short, greed)));
     }
+}
+
+/// The store the raiders are paid from.
+const GOLD: usize = 8;
+
+/// What paying the raiders off costs besides the coins (bribe.ts `bribeOffer`); `short` is how
+/// much gold is missing.
+fn bribe_note(price: i32, short: i32, greed: u32) -> String {
+    let mut note = format!(
+        "Pay them off\nFor {price} gold the raiders turn back. They will return sooner and stronger, and a victory's glory and loot are forgone."
+    );
+    if greed > 0 {
+        note += "\n-You paid them not long ago: they ask more, and will be back even sooner. Their greed fades each day.";
+    }
+    if short > 0 {
+        note += &format!("\n!You need {short} more gold in the stores.");
+    }
+    note
+}
+
+#[cfg(test)]
+#[test]
+fn the_ransom_says_what_it_costs() {
+    assert!(!bribe_note(40, -10, 0).contains('!'));
+    assert!(bribe_note(40, 12, 2).ends_with("!You need 12 more gold in the stores."));
 }
 
 const CREAM: Color = Color::srgb_u8(238, 224, 193);

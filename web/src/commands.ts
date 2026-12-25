@@ -66,6 +66,7 @@ export function applyCmd(w: World, c: Cmd): number[] | undefined {
       else if (c.kind === 4) w.crown_siege_end(c.x ?? 0);
       else if (c.kind === 5) w.crown_turn_back();
       else if (c.kind === 6) w.feudal_claim_crown();
+      else if (c.kind === 7) w.crown_help();   // the Crown's cart to a new village in need
       else w.crown_trade(c.idx ?? 0, c.x ?? 0, c.y ?? 8, c.rot ?? 0, c.ax ?? 0);
       break;
     case 'homage_epoch': w.homage_epoch(c.idx!, c.x!); break;

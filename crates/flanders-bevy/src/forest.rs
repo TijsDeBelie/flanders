@@ -247,6 +247,7 @@ struct TileView {
 #[derive(Default)]
 struct PlantedView {
     versions: Option<(u32, u32, u32)>,
+    roadside: u32,
     positions: Vec<f32>,
     next_refresh: u64,
     entity: Option<Entity>,
@@ -257,16 +258,25 @@ impl PlantedView {
         &mut self,
         world: &World,
         ground: &Ground,
+        roadside: &crate::roadside::Roadside,
         model: &Prototype,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
     ) {
         let tick = world.tick();
         let versions = clearance_versions(world);
-        if self.versions == Some(versions) && tick < self.next_refresh {
+        if self.versions == Some(versions)
+            && self.roadside == roadside.planted
+            && tick < self.next_refresh
+        {
             return;
         }
-        let planted = world.planted_flat();
+        let mut planted = world.planted_flat();
+        // the trees along the roads came fully grown
+        for at in roadside.all_trees() {
+            planted.extend([at.x, at.y, -(game_core::TREE_GROW_TICKS as f32)]);
+        }
+        self.roadside = roadside.planted;
         if self.positions == planted
             && self
                 .versions
@@ -376,7 +386,11 @@ fn draw_forest(
     ),
     scene: Res<WorldScene>,
     session: Option<NonSend<Session>>,
-    fixed: Res<Time<Fixed>>,
+    (fixed, roadside, others): (
+        Res<Time<Fixed>>,
+        Res<crate::roadside::Roadside>,
+        Res<crate::scene::lands::OtherClearings>,
+    ),
     camera: Single<&Transform, With<Camera3d>>,
     gltf: Res<Assets<Gltf>>,
     gltf_nodes: Res<Assets<GltfNode>>,
@@ -637,6 +651,7 @@ fn draw_forest(
         views.planted.refresh(
             session.world(),
             scene.ground(),
+            &roadside,
             model,
             &mut commands,
             &mut meshes,
@@ -644,7 +659,8 @@ fn draw_forest(
     }
     let at = camera.translation;
     let gallery_centre = gallery.as_ref().map(|view| view.centre.xz());
-    let clearance_changed = clearance_changed || gallery_centre != views.gallery_centre;
+    let clearance_changed =
+        clearance_changed || gallery_centre != views.gallery_centre || others.is_changed();
     views.gallery_centre = gallery_centre;
     if !clearance_changed
         && !quality.is_changed()
@@ -730,6 +746,7 @@ fn draw_forest(
                 let point = tree.transform.translation.xz() + forest.origin;
                 ((!thin || !tree.thinned)
                     && !clearance.blocked(point)
+                    && !others.bars_tree(point)
                     && gallery_view.is_none_or(|(centre, eye, axis)| {
                         let local = point - forest.origin;
                         let along =

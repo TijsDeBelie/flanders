@@ -24,6 +24,8 @@ pub(super) const FOOD: usize = RESOURCES.len();
 pub(super) const STORES: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, FOOD, 11];
 const BREAD: usize = 14;
 const MAX_RINGS: usize = 96;
+/// The people who are ill are counted from this building on, or when somebody is.
+const INFIRMARY: u8 = 39;
 /// Rings stay this long after a click on a number.
 const RINGS_LAST: f32 = 6.0;
 
@@ -65,7 +67,11 @@ pub(super) enum StockStrip {
 
 /// The figure whose note this node shows: the pill, and the number in it.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Explains(StockStrip);
+pub(super) struct Explains(pub(super) StockStrip);
+
+/// The box with all the goods.
+#[derive(Component)]
+pub(super) struct Treasury;
 
 /// The buildings behind a store, ringed on the map.
 #[derive(Component)]
@@ -483,6 +489,7 @@ pub(super) fn ring_the_makers(
     menu: Res<ConstructionMenu>,
     scene: Res<WorldScene>,
     photo: Res<crate::photo::Photo>,
+    spot: Res<super::tutorial::Spot>,
     figures: Query<(&Interaction, &Explains)>,
     mut meshes: ResMut<Assets<Mesh>>,
     rings: Single<(&Mesh3d, &mut Visibility), With<BehindRings>>,
@@ -495,6 +502,20 @@ pub(super) fn ring_the_makers(
             _ => None,
         }
     });
+    // (the guide's good place, while nothing else is asked for)
+    if pointed.is_none() && menu.rounds.until <= time.elapsed_secs() && !photo.on
+        && let Some((at, radius)) = spot.0
+    {
+        if (spot.is_changed() || *visibility == Visibility::Hidden)
+            && let Some(mut mesh) = meshes.get_mut(&mesh.0)
+        {
+            let ground = scene.ground();
+            *mesh = ring_mesh(&[(at, radius, [1.0, 0.78, 0.25, 1.0])], &|at| ground.height(at));
+        }
+        visibility.set_if_neq(Visibility::Inherited);
+        *drawn = None;
+        return;
+    }
     let store = pointed.or((menu.rounds.until > time.elapsed_secs()).then_some(menu.rounds.store));
     let (Some(session), Some(store)) = (session.filter(|_| !photo.on), store) else {
         visibility.set_if_neq(Visibility::Hidden);
@@ -680,9 +701,26 @@ const FULL: Color = Color::srgb_u8(232, 192, 96);
 pub(super) fn update(
     session: Option<NonSend<Session>>,
     mut labels: Query<(&StockStrip, &mut Text, &mut TextColor)>,
+    mut pills: Query<(&Explains, &mut Node), Without<StockStrip>>,
     mut revision: Local<Option<u64>>,
+    mut opened: Local<Option<u64>>,
 ) {
     let Some(session) = session else { return };
+    let discovery = session.discovery();
+    if opened.replace(discovery.revision()) != Some(discovery.revision()) || session.world().sick() > 0 {
+        for (Explains(strip), mut node) in &mut pills {
+            let known = match strip {
+                StockStrip::Resource(store) => *store == FOOD || discovery.knows_good(*store),
+                StockStrip::Army => discovery.knows_page(super::Pane::Military),
+                StockStrip::Sick => discovery.knows(INFIRMARY) || session.world().sick() > 0,
+                _ => true,
+            };
+            let display = if known { Display::Flex } else { Display::None };
+            if node.display != display {
+                node.display = display;
+            }
+        }
+    }
     if *revision == Some(session.revision()) {
         return;
     }

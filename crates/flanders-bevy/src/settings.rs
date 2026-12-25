@@ -90,6 +90,10 @@ pub(crate) struct Prefs {
     pub(crate) pause_for_raids: bool,
     pub(crate) jump_to_raiders: bool,
     pub(crate) classic_campaign: bool,
+    /// The guide for new players.
+    pub(crate) guide: crate::construction::tutorial::Progress,
+    /// Every building, good and page open from the start, in every village (discovery.rs).
+    pub(crate) everything: bool,
     /// Your name, over your town hall and to other players (the browser's "Your name").
     pub name: String,
 }
@@ -104,7 +108,8 @@ impl Default for Prefs {
             ui_scale: 1.0,
             show_fps: false,
             show_paths: false,
-            adaptive_resolution: false,
+            // (as in the browser: the picture gives way before the speed does)
+            adaptive_resolution: true,
             trees: true,
             smoke: true,
             figures: true,
@@ -116,6 +121,8 @@ impl Default for Prefs {
             pause_for_raids: true,
             jump_to_raiders: false,
             classic_campaign: false,
+            guide: default(),
+            everything: false,
             name: "Traveller".into(),
         }
     }
@@ -192,6 +199,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_paused_game_that_nobody_touches_rests_until_it_is_touched() {
+        let mut resting = Resting::default();
+        for _ in 0..100 {
+            resting.update(false, false, 0.1); // running
+        }
+        assert!(!resting.on);
+        for _ in 0..16 {
+            resting.update(false, true, 0.1);
+        }
+        assert!(resting.on);
+        resting.update(true, true, 0.1);
+        assert!(!resting.on && resting.spaced, "the long frame just before is not counted");
+        resting.update(false, true, 0.016);
+        assert!(!resting.on && !resting.spaced);
+    }
+
+    #[test]
     fn older_frame_preferences_and_explicit_limits_are_preserved() {
         let legacy: Prefs = serde_json::from_str(r#"{"unlimited_frames":true}"#).unwrap();
         assert_eq!(legacy.frame_limit(), FrameLimit::Unlimited);
@@ -265,6 +289,8 @@ enum Choice {
     PauseBackground,
     PauseForRaids,
     JumpToRaiders,
+    RestartGuide,
+    Everything,
     CampaignRules(bool),
     CameraSpeed(i8),
     BindKey(KeyCode),
@@ -280,6 +306,8 @@ enum Choice {
     WatchLatestReplay,
     CheckUpdates,
     AutoUpdate,
+    /// An older (1) or a newer (-1) release on the About page.
+    Notes(i8),
     Reset,
     /// A core testing tool: `World::cheat(action, a, b)`.
     Cheat(u8, i32, i32),
@@ -326,6 +354,11 @@ impl SettingsScreen {
         self.notice.clear();
     }
 
+    pub(crate) fn show_notes(&mut self) {
+        self.tab = Tab::About;
+        self.show();
+    }
+
     pub(crate) fn show_display(&mut self) {
         self.tab = Tab::Display;
         self.show();
@@ -369,12 +402,15 @@ impl Plugin for SettingsPlugin {
                 binding: None,
             })
             .add_systems(Startup, (layout, apply_window_at_start))
+            .init_resource::<Resting>()
             .add_systems(First, pace_frames.before(bevy::time::TimeSystems))
+            .add_systems(PreUpdate, rest)
             .add_systems(
                 Update,
                 (press, backup_files, refresh, scroll, apply, background, frame_rate).chain(),
             )
-            .add_systems(Update, name_movement_keys);
+            .init_resource::<crate::release_notes::Shown>()
+            .add_systems(Update, (name_movement_keys, full_screen_key, crate::release_notes::write));
     }
 }
 
@@ -478,6 +514,16 @@ fn muted(parent: &mut ChildSpawnerCommands, text: &str) {
 #[derive(Component)]
 struct MovementKeys;
 
+/// F11 fills the screen with the game, or puts it back in its window.
+fn full_screen_key(keys: Res<ButtonInput<KeyCode>>, mut prefs: ResMut<Prefs>) {
+    if keys.just_pressed(KeyCode::F11)
+        && !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+    {
+        prefs.fullscreen = !prefs.fullscreen;
+        prefs.save();
+    }
+}
+
 fn name_movement_keys(prefs: Res<Prefs>, mut cells: Query<&mut Text, With<MovementKeys>>) {
     if !prefs.is_changed() {
         return;
@@ -497,7 +543,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Full stop (.)", "Step one tick while paused"),
     ("B", "Build pane (again to fold the ledger)"),
     ("G", "Realm pane"),
-    ("P", "Embassy: rivals, trade and war"),
+    ("P", "Neighbours: trade, treaties and war"),
     ("1 … 9", "The buildings in the order of the Build pane"),
     ("R", "Rotate the building (widen a road)"),
     ("[  ]", "Brush size"),
@@ -519,7 +565,10 @@ const KEYS: &[(&str, &str)] = &[
     ),
     ("F9", "Photo and flyover tools"),
     ("F10", "Graphics quality"),
-    ("F11", "Sound off or on"),
+    ("Q E, X, Home End", "Turn the camera"),
+    ("Shift", "Move the camera faster (hold)"),
+    ("F11", "Full screen"),
+    ("Shift + F11", "Sound off or on"),
     ("Alt + [  ]", "Volume"),
     ("Ctrl + S", "Save now"),
     ("Esc", "Cancel, close, or open the game menu"),
@@ -665,13 +714,15 @@ fn layout(
                         heading(body, &fonts, "Volume");
                         row(body, &fonts, "Master volume", "Building, wind, fire and battle sounds (Alt+[ and Alt+]).", &[(Choice::Volume(-1), "−"), (Choice::Volume(0), ""), (Choice::Volume(1), "+")]);
                         row(body, &fonts, "Music", "A lute, flute and drum score that plays now and then, softer at night and with drums in a battle. 0% turns it off.", &[(Choice::MusicVolume(-1), "−"), (Choice::MusicVolume(0), ""), (Choice::MusicVolume(1), "+")]);
-                        row(body, &fonts, "Sound", "Switch all sound off or on (F11).", &[(Choice::Sound, "")]);
+                        row(body, &fonts, "Sound", "Switch all sound off or on (Shift+F11).", &[(Choice::Sound, "")]);
                         row(body, &fonts, "Mute in the background", "Silence the game while its window is not in front.", &[(Choice::MuteBackground, "")]);
                     });
                     sheet.spawn(section(Tab::Gameplay)).with_children(|body| {
                         heading(body, &fonts, "When you step away");
                         row(body, &fonts, "Pause village", "Pause while the game's window is not in front, and carry on when you come back.", &[(Choice::PauseBackground, "")]);
                         heading(body, &fonts, "Tutorial");
+                        row(body, &fonts, "Guide for new players", "A card that shows what to build next and why. Steps your village has already met are passed over.", &[(Choice::RestartGuide, "Restart the guide")]);
+                        row(body, &fonts, "Everything open from the start", "Off: buildings, goods and pages open step by step as your village grows.", &[(Choice::Everything, "")]);
                         muted(body, "The feudal chapters (all five at once or one by one as the days pass) are set in the Realm pane of the ledger.");
                         row(body, &fonts, "Rules for new villages", "Classic follows the browser's instant construction and starting ration rules. This choice applies when you found a village.", &[(Choice::CampaignRules(false), "Native"), (Choice::CampaignRules(true), "Classic")]);
                         heading(body, &fonts, "Raids");
@@ -762,6 +813,16 @@ fn layout(
                         heading(body, &fonts, "Flanders");
                         muted(body, &format!("Native version {}. Built with Bevy; the game rules are the same Rust core as the browser game, so villages and replays agree between the two.", crate::update::version()));
                         muted(body, "Settings are kept on this computer beside the save.");
+                        row(body, &fonts, "Release notes", "What is new, changed and fixed in each version of the game.", &[(Choice::Notes(-1), "Newer"), (Choice::Notes(1), "Older")]);
+                        body.spawn((
+                            crate::release_notes::Notes,
+                            Node {
+                                flex_direction: FlexDirection::Column,
+                                row_gap: Val::Px(5.0),
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                        ));
                     });
                     sheet.spawn((
                         Notice,
@@ -828,7 +889,8 @@ fn press(
     sound: Option<ResMut<crate::audio::Sound>>,
     updates: Option<ResMut<crate::update::Updates>>,
     session: Option<NonSendMut<Session>>,
-    (mut confirm, mut lineup, mut saves, mut exit): (
+    (mut notes, mut confirm, mut lineup, mut saves, mut exit): (
+        ResMut<crate::release_notes::Shown>,
         ResMut<crate::confirm::Confirm>,
         ResMut<crate::session::Lineup>,
         ResMut<crate::save_library::SaveLibrary>,
@@ -936,6 +998,7 @@ fn press(
                 screen.binding = Some(key);
                 screen.notice = "Press a key, or Esc to cancel.".into();
             }
+            Choice::Notes(by) => notes.step(by),
             Choice::ResetKeys => {
                 prefs.key_bindings.clear();
                 prefs.save();
@@ -1024,6 +1087,11 @@ fn press(
             Choice::PauseBackground => prefs.pause_in_background = !prefs.pause_in_background,
             Choice::PauseForRaids => prefs.pause_for_raids = !prefs.pause_for_raids,
             Choice::JumpToRaiders => prefs.jump_to_raiders = !prefs.jump_to_raiders,
+            Choice::RestartGuide => {
+                prefs.guide = crate::construction::tutorial::Progress::Step(0);
+                screen.close();
+            }
+            Choice::Everything => prefs.everything = !prefs.everything,
             Choice::CampaignRules(classic) => prefs.classic_campaign = classic,
             Choice::CameraSpeed(delta) => {
                 prefs.camera_speed = step(
@@ -1123,22 +1191,8 @@ fn press(
                     screen.notice = why.into();
                     return;
                 }
-                let lost = session
-                    .restart_losses()
-                    .iter()
-                    .map(|line| format!("• {line}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
                 screen.close();
-                confirm.ask(crate::confirm::Question {
-                    title: "Start the village again".into(),
-                    text: format!(
-                        "This pulls down your whole village and begins again from nothing, on the same ground, as if you had just arrived.\n\nWhat you lose\n{lost}\n\nWhat stays\n• Your name, your flag and the place of your village on the map.\n• Your settings (sound, graphics, controls).\n• A copy of this village, kept beside your save: you can bring it back once from this menu."
-                    ),
-                    yes: "Pull it all down",
-                    no: "Keep my village",
-                    then: crate::confirm::Then::Restart,
-                });
+                confirm.ask(crate::confirm::Question::restart(session));
                 return;
             }
             Choice::RestoreArchive => {
@@ -1359,6 +1413,7 @@ fn refresh(
             Choice::PauseBackground => on_off(prefs.pause_in_background),
             Choice::PauseForRaids => on_off(prefs.pause_for_raids),
             Choice::JumpToRaiders => on_off(prefs.jump_to_raiders),
+            Choice::Everything => on_off(prefs.everything),
             Choice::CameraSpeed(0) => format!("{:.1}×", prefs.camera_speed),
             Choice::CheckUpdates => updates
                 .as_ref()
@@ -1433,6 +1488,62 @@ fn apply(
     }
     if (scale.0 - prefs.ui_scale).abs() > 1e-4 {
         scale.0 = prefs.ui_scale;
+    }
+}
+
+/// Whether the game draws only now and then: it is paused, and nobody touches it. The people, the
+/// water and the fires stand still then, so a full rate would only heat the computer. Any key or
+/// movement of the mouse wakes it at once (web/src/idle.ts).
+#[derive(Resource, Default)]
+pub(crate) struct Resting {
+    on: bool,
+    /// The time since the last frame says nothing about how fast this computer is.
+    pub(crate) spaced: bool,
+    quiet: f32,
+}
+
+const REST_AFTER: f32 = 1.5;
+const REST_FRAME: Duration = Duration::from_millis(100);
+
+impl Resting {
+    fn update(&mut self, touched: bool, may_rest: bool, seconds: f32) {
+        self.quiet = if touched || !may_rest { 0.0 } else { self.quiet + seconds };
+        self.spaced = self.on;
+        self.on = self.quiet > REST_AFTER;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rest(
+    mut input: MessageReader<bevy::window::WindowEvent>,
+    time: Res<Time<Real>>,
+    session: Option<NonSend<Session>>,
+    benchmark: Option<Res<crate::camera::Benchmark>>,
+    roster: Option<Res<crate::villagers::Roster>>,
+    winit: Option<ResMut<bevy::winit::WinitSettings>>,
+    portraits: Option<Res<crate::portraits::Portraits>>,
+    mut resting: ResMut<Resting>,
+) {
+    use bevy::window::WindowEvent;
+    let touched = input
+        .read()
+        .filter(|event| !matches!(event, WindowEvent::RequestRedraw(_) | WindowEvent::WindowOccluded(_)))
+        .count()
+        > 0;
+    let still = session.is_some_and(|session| !session.is_running() && !session.is_replay())
+        && benchmark.is_none()
+        && portraits.is_none()
+        && roster.is_none_or(|roster| roster.following().is_none());
+    let before = resting.on;
+    resting.update(touched, still, time.delta_secs());
+    if resting.on != before
+        && let Some(mut winit) = winit
+    {
+        winit.focused_mode = if resting.on {
+            bevy::winit::UpdateMode::reactive(REST_FRAME)
+        } else {
+            bevy::winit::UpdateMode::Continuous
+        };
     }
 }
 

@@ -1,5 +1,5 @@
 //! The ledger on the right of the screen, as in the browser game: a row of tabs (Build, Military,
-//! Village, Stock, Realm) over one pane at a time. It stays open while you play, like the
+//! Village, Stock, Realm, Neighbours) over one pane at a time. It stays open while you play, like the
 //! browser's, and folds away to the edge with its › button. The Build, Military, Realm and
 //! Embassy panes are laid out by their own modules in the slot under the tabs; the Village and
 //! Stock panes are laid out here.
@@ -8,10 +8,11 @@ use bevy::{prelude::*, ui::FocusPolicy};
 
 use super::{
     Action, BUILDING_ICONS, ConstructionMenu, GOLD, PAPER, PAPER_EDGE, PAPER_INK, RESOURCES,
-    button, icon_node,
+    PAPER_2, button, icon_node,
+    page::{card, choice},
 };
 use crate::{
-    news::{News, Tone},
+    news::News,
     session::Session,
     ui_fonts::UiFonts,
 };
@@ -26,10 +27,8 @@ pub(super) const WOOD_3: Color = Color::srgb_u8(61, 48, 34);
 const TAB_INK: Color = Color::srgb_u8(205, 187, 149);
 const DEEP_GOLD: Color = Color::srgb_u8(162, 116, 42);
 pub(super) const INK_SOFT: Color = Color::srgb_u8(110, 90, 67);
-const PAPER_2: Color = Color::srgb_u8(228, 213, 176);
 const GOOD: Color = Color::srgb_u8(63, 122, 46);
 const BAD: Color = Color::srgb_u8(155, 44, 34);
-const LOG_PAPER: Color = Color::srgba_u8(243, 233, 205, 136);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Pane {
@@ -43,12 +42,13 @@ pub(crate) enum Pane {
     Selected,
 }
 
-const TAB_LIST: [(Pane, &str); 5] = [
+const TAB_LIST: [(Pane, &str); 6] = [
     (Pane::Build, "Build"),
     (Pane::Military, "Military"),
     (Pane::Village, "Village"),
     (Pane::Stock, "Stock"),
     (Pane::Realm, "Realm"),
+    (Pane::Embassy, "Neighbours"),
 ];
 
 /// Ledger parts that take the pointer (the world under them does not react).
@@ -99,8 +99,24 @@ pub(super) enum Fill {
 pub(super) struct StockCell(usize);
 #[derive(Component)]
 pub(super) struct RateCell(usize);
+/// A group of goods on the Stock page.
+#[derive(Component)]
+pub(super) struct StockGroup(&'static [usize]);
+/// The row of one good, there once the village knows it.
+#[derive(Component)]
+pub(super) struct StockRow(usize);
+/// What one kind of workshop takes and makes.
+#[derive(Component)]
+pub(super) struct ChainRow(u8);
 #[derive(Component)]
 pub(super) struct ChronicleList;
+
+/// The goods as they belong together.
+const GOODS: [(&str, &[usize]); 3] = [
+    ("Food", &[10, 14, 12, 13, 15, 16]),
+    ("To build with", &[0, 1, 2, 3, 4]),
+    ("Ore, metal and fuel", &[9, 5, 6, 11, 7, 8]),
+];
 
 /// A button on paper (light, darker when pointed at) rather than the dark wooden kind.
 #[derive(Component)]
@@ -206,18 +222,6 @@ pub(super) fn heading(
         });
 }
 
-pub(super) fn subheading(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, title: &str) {
-    parent.spawn((
-        Text::new(title),
-        TextFont::from_font_size(17.0).with_font(fonts.display.clone()),
-        TextColor(PAPER_INK),
-        Node {
-            flex_shrink: 0.0,
-            ..default()
-        },
-    ));
-}
-
 fn muted(parent: &mut ChildSpawnerCommands, marker: impl Bundle, text: &str) {
     parent.spawn((
         marker,
@@ -321,6 +325,11 @@ fn steward_button(
     label: &str,
     action: Action,
 ) {
+    let (mut picture, size) = icon_node(icons, icon, 16.0);
+    if icon >= super::HUD_ICONS {
+        // (those are drawn in cream, for the dark bar)
+        picture.color = PAPER_INK;
+    }
     parent.spawn((
         Node {
             align_items: AlignItems::Center,
@@ -338,7 +347,7 @@ fn steward_button(
         BackgroundColor(PAPER_2),
         BorderColor::all(Color::srgb_u8(110, 85, 50)),
         children![
-            icon_node(icons, icon, 16.0),
+            (picture, size),
             (
                 Text::new(label),
                 TextFont::from_font_size(14.5),
@@ -353,6 +362,7 @@ fn steward_button(
 fn sheet(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, section: Section, title: &str) {
     parent
         .spawn((
+            SectionFrame(section),
             Node {
                 flex_direction: FlexDirection::Column,
                 flex_shrink: 0.0,
@@ -405,7 +415,12 @@ fn sheet(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, section: Section, t
         });
 }
 
-pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Image>) {
+pub(super) fn layout(
+    commands: &mut Commands,
+    fonts: &UiFonts,
+    icons: &Handle<Image>,
+    definitions: &[super::Definition],
+) {
     commands
         .spawn((
             TabBar,
@@ -433,7 +448,6 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                 tabs.spawn((
                     Node {
                         flex_grow: 1.0,
-                        flex_basis: Val::ZERO,
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         border: UiRect::bottom(Val::Px(3.0)),
@@ -449,14 +463,33 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
                     children![(
                         TabLabel(pane),
                         Text::new(label),
-                        TextFont::from_font_size(14.0).with_font(fonts.display.clone()),
+                        TextFont::from_font_size(12.5).with_font(fonts.display.clone()),
                         TextColor(TAB_INK),
                     )],
-                ));
+                ))
+                .with_children(|tab| {
+                    if pane == Pane::Build {
+                        tab.spawn((
+                            super::growth_tree::NewDot,
+                            BackgroundColor(GOLD),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                right: Val::Px(5.0),
+                                top: Val::Px(7.0),
+                                width: Val::Px(7.0),
+                                height: Val::Px(7.0),
+                                border_radius: BorderRadius::MAX,
+                                display: Display::None,
+                                ..default()
+                            },
+                        ));
+                    }
+                });
             }
             tabs.spawn((
                 Node {
-                    width: Val::Px(30.0),
+                    width: Val::Px(26.0),
+                    flex_shrink: 0.0,
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
                     ..default()
@@ -507,217 +540,79 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
         .spawn((PaneRoot(Pane::Village), pane_bundle()))
         .with_children(|pane| {
             heading(pane, fonts, "Your settlement", "The Village");
-            pane.spawn((
-                Figure::Stores,
-                Text::new(""),
-                TextFont::from_font_size(15.0),
-                TextColor(PAPER_INK),
-                Node {
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-            ));
-            pane.spawn((
-                Risks,
-                Text::new(""),
-                TextFont::from_font_size(14.0),
-                TextColor(BAD),
-                Node {
-                    flex_shrink: 0.0,
-                    display: Display::None,
-                    ..default()
-                },
-            ));
-            pane.spawn((
-                WatchLine::Report,
-                Text::new(""),
-                TextFont::from_font_size(14.0),
-                TextColor(PAPER_INK),
-                Node {
-                    flex_shrink: 0.0,
-                    display: Display::None,
-                    ..default()
-                },
-            ));
-            pane.spawn((
-                ResumeRow,
-                Node {
-                    flex_shrink: 0.0,
-                    display: Display::None,
-                    ..default()
-                },
-            ))
-            .with_children(|row| {
-                steward_button(
-                    row,
-                    icons,
-                    super::HUD_ICONS + 5,
-                    "Resume village",
-                    Action::Playback(1),
+            card(pane, fonts, "Stores and warnings", |body| supplies(body, icons));
+            card(pane, fonts, "People", |body| {
+                stats(
+                    body,
+                    fonts,
+                    &[
+                        (Figure::Villagers, "Villagers"),
+                        (Figure::Housing, "Room for"),
+                        (Figure::Workforce, "Workforce"),
+                        (Figure::Sick, "Sick"),
+                    ],
+                    19.0,
                 );
+                stats(
+                    body,
+                    fonts,
+                    &[
+                        (Figure::Born, "Born"),
+                        (Figure::Arrived, "Arrived"),
+                        (Figure::Died, "Died"),
+                        (Figure::Unburied, "Unburied"),
+                    ],
+                    19.0,
+                );
+                stats(
+                    body,
+                    fonts,
+                    &[
+                        (Figure::Graves, "Grave plots"),
+                        (Figure::Beds, "Hospital beds"),
+                        (Figure::Devotion, "Devotion"),
+                    ],
+                    19.0,
+                );
+                muted(body, Figure::Care, "");
             });
-            pane.spawn(Node {
-                flex_wrap: FlexWrap::Wrap,
-                column_gap: Val::Px(6.0),
-                row_gap: Val::Px(6.0),
-                flex_shrink: 0.0,
-                ..default()
-            })
-            .with_children(|row| {
-                steward_button(
-                    row,
-                    icons,
-                    BUILDING_ICONS + 10,
-                    "Food supply",
-                    Action::Pane(Pane::Stock),
-                );
-                steward_button(
-                    row,
-                    icons,
-                    BUILDING_ICONS,
-                    "Winter supplies",
-                    Action::Section(Section::Winter, true),
-                );
-                steward_button(
-                    row,
-                    icons,
-                    BUILDING_ICONS + 11,
-                    "Workers",
-                    Action::Section(Section::Work, true),
-                );
-                row.spawn((
-                    super::market::VisitButton,
-                    Node {
-                        display: Display::None,
-                        ..default()
-                    },
-                ))
-                .with_children(|visit| {
-                    steward_button(
-                        visit,
-                        icons,
-                        BUILDING_ICONS + 8,
-                        "Visit market",
-                        Action::VisitMarket,
-                    );
-                });
-                row.spawn((
-                    super::market::RuinButton,
-                    Node {
-                        display: Display::None,
-                        ..default()
-                    },
-                ))
-                .with_children(|find| {
-                    steward_button(
-                        find,
-                        icons,
-                        BUILDING_ICONS + 11,
-                        "Find a ruin",
-                        Action::FindRuin,
-                    );
-                });
-            });
-            stats(
-                pane,
-                fonts,
-                &[
-                    (Figure::Villagers, "Villagers"),
-                    (Figure::Housing, "Housing"),
-                    (Figure::Sick, "Sick"),
-                ],
-                21.0,
-            );
-            stats(
-                pane,
-                fonts,
-                &[
-                    (Figure::Workforce, "Workforce"),
-                    (Figure::Buildings, "Buildings"),
-                    (Figure::Radius, "Border radius"),
-                ],
-                21.0,
-            );
-            muted(pane, Figure::Food, "");
-            pane.spawn((
-                WatchLine::Policy,
-                Text::new(""),
-                TextFont::from_font_size(13.0),
-                TextColor(INK_SOFT),
-                Node {
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-            ));
-            pane.spawn(Node {
-                flex_wrap: FlexWrap::Wrap,
-                column_gap: Val::Px(6.0),
-                flex_shrink: 0.0,
-                ..default()
-            })
-            .with_children(|row| {
-                list_button(row, "While away: wait", Some(Action::StewardMode(false)));
-                list_button(
-                    row,
-                    "While away: the steward minds it",
-                    Some(Action::StewardMode(true)),
+            card(pane, fonts, "Room", |body| {
+                bar(body, "Housing used", Fill::Housing);
+                bar(body, "Storage (per resource)", Fill::Storage);
+                muted(body, Figure::Storage, "");
+                stats(
+                    body,
+                    fonts,
+                    &[(Figure::Buildings, "Buildings"), (Figure::Radius, "Border radius")],
+                    19.0,
                 );
             });
             sheet(pane, fonts, Section::Upgrades, "Upgrades");
-            sheet(pane, fonts, Section::Winter, "Winter");
             sheet(pane, fonts, Section::Work, "Workers");
+            sheet(pane, fonts, Section::Winter, "Winter");
             sheet(pane, fonts, Section::Villagers, "Villagers");
             sheet(pane, fonts, Section::Flag, "Your flag");
-            subheading(pane, fonts, "Health & death care");
-            stats(
-                pane,
-                fonts,
-                &[
-                    (Figure::Born, "Born"),
-                    (Figure::Arrived, "Arrived"),
-                    (Figure::Died, "Died"),
-                    (Figure::Unburied, "Unburied"),
-                ],
-                19.0,
-            );
-            stats(
-                pane,
-                fonts,
-                &[
-                    (Figure::Graves, "Grave plots"),
-                    (Figure::Beds, "Hospital beds"),
-                    (Figure::Devotion, "Devotion"),
-                ],
-                19.0,
-            );
-            muted(pane, Figure::Care, "");
-            bar(pane, "Housing used", Fill::Housing);
-            bar(pane, "Storage (per resource)", Fill::Storage);
-            muted(pane, Figure::Storage, "");
-            subheading(pane, fonts, "Neighbours");
-            pane.spawn(Node {
-                flex_wrap: FlexWrap::Wrap,
-                column_gap: Val::Px(5.0),
-                flex_shrink: 0.0,
-                ..default()
-            })
-            .with_children(|row| {
-                button(
-                    row,
-                    "Embassy: rivals, trade and war (P)".into(),
-                    Action::Pane(Pane::Embassy),
-                )
+            card(pane, fonts, "While you are away", |body| {
+                choice(
+                    body,
+                    &[
+                        ("The village waits".into(), Action::StewardMode(false), false),
+                        ("The steward minds it".into(), Action::StewardMode(true), false),
+                    ],
+                );
+                muted(body, WatchLine::Policy, "");
             });
-            subheading(pane, fonts, "Chronicle");
-            pane.spawn((
-                ChronicleList,
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-            ));
+            card(pane, fonts, "Chronicle", |body| {
+                body.spawn((
+                    ChronicleList,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(4.0),
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                ));
+            });
         });
 
     commands
@@ -727,75 +622,213 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts, icons: &Handle<Im
             sheet(pane, fonts, Section::Flow, "Where it comes from, where it goes");
             sheet(pane, fonts, Section::Reserves, "Stock reserves");
             muted(pane, (), "Click a resource to see what makes and uses it.");
-            pane.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, ..default() })
-                .with_children(|table| {
-                    for (index, name) in RESOURCES.iter().enumerate() {
-                        table
-                            .spawn((
-                                Node {
-                                    align_items: AlignItems::Center,
-                                    column_gap: Val::Px(6.0),
-                                    padding: UiRect::axes(Val::Px(3.0), Val::Px(4.0)),
-                                    border: UiRect::bottom(Val::Px(1.0)),
-                                    ..default()
-                                },
-                                BorderColor::all(PAPER_EDGE),
-                                Interaction::None,
-                                FocusPolicy::Block,
-                                Action::Flow(index),
-                                crate::audio::ClickSound,
-                                BackgroundColor(Color::NONE),
-                            ))
-                            .with_children(|row| {
-                                row.spawn(icon_node(icons, BUILDING_ICONS + index, 18.0));
-                                row.spawn((
-                                    Text::new(*name),
-                                    TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
-                                    TextColor(PAPER_INK),
-                                    Node { flex_grow: 1.0, ..default() },
-                                ));
-                                row.spawn((
-                                    StockCell(index),
-                                    Text::new("0"),
-                                    TextFont::from_font_size(14.5),
-                                    TextColor(PAPER_INK),
-                                    TextLayout::justify(Justify::Right),
-                                    Node { width: Val::Px(56.0), ..default() },
-                                ));
-                                row.spawn((
-                                    RateCell(index),
-                                    Text::new("–"),
-                                    TextFont::from_font_size(14.5),
-                                    TextColor(PAPER_INK),
-                                    TextLayout::justify(Justify::Right),
-                                    Node { width: Val::Px(84.0), ..default() },
-                                ));
-                            });
-                    }
+            for (group, goods) in GOODS {
+                pane.spawn((
+                    StockGroup(goods),
+                    Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, ..default() },
+                ))
+                .with_children(|parent| {
+                    card(parent, fonts, group, |table| {
+                        for &index in goods {
+                            stock_row(table, fonts, icons, index);
+                        }
+                    });
                 });
-            subheading(pane, fonts, "Production chains");
-            pane.spawn((
-                Text::new(
-                    "Wood › Sawmill › Planks\n\
-                     Wood › Charcoal Burner › Charcoal\n\
-                     Clay + Charcoal › Brickworks › Bricks\n\
-                     Iron ore + Charcoal › Smelter › Iron\n\
-                     Iron + Charcoal › Blacksmith › Tools\n\
-                     Gold ore + Charcoal › Mint › Gold\n\
-                     Hunters › Hunter's Lodge › Meat\n\
-                     Fishing Hut › Fish + Wood › Smokehouse › Smoked fish (or Meat + Wood › Smoked meat, when set to meat)\n\
-                     Farm › Grain + Wood › Bakery › Bread. Cooked food fills more than raw: the village eats from all its stores together.",
-                ),
-                TextFont::from_font_size(14.0),
-                TextColor(PAPER_INK),
-                Node { flex_shrink: 0.0, ..default() },
-            ));
+            }
+            card(pane, fonts, "What is made of what", |body| {
+                for definition in definitions.iter().filter(|definition| definition.cycle > 0) {
+                    chain_row(body, icons, definition);
+                }
+            });
             muted(
                 pane,
                 (),
                 "Mines and quarries must stand beside a deposit: press V to reveal them. Rates are per day, without one-off gains and spending.",
             );
         });
+}
+
+fn stock_row(table: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Handle<Image>, index: usize) {
+    table
+        .spawn((
+            StockRow(index),
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(8.0),
+                padding: UiRect::axes(Val::Px(3.0), Val::Px(2.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                ..default()
+            },
+            Interaction::None,
+            FocusPolicy::Block,
+            Action::Flow(index),
+            crate::audio::ClickSound,
+            BackgroundColor(Color::NONE),
+        ))
+        .with_children(|row| {
+            row.spawn(icon_node(icons, BUILDING_ICONS + index, 18.0));
+            row.spawn((
+                Text::new(RESOURCES[index]),
+                TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
+                TextColor(PAPER_INK),
+                Node { flex_grow: 1.0, ..default() },
+            ));
+            row.spawn((
+                StockCell(index),
+                Text::new("0"),
+                TextFont::from_font_size(14.5),
+                TextColor(PAPER_INK),
+                TextLayout::justify(Justify::Right),
+                Node { width: Val::Px(56.0), ..default() },
+            ));
+            row.spawn((
+                RateCell(index),
+                Text::new("–"),
+                TextFont::from_font_size(14.5),
+                TextColor(PAPER_INK),
+                TextLayout::justify(Justify::Right),
+                Node { width: Val::Px(84.0), ..default() },
+            ));
+        });
+}
+
+/// "wood › Sawmill › planks", in pictures: the name says who does the work.
+fn chain_row(body: &mut ChildSpawnerCommands, icons: &Handle<Image>, definition: &super::Definition) {
+    let recipes = [
+        Some((&definition.inputs, &definition.outputs)),
+        definition.alternate_recipe.as_ref().map(|recipe| (&recipe.inputs, &recipe.outputs)),
+    ];
+    for (inputs, outputs) in recipes.into_iter().flatten() {
+        body.spawn((
+            ChainRow(definition.id),
+            Node { align_items: AlignItems::Center, column_gap: Val::Px(6.0), flex_shrink: 0.0, ..default() },
+        ))
+        .with_children(|row| {
+            let goods = |row: &mut ChildSpawnerCommands, goods: &[(usize, i32)], side: JustifyContent| {
+                row.spawn(Node {
+                    width: Val::Px(74.0),
+                    justify_content: side,
+                    column_gap: Val::Px(6.0),
+                    ..default()
+                })
+                .with_children(|side| {
+                    for &(good, count) in goods {
+                        super::amount(side, icons, good, count);
+                    }
+                });
+            };
+            let arrow = |row: &mut ChildSpawnerCommands| {
+                row.spawn((Text::new("›"), TextFont::from_font_size(15.0), TextColor(INK_SOFT)));
+            };
+            goods(row, inputs, JustifyContent::End);
+            arrow(row);
+            row.spawn(icon_node(icons, usize::from(definition.id), 18.0));
+            row.spawn((
+                Text::new(definition.name.clone()),
+                TextFont::from_font_size(14.5),
+                TextColor(PAPER_INK),
+                Node { width: Val::Px(118.0), ..default() },
+            ));
+            arrow(row);
+            goods(row, outputs, JustifyContent::Start);
+        });
+    }
+}
+
+/// A folding sheet as a whole.
+#[derive(Component)]
+pub(super) struct SectionFrame(Section);
+
+/// Brings a sheet that was just opened to the top of its page.
+pub(super) fn scroll_to_section(
+    mut menu: ResMut<ConstructionMenu>,
+    frames: Query<(&SectionFrame, &ComputedNode, &UiGlobalTransform, &ChildOf)>,
+    mut pages: Query<(&mut ScrollPosition, &ComputedNode, &UiGlobalTransform), With<LedgerScroll>>,
+) {
+    let Some((section, frames_left)) = menu.scroll_to else { return };
+    menu.bypass_change_detection().scroll_to = (frames_left > 0).then(|| (section, frames_left - 1));
+    if frames_left > 0 {
+        return;
+    }
+    let Some((_, node, place, parent)) = frames.iter().find(|(frame, ..)| frame.0 == section) else { return };
+    let Ok((mut position, page, middle)) = pages.get_mut(parent.parent()) else { return };
+    let top = |node: &ComputedNode, place: &UiGlobalTransform| place.translation.y - node.size().y * 0.5;
+    let down = (top(node, place) - top(page, middle)) * page.inverse_scale_factor() - 12.0;
+    let most = ((page.content_size().y - page.size().y) * page.inverse_scale_factor()).max(0.0);
+    position.0.y = (position.0.y + down).clamp(0.0, most);
+}
+
+/// Shows the goods and the workshops that the village knows.
+#[allow(clippy::type_complexity)]
+pub(super) fn known_goods(
+    session: Option<NonSend<crate::session::Session>>,
+    mut parts: Query<
+        (Option<&StockGroup>, Option<&StockRow>, Option<&ChainRow>, &mut Node),
+        Or<(With<StockGroup>, With<StockRow>, With<ChainRow>)>,
+    >,
+    mut seen: Local<Option<u64>>,
+) {
+    let Some(session) = session else { return };
+    let discovery = session.discovery();
+    if seen.replace(discovery.revision()) == Some(discovery.revision()) {
+        return;
+    }
+    for (group, row, chain, mut node) in &mut parts {
+        let known = group.is_none_or(|group| group.0.iter().any(|&good| discovery.knows_good(good)))
+            && row.is_none_or(|row| discovery.knows_good(row.0))
+            && chain.is_none_or(|chain| discovery.knows(chain.0));
+        node.display = if known { Display::Flex } else { Display::None };
+    }
+}
+
+/// What the stores hold out for, what is wrong, and where to see more of it.
+fn supplies(body: &mut ChildSpawnerCommands, icons: &Handle<Image>) {
+    let line = |marker: Figure| {
+        (
+            marker,
+            Text::new(""),
+            TextFont::from_font_size(15.0),
+            TextColor(PAPER_INK),
+            Node { flex_shrink: 0.0, ..default() },
+        )
+    };
+    body.spawn(line(Figure::Stores));
+    body.spawn((
+        Risks,
+        Text::new(""),
+        TextFont::from_font_size(14.5),
+        TextColor(BAD),
+        Node { flex_shrink: 0.0, display: Display::None, ..default() },
+    ));
+    body.spawn((
+        WatchLine::Report,
+        Text::new(""),
+        TextFont::from_font_size(14.5),
+        TextColor(PAPER_INK),
+        Node { flex_shrink: 0.0, display: Display::None, ..default() },
+    ));
+    body.spawn((ResumeRow, Node { flex_shrink: 0.0, display: Display::None, ..default() }))
+        .with_children(|row| {
+            let play = super::HUD_ICONS + 5;
+            steward_button(row, icons, play, "Resume village", Action::Playback(1));
+        });
+    muted(body, Figure::Food, "");
+    body.spawn(super::page::chips()).with_children(|row| {
+        for (icon, label, action) in [
+            (10, "Food supply", Action::Pane(Pane::Stock)),
+            (0, "Winter supplies", Action::Section(Section::Winter, true)),
+            (11, "Workers", Action::Section(Section::Work, true)),
+        ] {
+            steward_button(row, icons, BUILDING_ICONS + icon, label, action);
+        }
+        let hidden = || Node { display: Display::None, ..default() };
+        row.spawn((super::market::VisitButton, hidden())).with_children(|visit| {
+            steward_button(visit, icons, BUILDING_ICONS + 8, "Visit market", Action::VisitMarket);
+        });
+        row.spawn((super::market::RuinButton, hidden())).with_children(|find| {
+            steward_button(find, icons, BUILDING_ICONS + 11, "Find a ruin", Action::FindRuin);
+        });
+    });
 }
 
 /// The steady net change per day of each resource over the last day, without one-off gains and
@@ -862,9 +895,11 @@ pub(super) fn update_tabs(
             &Interaction,
             &mut BackgroundColor,
             &mut BorderColor,
+            &mut Node,
         ),
-        With<Tab>,
+        (With<Tab>, Without<TabBar>, Without<Reopen>, Without<PaneRoot>),
     >,
+    session: Option<NonSend<crate::session::Session>>,
 ) {
     if menu.is_changed() {
         let show = |visible: bool| {
@@ -884,14 +919,18 @@ pub(super) fn update_tabs(
             node.display = show(menu.shown && menu.pane == pane.0);
         }
         for (label, mut colour) in &mut labels {
-            let on =
-                menu.pane == label.0 || (label.0 == Pane::Village && menu.pane == Pane::Embassy);
-            colour.0 = if on { GOLD } else { TAB_INK };
+            colour.0 = if menu.pane == label.0 { GOLD } else { TAB_INK };
         }
     }
-    for (action, interaction, mut background, mut border) in &mut tabs {
+    for (action, interaction, mut background, mut border, mut node) in &mut tabs {
         let Action::Pane(pane) = action else { continue };
-        let on = *pane == menu.pane || (*pane == Pane::Village && menu.pane == Pane::Embassy);
+        // (a page comes with what it is about)
+        let known = session.as_ref().is_none_or(|session| session.discovery().knows_page(*pane));
+        let display = if known { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+        let on = *pane == menu.pane;
         let next = if on || *interaction != Interaction::None {
             WOOD_3
         } else {
@@ -919,6 +958,7 @@ pub(super) fn update_panes(
     mut stock: Query<(&StockCell, &mut Text), Without<Figure>>,
     mut rates: Query<(&RateCell, &mut Text, &mut TextColor), (Without<Figure>, Without<StockCell>)>,
     chronicle: Query<Entity, With<ChronicleList>>,
+    fonts: Res<UiFonts>,
     mut seen: Local<(Option<(u64, Pane)>, Option<u64>)>,
 ) {
     let Some(session) = session.filter(|_| menu.shown) else {
@@ -1043,36 +1083,7 @@ pub(super) fn update_panes(
                 TextColor(PAPER_INK),
             ));
         }
-        for entry in news.chronicle.iter().take(40) {
-            let edge = match entry.tone {
-                Tone::Good => GOOD,
-                Tone::Bad => BAD,
-                Tone::Info => PAPER_EDGE,
-            };
-            list.spawn((
-                Node {
-                    padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                    border: UiRect::left(Val::Px(3.0)),
-                    column_gap: Val::Px(6.0),
-                    ..default()
-                },
-                BorderColor::all(edge),
-                BackgroundColor(LOG_PAPER),
-            ))
-            .with_children(|line| {
-                line.spawn((
-                    Text::new(format!("Day {}", entry.day)),
-                    TextFont::from_font_size(12.0),
-                    TextColor(INK_SOFT),
-                    Node { flex_shrink: 0.0, ..default() },
-                ));
-                line.spawn((
-                    Text::new(entry.text.clone()),
-                    TextFont::from_font_size(14.0),
-                    TextColor(PAPER_INK),
-                ));
-            });
-        }
+        super::bell::write(list, &fonts, news.chronicle.iter(), 40);
     });
 }
 
@@ -1094,7 +1105,7 @@ pub(super) fn update_sheets(
     mut risks: Query<(&mut Text, &mut Node), With<Risks>>,
     mut seen: Local<[String; SECTIONS + 1]>,
     roster: Res<crate::villagers::Roster>,
-    mut images: ResMut<Assets<Image>>,
+    mut pictures: crate::building_pictures::Pictures,
     mut resume: Query<&mut Node, (With<ResumeRow>, Without<SectionBody>, Without<Risks>)>,
     (watch, mut watch_lines): (
         Res<crate::steward::Watch>,
@@ -1248,7 +1259,7 @@ pub(super) fn update_sheets(
                     .entity(entity)
                     .despawn_children()
                     .with_children(|sheet| {
-                        upgrade_sheet(sheet, &fonts, &atlas.0, &rows, &short, world.battle_active());
+                        upgrade_sheet(sheet, &fonts, &atlas.0, &mut pictures, &rows, &short, world.battle_active());
                     });
             }
             Section::Flow => {
@@ -1287,7 +1298,12 @@ pub(super) fn update_sheets(
                     flow.sources.iter().map(|&(c, n)| (label(c), n)).collect();
                 let sinks: Vec<(String, i32)> =
                     flow.sinks.iter().map(|&(c, n)| (label(c), n)).collect();
-                let signature = format!("{resource}{stored}{storage}{steady}{flow:?}{sources:?}");
+                let reserve = (
+                    (world.food_reserve_days() * 10.0).round() / 10.0,
+                    world.reserves().first().copied().unwrap_or(0),
+                );
+                let signature =
+                    format!("{resource}{stored}{storage}{steady}{flow:?}{sources:?}{reserve:?}");
                 if *slot == signature {
                     continue;
                 }
@@ -1299,7 +1315,7 @@ pub(super) fn update_sheets(
                     .with_children(|sheet| {
                         flow_sheet(
                             sheet, &fonts, &icons, resource, stored, storage, steady, &flow,
-                            &sources, &sinks,
+                            &sources, &sinks, reserve,
                         );
                     });
             }
@@ -1419,7 +1435,7 @@ pub(super) fn update_sheets(
                     continue;
                 }
                 *slot = signature;
-                let picture = images.add(crate::flag::image(flag, 168, 108));
+                let picture = pictures.images.add(crate::flag::image(flag, 168, 108));
                 commands
                     .entity(entity)
                     .despawn_children()
@@ -1476,7 +1492,7 @@ pub(super) fn update_sheets(
                             &groups,
                             &names,
                             &outputs,
-                            (filter, sort, any, &producing),
+                            (any, &producing),
                         );
                     });
             }
@@ -1754,7 +1770,7 @@ fn villager_sheet(
 }
 
 /// A small paper button in a list; without an action it is faded and does nothing.
-fn list_button(parent: &mut ChildSpawnerCommands, label: &str, action: Option<Action>) {
+pub(super) fn list_button(parent: &mut ChildSpawnerCommands, label: &str, action: Option<Action>) {
     let ink = if action.is_some() {
         PAPER_INK
     } else {
@@ -1799,6 +1815,7 @@ fn flow_sheet(
     flow: &crate::village_report::Flow,
     sources: &[(String, i32)],
     sinks: &[(String, i32)],
+    (reserve_days, grain_reserve): (f64, i32),
 ) {
     sheet
         .spawn(Node {
@@ -1845,6 +1862,21 @@ fn flow_sheet(
             PAPER_INK
         }),
     ));
+    if resource == super::topbar::FOOD {
+        let kept = if grain_reserve > 0 {
+            format!(" {grain_reserve} grain is kept back for meals.")
+        } else {
+            String::new()
+        };
+        sheet.spawn((
+            Text::new(format!(
+                "{} The village eats from whichever store holds the most meals. Bread and smoked food give half as many meals again as raw food.{kept}",
+                food_reserve_text(reserve_days)
+            )),
+            TextFont::from_font_size(13.0),
+            TextColor(INK_SOFT),
+        ));
+    }
     for (heading_text, rows, sign, colour) in [
         ("Comes in", sources, "+", GOOD),
         ("Goes out", sinks, "−", BAD),
@@ -1913,7 +1945,7 @@ fn work_sheet(
     )],
     names: &[String],
     outputs: &[Vec<(usize, i32)>],
-    (filter, sort, any, producing): (u8, u8, bool, &[bool]),
+    (any, producing): (bool, &[bool]),
 ) {
     let efficiency = if totals.jobs > 0 {
         format!("{}%", totals.efficiency)
@@ -1976,7 +2008,7 @@ fn work_sheet(
                 "Auto-assign all".into(),
                 Action::WorkAll {
                     kind: None,
-                    pause: false,
+                    each: -1,
                 },
             )
         });
@@ -1993,7 +2025,6 @@ fn work_sheet(
             })
             .with_children(|row| {
                 for (i, label) in labels.iter().enumerate() {
-                    let on = if filters { filter } else { sort } == i as u8;
                     let action = if filters {
                         Action::WorkFilter(i as u8)
                     } else {
@@ -2001,11 +2032,7 @@ fn work_sheet(
                     };
                     list_button(
                         row,
-                        &if on {
-                            format!("● {label}")
-                        } else {
-                            (*label).to_string()
-                        },
+                        label,
                         Some(action),
                     );
                 }
@@ -2090,7 +2117,7 @@ fn work_sheet(
                             "Auto".into(),
                             Action::WorkAll {
                                 kind: Some(group.kind),
-                                pause: false,
+                                each: -1,
                             },
                         );
                         if group.paused < group.count {
@@ -2099,7 +2126,7 @@ fn work_sheet(
                                 "Pause all".into(),
                                 Action::WorkAll {
                                     kind: Some(group.kind),
-                                    pause: true,
+                                    each: 0,
                                 },
                             );
                         }
@@ -2202,6 +2229,7 @@ fn upgrade_sheet(
     sheet: &mut ChildSpawnerCommands,
     fonts: &UiFonts,
     icons: &Handle<Image>,
+    pictures: &mut crate::building_pictures::Pictures,
     rows: &[crate::upgrades::Row],
     short: &[crate::upgrades::Cost],
     battle: bool,
@@ -2230,47 +2258,58 @@ fn upgrade_sheet(
                 Node {
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(5.0),
-                    padding: UiRect::axes(Val::Px(8.0), Val::Px(7.0)),
-                    border: UiRect::left(Val::Px(3.0)),
-                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    padding: UiRect::all(Val::Px(8.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
                     ..default()
                 },
-                BorderColor::all(if ready { GOOD } else { PAPER_EDGE }),
-                BackgroundColor(Color::srgba_u8(255, 250, 235, if ready { 120 } else { 50 })),
+                BorderColor::all(if ready { super::selected::GOLD_EDGE } else { PAPER_EDGE }),
+                BackgroundColor(Color::srgba_u8(255, 250, 235, if ready { 130 } else { 50 })),
             ))
             .with_children(|card| {
-                card.spawn(Node {
-                    align_items: AlignItems::Center,
-                    column_gap: Val::Px(6.0),
-                    ..default()
-                })
-                .with_children(|title| {
-                    let name = |tier| {
-                        (
-                            Text::new(crate::village_report::tier_name(row.kind, tier)),
-                            TextFont::from_font_size(15.0),
-                            TextColor(PAPER_INK),
-                        )
-                    };
-                    title.spawn(name(row.tier));
-                    title.spawn(super::selected::arrow(fonts, 10.0));
-                    title.spawn((
-                        name(row.tier + 1),
-                        Node {
-                            flex_grow: 1.0,
-                            ..default()
-                        },
-                    ));
-                    title.spawn((
-                        Text::new(match (row.payable, row.all.len()) {
-                            (0, count) => format!("{count} here"),
-                            (now, count) => format!("{now} of {count} now"),
-                        }),
-                        TextFont::from_font_size(13.0),
-                        TextColor(if ready { GOOD } else { INK_SOFT }),
-                    ));
+                card.spawn(Node { column_gap: Val::Px(9.0), ..default() }).with_children(|top| {
+                    if let Some(picture) = pictures.of(row.kind, row.tier + 1) {
+                        super::selected::framed(top, picture, Val::Px(108.0), PAPER_EDGE);
+                    }
+                    top.spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        flex_basis: Val::ZERO,
+                        row_gap: Val::Px(4.0),
+                        ..default()
+                    })
+                    .with_children(|words| {
+                        words
+                            .spawn(Node {
+                                align_items: AlignItems::Center,
+                                flex_wrap: FlexWrap::Wrap,
+                                column_gap: Val::Px(6.0),
+                                ..default()
+                            })
+                            .with_children(|title| {
+                                let name = |tier, colour| {
+                                    (
+                                        Text::new(crate::village_report::tier_name(row.kind, tier)),
+                                        TextFont::from_font_size(15.0),
+                                        TextColor(colour),
+                                    )
+                                };
+                                title.spawn(name(row.tier, INK_SOFT));
+                                title.spawn(super::selected::arrow(fonts, 10.0));
+                                title.spawn(name(row.tier + 1, PAPER_INK));
+                            });
+                        words.spawn((
+                            Text::new(match (row.payable, row.all.len()) {
+                                (0, count) => format!("{count} here"),
+                                (now, count) if now as usize == count => format!("{count} here, and the stores can pay"),
+                                (now, count) => format!("{count} here, the stores can pay for {now}"),
+                            }),
+                            TextFont::from_font_size(13.0),
+                            TextColor(if ready { GOOD } else { INK_SOFT }),
+                        ));
+                    });
                 });
-                super::selected::price_row(card, icons, &row.cost, short);
+                super::selected::price_row(card, icons, fonts, &row.cost, short);
                 if !row.needs.is_empty() {
                     line(card, format!("The village still needs {}.", row.needs.join(", ")), 12.5, BAD);
                 }
@@ -2282,26 +2321,25 @@ fn upgrade_sheet(
                 })
                 .with_children(|buttons| {
                     if ready {
-                        list_button(
-                            buttons,
-                            "Upgrade one",
-                            Some(Action::UpgradeOne(row.kind, row.tier)),
-                        );
+                        let one = if row.all.len() == 1 { "Upgrade" } else { "Upgrade one" };
+                        super::selected::act(buttons, one, Some(Action::UpgradeOne(row.kind, row.tier)), true);
                     }
                     if ready && row.payable > 1 {
-                        list_button(
+                        super::selected::act(
                             buttons,
                             &format!("Upgrade {}", row.payable),
                             Some(Action::UpgradeAll(row.kind, row.tier)),
+                            false,
                         );
                     }
                     if let [only] = row.all[..] {
-                        list_button(buttons, "Look", Some(Action::WorkGo(only)));
+                        super::selected::act(buttons, "Look", Some(Action::WorkGo(only)), false);
                     } else {
-                        list_button(
+                        super::selected::act(
                             buttons,
                             &format!("Choose all {}", row.all.len()),
                             Some(Action::ChooseAll(row.kind, row.tier)),
+                            false,
                         );
                     }
                 });

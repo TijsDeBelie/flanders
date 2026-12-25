@@ -42,6 +42,23 @@ function markChimneys(model: THREE.Object3D) {
   }
 }
 
+const FITTED = ['millrace', 'rowboat', 'jettyPosts'];
+
+/** Names for the parts the native game moves or fits to the place (moving_parts.rs), which the game keeps in `userData`: the wheels and sails of the mills, the leaves
+ *  of the castle's gates (standing open), and what follows the water and the ground at the shore. */
+function markMoving(model: THREE.Object3D) {
+  for (const part of (model.userData.spin ?? []) as THREE.Object3D[]) {
+    if (part.userData.gate) part.name = 'native-gate-leaf';
+    else if (!part.userData.deck && !part.name) part.name = 'native-rotor';   // (flags have a name of their own)
+  }
+  model.traverse(node => {
+    const slot = node.userData.slot as string | undefined;
+    if (!slot) return;
+    if (FITTED.includes(slot)) node.name = `native-${slot}`;
+    else if (slot.startsWith('port-pile-')) node.name = `native-pile:${node.userData.info.x}:${node.userData.info.z}`;
+  });
+}
+
 function isDamaged(health: Float32Array, index: number) {
   const [hp, max, burning] = health.subarray(index * 3, index * 3 + 3);
   return burning > 0 || (max > 0 && hp < max * 0.4);
@@ -217,6 +234,7 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
       template = buildModel(kind, tier, 0xd4af37, variant, options[i], undefined, true, [], 0, inWall);
       if (damaged) setCharred(template, true, variant);
       markChimneys(template);
+      markMoving(template);
       // The game's model objects contain circular animation references outside glTF.
       template.traverse(node => { node.userData = {}; });
       templates.set(key, template);
@@ -269,6 +287,7 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
     }
     if (damaged) setCharred(model, true, variant);
     markChimneys(model);
+    markMoving(model);
     model.traverse(node => { node.userData = {}; });
     scene.add(model);
     contents.set(key, scene);
@@ -386,6 +405,7 @@ async function exportNativeBuildings(world: World, file: File, landmarksOnly = f
       const model = buildModel(kind, tier, 0xd4af37, variant, opts, undefined, true, [], 0, joined, true, kit);
       if (damaged) setCharred(model, true, variant);
       markChimneys(model);
+      markMoving(model);
       scene.add(model);
       contents.set(name, scene);
       if (level === 1 && opts === 0 && variant === 0 && !damaged) {

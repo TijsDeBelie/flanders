@@ -20,6 +20,13 @@ test('an order that starts or ends in the water still gets a bridge from dry lan
   assert.ok(s.cz > -1 && s.cz < 1, `still centred on the water: ${s.cz}`);
 });
 
+test('over a river that lies high the bridge stays above the water', () => {
+  const bed = (x, z) => 4 + Math.abs(z);   // a valley that is wet up to its height of 7
+  const s = spanAcross(0, -9, 0, 9, bed, 1, () => 7);
+  assert.ok(s.hA > 7 && s.hB > 7, `on the banks: ${s.hA}, ${s.hB}`);
+  assert.ok(s.length > 6 && s.length < 9.5, `bank to bank: ${s.length}`);
+});
+
 test('a bridge being built grows from the near bank', () => {
   const half = spanAcross(0, -9, 0, 9, moat, 0.5), full = spanAcross(0, -9, 0, 9, moat, 1);
   assert.ok(Math.abs(half.length - full.length / 2) < 1e-6);
@@ -33,3 +40,8 @@ test('the records have the stride and the negative index that mark them as not b
 });
 
 test('nothing to draw for a zero-length order', () => { assert.equal(spanAcross(1, 1, 1, 1, moat), null); });
+
+test('nothing to draw for a line without end, as in a damaged save', () => {
+  assert.equal(spanAcross(0, 0, 1e15, 0, moat), null);
+  assert.equal(spanAcross(0, 0, NaN, 0, moat), null);
+});

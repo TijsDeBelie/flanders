@@ -74,7 +74,7 @@ fn adjust_scale(
     photo: Res<Photo>,
     benchmark: Option<Res<crate::camera::Benchmark>>,
     window: Single<&Window>,
-    time: Res<Time<Real>>,
+    (time, resting): (Res<Time<Real>>, Res<crate::settings::Resting>),
     mut scale: ResMut<AdaptiveScale>,
 ) {
     let active = prefs.adaptive_resolution
@@ -94,7 +94,7 @@ fn adjust_scale(
         return;
     }
     let delta = time.delta_secs();
-    if delta <= 0.0 || delta > 0.75 {
+    if resting.spaced || delta <= 0.0 || delta > 0.75 {
         return;
     }
     scale.elapsed += delta;

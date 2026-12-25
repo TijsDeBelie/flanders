@@ -105,6 +105,7 @@ fn dress(
     let world = session.world();
     let eye = camera.translation;
     let revision = Some((world.terrain_version(), world.building_count()));
+    let origin = scene.ground().origin();
     let loaded = kit.0.iter().flatten().all(|asset| {
         server.is_loaded_with_dependencies(asset)
             || matches!(server.load_state(asset), LoadState::Failed(_))
@@ -129,8 +130,8 @@ fn dress(
         return;
     }
     let ground = scene.ground();
-    let origin = ground.origin();
-    let buildings = world.buildings_flat();
+    // (those of the player's own village first, so that these keep the things they have)
+    let buildings = session.rows_near(eye.xz() + origin, RADIUS, game_core::World::buildings_flat);
     let footprints: Vec<(Vec2, f32)> = buildings
         .chunks_exact(10)
         .map(|b| (Vec2::new(b[2], b[3]), game_core::footprint_of(b[0] as u8, b[1] as u8)))
@@ -162,8 +163,8 @@ fn dress(
                     continue;
                 }
                 let local = point - origin;
-                let Some(height) = ground.height(local).filter(|h| *h > 0.8) else { continue };
-                let step = ground.height(local + Vec2::splat(0.6)).map_or(0.0, |h| (h - height).abs());
+                let Some(height) = ground.height_afar(local).filter(|h| *h > 0.8) else { continue };
+                let step = ground.height_afar(local + Vec2::splat(0.6)).map_or(0.0, |h| (h - height).abs());
                 if step > 0.35
                     || water
                         .as_ref()
@@ -205,8 +206,8 @@ fn dress(
                     continue;
                 }
                 let local = point - origin;
-                let Some(height) = ground.height(local).filter(|h| *h > 0.8) else { continue };
-                let step = ground.height(local + Vec2::splat(0.6)).map_or(0.0, |h| (h - height).abs());
+                let Some(height) = ground.height_afar(local).filter(|h| *h > 0.8) else { continue };
+                let step = ground.height_afar(local + Vec2::splat(0.6)).map_or(0.0, |h| (h - height).abs());
                 if step > 0.35
                     || water
                         .as_ref()

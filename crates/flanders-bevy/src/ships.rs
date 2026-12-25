@@ -8,7 +8,8 @@ use bevy::{gltf::Gltf, prelude::*};
 
 use crate::{
     atmosphere::SceneMotion,
-    camera::sample_benchmark,
+    camera::{Orbit, sample_benchmark},
+    figure::{Crowd, Draw, FillCrowd, Look, Pose, hat, tool},
     scene::{ModelLibrary, PendingModels, WorldScene},
     water::tide,
 };
@@ -27,7 +28,8 @@ impl Plugin for ShipPlugin {
         app.add_systems(
             Update,
             (launch_ships, sail_ships).chain().before(sample_benchmark),
-        );
+        )
+        .add_systems(Update, man_the_deck.in_set(FillCrowd).after(sail_ships));
     }
 }
 
@@ -221,6 +223,59 @@ fn sail_ships(
                     part.rotation = rotation;
                 }
             }
+        }
+    }
+}
+
+/// The three of a ship's crew: how far before the mast each stands, and what they wear
+/// (ships.ts `drawShipCrew`).
+const CREW: [(f32, u32, u8, u8); 3] = [
+    (2.2, 0xb8342a, hat::CAP, tool::STAFF),
+    (-0.6, 0x3b5f8c, hat::STRAW, 0),
+    (-1.8, 0x8a7a4a, hat::CAP, 0),
+];
+/// How high the deck lies above the ship's waterline.
+const DECK: f32 = 0.58;
+
+/// The crew of a ship that lies like this. They stand on its deck, so they heave with it.
+fn crew(ship: &Transform, time: f32) -> impl Iterator<Item = Draw> {
+    let forward = ship.rotation * Vec3::X;
+    let yaw = forward.x.atan2(forward.z);
+    let ship = *ship;
+    CREW.into_iter()
+        .enumerate()
+        .map(move |(i, (before, body, hat, tool))| Draw {
+            at: ship.transform_point(Vec3::new(before, DECK, 0.0)),
+            yaw,
+            pose: Pose::Idle,
+            phase: time + i as f32,
+            look: Look {
+                body,
+                legs: 0x4a3c2c,
+                skin: 0xd9a877,
+                hat: Some(hat),
+                tool,
+                ..default()
+            },
+            scale: 0.95,
+            ..default()
+        })
+}
+
+fn man_the_deck(
+    clock: Res<SceneMotion>,
+    orbit: Option<Single<&Orbit>>,
+    ships: Query<&Transform, With<SailingShip>>,
+    mut crowd: ResMut<Crowd>,
+) {
+    // As far as other people are drawn (`crowdView` of main.ts).
+    let (centre, near) = orbit.map_or((Vec2::ZERO, f32::MAX), |orbit| {
+        let near = (orbit.distance() * 1.7 + 50.0).max(90.0);
+        (orbit.centre().xz(), near)
+    });
+    for ship in &ships {
+        if ship.translation.xz().distance(centre) < near {
+            crowd.people.extend(crew(ship, clock.elapsed_seconds()));
         }
     }
 }
@@ -458,6 +513,22 @@ mod tests {
         for (voyage, (x, z, length)) in voyages.iter().zip(expected) {
             assert_eq!(voyage.route.points[0], Vec2::new(x, z));
             assert!((voyage.route.length() - length).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn a_ships_crew_stands_on_its_deck_and_looks_ahead() {
+        let heading = 0.7_f32;
+        let ship = Transform::from_xyz(40.0, 1.0, -30.0).with_rotation(Quat::from_rotation_y(
+            heading - std::f32::consts::FRAC_PI_2,
+        ));
+        let people: Vec<Draw> = crew(&ship, 3.0).collect();
+        assert_eq!(people.len(), 3);
+        let ahead = Vec3::new(heading.sin(), 0.0, heading.cos());
+        for (person, (before, ..)) in people.iter().zip(CREW) {
+            assert!((person.yaw - heading).abs() < 1e-4);
+            let wanted = ship.translation + ahead * before + Vec3::Y * DECK;
+            assert!(person.at.distance(wanted) < 1e-3);
         }
     }
 

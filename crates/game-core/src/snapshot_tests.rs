@@ -17,6 +17,7 @@ fn same_world(a: &World, b: &World, what: &str) {
     assert_eq!(a.state_hash(), b.state_hash(), "{what}: state hash");
     assert_eq!(a.roads_flat(), b.roads_flat(), "{what}: roads");
     assert_eq!(a.road_lines_flat(), b.road_lines_flat(), "{what}: road lines");
+    assert_eq!(a.road_tiers_flat(), b.road_tiers_flat(), "{what}: road surfaces");
     assert!(a.snapshot() == b.snapshot(), "{what}: written out again, the bytes differ");
 }
 
@@ -71,12 +72,24 @@ fn a_snapshot_with_impossible_fields_is_refused() {
         ("a ruin of no kind", Box::new(|w| { w.ruins.push([10.0, 10.0, 3.0, 99.0, 0.0, 0.0]); w.ruin_extra.push(RUIN_PLAIN); })),
         ("a ruin of half a kind", Box::new(|w| { w.ruins.push([10.0, 10.0, 3.0, 1.5, 0.0, 0.0]); w.ruin_extra.push(RUIN_PLAIN); })),
         ("a ruin nowhere", Box::new(|w| { w.ruins.push([f32::NAN, 10.0, 3.0, 1.0, 0.0, 0.0]); w.ruin_extra.push(RUIN_PLAIN); })),
+        ("a bridge without an end", Box::new(|w| w.bridges.push([0.0, 0.0, 1e15, 0.0]))),
+        ("a bridge nowhere", Box::new(|w| w.bridges.push([f32::NAN, 0.0, 5.0, 0.0]))),
         ("a fog map cut short", Box::new(|w| { w.explored.truncate(10); })),
         ("more wild places visited than there are", Box::new(|w| w.neutral_done.push(true))),
     ];
     for (what, spoil) in &cases {
         let mut w = busy_village(false);
         spoil(&mut w);
+        assert!(world_restore(&w.snapshot()).is_none(), "{what}: refused");
+    }
+    // an army in the field: itself or its way far off the map
+    for (what, spoil) in [("an army far off the map", 0u8), ("an army on its way to infinity", 1)] {
+        let mut w = busy_village(false);
+        w.army[0] += 5;
+        assert!(w.det_form(&[5, 0, 0, 0, 0, 0]) > 0, "an army forms");
+        let (x, y) = (w.dets[0].x, w.dets[0].y);
+        assert!(world_restore(&w.snapshot()).is_some(), "a real army restores");
+        if spoil == 0 { w.dets[0].x = 1e15; } else { w.dets[0].path = vec![march::Wp { x, y: f32::INFINITY, mode: 2 }]; w.dets[0].x = x; w.dets[0].y = y; }
         assert!(world_restore(&w.snapshot()).is_none(), "{what}: refused");
     }
     // in a battle: a soldier of no kind, a boss that is not one

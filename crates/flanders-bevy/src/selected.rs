@@ -12,13 +12,13 @@ use super::{
     Action, BUILDING_ICONS, CATEGORIES, ConstructionMenu, PAPER_EDGE, PAPER_INK, WorkerOrder,
     icon_node, ledger, wild_page,
 };
-use crate::{session::Session, ui_fonts::UiFonts, village_report};
+use crate::{session::Session, terms::said, ui_fonts::UiFonts, village_report};
 
 const PAPER_2: Color = Color::srgb_u8(228, 213, 176);
 const GOLD: Color = Color::srgb_u8(217, 181, 106);
 const GOLD_SOFT: Color = Color::srgb_u8(234, 205, 140);
 const BAD: Color = super::BAD_INK;
-const GOLD_EDGE: Color = Color::srgb_u8(150, 112, 44);
+pub(super) const GOLD_EDGE: Color = Color::srgb_u8(150, 112, 44);
 const GOOD: Color = Color::srgb_u8(63, 122, 46);
 const FADED: Color = Color::srgba_u8(56, 40, 26, 110);
 
@@ -34,6 +34,48 @@ const STATUS: [&str; 9] = [
     "Deposit dormant",
     "Waiting for stock above reserve",
 ];
+
+impl ConstructionMenu {
+    /// What the note beside the pointer says of a building of ours: its name, what it is doing
+    /// and how far it helps.
+    pub(crate) fn pointed_words(
+        &self,
+        session: &Session,
+        key: crate::session::BuildingKey,
+    ) -> Option<String> {
+        let world = session.world();
+        let (index, tier) = session.find_building(key)?;
+        let flat = world.buildings_flat();
+        let row = &flat[index as usize * 10..];
+        let definition = self.definitions.get(usize::from(key.kind))?;
+        let mut facts = vec![definition.name.clone()];
+        let status = row[6] as u8;
+        let work = world.construction_status(index);
+        if let [_, to, done, total, ..] = work[..] {
+            let share = done * 100 / total.max(1);
+            facts.push(if row[0] as u8 == game_core::SITE {
+                format!("being built, {share}%")
+            } else {
+                format!("becoming a {}, {share}%", village_report::tier_name(key.kind, to as u8))
+            });
+        } else if let Some(raised) = world.drawbridge_raised(index) {
+            facts.push(drawbridge_state(raised, status).to_lowercase());
+        } else {
+            if definition.cycle > 0 {
+                facts.push(STATUS.get(usize::from(status))?.to_lowercase());
+            }
+            if definition.jobs > 0 {
+                let hands = definition.jobs * (u32::from(tier) + 1);
+                facts.push(format!("{} of {hands} workers", row[8]));
+            }
+            if definition.housing > 0 {
+                facts.push(format!("{} of {} villagers", row[9], game_core::beds_of(key.kind, tier)));
+            }
+            facts.extend(crate::reach::words(world, index, key.kind, tier));
+        }
+        Some(format!("{}\n{}", village_report::tier_name(key.kind, tier), facts.join(" · ")))
+    }
+}
 
 /// Why a drawbridge stands as it does, from its `status` (main.ts, defence.ts `DB_*`).
 fn drawbridge_state(raised: bool, status: u8) -> &'static str {
@@ -145,7 +187,8 @@ pub(super) struct Facts {
     wall_brush: Option<crate::walls::WallBrush>,
     wall_undo: bool,
     road: bool,
-    road_stretch: Option<(usize, bool)>,
+    /// The stretch of road: its pieces, whether it reaches the castle, its poorest surface.
+    road_stretch: Option<(usize, bool, u8)>,
     kingdom_roads: Option<KingdomRoads>,
     repair: Option<Vec<(usize, i32, bool)>>,
     upgrade: Option<Upgrade>,
@@ -340,7 +383,17 @@ pub(super) struct GroupFacts {
 struct KingdomRoads {
     counts: Vec<u32>,
     surfaces: Vec<(u8, MaterialCost)>,
-    designs: Vec<(String, bool, bool)>,
+    designs: Vec<RoadDesign>,
+}
+
+/// A design along every road of the kingdom: how many pieces have it, the surface it needs, and
+/// what the pieces that may still get it cost.
+#[derive(PartialEq, Clone, Debug)]
+struct RoadDesign {
+    name: String,
+    have: u32,
+    needs: Option<u8>,
+    cost: MaterialCost,
 }
 
 fn resurfacing_cost(tiers: &[u8], target: u8, stocks: &[i32]) -> MaterialCost {
@@ -559,6 +612,7 @@ pub(super) fn update_details(
     mut roads_read: Local<Option<(u64, u32, &'static str)>>,
     mut group_seen: Local<Option<GroupFacts>>,
     mut place_seen: Local<Option<wild_page::PlaceFacts>>,
+    mut pictures: crate::building_pictures::Pictures,
 ) {
     let (Some(session), Some(atlas), Some(details)) = (session, atlas, details) else {
         return;
@@ -689,7 +743,7 @@ pub(super) fn update_details(
         let joined = world.road_joined_flat().get(index as usize) == Some(&1);
         let stocks = world.stocks();
         let designs = world.options_flat();
-        facts.road_stretch = Some((pieces.len(), joined));
+        facts.road_stretch = Some((pieces.len(), joined, low));
         if tier < definition.max_tier {
             let cost = resurfacing_cost(&tiers, tier + 1, &stocks)
                 .into_iter()
@@ -753,8 +807,22 @@ pub(super) fn update_details(
                 .map(|target| (target, resurfacing_cost(&tiers, target, &stocks)))
                 .collect();
             let designs = roads.opts.iter().enumerate().map(|(bit, option)| {
-                let on = counts[4 + bit] == counts[9];
-                (option.n.clone(), on, on || tiers.iter().any(|&tier| tier >= option.t))
+                let have = counts[4 + bit];
+                let eligible = tiers.iter().filter(|&&tier| tier >= option.t).count() as i32;
+                let left = (eligible - have as i32).max(0);
+                let cost = game_core::World::option_cost_for_flat(ROAD, bit as u8)
+                    .chunks_exact(2)
+                    .map(|pair| {
+                        let (resource, amount) = (pair[0] as usize, pair[1] * left);
+                        (resource, amount, stocks.get(resource).copied().unwrap_or(0) >= amount)
+                    })
+                    .collect();
+                RoadDesign {
+                    name: option.n.clone(),
+                    have,
+                    needs: (eligible == 0).then_some(option.t),
+                    cost,
+                }
             }).collect();
             facts.kingdom_roads = Some(KingdomRoads { counts, surfaces, designs });
         }
@@ -790,6 +858,7 @@ pub(super) fn update_details(
     let session_stocks = session.world().stocks();
     let page = facts.clone();
     *seen = Some(facts);
+    let looks = [page.tier, page.tier + 1].map(|tier| pictures.of(page.kind, tier.min(page.max_tier)));
     commands.entity(entity).with_children(|body| {
         let facts = &page;
         muted(body, &name);
@@ -800,7 +869,11 @@ pub(super) fn update_details(
                 (format!("{}%", done * 100 / needed.max(1)), "Complete"),
                 (crew.to_string(), "Builders"),
             ]);
+            bar(body, (), done as f32 / needed.max(1) as f32, GOLD);
             muted(body, &eta);
+            if let ([Some(_), Some(_)], true) = (&looks, target > 0) {
+                before_and_after(body, &fonts, looks.clone());
+            }
             if target == 0 {
                 muted(body, &facts.refund);
                 button_row(body, |row| act(row, "Cancel site", (!facts.battle).then_some(Action::Demolish), false));
@@ -833,12 +906,15 @@ pub(super) fn update_details(
             button_row(body, |row| act(row, label, ok.then_some(Action::Repair), true));
         }
         if let Some(upgrade) = &facts.upgrade {
-            upgrade_card(body, &fonts, &icons, facts, upgrade, |card| {
+            upgrade_card(body, &fonts, &icons, facts, upgrade, looks, |card| {
                 gains_table(card, &fonts, facts, &name, cycle, jobs, housing, &recipe);
             });
         } else if facts.construction.is_none() {
             eyebrow_line(body, "FULLY UPGRADED");
-            tier_pips(body, facts.tier, facts.max_tier);
+            if let [Some(now), _] = looks {
+                framed(body, now, Val::Percent(100.0), GOLD_EDGE);
+            }
+            tier_ladder(body, facts.kind, facts.tier, facts.max_tier);
         }
         if !facts.notice.is_empty() {
             muted(body, facts.notice);
@@ -962,7 +1038,10 @@ pub(super) fn update_details(
         }
         if let Some((soil, mode, resting)) = facts.field {
             heading(body, &fonts, "The field");
-            eyebrow_line(body, &format!("SOIL {soil}% RICH · {}", if resting { "RESTING" } else { "SOWN" }));
+            // (a field of worn-out soil still gives half: economy.rs)
+            let harvest = 50 + soil / 2;
+            let state = if resting { "RESTING".to_string() } else { format!("SOWN · HARVEST {harvest}%") };
+            eyebrow_line(body, &format!("SOIL {soil}% RICH · {state}"));
             bar(body, (), soil as f32 / 100.0, if soil < 50 { BAD } else { GOLD });
             button_row(body, |row| {
                 // The mode in force is gold, as the browser's `.on`.
@@ -1053,16 +1132,14 @@ pub(super) fn update_details(
                 act(row, "Auto", Some(Action::Workers(WorkerOrder::Automatic)), want < 0);
                 act(row, "Pause", Some(Action::Workers(WorkerOrder::Pause)), want == 0);
             });
-            if want <= 0 {
-                button_row(body, |row| {
-                    act(
-                        row,
-                        &format!("Same for all {name}"),
-                        Some(Action::WorkAll { kind: Some(facts.kind), pause: want == 0 }),
-                        false,
-                    );
-                });
-            }
+            button_row(body, |row| {
+                act(
+                    row,
+                    &format!("Same for all {name}"),
+                    Some(Action::WorkAll { kind: Some(facts.kind), each: want }),
+                    false,
+                );
+            });
             let (workers, jobs_total, promised) = facts.totals;
             let note = if want == 0 {
                 "Paused: nobody works here, so it makes nothing. Villagers go to other buildings.".to_string()
@@ -1120,7 +1197,7 @@ pub(super) fn update_details(
             heading(body, &fonts, "Diplomacy");
             muted(body, "Envoys, treaties, trade and war are handled from the town hall.");
             button_row(body, |row| {
-                act(row, "Open diplomacy", Some(Action::Pane(super::Pane::Embassy)), true);
+                act(row, "Neighbours", Some(Action::Pane(super::Pane::Embassy)), true);
             });
         }
         if let Some((realm, focus)) = &facts.realm {
@@ -1129,7 +1206,24 @@ pub(super) fn update_details(
         if let Some(roads) = &facts.kingdom_roads {
             heading(body, &fonts, "Kingdom roads");
             let counts = &roads.counts;
-            muted(body, &format!("{} of {} road pieces reach the castle.", counts[8], counts[9]));
+            let total = counts[9];
+            stat_row(
+                body,
+                &[
+                    (total.to_string(), "road pieces"),
+                    (
+                        if counts[8] == total { "all".into() } else { format!("{} / {total}", counts[8]) },
+                        "reach the castle",
+                    ),
+                ],
+            );
+            let surfaces: Vec<String> = counts[..4]
+                .iter()
+                .enumerate()
+                .filter(|(_, count)| **count > 0)
+                .map(|(tier, count)| format!("{count} {}", village_report::tier_name(ROAD, tier as u8).to_lowercase()))
+                .collect();
+            muted(body, &format!("{}. Each better surface is walked 8% faster, by villagers and armies alike.", surfaces.join(" · ")));
             for (tier, cost) in &roads.surfaces {
                 let name = village_report::tier_name(ROAD, *tier);
                 cost_row(body, &icons, cost);
@@ -1138,17 +1232,53 @@ pub(super) fn update_details(
                     act(row, &format!("Resurface all roads as {name}"), affordable.then_some(Action::ResurfaceRoads(*tier)), false);
                 });
             }
-            for (bit, (name, on, ready)) in roads.designs.iter().enumerate() {
-                let verb = if *on { "Remove" } else { "Add" };
+            heading(body, &fonts, "Design, along every road");
+            for (bit, design) in roads.designs.iter().enumerate() {
+                let name = &design.name;
+                if let Some(tier) = design.needs {
+                    let surface = village_report::tier_name(ROAD, tier).to_lowercase();
+                    button_row(body, |row| act(row, &format!("{name} (needs {surface})"), None, false));
+                    continue;
+                }
+                let on = design.have >= total;
+                let priced = !on && design.cost.iter().any(|(_, amount, _)| *amount > 0);
+                let ready = on || priced && design.cost.iter().all(|(_, _, have)| *have);
+                if priced {
+                    cost_row(body, &icons, &design.cost);
+                }
                 button_row(body, |row| {
-                    act(row, &format!("{verb} {name} on kingdom roads"), ready.then_some(Action::AllRoadOptions(bit as u8, !on)), false);
+                    let label = if on {
+                        format!("Remove {name} from every road")
+                    } else {
+                        format!("Add {name} to every road ({} / {total})", design.have)
+                    };
+                    act(row, &label, ready.then_some(Action::AllRoadOptions(bit as u8, !on)), false);
                 });
             }
+        } else if facts.kind == TOWN_HALL {
+            heading(body, &fonts, "Kingdom roads");
+            muted(body, "No roads yet. Lay roads from the castle to your workplaces: a workplace with no road to the castle works at half pace. Once there are roads, all of them can be resurfaced here at once.");
         }
-        if let Some((pieces, joined)) = facts.road_stretch {
+        if let Some((pieces, joined, low)) = facts.road_stretch {
             heading(body, &fonts, "Road stretch");
-            let access = if joined { "reaches the castle" } else { "needs a connection to the castle" };
-            muted(body, &format!("{pieces} road pieces · {access}. Changes apply up to the next junction."));
+            stat_row(
+                body,
+                &[
+                    (pieces.to_string(), "pieces in this stretch"),
+                    (if joined { "Yes" } else { "No" }.into(), "reaches the castle"),
+                ],
+            );
+            if !joined {
+                paragraph(body, "This road is not joined to the castle. Workplaces on it work at half pace until a road runs on to the castle.");
+            }
+            if low != facts.tier {
+                muted(body, &format!("Part of this stretch is still {}.", village_report::tier_name(ROAD, low).to_lowercase()));
+            }
+            if facts.tier >= facts.max_tier {
+                muted(body, "Flagstones: the finest road there is.");
+            }
+            muted(body, "Upgrades and design cover the whole stretch, up to the next junction. The town hall changes every road of the kingdom at once.");
+            button_row(body, |row| act(row, "Go to the town hall", Some(Action::OpenHall), false));
         }
         if !facts.options.is_empty() {
             heading(body, &fonts, if matches!(facts.kind, 47 | 49) { "Upgrades" } else { "Design options" });
@@ -1292,7 +1422,7 @@ fn problem_rows(body: &mut ChildSpawnerCommands, fonts: &UiFonts, facts: &Facts)
 fn embassy(body: &mut ChildSpawnerCommands, fonts: &UiFonts, facts: &Facts, limits: [u32; 4]) {
     let [out, most, caravans, room] = limits;
     button_row(body, |row| {
-        act(row, "Open diplomacy", Some(Action::Pane(super::Pane::Embassy)), true);
+        act(row, "Neighbours", Some(Action::Pane(super::Pane::Embassy)), true);
     });
     heading(body, fonts, "Halls of the other cities");
     if facts.halls.is_empty() {
@@ -1498,19 +1628,11 @@ fn set_text(texts: &mut Query<&mut Text, With<Eyebrow>>, value: String) {
 }
 
 pub(super) fn muted(parent: &mut ChildSpawnerCommands, text: &str) {
-    parent.spawn((
-        Text::new(text),
-        TextFont::from_font_size(13.5),
-        TextColor(ledger::INK_SOFT),
-    ));
+    parent.spawn(said(text, TextFont::from_font_size(13.5), ledger::INK_SOFT));
 }
 
 pub(super) fn paragraph(parent: &mut ChildSpawnerCommands, text: &str) {
-    parent.spawn((
-        Text::new(text),
-        TextFont::from_font_size(15.0),
-        TextColor(PAPER_INK),
-    ));
+    parent.spawn(said(text, TextFont::from_font_size(15.0), PAPER_INK));
 }
 
 pub(super) fn eyebrow_line(parent: &mut ChildSpawnerCommands, text: &str) {
@@ -1597,11 +1719,7 @@ pub(super) fn stat_row(parent: &mut ChildSpawnerCommands, cells: &[(String, &str
                         TextFont::from_font_size(17.0),
                         TextColor(PAPER_INK),
                     ));
-                    cell.spawn((
-                        Text::new(*label),
-                        TextFont::from_font_size(12.0),
-                        TextColor(ledger::INK_SOFT),
-                    ));
+                    cell.spawn(said(*label, TextFont::from_font_size(12.0), ledger::INK_SOFT));
                 });
             }
         });
@@ -1693,39 +1811,123 @@ fn option_row(
     }
 }
 
-/// The tiers as a row of marks, the ones reached filled in gold.
-fn tier_pips(parent: &mut ChildSpawnerCommands, tier: u8, max_tier: u8) {
+/// The tiers as the rungs of a ladder with their names: those reached in gold, the next one
+/// ringed, the later ones faint.
+fn tier_ladder(parent: &mut ChildSpawnerCommands, kind: u8, tier: u8, max_tier: u8) {
     parent
-        .spawn(Node {
-            column_gap: Val::Px(4.0),
-            align_items: AlignItems::Center,
-            ..default()
-        })
+        .spawn(Node { align_items: AlignItems::FlexStart, flex_shrink: 0.0, ..default() })
         .with_children(|row| {
             for step in 0..=max_tier {
-                row.spawn((
-                    Node {
-                        width: Val::Px(26.0),
-                        height: Val::Px(7.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(2.0)),
+                let reached = step <= tier;
+                let line = |on: bool, there: bool| {
+                    let colour = if !there {
+                        Color::NONE
+                    } else if on {
+                        GOLD_EDGE
+                    } else {
+                        PAPER_EDGE
+                    };
+                    (Node { flex_grow: 1.0, height: Val::Px(2.0), ..default() }, BackgroundColor(colour))
+                };
+                row.spawn(Node {
+                    flex_grow: 1.0,
+                    flex_basis: Val::ZERO,
+                    min_width: Val::ZERO,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::Px(3.0),
+                    ..default()
+                })
+                .with_children(|rung| {
+                    rung.spawn(Node {
+                        width: Val::Percent(100.0),
+                        align_items: AlignItems::Center,
                         ..default()
-                    },
-                    BackgroundColor(if step <= tier { GOLD } else { PAPER_2 }),
-                    BorderColor::all(if step <= tier { GOLD_EDGE } else { PAPER_EDGE }),
-                ));
+                    })
+                    .with_children(|marks| {
+                        marks.spawn(line(reached, step > 0));
+                        // (a square on its point, as a scribe marks a list)
+                        marks.spawn((
+                            Node {
+                                width: Val::Px(9.0),
+                                height: Val::Px(9.0),
+                                margin: UiRect::horizontal(Val::Px(3.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(1.0)),
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                            UiTransform::from_rotation(Rot2::degrees(45.0)),
+                            BackgroundColor(if reached { GOLD } else { Color::NONE }),
+                            BorderColor::all(if step <= tier + 1 { GOLD_EDGE } else { FADED }),
+                        ));
+                        marks.spawn(line(step < tier, step < max_tier));
+                    });
+                    rung.spawn((
+                        Text::new(village_report::tier_name(kind, step)),
+                        TextFont::from_font_size(11.5),
+                        TextLayout::justify(Justify::Center),
+                        TextColor(if step == tier {
+                            PAPER_INK
+                        } else if step == tier + 1 {
+                            GOOD
+                        } else {
+                            ledger::INK_SOFT
+                        }),
+                    ));
+                });
             }
         });
 }
 
-/// The next tier in a frame of its own near the top of the page: what it is called, what it
-/// changes, what it costs and what is still missing, and the button.
+/// A picture of a building in a thin frame.
+pub(super) fn framed(parent: &mut ChildSpawnerCommands, picture: ImageNode, width: Val, edge: Color) {
+    parent
+        .spawn((
+            Node {
+                width,
+                aspect_ratio: Some(1.5),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                overflow: Overflow::clip(),
+                flex_shrink: 1.0,
+                ..default()
+            },
+            BorderColor::all(edge),
+        ))
+        .with_child((picture, Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }));
+}
+
+/// How it looks now beside how it will look.
+fn before_and_after(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, pictures: [Option<ImageNode>; 2]) {
+    let [Some(now), Some(next)] = pictures else { return };
+    parent
+        .spawn(Node {
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            column_gap: Val::Px(6.0),
+            ..default()
+        })
+        .with_children(|row| {
+            framed(row, now, Val::Percent(43.0), PAPER_EDGE);
+            row.spawn((
+                Text::new("▸"),
+                TextFont::from_font_size(16.0).with_font(fonts.symbols.clone()),
+                TextColor(GOLD_EDGE),
+            ));
+            framed(row, next, Val::Percent(51.0), GOLD_EDGE);
+        });
+}
+
+/// The next tier in a frame of its own near the top of the page: how it looks, what it changes,
+/// what it costs and what is still missing, and the button.
 fn upgrade_card(
     parent: &mut ChildSpawnerCommands,
     fonts: &UiFonts,
     icons: &Handle<Image>,
     facts: &Facts,
     upgrade: &Upgrade,
+    pictures: [Option<ImageNode>; 2],
     gains: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     let refusal = upgrade.refusal(facts.battle, facts.burning);
@@ -1735,7 +1937,7 @@ fn upgrade_card(
         .spawn((
             Node {
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
+                row_gap: Val::Px(9.0),
                 padding: UiRect::all(Val::Px(11.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::all(Val::Px(4.0)),
@@ -1745,23 +1947,12 @@ fn upgrade_card(
             BorderColor::all(if refusal.is_none() { GOLD_EDGE } else { PAPER_EDGE }),
         ))
         .with_children(|card| {
-            card.spawn(Node {
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
-                ..default()
-            })
-            .with_children(|title| {
-                title.spawn((
-                    Text::new(format!("Upgrade to {next}")),
-                    TextFont::from_font_size(18.0).with_font(fonts.display.clone()),
-                    TextColor(PAPER_INK),
-                ));
-                tier_pips(title, facts.tier, facts.max_tier);
-            });
+            before_and_after(card, fonts, pictures);
+            tier_ladder(card, facts.kind, facts.tier, facts.max_tier);
             if !road {
                 gains(card);
             }
-            price_row(card, icons, &upgrade.cost, &upgrade.short);
+            price_row(card, icons, fonts, &upgrade.cost, &upgrade.short);
             if let Some(wait) = &upgrade.wait {
                 muted(card, &format!("At today's rates the stores have the rest {wait}."));
             } else if !upgrade.short.is_empty() {
@@ -1787,7 +1978,7 @@ fn upgrade_card(
             let label = match &refusal {
                 Some(why) => why.clone(),
                 None if road => "Resurface the stretch".into(),
-                None => "Upgrade (U)".into(),
+                None => format!("Upgrade to {next} (U)"),
             };
             button_row(card, |row| {
                 act(row, &label, refusal.is_none().then_some(Action::Upgrade), true);
@@ -1805,30 +1996,39 @@ fn upgrade_card(
         });
 }
 
-/// A price: every resource with its icon and count, and in red how much is still missing.
+/// A price: every resource with its icon and count, ticked when the stores have it, and in red
+/// how much is still missing.
 pub(super) fn price_row(
     parent: &mut ChildSpawnerCommands,
     icons: &Handle<Image>,
+    fonts: &UiFonts,
     cost: &[(usize, i32)],
     short: &[(usize, i32)],
 ) {
     parent
         .spawn(Node {
             flex_wrap: FlexWrap::Wrap,
-            column_gap: Val::Px(12.0),
-            row_gap: Val::Px(4.0),
+            column_gap: Val::Px(5.0),
+            row_gap: Val::Px(5.0),
             ..default()
         })
         .with_children(|row| {
             for &(resource, count) in cost {
                 let missing = short.iter().find(|(r, _)| *r == resource).map(|(_, n)| *n);
-                row.spawn(Node {
-                    align_items: AlignItems::Center,
-                    column_gap: Val::Px(4.0),
-                    ..default()
-                })
+                row.spawn((
+                    Node {
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(5.0),
+                        padding: UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        ..default()
+                    },
+                    BackgroundColor(PAPER_2.with_alpha(0.55)),
+                    BorderColor::all(if missing.is_some() { BAD } else { PAPER_EDGE }),
+                ))
                 .with_children(|item| {
-                    item.spawn(icon_node(icons, BUILDING_ICONS + resource, 16.0));
+                    item.spawn(icon_node(icons, BUILDING_ICONS + resource, 17.0));
                     item.spawn((
                         Text::new(format!(
                             "{count} {}",
@@ -1837,13 +2037,18 @@ pub(super) fn price_row(
                         TextFont::from_font_size(14.0),
                         TextColor(PAPER_INK),
                     ));
-                    if let Some(missing) = missing {
-                        item.spawn((
+                    match missing {
+                        Some(missing) => item.spawn((
                             Text::new(format!("{missing} short")),
                             TextFont::from_font_size(12.5),
                             TextColor(BAD),
-                        ));
-                    }
+                        )),
+                        None => item.spawn((
+                            Text::new("✓"),
+                            TextFont::from_font_size(11.0).with_font(fonts.symbols.clone()),
+                            TextColor(GOOD),
+                        )),
+                    };
                 });
             }
         });
@@ -1957,7 +2162,7 @@ fn group_page(
         for (count, from, to) in &facts.moves {
             step_row(body, fonts, *count, from, to);
         }
-        price_row(body, icons, &plan.total, &[]);
+        price_row(body, icons, fonts, &plan.total, &[]);
         let label = if facts.battle {
             "Available after the battle".to_string()
         } else {
@@ -1989,7 +2194,7 @@ fn group_page(
                 raise.pieces,
                 if raise.short > 0 { format!(" {} stop short of stone: the stores run out.", raise.short) } else { String::new() }
             ));
-            price_row(body, icons, &raise.total, &[]);
+            price_row(body, icons, fonts, &raise.total, &[]);
             button_row(body, |row| {
                 act(row, &format!("Raise {} pieces", raise.pieces), (!facts.battle).then_some(Action::RaiseGroup), true);
             });
@@ -1998,7 +2203,7 @@ fn group_page(
     if facts.ramparts > 0 {
         heading(body, fonts, &format!("Rampart for {} wall pieces", facts.ramparts));
         muted(body, "A broad wall that rams and engines do 40% less to, with room for a crossbow or a gun on each piece.");
-        price_row(body, icons, &facts.rampart_cost, &facts.rampart_short);
+        price_row(body, icons, fonts, &facts.rampart_cost, &facts.rampart_short);
         let ok = facts.rampart_short.is_empty();
         button_row(body, |row| {
             let label = if ok { format!("Make a rampart of {}", facts.ramparts) } else { "Not enough resources".into() };
@@ -2299,31 +2504,136 @@ fn gains_table(
             format!("{}%", (fl1 * 100.0).round()),
         ));
     }
-    eyebrow_line(parent, "AFTER THE UPGRADE");
+    // What the building is for comes first and large, the rest in a table under it.
+    let mut gains: Vec<Gain> = rows.into_iter().map(|(label, now, after)| Gain::new(label, now, after)).collect();
+    let main = (0..gains.len()).min_by_key(|&index| {
+        MAIN_GAINS.iter().position(|label| *label == gains[index].label).unwrap_or(MAIN_GAINS.len())
+    });
+    let words = |text: &str, colour: Color, size: f32| {
+        (Text::new(text), TextFont::from_font_size(size), TextColor(colour))
+    };
+    if let Some(gain) = main.map(|index| gains.remove(index)) {
+        parent
+            .spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::Px(1.0),
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                    border: UiRect::vertical(Val::Px(1.0)),
+                    ..default()
+                },
+                BorderColor::all(PAPER_EDGE),
+            ))
+            .with_children(|tile| {
+                tile.spawn(words(gain.label, ledger::INK_SOFT, 13.0));
+                tile.spawn(Node {
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(9.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    let long = gain.now.chars().count() + gain.after.chars().count() > 26;
+                    let size = if long { 15.0 } else { 20.0 };
+                    row.spawn(words(&gain.now, ledger::INK_SOFT, size));
+                    row.spawn(arrow(fonts, 13.0));
+                    row.spawn(words(&gain.after, GOOD, size));
+                });
+            });
+    }
     parent
         .spawn(Node {
             display: Display::Grid,
             grid_template_columns: vec![
                 GridTrack::auto(),
+                GridTrack::px(44.0),
                 GridTrack::auto(),
                 GridTrack::auto(),
                 GridTrack::flex(1.0),
             ],
-            column_gap: Val::Px(9.0),
+            column_gap: Val::Px(8.0),
             row_gap: Val::Px(3.0),
             align_items: AlignItems::Center,
             ..default()
         })
         .with_children(|grid| {
-            for (label, now, after) in rows {
-                let words = |text: String, colour: Color, size: f32| {
-                    (Text::new(text), TextFont::from_font_size(size), TextColor(colour))
-                };
-                grid.spawn(words(label.to_string(), ledger::INK_SOFT, 13.0));
-                grid.spawn(words(now, PAPER_INK, 13.5));
+            for gain in &gains {
+                grid.spawn(words(gain.label, ledger::INK_SOFT, 13.0));
+                gain_bar(grid, gain.grown());
+                grid.spawn((
+                    words(&gain.now, PAPER_INK, 13.5),
+                    Node { justify_self: JustifySelf::End, ..default() },
+                ));
                 grid.spawn(arrow(fonts, 11.0));
-                grid.spawn(words(after, GOOD, 14.0));
+                grid.spawn(words(&gain.after, GOOD, 14.0));
             }
+        });
+}
+
+/// What a building is there for, the most telling first: that gain is shown large.
+const MAIN_GAINS: [&str; 13] = [
+    "Trains",
+    "Housing",
+    "Storage per resource",
+    "Garrison",
+    "Makes per day",
+    "Serves",
+    "Beds",
+    "Burial plots",
+    "Firefighters",
+    "Planting zone",
+    "Gate",
+    "Reach",
+    "Health",
+];
+
+/// One thing that the next tier changes.
+struct Gain {
+    label: &'static str,
+    now: String,
+    after: String,
+}
+
+impl Gain {
+    /// The unit is said once: "150 ▸ 375 grain".
+    fn new(label: &'static str, now: String, after: String) -> Self {
+        let unit = |text: &str| text.split_once(' ').map(|(_, unit)| unit.to_string());
+        let single = !now.contains(',');
+        let now = match unit(&now).filter(|own| single && Some(own) == unit(&after).as_ref()) {
+            Some(own) => now[..now.len() - own.len() - 1].to_string(),
+            None => now,
+        };
+        Self { label, now, after }
+    }
+
+    /// The two figures, for the bar; none when there is nothing to compare.
+    fn grown(&self) -> Option<(f32, f32)> {
+        let figure = |text: &str| {
+            let text = text.trim_start_matches('+');
+            let end = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
+            text[..end].parse::<f32>().ok()
+        };
+        Some((figure(&self.now)?, figure(&self.after)?)).filter(|(now, after)| now.max(*after) > 0.0)
+    }
+}
+
+/// How much there is now, and in green what the upgrade adds, or (a fire's risk) what is left of it.
+fn gain_bar(parent: &mut ChildSpawnerCommands, figures: Option<(f32, f32)>) {
+    parent
+        .spawn((
+            Node { height: Val::Px(6.0), border_radius: BorderRadius::all(Val::Px(1.0)), overflow: Overflow::clip(), ..default() },
+            BackgroundColor(if figures.is_some() { PAPER_2 } else { Color::NONE }),
+        ))
+        .with_children(|bar| {
+            let Some((now, after)) = figures else { return };
+            let most = now.max(after);
+            let part = |share: f32, colour: Color| {
+                (Node { width: Val::Percent(share * 100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(colour))
+            };
+            bar.spawn(part(now.min(after) / most, if after < now { GOOD } else { GOLD_EDGE }));
+            bar.spawn(part((after - now).max(0.0) / most, GOOD));
         });
 }
 
@@ -2368,6 +2678,9 @@ pub(super) fn act(parent: &mut ChildSpawnerCommands, label: &str, action: Option
         )],
     ));
     if let Some(action) = action {
+        if let Some(tip) = super::tip_of(&action) {
+            button.insert(crate::tooltip::Tip::new(tip));
+        }
         button.insert((
             Interaction::None,
             FocusPolicy::Block,

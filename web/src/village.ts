@@ -276,7 +276,7 @@ export class Village {
     const partial: number[][] = [];
     for (let o = 0; o < flat.length; o += 17) if (flat[o + 8] === 3) { const p = w.det_path(flat[o]); if (p.length >= 6) partial.push([p[0], p[1], p[3], p[4], flat[o + 11]]); }
     // soldiers' bridges are laid like the player's: same design, bank to bank at deck height (not as planks on the bed of the moat)
-    const sf = soldierSpansFlat(Array.from(bridges), partial, (x, z) => this.sh.terrain.heightAt(x, z));
+    const sf = soldierSpansFlat(Array.from(bridges), partial, (x, z) => this.sh.terrain.heightAt(x, z), (x, z) => w.walk_water_level(x, z));
     if (sf.length !== this.soldierFlat.length || sf.some((q, i) => Math.abs(q - this.soldierFlat[i]) > 0.01)) { this.soldierFlat = sf; this.spans.update(this.allSpans(w)); this.updateDecks(w, bf); }
     this.bridges.update([], []);
   }

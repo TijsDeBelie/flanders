@@ -1,13 +1,15 @@
 //! Lighter shapes for buildings that stand far off.
 //!
 //! The building kit is made of beams, stones and boards with bevelled edges: fine up close, but at a hundred metres a
-//! bevel is a fraction of a pixel and still costs as much as a wall. For every building part in use two lighter meshes
-//! are made in the background, in which the corners of one piece that lie within a hand's breadth are one corner, except
-//! for those on opposite sides of a thin board. What is left keeps its own normals and texture coordinates, so the look
-//! stays.
+//! bevel is a fraction of a pixel and still costs as much as a wall. For every building part in use lighter meshes are
+//! made in the background, in which the corners of one piece that lie within a hand's breadth are one corner, except for
+//! those on opposite sides of a thin board, and in which the faces that nobody outside can see are left out
+//! ([`crate::outside`]). What is left keeps its own normals and texture coordinates, so the look stays.
 
 use bevy::{
     asset::RenderAssetUsages,
+    camera::primitives::Aabb,
+    math::Affine3A,
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -16,18 +18,26 @@ use bevy::{
 
 use crate::{
     building_surfaces::{BuildingMaterial, BuildingShell},
+    door_motion::{DrawbridgeRoot, Hinge},
     graphics::Quality,
+    outside,
     scene::Graphics,
 };
 
 /// The distance from which each lighter mesh is used, and how close two corners are to become one, both in metres. At
 /// 70 metres a pixel of a full-size window covers about 6 centimetres, and a corner moves by a part of this distance.
-const LEVELS: [(f32, f32); 2] = [(70.0, 0.07), (125.0, 0.12)];
+const LEVELS: [(f32, f32); 4] = [(70.0, 0.07), (125.0, 0.12), (240.0, 0.25), (420.0, 0.45)];
+/// The first of them in which leaves are fewer and larger.
+const FEWER_LEAVES_FROM: usize = 2;
 /// So a part does not change to and fro at the boundary.
 const SLACK: f32 = 5.0;
-const PER_TASK: usize = 24;
+const PER_TASK: usize = 2;
 const TASKS: usize = 4;
-/// Anything lighter than this is not worth a second mesh.
+/// How finely a building, and a wide stretch of wall, is looked at for the faces nobody sees, in metres a pixel: 6
+/// centimetres is what a pixel of the screen covers at 70 metres.
+const FINE: f32 = 0.06;
+const COARSE: f32 = 0.12;
+/// Anything lighter than this is not worth a second mesh, unless some of its faces are out of sight.
 const LEAST: usize = 60;
 
 pub(crate) struct BuildingLodPlugin;
@@ -39,46 +49,106 @@ impl Plugin for BuildingLodPlugin {
     }
 }
 
+/// For masonry that is no building but also gets lighter shapes: the walls of another village. The pieces with the same
+/// number stand together, and hide each other's faces.
+#[derive(Component)]
+pub(crate) struct LighterFarOff(pub u32);
+
 /// The mesh a building part has up close, and which of its shapes it shows now.
 #[derive(Component)]
 struct Part {
+    of: Key,
     full: Handle<Mesh>,
     level: usize,
 }
 
+/// A mesh in the model it belongs to: what hides its faces is not the same in another.
+type Key = (Option<AssetId<WorldAsset>>, AssetId<Mesh>);
 type Lighter = [Option<Handle<Mesh>>; LEVELS.len()];
-type Made = Vec<(AssetId<Mesh>, [Option<Mesh>; LEVELS.len()])>;
+type Made = Vec<(Key, [Option<Mesh>; LEVELS.len()])>;
+
+/// A mesh with its place in the model.
+struct Piece {
+    mesh: Handle<Mesh>,
+    place: Affine3A,
+    two_sided: bool,
+    /// It moves, so other faces show later, or others use it too.
+    whole: bool,
+}
+
+struct Model {
+    id: Option<AssetId<WorldAsset>>,
+    pieces: Vec<Piece>,
+}
 
 #[derive(Resource, Default)]
 struct Shapes {
-    ready: HashMap<AssetId<Mesh>, Lighter>,
-    asked: HashSet<AssetId<Mesh>>,
-    waiting: Vec<Handle<Mesh>>,
+    ready: HashMap<Key, Lighter>,
+    asked: HashSet<Key>,
+    waiting: Vec<Model>,
     tasks: Vec<Task<Made>>,
 }
 
 fn adopt(
     mut commands: Commands,
     mut shapes: ResMut<Shapes>,
-    added: Query<(Entity, &Mesh3d), Added<MeshMaterial3d<BuildingMaterial>>>,
+    added: Query<
+        (Entity, &Mesh3d, &MeshMaterial3d<BuildingMaterial>, Option<&LighterFarOff>),
+        Added<MeshMaterial3d<BuildingMaterial>>,
+    >,
     parents: Query<&ChildOf>,
-    buildings: Query<(), With<BuildingShell>>,
+    buildings: Query<(Option<&WorldAssetRoot>, Has<DrawbridgeRoot>), With<BuildingShell>>,
+    places: Query<(Option<&Transform>, Has<Hinge>)>,
+    materials: Res<Assets<BuildingMaterial>>,
 ) {
-    for (entity, mesh) in &added {
-        if !parents
-            .iter_ancestors(entity)
-            .any(|parent| buildings.contains(parent))
-        {
-            continue;
+    let mut models: HashMap<(Entity, u32), (bool, Model)> = HashMap::new();
+    for (entity, mesh, material, wall) in &added {
+        let mut place = Affine3A::IDENTITY;
+        let mut moves = false;
+        let mut step = |at: Entity| {
+            if let Ok((transform, hinge)) = places.get(at) {
+                place = transform.map_or(Affine3A::IDENTITY, Transform::compute_affine) * place;
+                moves |= hinge;
+            }
+        };
+        step(entity);
+        let mut found = None;
+        for parent in parents.iter_ancestors(entity) {
+            if wall.is_some() {
+                found = Some((parent, None, false));
+            } else if let Ok((model, bridge)) = buildings.get(parent) {
+                // (without a model of its own it is put together from shapes that others share)
+                found = Some((parent, model.map(|model| model.0.id()), bridge || model.is_none()));
+            }
+            if found.is_some() {
+                break;
+            }
+            step(parent);
         }
+        let Some((root, id, whole)) = found else {
+            continue;
+        };
+        let of = (id, mesh.id());
         commands.entity(entity).insert(Part {
+            of,
             full: mesh.0.clone(),
             level: 0,
         });
-        if shapes.asked.insert(mesh.id()) {
-            shapes.waiting.push(mesh.0.clone());
-        }
+        let (new, model) = models.entry((root, wall.map_or(0, |wall| wall.0))).or_insert_with(|| {
+            let pieces = Vec::new();
+            (false, Model { id, pieces })
+        });
+        *new |= shapes.asked.insert(of);
+        model.pieces.push(Piece {
+            mesh: mesh.0.clone(),
+            place,
+            two_sided: materials
+                .get(&material.0)
+                .is_none_or(|material| material.base.cull_mode.is_none()),
+            whole: moves || whole,
+        });
     }
+    shapes.waiting.extend(models.into_values().filter_map(|(new, model)| new.then_some(model)));
 }
 
 fn make(quality: Res<Quality>, mut shapes: ResMut<Shapes>, mut meshes: ResMut<Assets<Mesh>>) {
@@ -103,17 +173,12 @@ fn make(quality: Res<Quality>, mut shapes: ResMut<Shapes>, mut meshes: ResMut<As
             .waiting
             .split_off(rest)
             .into_iter()
-            .filter_map(|handle| Some((handle.id(), Source::of(meshes.get(&handle)?)?)))
+            .map(|model| Sources::of(model, &meshes))
             .collect::<Vec<_>>();
-        if batch.is_empty() {
-            continue;
-        }
-        shapes.tasks.push(AsyncComputeTaskPool::get().spawn(async move {
-            batch
-                .into_iter()
-                .map(|(id, source)| (id, source.lighter()))
-                .collect()
-        }));
+        shapes.tasks.push(
+            AsyncComputeTaskPool::get()
+                .spawn(async move { batch.into_iter().flat_map(Sources::lighter).collect() }),
+        );
     }
 }
 
@@ -142,7 +207,7 @@ fn choose(
     graphics: Res<Graphics>,
     shapes: Res<Shapes>,
     camera: Query<&GlobalTransform, With<Camera3d>>,
-    mut parts: Query<(&GlobalTransform, &mut Part, &mut Mesh3d)>,
+    mut parts: Query<(&GlobalTransform, &mut Part, &mut Mesh3d, Option<&Aabb>)>,
     mut previous: Local<Option<Vec3>>,
 ) {
     let Ok(eye) = camera.single().map(GlobalTransform::translation) else {
@@ -154,14 +219,20 @@ fn choose(
         return;
     }
     *previous = Some(eye);
-    for (at, mut part, mut mesh) in &mut parts {
-        let Some(lighter) = shapes.ready.get(&part.full.id()) else {
+    for (at, mut part, mut mesh, bounds) in &mut parts {
+        let Some(lighter) = shapes.ready.get(&part.of) else {
             continue;
+        };
+        // (a stretch of wall has its origin far from where it stands)
+        let middle = if part.of.0.is_none() {
+            bounds.map_or(Vec3::ZERO, |bounds| bounds.center.into())
+        } else {
+            Vec3::ZERO
         };
         let wanted = if graphics.full_building_detail {
             0
         } else {
-            level(*quality, at.translation().distance(eye), part.level)
+            level(*quality, at.transform_point(middle).distance(eye), part.level)
         };
         if wanted == part.level {
             continue;
@@ -184,11 +255,69 @@ fn choose(
     }
 }
 
+/// The meshes of a model.
+struct Sources {
+    id: Option<AssetId<WorldAsset>>,
+    meshes: HashMap<AssetId<Mesh>, Source>,
+    pieces: Vec<Piece>,
+}
+
+impl Sources {
+    fn of(model: Model, meshes: &Assets<Mesh>) -> Self {
+        let mut sources = HashMap::new();
+        for piece in &model.pieces {
+            if let Some(source) = meshes.get(&piece.mesh).and_then(Source::of) {
+                sources.entry(piece.mesh.id()).or_insert(source);
+            }
+        }
+        Self {
+            id: model.id,
+            meshes: sources,
+            pieces: model.pieces,
+        }
+    }
+
+    fn lighter(mut self) -> Made {
+        let shown: Vec<_> = self
+            .pieces
+            .iter()
+            .filter(|piece| self.meshes.contains_key(&piece.mesh.id()))
+            .collect();
+        let surfaces: Vec<_> = shown
+            .iter()
+            .map(|piece| {
+                let source = &self.meshes[&piece.mesh.id()];
+                outside::Surface {
+                    corners: &source.positions,
+                    triangles: &source.triangles,
+                    place: piece.place,
+                    two_sided: piece.two_sided,
+                }
+            })
+            .collect();
+        // (a mesh may stand in more than one place)
+        let pixel = if self.id.is_some() { FINE } else { COARSE };
+        let mut seen: HashMap<AssetId<Mesh>, Vec<bool>> = HashMap::new();
+        for (piece, of_piece) in shown.iter().zip(outside::seen(&surfaces, pixel)) {
+            let all = seen.entry(piece.mesh.id()).or_insert_with(|| vec![false; of_piece.len()]);
+            for (all, one) in all.iter_mut().zip(of_piece) {
+                *all |= one || piece.whole;
+            }
+        }
+        for (id, seen) in seen {
+            self.meshes.get_mut(&id).expect("it was drawn").seen = seen;
+        }
+        self.meshes.iter().map(|(id, source)| ((self.id, *id), source.lighter())).collect()
+    }
+}
+
 /// What a lighter mesh is made from.
 struct Source {
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
     triangles: Vec<[u32; 3]>,
+    /// Which of them somebody outside can see.
+    seen: Vec<bool>,
     mesh: Mesh,
 }
 
@@ -212,22 +341,32 @@ impl Source {
             .as_chunks::<3>()
             .0
             .to_vec();
-        if triangles.len() < LEAST {
-            return None;
-        }
         Some(Self {
             positions: floats(Mesh::ATTRIBUTE_POSITION)?,
             normals: floats(Mesh::ATTRIBUTE_NORMAL)?,
+            seen: vec![true; triangles.len()],
             triangles,
             mesh: mesh.clone(),
         })
     }
 
     fn lighter(&self) -> [Option<Mesh>; LEVELS.len()] {
-        let (spot, pieces) = self.pieces();
         let mut before = self.triangles.len();
-        LEVELS.map(|(_, reach)| {
-            let (corners, triangles) = self.merged(&spot, &pieces, reach);
+        if before < LEAST && self.seen.iter().all(|seen| *seen) {
+            return [const { None }; LEVELS.len()];
+        }
+        let (spot, pieces) = self.pieces();
+        let leaves = self.leaves(&pieces);
+        std::array::from_fn(|at| {
+            let (corners, mut triangles) = if leaves && at >= FEWER_LEAVES_FROM {
+                self.thinned(&spot, &pieces, at + 2 - FEWER_LEAVES_FROM)
+            } else {
+                self.merged(&spot, &pieces, LEVELS[at].1)
+            };
+            // A mesh cannot be empty.
+            if triangles.is_empty() {
+                triangles.extend(self.triangles.first());
+            }
             // Only where it pays.
             if triangles.is_empty() || triangles.len() * 10 > before * 9 {
                 return None;
@@ -235,6 +374,36 @@ impl Source {
             before = triangles.len();
             self.build(&corners, triangles)
         })
+    }
+
+    /// Whether this is a mass of leaves: a great many small pieces of a few triangles each.
+    fn leaves(&self, pieces: &[Vec<usize>]) -> bool {
+        const MANY: usize = 64;
+        pieces.len() >= MANY && self.triangles.len() <= pieces.len() * 4
+    }
+
+    /// One in `step`² of the pieces, each `step` times as large, so together they cover as much.
+    fn thinned(&self, spot: &[usize], pieces: &[Vec<usize>], step: usize) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        let mut places = vec![Vec3::ZERO; pieces.iter().map(Vec::len).sum()];
+        for (vertex, at) in spot.iter().zip(&self.positions) {
+            places[*vertex] = *at;
+        }
+        let mut order: Vec<_> = pieces.iter().collect();
+        order.sort_by_key(|piece| piece.iter().min());
+        let mut kept = vec![false; places.len()];
+        for piece in order.into_iter().step_by(step * step) {
+            let middle = piece.iter().map(|at| places[*at]).sum::<Vec3>() / piece.len() as f32;
+            for at in piece {
+                kept[*at] = true;
+                places[*at] = middle + (places[*at] - middle) * step as f32;
+            }
+        }
+        let triangles = self.in_sight().filter(|triangle| kept[spot[triangle[0] as usize]]).collect();
+        (spot.iter().map(|at| places[*at]).collect(), triangles)
+    }
+
+    fn in_sight(&self) -> impl Iterator<Item = [u32; 3]> {
+        self.triangles.iter().zip(&self.seen).filter_map(|(triangle, seen)| seen.then_some(*triangle))
     }
 
     /// For each vertex the number of its place, as one corner has a vertex for each of its sides, and the places of each
@@ -317,9 +486,7 @@ impl Source {
         }
         let mut seen = HashSet::new();
         let triangles = self
-            .triangles
-            .iter()
-            .copied()
+            .in_sight()
             .filter(|triangle| {
                 let [a, b, c] = triangle.map(|vertex| corner[spot[vertex as usize]]);
                 if a == b || b == c || a == c {
@@ -563,7 +730,9 @@ mod tests {
     fn further_off_is_lighter_and_does_not_flicker() {
         assert_eq!(level(Quality::Medium, 30.0, 0), 0);
         assert_eq!(level(Quality::Medium, 100.0, 0), 1);
-        assert_eq!(level(Quality::Medium, 300.0, 0), 2);
+        assert_eq!(level(Quality::Medium, 200.0, 0), 2);
+        assert_eq!(level(Quality::Medium, 300.0, 0), 3);
+        assert_eq!(level(Quality::Medium, 600.0, 0), 4);
         for (now, distance) in [(0, 71.0), (1, 69.0), (1, 126.0), (2, 124.0)] {
             assert_eq!(level(Quality::Medium, distance, now), now);
         }

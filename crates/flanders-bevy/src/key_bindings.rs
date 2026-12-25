@@ -20,6 +20,7 @@ pub(crate) const BINDINGS: &[(KeyCode, &str)] = &[
     (KeyCode::KeyG, "Realm panel or halt army"),
     (KeyCode::KeyP, "Neighbours"),
     (KeyCode::KeyH, "Hide ledger or hold in battle"),
+    (KeyCode::KeyI, "Tidings"),
     (KeyCode::KeyN, "Minimap"),
     (KeyCode::KeyM, "Full map"),
     (KeyCode::KeyV, "Deposits or fall back"),
@@ -39,7 +40,6 @@ pub(crate) const BINDINGS: &[(KeyCode, &str)] = &[
 ];
 
 const EXTRA_KEYS: &[KeyCode] = &[
-    KeyCode::KeyI,
     KeyCode::KeyX,
     KeyCode::KeyY,
     KeyCode::KeyZ,

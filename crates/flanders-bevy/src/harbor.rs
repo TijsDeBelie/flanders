@@ -84,6 +84,8 @@ struct Berth {
     at: Vec2,
     heading: f32,
     scale: f32,
+    /// The height of the water there, far from the player's village.
+    level: Option<f32>,
 }
 
 const HULL_POINTS: [(f32, f32); 13] = [
@@ -119,7 +121,7 @@ fn find_berth(port: Port, depth: impl Fn(Vec2) -> f32) -> Option<Berth> {
                 let crosses_pier = pier.x > 0.64 && pier.x < 3.76 && pier.y > 1.8 && pier.y < 13.2;
                 !crosses_pier && depth(sample) > 0.03 + 0.48 * scale
             })
-            .then_some(Berth { at, heading, scale })
+            .then_some(Berth { at, heading, scale, level: None })
     };
     for scale in scales {
         for along in [9.8, 12.3, 15.0, 7.2, 4.6] {
@@ -226,6 +228,8 @@ fn channel_routes(cuts: &[Cut]) -> Vec<ChannelRoute> {
 #[derive(Component)]
 struct Rowboat {
     route: Arc<ChannelRoute>,
+    /// The height of the water along it, for one far from the player's village.
+    levels: Option<Arc<[f32]>>,
     distance: f32,
     direction: f32,
     speed: f32,
@@ -261,12 +265,167 @@ impl Rowboat {
     }
 }
 
+/// How near the camera another village must be for its boats to be out, and how often that is
+/// looked up, in seconds.
+const BOATS_SEEN: f32 = 330.0;
+const LOOK_ROUND: f32 = 1.0;
+/// The water of a channel is measured this often along it.
+const LEVEL_STEP: f32 = 2.0;
+
+/// The vessels of one village.
 #[derive(Default)]
 struct HarborViews {
     layout: Option<HarborLayout>,
-    revision: Option<u64>,
     moored: Vec<(Berth, Entity)>,
     boats: Vec<Entity>,
+    /// The ground has changed since the berths were chosen.
+    stale: bool,
+}
+
+impl HarborViews {
+    fn clear(&mut self, commands: &mut Commands) {
+        for entity in self.moored.drain(..).map(|(_, entity)| entity).chain(self.boats.drain(..)) {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Fleet {
+    revision: Option<u64>,
+    own: HarborViews,
+    /// Those of the villages near the camera, by their tags.
+    others: BTreeMap<i32, HarborViews>,
+    look: f32,
+}
+
+/// The height of standing or flowing water; the sea rises and falls.
+fn surface(level: f32, tide: f32) -> f32 {
+    if level > 0.0 { level } else { tide }
+}
+
+struct Yard<'a, 'w, 's> {
+    commands: &'a mut Commands<'w, 's>,
+    models: &'a Gltf,
+    ground: &'a crate::terrain::Ground,
+    water: &'a WaterTiles,
+    time: f32,
+}
+
+impl Yard<'_, '_, '_> {
+    /// Moors a village's cogs and puts its rowing boats out. The water within the detailed ground
+    /// round the player's village is known; farther off a village tells the height of its own.
+    fn fit_out(&mut self, views: &mut HarborViews, layout: HarborLayout, other: Option<&World>) {
+        let (ground, water) = (self.ground, self.water);
+        let origin = ground.origin();
+        let level = |at: Vec2| {
+            let far = ground.height(at - origin).is_none();
+            other.filter(|_| far).map(|world| world.walk_water_level(at.x, at.y))
+        };
+        let ports_changed = std::mem::take(&mut views.stale)
+            || views.layout.as_ref().is_none_or(|old| {
+                layout.ports != old.ports || layout.terrain != old.terrain || layout.cuts != old.cuts
+            });
+        let channels_changed = views
+            .layout
+            .as_ref()
+            .is_none_or(|old| layout.cuts != old.cuts);
+        if ports_changed {
+            let mut previous = std::mem::take(&mut views.moored);
+            if let Some(model) = self.models.named_scenes.get("moored-cog") {
+                let depth = |at| {
+                    let local = at - origin;
+                    ground.height_afar(local).map_or(f32::NEG_INFINITY, |land| {
+                        let top = level(at).map_or_else(
+                            || water.level_at(ground, local, LOW_TIDE),
+                            |level| surface(level, LOW_TIDE),
+                        );
+                        top - land
+                    })
+                };
+                for berth in layout
+                    .ports
+                    .iter()
+                    .copied()
+                    .filter_map(|port| find_berth(port, depth))
+                {
+                    let berth = Berth { level: level(berth.at), ..berth };
+                    let entity = if let Some(index) =
+                        previous.iter().position(|(existing, _)| *existing == berth)
+                    {
+                        previous.swap_remove(index).1
+                    } else {
+                        self.commands
+                            .spawn((WorldAssetRoot(model.clone()), Transform::default(), berth))
+                            .id()
+                    };
+                    views.moored.push((berth, entity));
+                }
+            }
+            for (_, entity) in previous {
+                self.commands.entity(entity).despawn();
+            }
+        }
+        if channels_changed {
+            for entity in views.boats.drain(..) {
+                self.commands.entity(entity).despawn();
+            }
+            self.launch(views, &layout, level);
+        }
+        if ports_changed || channels_changed {
+            debug!(
+                berths = views.moored.len(),
+                rowboats = views.boats.len(),
+                "Updated village vessels"
+            );
+        }
+        views.layout = Some(layout);
+    }
+
+    /// A boat or two on every channel that is broad and long enough.
+    fn launch(
+        &mut self,
+        views: &mut HarborViews,
+        layout: &HarborLayout,
+        level: impl Fn(Vec2) -> Option<f32>,
+    ) {
+        let models = self.models;
+        let rowboats = std::array::from_fn::<_, 4, _>(|i| {
+            models.named_scenes.get(format!("rowboat-{i}").as_str())
+        });
+        if rowboats.iter().all(Option::is_none) {
+            return;
+        }
+        for (index, route) in channel_routes(&layout.cuts).into_iter().enumerate() {
+            let length = route.line.length();
+            let count = if route.closed && length > 90.0 { 2 } else { 1 };
+            let levels: Option<Arc<[f32]>> = (0..=(length / LEVEL_STEP) as usize)
+                .map(|i| level(route.line.sample((i as f32 * LEVEL_STEP).max(0.01)).0))
+                .collect();
+            let route = Arc::new(route);
+            for i in 0..count {
+                let Some(model) = rowboats[(index + i) % 4] else {
+                    continue;
+                };
+                let boat = (
+                    WorldAssetRoot(model.clone()),
+                    crate::water::Wake,
+                    Transform::default(),
+                    Rowboat {
+                        route: route.clone(),
+                        levels: levels.clone(),
+                        distance: length * i as f32 / count as f32 + index as f32 * 7.0,
+                        direction: 1.0,
+                        speed: 1.0 + 0.25 * (i % 3) as f32,
+                        phase: index as f32 * 5.3 + i as f32,
+                        heading: 0.0,
+                        last_time: self.time,
+                    },
+                );
+                views.boats.push(self.commands.spawn(boat).id());
+            }
+        }
+    }
 }
 
 fn sync_harbor(
@@ -277,8 +436,9 @@ fn sync_harbor(
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     water: Res<WaterTiles>,
-    motion: Res<SceneMotion>,
-    mut views: Local<HarborViews>,
+    (motion, time): (Res<SceneMotion>, Res<Time<Real>>),
+    orbit: Option<Single<&crate::camera::Orbit>>,
+    mut fleet: Local<Fleet>,
 ) {
     let (Some(library), Some(initial)) = (library, initial) else {
         return;
@@ -286,103 +446,49 @@ fn sync_harbor(
     let Some(models) = files.get(&library.0) else {
         return;
     };
+    let fleet = &mut *fleet;
+    if scene.is_changed() {
+        fleet.own.stale = true;
+        fleet.others.values_mut().for_each(|views| views.stale = true);
+    }
+    let ground = scene.ground();
+    let mut yard = Yard {
+        commands: &mut commands,
+        models,
+        ground,
+        water: &water,
+        time: motion.elapsed_seconds(),
+    };
     let revision = session.as_ref().map(|session| session.revision());
-    let terrain_refreshed = scene.is_changed();
-    if views.layout.is_some() && views.revision == revision && !terrain_refreshed {
+    if fleet.own.layout.is_none() || fleet.own.stale || fleet.revision != revision {
+        fleet.revision = revision;
+        let layout = session.as_ref().map_or_else(
+            || (*initial).clone(),
+            |session| HarborLayout::from_world(session.world()),
+        );
+        yard.fit_out(&mut fleet.own, layout, None);
+    }
+    let (Some(session), Some(orbit)) = (session, orbit) else {
+        return;
+    };
+    fleet.look -= time.delta_secs();
+    if fleet.look > 0.0 {
         return;
     }
-    views.revision = revision;
-    let layout = session.as_ref().map_or_else(
-        || (*initial).clone(),
-        |session| HarborLayout::from_world(session.world()),
-    );
-    let ports_changed = terrain_refreshed
-        || views.layout.as_ref().is_none_or(|old| {
-            layout.ports != old.ports || layout.terrain != old.terrain || layout.cuts != old.cuts
-        });
-    let channels_changed = views
-        .layout
-        .as_ref()
-        .is_none_or(|old| layout.cuts != old.cuts);
-    let ground = scene.ground();
-    let origin = ground.origin();
-    if ports_changed {
-        let mut previous = std::mem::take(&mut views.moored);
-        if let Some(model) = models.named_scenes.get("moored-cog") {
-            let depth = |at| {
-                let local = at - origin;
-                ground.height(local).map_or(f32::NEG_INFINITY, |land| {
-                    water.level_at(ground, local, LOW_TIDE) - land
-                })
-            };
-            for berth in layout
-                .ports
-                .iter()
-                .copied()
-                .filter_map(|port| find_berth(port, depth))
-            {
-                let entity = if let Some(index) =
-                    previous.iter().position(|(existing, _)| *existing == berth)
-                {
-                    previous.swap_remove(index).1
-                } else {
-                    commands
-                        .spawn((WorldAssetRoot(model.clone()), Transform::default(), berth))
-                        .id()
-                };
-                views.moored.push((berth, entity));
-            }
+    fleet.look = LOOK_ROUND;
+    let mut near = session.places_near(orbit.centre().xz() + ground.origin(), BOATS_SEEN);
+    near.remove(0);
+    fleet.others.retain(|tag, views| {
+        let stays = near.iter().any(|(other, _)| other == tag);
+        if !stays {
+            views.clear(yard.commands);
         }
-        for (_, entity) in previous {
-            commands.entity(entity).despawn();
-        }
+        stays
+    });
+    for (tag, world) in near {
+        let views = fleet.others.entry(tag).or_default();
+        yard.fit_out(views, HarborLayout::from_world(world), Some(world));
     }
-    if channels_changed {
-        for entity in views.boats.drain(..) {
-            commands.entity(entity).despawn();
-        }
-        let rowboats = std::array::from_fn::<_, 4, _>(|i| {
-            models.named_scenes.get(format!("rowboat-{i}").as_str())
-        });
-        if rowboats.iter().any(Option::is_some) {
-            for (index, route) in channel_routes(&layout.cuts).into_iter().enumerate() {
-                let length = route.line.length();
-                let count = if route.closed && length > 90.0 { 2 } else { 1 };
-                let route = Arc::new(route);
-                for i in 0..count {
-                    let Some(model) = rowboats[(index + i) % 4] else {
-                        continue;
-                    };
-                    views.boats.push(
-                        commands
-                            .spawn((
-                                WorldAssetRoot(model.clone()),
-                                crate::water::Wake,
-                                Transform::default(),
-                                Rowboat {
-                                    route: route.clone(),
-                                    distance: length * i as f32 / count as f32 + index as f32 * 7.0,
-                                    direction: 1.0,
-                                    speed: 1.0 + 0.25 * (i % 3) as f32,
-                                    phase: index as f32 * 5.3 + i as f32,
-                                    heading: 0.0,
-                                    last_time: motion.elapsed_seconds(),
-                                },
-                            ))
-                            .id(),
-                    );
-                }
-            }
-        }
-    }
-    if ports_changed || channels_changed {
-        debug!(
-            berths = views.moored.len(),
-            rowboats = views.boats.len(),
-            "Updated village vessels"
-        );
-    }
-    views.layout = Some(layout);
 }
 
 fn position_vessels(
@@ -401,7 +507,10 @@ fn position_vessels(
     for (berth, mut transform) in &mut cogs {
         let at = berth.at - origin;
         let wave = time + berth.at.x;
-        let y = water.level_at(ground, at, tide) + 0.055 + (wave * 1.21).sin() * 0.038;
+        let top = berth
+            .level
+            .map_or_else(|| water.level_at(ground, at, tide), |level| surface(level, tide));
+        let y = top + 0.055 + (wave * 1.21).sin() * 0.038;
         let placed = Transform::from_xyz(at.x, y, at.y)
             .with_rotation(Quat::from_euler(
                 EulerRot::XYZ,
@@ -415,15 +524,19 @@ fn position_vessels(
     for (entity, mut boat, mut transform, mut visibility) in &mut rowboats {
         let (at, heading) = boat.advance(time);
         let at = at - origin;
-        let surface = water.level_at(ground, at, tide);
-        let afloat = ground.height(at).is_some_and(|land| surface - land > 0.04);
+        let level = boat.levels.as_ref().and_then(|levels| {
+            levels.get((boat.distance / LEVEL_STEP) as usize).or(levels.last())
+        });
+        let top = level
+            .map_or_else(|| water.level_at(ground, at, tide), |&level| surface(level, tide));
+        let afloat = ground.height_afar(at).is_some_and(|land| top - land > 0.04);
         visibility.set_if_neq(if afloat {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
         if afloat {
-            let y = surface + 0.02 + (time * 1.6 + boat.phase).sin() * 0.04;
+            let y = top + 0.02 + (time * 1.6 + boat.phase).sin() * 0.04;
             let pitch = (time * 1.3 + boat.phase).sin() * 0.03;
             transform.set_if_neq(
                 Transform::from_xyz(at.x, y, at.y).with_rotation(Quat::from_euler(
@@ -505,6 +618,7 @@ mod tests {
         let route = Arc::new(routes.remove(0));
         assert!(!route.closed);
         let mut boat = Rowboat {
+            levels: None,
             distance: route.line.length(),
             route,
             direction: 1.0,

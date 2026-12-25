@@ -17,13 +17,19 @@
 //! the others join with it, and anyone in the room can invite more.
 //!
 //! Every message is signed with the player's key, because gossip passes
-//! messages on through other members.
+//! messages on through other members. It has a number of its own as well: gossip
+//! drops what it has seen before, and a paused game says the same thing again.
+//!
+//! Members who are known but not connected are called again now and then, so a
+//! room heals after a router restarts, and whoever comes back another day finds
+//! the others without a new invite.
 
 use std::{
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -36,11 +42,18 @@ use iroh_gossip::{Event, Gossip, GossipReceiver, GossipSender, TopicId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc as async_mpsc;
 
+use crate::peers::{self, Parcel};
+
 /// Changes whenever the room's messages change shape.
-pub(crate) const PROTOCOL: u32 = 1;
+pub(crate) const PROTOCOL: u32 = 2;
 const INVITE_PREFIX: &str = "flanders1:";
 /// The largest room message; bigger things are sent in pieces.
 pub(crate) const MAX_MESSAGE: usize = 60 * 1024;
+/// How often members who are not connected are called again, while there are fewer than `ENOUGH` who are.
+const REDIAL: Duration = Duration::from_secs(12);
+const ENOUGH: usize = 3;
+/// More members than this are not remembered.
+const MEMBERS: usize = 24;
 
 /// What the game asks of the network.
 pub(crate) enum Request {
@@ -49,9 +62,15 @@ pub(crate) enum Request {
         world: String,
         invites: Vec<Invite>,
     },
+    /// Members to call when they are not connected.
+    Know(Vec<Invite>),
     /// Send a message to everybody in the room.
     Broadcast(Vec<u8>),
+    /// Send our village to everybody in the room: which life of it, and its snapshot.
+    Village(u64, Vec<u8>),
     Leave,
+    /// Stop, and say so once what was sent before is on its way.
+    Quit(mpsc::Sender<()>),
 }
 
 /// What the network tells the game.
@@ -78,6 +97,12 @@ pub(crate) enum Notice {
     Message {
         from: String,
         body: Vec<u8>,
+    },
+    /// The village of a member, whole again.
+    Village {
+        from: String,
+        life: u64,
+        snapshot: Vec<u8>,
     },
     Error(String),
 }
@@ -110,6 +135,13 @@ impl Invite {
         }
         Ok(invite)
     }
+
+    /// What the member `from` of the room `world` says about how to reach them. Nobody can speak for another
+    /// player, or send us to another room.
+    pub(crate) fn from_member(code: &str, from: &str, world: &str) -> Option<Self> {
+        let invite = (code.len() <= 4096).then(|| Self::decode(code).ok())??;
+        (invite.world == world && invite.addr.id.to_string() == from).then_some(invite)
+    }
 }
 
 /// The room of a world: everyone who plays it with the same rules meets here.
@@ -121,41 +153,50 @@ pub(crate) fn topic(world: &str) -> TopicId {
     TopicId::from_bytes(digest.as_ref().try_into().expect("SHA-256 is 32 bytes"))
 }
 
-#[derive(Serialize, Deserialize)]
-struct Envelope {
-    from: PublicKey,
-    body: Vec<u8>,
-    signature: Signature,
-}
+/// An envelope is the sender's key, the signature, and what is signed: the message's number and its body.
+const KEY: usize = 32;
+const SIGNATURE: usize = 64;
+const NUMBER: usize = 8;
 
-fn seal(key: &SecretKey, topic: TopicId, body: Vec<u8>) -> Vec<u8> {
-    let signature = key.sign(&signed_bytes(topic, &body));
-    serde_json::to_vec(&Envelope {
-        from: key.public(),
-        body,
-        signature,
-    })
-    .expect("an envelope serializes")
+fn seal(key: &SecretKey, topic: TopicId, number: u64, body: &[u8]) -> Vec<u8> {
+    let mut content = number.to_le_bytes().to_vec();
+    content.extend_from_slice(body);
+    let signature = key.sign(&signed_bytes(topic, &content));
+    let mut sealed = key.public().as_bytes().to_vec();
+    sealed.extend_from_slice(&signature.to_bytes());
+    sealed.extend(content);
+    sealed
 }
 
 /// Opens an envelope, checking that its sender signed it for this room.
-fn open(topic: TopicId, bytes: &[u8]) -> Option<(PublicKey, Vec<u8>)> {
+fn open(topic: TopicId, bytes: &[u8]) -> Option<(PublicKey, &[u8])> {
     if bytes.len() > MAX_MESSAGE {
         return None;
     }
-    let envelope: Envelope = serde_json::from_slice(bytes).ok()?;
-    envelope
-        .from
-        .verify(&signed_bytes(topic, &envelope.body), &envelope.signature)
-        .ok()?;
-    Some((envelope.from, envelope.body))
+    let (key, rest) = bytes.split_at_checked(KEY)?;
+    let (signature, content) = rest.split_at_checked(SIGNATURE)?;
+    let from = PublicKey::from_bytes(key.try_into().ok()?).ok()?;
+    let signature = Signature::from_bytes(signature.try_into().ok()?);
+    from.verify(&signed_bytes(topic, content), &signature).ok()?;
+    Some((from, content.get(NUMBER..)?))
 }
 
-fn signed_bytes(topic: TopicId, body: &[u8]) -> Vec<u8> {
+fn signed_bytes(topic: TopicId, content: &[u8]) -> Vec<u8> {
     let mut bytes = b"flanders-room-message\0".to_vec();
     bytes.extend_from_slice(topic.as_bytes());
-    bytes.extend_from_slice(body);
+    bytes.extend_from_slice(content);
     bytes
+}
+
+/// Numbers that rise from one message to the next, also after the game was closed and started again.
+struct Numbers(u64);
+
+impl Numbers {
+    fn next(&mut self) -> u64 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_micros() as u64);
+        self.0 = now.max(self.0 + 1);
+        self.0
+    }
 }
 
 /// The game's side of the network thread.
@@ -167,6 +208,14 @@ pub(crate) struct Link {
 impl Link {
     pub(crate) fn send(&self, request: Request) {
         let _ = self.requests.send(request);
+    }
+
+    /// Says a last thing to the room before the game closes. It holds the game up for a moment at most.
+    pub(crate) fn part(&self, body: Vec<u8>) {
+        let (done, wait) = mpsc::channel();
+        self.send(Request::Broadcast(body));
+        self.send(Request::Quit(done));
+        let _ = wait.recv_timeout(Duration::from_millis(500));
     }
 
     pub(crate) fn drain(&self) -> Vec<Notice> {
@@ -254,22 +303,34 @@ async fn run(
     let mut room: Option<(String, TopicId, GossipSender)> = None;
     let mut receiver: Option<GossipReceiver> = None;
     let mut announced: Option<String> = None;
-    let mut neighbours: std::collections::HashMap<EndpointId, Option<bool>> = Default::default();
+    let mut neighbours: HashMap<EndpointId, Option<bool>> = Default::default();
+    let mut members: BTreeMap<EndpointId, EndpointAddr> = Default::default();
+    let mut parcels: HashMap<EndpointId, Parcel> = Default::default();
+    let mut numbers = Numbers(0);
+    let mut called = Instant::now();
     let mut addresses = tokio::time::interval(Duration::from_secs(3));
+    let me = endpoint.id();
+    // Whoever is here in the room `world` and was not met before can be called from now on.
+    let know = |members: &mut BTreeMap<EndpointId, EndpointAddr>, world: &str, invites: Vec<Invite>| {
+        for invite in invites.into_iter().filter(|invite| invite.world == world && invite.addr.id != me) {
+            if members.len() < MEMBERS || members.contains_key(&invite.addr.id) {
+                lookup.add_endpoint_info(invite.addr.clone());
+                members.insert(invite.addr.id, invite.addr);
+            }
+        }
+    };
     loop {
         tokio::select! {
             request = requests.recv() => {
                 let Some(request) = request else { break };
                 match request {
                     Request::Join { world, invites } => {
-                        let bootstrap: Vec<EndpointId> = invites
-                            .iter()
-                            .filter(|invite| invite.addr.id != endpoint.id())
-                            .map(|invite| {
-                                lookup.add_endpoint_info(invite.addr.clone());
-                                invite.addr.id
-                            })
-                            .collect();
+                        members.clear();
+                        neighbours.clear();
+                        parcels.clear();
+                        know(&mut members, &world, invites);
+                        let bootstrap: Vec<EndpointId> = members.keys().copied().collect();
+                        called = Instant::now();
                         let id = topic(&world);
                         match gossip.subscribe(id, bootstrap).await {
                             Ok(subscription) => {
@@ -283,11 +344,23 @@ async fn run(
                             }
                         }
                     }
-                    Request::Broadcast(body) => {
-                        if let Some((_, id, sender)) = &room {
-                            let sealed = seal(&key, *id, body);
+                    Request::Know(invites) => {
+                        if let Some((world, ..)) = &room {
+                            know(&mut members, world, invites);
+                        }
+                    }
+                    Request::Broadcast(_) | Request::Village(..) => {
+                        let Some((_, id, sender)) = &room else { continue };
+                        let bodies = match request {
+                            Request::Broadcast(body) => vec![body],
+                            Request::Village(life, village) => peers::pack(numbers.next(), life, &village),
+                            _ => Vec::new(),
+                        };
+                        for body in bodies {
+                            let sealed = seal(&key, *id, numbers.next(), &body);
                             if let Err(error) = sender.broadcast(sealed.into()).await {
                                 let _ = notify.send(Notice::Error(format!("Could not send: {error}")));
+                                break;
                             }
                         }
                     }
@@ -295,6 +368,12 @@ async fn run(
                         room = None;
                         receiver = None;
                         neighbours.clear();
+                        members.clear();
+                    }
+                    Request::Quit(done) => {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        let _ = done.send(());
+                        break;
                     }
                 }
             }
@@ -308,9 +387,15 @@ async fn run(
                     Some(Ok(Event::Received(message))) => {
                         if let Some((_, id, _)) = &room
                             && let Some((from, body)) = open(*id, &message.content)
-                            && from != endpoint.id()
+                            && from != me
                         {
-                            let _ = notify.send(Notice::Message { from: from.to_string(), body });
+                            if !Parcel::is_piece(body) {
+                                let _ = notify.send(Notice::Message { from: from.to_string(), body: body.to_vec() });
+                            } else if (parcels.len() < MEMBERS || parcels.contains_key(&from))
+                                && let Some((life, snapshot)) = parcels.entry(from).or_default().add(body)
+                            {
+                                let _ = notify.send(Notice::Village { from: from.to_string(), life, snapshot });
+                            }
                         }
                     }
                     Some(Ok(Event::NeighborUp(id))) => {
@@ -329,7 +414,15 @@ async fn run(
                 }
             }
             _ = addresses.tick() => {
-                if let Some((world, _, _)) = &room {
+                if let Some((world, _, sender)) = &room {
+                    if called.elapsed() >= REDIAL && neighbours.len() < ENOUGH {
+                        called = Instant::now();
+                        let missing: Vec<EndpointId> =
+                            members.keys().filter(|id| !neighbours.contains_key(*id)).copied().collect();
+                        if !missing.is_empty() && let Err(error) = sender.join_peers(missing).await {
+                            let _ = notify.send(Notice::Error(format!("Could not call the others: {error}")));
+                        }
+                    }
                     let invite = Invite { world: world.clone(), addr: endpoint.addr() }.encode();
                     if announced.as_ref() != Some(&invite) {
                         let _ = notify.send(Notice::Invite(invite.clone()));
@@ -352,6 +445,11 @@ async fn run(
     }
     let _ = router.shutdown().await;
     Ok(())
+}
+
+/// Who the player is on the network: the public half of their key.
+pub(crate) fn own_id() -> String {
+    load_key().public().to_string()
 }
 
 /// The player's network key, kept beside the other settings so friends' invites keep working.
@@ -413,18 +511,20 @@ mod tests {
     #[test]
     fn messages_are_signed_for_their_room() {
         let key = SecretKey::generate();
-        let sealed = seal(&key, topic("Gent"), b"hello".to_vec());
-        assert_eq!(
-            open(topic("Gent"), &sealed),
-            Some((key.public(), b"hello".to_vec()))
-        );
+        let mut numbers = Numbers(0);
+        let (first, second) = (numbers.next(), numbers.next());
+        assert!(second > first);
+        let sealed = seal(&key, topic("Gent"), first, b"hello");
+        assert_eq!(open(topic("Gent"), &sealed), Some((key.public(), &b"hello"[..])));
         assert_eq!(open(topic("Brugge"), &sealed), None);
-        let mut forged: Envelope = serde_json::from_slice(&sealed).unwrap();
-        forged.body = b"give me your gold".to_vec();
-        assert_eq!(
-            open(topic("Gent"), &serde_json::to_vec(&forged).unwrap()),
-            None
-        );
+        assert_ne!(sealed, seal(&key, topic("Gent"), second, b"hello"), "gossip drops what it has seen before");
+        let mut forged = sealed.clone();
+        *forged.last_mut().unwrap() ^= 1;
+        assert_eq!(open(topic("Gent"), &forged), None);
+        let mut other = sealed;
+        other[..KEY].copy_from_slice(SecretKey::generate().public().as_bytes());
+        assert_eq!(open(topic("Gent"), &other), None, "nobody can speak for somebody else");
+        assert_eq!(open(topic("Gent"), &[0; 40]), None);
     }
 
     /// Two players on one machine, without relays: the host's invite brings the
@@ -450,12 +550,44 @@ mod tests {
             wait_for(&guest, |n| matches!(n, Notice::Neighbour { up: true, .. })).is_some(),
             "the guest never reached the host"
         );
-        guest.send(Request::Broadcast(b"hail".to_vec()));
-        let Some(Notice::Message { body, .. }) =
-            wait_for(&host, |n| matches!(n, Notice::Message { .. }))
+        for _ in 0..2 {
+            // (the same words twice arrive twice)
+            guest.send(Request::Broadcast(b"hail".to_vec()));
+            let Some(Notice::Message { body, .. }) =
+                wait_for(&host, |n| matches!(n, Notice::Message { .. }))
+            else {
+                panic!("the host never heard the guest");
+            };
+            assert_eq!(body, b"hail");
+        }
+        let village = peers::noise(200_000);
+        host.send(Request::Village(7, village.clone()));
+        let Some(Notice::Village { life: 7, snapshot, .. }) = wait_for(&guest, |n| matches!(n, Notice::Village { .. }))
         else {
-            panic!("the host never heard the guest");
+            panic!("the village never came");
         };
-        assert_eq!(body, b"hail");
+        assert_eq!(snapshot, village);
+    }
+
+    /// Whoever comes back finds the others with what they knew before, whichever of the two left.
+    #[test]
+    fn a_member_who_comes_back_needs_no_new_invite() {
+        let (key, other) = (SecretKey::generate(), SecretKey::generate());
+        let host = start(key.clone(), Relays::None);
+        let join = |invites| Request::Join { world: "Gent".into(), invites };
+        host.send(join(Vec::new()));
+        let Some(Notice::Invite(hosts)) = wait_for(&host, |n| matches!(n, Notice::Invite(_))) else { panic!() };
+        let guest = start(other.clone(), Relays::None);
+        guest.send(join(vec![Invite::decode(&hosts).unwrap()]));
+        let Some(Notice::Invite(guests)) = wait_for(&guest, |n| matches!(n, Notice::Invite(_))) else { panic!() };
+        assert!(wait_for(&host, |n| matches!(n, Notice::Neighbour { up: true, .. })).is_some());
+        host.send(Request::Know(vec![Invite::decode(&guests).unwrap()]));
+        // The host closes the game, and comes back while the guest is still there.
+        drop(host);
+        let host = start(key, Relays::None);
+        host.send(join(vec![Invite::decode(&guests).unwrap()]));
+        assert!(wait_for(&host, |n| matches!(n, Notice::Neighbour { up: true, .. })).is_some());
+        host.send(Request::Broadcast(b"back".to_vec()));
+        assert!(wait_for(&guest, |n| matches!(n, Notice::Message { body, .. } if body == b"back")).is_some());
     }
 }

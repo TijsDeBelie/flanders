@@ -103,11 +103,32 @@ fn prepare(
     });
 }
 
-fn scan_lamps(world: &game_core::World, scene: &WorldScene, eye: Vec3) -> Vec<Flame> {
+/// How far from the camera lamps throw light.
+const LAMPS_SEEN: f32 = 150.0;
+
+fn scan_lamps(
+    session: &Session,
+    scene: &WorldScene,
+    lanterns: &crate::roadside::Roadside,
+    eye: Vec3,
+) -> Vec<Flame> {
     let ground = scene.ground();
     let origin = ground.origin();
-    let mut sources = Vec::new();
-    for b in world.buildings_flat().chunks_exact(10) {
+    // a lantern draws its own light: only what it throws on the street is added here
+    let mut sources: Vec<Flame> = lanterns
+        .all_lanterns()
+        .filter(|at| eye.distance_squared(**at) < LAMPS_SEEN.powi(2))
+        .map(|&at| Flame {
+            at,
+            power: 900.0,
+            range: 11.0,
+            window: true,
+        })
+        .collect();
+    let near = |of: fn(&game_core::World) -> Vec<f32>| {
+        session.rows_near(eye.xz() + origin, LAMPS_SEEN, of)
+    };
+    for b in near(game_core::World::buildings_flat).chunks_exact(10) {
         let kind = b[0] as u8;
         let occupied = b[8] + b[9] > 0.0;
         let at = Vec2::new(b[2], b[3]) - origin;
@@ -126,11 +147,11 @@ fn scan_lamps(world: &game_core::World, scene: &WorldScene, eye: Vec3) -> Vec<Fl
         } else {
             game_core::footprint_of(kind, b[1] as u8) * 0.73
         };
-        let Some(y) = ground.height(at) else {
+        let Some(y) = ground.height_afar(at) else {
             continue;
         };
         let centre = Vec3::new(at.x, y + height, at.y) + face * offset;
-        if eye.distance_squared(centre) < 150.0_f32.powi(2) {
+        if eye.distance_squared(centre) < LAMPS_SEEN.powi(2) {
             sources.push(Flame {
                 at: centre,
                 power: lumens,
@@ -140,7 +161,7 @@ fn scan_lamps(world: &game_core::World, scene: &WorldScene, eye: Vec3) -> Vec<Fl
         }
     }
     let mut camps = Vec::new();
-    for unit in world.battle_units_flat().chunks_exact(14) {
+    for unit in near(game_core::World::battle_units_flat).chunks_exact(14) {
         if unit[0] != 1.0 || unit[6] == 0.0 {
             continue;
         }
@@ -151,7 +172,7 @@ fn scan_lamps(world: &game_core::World, scene: &WorldScene, eye: Vec3) -> Vec<Fl
         {
             continue;
         }
-        if let Some(y) = ground.height(point) {
+        if let Some(y) = ground.height_afar(point) {
             let at = Vec3::new(point.x, y + 0.48, point.y);
             camps.push(point);
             sources.push(Flame {
@@ -183,6 +204,7 @@ fn lamps(
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
     time: Res<crate::simclock::SimClock>,
+    roadside: Res<crate::roadside::Roadside>,
     eye: Option<Single<&GlobalTransform, With<Camera3d>>>,
     mut lamps: Query<(
         Entity,
@@ -210,7 +232,7 @@ fn lamps(
     let now = time.elapsed_secs();
     if count > 0 && night > 0.025 && (now > *scan || quality.is_changed()) {
         *scan = now + 0.45;
-        *sources = scan_lamps(session.world(), &scene, eye.translation());
+        *sources = scan_lamps(&session, &scene, &roadside, eye.translation());
     }
     for (entity, lamp, mut light, mut transform, mut shown, texture, lit) in &mut lamps {
         let source = sources

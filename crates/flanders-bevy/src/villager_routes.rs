@@ -24,7 +24,7 @@ const KEPT: usize = 2048;
 /// Where from and where to.
 type Walk = [u32; 4];
 /// A dry way, or none.
-type Way = Option<Vec<Vec2>>;
+pub(crate) type Way = Option<Vec<Vec2>>;
 
 enum Order {
     Village(Vec<u8>),

@@ -4,17 +4,15 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use bevy::{gltf::Gltf, prelude::*};
+use bevy::prelude::*;
 use game_core::{World, footprint_of};
 use serde_json::{Value, json};
 
 use crate::{
     construction::army_menu::ArmyAction,
+    ground_tools::{self, Area, Brush, BrushKind, Stroke},
     journal::Journal,
-    scene::{
-        ModelLibrary, PendingModels, ScenePalette, TROOP_SIZE, TroopPose, WorldScene, battle_poses,
-        bridge_hit,
-    },
+    scene::{WorldScene, bridge_hit},
     storage::write_checkpoint,
 };
 
@@ -63,8 +61,20 @@ pub struct Session {
     revision: u64,
     build: Option<BuildSelection>,
     brush: Option<Brush>,
+    /// The ground tools as they were last used.
+    tools: [Brush; 3],
+    stroke: Option<Stroke>,
+    /// The height last chosen for raised or lowered ground.
+    earthwork_height: Option<i32>,
+    strokes_laid: u32,
+    ground_worked: u32,
+    refused: u32,
     wall_brush: Option<crate::walls::WallBrush>,
-    wall_undo: Vec<WallUndo>,
+    /// What each of the last strokes of the wall brush did, for Undo.
+    wall_undo: Vec<Vec<WallUndo>>,
+    /// What the stroke being drawn did (pieces), and why it left the last piece alone.
+    wall_done: usize,
+    wall_why: Option<String>,
     placement_result: Option<i32>,
     selected: Option<BuildingKey>,
     /// Buildings chosen together, the selected one first; it counts only while that one is still
@@ -87,8 +97,10 @@ pub struct Session {
     journal: Option<Journal>,
     replay_recording: Option<crate::replay_viewer::Recording>,
     replay_only: bool,
-    frame: Option<Vec<Option<TroopPose>>>,
-    units: Vec<Option<Entity>>,
+    /// The shots of the last tick, wherever they were fired.
+    loosed: Vec<f32>,
+    /// How each fight that ended lately stood at its end, with the village's tag and the tick.
+    ended: Vec<(i32, u64, Vec<f32>)>,
     projectiles: Vec<f32>,
     navigation: Option<JoinHandle<game_core::PreparedNavigation>>,
     navigation_started: bool,
@@ -97,7 +109,10 @@ pub struct Session {
     loaded_events: Vec<i32>,
     /// The computer-run neighbours of a solo game, and what they said this tick.
     campaign: Option<crate::campaign::Campaign>,
-    notes: Vec<(String, crate::news::Tone, u64)>,
+    /// The speed the player pressed last, until the room has taken note (together.rs `keep_time`).
+    asked_speed: Option<u8>,
+    /// What there is to tell: the words, their tone, the tick, and whether they answer the player.
+    notes: Vec<(String, crate::news::Tone, u64, bool)>,
     /// Armies marching to a wild place (army → the place's map position), to go in when they stop beside it.
     visits: Vec<(u32, Vec2)>,
     /// Armies marching over to join another (army → the army it joins, tries), as main.ts `joinUps`.
@@ -106,7 +121,16 @@ pub struct Session {
     rally_pick: Option<u8>,
     /// The forester whose planting zone the next click on the ground sets.
     zone_pick: Option<BuildingKey>,
+    /// Which buildings, goods and pages the village has come to know.
+    discovery: crate::discovery::Discovery,
+    /// The player wants no help from the crown until this tick.
+    no_help_until: u64,
+    /// Another village stands here now, so the chronicle starts on an empty page.
+    new_chronicle: bool,
 }
+
+/// The number of the crown's letter among the questions (`Session::question`).
+const CROWN_LETTER: u32 = u32::MAX;
 
 impl Session {
     pub fn new(mut world: World, save: Option<PathBuf>) -> Self {
@@ -118,22 +142,33 @@ impl Session {
             .map(|bytes| read_visits(&bytes, &world))
             .unwrap_or_default();
         Self {
+            discovery: crate::discovery::Discovery::new(&world, save.as_deref()),
+            no_help_until: 0,
+            new_chronicle: false,
             events: Vec::new(),
             loaded_events,
             campaign: None,
+            asked_speed: None,
             notes: Vec::new(),
             visits,
             join_ups: Vec::new(),
             rally_pick: None,
             zone_pick: None,
             kind: WorldKind::of(&world),
-            frame: Some(battle_poses(&world)),
             world,
             revision: 0,
             build: None,
             brush: None,
+            tools: Brush::TOOLS,
+            stroke: None,
+            earthwork_height: None,
+            strokes_laid: 0,
+            ground_worked: 0,
+            refused: 0,
             wall_brush: None,
             wall_undo: Vec::new(),
+            wall_done: 0,
+            wall_why: None,
             placement_result: None,
             selected: None,
             group: Vec::new(),
@@ -151,7 +186,8 @@ impl Session {
             journal: None,
             replay_recording: None,
             replay_only: false,
-            units: Vec::new(),
+            loosed: Vec::new(),
+            ended: Vec::new(),
             projectiles: Vec::new(),
             navigation: None,
             navigation_started: false,
@@ -170,7 +206,7 @@ impl Session {
             let tick = self.world.tick();
             let notes = &mut self.notes;
             campaign.step(&mut self.world, &mut |text, tone| {
-                notes.push((text, tone, tick))
+                notes.push((text, tone, tick, false))
             });
         }
         let terrain_changes = self.world.terrain_version().wrapping_sub(previous_terrain);
@@ -190,17 +226,58 @@ impl Session {
         self.check_visits();
         self.check_join_ups();
         self.revision += 1;
-        self.frame = Some(battle_poses(&self.world));
         let events = self.world.take_events();
+        self.discovery.hear(&events);
         self.events.extend(events);
+        if self.world.tick().is_multiple_of(crate::discovery::EVERY) {
+            self.discover();
+        }
         let shots = self.world.take_shots();
         let available = (crate::projectiles::CAPACITY * 7)
             .saturating_sub(self.projectiles.len())
             .min(shots.len());
         self.projectiles.extend_from_slice(&shots[..available]);
-        self.world.take_last_battle_frame();
+        self.loosed = shots;
+        let tick = self.world.tick();
+        self.ended.retain(|&(_, at, _)| at + 40 > tick);
+        let mine = self.my_tag();
+        let mut close = |tag, world: &mut World| {
+            let frame = world.take_last_battle_frame();
+            if !frame.is_empty() {
+                self.ended.push((tag, world.tick(), frame));
+            }
+        };
+        close(mine, &mut self.world);
+        // what flies in the other villages and before the royal city
+        if let Some(campaign) = &mut self.campaign {
+            let rivals = campaign.rivals.iter_mut().map(|rival| (rival.tag, &mut rival.world));
+            for (tag, world) in rivals.chain([(CROWN, &mut campaign.royal.world)]) {
+                let shots = world.take_shots();
+                let room = (crate::projectiles::CAPACITY * 7).saturating_sub(self.projectiles.len());
+                self.projectiles.extend_from_slice(&shots[..room.min(shots.len())]);
+                self.loosed.extend(shots);
+                close(tag, world);
+            }
+        }
         if self.world.tick() > previous_tick && self.world.tick().is_multiple_of(AUTOSAVE_TICKS) {
             self.save();
+        }
+    }
+
+    pub(crate) fn discovery(&self) -> &crate::discovery::Discovery {
+        &self.discovery
+    }
+
+    pub(crate) fn discovery_mut(&mut self) -> &mut crate::discovery::Discovery {
+        &mut self.discovery
+    }
+
+    /// Opens what the village has come to; the tidings say so.
+    fn discover(&mut self) {
+        let in_room = self.campaign.as_ref().is_some_and(|campaign| campaign.room().is_some());
+        let new = self.discovery.look(&self.world, in_room);
+        if let Some(words) = crate::discovery::told(&new) {
+            self.report(words, crate::news::Tone::Info);
         }
     }
 
@@ -217,6 +294,21 @@ impl Session {
 
     pub(crate) fn take_projectiles(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.projectiles)
+    }
+
+    /// Every shot of the last tick, as `World::take_shots` lists them.
+    pub(crate) fn loosed(&self) -> &[f32] {
+        &self.loosed
+    }
+
+    /// How a fight that ended after the tick `since` stood at its end.
+    pub(crate) fn last_stand(&self, tag: i32, since: Option<u64>) -> Option<&[f32]> {
+        let since = since?;
+        self.ended
+            .iter()
+            .rev()
+            .find(|&&(village, tick, _)| village == tag && tick > since)
+            .map(|(.., frame)| &frame[..])
     }
 
     fn install_navigation(&mut self) {
@@ -269,7 +361,6 @@ impl Session {
         world.take_terrain_box();
         world.take_events();
         self.world = world;
-        self.frame = Some(battle_poses(&self.world));
         self.projectiles.clear();
         self.revision += 1;
         if redraw_ground {
@@ -554,12 +645,15 @@ impl Session {
             }
         };
         self.revision += 1;
-        self.frame = Some(battle_poses(&self.world));
         (result, formed)
     }
 
-    /// The computer neighbours, for the Neighbours panel: name, road length, buildings, people and standing.
-    /// The computer-run neighbours of a solo game (none in a shared world).
+    /// How many villages of computer lords have fallen in this game.
+    pub(crate) fn neighbours_fallen(&self) -> u32 {
+        self.campaign.as_ref().map_or(0, crate::campaign::Campaign::fallen)
+    }
+
+    /// The other villages of this world: of computer lords in a game alone, of the other players in a room.
     pub(crate) fn rivals(&self) -> &[crate::campaign::Rival] {
         self.campaign.as_ref().map_or(&[], |c| c.rivals.as_slice())
     }
@@ -568,21 +662,95 @@ impl Session {
         self.campaign.as_ref().map(|campaign| &campaign.royal.world)
     }
 
-    pub(crate) fn inspect_neighbour(&self, index: usize) -> Result<String, String> {
-        let rival = self.rivals().get(index).ok_or("Choose a neighbour first.")?;
-        crate::replay_viewer::open_village(&rival.world, rival.name)?;
-        Ok(format!("Opened a view of {}'s village.", rival.name))
-    }
-
-    pub(crate) fn inspect_royal_city(&self) -> Result<String, String> {
-        let royal = self.royal_city().ok_or("The royal city is not part of this game.")?;
-        crate::replay_viewer::open_village(royal, "Royal city")?;
-        Ok("Opened a view of the royal city.".into())
-    }
-
     /// This player's tag among the villages (treaties and journeys name villages by it).
     pub(crate) fn my_tag(&self) -> i32 {
-        crate::campaign::Campaign::local_tag()
+        self.campaign.as_ref().map_or_else(crate::campaign::Campaign::local_tag, crate::campaign::Campaign::my_tag)
+    }
+
+    /// The neighbours, when this village is one of a room.
+    pub(crate) fn room(&self) -> Option<&crate::campaign::Campaign> {
+        self.campaign.as_ref().filter(|campaign| campaign.room().is_some())
+    }
+
+    /// Does something with the players of the room; what it tells goes to the player as news.
+    pub(crate) fn in_room<T>(
+        &mut self,
+        act: impl FnOnce(&mut crate::campaign::Campaign, &mut World, crate::campaign::Say) -> T,
+    ) -> Option<T> {
+        let campaign = self.campaign.as_mut().filter(|campaign| campaign.room().is_some())?;
+        let tick = self.world.tick();
+        let told = self.notes.len();
+        let notes = &mut self.notes;
+        let result = act(campaign, &mut self.world, &mut |text, tone| notes.push((text, tone, tick, false)));
+        if self.notes.len() != told {
+            self.revision += 1;
+        }
+        Some(result)
+    }
+
+    /// Something of the world changed from outside: what shows it looks again.
+    pub(crate) fn touch(&mut self) {
+        self.revision += 1;
+    }
+
+    /// The letters for the other players, `all` of them or only those with news.
+    pub(crate) fn letters(&mut self, all: bool) -> Vec<(String, crate::peers::Letter)> {
+        self.campaign.as_mut().map(|campaign| campaign.letters(all)).unwrap_or_default()
+    }
+
+    /// What another player asks: a number, a title and the question.
+    pub(crate) fn question(&self) -> Option<(u32, String, String)> {
+        self.room().and_then(|room| room.question()).or_else(|| {
+            let goods = self.crown_help()?;
+            let body = format!(
+                "Your stores are running low, and the crown does not let a new village go under. It offers {goods}, and asks nothing for it."
+            );
+            Some((CROWN_LETTER, "The benevolence of the crown".into(), body))
+        })
+    }
+
+    /// What the crown would send for nothing: a village on its first day that runs out of something.
+    pub(crate) fn crown_help(&self) -> Option<String> {
+        if !self.is_village() || self.is_replay() || !self.discovery.may_be_helped() || self.world.tick() < self.no_help_until {
+            return None;
+        }
+        Some(goods_in_words(&self.world.crown_help_due())).filter(|words| !words.is_empty())
+    }
+
+    /// Takes the crown's gift, or lets it wait.
+    pub(crate) fn answer_crown(&mut self, yes: bool) {
+        if !yes {
+            self.no_help_until = self.world.tick() + game_core::DAY / 6;
+            return;
+        }
+        let goods = goods_in_words(&self.world.crown_help());
+        if goods.is_empty() {
+            return;
+        }
+        self.discovery.helped();
+        self.revision += 1;
+        self.record(json!({"op":"crown","kind":7}));
+        self.tell(format!("A cart of the crown brought {goods}."), crate::news::Tone::Good);
+    }
+
+    /// How many hours of the village's day whoever asks still waits for the answer.
+    pub(crate) fn question_waits(&self) -> u64 {
+        // (the crown's help is for the first day)
+        let until = self.room().and_then(|room| room.question_until()).unwrap_or(game_core::DAY);
+        (until.saturating_sub(self.world.tick()) * 24).div_ceil(game_core::DAY)
+    }
+
+    pub(crate) fn answer(&mut self, number: u32, yes: bool) {
+        if number == CROWN_LETTER {
+            return self.answer_crown(yes);
+        }
+        self.in_room(|room, village, say| room.answer(village, number, yes, say));
+        self.revision += 1;
+    }
+
+    /// Whether another player's soldiers are fighting here.
+    pub(crate) fn clash(&self) -> bool {
+        self.room().is_some_and(|room| room.clash(&self.world))
     }
 
     /// The names of the other cities of this world.
@@ -676,7 +844,6 @@ impl Session {
         };
         let result = campaign.royal.march(&mut self.world, army, confirmed);
         self.revision += 1;
-        self.frame = Some(battle_poses(&self.world));
         result
     }
 
@@ -693,7 +860,7 @@ impl Session {
         let result = campaign
             .royal
             .choose(&mut self.world, outcome, &mut |text, tone| {
-                notes.push((text, tone, tick))
+                notes.push((text, tone, tick, false))
             });
         self.revision += 1;
         result
@@ -707,10 +874,12 @@ impl Session {
     }
 
     /// Marches a field army on a computer neighbour you are at war with.
-    pub(crate) fn attack_neighbour(
+    /// Marches the armies on a neighbour we are at war with, or (`help`) to an ally.
+    pub(crate) fn march_on_neighbour(
         &mut self,
-        army: Option<u32>,
+        armies: &[u32],
         index: usize,
+        help: bool,
     ) -> Result<String, String> {
         self.install_navigation();
         let Some(campaign) = &mut self.campaign else {
@@ -719,18 +888,59 @@ impl Session {
         if index >= campaign.rivals.len() {
             return Err("Choose a neighbour first.".into());
         }
-        let Some(army) = army.filter(|id| {
-            self.world
-                .det_flat()
-                .chunks_exact(17)
-                .zip(self.world.det_ally_flat())
-                .any(|(a, ally)| ally == 0 && a[0] as u32 == *id)
-        }) else {
-            return Err("Form and select an army in the Military pane first.".into());
-        };
-        let result = campaign.attack(&mut self.world, army, index);
+        let ours: Vec<u32> = self
+            .world
+            .det_flat()
+            .chunks_exact(17)
+            .zip(self.world.det_ally_flat())
+            .filter_map(|(army, ally)| (ally == 0).then_some(army[0] as u32))
+            .collect();
+        let mut result =
+            Err("Form and select an army in the Military pane first.".to_string());
+        let mut sent = 0;
+        for &army in armies.iter().filter(|army| ours.contains(army)) {
+            let order = if help {
+                campaign.assist(&mut self.world, army, index)
+            } else {
+                campaign.attack(&mut self.world, army, index)
+            };
+            sent += usize::from(order.is_ok());
+            if order.is_ok() || result.is_err() {
+                result = order;
+            }
+        }
+        if sent > 1 {
+            let name = campaign.rivals[index].name;
+            result = Ok(if help {
+                format!("{sent} armies set out to help {name}.")
+            } else {
+                format!("{sent} armies set out for {name}. They attack when they arrive.")
+            });
+        }
         self.revision += 1;
-        self.frame = Some(battle_poses(&self.world));
+        result
+    }
+
+    pub(crate) fn is_ally(&self, index: usize) -> bool {
+        self.campaign.as_ref().is_some_and(|campaign| {
+            index < campaign.rivals.len() && campaign.is_ally(&self.world, index)
+        })
+    }
+
+    /// Sends an ally's soldiers home, or (`ours`) calls ours home from the ally.
+    pub(crate) fn part_with_guests(&mut self, index: usize, ours: bool) -> Result<String, String> {
+        let Some(campaign) = &mut self.campaign else {
+            return Err("There are no neighbours in this game.".into());
+        };
+        if index >= campaign.rivals.len() {
+            return Err("Choose a neighbour first.".into());
+        }
+        let result = if ours {
+            campaign.recall_aid(&mut self.world, index)
+        } else {
+            campaign.send_guests_home(&mut self.world, index)
+        };
+        self.revision += 1;
         result
     }
 
@@ -747,7 +957,12 @@ impl Session {
         self.running = multiplier > 0;
         if self.running {
             clock.set_timestep_hz(TICKS_PER_SECOND * f64::from(multiplier));
+            self.asked_speed = Some(multiplier);
         }
+    }
+
+    pub(crate) fn take_asked_speed(&mut self) -> Option<u8> {
+        self.asked_speed.take()
     }
 
     pub(crate) fn is_village(&self) -> bool {
@@ -845,9 +1060,14 @@ impl Session {
         self.revision += 1;
     }
 
-    /// A line for the toasts and the chronicle.
+    /// The answer to something the player just did: a slip on the screen, and a line in the chronicle.
     pub(crate) fn tell(&mut self, text: String, tone: crate::news::Tone) {
-        self.notes.push((text, tone, self.world.tick()));
+        self.notes.push((text, tone, self.world.tick(), true));
+    }
+
+    /// Something that happened by itself: it waits behind the bell.
+    pub(crate) fn report(&mut self, text: String, tone: crate::news::Tone) {
+        self.notes.push((text, tone, self.world.tick(), false));
     }
 
     /// Why the village cannot start again now (restart.ts `restartBlocker`), if it cannot.
@@ -908,16 +1128,22 @@ impl Session {
             crate::storage::replace_snapshot(&path, &self.world.snapshot()).map_err(|error| {
                 format!("The old village could not be kept ({error}), so nothing was changed.")
             })?;
+            self.discovery.copy_beside(&path);
         }
         if self.journal.take().is_some() {
             warn!("Stopped recording native orders: the village started again");
         }
         self.world.restart();
+        self.discovery.begin_again(&self.world, None);
+        self.no_help_until = 0;
+        // (the end of the old village had stopped the time)
+        self.running = true;
         self.after_replacing_village();
         self.notes.push((
             "Your village was pulled down. A new one begins on the same ground.".into(),
             crate::news::Tone::Good,
             0,
+            true,
         ));
         Ok(())
     }
@@ -938,12 +1164,15 @@ impl Session {
             warn!("Stopped recording native orders: the old village was brought back");
         }
         self.world = world;
+        self.discovery.begin_again(&self.world, Some(&path));
+        let _ = std::fs::remove_file(crate::discovery::path_beside(&path));
         let _ = std::fs::remove_file(&path);
         self.after_replacing_village();
         self.notes.push((
             "Your old village is back.".into(),
             crate::news::Tone::Good,
             self.world.tick(),
+            true,
         ));
         Ok(())
     }
@@ -957,8 +1186,10 @@ impl Session {
         self.place = None;
         self.projectiles.clear();
         self.events.clear();
-        self.frame = Some(battle_poses(&self.world));
+        self.notes.clear();
+        self.new_chronicle = true;
         self.ground_changed_everywhere();
+        self.in_room(|room, village, _| room.new_life(village));
         self.revision += 1;
         self.save();
     }
@@ -989,6 +1220,7 @@ impl Session {
             path.clone(),
             crate::storage::previous_checkpoint(&path),
             crate::campaign::rivals_path(&path),
+            crate::discovery::path_beside(&path),
         ] {
             if file.exists() {
                 std::fs::rename(&file, archive(&file))
@@ -1000,6 +1232,7 @@ impl Session {
 
     /// Where a village founded on the title screen is kept from now on.
     pub(crate) fn keep_at(&mut self, path: PathBuf) {
+        self.discovery.keep_at(&path);
         self.save = Some(path);
     }
 
@@ -1170,14 +1403,14 @@ impl Session {
             if a.distance(b) <= MERGE_REACH {
                 if self.world.det_merge(to, id) {
                     self.record(json!({"op":"merge","idx":to,"kind":id}));
-                    self.tell(
+                    self.report(
                         format!("Army {id} joined army {to}."),
                         crate::news::Tone::Good,
                     );
                 }
             } else if matches!(state, 0 | 5 | 10) {
                 if tries >= 2 || !matches!(theirs, 0 | 10) {
-                    self.tell(
+                    self.report(
                         format!("Army {id} could not catch up with army {to}."),
                         crate::news::Tone::Info,
                     );
@@ -1263,9 +1496,8 @@ impl Session {
         if code >= 0 {
             self.record(json!({"op":"visit","idx":id}));
             self.revision += 1;
-            self.frame = Some(battle_poses(&self.world));
-        }
-        self.notes.push((text.into(), tone, self.world.tick()));
+            }
+        self.report(text.into(), tone);
     }
 
     fn record(&mut self, order: Value) {
@@ -1278,10 +1510,12 @@ impl Session {
     }
 
     pub(crate) fn choose_building(&mut self, kind: u8) {
+        self.discovery.learn(kind);
+        self.discovery.seen(kind);
         self.build = Some(BuildSelection {
             kind,
             rotation: 0,
-            height: None,
+            height: self.earthwork_height.filter(|_| crate::placement::is_earthwork(kind)),
         });
         self.zone_pick = None;
         self.brush = None;
@@ -1291,6 +1525,17 @@ impl Session {
         self.ruin = None;
         self.place = None;
         self.building_notice = "";
+    }
+
+    /// Takes a building in hand by its number key, if it is open; says what it waits for if not.
+    pub(crate) fn choose_known(&mut self, kind: u8) {
+        use crate::discovery::{Facts, missing, name_of, step_of};
+        if self.discovery.knows(kind) {
+            self.choose_building(kind);
+        } else if let Some(step) = step_of(kind) {
+            let why = missing(step, &Facts::of(&self.world));
+            self.tell(format!("{} is not open yet. {why}.", name_of(kind)), crate::news::Tone::Info);
+        }
     }
 
     pub(crate) fn wall_brush(&self) -> Option<crate::walls::WallBrush> {
@@ -1594,6 +1839,35 @@ impl Session {
         true
     }
 
+    /// A stroke of the wall brush begins.
+    fn begin_wall_stroke(&mut self) {
+        self.wall_undo.push(Vec::new());
+        self.wall_done = 0;
+        self.wall_why = None;
+    }
+
+    /// The stroke is over: says why it did nothing, when it did nothing.
+    fn end_wall_stroke(&mut self) {
+        const KEPT: usize = 20;
+        if self.wall_undo.last().is_some_and(Vec::is_empty) {
+            self.wall_undo.pop();
+        }
+        let extra = self.wall_undo.len().saturating_sub(KEPT);
+        self.wall_undo.drain(..extra);
+        let why = self.wall_why.take();
+        if self.wall_done > 0 {
+            self.ground_worked += 1;
+        } else if let (Some(why), Some(brush)) = (why, self.wall_brush) {
+            let name = crate::walls::BRUSHES
+                .iter()
+                .find(|entry| entry.0 == brush)
+                .map_or("Brush", |entry| entry.1);
+            self.refused += 1;
+            self.tell(format!("{name}: {why}."), crate::news::Tone::Bad);
+        }
+        self.wall_done = 0;
+    }
+
     fn paint_wall_segment(&mut self, start: Vec2, end: Vec2, visited: &mut Vec<usize>, remove: bool) {
         use crate::walls::WallBrush;
         let Some(brush) = self.wall_brush else { return };
@@ -1602,80 +1876,125 @@ impl Session {
                 continue;
             }
             visited.push(piece.b);
+            if let Some(why) = crate::wall_hover::refusal(&self.world, brush, piece, remove) {
+                self.wall_why = Some(why);
+                continue;
+            }
             let index = piece.b as u32;
             let (order, change) = match brush {
-                WallBrush::Stone if !remove => {
+                WallBrush::Stone => {
                     for _ in piece.tier..2 {
-                        if !self.upgrade_wall_piece(index) { break }
+                        if !self.upgrade_wall_piece(index) {
+                            self.wall_why = Some("cannot be upgraded now".into());
+                            break;
+                        }
+                        self.wall_done += 1;
                     }
                     continue;
                 }
-                WallBrush::Option(bit) if piece.kind == 2 => {
+                WallBrush::Option(bit) => {
                     let on = !remove;
-                    if (piece.options & (1 << bit) != 0) == on || self.world.set_option(index, bit, on) != 0 {
+                    let code = self.world.set_option(index, bit, on);
+                    if code != 0 {
+                        self.wall_why = crate::wall_hover::blocker_words(code).map(Into::into);
                         continue;
                     }
                     (json!({"op":"option","idx":index,"kind":bit,"x":u8::from(on)}), WallChange::Option(bit, !on))
                 }
-                WallBrush::Crossbowman if piece.kind == 2 && piece.tier >= 2 => {
+                WallBrush::Crossbowman => {
                     let current = self.world.garrison_flat().get(piece.b).copied().unwrap_or(0);
                     let want = if remove { current.saturating_sub(1) } else { current + 1 };
-                    if want == current || self.world.garrison_set(index, want) != 0 {
+                    let code = self.world.garrison_set(index, want);
+                    if code != 0 {
+                        self.wall_why = Some(
+                            match code {
+                                -2 => "there are no more archers in the barracks: train some first",
+                                -3 => "this piece of wall has no room for more crossbowmen",
+                                -4 => "not during a battle",
+                                -6 => "not enough iron and tools to arm them with crossbows",
+                                _ => "cannot do that now",
+                            }
+                            .into(),
+                        );
                         continue;
                     }
                     (json!({"op":"garrison","idx":index,"kind":want}), WallChange::Garrison(current, want))
                 }
-                _ => continue,
             };
             let key = BuildingKey { kind: piece.kind, at: Vec2::new(piece.x, piece.y) };
             let birth = self.world.birth_flat()[piece.b];
-            self.wall_undo.push(WallUndo { key, birth, change });
+            if self.wall_undo.is_empty() {
+                self.wall_undo.push(Vec::new());
+            }
+            if let Some(stroke) = self.wall_undo.last_mut() {
+                stroke.push(WallUndo { key, birth, change });
+            }
+            self.wall_done += 1;
             self.record(order);
             self.revision += 1;
         }
     }
 
+    /// Takes the last stroke back: what it added comes off, the crossbowmen it posted go back to
+    /// the barracks, and those it took down go back up. A wall raised to stone stays stone.
     pub(crate) fn undo_wall_stroke(&mut self) {
-        let changes = std::mem::take(&mut self.wall_undo);
+        use crate::news::Tone;
+        let Some(changes) = std::iter::from_fn(|| self.wall_undo.pop()).find(|stroke| !stroke.is_empty())
+        else {
+            self.refused += 1;
+            self.tell("Nothing to undo (raising to stone cannot be undone).".into(), Tone::Info);
+            return;
+        };
         let buildings = self.world.buildings_flat();
         let births = self.world.birth_flat();
+        let (mut done, mut why) = (0, "");
         for undo in changes.into_iter().rev() {
             let Some(index) = buildings.chunks_exact(10).zip(&births)
                 .position(|(row, birth)| BuildingKey::of(row) == undo.key && *birth == undo.birth)
-            else { continue };
+            else {
+                why = "a piece is gone";
+                continue;
+            };
             let index = index as u32;
             let order = match undo.change {
                 WallChange::Option(bit, on) => {
-                    if self.world.set_option(index, bit, on) != 0 { continue }
+                    if self.world.set_option(index, bit, on) != 0 {
+                        why = "not enough resources";
+                        continue;
+                    }
                     json!({"op":"option","idx":index,"kind":bit,"x":u8::from(on)})
                 }
                 WallChange::Garrison(before, after) => {
                     if self.world.garrison_flat().get(index as usize) != Some(&after)
                         || self.world.garrison_set(index, before) != 0
-                    { continue }
+                    {
+                        why = "the crossbowmen have moved since";
+                        continue;
+                    }
                     json!({"op":"garrison","idx":index,"kind":before})
                 }
             };
+            done += 1;
             self.record(order);
             self.revision += 1;
         }
+        if done > 0 {
+            let pieces = if done == 1 { "piece" } else { "pieces" };
+            let rest = if why.is_empty() { String::new() } else { format!(" (not all: {why})") };
+            self.ground_worked += 1;
+            self.tell(format!("Undone on {done} {pieces}{rest}."), Tone::Info);
+        } else {
+            self.refused += 1;
+            self.tell(format!("Could not undo: {why}."), Tone::Bad);
+        }
     }
 
-    pub(crate) fn choose_paint(&mut self, kind: u8) {
-        self.choose_brush(BrushKind::Paint(kind), 8);
-    }
-
-    pub(crate) fn choose_planting(&mut self) {
-        self.choose_brush(BrushKind::Plant, 4);
-    }
-
-    pub(crate) fn choose_levelling(&mut self) {
-        self.choose_brush(BrushKind::Level { height: None }, 6);
-    }
-
-    fn choose_brush(&mut self, kind: BrushKind, radius: i32) {
+    /// Takes a ground tool in hand (its place in `Brush::TOOLS`), as it was last used.
+    pub(crate) fn choose_ground_tool(&mut self, tool: usize) {
+        self.end_stroke(None);
         self.wall_brush = None;
-        self.brush = Some(Brush { kind, radius });
+        self.brush = Some(self.tools[tool]);
+        self.zone_pick = None;
         self.build = None;
         self.selected = None;
         self.ruin = None;
@@ -1701,31 +2020,112 @@ impl Session {
         ))
     }
 
-    /// The chosen height of the earthwork in hand (None: Auto).
-    pub(crate) fn earthwork_height(&self) -> Option<i32> {
-        self.build.and_then(|build| build.height)
+    /// The ground tool in hand, with its settings.
+    pub(crate) fn brush(&self) -> Option<Brush> {
+        self.brush
     }
 
-    /// What the ground tool in hand would do at `at` (main.ts `levelHover`), and whether it can.
-    pub(crate) fn brush_note(&self, at: Vec2) -> Option<(String, bool)> {
+    /// Changes the settings of the ground tool in hand; they are kept for the next time.
+    pub(crate) fn set_brush(&mut self, brush: Brush) {
+        self.end_stroke(None);
+        self.tools[brush.tool()] = brush;
+        self.brush = Some(brush);
+        self.placement_result = None;
+    }
+
+    /// The target height of the tool in hand, if it has one (inside: None for Auto).
+    pub(crate) fn height_in_hand(&self) -> Option<Option<i32>> {
+        if let Some(Brush { kind: BrushKind::Level { height }, .. }) = self.brush {
+            return Some(height);
+        }
+        self.build
+            .filter(|build| crate::placement::is_earthwork(build.kind))
+            .map(|build| build.height)
+    }
+
+    pub(crate) fn set_height(&mut self, height: Option<i32>) {
+        if let Some(brush) = self.brush
+            && matches!(brush.kind, BrushKind::Level { .. })
+        {
+            self.set_brush(Brush { kind: BrushKind::Level { height }, ..brush });
+        } else if let Some(build) = self.build.as_mut()
+            && crate::placement::is_earthwork(build.kind)
+        {
+            build.height = height;
+            self.earthwork_height = height;
+        }
+    }
+
+    /// Half a unit higher or lower; from Auto it starts at the height of the hall's ground.
+    pub(crate) fn step_height(&mut self, by: i32) {
+        let Some(height) = self.height_in_hand() else { return };
+        let hall = self.world.height_at(self.world.origin_x() as f32, self.world.origin_y() as f32);
+        self.set_height(Some(ground_tools::stepped(height, by, hall)));
+    }
+
+    /// What the ground tool in hand shows at `at` (painttool.ts `hover`, main.ts `levelHover`).
+    pub(crate) fn brush_view(&self, at: Vec2) -> Option<ground_tools::BrushView> {
+        use crate::ghost::{BAD_RING, OK_RING};
+        use ground_tools::BrushView;
         let brush = self.brush?;
         let cell = (at + 0.5).floor().as_ivec2();
+        let radius = brush.radius;
         Some(match brush.kind {
-            BrushKind::Paint(_) => (
-                format!("{} wide · click or drag to paint · [ ] changes the size", brush.radius),
-                true,
-            ),
-            BrushKind::Plant => (
-                format!(
-                    "Plant trees, {} wide · 1 wood a tree, grown in a day and a half · [ ] changes the size",
-                    brush.radius
-                ),
-                true,
-            ),
+            BrushKind::Paint(kind) if brush.area => {
+                let name = brush.name();
+                let Some(stroke) = &self.stroke else {
+                    let words =
+                        format!("{name}: press and drag from one corner of the area to the other");
+                    return Some(BrushView { words, ..default() });
+                };
+                let area = Area::between(stroke.start, at, stroke.across);
+                let code = if area.is_wide_enough() {
+                    let (middle, half) = (area.middle, area.half);
+                    self.world.paint_check(
+                        i32::from(kind), middle.x, middle.y, half.x, half.y, area.turn,
+                    )
+                } else {
+                    -24
+                };
+                let size = format!("{name}, {} by {}", area.half.x * 2, area.half.y * 2);
+                let words = match code {
+                    0 => format!("{size} · let go to paint it"),
+                    _ if !area.is_wide_enough() => {
+                        format!("{name}: drag to the opposite corner of the area")
+                    }
+                    code => format!("{size} · {}", paint_refusal(code)),
+                };
+                BrushView { area: Some((area, code == 0)), words, ..default() }
+            }
+            BrushKind::Paint(kind) => {
+                let code = self.world.paint_check(i32::from(kind), cell.x, cell.y, radius, 0, 0);
+                let colour = match crate::paint_map::colour(kind) {
+                    _ if code != 0 => BAD_RING,
+                    Some(colour) => colour.to_linear().with_alpha(1.0).to_f32_array(),
+                    None => [1.0; 4],
+                };
+                let words = match code {
+                    0 => format!("{}, {radius} wide · drag to paint · R changes the size", brush.name()),
+                    code => paint_refusal(code).into(),
+                };
+                BrushView { ring: Some((radius as f32, colour)), words, ..default() }
+            }
+            BrushKind::Plant => {
+                let wood = self.world.stocks().first().is_some_and(|&wood| wood > 0);
+                let words = if wood {
+                    format!(
+                        "Plant trees, {radius} wide · 1 wood a tree, grown in a day and a half · R changes the size"
+                    )
+                } else {
+                    "No wood to plant with.".into()
+                };
+                let colour = if wood { OK_RING } else { BAD_RING };
+                BrushView { ring: Some((radius as f32, colour)), words, ..default() }
+            }
             BrushKind::Level { height } => {
-                let wanted = height.map_or(-1.0, |height| height as f32);
-                let code = self.world.level_check(cell.x, cell.y, brush.radius, wanted);
-                let cost: Vec<String> = World::level_cost_flat(brush.radius)
+                let wanted = ground_tools::in_units(height);
+                let code = self.world.level_check(cell.x, cell.y, radius, wanted);
+                let cost: Vec<String> = World::level_cost_flat(radius)
                     .chunks_exact(2)
                     .map(|pair| {
                         let name = crate::construction::RESOURCES
@@ -1740,11 +2140,9 @@ impl Session {
                 } else {
                     format!(" · costs {}", cost.join(", "))
                 };
-                if code != 0 {
-                    let cost = if code == -6 { cost } else { String::new() };
-                    return Some((format!("{}{cost}", refusal(255, code)), false));
-                }
-                let target = self.world.level_target(cell.x, cell.y, brush.radius, wanted);
+                // The height it would get shows even while the wood or a building stands in the way.
+                let planned = matches!(code, 0 | -6 | -26);
+                let target = self.world.level_target(cell.x, cell.y, radius, wanted);
                 let origin =
                     Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
                 // The mean of the ground inside the patch tells filling from cutting.
@@ -1754,35 +2152,193 @@ impl Session {
                             0 => 0.0,
                             k if k % 2 == 1 => 0.45,
                             _ => 0.9,
-                        } * brush.radius as f32;
+                        } * radius as f32;
                         let angle = (k as f32 - 1.0) * std::f32::consts::FRAC_PI_6;
                         let at = origin + cell.as_vec2() + Vec2::from_angle(angle) * reach;
                         self.world.height_at(at.x, at.y)
                     })
                     .sum::<f32>()
                     / 13.0;
-                let work = if (target - mean).abs() < 0.15 {
-                    "the ground is already about that height".to_string()
+                let (work, colour) = if (target - mean).abs() < 0.15 {
+                    ("the ground is already about that height".to_string(), ground_tools::EVEN)
                 } else if target > mean {
-                    format!("earth added, about {:.1} on average", target - mean)
+                    let by = target - mean;
+                    (format!("earth added, about {by:.1} on average"), ground_tools::ADDED)
                 } else {
-                    format!("earth cut away, about {:.1} on average", mean - target)
+                    let by = mean - target;
+                    (format!("earth cut away, about {by:.1} on average"), ground_tools::CUT)
                 };
-                let auto = if height.is_none() { " (Auto)" } else { "" };
-                (
-                    format!(
-                        "Level {} wide to {target:.1}{auto}: {work}{cost} · [ ] size, PgUp / PgDn height, Home Auto",
-                        brush.radius
-                    ),
-                    true,
-                )
+                let words = match code {
+                    0 => {
+                        let auto = if height.is_none() { " (Auto)" } else { "" };
+                        format!(
+                            "Level {radius} wide to {target:.1}{auto}: {work}{cost} · R changes the size"
+                        )
+                    }
+                    -6 => format!("{}{cost}", refusal(255, code)),
+                    code => refusal(255, code).into(),
+                };
+                BrushView {
+                    ring: Some((radius as f32, if code == 0 { OK_RING } else { BAD_RING })),
+                    level: planned.then_some((target, colour)),
+                    words,
+                    ..default()
+                }
             }
         })
     }
 
-    /// The radius of the ground brush in use, if any.
-    pub(crate) fn brush_radius(&self) -> Option<i32> {
-        self.brush.map(|brush| brush.radius)
+    /// Whether a stroke of a ground tool is under way: what is not needed at once waits for its end.
+    pub(crate) fn is_painting(&self) -> bool {
+        self.stroke.is_some()
+    }
+
+    /// Counts the strokes of paint, for the map that shows them.
+    pub(crate) fn strokes_laid(&self) -> u32 {
+        self.strokes_laid
+    }
+
+    /// Counts the work done on the ground and what was refused, for their sounds.
+    pub(crate) fn ground_sounds(&self) -> [u32; 2] {
+        [self.ground_worked, self.refused]
+    }
+
+    fn begin_stroke(&mut self, at: Vec2, across: Vec2) {
+        self.end_stroke(None);
+        let Some(brush) = self.brush else { return };
+        if brush.tool() == ground_tools::LEVEL {
+            self.level_at(at, brush);
+            return;
+        }
+        self.stroke = Some(Stroke::new(brush, at, across));
+        if !brush.area {
+            self.dab(at, brush);
+        }
+    }
+
+    fn drag_stroke(&mut self, at: Vec2) {
+        let (Some(brush), Some(stroke)) = (self.brush, self.stroke.as_mut()) else {
+            return;
+        };
+        if brush.area {
+            stroke.last = at;
+            return;
+        }
+        for next in ground_tools::dabs(stroke.last, at, brush.spacing()) {
+            self.dab(next, brush);
+        }
+    }
+
+    /// The button was let go at `at`; None where that is not on the ground, or without a brush.
+    fn end_stroke(&mut self, at: Option<Vec2>) {
+        use crate::news::Tone;
+        let Some(stroke) = self.stroke else { return };
+        if let Some(Brush { kind: BrushKind::Paint(kind), area: true, .. }) = self.brush {
+            let area = Area::between(stroke.start, at.unwrap_or(stroke.last), stroke.across);
+            if area.is_wide_enough() {
+                let half = area.half;
+                self.lay_paint(kind, area.middle, [half.x, half.y], area.turn);
+            } else {
+                self.tell("Drag from one corner of the area to the other.".into(), Tone::Info);
+            }
+        }
+        let Some(stroke) = self.stroke.take() else { return };
+        if stroke.changed {
+            self.revision += 1;
+            self.ground_worked += 1;
+        }
+        match (stroke.planted, stroke.refused) {
+            (planted @ 1.., _) => {
+                let s = if planted == 1 { "" } else { "s" };
+                self.tell(format!("Planted {planted} tree{s}."), Tone::Good);
+            }
+            // (a stroke that only ran over the border here and there needs no message)
+            (_, Some(code)) if !stroke.changed || code != -2 => {
+                self.refused += 1;
+                let planting = stroke.brush.kind == BrushKind::Plant;
+                let why = match planting {
+                    false => paint_refusal(code),
+                    true if self.world.stocks().first().is_none_or(|&wood| wood < 1) => {
+                        "No wood to plant with."
+                    }
+                    true => "No room to plant here: trees need free ground inside your land.",
+                };
+                self.tell(why.into(), Tone::Bad);
+            }
+            _ => {}
+        }
+    }
+
+    /// One disc of a stroke of paint or trees.
+    fn dab(&mut self, at: Vec2, brush: Brush) {
+        let cell = (at + 0.5).floor().as_ivec2();
+        let Some(stroke) = self.stroke.as_mut() else { return };
+        stroke.last = at;
+        if stroke.cell.replace(cell) == Some(cell) {
+            return;
+        }
+        match brush.kind {
+            BrushKind::Paint(kind) => self.lay_paint(kind, cell, [brush.radius, 0], 0),
+            BrushKind::Plant => {
+                let planted = self.world.plant_trees(cell.x, cell.y, brush.radius);
+                self.placement_result = Some(planted);
+                if planted >= 0 {
+                    // A planting attempt can advance the random stream without planting a tree.
+                    self.record(json!({"op":"plant","x":cell.x,"y":cell.y,"kind":brush.radius}));
+                }
+                if let Some(stroke) = self.stroke.as_mut() {
+                    stroke.changed |= planted >= 0;
+                    stroke.planted += planted.max(0);
+                    if planted <= 0 {
+                        stroke.refused = Some(planted);
+                    }
+                }
+            }
+            BrushKind::Level { .. } => {}
+        }
+    }
+
+    /// Paints a disc (`[radius, 0]`) or a turned rectangle (its half sides) as part of a stroke.
+    fn lay_paint(&mut self, kind: u8, cell: IVec2, size: [i32; 2], turn: i32) {
+        let (x, z) = (cell.x, cell.y);
+        let code = self.world.paint_ground(i32::from(kind), x, z, size[0], size[1], turn);
+        self.placement_result = Some(code);
+        if let Some(stroke) = self.stroke.as_mut() {
+            stroke.changed |= code == 0;
+            if code != 0 {
+                stroke.refused = Some(code);
+            }
+        }
+        if code != 0 {
+            return;
+        }
+        self.record(json!({"op":"paint","kind":kind,"x":x,"y":z,"units":size,"rot":turn}));
+        self.strokes_laid += 1;
+        // What the paint map shows needs no new ground; further out the ground itself is tinted.
+        let reach = Vec2::new(size[0] as f32, size[1] as f32).length();
+        if !crate::paint_map::shows(cell.as_vec2(), reach) {
+            self.mark_ground_dirty(cell.as_vec2(), Vec2::splat(reach + 3.0));
+        }
+    }
+
+    fn level_at(&mut self, at: Vec2, brush: Brush) {
+        use crate::news::Tone;
+        let BrushKind::Level { height } = brush.kind else { return };
+        let cell = (at + 0.5).floor().as_ivec2();
+        let height = ground_tools::in_units(height);
+        let code = self.world.level_ground(cell.x, cell.y, brush.radius, height);
+        self.placement_result = Some(code);
+        if code != 0 {
+            self.refused += 1;
+            self.tell(format!("{}.", refusal(255, code)), Tone::Bad);
+            return;
+        }
+        self.record(json!({"op":"level","kind":brush.radius,"x":cell.x,"y":cell.y,"h":height}));
+        self.revision += 1;
+        self.ground_worked += 1;
+        // Restoring one ditch or crater can change ground beyond the graded patch.
+        self.mark_ground_dirty(cell.as_vec2(), Vec2::splat(brush.radius as f32 + 32.0));
+        self.tell("The ground is levelled.".into(), Tone::Good);
     }
 
     pub(crate) fn selected(&self) -> Option<BuildingKey> {
@@ -1802,7 +2358,7 @@ impl Session {
     }
 
     /// The building's index and tier, if it still stands.
-    fn find_building(&self, selected: BuildingKey) -> Option<(u32, u8)> {
+    pub(crate) fn find_building(&self, selected: BuildingKey) -> Option<(u32, u8)> {
         self.world
             .buildings_flat()
             .chunks_exact(10)
@@ -1814,7 +2370,7 @@ impl Session {
     }
 
     /// The building at a spot of the ground, or the bridge under the pointer.
-    fn building_at(&self, at: Vec2, ray: Ray3d, origin: Vec2) -> Option<BuildingKey> {
+    pub(crate) fn building_at(&self, at: Vec2, ray: Ray3d, origin: Vec2) -> Option<BuildingKey> {
         let buildings = self.world.buildings_flat();
         let spans = self.world.bridge_spans_flat();
         let bridge = spans
@@ -1841,6 +2397,30 @@ impl Session {
             ordinary
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(key, _)| key)
+        })
+    }
+
+    /// Which neighbour's village has a building standing at this place on the map.
+    pub(crate) fn rival_at(&self, at: Vec2) -> Option<usize> {
+        self.rival_building_at(at).map(|(index, ..)| index)
+    }
+
+    /// The neighbour's building standing at this place: whose it is, its kind and its tier.
+    pub(crate) fn rival_building_at(&self, at: Vec2) -> Option<(usize, u8, u8)> {
+        self.rivals().iter().enumerate().find_map(|(index, rival)| {
+            // (no village reaches this far from its hall)
+            if at.distance(Vec2::from(rival.origin())) > 400.0 {
+                return None;
+            }
+            rival
+                .world
+                .buildings_flat()
+                .chunks_exact(10)
+                .find(|building| {
+                    let radius = footprint_of(building[0] as u8, building[1] as u8);
+                    at.distance_squared(Vec2::new(building[2], building[3])) <= radius * radius
+                })
+                .map(|building| (index, building[0] as u8, building[1] as u8))
         })
     }
 
@@ -2228,6 +2808,21 @@ impl Session {
 
     /// A testing tool from the settings (the browser's `cheat`): applied and, when it did
     /// something, recorded like any order. Other players never accept these.
+    /// A computer village is lost from now on, whatever is left of it. Returns where it stood.
+    pub(crate) fn give_up_neighbour(&mut self, index: usize) -> Option<(i32, i32)> {
+        let now = self.world.tick();
+        self.campaign.as_mut()?.give_up(index, now)
+    }
+
+    /// Places a building where the guide would, for a rehearsal.
+    pub(crate) fn test_build(&mut self, kind: u8) -> Result<String, String> {
+        let spot = crate::construction::tutorial::good_spot(&self.world, kind).ok_or("no place for it")?;
+        let index = self.world.place(kind, spot.x as i32, spot.y as i32, 0);
+        self.ground_changed_everywhere();
+        self.revision += 1;
+        if index >= 0 { Ok(format!("at {spot}")) } else { Err(format!("refused: {index}")) }
+    }
+
     pub(crate) fn test_cheat(&mut self, action: u8, a: i32, b: i32) -> bool {
         let terrain = self.world.terrain_version();
         let done = self.world.cheat(action, a, b);
@@ -2324,6 +2919,40 @@ impl Session {
         Some((missing, Vec2::new(flat[2], flat[3]) - origin))
     }
 
+    /// This many swordsmen and as many knights in the field, out of nothing (for a rehearsal of a room).
+    pub(crate) fn conjure_army(&mut self, count: u32) -> u32 {
+        for kind in [2, 3] {
+            self.test_cheat(2, kind, count as i32);
+        }
+        self.revision += 1;
+        self.world.det_form(&[0, 0, count, count, 0, 0])
+    }
+
+    /// Twelve soldiers in the field and the first neighbour as an ally, for a picture of what can be
+    /// asked of them. Returns the army and where that neighbour's hall stands.
+    pub(crate) fn preview_ally(&mut self) -> Option<(u32, Vec2)> {
+        self.test_cheat(2, 0, 9);
+        self.test_cheat(2, 3, 3);
+        let army = self.world.det_form(&[9, 0, 0, 3, 0, 0]);
+        let campaign = self.campaign.as_mut()?;
+        let tag = campaign.befriend(0);
+        for treaty in [0, 2] {
+            if treaty == 0 {
+                self.world.rel_add(tag, 70);
+            }
+            self.world.treaty_set(tag, treaty, 30);
+        }
+        self.revision += 1;
+        let (x, z) = campaign.rivals[0].origin();
+        Some((army, Vec2::new(x, z)))
+    }
+
+    pub(crate) fn let_pass(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            self.step();
+        }
+    }
+
     pub(crate) fn building_lineup(&mut self, origin: Vec2) -> Result<Vec2, String> {
         if !self.is_village() || self.is_replay() {
             return Err("Open a playable village to build the lineup.".into());
@@ -2339,6 +2968,17 @@ impl Session {
         self.ground_changed_everywhere();
         let flat = self.world.buildings_flat();
         Ok(Vec2::new(flat[2], flat[3]) - origin)
+    }
+
+    /// Puts up a building to be photographed (portraits.rs) and says where it stands. The
+    /// village is not recorded from then on: this is no way to play.
+    pub(crate) fn portrait(&mut self, kind: u8, tier: u8) -> Option<Vec2> {
+        self.journal = None;
+        let at = crate::showcase::portrait(&mut self.world, kind, tier);
+        self.clear_building_selection();
+        self.revision += 1;
+        self.ground_changed_everywhere();
+        at
     }
 
     pub(crate) fn model_village(&mut self, origin: Vec2) -> Result<Vec2, String> {
@@ -2692,6 +3332,9 @@ impl Session {
 
     /// What the village with this tag is called.
     pub(crate) fn name_of_tag(&self, tag: i32) -> String {
+        if tag == CROWN {
+            return "the Crown".into();
+        }
         self.rivals()
             .iter()
             .find(|rival| rival.tag == tag)
@@ -2775,12 +3418,13 @@ impl Session {
         }
     }
 
-    /// Every workplace (or every one of a kind) back to automatic staffing, or paused.
-    pub(crate) fn work_all(&mut self, kind: Option<u8>, pause: bool) {
-        let to = if pause { 0 } else { -1 };
+    /// Staffs every workplace (or every one of a kind) alike: `each` workers, as far as there are
+    /// jobs for them, none for 0, and as the village sees fit for -1.
+    pub(crate) fn work_all(&mut self, kind: Option<u8>, each: i32) {
         let staffing = self.world.staffing_flat();
         let mut changed = 0;
         for (index, row) in staffing.chunks_exact(5).enumerate() {
+            let to = each.min(row[1]);
             if row[1] <= 0 || kind.is_some_and(|kind| i32::from(kind) != row[0]) || row[2] == to {
                 continue;
             }
@@ -2792,6 +3436,13 @@ impl Session {
         if changed > 0 {
             self.building_notice = "Workers updated";
             self.revision += 1;
+            let what = if changed == 1 { "building is" } else { "buildings are" };
+            let how = match each {
+                0 => "paused".to_string(),
+                1.. => "staffed alike".to_string(),
+                _ => "staffed as the village sees fit".to_string(),
+            };
+            self.tell(format!("{changed} {what} {how}."), crate::news::Tone::Info);
         }
     }
 
@@ -2832,10 +3483,16 @@ impl Session {
     pub(crate) fn retreat_abroad(&mut self) {
         let mine = self.my_tag();
         let fallen_back = self.campaign.as_mut().is_some_and(|campaign| {
-            campaign
+            let Some(index) = campaign
                 .rivals
                 .iter_mut()
-                .any(|rival| rival.world.battle_tag() == mine && rival.world.battle_retreat(mine))
+                .position(|rival| rival.world.battle_tag() == mine && rival.world.battle_retreat(mine))
+            else {
+                return false;
+            };
+            // (that was our picture of it: in another player's village they hear the horn themselves)
+            campaign.call_off(index);
+            true
         });
         if fallen_back {
             self.revision += 1;
@@ -3023,6 +3680,7 @@ impl Session {
             crate::placement::target(&self.world, build.kind, build.rotation, at, build.height);
         if target.code != 0 {
             self.placement_result = Some(target.code);
+            self.refused += 1;
             return;
         }
         // A gate or a tower takes the place of the wall piece there.
@@ -3063,14 +3721,14 @@ impl Session {
         let placed = match height {
             Some(height) => {
                 self.world
-                    .place_earthwork(kind, cell.x, cell.y, turn, height as f32)
+                    .place_earthwork(kind, cell.x, cell.y, turn, ground_tools::in_units(Some(height)))
             }
             None => self.world.place(kind, cell.x, cell.y, turn),
         };
         if placed >= 0 {
             let mut order = json!({"op":"place","kind":kind,"x":cell.x,"y":cell.y,"rot":turn});
-            if let Some(height) = height {
-                order["h"] = json!(height);
+            if height.is_some() {
+                order["h"] = json!(ground_tools::in_units(height));
             }
             self.record(order);
             self.revision += 1;
@@ -3102,6 +3760,7 @@ impl Session {
         let made = self.world.building_count().saturating_sub(before);
         self.placement_result = Some(if made > 0 { 0 } else { code });
         if made == 0 {
+            self.refused += 1;
             self.tell(format!("{}.", refusal(37, code)), Tone::Bad);
             return;
         }
@@ -3175,13 +3834,18 @@ impl Session {
             .filter(|_| crate::placement::is_earthwork(build.kind));
         let results = self
             .world
-            .place_batch_height(&pieces, height.map_or(-1.0, |height| height as f32));
+            .place_batch_height(&pieces, ground_tools::in_units(height));
         self.placement_result = results.iter().copied().max();
+        if self.placement_result.is_some_and(|result| result < 0) {
+            self.refused += 1;
+        }
+        let (text, tone) = stroke_words(build.kind, &results);
+        self.tell(text, tone);
         if self.placement_result.is_some_and(|result| result >= 0) {
             if self.journal.is_some() {
                 let mut order = json!({"op":"batch","units":pieces});
-                if let Some(height) = height {
-                    order["h"] = json!(height);
+                if height.is_some() {
+                    order["h"] = json!(ground_tools::in_units(height));
                 }
                 self.record(order);
             }
@@ -3221,44 +3885,6 @@ impl Session {
         );
     }
 
-    fn apply_brush(&mut self, at: Vec2, brush: Brush) {
-        let x = (f64::from(at.x) + 0.5).floor() as i32;
-        let z = (f64::from(at.y) + 0.5).floor() as i32;
-        let (result, order, margin) = match brush.kind {
-            BrushKind::Plant => {
-                let result = self.world.plant_trees(x, z, brush.radius);
-                self.placement_result = Some(result);
-                if result >= 0 {
-                    // A planting attempt can advance the random stream without planting a tree.
-                    self.record(json!({"op":"plant","x":x,"y":z,"kind":brush.radius}));
-                    self.revision += 1;
-                }
-                return;
-            }
-            BrushKind::Paint(kind) => (
-                self.world
-                    .paint_ground(i32::from(kind), x, z, brush.radius, 0, 0),
-                json!({"op":"paint","kind":kind,"x":x,"y":z,"units":[brush.radius,0],"rot":0}),
-                brush.radius,
-            ),
-            BrushKind::Level { height } => {
-                let height = height.unwrap_or(-1) as f32;
-                (
-                    self.world.level_ground(x, z, brush.radius, height),
-                    json!({"op":"level","kind":brush.radius,"x":x,"y":z,"h":height}),
-                    // Restoring one ditch or crater can change ground beyond the graded patch.
-                    brush.radius + 32,
-                )
-            }
-        };
-        self.placement_result = Some(result);
-        if result == 0 {
-            self.record(order);
-            self.revision += 1;
-            self.mark_ground_dirty(Vec2::new(x as f32, z as f32), Vec2::splat(margin as f32));
-        }
-    }
-
     fn save(&mut self) {
         if let Some(journal) = &self.journal
             && let Err(error) = journal.sync()
@@ -3268,6 +3894,9 @@ impl Session {
         self.save_orders();
         if self.save.is_some() {
             self.saved_revision = Some(self.revision);
+            if let Some(campaign) = &mut self.campaign {
+                campaign.saving(self.world.tick());
+            }
             self.queued_save = Some(self.checkpoint());
             self.poll_save();
         }
@@ -3290,8 +3919,11 @@ impl Session {
     }
 
     /// Adds the two computer-run neighbours of a solo game, restored from beside the
-    /// checkpoint or grown to the village's tick.
+    /// checkpoint or grown to the village's tick. A village that was saved in a room goes back there.
     pub fn start_campaign(&mut self) {
+        if let Some(room) = self.save.as_deref().and_then(crate::save_library::room_of) {
+            return self.enter_room(&room, &crate::net::own_id());
+        }
         if !self.is_village() {
             return;
         }
@@ -3307,8 +3939,7 @@ impl Session {
         let restored = self
             .save
             .as_deref()
-            .and_then(crate::campaign::read_rivals)
-            .and_then(|bytes| campaign.restore(&bytes, tick));
+            .and_then(|save| crate::campaign::read_rivals(save).find_map(|bytes| campaign.restore(&bytes, tick)));
         if restored.is_none() && tick > 0 {
             campaign.grow_to(&self.world, tick);
         }
@@ -3334,12 +3965,34 @@ impl Session {
             ),
             crate::news::Tone::Info,
             tick,
+            false,
         ));
         self.campaign = Some(campaign);
         self.revision += 1;
     }
 
-    pub(crate) fn take_notes(&mut self) -> Vec<(String, crate::news::Tone, u64)> {
+    /// Puts the village in `room`, where the neighbours are other players. `me` is the player's id on the network.
+    pub(crate) fn enter_room(&mut self, room: &str, me: &str) {
+        if !self.is_village() {
+            return;
+        }
+        let tick = self.world.tick();
+        let mut campaign = crate::campaign::Campaign::of_room(self.world.map_seed(), &self.world, room, me);
+        let known = self
+            .save
+            .as_deref()
+            .and_then(|save| crate::campaign::read_rivals(save).find_map(|bytes| campaign.restore(&bytes, tick)))
+            .is_some();
+        info!(
+            "The room {room}: {} other villages known{}",
+            campaign.rivals.len(),
+            if known || tick == 0 { "" } else { ", nothing kept of this one" }
+        );
+        self.campaign = Some(campaign);
+        self.revision += 1;
+    }
+
+    pub(crate) fn take_notes(&mut self) -> Vec<(String, crate::news::Tone, u64, bool)> {
         std::mem::take(&mut self.notes)
     }
 
@@ -3362,7 +4015,12 @@ impl Session {
 
     fn finish_save(&mut self, job: JoinHandle<SaveResult>) {
         self.save_status = Some(match job.join() {
-            Ok((tick, Ok(()))) => SaveStatus::Saved(tick),
+            Ok((tick, Ok(()))) => {
+                if let Some(campaign) = &mut self.campaign {
+                    campaign.saved(tick);
+                }
+                SaveStatus::Saved(tick)
+            }
             Ok((_, Err(error))) => {
                 error!("Could not save checkpoint: {error}");
                 SaveStatus::Failed
@@ -3511,17 +4169,14 @@ pub(crate) fn refusal(kind: u8, code: i32) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Brush {
-    kind: BrushKind,
-    radius: i32,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BrushKind {
-    Paint(u8),
-    Plant,
-    Level { height: Option<i32> },
+/// Why the ground cannot be painted (painttool.ts `ERRORS`).
+fn paint_refusal(code: i32) -> &'static str {
+    match code {
+        -2 => "Only your own land can be painted: keep the whole stroke inside the border.",
+        -24 => "That is too big to paint in one go.",
+        -30 => "This village holds as much paint as it can: paint over old strokes or wipe some.",
+        _ => "That cannot be painted.",
+    }
 }
 
 #[derive(Resource, Default)]
@@ -3547,9 +4202,7 @@ impl Plugin for SessionPlugin {
                 Update,
                 (
                     poll_background_jobs,
-                    update_units,
-                    interpolate_units,
-                    (draw_soldiers, draw_lineup).in_set(crate::figure::FillCrowd),
+                    draw_lineup.in_set(crate::figure::FillCrowd),
                     update_title.run_if(resource_exists::<DeveloperWindowTitle>),
                 )
                     .chain(),
@@ -3565,6 +4218,9 @@ fn poll_background_jobs(session: Option<NonSendMut<Session>>, mut news: ResMut<c
         }
         session.install_navigation();
         session.poll_save();
+        if std::mem::take(&mut session.new_chronicle) {
+            news.begin_again();
+        }
         if !session.loaded_events.is_empty() {
             let loaded = std::mem::take(&mut session.loaded_events);
             news.record_events(&loaded, false);
@@ -3573,8 +4229,10 @@ fn poll_background_jobs(session: Option<NonSendMut<Session>>, mut news: ResMut<c
             let events = std::mem::take(&mut session.events);
             news.record_events(&events, true);
         }
-        for (text, tone, tick) in session.take_notes() {
-            news.say(text, tone, tick);
+        let (bought, tick) = (session.world.last_report_bought(), session.world.tick());
+        news.record_battle(&session.world.last_report(), bought, tick);
+        for (text, tone, tick, answer) in session.take_notes() {
+            news.say(text, tone, tick, answer);
         }
     }
 }
@@ -3625,7 +4283,16 @@ fn build_controls(
     if help.captures_input() || menu.captures_input() || !session.is_village() || session.is_replay() {
         pen.start = None;
         *wall_stroke = None;
+        // A stroke over the ground ends where the button is let go, over the interface too.
+        if !mouse.pressed(MouseButton::Left) {
+            session.end_stroke(None);
+        }
         return;
+    }
+    if session.brush.is_none() || keys.just_pressed(KeyCode::Escape) {
+        // (an area that was being dragged out is dropped, the paint of a brush stays)
+        session.brush = None;
+        session.end_stroke(None);
     }
     if session.wall_brush.is_some() {
         // By its letter: Z is not in the same place on every keyboard.
@@ -3643,7 +4310,7 @@ fn build_controls(
         }
         for (index, key) in [
             KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4,
-            KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7,
+            KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8,
         ].into_iter().enumerate() {
             if keys.just_pressed(key) {
                 session.choose_wall_brush(Some(crate::walls::BRUSHES[index].0));
@@ -3651,7 +4318,9 @@ fn build_controls(
             }
         }
         if !mouse.pressed(MouseButton::Left) {
-            *wall_stroke = None;
+            if wall_stroke.take().is_some() {
+                session.end_wall_stroke();
+            }
             return;
         }
         let at = window.cursor_position()
@@ -3660,7 +4329,7 @@ fn build_controls(
             .map(|at| at + scene.ground().origin());
         if let Some(at) = at {
             if mouse.just_pressed(MouseButton::Left) && !battle.consumed_click {
-                session.wall_undo.clear();
+                session.begin_wall_stroke();
                 *wall_stroke = Some((at, Vec::new()));
             }
             if let Some((previous, visited)) = wall_stroke.as_mut()
@@ -3701,7 +4370,7 @@ fn build_controls(
         if keys.just_pressed(key)
             && let Some(kind) = menu.hotkey_kind(n + 1)
         {
-            session.choose_building(kind);
+            session.choose_known(kind);
         }
     }
     // Esc first lets go of a path being drawn, then of the building.
@@ -3726,43 +4395,29 @@ fn build_controls(
     {
         build.rotation = (build.rotation + 1) % 8;
     }
-    if let Some(build) = session.build.as_mut()
-        && crate::placement::is_earthwork(build.kind)
-    {
-        let change = i32::from(keys.just_pressed(KeyCode::PageUp))
-            - i32::from(keys.just_pressed(KeyCode::PageDown));
-        if change != 0 {
-            build.height = Some(
-                (build.height.unwrap_or(6) + change)
-                    .clamp(game_core::FLAT_MIN_H as i32, game_core::FLAT_MAX_H as i32),
-            );
+    if session.height_in_hand().is_some() {
+        for (key, by) in [(KeyCode::PageUp, 1), (KeyCode::PageDown, -1)] {
+            if keys.just_pressed(key) {
+                session.step_height(by);
+            }
         }
         if keys.just_pressed(KeyCode::Home) {
-            build.height = None;
+            session.set_height(None);
         }
     }
-    if let Some(brush) = session.brush.as_mut() {
-        let delta = i32::from(keys.just_pressed(KeyCode::BracketRight))
-            - i32::from(keys.just_pressed(KeyCode::BracketLeft));
-        let (minimum, maximum) = match &mut brush.kind {
-            BrushKind::Paint(_) => (1, 16),
-            BrushKind::Plant => (1, game_core::PLANT_BRUSH_MAX),
-            BrushKind::Level { height } => {
-                let change = i32::from(keys.just_pressed(KeyCode::PageUp))
-                    - i32::from(keys.just_pressed(KeyCode::PageDown));
-                if change != 0 {
-                    *height = Some(
-                        (height.unwrap_or(6) + change)
-                            .clamp(game_core::FLAT_MIN_H as i32, game_core::FLAT_MAX_H as i32),
-                    );
-                }
-                if keys.just_pressed(KeyCode::Home) {
-                    *height = None;
-                }
-                (game_core::FLAT_MIN_R, game_core::FLAT_MAX_R)
+    if let Some(mut brush) = session.brush.filter(|_| !session.is_painting()) {
+        let before = brush;
+        if keys.just_pressed(KeyCode::KeyR) {
+            brush.next_size();
+        }
+        for (key, larger) in [(KeyCode::BracketLeft, false), (KeyCode::BracketRight, true)] {
+            if keys.just_pressed(key) {
+                brush.resize(larger);
             }
-        };
-        brush.radius = (brush.radius + delta).clamp(minimum, maximum);
+        }
+        if brush != before {
+            session.set_brush(brush);
+        }
     }
     let free = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     if let Some(build) = drawing
@@ -3796,14 +4451,25 @@ fn build_controls(
         None
     };
     let pressed = mouse.just_pressed(MouseButton::Left) && !battle.consumed_click;
-    if !pressed && released.is_none() {
-        return;
-    }
     let pick = || {
         let cursor = window.cursor_position()?;
         let ray = camera.0.viewport_to_world(camera.1, cursor).ok()?;
         Some((cursor, scene.ground().pick(ray)?, ray))
     };
+    // A stroke of paint or trees goes on while the button is held.
+    if session.is_painting() && !pressed {
+        let at = pick().map(|(_, at, _)| at);
+        if let Some(at) = at {
+            session.drag_stroke(at);
+        }
+        if !mouse.pressed(MouseButton::Left) {
+            session.end_stroke(at);
+        }
+        return;
+    }
+    if !pressed && released.is_none() {
+        return;
+    }
     let Some((cursor, at, ray)) = pick() else {
         return;
     };
@@ -3901,10 +4567,22 @@ fn build_controls(
         }
     } else if let Some(build) = session.build {
         session.place(at, build);
-    } else if let Some(brush) = session.brush {
-        session.apply_brush(at, brush);
+    } else if session.brush.is_some() {
+        let across = camera.1.right();
+        session.begin_stroke(at, Vec2::new(across.x, across.z).normalize_or(Vec2::X));
     } else {
-        session.select_building(at + scene.ground().origin(), ray, scene.ground().origin());
+        let origin = scene.ground().origin();
+        session.select_building(at + origin, ray, origin);
+        if session.inspect_building().is_none()
+            && let Some(index) = session.rival_at(at + origin)
+        {
+            menu.open_neighbour(index, &mut session);
+            let name = session.rivals()[index].name;
+            session.tell(
+                format!("{name}'s village: trade, talk or march on it from the Neighbours page."),
+                crate::news::Tone::Info,
+            );
+        }
     }
 }
 
@@ -3916,32 +4594,6 @@ fn step(session: Option<NonSendMut<Session>>) {
     }
 }
 
-#[derive(Component)]
-struct MovingTroop {
-    from: Transform,
-    to: Transform,
-    model: Option<AssetId<WorldAsset>>,
-    /// Drawn as an articulated figure (see `draw_soldiers`).
-    figure: bool,
-}
-
-/// A soldier drawn as an articulated figure: its side, kind and the gait it has walked.
-#[derive(Component)]
-struct Soldier {
-    side: u8,
-    kind: u8,
-    gait: f32,
-    seed: f32,
-    share: f32,
-    /// See `TroopPose::boss`.
-    boss: Option<(u8, i32, bool, bool)>,
-}
-
-/// The kinds drawn as figures: every kind but the catapult (4) and the ram (5).
-fn is_figure(kind: u8) -> bool {
-    !matches!(kind, 4 | 5)
-}
-
 /// The main colour of the village's flag, which its soldiers and their banners wear.
 pub(crate) fn friend_colour(world: &World) -> u32 {
     crate::flag::Flag::unpack(world.style()).map_or(0x2f5fa8, |flag| {
@@ -3949,12 +4601,123 @@ pub(crate) fn friend_colour(world: &World) -> u32 {
     })
 }
 
+/// The Crown's tag among the villages.
+pub(crate) const CROWN: i32 = game_core::CROWN;
+/// What the soldiers of the computer neighbours and of the Crown wear without a flag of their own
+/// (main.ts: the `Village`s it makes).
+const LIVERIES: [u32; 2] = [0xb03030, 0xb08030];
+const ROYAL: u32 = 0xd4af37;
+
 /// The colours of the two sides in a fight (army.ts `friend` and `foe`): the village's soldiers
 /// wear its flag's main colour; raiders are bandits in brown, a neighbour's soldiers its colour.
 #[derive(Clone, Copy)]
-struct SideColours {
+pub(crate) struct SideColours {
     friend: u32,
     foe: u32,
+}
+
+/// What came of a stroke of walls, moat or road pieces: how many were laid, and why others were
+/// not (main.ts `penCommit`).
+fn stroke_words(kind: u8, results: &[i32]) -> (String, crate::news::Tone) {
+    use crate::news::Tone;
+    const NO_MATERIALS: i32 = -6;
+    let laid = results.iter().filter(|&&result| result >= 0).count();
+    let unpaid = results.iter().filter(|&&result| result == NO_MATERIALS).count();
+    let blocked = results.len() - laid - unpaid;
+    if laid == 0 {
+        let text = if unpaid > 0 { "Not enough resources." } else { "Nothing could be built there." };
+        return (text.into(), Tone::Bad);
+    }
+    let name = crate::village_report::tier_name(kind, 0).to_lowercase();
+    let rest = match (blocked, unpaid) {
+        (0, 0) => String::new(),
+        (blocked, 0) => format!(" ({blocked} had no room)"),
+        (0, unpaid) => format!(" (you ran out of materials for {unpaid} more)"),
+        (blocked, unpaid) => {
+            format!(" ({blocked} had no room, and you ran out of materials for {unpaid} more)")
+        }
+    };
+    let tone = if blocked + unpaid > 0 { Tone::Info } else { Tone::Good };
+    (format!("Built: {name} × {laid}{rest}."), tone)
+}
+
+#[cfg(test)]
+#[test]
+fn a_stroke_tells_what_was_laid_and_why_not_all() {
+    let words = |results: &[i32]| stroke_words(2, results).0;
+    assert!(words(&[4, 5, 6]).ends_with("× 3."));
+    assert!(words(&[4, -1, -6, -6]).ends_with(
+        "× 1 (1 had no room, and you ran out of materials for 2 more)."
+    ));
+    assert_eq!(words(&[-6, -1]), "Not enough resources.");
+    assert_eq!(words(&[-1]), "Nothing could be built there.");
+}
+
+/// How far from its hall a village may have built.
+pub(crate) fn land_reach(tag: i32, world: &World) -> f32 {
+    if tag == CROWN { 270.0 } else { (world.build_radius() as f32).max(120.0) }
+}
+
+impl Session {
+    /// The villages besides the player's, and the royal city at the end, each with its tag.
+    pub(crate) fn other_places(&self) -> Vec<(i32, &World)> {
+        let rivals = self.rivals().iter().map(|rival| (rival.tag, &rival.world));
+        rivals.chain(self.royal_city().map(|city| (CROWN, city))).collect()
+    }
+
+    /// The villages of whose land some lies within `reach` of a spot on the map, the player's own
+    /// first, each with its tag.
+    pub(crate) fn places_near(&self, at: Vec2, reach: f32) -> Vec<(i32, &World)> {
+        let near = |(tag, world): &(i32, &World)| {
+            let hall = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+            hall.distance(at) < reach + land_reach(*tag, world)
+        };
+        std::iter::once((self.my_tag(), &self.world))
+            .chain(self.other_places().into_iter().filter(near))
+            .collect()
+    }
+
+    /// The rows that `of` gives for each of those villages, the player's own first.
+    pub(crate) fn rows_near(
+        &self,
+        at: Vec2,
+        reach: f32,
+        of: impl Fn(&World) -> Vec<f32>,
+    ) -> Vec<f32> {
+        self.places_near(at, reach).into_iter().flat_map(|(_, world)| of(world)).collect()
+    }
+
+    /// What the soldiers of the village with this tag wear; none for bandits.
+    pub(crate) fn livery(&self, tag: i32) -> Option<u32> {
+        let own = |world: &World| {
+            crate::flag::Flag::unpack(world.style())
+                .map(|flag| crate::flag::PALETTE[usize::from(flag.c1) % 16])
+        };
+        if tag == self.my_tag() {
+            return Some(friend_colour(&self.world));
+        }
+        if tag == CROWN {
+            return Some(self.royal_city().and_then(own).unwrap_or(ROYAL));
+        }
+        let n = self.rivals().iter().position(|rival| rival.tag == tag)?;
+        Some(own(&self.rivals()[n].world).unwrap_or(LIVERIES[n % LIVERIES.len()]))
+    }
+
+    pub(crate) fn colours_at(&self, tag: i32, world: &World) -> SideColours {
+        let mut colours = SideColours::of(world);
+        colours.friend = self.livery(tag).unwrap_or(colours.friend);
+        let foe = match world.battle_tag() {
+            0 => SideColours::BANDITS,
+            tag => self.livery(tag).unwrap_or(0xb02a2a),
+        };
+        colours.foe = pick_foe(colours.friend, foe);
+        colours
+    }
+
+    /// The colours of the two sides in the player's own village.
+    pub(crate) fn colours(&self) -> SideColours {
+        self.colours_at(self.my_tag(), &self.world)
+    }
 }
 
 impl SideColours {
@@ -3993,11 +4756,7 @@ fn pick_foe(defenders: u32, wanted: u32) -> u32 {
 
 /// How a soldier of `kind` on `side` (0 the village, 1 the attackers) looks, as the browser's
 /// ArmyView.look: the village's soldiers in its colour, bandits with hoods and axes.
-pub(crate) fn casualty_look(world: &World, side: u8, kind: u8, seed: f32) -> crate::figure::Look {
-    soldier_look(side, kind, seed, SideColours::of(world))
-}
-
-fn soldier_look(side: u8, kind: u8, seed: f32, colours: SideColours) -> crate::figure::Look {
+pub(crate) fn soldier_look(side: u8, kind: u8, seed: f32, colours: SideColours) -> crate::figure::Look {
     use crate::figure::{Look, hat, tool};
     let colour = if side == 0 {
         colours.friend
@@ -4170,220 +4929,6 @@ fn draw_row(
     }
 }
 
-/// Every soldier drawn as a figure joins the crowd at its place this frame: walking while it
-/// moves (at the speed it covers ground), squaring up and striking in a battle, at ease
-/// otherwise.
-fn draw_soldiers(
-    session: Option<NonSend<Session>>,
-    time: Res<Time>,
-    clock: Res<Time<Fixed>>,
-    mut crowd: ResMut<crate::figure::Crowd>,
-    mut marks: ResMut<crate::battle_view::Marks>,
-    mut soldiers: Query<(&Transform, &MovingTroop, &mut Soldier)>,
-) {
-    use crate::battle_view::{BossMark, boss_look, boss_size};
-    use crate::figure::{Draw, Pose};
-    marks.boss = None;
-    marks.wounded.clear();
-    let Some(session) = session else { return };
-    let battle = session.world.battle_active();
-    let tick = clock.timestep().as_secs_f32().max(1e-3);
-    let dt = time.delta_secs();
-    let now = time.elapsed_secs();
-    let colours = SideColours::of(&session.world);
-    for (transform, troop, mut soldier) in &mut soldiers {
-        let speed = if session.running {
-            troop
-                .from
-                .translation
-                .xz()
-                .distance(troop.to.translation.xz())
-                / tick
-        } else {
-            0.0
-        };
-        let walking = speed > 0.3;
-        if walking {
-            soldier.gait += std::f32::consts::PI * speed * dt / (0.55 + 0.13 * speed);
-        }
-        let yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
-        let (look, scale) = match soldier.boss {
-            Some((kind, name, enraged, horn)) => {
-                marks.boss = Some(BossMark {
-                    at: transform.translation,
-                    yaw,
-                    kind,
-                    name,
-                    share: soldier.share,
-                    enraged,
-                    horn,
-                });
-                (boss_look(kind, enraged, now), boss_size(kind).0)
-            }
-            None => {
-                if battle && soldier.share < 0.999 {
-                    let foe = soldier.side == 1;
-                    marks.wounded.push((transform.translation, foe, soldier.share));
-                }
-                let look = soldier_look(soldier.side, soldier.kind, soldier.seed, colours);
-                (look, 1.0)
-            }
-        };
-        let pose = if walking {
-            Pose::Walk
-        } else if battle {
-            Pose::Fight
-        } else {
-            Pose::Idle
-        };
-        // a blow every second or so, each soldier in his own time
-        let beat = (now / 1.2 + soldier.seed).fract();
-        crowd.people.push(Draw {
-            at: transform.translation,
-            yaw,
-            pose,
-            phase: if walking {
-                soldier.gait
-            } else {
-                now + soldier.seed * 3.0
-            },
-            speed: if walking { speed } else { 0.0 },
-            look,
-            scale,
-            swing: (pose == Pose::Fight).then(|| (1.0 - beat * 3.0).max(0.0)),
-        });
-    }
-}
-
-fn update_units(
-    mut commands: Commands,
-    session: Option<NonSendMut<Session>>,
-    palette: Res<ScenePalette>,
-    pending: Option<Res<PendingModels>>,
-    library: Option<Res<ModelLibrary>>,
-    assets: Res<Assets<Gltf>>,
-    mut units: Query<(
-        &Transform,
-        &mut MovingTroop,
-        Option<&mut MeshMaterial3d<StandardMaterial>>,
-        Option<&mut Soldier>,
-    )>,
-) {
-    let Some(mut session) = session else { return };
-    if pending.is_some() {
-        return;
-    }
-    let Some(frame) = session.frame.take() else {
-        return;
-    };
-    let origin = Vec3::new(
-        session.world.origin_x() as f32,
-        0.0,
-        session.world.origin_y() as f32,
-    );
-    let keep = frame.len().min(session.units.len());
-    for entity in session.units.drain(keep..).flatten() {
-        commands.entity(entity).despawn();
-    }
-    session.units.resize(frame.len(), None);
-    let models = library.as_ref().and_then(|library| assets.get(&library.0));
-    for (entity, pose) in session.units.iter_mut().zip(frame) {
-        let Some(pose) = pose else {
-            if let Some(id) = entity.take() {
-                commands.entity(id).despawn();
-            }
-            continue;
-        };
-        let art = models.and_then(|models| {
-            let key = format!("unit-{}-{}", pose.side, pose.kind);
-            models.named_scenes.get(key.as_str())
-        });
-        let figure = pose.boss.is_some() || is_figure(pose.kind);
-        let art = art.filter(|_| !figure);
-        let model = art.map(Handle::id);
-        let mut to = Transform::from_translation(pose.position - origin)
-            .with_rotation(Quat::from_rotation_y(pose.yaw));
-        if art.is_some() || figure {
-            to.translation.y -= TROOP_SIZE.y * 0.5;
-        } else {
-            to.scale = TROOP_SIZE;
-        }
-        let material = &palette.surfaces[pose.surface as usize];
-        if let Some(id) = *entity
-            && let Ok((transform, mut troop, current_material, soldier)) = units.get_mut(id)
-        {
-            if troop.model == model && troop.figure == figure {
-                troop.from = *transform;
-                troop.to = to;
-                if let Some(mut soldier) = soldier {
-                    soldier.share = pose.share;
-                    soldier.boss = pose.boss;
-                }
-                if let Some(mut current_material) = current_material
-                    && current_material.0 != *material
-                {
-                    current_material.0 = material.clone();
-                }
-                continue;
-            }
-            commands.entity(id).despawn();
-        }
-        let mut unit = commands.spawn((
-            to,
-            MovingTroop {
-                from: to,
-                to,
-                model,
-                figure,
-            },
-        ));
-        if figure {
-            let seed = (pose.position.x * 7.3 + pose.position.z * 13.1).sin() * 3.7;
-            unit.insert((
-                Soldier {
-                    side: pose.side,
-                    kind: pose.kind,
-                    gait: seed.abs(),
-                    seed,
-                    share: pose.share,
-                    boss: pose.boss,
-                },
-                Visibility::default(),
-            ));
-        } else if let Some(art) = art {
-            unit.insert(WorldAssetRoot(art.clone()));
-        } else {
-            unit.insert((
-                Mesh3d(palette.unit_box.clone()),
-                MeshMaterial3d(material.clone()),
-            ));
-        }
-        *entity = Some(unit.id());
-    }
-}
-
-fn interpolate_units(
-    session: Option<NonSend<Session>>,
-    time: Res<Time<Fixed>>,
-    mut units: Query<(&mut MovingTroop, &mut Transform)>,
-) {
-    let Some(session) = session else { return };
-    let fraction = if session.running {
-        time.overstep_fraction()
-    } else {
-        1.0
-    };
-    for (mut unit, mut transform) in &mut units {
-        if !session.running {
-            unit.from = unit.to;
-            transform.set_if_neq(unit.to);
-            continue;
-        }
-        transform.translation = unit.from.translation.lerp(unit.to.translation, fraction);
-        transform.rotation = unit.from.rotation.slerp(unit.to.rotation, fraction);
-    }
-}
-
 #[derive(PartialEq, Eq)]
 struct TitleState {
     running: bool,
@@ -4453,66 +4998,15 @@ fn update_title(
                 menu.name(build.kind)
             )
         }
-        (
-            None,
-            Some(Brush {
-                kind: BrushKind::Paint(kind),
-                radius,
-            }),
-        ) => {
-            let result = match session.placement_result {
-                Some(0) => " · Ground updated",
-                Some(-2) => " · Outside your village border",
-                Some(-30) => " · Paint limit reached",
-                Some(_) => " · Cannot paint here",
-                None => "",
+        (None, Some(brush)) => {
+            let height = match brush.kind {
+                BrushKind::Level { height: Some(height) } => {
+                    format!(" to {:.1}", ground_tools::in_units(Some(height)))
+                }
+                _ => String::new(),
             };
-            let name = crate::construction::PAINT_NAMES[usize::from(kind)];
-            format!(
-                " · {name} · Radius {radius} · Click to paint · [ ] resize · Esc cancel{result}"
-            )
-        }
-        (
-            None,
-            Some(Brush {
-                kind: BrushKind::Plant,
-                radius,
-            }),
-        ) => {
-            let result = match session.placement_result {
-                Some(count) if count > 0 => format!(" · Planted {count}"),
-                Some(0) => " · No room or wood for saplings".into(),
-                Some(_) => " · Cannot plant here".into(),
-                None => String::new(),
-            };
-            format!(
-                " · Plant trees · Radius {radius} · Click to plant · [ ] resize · Esc cancel{result}"
-            )
-        }
-        (
-            None,
-            Some(Brush {
-                kind: BrushKind::Level { height },
-                radius,
-            }),
-        ) => {
-            let result = match session.placement_result {
-                Some(0) => " · Ground levelled",
-                Some(-1) => " · Levelling is paused during battle",
-                Some(-2) => " · Outside your village border",
-                Some(-6) => " · Not enough resources",
-                Some(-25) => " · No dry ground nearby for Auto height",
-                Some(-26) => " · A building foundation is in the way",
-                Some(_) => " · Cannot level here",
-                None => "",
-            };
-            let height =
-                height.map_or_else(|| "Auto height".into(), |height| format!("Height {height}"));
-            let cost = World::level_cost_flat(radius);
-            format!(
-                " · Level ground · Radius {radius}, {height} · {} wood, {} stone · [ ] radius · PgUp/PgDn height · Home auto{result}",
-                cost[1], cost[3]
-            )
+            let size = if brush.area { "Area".into() } else { format!("{} wide", brush.radius) };
+            format!(" · {}{height} · {size} · Esc cancel", brush.name())
         }
         (None, None) if matches!(session.kind, WorldKind::Village) => {
             " · B build · 1 House · 2 Farm · 3 Storehouse · 4 Well".into()
@@ -4545,6 +5039,71 @@ mod tests {
         let long = pieces(2, 0, &[Vec2::ZERO, Vec2::new(3000.0, 0.0)], false);
         assert_eq!(long.len(), 1600);
         assert_eq!(&long[1596..], &[2, 2394, 0, 0]);
+    }
+
+    #[test]
+    fn a_stroke_paints_along_the_drag_and_counts_as_one_change() {
+        let mut session = Session::new(World::new(24_718_116_680_949, 0, -300), None);
+        session.choose_ground_tool(ground_tools::PAINT);
+        let brush = session.brush().unwrap();
+        session.set_brush(Brush { kind: BrushKind::Paint(4), radius: 2, ..brush });
+        let before = session.revision();
+        session.begin_stroke(Vec2::new(10.0, 10.0), Vec2::X);
+        session.drag_stroke(Vec2::new(22.0, 10.0));
+        assert!(session.is_painting() && session.strokes_laid() > 5);
+        assert_eq!(session.revision(), before);
+        assert!(session.take_foundation().is_none(), "the paint map shows it");
+        session.end_stroke(Some(Vec2::new(22.0, 10.0)));
+        assert!(!session.is_painting());
+        assert_eq!(session.revision(), before + 1);
+        assert_eq!(session.ground_sounds(), [1, 0]);
+
+        // An area is laid when the button is let go, and dropped when the tool is put away.
+        session.set_brush(Brush { area: true, ..brush });
+        let laid = session.strokes_laid();
+        session.begin_stroke(Vec2::new(10.0, 14.0), Vec2::X);
+        session.drag_stroke(Vec2::new(24.0, 20.0));
+        assert_eq!(session.strokes_laid(), laid);
+        assert_eq!(
+            session.brush_view(Vec2::new(24.0, 20.0)).unwrap().area,
+            Some((Area { middle: IVec2::new(17, 17), half: IVec2::new(7, 3), turn: 0 }, true))
+        );
+        session.end_stroke(None);
+        assert_eq!(session.strokes_laid(), laid + 1);
+        session.begin_stroke(Vec2::new(10.0, 14.0), Vec2::X);
+        session.drag_stroke(Vec2::new(24.0, 20.0));
+        session.brush = None;
+        session.end_stroke(None);
+        assert_eq!(session.strokes_laid(), laid + 1);
+
+        // Off the land it is refused, once and with the reason.
+        session.choose_ground_tool(ground_tools::PAINT);
+        assert!(session.brush().unwrap().area, "the settings are kept");
+        session.set_brush(Brush { area: false, ..brush });
+        session.begin_stroke(Vec2::new(1500.0, 0.0), Vec2::X);
+        session.drag_stroke(Vec2::new(1520.0, 0.0));
+        session.end_stroke(None);
+        assert_eq!(session.ground_sounds()[1], 1);
+    }
+
+    #[test]
+    fn heights_are_kept_for_the_next_piece_of_raised_ground() {
+        let mut session = Session::new(World::new(24_718_116_680_949, 0, -300), None);
+        session.choose_building(33);
+        assert_eq!(session.height_in_hand(), Some(None));
+        session.set_height(Some(15));
+        session.choose_building(0);
+        assert_eq!(session.height_in_hand(), None);
+        session.set_height(Some(9));
+        session.choose_building(34);
+        assert_eq!(session.height_in_hand(), Some(Some(15)));
+        session.choose_ground_tool(ground_tools::LEVEL);
+        session.step_height(1);
+        let from_the_ground = session.height_in_hand().flatten().unwrap();
+        session.step_height(1);
+        assert_eq!(session.height_in_hand(), Some(Some(from_the_ground + 1)));
+        session.choose_building(34);
+        assert_eq!(session.height_in_hand(), Some(Some(15)));
     }
 
     #[test]
@@ -4692,6 +5251,18 @@ mod tests {
     }
 }
 
+/// "80 wood, 20 planks and 40 stone", from [good, amount] each.
+fn goods_in_words(goods: &[i32]) -> String {
+    let names: Vec<String> = goods
+        .chunks_exact(2)
+        .map(|good| {
+            let name = crate::campaign::RESOURCE_NAMES.get(good[0] as usize).copied().unwrap_or("goods");
+            format!("{} {}", good[1], name.to_lowercase())
+        })
+        .collect();
+    crate::discovery::list(&names)
+}
+
 fn orders_path(checkpoint: &std::path::Path) -> PathBuf {
     let mut name = checkpoint.as_os_str().to_owned();
     name.push(".orders");
@@ -4773,7 +5344,7 @@ pub(crate) const CHARTERS: [(&str, &str); 5] = [
 const MERGE_REACH: f32 = 10.0;
 
 /// The parts of an army that march at different paces: the foot, the riders, the siege engines.
-fn pace_parts(u: [u32; 6]) -> Vec<[u32; 6]> {
+pub(crate) fn pace_parts(u: [u32; 6]) -> Vec<[u32; 6]> {
     [
         [u[0], u[1], u[2], 0, 0, 0],
         [0, 0, 0, u[3], 0, 0],

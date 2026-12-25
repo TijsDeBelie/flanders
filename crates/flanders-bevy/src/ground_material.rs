@@ -2,10 +2,16 @@ use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     material::OpaqueRendererMethod,
-    pbr::{ExtendedMaterial, MaterialExtension},
+    mesh::MeshVertexBufferLayoutRef,
+    pbr::{
+        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    },
     prelude::*,
     render::{
-        render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
+        render_resource::{
+            AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType,
+            SpecializedMeshPipelineError, TextureDimension, TextureFormat,
+        },
         storage::ShaderBuffer,
     },
     shader::ShaderRef,
@@ -14,6 +20,7 @@ use bevy::{
 const TEXTURE_SIZE: usize = 512;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+#[bind_group_data(GroundKey)]
 pub struct GroundDetail {
     #[texture(100)]
     #[sampler(101)]
@@ -35,6 +42,54 @@ pub struct GroundDetail {
     shore: Handle<Image>,
     #[uniform(110)]
     shore_grid: Vec4,
+    /// Where the villagers have worn the grass (wear.rs), and the corner and scale of that map.
+    #[texture(111)]
+    #[sampler(112)]
+    wear: Handle<Image>,
+    #[uniform(113)]
+    wear_grid: Vec4,
+    /// What the player painted on the ground (paint_map.rs).
+    #[texture(114)]
+    paint: Handle<Image>,
+    #[uniform(115)]
+    painted: Painted,
+    /// Draws with the painted version of the shader although nothing is painted (paint_map.rs `rehearse`).
+    rehearsal: bool,
+}
+
+/// The shader comes in two versions: painted ground costs about a millisecond a frame, which a
+/// village without a brush stroke need not pay.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GroundKey {
+    painted: bool,
+}
+
+impl From<&GroundDetail> for GroundKey {
+    fn from(ground: &GroundDetail) -> Self {
+        Self {
+            painted: ground.rehearsal || ground.painted.grid.w > 0.5,
+        }
+    }
+}
+
+/// Where the paint map lies and the colours of its ground kinds (the first is unused).
+#[derive(ShaderType, Reflect, Debug, Clone, PartialEq)]
+struct Painted {
+    /// The corner, the cells to a unit and the cells a side (0: nothing is painted).
+    grid: Vec4,
+    colours: [Vec4; 9],
+}
+
+impl Default for Painted {
+    fn default() -> Self {
+        Self {
+            grid: Vec4::ZERO,
+            colours: std::array::from_fn(|kind| {
+                crate::paint_map::colour(kind as u8)
+                    .map_or(Vec4::ZERO, |colour| colour.to_linear().to_vec4())
+            }),
+        }
+    }
 }
 
 /// The photo ground layers, in the order the shader expects.
@@ -50,6 +105,24 @@ pub(crate) const PHOTO_LAYERS: [&str; 7] = [
 pub(crate) const GROUND_LAYERS: usize = PHOTO_LAYERS.len();
 
 impl GroundDetail {
+    pub(crate) fn set_wear(&mut self, map: Handle<Image>, grid: Vec4) {
+        self.wear = map;
+        self.wear_grid = grid;
+    }
+
+    pub(crate) fn has_paint(&self, map: &Handle<Image>, grid: Vec4) -> bool {
+        self.paint == *map && self.painted.grid == grid
+    }
+
+    pub(crate) fn rehearse_paint(&mut self) {
+        self.rehearsal = true;
+    }
+
+    pub(crate) fn set_paint(&mut self, map: Handle<Image>, grid: Vec4) {
+        self.paint = map;
+        self.painted.grid = grid;
+    }
+
     /// Draws the photo layers, or the painted detail alone when `photos` is `None`.
     pub(crate) fn set_photos(
         &mut self,
@@ -111,6 +184,20 @@ impl FromWorld for BlankLayers {
 impl MaterialExtension for GroundDetail {
     fn fragment_shader() -> ShaderRef {
         "embedded://flanders_bevy/ground.wesl".into()
+    }
+
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.painted
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader_defs.push("GROUND_PAINTED".into());
+        }
+        Ok(())
     }
 }
 
@@ -180,6 +267,11 @@ pub fn material(
         },
         extension: GroundDetail {
             shore: detail.clone(),
+            wear: detail.clone(),
+            wear_grid: Vec4::ZERO,
+            paint: detail.clone(),
+            painted: Painted::default(),
+            rehearsal: false,
             detail,
             offset: Vec4::new(origin.x, origin.y, 0.0, 0.0),
             climate,

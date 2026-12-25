@@ -31,9 +31,11 @@ const TILE = 2;
 export class NativeBuildingKit implements BuildingParts {
   constructor(private parts: Map<string, THREE.BufferGeometry>, readonly level: 0 | 1) {}
 
-  private mount(parent: THREE.Object3D, name: string, material: Material, size: Lengths, at: Lengths, rotation?: THREE.Quaternion) {
+  /** A part of a window: the bars are too thin for their bevels to show, so the light model makes them of plain boxes. */
+  private pane(name: string) { return this.level ? new THREE.BoxGeometry(1, 1, 1) : this.parts.get(name)!.clone(); }
+
+  private mount(parent: THREE.Object3D, name: string, material: Material, size: Lengths, at: Lengths, rotation?: THREE.Quaternion, geometry = this.parts.get(name)!.clone()) {
     // The existing building batch owns and disposes geometries once it merges them.
-    const geometry = this.parts.get(name)!.clone();
     layTexture(geometry, TILE, size, at, true, size, rotation);   // a part is one unit in each direction
     const mesh = new THREE.Mesh(geometry, material);
     mesh.userData.kitDetail = true;
@@ -115,9 +117,9 @@ export class NativeBuildingKit implements BuildingParts {
   window(parent: THREE.Object3D, w: number, h: number, frame: Material) {
     if (parent instanceof THREE.Mesh) {
       parent.geometry.dispose();
-      parent.geometry = this.parts.get('glass')!.clone().scale(w, h, 0.12);
+      parent.geometry = this.pane('glass').scale(w, h, 0.12);
     }
-    this.mount(parent, 'timber', frame, [0.045, h, 0.055], [0, 0, 0.09]);
-    this.mount(parent, 'timber', frame, [w, 0.045, 0.055], [0, 0, 0.09]);
+    this.mount(parent, 'timber', frame, [0.045, h, 0.055], [0, 0, 0.09], undefined, this.pane('timber'));
+    this.mount(parent, 'timber', frame, [w, 0.045, 0.055], [0, 0, 0.09], undefined, this.pane('timber'));
   }
 }

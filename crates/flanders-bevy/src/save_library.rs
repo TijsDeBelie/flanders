@@ -192,9 +192,10 @@ impl SavedVillage {
         );
         match storage::load_checkpoint(&self.path) {
             Ok((world, _)) => format!(
-                "Day {} · {} villagers · played {ago}",
+                "Day {} · {} villagers{} · played {ago}",
                 world.tick() / game_core::DAY + 1,
                 world.population(),
+                if room_of(&self.path).is_some() { " · in a room" } else { "" },
             ),
             Err(_) => format!("This save cannot be read · played {ago}"),
         }
@@ -257,6 +258,59 @@ fn stamp() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos()
+}
+
+/// The room a village was founded for, kept beside its save.
+fn room_file(save: &Path) -> PathBuf {
+    save.with_extension("room")
+}
+
+/// The room's file: its name on the first line, and then an invite of each member.
+fn room_lines(save: &Path) -> Vec<String> {
+    let mut text = Vec::new();
+    let read = File::open(room_file(save)).and_then(|file| file.take(256 << 10).read_to_end(&mut text));
+    if read.is_err() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&text).lines().map(|line| line.trim().to_owned()).collect()
+}
+
+/// The room a village belongs to; `None` for one of a player alone.
+pub(crate) fn room_of(save: &Path) -> Option<String> {
+    room_lines(save).into_iter().next().filter(|name| crate::together::seed_of(name).is_some())
+}
+
+/// How to reach the others of that room.
+pub(crate) fn members_of(save: &Path) -> Vec<crate::net::Invite> {
+    room_lines(save).iter().skip(1).filter_map(|line| crate::net::Invite::decode(line).ok()).collect()
+}
+
+/// Remembers how to reach the others of the room.
+pub(crate) fn set_members(save: &Path, room: &str, invites: &[&str]) -> std::io::Result<()> {
+    let lines: Vec<&str> = std::iter::once(room).chain(invites.iter().copied()).collect();
+    storage::replace_snapshot(&room_file(save), lines.join("\n").as_bytes())
+}
+
+/// Remembers the room a new village is founded for, or that it has none.
+pub(crate) fn set_room(save: &Path, room: Option<&str>) -> std::io::Result<()> {
+    let file = room_file(save);
+    match room {
+        Some(room) => storage::publish_checkpoint(&file, room.as_bytes()),
+        None => match fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// The village that was founded for a room before, the last played first.
+pub(crate) fn village_of_room(room: &str) -> Option<PathBuf> {
+    saved_villages().into_iter().map(|save| save.path).find(|path| room_of(path).as_deref() == Some(room))
+}
+
+/// The village last played in any room.
+pub(crate) fn last_room() -> Option<SavedVillage> {
+    saved_villages().into_iter().find(|save| room_of(&save.path).is_some())
 }
 
 pub(crate) fn new_slot() -> Result<PathBuf, String> {

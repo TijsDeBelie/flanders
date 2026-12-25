@@ -88,6 +88,23 @@ fn infantry_sap_a_stone_wall_until_it_falls() {
 }
 
 #[test]
+fn a_shaft_that_is_filled_in_and_begun_again_and_again_can_still_be_saved() {
+    let mut w = east_wall(2);
+    assert!(w.begin_battle([10, 0, 0, 0, 0, 0], 0.0, 0));
+    let k = w.buildings.iter().position(|b| b.kind == WALL).unwrap();
+    let mut b = w.battle.take().unwrap();
+    for _ in 0..100 {
+        assert!(w.try_sap(&mut b, k, 0.0));
+        for s in &mut b.siege.saps { s.state = S_FILLED; }
+    }
+    assert_eq!(b.siege.saps.len(), 1);
+    // and a save from before, with all of them in it, is still read
+    let one = b.siege.saps[0]; b.siege.saps = vec![one; 100];
+    w.battle = Some(b);
+    assert!(world_restore(&w.snapshot()).is_some());
+}
+
+#[test]
 fn defenders_sallying_fill_a_shaft_in_and_a_moat_floods_it() {
     let mut w = east_wall(2);
     assert!(w.begin_battle([10, 0, 0, 0, 0, 0], 0.0, 0));

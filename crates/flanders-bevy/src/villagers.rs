@@ -315,7 +315,7 @@ impl People {
                 .any(|(a, b)| a[..5] != b[..5]);
         if layout_changed {
             self.terrain = terrain;
-            self.bridges = world.bridge_spans_flat();
+            self.bridges = crate::scene::spans(world);
             self.places = buildings
                 .chunks_exact(STRIDE)
                 .enumerate()
@@ -1124,7 +1124,67 @@ fn dress(a: &mut Agent, kind: u8) {
 }
 
 #[derive(Resource, Default)]
-struct Village(People);
+pub(crate) struct Village(People);
+
+impl People {
+    /// Twice a second: who lives here, what burns and what there is to mend. Whether it was time.
+    fn look_again(&mut self, world: &World, dt: f32) -> bool {
+        self.synced -= dt;
+        if self.synced > 0.0 {
+            return false;
+        }
+        self.synced = 0.5;
+        self.sync(world);
+        self.fires = world
+            .fires_flat()
+            .chunks_exact(4)
+            .filter(|f| f[0] == 0.0)
+            .map(|f| (Vec2::new(f[1], f[2]), f[3]))
+            .collect();
+        self.jobs = jobs(world, &self.places);
+        true
+    }
+}
+
+impl Village {
+    /// One frame in a village that is not the player's; `speed` is none while the game stands still.
+    pub(crate) fn live(
+        &mut self,
+        world: &World,
+        dt: f32,
+        speed: Option<f32>,
+        origin: Vec2,
+        out: &mut Vec<Draw>,
+    ) {
+        let people = &mut self.0;
+        people.look_again(world, dt);
+        if world.battle_active() {
+            return;
+        }
+        if let Some(speed) = speed {
+            people.update(world, dt, speed, None);
+        }
+        people.arrows.clear();
+        people.throws.clear();
+        people.draws(world, origin, out);
+    }
+
+    /// Everyone: their number, the kind of building they work at and where they are (map coordinates).
+    pub(crate) fn everyone(&self) -> impl Iterator<Item = (u32, u8, Vec2)> + '_ {
+        let people = &self.0;
+        people.agents.iter().map(|a| (a.id, people.places.get(a.work).map_or(TOWN_HALL, |p| p.kind), a.at))
+    }
+
+    /// Where everyone who is under way now walks (map coordinates).
+    pub(crate) fn walkers(&self) -> impl Iterator<Item = Vec2> + '_ {
+        self.0.agents.iter().filter(|a| a.walking() && a.pace > 0.2).map(|a| a.at)
+    }
+
+    /// The way from one place to another on foot; nothing while it is still being planned.
+    pub(crate) fn way(&mut self, from: Vec2, to: Vec2) -> Option<crate::villager_routes::Way> {
+        self.0.routes.get(from, to)
+    }
+}
 
 /// A villager in the Village pane's list (main.ts `villagers`).
 #[derive(Clone, PartialEq, Debug)]
@@ -1142,6 +1202,8 @@ pub(crate) struct Roster {
     pub(crate) rows: Vec<RosterRow>,
     pub(crate) sheltering: bool,
     pub(crate) follow: Option<u32>,
+    /// Follow the first of them as soon as they are known (`--panel follow`).
+    pub(crate) follow_first: bool,
     /// Where the followed villager stands now (scene coordinates).
     at: Option<Vec3>,
     yaw: f32,
@@ -1164,7 +1226,7 @@ impl Roster {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn walk(
+pub(crate) fn walk(
     mut commands: Commands,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
@@ -1187,17 +1249,7 @@ fn walk(
     let world = session.world();
     let people = &mut village.0;
     let dt = time.delta_secs();
-    people.synced -= dt;
-    if people.synced <= 0.0 {
-        people.synced = 0.5;
-        people.sync(world);
-        people.fires = world
-            .fires_flat()
-            .chunks_exact(4)
-            .filter(|f| f[0] == 0.0)
-            .map(|f| (Vec2::new(f[1], f[2]), f[3]))
-            .collect();
-        people.jobs = jobs(world, &people.places);
+    if people.look_again(world, dt) {
         let rows: Vec<RosterRow> = people
             .agents
             .iter()
@@ -1296,14 +1348,7 @@ fn overhear(
             .filter(|a| a.at.distance(eye) < HEARING)
             .min_by(|a, b| a.at.distance(eye).total_cmp(&b.at.distance(eye)))?;
         let kind = village.0.places.get(agent.work).map_or(TOWN_HALL, |p| p.kind);
-        let tick = world.tick();
-        let moment = crate::barks::Moment {
-            battle: world.battle_active(),
-            night: crate::atmosphere::sun_at(crate::atmosphere::day_phase(tick, 0.0)).night,
-            rain: crate::atmosphere::rain(tick),
-            snow: crate::atmosphere::snow(tick),
-            happiness: world.happiness(),
-        };
+        let moment = crate::barks::Moment::of(world);
         let slot = (time.elapsed_secs() / 20.0) as u32;
         let words = crate::barks::line(agent.id, kind, &moment, slot);
         Some(format!("{}: \u{201c}{words}\u{201d}", agent.name))
@@ -1353,6 +1398,9 @@ fn follow(
         return;
     }
     let Some(mut orbit) = orbit else { return };
+    if roster.follow_first && let Some(first) = roster.rows.first().map(|row| row.id) {
+        (roster.follow, roster.follow_first) = (Some(first), false);
+    }
     if roster.follow.is_none() {
         roster.sent = None;
         return;
@@ -1430,7 +1478,7 @@ fn draw_carts(
     mut dust_at: Local<f32>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
-    village: Option<ResMut<Village>>,
+    (village, folk): (Option<ResMut<Village>>, Option<ResMut<crate::lands_people::Folk>>),
     parts: Option<ResMut<CartParts>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut carts: Query<(&Cart, &mut Transform, &mut Visibility)>,
@@ -1440,24 +1488,28 @@ fn draw_carts(
     let (Some(session), Some(mut village), Some(mut parts)) = (session, village, parts) else {
         return;
     };
-    let world = session.world();
     let origin = scene.ground().origin();
-    let people = &mut village.0;
-    let hidden = world.battle_active();
     let mut shown = 0;
     let emit = time.elapsed_secs() >= *dust_at;
     if emit {
         *dust_at = time.elapsed_secs() + 0.14;
     }
-    for a in people.agents.iter_mut() {
+    // the player's own, then those of the other places near the view
+    let mut villages = vec![(session.world(), &mut village.0)];
+    let mut folk = folk;
+    if let Some(folk) = &mut folk {
+        villages.extend(folk.awake(&session).map(|(world, village)| (world, &mut village.0)));
+    }
+    let carts_of = villages.into_iter().flat_map(|(world, people)| {
+        let People { agents, places, bridges, .. } = people;
+        let (places, bridges, hidden) = (&*places, &*bridges, world.battle_active());
+        agents.iter_mut().map(move |a| (a, world, places, bridges, hidden))
+    });
+    for (a, world, places, bridges, hidden) in carts_of {
         if hidden
             || a.haul.is_none()
             || !a.walking()
-            || people
-                .places
-                .get(a.work)
-                .and_then(|place| hand_load(place.kind))
-                .is_some()
+            || places.get(a.work).and_then(|place| hand_load(place.kind)).is_some()
         {
             continue;
         }
@@ -1466,11 +1518,7 @@ fn draw_carts(
         a.cart_yaw += turn * 0.12;
         let back = Vec2::new(a.cart_yaw.sin(), a.cart_yaw.cos());
         let at = a.at - back * 2.1;
-        let colour = people
-            .places
-            .get(a.work)
-            .and_then(|p| load(p.kind))
-            .unwrap_or(0x9a7a4a);
+        let colour = places.get(a.work).and_then(|p| load(p.kind)).unwrap_or(0x9a7a4a);
         if shown == pool.len() {
             let load = commands
                 .spawn((
@@ -1496,7 +1544,7 @@ fn draw_carts(
             shown += 1;
             continue;
         };
-        let ground = |point| crate::scene::walk_ground(world, &people.bridges, point);
+        let ground = |point| crate::scene::walk_ground(world, bridges, point);
         let forward = back * 0.62;
         let sideways = back.perp() * 0.68;
         let pitch = ((ground(at + forward) - ground(at - forward)) / 1.24).atan();

@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::{
@@ -14,8 +15,12 @@ use crate::{
     building_surfaces::{self, BuildingMaterial},
     scene::{ModelLibrary, WorldScene},
     session::Session,
-    terrain::REACH,
+    terrain::FARTHEST,
 };
+
+#[path = "wall_fittings.rs"]
+mod fittings;
+use fittings::{Battery, CROSSBOW, GUN, IVY, LEAVES, Post};
 
 const WALL: u8 = 2;
 const TOWER: u8 = 3;
@@ -27,8 +32,8 @@ const PARAPET: [f32; 4] = [0.0, 0.5, 0.7, 0.9];
 const PARAPET_WIDTH: f32 = 0.24;
 const RAMPART: u32 = 16;
 const STAIR: u32 = 1;
-const TOWER_HALF: [f32; 4] = [1.6, 1.95, 2.05, 2.45];
-const TOWER_FLOOR: [f32; 4] = [4.95, 4.25, 6.85, 8.65];
+pub(crate) const TOWER_HALF: [f32; 4] = [1.6, 1.95, 2.05, 2.45];
+pub(crate) const TOWER_FLOOR: [f32; 4] = [4.95, 4.25, 6.85, 8.65];
 const WOOD: usize = 0;
 const IRON: usize = 4;
 const WHITE: [f32; 4] = [1.0; 4];
@@ -50,6 +55,7 @@ pub(crate) const BRUSHES: &[(WallBrush, &str)] = &[
     (WallBrush::Option(2), "Hoarding"),
     (WallBrush::Option(1), "Banners"),
     (WallBrush::Option(3), "Braziers"),
+    (WallBrush::Option(7), "Ivy"),
 ];
 
 /// The connected run edited as a group. Towers meet a run without joining two selections.
@@ -83,6 +89,35 @@ pub(crate) fn pieces_along(world: &World, start: Vec2, end: Vec2) -> Vec<WallPie
         .collect();
     pieces.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.b.cmp(&b.1.b)));
     pieces.into_iter().map(|(_, piece)| piece).collect()
+}
+
+/// The flight of stairs this piece would get, in scene coordinates.
+pub(crate) fn stair_mesh(world: &World, piece: WallPiece, origin: Vec2) -> Option<Mesh> {
+    let pieces = world.wall_pieces();
+    let (edges, adjacent) = link_wall_pieces(&pieces);
+    let boundary = boundary(&pieces, &edges);
+    let i = pieces.iter().position(|other| other.b == piece.b)?;
+    let at = point(piece);
+    let axis = adjacent[i].first().map_or_else(
+        || Vec2::from_angle(-f32::from(piece.rot) * std::f32::consts::FRAC_PI_4),
+        |&other| (point(pieces[other]) - at).normalize_or(Vec2::X),
+    );
+    let mut batches = BTreeMap::new();
+    let mut draw = WallDraw {
+        world,
+        origin,
+        boundary: &boundary,
+        batches: &mut batches,
+        leaves: &mut Vec::new(),
+    };
+    draw.stair(at, axis, tier(piece), piece.options & RAMPART != 0);
+    let mut parts = batches.into_values().map(Builder::mesh);
+    let mut whole = parts.next()?;
+    for part in parts {
+        whole.merge(&part).ok()?;
+    }
+    whole.remove_attribute(Mesh::ATTRIBUTE_COLOR);
+    Some(whole)
 }
 
 type Batch = (i32, i32, usize);
@@ -127,13 +162,7 @@ impl Layout {
             })
             .collect();
         let towers = curtain_towers(&self.pieces, &adjacent);
-        let boundary: Vec<_> = edges
-            .iter()
-            .filter_map(|&(a, b)| {
-                (self.pieces[a].kind != FENCE)
-                    .then(|| (point(self.pieces[a]), point(self.pieces[b])))
-            })
-            .collect();
+        let boundary = boundary(&self.pieces, &edges);
         let mut batches = BTreeMap::new();
         let mut leaves = Vec::new();
         let mut draw = WallDraw {
@@ -180,6 +209,56 @@ impl Layout {
                 * half
                 * normal.dot(point(self.pieces[beside]) - at).signum()
         };
+        // A plain joint in a straight run: its buttress stands a little proud of the wall's faces.
+        let buttress = |index: usize| {
+            self.pieces[index].kind == WALL
+                && tier(self.pieces[index]) >= 1
+                && !towers[index]
+                && match adjacent[index].as_slice() {
+                    [a, b] => bend(self.pieces[index], self.pieces[*a], self.pieces[*b]) < 0.02,
+                    _ => true,
+                }
+        };
+        // A gun stands on whichever of its piece's runs has the most clear walk between the posts
+        // at its two ends, in the middle of that stretch.
+        let guns: Vec<Option<Battery>> = self
+            .pieces
+            .iter()
+            .enumerate()
+            .map(|(i, &piece)| {
+                let level = tier(piece);
+                if piece.kind != WALL
+                    || level == 0
+                    || piece.options & RAMPART == 0
+                    || piece.options & (CROSSBOW | GUN) == 0
+                {
+                    return None;
+                }
+                let clear = |k: usize| {
+                    if towers[k] || self.pieces[k].kind != WALL {
+                        WIDTH[level] * 0.8 + 1.28
+                    } else {
+                        1.0
+                    }
+                };
+                adjacent[i]
+                    .iter()
+                    .map(|&to| {
+                        let length = point(piece).distance(point(self.pieces[to]));
+                        let first = clear(i);
+                        let last = length
+                            - if self.pieces[to].kind == GATE {
+                                GATE_HALF + 1.9
+                            } else {
+                                clear(to)
+                            };
+                        let at = if last >= first { (first + last) * 0.5 } else { length * 0.5 };
+                        (last - first, Battery { to, at })
+                    })
+                    .reduce(|best, next| if next.0 > best.0 { next } else { best })
+                    .map(|(_, gun)| gun)
+            })
+            .collect();
         for (i, j) in edges {
             let (a, b) = (self.pieces[i], self.pieces[j]);
             let (at, to) = (point(a), point(b));
@@ -214,8 +293,46 @@ impl Layout {
                 } else {
                     1.0
                 };
-            let normal = (stop - start).normalize().perp();
+            let along = (stop - start).normalize();
+            let normal = along.perp();
+            let length = start.distance(stop);
+            let ports = [(i, j, false), (j, i, true)]
+                .into_iter()
+                .filter_map(|(from, to, back)| {
+                    let gun = guns[from].filter(|gun| gun.to == to)?;
+                    let at = if back { length - gun.at } else { gun.at };
+                    Some([at - 0.75, at + 0.75])
+                })
+                .collect();
+            if level >= 1 {
+                // each piece that has ivy grows it over its own half of the run, clear of a tower's
+                // footing; where a buttress stands proud of the face the leaves climb over it
+                let own = |piece: WallPiece| {
+                    WIDTH[tier(piece)] * if piece.options & RAMPART != 0 { 0.8 } else { 0.5 }
+                };
+                let proud = |k: usize| if buttress(k) { own(self.pieces[k]) + 0.2 } else { 0.0 };
+                let (near, far) = (proud(i), proud(j));
+                let (near_top, far_top) = (HEIGHT[tier(a)] - 0.45, HEIGHT[tier(b)] - 0.45);
+                let depth = |s: f32, h: f32| {
+                    let near = if s < near && h < near_top { near } else { 0.0 };
+                    let far = if s > length - far && h < far_top { far } else { 0.0 };
+                    (width * 0.5).max(near).max(far)
+                };
+                for (k, piece, back) in [(i, a, false), (j, b, true)] {
+                    if piece.kind != WALL || piece.options & IVY == 0 {
+                        continue;
+                    }
+                    let clear = if towers[k] { own(piece) + 0.5 } else { 0.0 };
+                    let range = if back {
+                        [length * 0.5, length - clear]
+                    } else {
+                        [clear, length * 0.5]
+                    };
+                    draw.ivy(start, along, range, level, piece.b, depth);
+                }
+            }
             draw.run(Run {
+                ports,
                 start,
                 stop,
                 width,
@@ -238,7 +355,12 @@ impl Layout {
             match piece.kind {
                 WALL => {
                     if adjacent[i].is_empty() {
+                        if level >= 1 && piece.options & IVY != 0 {
+                            let half = WIDTH[level] * 0.5;
+                            draw.ivy(at - direction * 2.4, direction, [0.0, 4.8], level, piece.b, |_, _| half);
+                        }
                         draw.run(Run {
+                            ports: Vec::new(),
                             start: at - direction * 2.4,
                             stop: at + direction * 2.4,
                             width: WIDTH[level],
@@ -261,6 +383,35 @@ impl Layout {
                     if piece.options & STAIR != 0 {
                         draw.stair(at, direction, level, piece.options & RAMPART != 0);
                     }
+                    let way = |to: usize| (point(self.pieces[to]) - at).normalize_or(direction);
+                    let ways: Vec<Vec2> = if adjacent[i].is_empty() {
+                        vec![direction]
+                    } else {
+                        adjacent[i].iter().map(|&to| way(to)).collect()
+                    };
+                    let ports: Vec<Vec<f32>> = if adjacent[i].is_empty() {
+                        vec![Vec::new()]
+                    } else {
+                        let gun = |from: usize, to: usize| {
+                            guns[from].filter(|gun| gun.to == to).map(|gun| gun.at)
+                        };
+                        adjacent[i]
+                            .iter()
+                            .map(|&to| {
+                                let length = at.distance(point(self.pieces[to]));
+                                gun(i, to).into_iter().chain(gun(to, i).map(|at| length - at)).collect()
+                            })
+                            .collect()
+                    };
+                    draw.fit_post(&Post {
+                        at,
+                        ways: &ways,
+                        ports: &ports,
+                        level,
+                        options: piece.options,
+                        tower: towers[i] || adjacent[i].is_empty(),
+                        gun: guns[i].map(|gun| (way(gun.to), gun.at)),
+                    });
                 }
                 GATE => draw.gate(
                     at,
@@ -303,6 +454,97 @@ impl Layout {
             joined_towers,
         }
     }
+}
+
+/// The lines that divide inside from outside.
+fn boundary(pieces: &[WallPiece], edges: &[(usize, usize)]) -> Vec<(Vec2, Vec2)> {
+    edges
+        .iter()
+        .filter(|&&(a, _)| pieces[a].kind != FENCE)
+        .map(|&(a, b)| (point(pieces[a]), point(pieces[b])))
+        .collect()
+}
+
+/// The ways guards walk on the walls (web/src/render/walls.ts `buildWalks`): for every connected
+/// stretch of stone wall with a stair, from the foot of the stair along every piece of the stretch,
+/// coming back the same way at a dead end; and how many of the points are the stair's. World
+/// coordinates.
+pub(crate) fn guard_walks(world: &World) -> Vec<(Vec<Vec3>, usize)> {
+    let pieces = world.wall_pieces();
+    let (edges, adjacent) = link_wall_pieces(&pieces);
+    let boundary = boundary(&pieces, &edges);
+    let draw = WallDraw {
+        world,
+        origin: Vec2::ZERO,
+        boundary: &boundary,
+        batches: &mut BTreeMap::new(),
+        leaves: &mut Vec::new(),
+    };
+    let stone = |i: usize| matches!(pieces[i].kind, WALL | GATE) && tier(pieces[i]) >= 1;
+    let floor = |i: usize| {
+        let (at, level) = (point(pieces[i]), tier(pieces[i]));
+        let up = if pieces[i].kind == GATE {
+            (HEIGHT[level] + 1.5 + level as f32 * 0.25).max(5.4) + 0.3
+        } else {
+            HEIGHT[level]
+        };
+        vertex(at, draw.height(at) + up)
+    };
+    let mut seen = BTreeSet::new();
+    let mut walks = Vec::new();
+    for first in 0..pieces.len() {
+        if !stone(first) || !seen.insert(first) {
+            continue;
+        }
+        let mut stretch = vec![first];
+        let mut k = 0;
+        while k < stretch.len() {
+            for &next in &adjacent[stretch[k]] {
+                if stone(next) && seen.insert(next) {
+                    stretch.push(next);
+                }
+            }
+            k += 1;
+        }
+        let stairs = stretch.iter().copied().find(|&i| {
+            pieces[i].kind == WALL && pieces[i].options & STAIR != 0 && !adjacent[i].is_empty()
+        });
+        let Some(start) = stairs.filter(|_| stretch.len() > 1) else {
+            continue;
+        };
+        let (at, level) = (point(pieces[start]), tier(pieces[start]));
+        let axis = (point(pieces[adjacent[start][0]]) - at).normalize_or_zero();
+        let normal = axis.perp() * draw.inside(at + axis * 1.2, axis.perp());
+        let wide = pieces[start].options & RAMPART != 0;
+        let off = WIDTH[level] * if wide { 0.8 } else { 0.5 } + 0.62;
+        let steps = (HEIGHT[level] / 0.34).ceil();
+        let foot = at + axis * (1.4 + steps * 0.34) + normal * off;
+        let landing = at + axis * 0.9 + normal * off;
+        let mut walk = vec![
+            vertex(foot, draw.height(foot)),
+            vertex(landing, draw.height(at) + HEIGHT[level]),
+        ];
+        // depth first, stepping back over the same pieces
+        let mut visited = BTreeSet::from([start]);
+        let mut path = vec![start];
+        walk.push(floor(start));
+        while let Some(&here) = path.last() {
+            let next = adjacent[here]
+                .iter()
+                .copied()
+                .find(|&next| stone(next) && visited.insert(next));
+            if let Some(next) = next {
+                path.push(next);
+            } else {
+                path.pop();
+            }
+            if let Some(&here) = path.last() {
+                walk.push(floor(here));
+            }
+        }
+        walks.push((walk, 2));
+    }
+    walks
 }
 
 fn point(piece: WallPiece) -> Vec2 {
@@ -547,6 +789,8 @@ struct Run {
     level: usize,
     mitres: [f32; 2],
     stairs: [bool; 2],
+    /// Stretches of the outer parapet left open: a gun fires through them.
+    ports: Vec<[f32; 2]>,
     id: usize,
 }
 
@@ -558,7 +802,42 @@ struct WallDraw<'a> {
     leaves: &'a mut Vec<(GateLeaf, usize, Builder)>,
 }
 
+/// A mesh of the walls of another village.
+pub(crate) struct WallPart {
+    pub style: usize,
+    pub tile: u32,
+    pub at: Vec2,
+    pub mesh: Mesh,
+}
+
+impl WallGeometry {
+    /// Its meshes with their style and place, for a village whose gates nobody opens here, and
+    /// the same number for those that stand together.
+    pub(crate) fn parts(self) -> (Vec<WallPart>, BTreeSet<usize>) {
+        let mut parts: Vec<WallPart> = Vec::new();
+        for (style, mesh) in self.meshes {
+            // they come tile by tile, with each style once
+            let tile = parts.last().map_or(0, |last| last.tile + u32::from(style <= last.style));
+            parts.push(WallPart { style, tile, at: Vec2::ZERO, mesh });
+        }
+        for (leaf, style, mesh) in self.leaves {
+            let tile = parts.last().map_or(0, |last| last.tile + 1);
+            parts.push(WallPart { style, tile, at: leaf.at, mesh });
+        }
+        for part in &mut parts {
+            // (lighter ones for the distance are made from it: building_lod.rs)
+            part.mesh.asset_usage = RenderAssetUsages::default();
+        }
+        (parts, self.joined_towers)
+    }
+}
+
 impl WallDraw<'_> {
+    /// The hall of the village these walls are for.
+    fn hall(&self) -> Vec2 {
+        Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32)
+    }
+
     fn height(&self, at: Vec2) -> f32 {
         self.world.height_at(at.x, at.y).max(-0.3)
     }
@@ -568,13 +847,18 @@ impl WallDraw<'_> {
         self.batches.entry((tile.x, tile.y, style)).or_default()
     }
 
+    /// Which side of the wall at `at` is the inner one: 1 along `normal`, -1 against it. It is the
+    /// side with more walls between it and the open country, so it also holds for a ring within a
+    /// ring; with no difference, the side of the hall (web/src/render/wallgraph.ts `insideSide`).
     fn inside(&self, at: Vec2, normal: Vec2) -> f32 {
-        let mut vote = 0;
-        for angle in [0.0, 0.21, -0.17] {
-            for side in [-1, 1] {
-                let ray = Vec2::from_angle(angle).rotate(normal) * side as f32;
-                let from = at + ray * 0.3;
-                let crossings = self
+        // the fewest walls that a look away from the wall crosses, but for one look through a gap
+        let depth = |side: f32| {
+            let away = normal * side;
+            let from = at + away * 0.3;
+            let mut walls = [0; 9];
+            for (turn, walls) in walls.iter_mut().enumerate() {
+                let ray = Vec2::from_angle((turn as f32 - 4.0) * 0.29 + 0.03).rotate(away);
+                *walls = self
                     .boundary
                     .iter()
                     .filter(|(a, b)| {
@@ -586,16 +870,15 @@ impl WallDraw<'_> {
                             && (0.0..1.0).contains(&(delta.perp_dot(ray) / determinant))
                     })
                     .count();
-                if crossings % 2 == 1 {
-                    vote += side;
-                }
             }
-        }
-        match vote {
-            2.. => 1.0,
-            ..=-2 => -1.0,
-            _ if (self.origin - at).dot(normal) < 0.0 => -1.0,
-            _ => 1.0,
+            walls.sort_unstable();
+            walls[1]
+        };
+        match depth(1.0).cmp(&depth(-1.0)) {
+            Ordering::Greater => 1.0,
+            Ordering::Less => -1.0,
+            Ordering::Equal if (self.hall() - at).dot(normal) < 0.0 => -1.0,
+            Ordering::Equal => 1.0,
         }
     }
 
@@ -604,7 +887,7 @@ impl WallDraw<'_> {
         let axis = (run.stop - run.start) / length;
         let normal = axis.perp();
         let centre = (run.start + run.stop) * 0.5;
-        if (centre - self.origin).abs().max_element() > REACH {
+        if (centre - self.origin).abs().max_element() > FARTHEST {
             return;
         }
         let (half, level) = (run.width * 0.5, run.level);
@@ -630,7 +913,8 @@ impl WallDraw<'_> {
                 (s, low, high)
             })
             .collect();
-        let inner = (run.stairs[0] || run.stairs[1]).then(|| self.inside(centre, normal));
+        let inner = (run.stairs[0] || run.stairs[1] || !run.ports.is_empty())
+            .then(|| self.inside(centre, normal));
         let mesh = self.batch(centre, level);
         for pair in samples.windows(2) {
             let (s, low, high) = pair[0];
@@ -723,6 +1007,11 @@ impl WallDraw<'_> {
                     continue;
                 }
                 let stop = if level == 3 { t.min(s + 0.62) } else { t };
+                if inner.is_some_and(|inner| inner != side)
+                    && run.ports.iter().any(|port| s < port[1] && stop > port[0])
+                {
+                    continue;
+                }
                 let offset = side * (half - PARAPET_WIDTH * 0.5 + 0.035);
                 let a = sample(s, offset);
                 let b = sample(stop, offset);
@@ -756,7 +1045,7 @@ impl WallDraw<'_> {
     }
 
     fn pillar(&mut self, at: Vec2, axis: Vec2, half: f32, top: f32, style: usize, cap: bool) {
-        if (at - self.origin).abs().max_element() > REACH {
+        if (at - self.origin).abs().max_element() > FARTHEST {
             return;
         }
         let mut base = self.height(at);
@@ -795,7 +1084,7 @@ impl WallDraw<'_> {
     }
 
     fn stair(&mut self, at: Vec2, axis: Vec2, level: usize, wide: bool) {
-        if (at - self.origin).abs().max_element() > REACH {
+        if (at - self.origin).abs().max_element() > FARTHEST {
             return;
         }
         let normal = axis.perp() * self.inside(at + axis * 1.2, axis.perp());
@@ -845,7 +1134,7 @@ impl WallDraw<'_> {
     }
 
     fn gate(&mut self, at: Vec2, axis: Vec2, level: usize, options: u32, shut: bool) {
-        if (at - self.origin).abs().max_element() > REACH {
+        if (at - self.origin).abs().max_element() > FARTHEST {
             return;
         }
         let half = (0.72 + level as f32 * 0.06).max(WIDTH[level] * 0.5 + 0.12);
@@ -957,6 +1246,7 @@ impl WallDraw<'_> {
                 );
             }
         }
+        self.fit_gate(at, axis, level, options, half, top);
         if level >= 1 && options & 8 != 0 {
             let inside = self.inside(at, axis.perp());
             let hut = at
@@ -986,7 +1276,7 @@ impl WallDraw<'_> {
         let axis = (b - a).normalize_or_zero();
         let normal = axis.perp();
         let step = a.distance(b) / count as f32;
-        let interior = if (self.origin - (a + b) * 0.5).dot(normal) < 0.0 {
+        let interior = if (self.hall() - (a + b) * 0.5).dot(normal) < 0.0 {
             -1.0
         } else {
             1.0
@@ -1018,7 +1308,7 @@ impl WallDraw<'_> {
     }
 
     fn log(&mut self, at: Vec2, height: f32, radius: f32, variation: f32) {
-        if (at - self.origin).abs().max_element() > REACH {
+        if (at - self.origin).abs().max_element() > FARTHEST {
             return;
         }
         let ground = self.height(at);
@@ -1058,13 +1348,20 @@ pub struct WallViews {
     layout: Layout,
     pub joined_towers: BTreeSet<usize>,
     revision: Option<u64>,
-    materials: [Handle<BuildingMaterial>; 5],
+    materials: [Handle<BuildingMaterial>; 7],
+    /// The autumn colour the ivy was last given.
+    autumn: f32,
     entities: Vec<Entity>,
     gates: Vec<Entity>,
     library: Option<AssetId<Gltf>>,
 }
 
 impl WallViews {
+    /// The material of the walls of this tier: 0 timber, 1 to 3 stone.
+    pub(crate) fn masonry(&self, tier: usize) -> Handle<BuildingMaterial> {
+        self.materials[tier].clone()
+    }
+
     pub fn spawn(
         layout: Layout,
         geometry: WallGeometry,
@@ -1074,22 +1371,35 @@ impl WallViews {
         origin: Vec2,
         motion: &SceneMotion,
     ) -> Self {
-        let materials = [0x67513b, 0x9a8b72, 0x88816e, 0xb5ab96, 0x393638].map(|rgb| {
-            materials.add(building_surfaces::material(
-                StandardMaterial {
-                    base_color: Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
-                    perceptual_roughness: 0.91,
-                    ..default()
-                },
-                origin,
-                motion,
-            ))
+        let mut add = |base| materials.add(building_surfaces::material(base, origin, motion));
+        let mut masonry = |rgb: u32| {
+            add(StandardMaterial {
+                base_color: Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
+                perceptual_roughness: 0.91,
+                ..default()
+            })
+        };
+        let [wood, timber, stone, battlement, iron] =
+            [0x67513b, 0x9a8b72, 0x88816e, 0xb5ab96, 0x393638].map(&mut masonry);
+        let leaves = add(StandardMaterial {
+            base_color: fittings::leaf_colour(0.0),
+            perceptual_roughness: 0.95,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
         });
+        let embers = add(StandardMaterial {
+            base_color: Color::srgb(0.95, 0.45, 0.12),
+            emissive: LinearRgba::new(2.4, 0.7, 0.1, 1.0),
+            ..default()
+        });
+        let materials = [wood, timber, stone, battlement, iron, leaves, embers];
         let mut views = Self {
             layout,
             joined_towers: BTreeSet::new(),
             revision: None,
             materials,
+            autumn: 0.0,
             entities: Vec::new(),
             gates: Vec::new(),
             library: None,
@@ -1151,7 +1461,7 @@ pub fn update(
     scene: Res<WorldScene>,
     library: Option<Res<ModelLibrary>>,
     libraries: Res<Assets<Gltf>>,
-    gltf_materials: Res<Assets<GltfMaterial>>,
+    (gltf_materials, motion): (Res<Assets<GltfMaterial>>, Res<SceneMotion>),
     mut materials: ResMut<Assets<BuildingMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -1162,7 +1472,8 @@ pub fn update(
         && views.library != Some(library.0.id())
         && let Some(file) = libraries.get(&library.0)
     {
-        for (style, target) in views.materials.iter().enumerate() {
+        // (the browser's next one is the stone of its stairs: the embers keep their own)
+        for (style, target) in views.materials.iter().enumerate().take(fittings::EMBERS) {
             if let Some(source) = file
                 .named_materials
                 .get(format!("wall-material-{style}").as_str())
@@ -1175,6 +1486,13 @@ pub fn update(
             }
         }
         views.library = Some(library.0.id());
+    }
+    let autumn = motion.autumn_leaves();
+    if (views.autumn - autumn).abs() > 0.02
+        && let Some(mut leaves) = materials.get_mut(&views.materials[LEAVES])
+    {
+        leaves.base.base_color = fittings::leaf_colour(autumn);
+        views.autumn = autumn;
     }
     let Some(session) = session else {
         return;
@@ -1264,6 +1582,34 @@ mod tests {
             layout.geometry(&world, Vec2::ZERO).joined_towers,
             BTreeSet::from([7])
         );
+    }
+
+    #[test]
+    fn every_ring_of_the_royal_city_faces_outwards() {
+        let city = World::new_royal_city(24_718_116_680_949);
+        let hall = Vec2::new(city.origin_x() as f32, city.origin_y() as f32);
+        let layout = Layout::from_world(&city);
+        let (edges, _) = link_wall_pieces(&layout.pieces);
+        let boundary = boundary(&layout.pieces, &edges);
+        let draw = WallDraw {
+            world: &city,
+            origin: hall,
+            boundary: &boundary,
+            batches: &mut BTreeMap::new(),
+            leaves: &mut Vec::new(),
+        };
+        let mut wrong = Vec::new();
+        for (a, b) in &boundary {
+            let normal = (*b - *a).normalize().perp();
+            let middle = (*a + *b) * 0.5;
+            let home = (hall - middle).normalize().dot(normal);
+            // (a stretch that runs towards the middle has no side that faces it)
+            if home.abs() > 0.5 && draw.inside(middle, normal) * home < 0.0 {
+                wrong.push((middle - hall).length());
+            }
+        }
+        assert!(boundary.len() > 300, "{}", boundary.len());
+        assert!(wrong.is_empty(), "{} of {}: {wrong:.0?}", wrong.len(), boundary.len());
     }
 
     #[test]

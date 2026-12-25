@@ -424,6 +424,39 @@ fn prepare(
     }
 }
 
+/// How far from the camera particles are made.
+const SEEN: f32 = 225.0;
+
+/// Where a smithy's forge throws embers (true) and a mill's wheel spray. Looked up twice a
+/// second: a large city has too many buildings to go through for every frame.
+#[derive(Default)]
+struct Works {
+    next: f32,
+    at: Vec<(bool, Vec3)>,
+}
+
+impl Works {
+    fn look(&mut self, near: &[(i32, &game_core::World)], origin: Vec2, now: f32) {
+        if now < self.next {
+            return;
+        }
+        self.next = now + 0.5;
+        self.at.clear();
+        for (_, world) in near {
+            for b in world.buildings_flat().chunks_exact(10) {
+                if !matches!(b[0], 13.0 | 29.0) || b[8] <= 0.0 {
+                    continue;
+                }
+                let smithy = b[0] == 13.0;
+                let point = Vec2::new(b[2], b[3]) - origin;
+                let forward = Quat::from_rotation_y(b[4] * std::f32::consts::FRAC_PI_4) * Vec3::Z;
+                let before = if smithy { 2.4 } else { 3.0 };
+                self.at.push((smithy, Vec3::new(point.x, b[5] + 0.95, point.y) + forward * before));
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sources(
     session: Option<NonSend<Session>>,
@@ -435,6 +468,8 @@ fn sources(
     fountains: Query<(&GlobalTransform, &InheritedVisibility), With<crate::landmarks::Fountain>>,
     mut output: ResMut<WeatherSources>,
     mut effects: ResMut<crate::effects::Effects>,
+    time: Res<Time<Real>>,
+    mut works: Local<Works>,
 ) {
     let (Some(session), Some(camera)) = (session, camera) else {
         return;
@@ -443,10 +478,10 @@ fn sources(
     if !gpu.0 {
         return;
     }
-    let world = session.world();
     let ground = scene.ground();
     let origin = ground.origin();
     let eye = camera.1.translation();
+    let near = session.places_near(eye.xz() + origin, SEEN);
     let focus = camera.0.centre().lerp(eye, 0.34).xz();
     let y = ground.height(focus).unwrap_or(camera.0.centre().y);
     let at = Vec3::new(focus.x, y, focus.y);
@@ -455,9 +490,9 @@ fn sources(
     let cold = weather.snowfall();
     let wind = Vec3::new(0.92, 0.0, 0.38) * (0.32 + storm * 2.0);
     let night = weather.night();
-    let fires = world.fires_flat();
+    let fires: Vec<f32> = near.iter().flat_map(|(_, world)| world.fires_flat()).collect();
     let mut add_source = |kind, at: Vec3, rate: f32, wind, count| {
-        if (rate > 0.02 || count > 0) && at.distance_squared(eye) < 225.0_f32.powi(2) {
+        if (rate > 0.02 || count > 0) && at.distance_squared(eye) < SEEN * SEEN {
             let emissive = matches!(kind, Kind::Flame | Kind::Embers);
             let near_fire = fires
                 .chunks_exact(4)
@@ -524,7 +559,7 @@ fn sources(
     }
     for f in fires.chunks_exact(4) {
         let point = Vec2::new(f[1], f[2]) - origin;
-        let Some(y) = ground.height(point) else {
+        let Some(y) = ground.height_afar(point) else {
             continue;
         };
         let centre = Vec3::new(point.x, y, point.y);
@@ -548,17 +583,12 @@ fn sources(
             wind * 0.80,
         );
     }
-    for b in world.buildings_flat().chunks_exact(10) {
-        if !matches!(b[0], 13.0 | 29.0) || b[8] <= 0.0 {
-            continue;
-        }
-        let point = Vec2::new(b[2], b[3]) - origin;
-        let at = Vec3::new(point.x, b[5] + 0.95, point.y);
-        let forward = Quat::from_rotation_y(b[4] * std::f32::consts::FRAC_PI_4) * Vec3::Z;
-        if b[0] == 13.0 {
-            add(Kind::Embers, at + forward * 2.4, 30.0, wind * 0.6);
+    works.look(&near, origin, time.elapsed_secs());
+    for &(smithy, at) in &works.at {
+        if smithy {
+            add(Kind::Embers, at, 30.0, wind * 0.6);
         } else {
-            add(Kind::Spray, at + forward * 3.0, 32.0, wind * 0.20);
+            add(Kind::Spray, at, 32.0, wind * 0.20);
         }
     }
     for (transform, shown) in &chimneys {
@@ -572,18 +602,20 @@ fn sources(
             );
         }
     }
-    for unit in world.battle_units_flat().chunks_exact(14).step_by(6) {
-        if unit[6] == 0.0 || unit[7] > 0.0 {
-            continue;
-        }
-        let p = Vec2::new(unit[2], unit[3]) - origin;
-        if let Some(h) = ground.height(p) {
-            add(
-                Kind::Dust,
-                Vec3::new(p.x, h + 0.09, p.y),
-                (1.0 - storm) * 12.0,
-                wind * 0.36,
-            );
+    for (_, world) in &near {
+        for unit in world.battle_units_flat().chunks_exact(14).step_by(6) {
+            if unit[6] == 0.0 || unit[7] > 0.0 {
+                continue;
+            }
+            let p = Vec2::new(unit[2], unit[3]) - origin;
+            if let Some(h) = ground.height_afar(p) {
+                add(
+                    Kind::Dust,
+                    Vec3::new(p.x, h + 0.09, p.y),
+                    (1.0 - storm) * 12.0,
+                    wind * 0.36,
+                );
+            }
         }
     }
     output.0.sort_by(|a, b| {

@@ -93,6 +93,14 @@ impl Shape {
             .map_or("", |(_, _, hint)| hint)
     }
 
+    /// The shape of this name, in any case.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let shape = SHAPES
+            .iter()
+            .find(|(_, label, _)| label.eq_ignore_ascii_case(name))?;
+        Some(shape.0)
+    }
+
     /// Figures are dragged out; a line is dragged or clicked, a path is clicked corner by corner.
     pub(crate) fn is_figure(self) -> bool {
         !matches!(self, Shape::Line | Shape::Path)
@@ -132,6 +140,11 @@ impl Pen {
         self.start = None;
         self.last_click = None;
         self.joined = false;
+    }
+
+    /// Whether the stroke would close with the pointer at `to`.
+    pub(crate) fn closes(&self, to: Vec2) -> bool {
+        self.outline(to, true).is_some_and(|(_, closed)| closed)
     }
 
     /// The outline the pen would draw with the pointer at `to`: corners in order and whether it
@@ -327,51 +340,61 @@ impl Plugin for PenPlugin {
 pub(crate) struct PenBar;
 
 fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
+    // Between the small map and the ledger, on two lines where the window is narrow.
     commands
-        .spawn((
-            PenBar,
-            Interaction::None,
-            FocusPolicy::Block,
-            BackgroundColor(Color::srgba_u8(30, 23, 16, 235)),
-            BorderColor::all(Color::srgb_u8(109, 90, 56)),
-            GlobalZIndex(6),
-            Node {
-                position_type: PositionType::Absolute,
-                bottom: Val::Px(14.0),
-                left: Val::Percent(50.0),
-                margin: UiRect::left(Val::Px(-271.0)),
-                column_gap: Val::Px(5.0),
-                padding: UiRect::all(Val::Px(6.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
-                display: Display::None,
-                ..default()
-            },
-        ))
-        .with_children(|bar| {
-            for (shape, label, _) in SHAPES {
-                bar.spawn((
-                    shape,
-                    Interaction::None,
-                    FocusPolicy::Block,
-                    crate::audio::ClickSound,
-                    BackgroundColor(Color::srgb_u8(42, 32, 20)),
-                    BorderColor::all(Color::srgb_u8(109, 90, 56)),
-                    Node {
-                        min_width: Val::Px(52.0),
-                        padding: UiRect::axes(Val::Px(6.0), Val::Px(6.0)),
-                        justify_content: JustifyContent::Center,
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(5.0)),
-                        ..default()
-                    },
-                    children![(
-                        Text::new(label),
-                        TextFont::from_font_size(12.5).with_font(fonts.roman.clone()),
-                        TextColor(Color::srgb_u8(241, 228, 195)),
-                    )],
-                ));
-            }
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            bottom: Val::Px(14.0),
+            left: Val::Px(228.0),
+            right: Val::Px(crate::construction::LEDGER_EDGE + 8.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        })
+        .with_children(|place| {
+            let mut bar = place.spawn((
+                PenBar,
+                Interaction::None,
+                FocusPolicy::Block,
+                BackgroundColor(Color::srgba_u8(30, 23, 16, 235)),
+                BorderColor::all(Color::srgb_u8(109, 90, 56)),
+                GlobalZIndex(6),
+                Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    justify_content: JustifyContent::Center,
+                    column_gap: Val::Px(5.0),
+                    row_gap: Val::Px(5.0),
+                    padding: UiRect::all(Val::Px(6.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                    display: Display::None,
+                    ..default()
+                },
+            ));
+            bar.with_children(|bar| {
+                for (shape, label, _) in SHAPES {
+                    bar.spawn((
+                        shape,
+                        Interaction::None,
+                        FocusPolicy::Block,
+                        crate::audio::ClickSound,
+                        BackgroundColor(Color::srgb_u8(42, 32, 20)),
+                        BorderColor::all(Color::srgb_u8(109, 90, 56)),
+                        Node {
+                            min_width: Val::Px(52.0),
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(6.0)),
+                            justify_content: JustifyContent::Center,
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(5.0)),
+                            ..default()
+                        },
+                        children![(
+                            Text::new(label),
+                            TextFont::from_font_size(12.5).with_font(fonts.roman.clone()),
+                            TextColor(Color::srgb_u8(241, 228, 195)),
+                        )],
+                    ));
+                }
+            });
         });
 }
 
@@ -395,7 +418,13 @@ fn show(
         .as_ref()
         .and_then(|session| session.placing())
         .is_some_and(|(kind, _)| spacing(kind).is_some());
-    let display = if drawing {
+    // (the first houses and farms are put down one by one: a row of shapes would only be in the way)
+    let settled = session.as_ref().is_some_and(|session| {
+        session.discovery().all_open()
+            || session.world().tick() >= game_core::DAY
+            || session.world().building_count() > 6
+    });
+    let display = if drawing && settled {
         Display::Flex
     } else {
         Display::None

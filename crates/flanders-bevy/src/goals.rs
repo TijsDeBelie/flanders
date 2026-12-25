@@ -9,10 +9,14 @@ use crate::{session::Session, ui_fonts::UiFonts};
 /// What the village has, for the goals.
 pub(crate) struct Counts {
     kinds: Vec<u32>,
-    pop: u32,
-    hall: u32,
-    army: u32,
+    pub(crate) pop: u32,
+    pub(crate) hall: u32,
+    pub(crate) army: u32,
     pacts: u32,
+    /// Bandit camps and lairs cleared, and those known that still stand.
+    camps: [u32; 2],
+    peace: bool,
+    king: bool,
 }
 
 impl Counts {
@@ -29,7 +33,16 @@ impl Counts {
             .chunks_exact(4)
             .filter(|r| r[3] != 0 || r[2] == 1)
             .count() as u32;
+        let mut camps = [0; 2];
+        for place in world.neutrals_flat().chunks_exact(4) {
+            if matches!(place[0] as u8, 2 | 3) {
+                camps[usize::from(place[3] == 0.0)] += 1;
+            }
+        }
         Self {
+            camps,
+            peace: world.raiders_broken(),
+            king: world.crown_is_king(),
             kinds,
             pop: world.population(),
             hall: buildings.get(1).map_or(0, |t| *t as u32),
@@ -38,14 +51,16 @@ impl Counts {
         }
     }
 
-    fn n(&self, kind: usize) -> u32 {
+    pub(crate) fn n(&self, kind: usize) -> u32 {
         self.kinds.get(kind).copied().unwrap_or(0)
     }
 }
 
 type Goal = (&'static str, &'static str, fn(&Counts) -> bool);
 
-pub(crate) const GOALS: [Goal; 17] = [
+/// The browser's seventeen goals, and after them the two ways to win (ending.rs), so that a grown
+/// village has something to reach for.
+pub(crate) const GOALS: [Goal; 19] = [
     (
         "Build a farm",
         "Your people need grain: food first, then homes",
@@ -93,7 +108,21 @@ pub(crate) const GOALS: [Goal; 17] = [
         |c| c.pacts >= 1,
     ),
     ("Raise your castle", "", |c| c.hall >= 3),
+    (
+        "Win the crown of the realm",
+        "Realm (G), The royal siege: march on the royal city, ring by ring",
+        |c| c.king,
+    ),
+    (CAMPS, "", |c| c.peace),
 ];
+
+/// A goal that counts along.
+const CAMPS: &str = "Break the raiders";
+
+fn camps_line([cleared, standing]: [u32; 2]) -> String {
+    let known = if standing == 1 { "1 known one stands".into() } else { format!("{standing} known ones stand") };
+    format!("Clear every bandit camp and lair on the map: {cleared} cleared, {known}")
+}
 
 /// Whether the goal list is folded up under its header (O, or a click on the header).
 #[derive(Resource)]
@@ -206,14 +235,16 @@ fn update(
     mut count: Query<&mut Text, (With<GoalsCount>, Without<GoalsChevron>)>,
     mut chevron: Query<&mut Text, (With<GoalsChevron>, Without<GoalsCount>)>,
     battle: Res<crate::battle_controls::BattleControls>,
+    prefs: Res<crate::settings::Prefs>,
     mut previous: Local<Option<(u64, bool, bool)>>,
 ) {
     if keys.just_pressed(KeyCode::KeyO) || header.iter().any(|i| *i == Interaction::Pressed) {
         shown.0 = !shown.0;
     }
     let Some(session) = session else { return };
-    // The battle view takes this corner of the screen.
-    let covered = battle.screen_open() && session.world().battle_active();
+    // The battle view takes this corner of the screen, and so does the guide for new players.
+    let covered = battle.screen_open() && session.world().battle_active()
+        || matches!(prefs.guide, crate::construction::tutorial::Progress::Step(_));
     let state = (session.revision(), shown.0, covered);
     if *previous == Some(state) {
         return;
@@ -283,9 +314,10 @@ fn update(
                             TextFont::from_font_size(14.0),
                             TextColor(PAPER),
                         ));
+                        let detail = if *goal == CAMPS { camps_line(counts.camps) } else { (*detail).into() };
                         if !detail.is_empty() {
                             words.spawn((
-                                Text::new(*detail),
+                                Text::new(detail),
                                 TextFont::from_font_size(12.0),
                                 TextColor(MUTED),
                             ));
@@ -306,5 +338,10 @@ mod tests {
         let counts = Counts::of(&world);
         assert!(!GOALS[0].2(&counts));
         assert!(GOALS.iter().any(|(_, _, ok)| !ok(&counts)));
+        assert!(!counts.king && !counts.peace);
+        assert_eq!(
+            camps_line([4, 1]),
+            "Clear every bandit camp and lair on the map: 4 cleared, 1 known one stands"
+        );
     }
 }

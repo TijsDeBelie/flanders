@@ -2,12 +2,15 @@ use avian3d::prelude::Collider;
 use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
+    audio::Sfx,
     graphics::Quality,
     physics_motion::{Debris, dynamic},
     scene::{Graphics, WorldScene},
     session::Session,
 };
 
+/// How near the view must be to hear a lord's slam or horn, or a wall come down.
+const HEARD: f32 = 200.0;
 pub(crate) const CAPACITY: usize = 1408;
 
 pub struct ProjectilePlugin;
@@ -16,7 +19,7 @@ impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, prepare)
             .init_resource::<Volley>()
-            .add_systems(Update, (launch, loose, animate).chain());
+            .add_systems(Update, (launch.after(crate::figure::FillCrowd), loose, animate).chain());
     }
 }
 
@@ -126,10 +129,13 @@ fn launch(
     scene: Res<WorldScene>,
     inflight: Query<&Flight>,
     mut effects: ResMut<crate::effects::Effects>,
+    (high, ticks): (Res<crate::fight::High>, Res<Time<Fixed>>),
+    (mut sound, orbit): (Option<ResMut<crate::audio::Sound>>, Option<Single<&crate::camera::Orbit>>),
 ) {
     let (Some(mut session), Some(art)) = (session, art) else {
         return;
     };
+    let tick = ticks.timestep().as_secs_f32();
     let shots = session.take_projectiles();
     if shots.is_empty() {
         return;
@@ -142,6 +148,11 @@ fn launch(
         let at = Vec2::new(s[1], s[2]) - origin;
         let Some(y) = ground.height_afar(at) else { continue };
         let at = Vec3::new(at.x, y, at.y);
+        if let (Some(sound), Some(orbit)) = (&mut sound, &orbit)
+            && orbit.centre().xz().distance(at.xz()) < HEARD
+        {
+            sound.play(if s[0] == 3.0 { Sfx::Warhorn } else { Sfx::Slam });
+        }
         match s[0] as u8 {
             2 => effects.slam(at, 3.5),
             3 => effects.horn(at, 32.0),
@@ -180,6 +191,9 @@ fn launch(
                 0.35,
             )
         };
+        // (whoever stands on a wall or a tower shoots from there, and is hit there)
+        let feet = |x: f32, z: f32, ground: f32| high.at(Vec2::new(x, z)).unwrap_or(ground);
+        let (y0, y1) = (feet(s[1], s[2], y0), feet(s[3], s[4], y1));
         let a = Vec3::new(a.x, y0 + if stone { 2.4 } else { 1.5 }, a.y);
         let embedded = buildings.contains(&(s[3].to_bits(), s[4].to_bits()));
         let b = Vec3::new(b.x, y1 + if stone { 0.4 } else { 1.1 }, b.y);
@@ -190,7 +204,7 @@ fn launch(
                 b,
                 arc: distance * arc,
                 embedded,
-                age: 0.0,
+                age: -crate::fight::loosed_after(s, tick),
                 duration: (distance / speed).max(minimum),
                 stone,
                 fire,
@@ -200,6 +214,7 @@ fn launch(
             Mesh3d(mesh.clone()),
             MeshMaterial3d(material.clone()),
             Transform::from_translation(a),
+            Visibility::Hidden,
             NotShadowCaster,
         ));
     }
@@ -215,14 +230,18 @@ fn animate(
 
     time: Res<crate::simclock::SimClock>,
     mut effects: ResMut<crate::effects::Effects>,
-    mut flights: Query<(Entity, &mut Flight, &mut Transform)>,
+    mut flights: Query<(Entity, &mut Flight, &mut Transform, &mut Visibility)>,
 ) {
     let physics = options.resolve(*quality, &graphics, crate::renderer_options::Group::Physics)
         != Quality::Low;
     let mut arrows = stuck.iter().count();
     let now = time.elapsed_secs();
-    for (entity, mut flight, mut transform) in &mut flights {
+    for (entity, mut flight, mut transform, mut shown) in &mut flights {
         flight.age += time.delta_secs();
+        if flight.age < 0.0 {
+            continue; // still on the string
+        }
+        shown.set_if_neq(Visibility::Inherited);
         let fraction = flight.age / flight.duration;
         if fraction >= 1.0 {
             // A stone lands in a burst of dust; a fire arrow in a lick of flame.

@@ -14,7 +14,7 @@ const DRAWBRIDGE: u8 = 23;
 const MOAT: u8 = 24;
 const WATERWHEEL: u8 = 29;
 const RIVER: u8 = 32;
-const RAISE: u8 = 33;
+pub(crate) const RAISE: u8 = 33;
 const LOWER: u8 = 34;
 const PORT: u8 = 35;
 const TOLL: u8 = 36;
@@ -37,6 +37,8 @@ struct Rule {
     arg: u8,
     #[serde(default)]
     cost: Vec<(usize, i32)>,
+    #[serde(default)]
+    weight: f32,
 }
 
 fn rule(kind: u8) -> Option<&'static Rule> {
@@ -46,6 +48,11 @@ fn rule(kind: u8) -> Option<&'static Rule> {
             serde_json::from_str(&game_core::catalog()).expect("valid building catalogue")
         })
         .get(kind as usize)
+}
+
+/// How heavy a building is: how hard it lands when it is put down (0 to 6).
+pub(crate) fn weight(kind: u8) -> f32 {
+    rule(kind).map_or(1.0, |rule| rule.weight)
 }
 
 /// The kind of deposit a mine, quarry or clay pit must stand against.
@@ -92,7 +99,7 @@ fn origin(world: &World) -> Vec2 {
 }
 
 /// Where `kind` goes when the pointer is at `at` (village coordinates). `height` is the chosen
-/// height of an earthwork.
+/// height of an earthwork, in half units.
 pub(crate) fn target(world: &World, kind: u8, rotation: u8, at: Vec2, height: Option<i32>) -> Target {
     let cell = cell_of(at);
     let plain = |code| Target {
@@ -139,7 +146,10 @@ pub(crate) fn target(world: &World, kind: u8, rotation: u8, at: Vec2, height: Op
     }
     let (cell, rotation) = snapped.unwrap_or((cell, rotation));
     let code = match height.filter(|_| is_earthwork(kind)) {
-        Some(height) => world.earthwork_check(kind, cell.x, cell.y, height as f32),
+        Some(height) => {
+            let height = crate::ground_tools::in_units(Some(height));
+            world.earthwork_check(kind, cell.x, cell.y, height)
+        }
         None => world.can_place(kind, cell.x, cell.y),
     };
     Target {
@@ -198,6 +208,55 @@ fn beside_deposit(world: &World, kind: u8, cell: IVec2) -> Option<(IVec2, u8)> {
 /// The wall piece a gate or tower at `at` (map coordinates) would replace: its building index,
 /// where it stands, and the turn that lines the newcomer up with the wall.
 fn wall_piece(world: &World, kind: u8, at: Vec2) -> Option<(u32, Vec2, u8)> {
+    let socket = socket(world, kind, at)?;
+    Some((socket.index, socket.at, socket.turn))
+}
+
+/// The wall piece that makes way, and the pieces that will close up to what comes there.
+struct Socket {
+    index: u32,
+    at: Vec2,
+    turn: u8,
+    /// The neighbours: where, whether they are wall themselves, and their tier.
+    ends: Vec<(Vec2, bool, u8)>,
+    /// The tier of the piece that makes way.
+    tier: u8,
+}
+
+/// What a gate or tower dropped onto a wall run is joined to (main.ts `wallSnap`).
+pub(crate) struct Joins {
+    /// The stretches of wall that will close up to it (map coordinates).
+    pub(crate) spans: Vec<[Vec2; 2]>,
+    /// The tier of that wall.
+    pub(crate) tier: u8,
+    /// The way the wall runs under a tower, which then stands on a block of masonry.
+    pub(crate) base: Option<Vec2>,
+}
+
+pub(crate) fn joins(world: &World, kind: u8, target: &Target) -> Option<Joins> {
+    let replaced = target.replaces?;
+    let socket = socket(world, kind, target.cell.as_vec2() + origin(world))
+        .filter(|socket| socket.index == replaced)?;
+    let trim = if kind == TOWER {
+        crate::walls::TOWER_HALF[0] - 0.25
+    } else {
+        game_core::GATE_HALF + 0.7
+    };
+    let spans = socket
+        .ends
+        .iter()
+        .filter(|(end, wall, _)| *wall && end.distance(socket.at) - trim > 0.3)
+        .map(|&(end, ..)| [end, socket.at + (end - socket.at).normalize_or_zero() * trim])
+        .collect();
+    let base = socket.ends.first().filter(|_| kind == TOWER);
+    Some(Joins {
+        spans,
+        tier: socket.ends.iter().map(|end| end.2).max().unwrap_or(socket.tier).min(3),
+        base: base.map(|&(end, ..)| (end - socket.at).normalize_or(Vec2::X)),
+    })
+}
+
+fn socket(world: &World, kind: u8, at: Vec2) -> Option<Socket> {
     let reach = if kind == TOWER { 4.0 } else { 3.0 };
     let pieces = world.wall_pieces();
     let place = |index: usize| Vec2::new(pieces[index].x, pieces[index].y);
@@ -206,7 +265,7 @@ fn wall_piece(world: &World, kind: u8, at: Vec2) -> Option<(u32, Vec2, u8)> {
         .min_by(|&a, &b| place(a).distance(at).total_cmp(&place(b).distance(at)))?;
     let (_, adjacent) = link_wall_pieces(&pieces);
     let here = place(chosen);
-    let ends: Vec<Vec2> = adjacent[chosen]
+    let ends: Vec<(Vec2, bool, u8)> = adjacent[chosen]
         .iter()
         .copied()
         .filter(|&next| match pieces[next].kind {
@@ -215,8 +274,8 @@ fn wall_piece(world: &World, kind: u8, at: Vec2) -> Option<(u32, Vec2, u8)> {
             TOWER => kind == GATE,
             _ => false,
         })
-        .map(place)
-        .filter(|end| kind != TOWER || end.distance(here) <= TOWER_REACH)
+        .map(|next| (place(next), pieces[next].kind == WALL, pieces[next].tier))
+        .filter(|(end, ..)| kind != TOWER || end.distance(here) <= TOWER_REACH)
         .collect();
     let index = pieces[chosen].b;
     let angle = match ends.as_slice() {
@@ -226,11 +285,57 @@ fn wall_piece(world: &World, kind: u8, at: Vec2) -> Option<(u32, Vec2, u8)> {
             .copied()
             .unwrap_or(0.0)
             * std::f32::consts::FRAC_PI_4,
-        [end] => -(end.y - here.y).atan2(end.x - here.x),
-        [a, b, ..] => -(b.y - a.y).atan2(b.x - a.x),
+        [(end, ..)] => -(end.y - here.y).atan2(end.x - here.x),
+        [(a, ..), (b, ..), ..] => -(b.y - a.y).atan2(b.x - a.x),
     };
     let turn = (angle / std::f32::consts::FRAC_PI_4).round() as i32;
-    Some((index as u32, here, turn.rem_euclid(8) as u8))
+    Some(Socket {
+        index: index as u32,
+        at: here,
+        turn: turn.rem_euclid(8) as u8,
+        ends,
+        tier: pieces[chosen].tier,
+    })
+}
+
+/// The price of so many of a kind: "20 wood, 10 stone".
+pub(crate) fn price(kind: u8, count: usize) -> String {
+    let cost = rule(kind).map_or(&[][..], |rule| &rule.cost);
+    cost.iter()
+        .filter_map(|&(resource, each)| {
+            let name = crate::campaign::RESOURCE_NAMES.get(resource as usize)?;
+            Some(format!("{} {}", each as usize * count, name.to_lowercase()))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Which pieces of a stroke can be laid, each with those before it standing and paid for. An
+/// earthwork may have a chosen height (in half units).
+pub(crate) fn stroke_check(world: &World, pieces: &[i32], height: Option<i32>) -> Vec<i32> {
+    let kind = pieces.first().map_or(0, |&kind| kind as u8);
+    let Some(height) = height.filter(|_| is_earthwork(kind)) else {
+        return world.place_batch_check(pieces);
+    };
+    let height = crate::ground_tools::in_units(Some(height));
+    let stocks = world.stocks();
+    let paid = rule(kind)
+        .map_or(&[][..], |rule| &rule.cost)
+        .iter()
+        .map(|&(resource, each)| stocks.get(resource as usize).copied().unwrap_or(0) / each.max(1))
+        .min()
+        .unwrap_or(i32::MAX);
+    pieces
+        .chunks_exact(4)
+        .zip(0..)
+        .map(|(piece, index)| {
+            if index < paid {
+                world.earthwork_check(kind, piece[1], piece[2], height)
+            } else {
+                -6
+            }
+        })
+        .collect()
 }
 
 /// The drawbridge a new gate gets when a moat or river lies just in front of it (main.ts
@@ -366,9 +471,9 @@ pub(crate) fn hint(kind: u8, height: Option<i32>, target: &Target) -> String {
         RAISE | LOWER => {
             let height = height.map_or_else(
                 || format!("Auto ({})", if kind == RAISE { "+2.2" } else { "-2.2" }),
-                |height| format!("height {height}"),
+                |height| format!("to {:.1}", crate::ground_tools::in_units(Some(height))),
             );
-            format!("{height} · PgUp / PgDn sets the height, Home is Auto")
+            format!("{} the ground {height}", if kind == RAISE { "Raise" } else { "Lower" })
         }
         MOAT => format!(
             "{:.1}x wide · R makes it thinner or broader · Alt = any angle",

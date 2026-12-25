@@ -869,6 +869,9 @@ fn rig(d: &Draw) -> Rig {
         if walk {
             // shouldered on the march
             (ur, er, ul, el) = (0.5, -1.0, 0.35, -0.9);
+        } else if d.pose == Pose::Work {
+            // its nose on the ground, while he turns the windlass
+            (ur, er, ul, el) = (0.45, -0.5, 0.75, -0.9 - 0.25 * (phase * 9.0).sin());
         } else {
             // levelled
             (ur, er, ul, el) = (1.3, -0.15, 1.25, -0.4);
@@ -905,7 +908,14 @@ fn rig(d: &Draw) -> Rig {
                     0.28
                 }
         }
-        tool::CROSSBOW => ur - er + if walk { 0.25 } else { 1.57 },
+        tool::CROSSBOW => {
+            ur - er
+                + match d.pose {
+                    _ if walk => 0.25,
+                    Pose::Work => 2.6,
+                    _ => 1.57,
+                }
+        }
         _ => {
             TOOL_ROT[usize::from(t).min(TOOL_ROT.len() - 1)]
                 + match t {
@@ -1580,7 +1590,7 @@ impl Geo {
     /// Turns a profile of (radius, height) polylines round the y axis. Each polyline gets its own
     /// smooth normals, so a cylinder's caps keep a sharp edge. The texture wraps round at the
     /// profile's mean radius and runs up with the height (out from the axis on a flat cap).
-    fn lathe(profiles: &[&[(f32, f32)]], segments: u32, hex: u32) -> Self {
+    pub(crate) fn lathe(profiles: &[&[(f32, f32)]], segments: u32, hex: u32) -> Self {
         let mut g = Geo::default();
         let c = linear(hex);
         let all: Vec<f32> = profiles
@@ -1784,6 +1794,19 @@ impl Geo {
             }
         }
         g
+    }
+
+    /// The same, its texture repeating this many times a metre.
+    pub(crate) fn textured(mut self, repeat: f32) -> Self {
+        for uv in &mut self.uvs {
+            *uv = uv.map(|k| k * repeat);
+        }
+        self
+    }
+
+    /// Texture coordinates in metres.
+    pub(crate) fn uvs(&self) -> &[[f32; 2]] {
+        &self.uvs
     }
 
     /// The raw vertices, normals and triangles (for meshes rebuilt every frame from many

@@ -13,6 +13,7 @@
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
+use bevy::math::Vec2;
 use game_core::{World, natural_river_level};
 use serde_json::{Value, json};
 
@@ -51,6 +52,9 @@ const GARDEN: u8 = 30;
 const PARK: u8 = 31;
 const PORT: u8 = 35;
 const TOLL: u8 = 36;
+const RIVER: u8 = 32;
+const RAISE: u8 = 33;
+const LOWER: u8 = 34;
 const ROAD: u8 = 37;
 const BRIDGE: u8 = 38;
 const HOSPITAL: u8 = 39;
@@ -70,6 +74,10 @@ const LIBRARY: u8 = 51;
 const KINDS: u8 = 52;
 /// Option bits (catalog.rs): a wall's rampart and its emplacements, a tower's batteries.
 const RAMPART: u8 = 4;
+const WALL_BANNERS: u8 = 1;
+const WALL_HOARDING: u8 = 2;
+const WALL_BRAZIERS: u8 = 3;
+const WALL_IVY: u8 = 7;
 const WALL_CROSSBOW: u8 = 5;
 const WALL_GUN: u8 = 6;
 const TOWER_CROSSBOW: u8 = 4;
@@ -273,6 +281,18 @@ impl Api<'_> {
         laid
     }
 
+    fn road_option(&mut self, i: u32, bit: u8) {
+        let mut c = self.world.set_road_option(i, bit, true);
+        if c == -6 {
+            self.fill();
+            c = self.world.set_road_option(i, bit, true);
+        }
+        if c == 0 {
+            self.orders
+                .push(json!({"op": "option", "idx": i, "kind": bit, "x": 1, "y": 1}));
+        }
+    }
+
     fn upgrade_road(&mut self, i: u32) {
         let mut c = self.world.upgrade_road(i);
         if c == -6 {
@@ -378,6 +398,185 @@ pub(crate) fn build_lineup(world: &mut World) -> Result<Vec<Value>, String> {
         api.orders.push(json!({"op": "constructionmode", "enabled": true}));
     }
     Ok(api.orders)
+}
+
+/// The hall, which stands already.
+const TOWN_HALL: u8 = 15;
+/// Where a building stands to be photographed, seen from the hall, and the room round it.
+const PLOT: (f32, f32) = (0.0, -118.0);
+const PLOT_ROOM: f32 = 46.0;
+
+/// Every building and tier that can be photographed: the hall first, before the rest goes up.
+pub(crate) fn portrait_list() -> Vec<(u8, u8)> {
+    let mut list: Vec<(u8, u8)> = (0..4).map(|tier| (TOWN_HALL, tier)).collect();
+    for (kind, tiers) in lineup_families() {
+        list.extend((0..=tiers).map(|tier| (kind, tier)));
+    }
+    // (houses first, while the chapel and the market that they ask for stand; then those with a
+    // place of their own: clearing the plot takes some of them away)
+    list[4..].sort_by_key(|(kind, _)| (*kind != HOUSE, !stays_put(*kind)));
+    list.extend(GROUND_KINDS.iter().flat_map(|&(kind, tiers)| (0..=tiers).map(move |tier| (kind, tier))));
+    list
+}
+
+/// What is laid in the ground, and its highest tier. The bridge comes after the river it crosses.
+const GROUND_KINDS: [(u8, u8); 6] = [(ROAD, 3), (RAISE, 0), (LOWER, 0), (MOAT, 0), (RIVER, 0), (BRIDGE, 0)];
+
+pub(crate) fn lies_in_the_ground(kind: u8) -> bool {
+    GROUND_KINDS.iter().any(|(other, _)| *other == kind)
+}
+
+/// Lays a piece of road, a ditch or a mound across the plot.
+fn lay_on_the_plot(api: &mut Api, kind: u8, tier: u8) -> Option<()> {
+    let bend = |x: f32| PLOT.1 + (x * 0.07).sin() * 5.0;
+    if tier == 0 && kind != BRIDGE {
+        for index in (1..api.world.building_count()).rev() {
+            let (x, y) = api.at(index);
+            if (x - PLOT.0).hypot(y - PLOT.1) < PLOT_ROOM {
+                api.world.demolish(index);
+            }
+        }
+        api.fill();
+    }
+    let laid = match kind {
+        ROAD if tier > 0 => {
+            api.world.upgrade_all_roads(tier);
+            1
+        }
+        ROAD => api.road(&(-5..=5).map(|n| n as f32 * 8.0).map(|x| (PLOT.0 + x, bend(x))).collect::<Vec<_>>()).len(),
+        RAISE | LOWER => [(0.0, 0.0), (5.0, 0.0), (-5.0, 0.0), (0.0, 5.0), (0.0, -5.0), (0.0, 0.0)]
+            .into_iter()
+            .filter(|(x, y)| api.place(kind, PLOT.0 + x, PLOT.1 + y, 0, 0.0, &|_, _| true).is_some())
+            .count(),
+        BRIDGE => usize::from(api.place(BRIDGE, PLOT.0, PLOT.1, 0, 6.0, &|_, _| true).is_some()),
+        _ => (-10..=10)
+            .map(|n| n as f32 * 4.0)
+            .filter(|x| {
+                let y = if kind == RIVER { bend(*x) } else { PLOT.1 };
+                api.place(kind, PLOT.0 + x, y, 2, 1.0, &|_, _| true).is_some()
+            })
+            .count(),
+    };
+    if kind == ROAD {
+        // (a new road wears into the grass in the course of a day)
+        for _ in 0..game_core::DAY {
+            api.world.step();
+        }
+    }
+    api.fill();
+    (laid > 0).then_some(())
+}
+
+/// Every kind with pictures, and its highest tier.
+#[cfg(test)]
+pub(crate) fn portrait_kinds() -> Vec<(u8, u8)> {
+    std::iter::once((TOWN_HALL, 3)).chain(lineup_families()).chain(GROUND_KINDS).collect()
+}
+
+/// Kinds that need water, a deposit or a wood beside them are photographed where the lineup put them.
+fn stays_put(kind: u8) -> bool {
+    matches!(kind, WATERWHEEL | FISHING_HUT | PORT | QUARRY | CLAY_PIT | IRON_MINE | GOLD_MINE | WOODCUTTER | LODGE)
+}
+
+/// Shows one building at one tier; the tiers of a kind are asked for in order.
+pub(crate) fn portrait(world: &mut World, kind: u8, tier: u8) -> Option<Vec2> {
+    world.set_build_time(false);
+    if kind == TOWN_HALL {
+        let mut api = if tier == 0 { prepare(world) } else { Api { world, orders: Vec::new() } };
+        if tier == 0 {
+            api.clear_land(150);
+        }
+        if tier > 0 {
+            api.upgrade(0);
+        }
+        api.fill();
+    } else if !world.buildings_flat().chunks_exact(10).any(|row| row[0] == f32::from(HOUSE)) {
+        build_lineup(world).ok()?;
+        let mut api = Api { world, orders: Vec::new() };
+        // The lineup does not always hold the lowest tier: then the smallest one makes way for it.
+        for kind in (0..52).filter(|kind| stays_put(*kind)) {
+            let flat = api.world.buildings_flat();
+            let rows = flat.chunks_exact(10).enumerate().filter(|(_, row)| row[0] == f32::from(kind));
+            let Some((index, row)) = rows.min_by_key(|(_, row)| row[1] as u8) else { continue };
+            if row[1] > 0.0 {
+                let (x, y) = api.at(index as u32);
+                api.world.demolish(index as u32);
+                api.place(kind, x, y, 0, 8.0, &|_, _| true);
+                api.fill();
+            }
+        }
+        // (no tree stands before the woodcutter's hut or the lodge)
+        api.clear_land(280);
+    }
+    let mut api = Api { world, orders: Vec::new() };
+    let hall = (api.world.origin_x() as f32, api.world.origin_y() as f32);
+    let plot = Vec2::new(hall.0 + PLOT.0, hall.1 + PLOT.1);
+    if lies_in_the_ground(kind) {
+        return lay_on_the_plot(&mut api, kind, tier).map(|()| plot);
+    }
+    if !stays_put(kind) && kind != TOWN_HALL && tier == 0 {
+        for index in (1..api.world.building_count()).rev() {
+            let (x, y) = api.at(index);
+            if (x - PLOT.0).hypot(y - PLOT.1) < PLOT_ROOM {
+                api.world.demolish(index);
+            }
+        }
+        if kind == GATE {
+            api.place(WALL, PLOT.0 + 5.0, PLOT.1, 0, 0.0, &|_, _| true);
+        }
+        if kind == DRAWBRIDGE {
+            // (over a ditch, as it is meant to be)
+            for n in -10..=10 {
+                api.place(MOAT, PLOT.0 + n as f32 * 4.0, PLOT.1, 0, 0.0, &|_, _| true);
+            }
+        }
+        api.place(kind, PLOT.0, PLOT.1, 0, 6.0, &|_, _| true)?;
+        api.fill();
+    }
+    let find = |world: &World| {
+        let flat = world.buildings_flat();
+        let rows = flat.chunks_exact(10).enumerate().filter(|(_, row)| row[0] == f32::from(kind));
+        let away = |row: &[f32]| Vec2::new(row[2], row[3]).distance(plot);
+        let mut rows: Vec<_> = rows.collect();
+        if stays_put(kind) {
+            // (the row does not always hold every tier: then the one below grows)
+            let best = rows.iter().map(|(_, row)| row[1] as u8).filter(|at| *at <= tier).max();
+            rows.retain(|(_, row)| Some(row[1] as u8) == best);
+        }
+        rows.sort_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+        rows.first().map(|(index, row)| (*index as u32, row[1] as u8, Vec2::new(row[2], row[3])))
+    };
+    let (index, reached, at) = find(api.world)?;
+    if kind != TOWN_HALL && reached < tier {
+        api.up(Some(index), u32::from(tier - reached));
+        api.fill();
+    }
+    let (_, reached, at) = find(api.world).unwrap_or((index, reached, at));
+    // Nothing of the lineup stands behind it.
+    if stays_put(kind) {
+        for index in (1..api.world.building_count()).rev() {
+            let row = &api.world.buildings_flat()[index as usize * 10..][..4];
+            // (but the river that it needs)
+            let other = row[0] as u8;
+            if !stays_put(other) && !lies_in_the_ground(other) && Vec2::new(row[2], row[3]).distance(at) < 90.0 {
+                api.world.demolish(index);
+            }
+        }
+    }
+    (reached == tier).then_some(at)
+}
+
+/// The kinds of the lineup with their highest tier.
+fn lineup_families() -> Vec<(u8, u8)> {
+    serde_json::from_str::<Vec<Value>>(&game_core::catalog())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|family| {
+            let id = family.get("id")?.as_u64()? as u8;
+            let tiers = family.get("maxTier")?.as_u64()? as u8;
+            (!LINEUP_SKIP.contains(&id)).then_some((id, tiers))
+        })
+        .collect()
 }
 
 /// Earthworks, the road and bridge previews and the hall itself have nothing to line up.
@@ -492,16 +691,7 @@ fn lineup(api: &mut Api) -> usize {
         api.upgrade(0);
         api.fill();
     }
-    let families: Vec<(u8, u8)> = serde_json::from_str::<Vec<Value>>(&game_core::catalog())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|family| {
-            let id = family.get("id")?.as_u64()? as u8;
-            let tiers = family.get("maxTier")?.as_u64()? as u8;
-            (!LINEUP_SKIP.contains(&id)).then_some((id, tiers))
-        })
-        .collect();
-    let (water, families): (Vec<(u8, u8)>, Vec<(u8, u8)>) = families
+    let (water, families): (Vec<(u8, u8)>, Vec<(u8, u8)>) = lineup_families()
         .into_iter()
         .partition(|(kind, _)| matches!(*kind, WATERWHEEL | FISHING_HUT | PORT));
     // each family takes the next run of cells with room for all its tiers
@@ -711,6 +901,19 @@ fn plan(api: &mut Api) -> Vec<u8> {
         if k % 9 == 0 {
             api.option(i, 0);
         }
+        // and a turn for everything else a wall can carry
+        match k % 6 {
+            0 => api.option(i, WALL_BANNERS),
+            1 => api.option(i, WALL_IVY),
+            3 => api.option(i, WALL_BRAZIERS),
+            4 => api.option(i, WALL_HOARDING),
+            _ => false,
+        };
+    }
+    if let Some(gate) = gate {
+        for bit in 0..3 {
+            api.option(gate, bit);
+        }
     }
     for &t in bastions.iter().flatten() {
         api.up(Some(t), 3);
@@ -759,6 +962,10 @@ fn plan(api: &mut Api) -> Vec<u8> {
     for &i in &cobble {
         api.upgrade_road(i);
         api.upgrade_road(i);
+        // trees, hedges, benches and lanterns along the high street and the ring
+        for bit in 0..4 {
+            api.road_option(i, bit);
+        }
     }
 
     // 2. inside the walls: the great buildings round the castle, then the workshops and
@@ -1036,6 +1243,26 @@ mod tests {
             world.building_count()
         );
         assert!(missing.len() <= 6, "could not place {missing:?}");
+    }
+
+    #[test]
+    fn the_showcase_streets_are_paved_and_furnished() {
+        let mut world = World::new(1337, 0, 0);
+        build(&mut world).expect("no battle in a new village");
+        let roads: Vec<(u8, u32)> = world
+            .buildings_flat()
+            .chunks_exact(10)
+            .zip(world.options_flat())
+            .filter(|(b, _)| b[0] == 37.0)
+            .map(|(b, options)| (b[1] as u8, options))
+            .collect();
+        let paved = roads.iter().filter(|(tier, _)| *tier >= 2).count();
+        let furnished = roads.iter().filter(|(_, options)| options & 15 != 0).count();
+        assert!(
+            roads.len() > 30 && paved > 20 && furnished > 20,
+            "{} roads, {paved} paved, {furnished} furnished",
+            roads.len()
+        );
     }
 
     #[test]

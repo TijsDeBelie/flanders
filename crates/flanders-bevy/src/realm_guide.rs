@@ -1,17 +1,22 @@
 use std::{env, fs, path::PathBuf};
 
-use bevy::{prelude::*, ui::FocusPolicy};
+use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::{ACTIVE, Action, BUTTON, PAPER_INK, button};
-use crate::{help::HelpState, session::Session, storage::replace_snapshot};
+use super::{
+    Action,
+    page::{self, Block, Look},
+};
+use crate::{session::Session, storage::replace_snapshot, ui_fonts::UiFonts};
 
 const CHAPTERS: [&str; 5] = ["manor", "crown", "homage", "fiefs", "siege"];
+/// The chapters on their tabs.
+const TABS: [&str; 5] = ["Manor", "Crown", "Homage", "Church", "Siege"];
 pub(super) const MANOR_CHAPTER: usize = 0;
 pub(super) const CROWN_CHAPTER: usize = 1;
 pub(super) const SIEGE_CHAPTER: usize = 4;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum SiegeOrder {
     March,
     Ransom,
@@ -45,6 +50,8 @@ const DEMANDS: [(u8, &str, &[&str]); 4] = [
 struct Lesson {
     day: u64,
     title: String,
+    #[serde(rename = "where")]
+    place: String,
     text: String,
 }
 
@@ -65,7 +72,7 @@ pub(super) struct Guide {
     holding: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Decree {
     /// The villeins' week-work in steps of a quarter, 0 to 3.
     Demesne(u8),
@@ -148,6 +155,17 @@ impl Guide {
         (self.unlocked(2, tick), self.lessons[2].day)
     }
 
+    /// The lessons in the order of their days: the day, the title and what to do.
+    pub(super) fn lessons(&self) -> impl Iterator<Item = (u64, &str, &str)> {
+        self.lessons.iter().map(|lesson| (lesson.day, lesson.title.as_str(), lesson.text.as_str()))
+    }
+
+    /// The chapter that opens on this day and where to find it, unless all are open already.
+    pub(super) fn opens_on(&self, day: u64) -> Option<(&str, &str)> {
+        let lesson = self.lessons.iter().find(|lesson| lesson.day == day)?;
+        (!self.settings.unlock_all_realm).then_some((&lesson.title, &lesson.place))
+    }
+
     fn unlocked(&self, chapter: usize, tick: u64) -> bool {
         self.settings.unlock_all_realm || tick / game_core::DAY + 1 >= self.lessons[chapter].day
     }
@@ -197,10 +215,13 @@ impl Guide {
     }
 
     /// Is the Crown's chapter on the page, and may its carts go yet?
+    /// How we stand with the king, also for whoever watches a replay.
+    pub(super) fn shows_crown(&self, session: &Session) -> bool {
+        self.chapter == CROWN_CHAPTER && self.unlocked(CROWN_CHAPTER, session.world().tick())
+    }
+
     pub(super) fn shows_crown_market(&self, session: &Session) -> bool {
-        self.chapter == CROWN_CHAPTER
-            && !session.is_replay()
-            && self.unlocked(CROWN_CHAPTER, session.world().tick())
+        self.shows_crown(session) && !session.is_replay()
     }
 
     pub(super) fn fiefs_open(&self, session: &Session) -> bool {
@@ -273,162 +294,20 @@ fn settings_path() -> Option<PathBuf> {
 
 #[derive(Component)]
 pub(super) struct RealmPanel;
-#[derive(Component)]
-pub(super) struct RealmText;
-#[derive(Component)]
-pub(super) struct SettingLabel;
-#[derive(Component)]
-pub(super) struct RealmActions(usize);
-#[derive(Component)]
-pub(super) struct CrownResponses(u8);
-#[derive(Component)]
-pub(super) struct SiegeChoice;
-#[derive(Component)]
-pub(super) struct DomainActions;
+/// The chapter itself, and what stands under it.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RealmPart {
+    Chapter,
+    Foot,
+}
 
-pub(super) fn layout(commands: &mut Commands, guide: &Guide) {
+pub(super) fn layout(commands: &mut Commands) {
     commands
         .spawn((RealmPanel, super::ledger::pane_bundle()))
         .with_children(|panel| {
-            panel
-                .spawn(Node {
-                    flex_wrap: FlexWrap::Wrap,
-                    column_gap: Val::Px(4.0),
-                    row_gap: Val::Px(4.0),
-                    ..default()
-                })
-                .with_children(|row| {
-                    for (chapter, lesson) in guide.lessons.iter().enumerate() {
-                        button(row, lesson.title.clone(), Action::Lesson(chapter));
-                    }
-                });
-            panel.spawn((
-                RealmText,
-                Text::new(""),
-                TextFont::from_font_size(16.0),
-                TextColor(PAPER_INK),
-            ));
-            panel.spawn((
-                DomainActions,
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
-                    display: Display::None,
-                    ..default()
-                },
-            ));
-            for (chapter, decrees) in [
-                (
-                    CROWN_CHAPTER,
-                    &[(Decree::Licence, "Buy licence to crenellate")][..],
-                ),
-                (3, &[(Decree::Truce, "Toggle Sunday truce")]),
-                (SIEGE_CHAPTER, &[][..]),
-            ] {
-                panel
-                    .spawn((
-                        RealmActions(chapter),
-                        Node {
-                            flex_wrap: FlexWrap::Wrap,
-                            column_gap: Val::Px(4.0),
-                            row_gap: Val::Px(4.0),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|row| {
-                        for (decree, title) in decrees {
-                            button(row, (*title).into(), Action::Decree(*decree));
-                        }
-                        if chapter == CROWN_CHAPTER {
-                            button(row, "Send outstanding tribute".into(), Action::SendTribute);
-                        }
-                        if chapter == SIEGE_CHAPTER {
-                            button(
-                                row,
-                                "March the selected army on the royal city".into(),
-                                Action::Siege(SiegeOrder::March),
-                            );
-                            button(
-                                row,
-                                "Pay off the punitive army".into(),
-                                Action::Siege(SiegeOrder::TurnBack),
-                            );
-                        }
-                    });
-            }
-            panel.spawn((
-                super::crown_market::CrownMarket,
-                Node {
-                    display: Display::None,
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(7.0),
-                    ..default()
-                },
-            ));
-            panel
-                .spawn((
-                    SiegeChoice,
-                    Node {
-                        display: Display::None,
-                        flex_wrap: FlexWrap::Wrap,
-                        column_gap: Val::Px(4.0),
-                        row_gap: Val::Px(4.0),
-                        ..default()
-                    },
-                ))
-                .with_children(|row| {
-                    button(
-                        row,
-                        "Take the ransom".into(),
-                        Action::Siege(SiegeOrder::Ransom),
-                    );
-                    button(
-                        row,
-                        "Take the crown".into(),
-                        Action::Siege(SiegeOrder::Crown),
-                    );
-                });
-            for (demand, _, options) in DEMANDS {
-                panel
-                    .spawn((
-                        CrownResponses(demand),
-                        Node {
-                            display: Display::None,
-                            flex_wrap: FlexWrap::Wrap,
-                            column_gap: Val::Px(4.0),
-                            row_gap: Val::Px(4.0),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|row| {
-                        for (option, label) in options.iter().enumerate() {
-                            button(
-                                row,
-                                (*label).into(),
-                                Action::CrownResponse {
-                                    demand,
-                                    option: option as u8,
-                                },
-                            );
-                        }
-                    });
-            }
-            panel.spawn((
-                Action::RealmSetting,
-                Interaction::None,
-                FocusPolicy::Block,
-                BackgroundColor(BUTTON),
-                Node {
-                    padding: UiRect::all(Val::Px(7.0)),
-                    ..default()
-                },
-                children![(
-                    SettingLabel,
-                    Text::new(""),
-                    TextFont::from_font_size(15.0),
-                    TextColor(PAPER_INK)
-                )],
-            ));
+            panel.spawn((RealmPart::Chapter, page::body()));
+            panel.spawn((super::crown_market::CrownMarket, page::body()));
+            panel.spawn((RealmPart::Foot, page::body()));
         });
 }
 
@@ -439,101 +318,259 @@ fn holding_sites(world: &game_core::World) -> Vec<[f32; 4]> {
         .collect()
 }
 
-pub(super) fn domain_text(parent: &mut ChildSpawnerCommands, text: impl Into<String>) {
-    parent.spawn((
-        Text::new(text.into()),
-        TextFont::from_font_size(15.0),
-        TextColor(PAPER_INK),
-    ));
+/// Who holds from whom, the Crown at the top (main.ts `feudalTreeHtml`).
+fn feudal_tree(session: &Session) -> String {
+    const CHURCH: i32 = -2;
+    struct Member<'a> {
+        name: &'a str,
+        tag: i32,
+        world: &'a game_core::World,
+    }
+    fn branch(members: &[Member], lord: i32, depth: usize, shown: &mut Vec<i32>, out: &mut String) {
+        for member in members.iter().filter(|member| member.world.liege_tag() == lord) {
+            if shown.contains(&member.tag) {
+                continue;
+            }
+            shown.push(member.tag);
+            let title = member.world.realm_flat().get(4).copied().unwrap_or(0);
+            let title = crate::campaign::TITLES.get(title as usize).copied().unwrap_or("");
+            out.push_str(&format!("\n{}└ {} · {title}", "      ".repeat(depth), member.name));
+            branch(members, member.tag, depth + 1, shown, out);
+        }
+    }
+    let mut members = vec![Member {
+        name: "You",
+        tag: session.my_tag(),
+        world: session.world(),
+    }];
+    members.extend(session.rivals().iter().map(|rival| Member {
+        name: rival.name,
+        tag: rival.tag,
+        world: &rival.world,
+    }));
+    let mut shown = Vec::new();
+    let mut out = "The Crown".to_string();
+    branch(&members, -1, 0, &mut shown, &mut out);
+    if members.iter().any(|member| member.world.liege_tag() == CHURCH) {
+        out.push_str("\nThe Bishop");
+        branch(&members, CHURCH, 0, &mut shown, &mut out);
+    }
+    // (a lord who is not in this world)
+    for member in &members {
+        if !shown.contains(&member.tag) {
+            out.push_str(&format!("\n{} · holds from a distant lord", member.name));
+        }
+    }
+    out
 }
 
-pub(super) fn update_domain(
-    mut commands: Commands,
-    session: Option<NonSend<Session>>,
-    menu: Res<super::ConstructionMenu>,
-    panel: Option<Single<(Entity, &mut Node), With<DomainActions>>>,
-    mut previous: Local<Option<(u64, usize, usize, bool)>>,
-) {
-    let (Some(session), Some(panel)) = (session, panel) else { return };
-    let (entity, mut panel) = panel.into_inner();
-    let guide = &menu.guide;
+/// The heir who leads the village's armies, and the officers of the hall: the first villagers.
+fn court(world: &game_core::World, roster: &crate::villagers::Roster) -> String {
+    const OFFICES: [&str; 4] = ["Steward", "Marshal", "Chaplain", "Reeve"];
+    let heir = world.hero_name();
+    let mut out = if heir.is_empty() { String::new() } else { format!("Heir: {heir}\n") };
+    let mut people: Vec<_> = roster.rows.iter().collect();
+    people.sort_by_key(|row| row.id);
+    let officers: Vec<_> = OFFICES
+        .iter()
+        .zip(people)
+        .map(|(office, row)| format!("{office} {}", row.name))
+        .collect();
+    if !officers.is_empty() {
+        out.push_str(&format!("{}\n", officers.join(" · ")));
+    }
+    out
+}
+
+/// The bishop, and the holdings on cleared camps.
+fn church(session: &Session, guide: &Guide) -> Vec<Block> {
     let world = session.world();
-    let chapter = guide.chapter;
-    let visible = guide.open && matches!(chapter, 0 | 3) && guide.unlocked(chapter, world.tick());
-    let state = (session.revision(), chapter, guide.holding, visible);
-    if *previous == Some(state) {
-        return;
+    let bishop = world.bishop_flat();
+    let truce = bishop[1] != 0;
+    let mut out = Vec::new();
+    if bishop[2] != 0 {
+        out.push(Block::Warning("Excommunicated: chapels give no happiness.".into()));
     }
-    *previous = Some(state);
-    panel.display = if visible { Display::Flex } else { Display::None };
-    commands.entity(entity).despawn_children();
-    if !visible {
-        return;
+    out.push(Block::Stats(vec![
+        (bishop[0].to_string(), "The bishop's opinion"),
+        (if truce { "Observed" } else { "Not observed" }.into(), "Truce of God"),
+    ]));
+    let mut orders = vec![Block::Switch {
+        name: "Truce of God".into(),
+        what: "No war on Sundays. Starting one then costs 20 opinion and 5 honour.".into(),
+        on: truce,
+        action: Action::Decree(Decree::Truce),
+    }];
+    if world.bishop_vassal() {
+        orders.push(Block::offer("The bishop is your lord", "His protection, for your service", "Leave him", Some(Action::BishopOrder(4)), Look::Stern));
+    } else if bishop[0] >= 20
+        && bishop[2] == 0
+        && world.liege_tag() == -1
+        && world.realm_flat().get(13..).is_some_and(|charters| charters.contains(&4))
+    {
+        orders.push(Block::offer("Homage to the bishop", "He protects you, and you serve him", "Do homage", Some(Action::BishopOrder(3)), Look::Plain));
     }
-    commands.entity(entity).with_children(|panel| {
-        let group = Node {
-            flex_wrap: FlexWrap::Wrap,
-            column_gap: Val::Px(4.0),
-            row_gap: Val::Px(4.0),
-            ..default()
-        };
-        if chapter == 0 {
-            super::manor_page::orders(panel, &session);
-            return;
-        }
-        let bishop = world.bishop_flat();
-        panel.spawn(group.clone()).with_children(|row| {
-            if world.bishop_vassal() {
-                button(row, "Leave the bishop's protection".into(), Action::BishopOrder(4));
-            } else if bishop[0] >= 20 && bishop[2] == 0 && world.liege_tag() == -1
-                && world.realm_flat().get(13..).is_some_and(|charters| charters.contains(&4))
-            {
-                button(row, "Do homage to the bishop".into(), Action::BishopOrder(3));
-            }
-            let (priority, text) = if world.crown_precedence() {
-                (5, "Prioritize local service")
-            } else {
-                (6, "Prioritize Crown service")
-            };
-            button(row, text.into(), Action::BishopOrder(priority));
-            if bishop[2] != 0 {
-                button(row, "Do penance (300 gold)".into(), Action::BishopOrder(2));
-            }
-        });
-        let sites = holding_sites(world);
-        if sites.is_empty() {
-            domain_text(panel, "Clear an outlaw camp to found a holding there.");
-            return;
-        }
-        let position = guide.holding % sites.len();
-        let [id, x, z, _] = sites[position];
-        let site = id as u32;
-        let at = Vec2::new(x - world.origin_x() as f32, z - world.origin_y() as f32);
-        let holding = world.fiefs_flat();
-        let record = holding.chunks_exact(3).find(|entry| entry[0] as u32 == site);
-        let title = match record {
-            Some([_, _, holder]) if *holder != 0 => "Granted to a vassal",
-            Some([_, 1, _]) => "Manor House",
-            Some([_, 2, _]) => "Tower House",
-            Some([_, 3, _]) => "Knight's fee",
-            _ => "Cleared camp",
-        };
-        domain_text(panel, format!("{title} · site {} of {}", position + 1, sites.len()));
-        panel.spawn(group.clone()).with_children(|row| {
-            button(row, "Look at the site".into(), Action::LookAt(at));
-            if sites.len() > 1 {
-                button(row, "Next holding".into(), Action::NextHolding);
-            }
-        });
-        panel.spawn(group).with_children(|row| match record {
-            None => {
-                button(row, "Manor House (100 gold, 60 stone)".into(), Action::FiefOrder(1, site));
-                button(row, "Tower House (150 gold, 60 stone)".into(), Action::FiefOrder(2, site));
-            }
-            Some([_, 1, 0]) => button(row, "Enfeoff a knight".into(), Action::FiefOrder(3, site)),
-            _ => {}
-        });
+    if bishop[2] != 0 {
+        orders.push(Block::offer("Penance", "He takes you back into the Church", "300 gold", Some(Action::BishopOrder(2)), Look::Plain));
+    }
+    out.push(Block::Card("The bishop", orders));
+    let crown_first = world.crown_precedence();
+    out.push(Block::Card(
+        "Whom your soldiers serve first",
+        vec![Block::Choice(vec![
+            ("Your own lord".into(), Action::BishopOrder(5), !crown_first),
+            ("The Crown".into(), Action::BishopOrder(6), crown_first),
+        ])],
+    ));
+    out.push(Block::Card("Fiefs", fiefs(world, guide.holding)));
+    out
+}
+
+fn fiefs(world: &game_core::World, chosen: usize) -> Vec<Block> {
+    let sites = holding_sites(world);
+    if sites.is_empty() {
+        return vec![Block::Text("Clear an outlaw camp to found a holding there.".into())];
+    }
+    let position = chosen % sites.len();
+    let [id, x, z, _] = sites[position];
+    let site = id as u32;
+    let at = Vec2::new(x - world.origin_x() as f32, z - world.origin_y() as f32);
+    let holding = world.fiefs_flat();
+    let record = holding.chunks_exact(3).find(|entry| entry[0] as u32 == site);
+    let title = match record {
+        Some([_, _, holder]) if *holder != 0 => "Granted to a vassal",
+        Some([_, 1, _]) => "Manor House",
+        Some([_, 2, _]) => "Tower House",
+        Some([_, 3, _]) => "Knight's fee",
+        _ => "Cleared camp",
+    };
+    let mut look = vec![("Look at it".to_string(), Some(Action::LookAt(at)), Look::Plain)];
+    if sites.len() > 1 {
+        look.push(("Next holding".into(), Some(Action::NextHolding), Look::Plain));
+    }
+    let mut out = vec![
+        Block::Text(format!("{title}, {} of {}", position + 1, sites.len())),
+        Block::Buttons(look),
+    ];
+    match record {
+        None => out.extend([
+            Block::offer("Manor House", "100 gold, 60 stone", "Build", Some(Action::FiefOrder(1, site)), Look::Plain),
+            Block::offer("Tower House", "150 gold, 60 stone", "Build", Some(Action::FiefOrder(2, site)), Look::Plain),
+        ]),
+        Some([_, 1, 0]) => out.push(Block::offer(
+            "A knight for this manor",
+            "He holds it from you and serves you with his men",
+            "Grant it",
+            Some(Action::FiefOrder(3, site)),
+            Look::Plain,
+        )),
+        _ => {}
+    }
+    out
+}
+
+/// What the king asks now, with an answer on every line and what it costs.
+fn demand(world: &game_core::World) -> Option<Block> {
+    let asked = world.choice_flat().first().copied()?;
+    let &(kind, title, labels) = DEMANDS.iter().find(|(kind, ..)| i32::from(*kind) == asked)?;
+    let mut card = Vec::new();
+    if kind == game_core::CH_SUMMONS {
+        card.push(Block::Text(format!("The king asks for {} soldiers.", world.crown_flat()[7])));
+    }
+    for (option, label) in labels.iter().enumerate() {
+        let cost = world
+            .choice_cost(option as u8)
+            .chunks_exact(2)
+            .filter_map(|line| {
+                let name = super::RESOURCES.get(line[0] as usize)?;
+                Some(format!("{} {}", line[1], name.to_lowercase()))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let action = Action::CrownResponse { demand: kind, option: option as u8 };
+        card.push(Block::offer(*label, cost, "Answer", Some(action), Look::Plain));
+    }
+    Some(Block::Card(title, card))
+}
+
+fn homage(session: &Session, roster: &crate::villagers::Roster) -> Vec<Block> {
+    let world = session.world();
+    let lord = if world.liege_tag() == -1 {
+        "The Crown"
+    } else if world.bishop_vassal() {
+        "The bishop"
+    } else {
+        "A neighbour"
+    };
+    let mut out = vec![
+        Block::Stats(vec![(world.honour().to_string(), "Your honour"), (lord.into(), "Your lord")]),
+        Block::Card("Who holds from whom", vec![Block::Text(feudal_tree(session))]),
+    ];
+    let court = court(world, roster);
+    if !court.is_empty() {
+        out.push(Block::Card("Your court", vec![Block::Text(court.trim_end().to_string())]));
+    }
+    out.push(Block::offer(
+        "Homage, letters and vassals",
+        "On the page of each neighbour",
+        "Neighbours (P)",
+        Some(Action::Pane(super::Pane::Embassy)),
+        Look::Plain,
+    ));
+    out
+}
+
+fn siege(session: &Session) -> Vec<Block> {
+    let Some((summary, waiting)) = session.siege() else {
+        return vec![Block::Text("The royal city is not part of this game.".into())];
+    };
+    let mut out = Vec::new();
+    if waiting {
+        out.push(Block::Card(
+            "The keep has fallen",
+            vec![
+                Block::offer("A ransom", "The king pays, and keeps his crown", "Take it", Some(Action::Siege(SiegeOrder::Ransom)), Look::Plain),
+                Block::offer("The crown", "Flanders is yours, and you will have to hold it", "Take it", Some(Action::Siege(SiegeOrder::Crown)), Look::Plain),
+            ],
+        ));
+    }
+    out.push(Block::Card("The royal city", vec![
+        Block::Text(summary),
+        Block::Buttons(vec![("Go to the royal city".into(), Some(Action::VisitCity), Look::Plain)]),
+    ]));
+    out.push(Block::Card("Orders", vec![
+        Block::offer("March on the city", "The army you selected goes; the king calls it rebellion", "March", Some(Action::Siege(SiegeOrder::March)), Look::Stern),
+        Block::offer("The king's punitive army", "Pay, and it goes home", "Pay it off", Some(Action::Siege(SiegeOrder::TurnBack)), Look::Plain),
+    ]));
+    out
+}
+
+fn chapter(guide: &Guide, session: &Session, roster: &crate::villagers::Roster) -> Vec<Block> {
+    let world = session.world();
+    let lesson = &guide.lessons[guide.chapter];
+    let tabs = TABS
+        .iter()
+        .enumerate()
+        .map(|(chapter, name)| ((*name).to_string(), Action::Lesson(chapter), chapter == guide.chapter))
+        .collect();
+    let mut out = vec![Block::Choice(tabs), Block::Heading("Your realm", lesson.title.clone())];
+    if !guide.unlocked(guide.chapter, world.tick()) {
+        out.push(Block::Text(format!("This chapter opens on day {}. What it will be about:", lesson.day)));
+        out.push(Block::Muted(lesson.text.replace('\u{2019}', "'")));
+        return out;
+    }
+    out.push(Block::Muted(lesson.text.replace('\u{2019}', "'")));
+    if !guide.notice.is_empty() {
+        out.push(Block::Slip(guide.notice.clone()));
+    }
+    out.extend(match guide.chapter {
+        MANOR_CHAPTER => super::manor_page::page(session),
+        CROWN_CHAPTER => demand(world).into_iter().chain(super::crown_page::page(world)).collect(),
+        2 => homage(session, roster),
+        SIEGE_CHAPTER => siege(session),
+        _ => church(session, guide),
     });
+    out
 }
 
 #[cfg(test)]
@@ -569,49 +606,33 @@ mod tests {
     }
 }
 
-type ViewState = (u64, usize, bool, bool, String);
+type ViewState = (u64, usize, usize, bool, bool, String, usize);
 
 pub(super) fn update(
+    mut commands: Commands,
     session: Option<NonSend<Session>>,
+    roster: Res<crate::villagers::Roster>,
     menu: Res<super::ConstructionMenu>,
-    help: Res<HelpState>,
+    fonts: Res<UiFonts>,
     panel: Option<Single<&mut Node, With<RealmPanel>>>,
-    mut text: Query<&mut Text, (With<RealmText>, Without<SettingLabel>)>,
-    mut setting: Query<&mut Text, (With<SettingLabel>, Without<RealmText>)>,
-    mut actions: Query<
-        (&RealmActions, &mut Node),
-        (
-            Without<RealmPanel>,
-            Without<CrownResponses>,
-            Without<SiegeChoice>,
-        ),
-    >,
-    mut responses: Query<(&CrownResponses, &mut Node), Without<RealmPanel>>,
-    choice: Option<
-        Single<
-            &mut Node,
-            (
-                With<SiegeChoice>,
-                Without<RealmPanel>,
-                Without<CrownResponses>,
-                Without<RealmActions>,
-            ),
-        >,
-    >,
+    mut parts: Query<(Entity, &RealmPart, &mut Node), Without<RealmPanel>>,
     mut previous: Local<Option<ViewState>>,
+    mut seen: Local<[Option<Vec<Block>>; 2]>,
 ) {
     let (Some(session), Some(mut panel)) = (session, panel) else {
         return;
     };
     let guide = &menu.guide;
-    let open = guide.open && !help.is_open();
+    let open = guide.open;
     let all = guide.settings.unlock_all_realm;
     let state = (
         session.revision(),
         guide.chapter,
+        guide.holding,
         open,
         all,
         guide.notice.clone(),
+        roster.rows.len().min(4),
     );
     if previous.as_ref() == Some(&state) {
         return;
@@ -621,133 +642,16 @@ pub(super) fn update(
     if !open {
         return;
     }
-    let world = session.world();
-    let unlock = guide.unlocked(guide.chapter, world.tick());
-    let active_demand = if guide.chapter == CROWN_CHAPTER && unlock {
-        world.choice_flat().first().copied()
-    } else {
-        None
-    };
-    for (row, mut node) in &mut responses {
-        node.display = if active_demand == Some(i32::from(row.0)) {
-            Display::Flex
-        } else {
-            Display::None
+    for (entity, part, mut node) in &mut parts {
+        let blocks = match part {
+            RealmPart::Chapter => chapter(guide, &session, &roster),
+            RealmPart::Foot => vec![Block::Switch {
+                name: "All chapters from the start".into(),
+                what: "Instead of one more every day".into(),
+                on: all,
+                action: Action::RealmSetting,
+            }],
         };
-    }
-    if let Some(mut choice) = choice {
-        let waiting = guide.chapter == SIEGE_CHAPTER
-            && unlock
-            && session.siege().is_some_and(|(_, waiting)| waiting);
-        choice.display = if waiting {
-            Display::Flex
-        } else {
-            Display::None
-        };
-    }
-    for (row, mut node) in &mut actions {
-        node.display = if row.0 == guide.chapter && unlock {
-            Display::Flex
-        } else {
-            Display::None
-        };
-    }
-    if let Ok(mut setting) = setting.single_mut() {
-        setting.0 = format!(
-            "Unlock all feudal chapters  [{}]",
-            if all { "On" } else { "Off" }
-        );
-    }
-    if let Ok(mut text) = text.single_mut() {
-        let lesson = &guide.lessons[guide.chapter];
-        text.0 = if !unlock {
-            format!("{} opens on Day {}", lesson.title, lesson.day)
-        } else {
-            let overview = match guide.chapter {
-                0 => super::manor_page::text(world),
-                CROWN_CHAPTER => {
-                    let crown = world.crown_flat();
-                    let licence = if crown[8] != 0 {
-                        "Granted".into()
-                    } else {
-                        format!("{} gold", crown[9])
-                    };
-                    let mut summary = format!(
-                        "Crown opinion {} | Licence {licence}\nTribute owed  {} grain, {} iron, {} gold\nCarts to the Crown {} | On their way home {}",
-                        crown[0], crown[1], crown[2], crown[3], crown[21], crown[22]
-                    );
-                    if let Some((kind, title, labels)) = DEMANDS
-                        .iter()
-                        .find(|(kind, _, _)| active_demand == Some(i32::from(*kind)))
-                    {
-                        summary.push_str(&format!("\n\n{title}"));
-                        if *kind == game_core::CH_SUMMONS {
-                            summary.push_str(&format!(" ({} soldiers)", crown[7]));
-                        }
-                        for (option, label) in labels.iter().enumerate() {
-                            let cost = world.choice_cost(option as u8);
-                            let cost = cost
-                                .chunks_exact(2)
-                                .filter_map(|line| {
-                                    super::RESOURCES
-                                        .get(line[0] as usize)
-                                        .map(|name| format!("{} {name}", line[1]))
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            if !cost.is_empty() {
-                                summary.push_str(&format!("\n{label} ({cost})"));
-                            }
-                        }
-                    }
-                    summary
-                }
-                2 => {
-                    let liege = world.liege_tag();
-                    format!(
-                        "Honour {} | {}\nOpen Neighbours (P) to offer homage, answer letters and summon vassals.",
-                        world.honour(),
-                        if liege == -1 {
-                            "Tenant of the Crown"
-                        } else if world.bishop_vassal() {
-                            "Vassal of the bishop"
-                        } else {
-                            "Holds from a neighbouring lord"
-                        }
-                    )
-                }
-                SIEGE_CHAPTER => session.siege().map_or_else(
-                    || "The royal city is not part of this game.".into(),
-                    |(summary, _)| summary,
-                ),
-                3 => {
-                    let bishop = world.bishop_flat();
-                    format!(
-                        "Bishop opinion {} | Sunday truce {}",
-                        bishop[0],
-                        if bishop[1] == 0 { "Off" } else { "On" }
-                    )
-                }
-                _ => String::new(),
-            };
-            [
-                lesson.text.replace('’', "'"),
-                overview,
-                guide.notice.clone(),
-            ]
-            .into_iter()
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n")
-        };
-    }
-}
-
-pub(super) fn selected(guide: &Guide, action: Action) -> Option<Color> {
-    match action {
-        Action::RealmToggle if guide.open => Some(ACTIVE),
-        Action::Lesson(chapter) if guide.chapter == chapter => Some(ACTIVE),
-        Action::RealmSetting if guide.settings.unlock_all_realm => Some(ACTIVE),
-        _ => None,
+        page::refresh(&mut commands, (entity, &mut node), &fonts, &mut seen[*part as usize], Some(blocks));
     }
 }

@@ -2,7 +2,8 @@
 //! focus, or nobody has touched the game for two minutes, the village either waits for you or the
 //! steward keeps it going at normal speed for up to one village day, stopping for trouble. When
 //! you are back after a while, the steward says what happened and the clock waits until you
-//! resume it.
+//! resume it. With friends in the room the village goes on while you look elsewhere, for they are
+//! waiting: it stops after five minutes, and goes on by itself when you are back.
 
 use bevy::{
     input::{keyboard::KeyboardInput, mouse::MouseButtonInput},
@@ -14,6 +15,8 @@ use crate::session::Session;
 
 /// Nobody touching the game this long counts as away (steward.ts `IDLE_MS`).
 const IDLE: f64 = 120.0;
+/// The same with others in the room, where leaving the window does not count by itself.
+const IDLE_TOGETHER: f64 = 300.0;
 /// Away this long, the player reviews before the clock goes on (`REVIEW_AFTER_MS`).
 const REVIEW_AFTER: f64 = 30.0;
 /// The steward's longest shift: one village day.
@@ -72,8 +75,10 @@ impl Watch {
             && self.mode == Mode::Steward
     }
 
-    fn observe(&mut self, now: f64, hidden: bool, tick: u64) {
-        if self.shift.is_none() && (hidden || now - self.touched_at >= IDLE) {
+    fn observe(&mut self, now: f64, hidden: bool, company: bool, tick: u64) {
+        let untouched = now - self.touched_at;
+        let gone = if company { untouched >= IDLE_TOGETHER } else { hidden || untouched >= IDLE };
+        if self.shift.is_none() && gone {
             self.shift = Some(Shift {
                 since: now,
                 idle: !hidden,
@@ -153,6 +158,7 @@ fn watch(
     session: Option<NonSendMut<Session>>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     benchmark: Option<Res<crate::camera::Benchmark>>,
+    together: Res<crate::together::Together>,
     mut keys: MessageReader<KeyboardInput>,
     mut buttons: MessageReader<MouseButtonInput>,
     mut moved: MessageReader<CursorMoved>,
@@ -170,16 +176,20 @@ fn watch(
     let now = time.elapsed_secs_f64();
     let tick = session.world().tick();
     let hidden = !window.focused;
+    let company = together.company() > 0;
     let battle = session.world().battle_active();
     if touched && !hidden {
         let held = watch.held;
         watch.present(now);
+        if company {
+            watch.review = None;
+        }
         if watch.review.is_none() && held {
             watch.held = false;
             session.set_running(true);
         }
     } else {
-        watch.observe(now, hidden, tick);
+        watch.observe(now, hidden, company, tick);
     }
     // A report waits until the clock is set going again (Resume village, Space, a speed button).
     if watch.review.is_some() {
@@ -235,23 +245,34 @@ mod tests {
     fn a_long_absence_waits_for_review() {
         let mut watch = Watch::default();
         watch.present(0.0);
-        watch.observe(10.0, true, 100);
+        watch.observe(10.0, true, false, 100);
         assert!(watch.away());
         watch.present(20.0);
         assert!(watch.review.is_none(), "a short absence needs no review");
-        watch.observe(30.0, true, 100);
+        watch.observe(30.0, true, false, 100);
         watch.present(80.0);
         assert!(watch.review.is_some(), "away 50 s: the steward reports");
         assert!(watch.report_line().unwrap().contains("clock stopped"));
     }
 
     #[test]
+    fn friends_do_not_wait_for_somebody_who_looks_elsewhere() {
+        let mut watch = Watch::default();
+        watch.present(0.0);
+        watch.observe(10.0, true, true, 0);
+        watch.observe(200.0, false, true, 0);
+        assert!(!watch.away());
+        watch.observe(301.0, true, true, 0);
+        assert!(watch.away());
+    }
+
+    #[test]
     fn idleness_counts_as_away() {
         let mut watch = Watch::default();
         watch.present(0.0);
-        watch.observe(60.0, false, 0);
+        watch.observe(60.0, false, false, 0);
         assert!(!watch.away());
-        watch.observe(130.0, false, 0);
+        watch.observe(130.0, false, false, 0);
         assert!(watch.away());
         watch.mode = Mode::Steward;
         assert!(watch.working());

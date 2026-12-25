@@ -500,6 +500,19 @@ impl Effects {
         }
     }
 
+    /// An upgrade is finished: gold sparks rise all round the foot of the building.
+    pub(crate) fn raised(&mut self, ground: Vec3, reach: f32) {
+        let sparks = self.count(64);
+        for i in 0..sparks {
+            let a = (i as f32 + self.random()) / sparks as f32 * std::f32::consts::TAU;
+            let out = reach * (0.85 + self.random() * 0.3);
+            let from = ground + Vec3::new(a.cos() * out, 0.3 + self.random() * 0.8, a.sin() * out);
+            let v = Vec3::new(a.cos() * 0.25, 2.2 + self.random() * 2.6, a.sin() * 0.25);
+            let life = 1.1 + self.random() * 0.9;
+            self.flames.emit(from, v, life, 0.42, 0.08, [1.0, 0.8, 0.34], 0.85);
+        }
+    }
+
     /// A crossbow bolt strikes home: bright sparks off mail thrown back the way it came, and a
     /// puff of grit.
     pub(crate) fn bolt_hit(&mut self, at: Vec3, from: Vec3) {
@@ -641,6 +654,9 @@ impl Effects {
 
 #[derive(Component)]
 struct Layer(u8);
+
+/// Fires in villages farther off than this are not drawn.
+pub(crate) const FIRES_SEEN: f32 = 600.0;
 
 /// The mouth of a chimney in a building model (an empty node the model export names `smoke`).
 #[derive(Component)]
@@ -793,6 +809,7 @@ fn prepare(
 
 /// Every fire of the village (`World::fires_flat`: kind, x, y, radius) throws flames and
 /// smoke at a rate that falls off with distance; the nearest lights its surroundings.
+/// Those of the other villages burn too.
 fn burn(
     time: Res<crate::simclock::SimClock>,
     graphics: Res<Graphics>,
@@ -809,10 +826,10 @@ fn burn(
     };
     let dt = time.delta_secs().min(0.1);
     effects.time += dt;
-    let fires = session.world().fires_flat();
     let ground = scene.ground();
     let origin = ground.origin();
     let eye = camera.translation;
+    let fires = session.rows_near(eye.xz() + origin, FIRES_SEEN, game_core::World::fires_flat);
     let count = fires.len() / 4;
     effects.owed.resize(count, 0.0);
     let mut nearest: Option<(f32, Vec3, f32)> = None;
@@ -820,7 +837,7 @@ fn burn(
         let building = fire[0] == 0.0;
         let at = Vec2::new(fire[1], fire[2]) - origin;
         let radius = fire[3];
-        let Some(gy) = ground.height(at) else {
+        let Some(gy) = ground.height_afar(at) else {
             continue;
         };
         let centre = Vec3::new(at.x, gy, at.y);
@@ -841,7 +858,7 @@ fn burn(
             let y = if building {
                 gy + 1.2 + effects.random() * 3.6
             } else {
-                ground.height(spot).unwrap_or(gy) + 0.3 + effects.random() * 1.2
+                ground.height_afar(spot).unwrap_or(gy) + 0.3 + effects.random() * 1.2
             };
             let p = Vec3::new(spot.x, y, spot.y);
             let hot = effects.random();
@@ -910,58 +927,21 @@ fn burn(
 /// off an enraged boss (army.ts `onHit`, fx.ts `rageSpark`).
 fn wounds(
     time: Res<crate::simclock::SimClock>,
-    session: Option<NonSend<Session>>,
-    scene: Res<WorldScene>,
+    marks: Res<crate::battle_view::Marks>,
+    mut toll: ResMut<crate::fight::Toll>,
     mut effects: ResMut<Effects>,
-    mut last: Local<(u64, Vec<(f32, bool)>, f32)>,
+    mut ember: Local<f32>,
 ) {
-    let Some(session) = session else { return };
-    let world = session.world();
-    let (tick, before, ember) = &mut *last;
-    *ember -= time.delta_secs();
-    let fresh = world.tick() != *tick;
-    if !fresh && *ember > 0.0 {
-        return;
+    for (at, died) in toll.struck.drain(..) {
+        effects.hit(at, died);
     }
-    let jumped = world.tick() > *tick + 8 || world.tick() < *tick;
-    *tick = world.tick();
-    let units = if world.battle_active() {
-        world.battle_units_flat()
-    } else {
-        Vec::new()
-    };
-    let origin = scene.ground().origin();
-    let at = |u: &[f32]| {
-        let p = Vec2::new(u[2], u[3]);
-        let y = crate::scene::walk_ground(world, &[], p) + u[9];
-        Vec3::new(p.x - origin.x, y, p.y - origin.y)
-    };
+    *ember -= time.delta_secs();
     if *ember <= 0.0 {
         *ember = 0.25;
-        for u in units.chunks_exact(14) {
-            if u[6] != 0.0 && u[10] > 0.0 && u[11] == 1.0 {
-                effects.rage(at(u));
-            }
+        if let Some(boss) = marks.boss.filter(|boss| boss.enraged) {
+            effects.rage(boss.at);
         }
     }
-    if !fresh {
-        return;
-    }
-    let now: Vec<(f32, bool)> = units
-        .chunks_exact(14)
-        .map(|u| (u[4], u[6] != 0.0))
-        .collect();
-    if !jumped && now.len() == before.len() {
-        for (u, (&(hp, alive), &(was_hp, was_alive))) in
-            units.chunks_exact(14).zip(now.iter().zip(before.iter()))
-        {
-            let died = was_alive && !alive;
-            if died || (alive && hp < was_hp - 0.01) {
-                effects.hit(at(u) + Vec3::Y * 1.1, died);
-            }
-        }
-    }
-    *before = now;
 }
 
 fn draw(

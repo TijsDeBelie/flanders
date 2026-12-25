@@ -68,7 +68,7 @@ fn toward(hex: u32, target: Color, share: f32) -> Color {
 }
 
 /// The shapes and materials every army shares.
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub(crate) struct FieldArt {
     /// Vertex-coloured wood, canvas, stone and stores.
     plain: Handle<StandardMaterial>,
@@ -411,6 +411,19 @@ impl FieldArt {
             trough: meshes.add(trough.mesh()),
             trough_water: meshes.add(boxed(3.9, 0.02, 0.5, white, 0.0, 0.56, 0.0).mesh()),
             boat: meshes.add(boat().mesh()),
+        }
+    }
+
+    /// The same art with cloth of its own, for another village's colours.
+    pub(crate) fn redyed(&self, materials: &mut Assets<StandardMaterial>) -> Self {
+        let own = |cloth: &Handle<StandardMaterial>| {
+            let cloth = materials.get(cloth).cloned().unwrap_or_default();
+            materials.add(cloth)
+        };
+        Self {
+            cloth: self.cloth.each_ref().map(own),
+            painted: None,
+            ..self.clone()
         }
     }
 

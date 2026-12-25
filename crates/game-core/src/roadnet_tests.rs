@@ -189,6 +189,8 @@ fn a_better_surface_is_walked_faster_and_the_segments_carry_it() {
     let (x, y) = (w.buildings[p].x, w.buildings[p].y);
     assert_eq!(w.road_level(x, y), Some(0)); assert_eq!(w.road_level(x + 40.0, y + 40.0), None);
     for want in 1..=3u8 { assert_eq!(w.upgrade_all_roads(want), 0); assert_eq!(w.road_level(x, y), Some(want)); assert_eq!(w.road_tiers_flat().len(), w.roads_flat().len() / 6, "a surface for every segment"); }
+    let loaded = world_restore(&w.snapshot()).expect("it restores");
+    assert_eq!(loaded.road_tiers_flat(), w.road_tiers_flat(), "a loaded village still has its paving"); assert_eq!(loaded.road_level(x, y), Some(3));
     assert!(pathnet::tier_speed(3) > pathnet::tier_speed(0) && pathnet::tier_speed(0) == 1.0);
     assert!(w.road_tiers_flat().iter().any(|&t| t == 3) && w.road_tiers_flat().iter().any(|&t| t == 0), "a stub of a building stays a footpath");
 }
