@@ -25,6 +25,10 @@ pub(crate) fn prepare(
     textures(library, materials)
         .into_iter()
         .filter(|(id, normal)| {
+            // Those that were ready before are on the graphics card: touching them would send them all again.
+            if images.get(*id).is_none_or(|image| image.asset_usage == RenderAssetUsages::RENDER_WORLD) {
+                return false;
+            }
             let Some(mut image) = images.get_mut(*id) else {
                 return false;
             };
@@ -34,11 +38,12 @@ pub(crate) fn prepare(
 }
 
 /// The same on other threads, for a library whose images were loaded for the main world only: they are taken out
-/// meanwhile, and each has to be put back when its task is done.
+/// meanwhile, and each has to be put back when its task is done. None gets larger than `most` pixels.
 pub(crate) fn prepare_beside(
     library: &Gltf,
     materials: &Assets<GltfMaterial>,
     images: &mut Assets<Image>,
+    most: u32,
 ) -> Vec<Task<(AssetId<Image>, Image)>> {
     let pool = AsyncComputeTaskPool::get();
     textures(library, materials)
@@ -49,6 +54,7 @@ pub(crate) fn prepare_beside(
             let mut image = std::mem::replace(&mut *slot, empty);
             Some(pool.spawn(async move {
                 finish(&mut image, normal);
+                shrink(&mut image, most);
                 (id, image)
             }))
         })
@@ -64,7 +70,8 @@ fn finish(image: &mut Image, normal: bool) -> bool {
     } else {
         Filter::Linear
     };
-    image.asset_usage = RenderAssetUsages::default();
+    // (nobody reads its pixels after this: a copy in ordinary memory as well took hundreds of megabytes)
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
     prepare_image(image, filter)
 }
 
@@ -116,6 +123,12 @@ pub(crate) fn mipmapped_at(image: &mut Image, kind: Kind, size: u32) -> bool {
     if !prepare_image(image, filter) {
         return false;
     }
+    shrink(image, size);
+    true
+}
+
+/// Drops the levels of a mip chain above `size` pixels.
+fn shrink(image: &mut Image, size: u32) {
     let descriptor = &mut image.texture_descriptor;
     let (mut width, mut height) = (descriptor.size.width, descriptor.size.height);
     let mut skip = 0;
@@ -134,7 +147,6 @@ pub(crate) fn mipmapped_at(image: &mut Image, kind: Kind, size: u32) -> bool {
             data.drain(..skip);
         }
     }
-    true
 }
 
 fn prepare_image(image: &mut Image, filter: Filter) -> bool {

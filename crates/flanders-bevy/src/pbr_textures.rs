@@ -59,6 +59,15 @@ impl Upload<'_> {
         ))
     }
 
+    /// Whether an earlier start made the copies of a building set at this size.
+    fn is_made(&self, set: usize, size: u32) -> bool {
+        let targets = [Target::Bc7, Target::Bc5, Target::Bc7];
+        MAPS.into_iter().zip(targets).all(|(map, target)| {
+            let key = building_key(self.directory, &SETS[set], map);
+            self.copy(SETS[set].folder, map, size, key, target).is_some_and(|path| path.is_file())
+        })
+    }
+
     /// The copy of a building map that an earlier start made.
     fn ready(&self, folder: &str, map: &str, (size, colour): (u32, bool), key: u64, target: Target) -> Option<Image> {
         let path = self.copy(folder, map, size, key, target)?;
@@ -78,7 +87,8 @@ impl Upload<'_> {
     }
 
     /// Gives `image` (processed and mipmapped) its GPU form: the compressed copy if one was
-    /// made before, else the image itself while a background thread makes that copy.
+    /// made before, else the image itself while a background thread makes that copy. The 4K maps are
+    /// compressed at once.
     fn finish(
         &self,
         mut image: Image,
@@ -94,6 +104,21 @@ impl Upload<'_> {
         };
         if let Some(compressed) = texture_compression::load(&path, &image, target) {
             return compressed;
+        }
+        if size > SHOWN_FIRST {
+            // (nobody waits for these, and as they are they would fill the memory of the graphics card)
+            return match texture_compression::compress(&image, target) {
+                Ok(compressed) => {
+                    if let Err(error) = texture_compression::save(&path, &compressed) {
+                        warn!("Could not keep the compressed {}: {error}", path.display());
+                    }
+                    compressed
+                }
+                Err(error) => {
+                    warn!("Could not compress {}: {error}", path.display());
+                    image
+                }
+            };
         }
         let source = image.clone();
         bevy::tasks::AsyncComputeTaskPool::get()
@@ -344,6 +369,10 @@ pub(crate) struct PhotoSets {
     ready: HashMap<(usize, u32), [Handle<Image>; 3]>,
     building_jobs: Vec<(usize, u32, Task<Option<[Image; 3]>>)>,
     attempted: HashSet<(usize, u32)>,
+    /// Whether an earlier start made the 4K maps, once that was looked up.
+    large_made: Option<bool>,
+    /// Whether the height pictures were asked for: only High and Ultra look at them.
+    heights: bool,
     relief: HashMap<usize, Handle<Image>>,
     relief_ready: HashMap<usize, Handle<Image>>,
     /// The painted textures each changed material had before.
@@ -379,7 +408,8 @@ impl PhotoSets {
     pub(crate) fn ready_for(&self, quality: Quality) -> bool {
         let buildings_ready = self.loading.is_empty()
             || self.painted.is_empty()
-            || self.applied == building_size(quality);
+            || self.applied == building_size(quality)
+            || self.applied == Some(SHOWN_FIRST) && building_size(quality) > self.applied;
         let ground_ready =
             self.ground.is_none() || self.ground_applied == Some(ground_size(quality));
         buildings_ready && ground_ready
@@ -433,12 +463,65 @@ impl Plugin for PbrTexturesPlugin {
                 Update,
                 load_sets.run_if(resource_exists_and_changed::<AssetDirectory>),
             )
-            .add_systems(PostUpdate, ((find_painted, apply).chain(), apply_ground));
+            .add_systems(PostUpdate, ((read_heights, find_painted, apply).chain(), apply_ground));
+    }
+}
+
+/// Reads how deep the stones, tiles and grass are when a preset shows it, and lets go of it when none does.
+fn read_heights(
+    server: Res<AssetServer>,
+    directory: Option<Res<AssetDirectory>>,
+    (quality, graphics, options): (Res<Quality>, Res<Graphics>, Res<crate::renderer_options::RendererOptions>),
+    mut sets: ResMut<PhotoSets>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let Some(directory) = directory else { return };
+    let wanted = !graphics.software
+        && options.resolve(*quality, &graphics, crate::renderer_options::Group::Textures).enhanced();
+    if sets.heights != wanted && !sets.loading.is_empty() {
+        let sets = &mut *sets;
+        sets.heights = wanted;
+        sets.relief.clear();
+        sets.ground_heights = default();
+        if !wanted {
+            return;
+        }
+        let height = |name: &str| {
+            let path = format!("textures/{name}/height.jpg");
+            directory.0.join(&path).is_file().then(|| {
+                server
+                    .load_builder()
+                    .with_settings(|settings: &mut ImageLoaderSettings| {
+                        settings.is_srgb = false;
+                        settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                    })
+                    .load(path)
+            })
+        };
+        for &set in &sets.loading {
+            let deep = ["stone", "darkstone", "brick", "cobble", "tile", "slate", "thatch"].contains(&SETS[set].name);
+            if deep && let Some(map) = height(SETS[set].folder) {
+                sets.relief.insert(set, map);
+            }
+        }
+        if sets.ground.is_some() {
+            for (kept, name) in sets.ground_heights.iter_mut().zip(crate::ground_material::PHOTO_LAYERS).take(3) {
+                *kept = height(name);
+            }
+        }
+    }
+    // A height is one number: the picture has it three times, and a fourth that says nothing.
+    for map in sets.ground_heights.iter().flatten() {
+        if images.get(map).is_some_and(|map| map.texture_descriptor.format == TextureFormat::Rgba8Unorm)
+            && let Some(mut map) = images.get_mut(map)
+        {
+            map.data = map.data.take().map(|data| data.into_iter().step_by(4).collect());
+            map.texture_descriptor.format = TextureFormat::R8Unorm;
+        }
     }
 }
 
 fn load_sets(
-    server: Res<AssetServer>,
     directory: Option<Res<AssetDirectory>>,
     graphics: Res<Graphics>,
     mut sets: ResMut<PhotoSets>,
@@ -452,28 +535,9 @@ fn load_sets(
         MAPS.iter()
             .all(|map| folder.join(format!("{map}.jpg")).is_file())
     };
-    let height = |name: &str| {
-        let path = format!("textures/{name}/height.jpg");
-        directory.0.join(&path).is_file().then(|| {
-            server
-                .load_builder()
-                .with_settings(|settings: &mut ImageLoaderSettings| {
-                    settings.is_srgb = false;
-                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
-                })
-                .load(path)
-        })
-    };
     for (index, spec) in SETS.iter().enumerate() {
         if available(spec.folder) {
             sets.loading.push(index);
-            if matches!(
-                spec.name,
-                "stone" | "darkstone" | "brick" | "cobble" | "tile" | "slate" | "thatch"
-            ) && let Some(map) = height(spec.folder)
-            {
-                sets.relief.insert(index, map);
-            }
         }
     }
     let names = crate::ground_material::PHOTO_LAYERS;
@@ -483,9 +547,6 @@ fn load_sets(
         sets.ground = Some(std::array::from_fn(|i| {
             names[if ground[i] { i } else { fallback[i] }]
         }));
-        for (i, name) in names.into_iter().take(3).enumerate() {
-            sets.ground_heights[i] = height(name);
-        }
     }
     if !sets.loading.is_empty() {
         info!("Found {} photo texture sets", sets.loading.len());
@@ -612,6 +673,9 @@ fn ground_size(quality: Quality) -> Option<u32> {
     }
 }
 
+/// Making the 4K maps of Ultra takes a minute the first time: until they are there the village stands in these.
+const SHOWN_FIRST: u32 = 2048;
+
 fn building_size(quality: Quality) -> Option<u32> {
     match quality {
         Quality::Low => None,
@@ -644,6 +708,18 @@ fn apply(
         &graphics,
         crate::renderer_options::Group::Textures,
     ));
+    let upload = Upload {
+        directory: directory.as_ref().map(|d| d.0.as_path()),
+        compressed: formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC)),
+    };
+    let wanted = match wanted {
+        Some(size) if size > SHOWN_FIRST && sets.applied != wanted && sets.applied != Some(SHOWN_FIRST) => {
+            let sets = &mut *sets;
+            let made = *sets.large_made.get_or_insert_with(|| sets.loading.iter().all(|set| upload.is_made(*set, size)));
+            Some(if made { size } else { SHOWN_FIRST })
+        }
+        _ => wanted,
+    };
     if sets.building_jobs.iter().any(|job| Some(job.1) != wanted) {
         sets.building_jobs.clear();
     }
@@ -670,10 +746,6 @@ fn apply(
         return;
     }
     if let Some(size) = wanted {
-        let upload = Upload {
-            directory: directory.as_ref().map(|d| d.0.as_path()),
-            compressed: formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC)),
-        };
         if !prepare_buildings(&mut sets, &mut images, size, &upload) {
             *pending = true;
             return;
@@ -810,6 +882,8 @@ fn process_relief(sets: &mut PhotoSets, images: &mut Assets<Image>) {
         depth.asset_usage = RenderAssetUsages::RENDER_WORLD;
         sets.relief_ready.insert(set, images.add(depth));
     }
+    let ready = &sets.relief_ready;
+    sets.relief.retain(|set, _| !ready.contains_key(set));
 }
 
 fn loaded(server: &AssetServer, handles: &[Handle<Image>]) -> bool {
@@ -1071,6 +1145,11 @@ fn prepare_buildings(
     sets.building_jobs.is_empty()
 }
 
+fn building_key(directory: Option<&Path>, spec: &SetSpec, map: &str) -> u64 {
+    let tones = [spec.light, spec.hue, spec.vivid].map(f32::to_bits);
+    source_key(directory, spec.folder, map, (RECIPE, spec.painted, tones, spec.wear))
+}
+
 fn prepare_building(
     set: usize,
     size: u32,
@@ -1087,13 +1166,7 @@ fn prepare_building(
         .zip([Target::Bc7, Target::Bc5, Target::Bc7])
         .enumerate()
     {
-        let recipe = (
-            RECIPE,
-            spec.painted,
-            [spec.light, spec.hue, spec.vivid].map(f32::to_bits),
-            spec.wear,
-        );
-        let key = source_key(upload.directory, folder, map, recipe);
+        let key = building_key(upload.directory, spec, map);
         // A copy made before saves reading and shrinking the photo.
         if let Some(ready) = upload.ready(folder, map, (size, i == 0), key, target) {
             result.push(ready);

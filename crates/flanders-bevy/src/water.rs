@@ -81,7 +81,7 @@ impl Plugin for WaterPlugin {
 }
 
 /// Under the physical sky (High and Ultra) the water reflects the scene: it reads the opaque
-/// scene that Bevy copies for transmissive materials, and traces its reflections through the
+/// scene that `mirror.rs` copies, and traces its reflections through the
 /// depth prepass. Low and Medium keep the browser's painted reflection.
 fn reflections(
     quality: Res<Quality>,
@@ -108,8 +108,7 @@ fn reflections(
         if material.extension.origin.z != steps || material.extension.origin.w != detail {
             material.extension.origin.z = steps;
             material.extension.origin.w = detail;
-            // Any transmission puts the water in Bevy's transmissive pass, after the scene copy.
-            material.base.specular_transmission = if steps > 0.0 { 0.0001 } else { 0.0 };
+            // (Not `specular_transmission`, which moves the water to Bevy's pass for glass: see `mirror.rs`.)
         }
     }
 }

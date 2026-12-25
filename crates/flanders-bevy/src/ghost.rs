@@ -1,5 +1,6 @@
 //! The placement ghost. While a building is chosen, a see-through copy of it stands under the
-//! pointer on a ring that follows the ground: green where it can be built, red where it cannot.
+//! pointer on a ring that follows the ground: green where it can be built, red with a cross in it
+//! where it cannot (so that the mark does not depend on telling the two colours apart).
 //! Red rings mark whatever is in the way, and a short note beside the pointer says why. Ground
 //! brushes (paint, planting, levelling) show their reach as a ring too.
 
@@ -466,6 +467,20 @@ fn marks(radius: f32, colour: [f32; 4]) -> bool {
     radius > 1.5 && (0.8..0.95).contains(&colour[3])
 }
 
+/// Whether a ring says no: it gets a cross as well as its colour.
+fn says_no(radius: f32, colour: [f32; 4]) -> bool {
+    radius > 0.75 && [BAD_RING, OBSTACLE_RING, NO_ROOM_RING].contains(&colour)
+}
+
+/// The two strokes of the cross in a ring, as bands on the ground.
+fn cross(centre: Vec2, radius: f32, [r, g, b, _]: [f32; 4]) -> [Line; 2] {
+    [0.25, 0.75].map(|turn| {
+        let arm = Vec2::from_angle(turn * std::f32::consts::PI) * radius * 0.62;
+        let points = (0..=12).map(|step| centre + arm * (step as f32 / 6.0 - 1.0)).collect();
+        (points, (radius * 0.16).clamp(0.22, 0.9), [r, g, b, 0.9])
+    })
+}
+
 fn outline_mesh(
     rings: &[Ring],
     lines: &[Line],
@@ -541,7 +556,12 @@ fn outline_mesh(
             }
         }
     }
-    for (points, width, colour) in lines {
+    let crosses: Vec<Line> = rings
+        .iter()
+        .filter(|&&(_, radius, colour)| says_no(radius, colour))
+        .flat_map(|&(centre, radius, colour)| cross(centre, radius, colour))
+        .collect();
+    for (points, width, colour) in lines.iter().chain(&crosses) {
         let start = positions.len() as u32;
         for (index, &at) in points.iter().enumerate() {
             let before = points[index.saturating_sub(1)];
@@ -553,8 +573,14 @@ fn outline_mesh(
                 colours.push(*colour);
             }
         }
-        for step in 0..points.len().saturating_sub(1) as u32 {
-            let a = start + step * 2;
+        // A line that cannot be laid is broken into dashes.
+        let mut run = 0.0;
+        for step in 0..points.len().saturating_sub(1) {
+            run += points[step].distance(points[step + 1]);
+            if *colour == ROAD_BAD && run % 5.0 > 3.0 {
+                continue;
+            }
+            let a = start + step as u32 * 2;
             indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
         }
     }
@@ -776,6 +802,8 @@ fn update_ghost(
                 .collect();
             if let Some(look) = Look::of(kind, turn) {
                 shape.stroke(&laid, look, pen.closes(at), &foot);
+                let bad = laid.iter().filter(|piece| !piece.ok);
+                ring_list.extend(bad.map(|piece| (piece.at, 1.6, OBSTACLE_RING)));
             } else {
                 let radius = footprint_of(kind, 0).clamp(0.8, 3.0);
                 for piece in &laid {

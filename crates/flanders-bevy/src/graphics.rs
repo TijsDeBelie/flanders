@@ -1,15 +1,14 @@
 //! Display quality presets.
 //!
-//! Low and Medium use the painted lighting and smaller geometry budgets.
-//! High and Ultra add ambient occlusion, bloom, adaptive
-//! exposure and shadow cascades that follow the camera out to map height.
+//! Low, Medium and High use the game's own painted lighting; Low and Medium with smaller geometry budgets.
+//! High adds ambient occlusion, water that mirrors, finer trees and textures, and shadow cascades that
+//! follow the camera out to map height. It has to stay above 40 frames a second on a laptop.
 //!
-//! High and Ultra also leave the browser's look behind for Bevy's physically
-//! based lighting: the sky is Bevy's scattering atmosphere, the sun and moon
+//! Ultra leaves the painted light behind for Bevy's physically based lighting, with bloom: the sky is Bevy's scattering atmosphere, the sun and moon
 //! shine at real illuminance through a camera exposure, the atmosphere lights
 //! every surface as an environment map (blue from above, warm round the sun,
 //! reflected in still water), and Bevy's filmic tonemapper replaces the
-//! browser's colour grade. Ultra adds contact shadows and fog with light shafts.
+//! game's colour grade. It also has contact shadows and fog with light shafts.
 
 mod loading;
 
@@ -19,11 +18,10 @@ use bevy::{
     anti_alias::{
         contrast_adaptive_sharpening::ContrastAdaptiveSharpening,
         smaa::{Smaa, SmaaPreset},
-        taa::TemporalAntiAliasing,
     },
     camera::Exposure,
     core_pipeline::{
-        prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
+        prepass::{DepthPrepass, NormalPrepass},
         tonemapping::{DebandDither, Tonemapping},
     },
     light::{
@@ -38,14 +36,12 @@ use bevy::{
         ScreenSpaceTransmissionQuality,
     },
     post_process::{
-        auto_exposure::{AutoExposure, AutoExposurePlugin},
         bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     },
     prelude::*,
     render::{
-        camera::{MipBias, TemporalJitter},
-        occlusion_culling::OcclusionCulling,
-        renderer::{RenderAdapterInfo, RenderDevice},
+        renderer::RenderDevice,
+        view::{ColorGrading, ColorGradingGlobal, ColorGradingSection},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -58,16 +54,17 @@ use crate::{
     ui_fonts::UiFonts,
 };
 
-/// Whether the scene is lit with Bevy's physical sky (High and Ultra) rather than the browser's look.
+/// Whether the scene is lit with Bevy's physical sky (Ultra) rather than the game's own painted light.
 #[derive(Resource, Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) struct PhysicalSky(pub bool);
 
-/// Camera exposure (EV100) by day and by night under the physical sky.
+/// Camera exposure (EV100) by day and by night under the physical sky. By night it is the engine's own, as below Ultra:
+/// lamps and windows then shine as brightly there.
 pub(crate) const DAY_EV100: f32 = 13.0;
 /// The sun's size for Ultra's soft shadows (PCSS), in shadow-map terms: larger is softer.
 const SUN_SOFTNESS: f32 = 3.0;
 const SUN_SHADOW_RESOLUTION: u32 = 2048;
-pub(crate) const NIGHT_EV100: f32 = 7.0;
+pub(crate) const NIGHT_EV100: f32 = 9.7;
 
 /// The ground haze that the light shafts of Ultra shine through.
 #[derive(Component)]
@@ -108,6 +105,13 @@ impl Quality {
     /// Native effects beyond the browser presets.
     pub(crate) fn enhanced(self) -> bool {
         matches!(self, Self::High | Self::Ultra)
+    }
+
+    /// Whether the light comes from Bevy's physical sky. High had it too, but it took more than a
+    /// third of the frame there and washed the colours out: High now is Medium's light with finer
+    /// trees, textures, shade in the corners and water that mirrors.
+    fn physical(self) -> bool {
+        self == Self::Ultra
     }
 
     pub(crate) fn for_renderer(self, graphics: &Graphics) -> Self {
@@ -183,8 +187,7 @@ pub struct GraphicsPlugin;
 impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
         loading::register(app);
-        app.add_plugins(AutoExposurePlugin)
-            .init_resource::<PhysicalSky>()
+        app.init_resource::<PhysicalSky>()
             .init_resource::<QualityTransition>()
             .add_systems(Startup, spawn_atmosphere)
             .add_systems(PostStartup, apply_quality)
@@ -297,6 +300,17 @@ fn switch_quality(
     };
 }
 
+/// How the colours of Ultra are graded: how many stops brighter, how strong the colours, and how much contrast.
+fn ultra_colours(stops: f32, saturation: f32, contrast: f32) -> ColorGrading {
+    let section = ColorGradingSection { contrast, ..default() };
+    ColorGrading {
+        global: ColorGradingGlobal { exposure: stops, post_saturation: saturation, ..default() },
+        shadows: section,
+        midtones: section,
+        highlights: section,
+    }
+}
+
 /// The planet's atmosphere. It is only drawn for cameras that carry `AtmosphereSettings`.
 fn spawn_atmosphere(mut commands: Commands, mut media: ResMut<Assets<ScatteringMedium>>) {
     let medium = media.add(ScatteringMedium::earth(256, 256));
@@ -331,7 +345,6 @@ fn apply_quality(
     mut physical: ResMut<PhysicalSky>,
     shadow_map: ResMut<DirectionalLightShadowMap>,
     device: Res<RenderDevice>,
-    adapter: Res<RenderAdapterInfo>,
     cameras: Query<Entity, With<Camera3d>>,
     mut lights: Query<(Entity, &mut DirectionalLight)>,
     mut haze: Query<&mut Visibility, With<GroundHaze>>,
@@ -347,7 +360,7 @@ fn apply_quality(
         .map_unchanged(|map| &mut map.size)
         .set_if_neq(size);
     let shadows = shadow_quality.shadow_maps();
-    let sky = quality.enhanced();
+    let sky = quality.physical();
     let shafts = quality == Quality::Ultra;
     physical.set_if_neq(PhysicalSky(sky));
     for (entity, mut light) in &mut lights {
@@ -396,13 +409,9 @@ fn apply_quality(
                     size: UVec2::splat(if shafts { 128 } else { 64 }),
                     ..default()
                 },
+                // (No `AutoExposure`: it brings the average of every picture close to white. The weather sets the exposure.)
                 Exposure { ev100: DAY_EV100 },
-                // Bevy meters the already exposed image. Bound the adjustment so
-                // a view full of sky or shade still preserves the time-of-day look.
-                AutoExposure {
-                    range: -1.0..=1.0,
-                    ..default()
-                },
+                ultra_colours(-0.3, 1.25, 1.05),
                 Tonemapping::TonyMcMapface,
                 DebandDither::Enabled,
             ));
@@ -414,10 +423,13 @@ fn apply_quality(
                     GeneratedEnvironmentMapLight,
                     EnvironmentMapLight,
                     Exposure,
-                    AutoExposure,
                 )>()
                 .insert((
-                    SceneExposure::from_night(0.0),
+                    ColorGrading::default(),
+                    SceneExposure {
+                        smooth_edges: u32::from(quality == Quality::High),
+                        ..SceneExposure::from_night(0.0)
+                    },
                     Tonemapping::None,
                     DebandDither::Disabled,
                 ));
@@ -433,26 +445,13 @@ fn apply_quality(
         }
         if quality.enhanced() {
             if quality == Quality::Ultra {
-                // Temporal anti-aliasing: steady forest edges and thin lines at a distance, and smooth
-                // soft shadows. Only the grass sways, and it stays out of the motion-vector prepass.
-                camera.remove::<Smaa>().insert((
-                    TemporalAntiAliasing::default(),
-                    ShadowFilteringMethod::Temporal,
-                ));
+                // (Not `TemporalAntiAliasing`: trees and grass are not in the prepass it goes by, and vanished.)
+                camera.insert((Smaa { preset: SmaaPreset::Ultra }, ShadowFilteringMethod::Gaussian));
             } else {
                 camera
-                    .remove::<(
-                        TemporalAntiAliasing,
-                        TemporalJitter,
-                        MipBias,
-                        MotionVectorPrepass,
-                    )>()
-                    .insert((
-                        Smaa {
-                            preset: SmaaPreset::High,
-                        },
-                        ShadowFilteringMethod::Gaussian,
-                    ));
+                    .remove::<Smaa>()
+                    // (the edges are smoothed where the colours are graded, in the same go: SMAA took 3 ms)
+                    .insert(ShadowFilteringMethod::Hardware2x2);
             }
             camera.insert((
                 Msaa::Off,
@@ -469,8 +468,10 @@ fn apply_quality(
                     steps: 1,
                     quality: ScreenSpaceTransmissionQuality::Low,
                 },
+            ));
+            if sky {
                 // Only light far past white glows: lit windows, fires, the sun on snow and water.
-                Bloom {
+                camera.insert(Bloom {
                     intensity: 0.06,
                     prefilter: BloomPrefilter {
                         threshold: 0.9,
@@ -478,8 +479,10 @@ fn apply_quality(
                     },
                     composite_mode: BloomCompositeMode::Additive,
                     ..Bloom::NATURAL
-                },
-            ));
+                });
+            } else {
+                camera.remove::<Bloom>();
+            }
             if shafts && shadow_quality == Quality::Ultra {
                 camera.insert(ContactShadows {
                     linear_steps: 16,
@@ -493,10 +496,6 @@ fn apply_quality(
             camera
                 .remove::<(
                     Smaa,
-                    TemporalAntiAliasing,
-                    TemporalJitter,
-                    MipBias,
-                    MotionVectorPrepass,
                     ScreenSpaceAmbientOcclusion,
                     ScreenSpaceTransmission,
                     ContactShadows,
@@ -508,11 +507,8 @@ fn apply_quality(
                 // are sharp enough to do without the soft filter, which takes nine samples for each pixel.
                 .insert((Msaa::Sample2, ShadowFilteringMethod::Hardware2x2));
         }
-        if quality.enhanced() && adapter.device_type != wgpu_types::DeviceType::Cpu {
-            camera.insert(OcclusionCulling);
-        } else {
-            camera.remove::<OcclusionCulling>();
-        }
+        // (No `OcclusionCulling`: with it buildings in plain sight were missing for seconds after a village opened, and it
+        // saved half a millisecond.)
         if water_quality.enhanced() && !quality.enhanced() {
             camera.remove::<Msaa>().insert((
                 Msaa::Off,
@@ -523,9 +519,9 @@ fn apply_quality(
                 },
             ));
         }
-        // Sharpening offsets the softness of temporal AA and of upscaling; a full-resolution MSAA image
+        // Sharpening offsets the softness of smoothed edges and of upscaling; a full-resolution MSAA image
         // does not need it, and the extra full-screen pass is costly on integrated GPUs.
-        if quality.enhanced() || custom.scale() < 100 {
+        if quality == Quality::Ultra || custom.scale() < 100 {
             camera.insert(ContrastAdaptiveSharpening {
                 sharpening_strength: 0.35,
                 ..default()
@@ -605,6 +601,7 @@ mod tests {
         assert_eq!(Quality::parse("medium"), Some(Quality::Medium));
         assert_eq!(Quality::parse("Parity"), None);
         assert!(!Quality::Medium.enhanced());
+        assert!(Quality::High.enhanced() && !Quality::High.physical());
         assert!(!Quality::Low.shadow_maps());
         assert!(Quality::Medium.shadow_maps());
     }

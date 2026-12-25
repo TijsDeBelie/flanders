@@ -34,6 +34,7 @@ mod deposits;
 mod desktop;
 mod discovery;
 mod door_motion;
+mod dutch;
 mod effects;
 mod ending;
 mod field;
@@ -66,6 +67,7 @@ mod map_layers;
 mod march_file;
 mod menu;
 mod minimap;
+mod mirror;
 mod moving_parts;
 mod landing;
 mod joinery;
@@ -112,6 +114,7 @@ mod contact;
 mod gpu_profile;
 mod props;
 mod scatter;
+mod scenery;
 mod scene;
 mod save_library;
 mod selection_box;
@@ -955,6 +958,14 @@ fn run() -> Result<(), String> {
                     }),
                     ..default()
                 })
+                .set(bevy::render::RenderPlugin {
+                    render_creation: bevy::render::settings::WgpuSettings {
+                        memory_hints: mesh_memory::graphics_memory(),
+                        ..default()
+                    }
+                    .into(),
+                    ..default()
+                })
                 // (late packets of the relays' address checks: the network library calls each of them a warning)
                 .set(bevy::log::LogPlugin {
                     filter: format!("{},iroh::protocol=error", bevy::log::DEFAULT_FILTER),
@@ -973,6 +984,7 @@ fn run() -> Result<(), String> {
             ui_fonts::UiFontsPlugin,
             key_bindings::KeyBindingsPlugin,
             settings::SettingsPlugin,
+            dutch::DutchPlugin,
             confirm::ConfirmPlugin,
             achievements::AchievementsPlugin,
             audio::AudioPlugin,
@@ -995,7 +1007,7 @@ fn run() -> Result<(), String> {
             idle::IdlePlugin,
             building_lod::BuildingLodPlugin,
             covered::CoveredPlugin,
-            (one_pass::OnePassPlugin, to_window::ToWindowPlugin, mesh_memory::MeshMemoryPlugin),
+            (one_pass::OnePassPlugin, mirror::MirrorPlugin, to_window::ToWindowPlugin, mesh_memory::MeshMemoryPlugin),
             raid_alert::RaidAlertPlugin,
             portraits::PortraitsPlugin,
             replay_viewer::ReplayViewerPlugin,
@@ -1048,7 +1060,7 @@ fn run() -> Result<(), String> {
                 gpu_effects::GpuWeatherPlugin,
             ),
             grass::GrassPlugin,
-            (forest::ForestPlugin, scatter::ScatterPlugin, props::PropsPlugin, contact::ContactPlugin),
+            (forest::ForestPlugin, scenery::SceneryPlugin, scatter::ScatterPlugin, props::PropsPlugin, contact::ContactPlugin),
             (rain::RainPlugin, mist::MistPlugin),
             water::WaterPlugin,
             scene::ScenePlugin,

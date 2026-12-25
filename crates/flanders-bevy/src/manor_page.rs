@@ -160,7 +160,7 @@ impl Manor {
             (self.at(1).to_string(), "Villeins"),
             (self.at(2).to_string(), "Free tenants"),
             (self.at(10).to_string(), "Grievances"),
-            (signed(self.at(30)), "Happiness"),
+            (signed(self.at(30)), "Effect on happiness"),
         ])
     }
 

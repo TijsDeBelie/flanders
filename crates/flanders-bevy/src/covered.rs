@@ -50,7 +50,7 @@ impl Plugin for CoveredPlugin {
             .add_systems(
                 Core3d,
                 block
-                    .after(Core3dSystems::Prepass)
+                    .before(Core3dSystems::Prepass)
                     .before(Core3dSystems::MainPass),
             );
     }
@@ -72,9 +72,9 @@ fn find(
     mut covered: ResMut<Covered>,
 ) {
     let mut found = Vec::new();
-    // High and Ultra measure depths first, for effects that look beyond the edge of a panel.
+    // (Ultra has effects that look beyond the edge of a panel.)
     if let Ok(window) = window.single()
-        && !quality.enhanced()
+        && *quality != Quality::Ultra
     {
         let size = window.physical_size().as_vec2();
         for (node, at, colour, visible) in &nodes {
@@ -271,7 +271,7 @@ mod tests {
         let covered = app.world().resource::<Covered>();
         assert_eq!(covered.0.len(), 1);
         assert!((covered.0[0].x - (701.0 / 500.0 - 1.0)).abs() < 1e-5);
-        app.insert_resource(Quality::High);
+        app.insert_resource(Quality::Ultra);
         app.update();
         assert!(app.world().resource::<Covered>().0.is_empty());
     }

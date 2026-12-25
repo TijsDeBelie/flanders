@@ -19,12 +19,10 @@ use crate::{
 
 /// Direct sunlight above the atmosphere, in lux, for the physical sky.
 const SUNLIGHT: f32 = 128_000.0;
-/// Far brighter than the real moon, so a village can be run by night: with the physical sky (High
-/// and Ultra), and with the plain one (Low and Medium).
-const MOONLIGHT: f32 = 14_000.0;
-const PLAIN_MOONLIGHT: f32 = 6_500.0;
+/// Far brighter than the real moon, so a village can be run by night.
+const MOONLIGHT: f32 = 6_500.0;
 /// Light from all round at night, so the sides turned from the moon keep their shape.
-const NIGHT_FILL: f32 = 2_500.0;
+const NIGHT_FILL: f32 = 1_300.0;
 const PLAIN_NIGHT_FILL: f32 = 1_400.0;
 
 const DAY: u64 = 240;
@@ -249,6 +247,15 @@ struct WeatherState {
     rain: f32,
     wetness: f32,
     cloud_light: f32,
+    /// How far the camera stood from what it looks at.
+    height: f32,
+}
+
+/// How thick the haze is for a camera this far up. Haze lies low: seen from a mountain the land
+/// below is clear, while the same distance along the ground is lost in it. Without this the whole
+/// country was one blue plain at night from high up.
+fn thin_air(height: f32) -> f32 {
+    (360.0 / height.max(1.0)).clamp(0.3, 1.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -266,9 +273,11 @@ fn weather(
     mut ambient: ResMut<GlobalAmbientLight>,
     mut clear: ResMut<ClearColor>,
     mut backdrop: ResMut<crate::sky::SkyLight>,
+    orbit: Option<Single<&crate::camera::Orbit>>,
 ) {
     let Some(session) = session else { return };
     let tick = session.world().tick();
+    let height = orbit.map_or(0.0, |orbit| orbit.distance());
     let fraction = if session.is_running() {
         fixed.overstep_fraction()
     } else {
@@ -310,11 +319,13 @@ fn weather(
             .is_some_and(|previous| (previous - phase).abs() < 0.0008)
         && (state.rain - rain).abs() < 0.01
         && (rain != 0.0 || state.rain == 0.0)
+        && (thin_air(state.height) - thin_air(height)).abs() < 0.01
     {
         return;
     }
     state.phase = Some(phase);
     state.rain = rain;
+    state.height = height;
     let Sun {
         ray,
         sky_sun,
@@ -339,7 +350,7 @@ fn weather(
             (
                 -sky_sun,
                 MOONLIGHT * moon_up * (1.0 - 0.6 * rain),
-                Vec3::new(0.78, 0.86, 1.0),
+                Vec3::new(0.5, 0.6, 1.0),
             )
         };
         light.0.color = color(tint);
@@ -361,7 +372,7 @@ fn weather(
     } else {
         light.0.color = color(daylight);
         light.0.illuminance =
-            (NOON_SUN - warm * 3_900.0).lerp(PLAIN_MOONLIGHT, night) * (1.0 - 0.72 * rain);
+            (NOON_SUN - warm * 3_900.0).lerp(MOONLIGHT, night) * (1.0 - 0.72 * rain);
         *light.1 = Transform::from_translation(ray).looking_at(Vec3::ZERO, Vec3::Y);
     }
     let night_fog = Vec3::new(0.05, 0.08, 0.17);
@@ -386,7 +397,7 @@ fn weather(
     // The physical sky adds its own aerial perspective, so its haze is lighter.
     let haze_scale = if physical.0 { 0.55 } else { 1.0 };
     fog.falloff = FogFalloff::ExponentialSquared {
-        density: (0.0016 + 0.0042 * rain) * haze_scale,
+        density: (0.0016 + 0.0042 * rain) * haze_scale * thin_air(height),
     };
     ambient.color = color(sky);
     ambient.brightness = if physical.0 {
@@ -503,6 +514,13 @@ fn color(rgb: Vec3) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_land_stays_visible_from_high_up() {
+        let seen = |far: f32| (-(0.0016 * thin_air(far) * far).powi(2)).exp();
+        assert!(seen(900.0) > 0.65, "{}", seen(900.0));
+        assert_eq!(thin_air(200.0), 1.0, "near the ground nothing changes");
+    }
 
     #[test]
     fn winter_snow_melts_by_the_next_spring_day() {

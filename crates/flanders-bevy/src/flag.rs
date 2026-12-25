@@ -514,6 +514,8 @@ fn dress_flags(
         let flag = Flag::unpack(style).unwrap_or(DEFAULT);
         let texture = images.add(image(flag, 96, 64));
         let cloth = StandardMaterial {
+            // (dyed wool: at full strength white and blue shone out of the dark at night)
+            base_color: Color::linear_rgb(0.62, 0.60, 0.57),
             base_color_texture: Some(texture),
             perceptual_roughness: 0.8,
             double_sided: true,

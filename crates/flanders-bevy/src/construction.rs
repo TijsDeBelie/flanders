@@ -971,7 +971,7 @@ impl Plugin for ConstructionPlugin {
         .init_resource::<StartPanel>()
         .init_resource::<UpgradePointed>()
         .init_resource::<crate::building_pictures::Sheets>()
-        .add_systems(Update, point_at_upgrade)
+        .add_systems(Update, (point_at_upgrade, keep_typed))
         .insert_resource(village_choices::Definitions::load())
         .add_systems(Startup, (layout, map_context_layout, topbar::spawn_rings))
         .add_systems(
@@ -1244,7 +1244,7 @@ enum Action {
 }
 
 #[derive(Component)]
-struct Entry(u8, String, u8);
+struct Entry(u8, String, u8, [String; 2]);
 
 /// The name of a group in the list of everything that can be built.
 #[derive(Component)]
@@ -1262,6 +1262,22 @@ struct CatalogCount;
 struct CatalogEmpty;
 
 /// Whether every word typed starts a word of the entry, as the browser's search does.
+/// What somebody typed stays as it is in every language; the hint in an empty field does not.
+fn keep_typed(
+    mut commands: Commands,
+    menu: Res<ConstructionMenu>,
+    field: Query<(Entity, Has<crate::dutch::Verbatim>), With<CatalogQuery>>,
+) {
+    let typed = menu.searching || !menu.query.is_empty();
+    for (field, verbatim) in &field {
+        if typed && !verbatim {
+            commands.entity(field).insert(crate::dutch::Verbatim);
+        } else if verbatim && !typed {
+            commands.entity(field).remove::<crate::dutch::Verbatim>();
+        }
+    }
+}
+
 fn catalog_matches(haystack: &str, query: &str) -> bool {
     let words: Vec<&str> = haystack
         .split(|character: char| !character.is_alphanumeric())
@@ -1695,8 +1711,10 @@ fn building_card(
                                 }
                                 io.spawn((
                                     Text::new(format!(
-                                        "every {}s · {} workers",
-                                        definition.cycle, definition.jobs
+                                        "every {}s · {} worker{}",
+                                        definition.cycle,
+                                        definition.jobs,
+                                        if definition.jobs == 1 { "" } else { "s" }
                                     )),
                                     TextFont::from_font_size(12.5),
                                     TextColor(SOFT_INK),
@@ -1768,146 +1786,142 @@ fn layout(
                 left: Val::ZERO,
                 right: Val::ZERO,
                 top: Val::ZERO,
-                padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
-                row_gap: Val::Px(5.0),
-                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(Val::Px(14.0), Val::Px(10.0)),
+                column_gap: Val::Px(10.0),
+                align_items: AlignItems::FlexStart,
+                justify_content: JustifyContent::SpaceBetween,
                 ..default()
             },
-            BackgroundColor(Color::srgba_u8(29, 22, 15, 235)),
             ZIndex(2),
         ))
         .with_children(|bar| {
-            bar.spawn(Node {
-                column_gap: Val::Px(12.0),
+            bar.spawn(topbar::panel(Node {
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.0,
                 row_gap: Val::Px(3.0),
-                flex_wrap: FlexWrap::Wrap,
-                align_items: AlignItems::Center,
                 ..default()
-            })
-            .with_children(|top| {
-                top.spawn((
-                    Node {
-                        flex_direction: FlexDirection::Column,
+            }))
+            .with_children(|village| {
+                village
+                    .spawn(Node {
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(12.0),
+                        padding: UiRect::left(Val::Px(6.0)),
                         ..default()
-                    },
-                    children![
-                        (
+                    })
+                    .with_children(|row| {
+                        row.spawn((
                             crate::jests::Title,
                             Interaction::None,
                             Text::new("Flanders"),
                             TextFont::from_font_size(25.0).with_font(fonts.display.clone()),
-                            TextColor(GOLD)
-                        ),
-                        (
-                            StockStrip::Date,
-                            topbar::season_note(),
-                            Text::new(""),
-                            TextFont::from_font_size(13.0).with_font(fonts.roman.clone()),
-                            TextColor(INK)
-                        ),
-                        (
-                            topbar::obligations_line(),
-                            Text::new(""),
-                            TextFont::from_font_size(12.0),
-                            TextColor(GOLD)
-                        ),
-                    ],
-                ));
-                top.spawn((
-                    topbar::Treasury,
-                    Node {
-                        flex_wrap: FlexWrap::Wrap,
-                        column_gap: Val::Px(2.0),
-                        row_gap: Val::Px(2.0),
-                        min_width: Val::ZERO,
-                        padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(3.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba_u8(42, 32, 23, 230)),
-                    BorderColor::all(Color::srgb_u8(77, 61, 41)),
-                ))
-                .with_children(|treasury| {
-                    for store in topbar::STORES {
-                        topbar::pill(treasury, StockStrip::Resource(store), &fonts, &icons);
+                            TextColor(GOLD),
+                        ));
+                        row.spawn((
+                            Node { flex_direction: FlexDirection::Column, ..default() },
+                            children![
+                                (
+                                    StockStrip::Date,
+                                    topbar::season_note(),
+                                    Text::new(""),
+                                    TextFont::from_font_size(13.0).with_font(fonts.roman.clone()),
+                                    TextColor(INK)
+                                ),
+                                (
+                                    topbar::obligations_line(),
+                                    Text::new(""),
+                                    TextFont::from_font_size(12.0),
+                                    TextColor(GOLD)
+                                ),
+                            ],
+                        ));
+                    });
+                village.spawn(Node::default()).with_children(|row| {
+                    for stock in [
+                        StockStrip::Population,
+                        StockStrip::Happiness,
+                        StockStrip::Workforce,
+                        StockStrip::Army,
+                        StockStrip::Sick,
+                    ] {
+                        topbar::pill(row, stock, &fonts, &icons);
                     }
                 });
             });
-            bar.spawn(Node {
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(4.0),
-                flex_wrap: FlexWrap::Wrap,
-                ..default()
-            })
-            .with_children(|controls| {
-                for stock in [
-                    StockStrip::Population,
-                    StockStrip::Army,
-                    StockStrip::Sick,
-                    StockStrip::Happiness,
-                    StockStrip::Workforce,
-                ] {
-                    topbar::pill(controls, stock, &fonts, &icons);
-                }
-                controls
-                    .spawn(Node {
-                        margin: UiRect::left(Val::Auto),
-                        column_gap: Val::Px(2.0),
-                        ..default()
-                    })
-                    .with_children(|speed| {
-                        for (index, (multiplier, label)) in [
-                            (0, "Pause"),
-                            (1, "Normal speed"),
-                            (2, "Double speed"),
-                            (4, "Quadruple speed"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            speed
-                                .spawn((
-                                    Node {
-                                        padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
-                                        min_width: Val::Px(34.0),
-                                        align_items: AlignItems::Center,
-                                        justify_content: JustifyContent::Center,
-                                        border: UiRect::all(Val::Px(1.0)),
-                                        border_radius: BorderRadius::all(Val::Px(3.0)),
-                                        ..default()
-                                    },
-                                    Interaction::None,
-                                    FocusPolicy::Block,
-                                    Action::Playback(multiplier),
-                                    BackgroundColor(BUTTON),
-                                    BorderColor::all(Color::srgb_u8(107, 85, 54)),
-                                    AccessibleLabel(label.into()),
-                                    crate::tooltip::Tip::new(
-                                        tip_of(&Action::Playback(multiplier)).unwrap_or(label),
-                                    ),
-                                ))
-                                .with_children(|button| {
-                                    button.spawn(icon_node(&icons, HUD_ICONS + 4 + index, 18.0));
-                                });
+            bar.spawn((
+                topbar::Treasury,
+                topbar::panel(Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    row_gap: Val::Px(2.0),
+                    min_width: Val::ZERO,
+                    ..default()
+                }),
+            ))
+            .with_children(|treasury| {
+                for (index, group) in topbar::STORES.iter().enumerate() {
+                    treasury.spawn(topbar::group(index)).with_children(|row| {
+                        for &store in *group {
+                            topbar::pill(row, StockStrip::Resource(store), &fonts, &icons);
                         }
-                        let gap = || Node { width: Val::Px(8.0), ..default() };
-                        speed.spawn(gap());
-                        dark_button(speed, "Home".into(), Action::Home, ());
-                        dark_button(
-                            speed,
-                            "Play together".into(),
-                            Action::Together,
-                            crate::together::OnlineButton,
-                        );
-                        dark_button(speed, "Settings".into(), Action::Settings, ());
-                        speed.spawn(gap());
-                        bell::button(speed);
-                        speed.spawn(crate::help::button(Node {
-                            min_width: Val::Px(34.0),
-                            ..default()
-                        }));
                     });
+                }
+            });
+            bar.spawn(topbar::panel(Node {
+                flex_shrink: 0.0,
+                column_gap: Val::Px(2.0),
+                ..default()
+            }))
+            .with_children(|speed| {
+                for (index, (multiplier, label)) in [
+                    (0, "Pause"),
+                    (1, "Normal speed"),
+                    (2, "Double speed"),
+                    (4, "Quadruple speed"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    speed
+                        .spawn((
+                            Node {
+                                padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
+                                min_width: Val::Px(34.0),
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(3.0)),
+                                ..default()
+                            },
+                            Interaction::None,
+                            FocusPolicy::Block,
+                            Action::Playback(multiplier),
+                            BackgroundColor(BUTTON),
+                            BorderColor::all(Color::srgb_u8(107, 85, 54)),
+                            AccessibleLabel(label.into()),
+                            crate::tooltip::Tip::new(
+                                tip_of(&Action::Playback(multiplier)).unwrap_or(label),
+                            ),
+                        ))
+                        .with_children(|button| {
+                            button.spawn(icon_node(&icons, HUD_ICONS + 4 + index, 18.0));
+                        });
+                }
+                let gap = || Node { width: Val::Px(8.0), ..default() };
+                speed.spawn(gap());
+                dark_button(speed, "Home".into(), Action::Home, ());
+                dark_button(
+                    speed,
+                    "Play together".into(),
+                    Action::Together,
+                    crate::together::OnlineButton,
+                );
+                dark_button(speed, "Settings".into(), Action::Settings, ());
+                speed.spawn(gap());
+                bell::button(speed);
+                speed.spawn(crate::help::button(Node {
+                    min_width: Val::Px(34.0),
+                    ..default()
+                }));
             });
         });
     realm_guide::layout(&mut commands);
@@ -2099,6 +2113,7 @@ fn layout(
                                     format!("{} {} {detail}", definition.name, definition.desc)
                                         .to_lowercase(),
                                     definition.id,
+                                    [definition.name.to_string(), definition.desc.to_string()],
                                 ),
                                 Node {
                                     display: Display::None,
@@ -2133,7 +2148,7 @@ fn layout(
                         };
                         entries
                             .spawn((
-                                Entry(LAND_CATEGORY, format!("{name} {desc} {words}").to_lowercase(), crate::discovery::EARTHWORK),
+                                Entry(LAND_CATEGORY, format!("{name} {desc} {words}").to_lowercase(), crate::discovery::EARTHWORK, [name.into(), desc.into()]),
                                 Node {
                                     display: Display::None,
                                     flex_shrink: 0.0,
@@ -2751,7 +2766,9 @@ fn update_palette(
         for (entry, mut node) in &mut entries {
             let visible = (menu.category == ALL_CATEGORIES || menu.category == entry.0)
                 && discovery.is_none_or(|discovery| discovery.knows(entry.2))
-                && catalog_matches(&entry.1, &query);
+                && (catalog_matches(&entry.1, &query)
+                    || crate::dutch::on()
+                        && catalog_matches(&entry.3.each_ref().map(|text| crate::dutch::say(text).to_lowercase()).join(" "), &query));
             shown += usize::from(visible);
             groups |= u32::from(visible) << entry.0;
             node.display = if visible {

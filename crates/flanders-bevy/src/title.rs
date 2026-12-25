@@ -903,6 +903,7 @@ fn name_field(sheet: &mut ChildSpawnerCommands, fonts: &UiFonts) {
                 ))
                 .with_child((
                     Words::Name,
+                    crate::dutch::Verbatim,
                     Text::new(""),
                     font(2.8, &fonts.roman),
                     TextColor(INK),
@@ -1673,7 +1674,7 @@ fn follow_script(
 ) {
     if opening.picture() {
         script.clock += time.delta_secs();
-        if time.delta_secs() > 0.05 {
+        if time.delta_secs() > 0.034 {
             info!("A frame of {:.0} ms at {:.2} s", time.delta_secs() * 1000.0, script.clock);
         }
     }

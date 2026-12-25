@@ -208,7 +208,7 @@ fn layout(mut commands: Commands) {
                     },
                 ))
                 .with_children(|input| {
-                    input.spawn((ChatDraft, Text::new(""), wrap, TextFont::from_font_size(14.0), TextColor(DIM)));
+                    input.spawn((ChatDraft, crate::dutch::Verbatim, Text::new(""), wrap, TextFont::from_font_size(14.0), TextColor(DIM)));
                 });
         });
 }
@@ -326,11 +326,16 @@ fn show(
                     let head = if named { format!("{}: ", line.name) } else { line.text.clone() };
                     let ink = if named { NAMES[line.who % NAMES.len()] } else { DIM };
                     let wrap = TextLayout::new(Justify::Left, LineBreak::WordOrCharacter);
-                    row.spawn((Text::new(head), wrap, TextFont::from_font_size(14.0), TextColor(ink))).with_children(
+                    let mut head = row.spawn((Text::new(head), wrap, TextFont::from_font_size(14.0), TextColor(ink)));
+                    if named {
+                        head.insert(crate::dutch::Verbatim);
+                    }
+                    head.with_children(
                         |words| {
                             if named {
                                 words.spawn((
                                     TextSpan::new(line.text.clone()),
+                                    crate::dutch::Verbatim,
                                     TextFont::from_font_size(14.0),
                                     TextColor(PAPER),
                                 ));

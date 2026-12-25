@@ -218,7 +218,25 @@ pub(crate) fn save(path: &Path, image: &Image) -> std::io::Result<()> {
     file.write_all(data)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(partial, path)
+    fs::rename(partial, path)?;
+    remove_outdated(path);
+    Ok(())
+}
+
+/// The copies of this map at this size that an earlier version of the game or of its textures made: nobody reads
+/// them any more, and at 4K they take a gigabyte.
+fn remove_outdated(path: &Path) {
+    let Some((folder, name)) = path.parent().zip(path.file_name().and_then(|name| name.to_str())) else { return };
+    let Some((kind, _)) = name.rsplit_once('-') else { return };
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let other = entry.file_name();
+        let same = other.to_str().is_some_and(|other| {
+            other != name && other.ends_with(".bc") && other.rsplit_once('-').is_some_and(|(of, _)| of == kind)
+        });
+        if same {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Reads a compressed copy made earlier, if it matches `template` (the uncompressed image's
@@ -313,6 +331,14 @@ mod tests {
         let loaded = load(&path, &image, Target::Bc7).unwrap();
         assert_eq!(loaded.data, compressed.data);
         assert!(load(&path, &image, Target::Bc5).is_none());
+        // a new recipe takes the place of the old one, and of nothing else
+        let others = [cache_path(&dir, "albedo", 16, 42u32), cache_path(&dir, "ground-albedo", 8, 42u32)];
+        for other in &others {
+            save(other, &compressed).unwrap();
+        }
+        let newer = cache_path(&dir, "albedo", 8, 43u32);
+        save(&newer, &compressed).unwrap();
+        assert!(newer.exists() && !path.exists() && others.iter().all(|other| other.exists()));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

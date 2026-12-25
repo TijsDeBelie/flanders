@@ -2,9 +2,13 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::primitives::CubemapLayout,
     image::ImageSampler,
-    light::{AtmosphereEnvironmentMapLight, IrradianceVolume, PointLightTexture},
+    light::{
+        AtmosphereEnvironmentMapLight, IrradianceVolume, NotShadowCaster, NotShadowReceiver,
+        PointLightTexture,
+    },
+    mesh::Indices,
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    render::render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat},
 };
 const HOUSE: u8 = 0;
 const WALL: u8 = 2;
@@ -25,7 +29,7 @@ pub(crate) struct NightPlugin;
 impl Plugin for NightPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, prepare)
-            .add_systems(Update, (lamps, probes));
+            .add_systems(Update, (lamps, pools, probes));
     }
 }
 
@@ -42,6 +46,11 @@ struct Lamp(usize);
 
 #[derive(Component)]
 struct VillageProbe;
+/// A probe without light that stays with the camera. Without any in view the engine makes new programs for all it draws,
+/// and until those are ready the land is missing: leaving the village showed seconds of bare haze.
+#[derive(Component)]
+struct AlwaysInView;
+
 #[derive(Component)]
 struct LocalReflection;
 
@@ -101,6 +110,182 @@ fn prepare(
         }),
         orb: meshes.add(Sphere::new(0.105).mesh().ico(0).expect("torch mesh")),
     });
+}
+
+/// A patch of ground that a window, a door or a lantern shines on: where, how wide across and how
+/// deep, which way it falls, and how bright.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Pool {
+    at: Vec2,
+    size: Vec2,
+    toward: Vec2,
+    strength: f32,
+}
+
+/// The light that falls out of the houses. Only the few nearest lamps are real lights; this is one
+/// drawing for the whole village, which brightens the ground that is there.
+#[derive(Component)]
+struct Pools;
+
+#[derive(Default)]
+struct PoolsDrawn {
+    entity: Option<Entity>,
+    material: Option<Handle<StandardMaterial>>,
+    sources: Vec<Pool>,
+    ground: Option<u32>,
+    looks_again: f32,
+}
+
+/// What a warm light makes of ground in moonlight: so many times its red, green and blue.
+const LAMPLIGHT: Vec3 = Vec3::new(6.6, 3.2, 1.7);
+
+fn pools_of(rows: &[f32], origin: Vec2, lanterns: impl Iterator<Item = Vec3>) -> Vec<Pool> {
+    let mut pools: Vec<Pool> = lanterns
+        .map(|at| Pool { at: at.xz(), size: Vec2::splat(4.2), toward: Vec2::Y, strength: 0.8 })
+        .collect();
+    for b in rows.chunks_exact(10) {
+        let (kind, tier) = (b[0] as u8, b[1]);
+        let occupied = b[8] + b[9] > 0.0;
+        // (how far the light reaches, how bright it is, and whether it comes out at the back too)
+        let (reach, strength, all_round) = match kind {
+            HOUSE if occupied => (3.4 + tier * 0.5, 0.62, true),
+            TOWN_HALL | KEEP => (6.5 + tier, 0.8, true),
+            GATE => (5.0, 0.8, true),
+            8 | 12 | 13 | MARKET | 43 if occupied => (5.0, 0.7, false),
+            WALL | 1 | 21 | 23 | 24 | 30..=34 | 37 | 38 | 44 | 52 => continue,
+            _ if occupied => (3.2, 0.45, false),
+            _ => continue,
+        };
+        let at = Vec2::new(b[2], b[3]) - origin;
+        let face = (Quat::from_rotation_y(b[4] * std::f32::consts::FRAC_PI_4) * Vec3::Z).xz();
+        let wall = game_core::footprint_of(kind, tier as u8) * 0.72;
+        let mut out = |toward: Vec2, share: f32| {
+            pools.push(Pool {
+                at: at + toward * (wall + reach * 0.42),
+                size: Vec2::new(reach * 1.05, reach) * share.sqrt(),
+                toward,
+                strength: strength * share,
+            });
+        };
+        out(face, 1.0);
+        if all_round {
+            out(face.perp(), 0.55);
+            out(-face.perp(), 0.55);
+        }
+    }
+    pools
+}
+
+/// One flat mesh with every pool: full in the middle, nothing at the rim.
+fn pool_mesh(pools: &[Pool], height: &dyn Fn(Vec2) -> Option<f32>) -> Mesh {
+    const STEPS: u32 = 12;
+    const RINGS: [(f32, f32); 3] = [(0.36, 0.72), (0.7, 0.24), (1.0, 0.0)];
+    let (mut positions, mut colours, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for pool in pools {
+        let Some(level) = height(pool.at) else { continue };
+        let start = positions.len() as u32;
+        let across = pool.toward.perp();
+        let mut point = |at: Vec2, share: f32| {
+            let y = height(at).unwrap_or(level) + 0.09;
+            positions.push([at.x, y, at.y]);
+            colours.push([1.0, 1.0, 1.0, pool.strength * share]);
+        };
+        point(pool.at, 1.0);
+        for (out, share) in RINGS {
+            for step in 0..STEPS {
+                let turn = Vec2::from_angle(step as f32 / STEPS as f32 * std::f32::consts::TAU);
+                let to = across * turn.x * pool.size.x + pool.toward * turn.y * pool.size.y;
+                point(pool.at + to * out, share);
+            }
+        }
+        for step in 0..STEPS {
+            let next = (step + 1) % STEPS;
+            indices.extend([start, start + 1 + next, start + 1 + step]);
+            for ring in 0..RINGS.len() as u32 - 1 {
+                let (a, b) = (start + 1 + ring * STEPS, start + 1 + (ring + 1) * STEPS);
+                indices.extend([a + step, a + next, b + step, b + step, a + next, b + next]);
+            }
+        }
+    }
+    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+        .with_inserted_indices(Indices::U32(indices))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pools(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    climate: Res<SceneMotion>,
+    roadside: Res<crate::roadside::Roadside>,
+    time: Res<Time<Real>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut shown: Query<&mut Visibility, With<Pools>>,
+    mut drawn: Local<PoolsDrawn>,
+) {
+    let night = smooth(0.35, 0.95, climate.night());
+    let lit = night > 0.01 && session.is_some();
+    for mut visibility in &mut shown {
+        visibility.set_if_neq(if lit { Visibility::Inherited } else { Visibility::Hidden });
+    }
+    let Some(session) = session.filter(|_| lit) else { return };
+    let material = drawn
+        .material
+        .get_or_insert_with(|| {
+            materials.add(StandardMaterial {
+                base_color: Color::NONE,
+                unlit: true,
+                // (the ground keeps its grass and stones: it is multiplied, not covered)
+                alpha_mode: AlphaMode::Multiply,
+                fog_enabled: false,
+                depth_bias: 6.0,
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            })
+        })
+        .clone();
+    let wanted = LinearRgba::new(LAMPLIGHT.x, LAMPLIGHT.y, LAMPLIGHT.z, night);
+    if materials
+        .get(&material)
+        .is_some_and(|now| (now.base_color.to_linear().alpha - night).abs() > 0.01)
+        && let Some(mut now) = materials.get_mut(&material)
+    {
+        now.base_color = wanted.into();
+    }
+    let world = session.world();
+    let ground_version = Some(world.terrain_version());
+    if time.elapsed_secs() < drawn.looks_again && drawn.ground == ground_version {
+        return;
+    }
+    drawn.looks_again = time.elapsed_secs() + 2.0;
+    let ground = scene.ground();
+    let sources = pools_of(&world.buildings_flat(), ground.origin(), roadside.all_lanterns().copied());
+    if drawn.ground == ground_version && drawn.sources == sources {
+        return;
+    }
+    let mesh = Mesh3d(meshes.add(pool_mesh(&sources, &|at| ground.height(at))));
+    (drawn.ground, drawn.sources) = (ground_version, sources);
+    match drawn.entity {
+        Some(entity) => {
+            commands.entity(entity).insert(mesh);
+        }
+        None => {
+            let entity = commands.spawn((
+                Pools,
+                mesh,
+                MeshMaterial3d(material),
+                NotShadowCaster,
+                NotShadowReceiver,
+            ));
+            drawn.entity = Some(entity.id());
+        }
+    }
 }
 
 /// How far from the camera lamps throw light.
@@ -378,7 +563,8 @@ fn probes(
     options: Res<crate::renderer_options::RendererOptions>,
     mut images: ResMut<Assets<Image>>,
     mut probes: Query<(Entity, &mut IrradianceVolume), With<VillageProbe>>,
-    reflection: Query<Entity, With<LocalReflection>>,
+    reflection: Query<Entity, Or<(With<LocalReflection>, With<AlwaysInView>)>>,
+    cameras: Query<Entity, With<Camera3d>>,
     mut stamp: Local<Option<(Vec2, u32, u32, u32, bool)>>,
 ) {
     let Some(session) = session else {
@@ -386,10 +572,12 @@ fn probes(
     };
     let world = session.world();
     let origin = scene.ground().origin();
-    let enabled = matches!(
-        options.resolve(*quality, &graphics, crate::renderer_options::Group::Effects),
-        Quality::High | Quality::Ultra
-    );
+    // (its strength is in the physical sky's units: in the painted light it would drown the picture)
+    let enabled = physical.0
+        && matches!(
+            options.resolve(*quality, &graphics, crate::renderer_options::Group::Effects),
+            Quality::High | Quality::Ultra
+        );
     if !enabled {
         if stamp.take().is_some() {
             for (entity, _) in &probes {
@@ -433,6 +621,14 @@ fn probes(
     let reach = 25.0 + 14.0 * hall[1];
     let size = Vec3::new(reach, 21.0 + 3.0 * hall[1], reach);
     let voxels = images.add(ambient_cubes(&scene, world, centre, size));
+    for camera in &cameras {
+        commands.spawn((
+            AlwaysInView,
+            IrradianceVolume { voxels: voxels.clone(), intensity: 0.0, ..default() },
+            Transform::from_xyz(0.0, 0.0, -2.0),
+            ChildOf(camera),
+        ));
+    }
     commands.spawn((
         VillageProbe,
         IrradianceVolume {
@@ -442,9 +638,6 @@ fn probes(
         },
         Transform::from_translation(centre).with_scale(size),
     ));
-    if !physical.0 {
-        return;
-    }
     for kind in [MARKET, KEEP] {
         let Some(b) = buildings.chunks_exact(10).find(|b| b[0] as u8 == kind) else {
             continue;
@@ -460,5 +653,22 @@ fn probes(
             },
             Transform::from_translation(at).with_scale(Vec3::new(32.0, 17.0, 32.0)),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_house_lights_the_street_only_while_somebody_is_home() {
+        let house = |people: f32| [0.0, 1.0, 20.0, 30.0, 0.0, 0.0, 0.0, 1.0, people, 0.0];
+        assert!(pools_of(&house(0.0), Vec2::ZERO, std::iter::empty()).is_empty());
+        let lit = pools_of(&house(3.0), Vec2::ZERO, std::iter::empty());
+        assert_eq!(lit.len(), 3);
+        assert!(lit[0].at.y > 30.0, "the brightest one lies before the front door");
+        assert!(lit[1..].iter().all(|side| side.strength < lit[0].strength));
+        let mesh = pool_mesh(&lit, &|_| Some(2.0));
+        assert_eq!(mesh.count_vertices(), 3 * 37);
     }
 }

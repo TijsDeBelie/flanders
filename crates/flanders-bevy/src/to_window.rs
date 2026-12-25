@@ -1,7 +1,7 @@
 //! Draws the graded village and the panels over it straight into the window.
 //!
 //! Bevy grades into a picture of its own, draws the panels on that, and copies the whole of it to the window in the
-//! end. Where nothing else needs the graded picture, on Low and Medium, that copy only costs time.
+//! end. Where nothing else needs the graded picture, on every level but Ultra, that copy only costs time.
 
 use bevy::{
     core_pipeline::{
@@ -9,7 +9,7 @@ use bevy::{
         schedule::Core3d,
         upscaling::{ViewUpscalingPipeline, upscaling},
     },
-    anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, smaa::Smaa, taa::TemporalAntiAliasing},
+    anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, smaa::Smaa},
     camera::NormalizedRenderTarget,
     prelude::*,
     render::{
@@ -78,7 +78,7 @@ impl Straight {
     }
 }
 
-type Finished = (Without<Smaa>, Without<TemporalAntiAliasing>, Without<ContrastAdaptiveSharpening>);
+type Finished = (Without<Smaa>, Without<ContrastAdaptiveSharpening>);
 
 fn fitting(
     cameras: Extract<Query<(RenderEntity, &Camera, &SceneExposure), Finished>>,

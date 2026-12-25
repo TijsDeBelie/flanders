@@ -1,4 +1,4 @@
-use bevy::{asset::LoadState, gltf::GltfAssetLabel, light::NotShadowCaster, prelude::*};
+use bevy::{gltf::Gltf, light::NotShadowCaster, prelude::*};
 
 use crate::{
     forest::Forest,
@@ -6,6 +6,7 @@ use crate::{
     grass::Clearance,
     pbr_textures::AssetDirectory,
     scene::{Graphics, WorldScene},
+    scenery::Scenery,
     session::Session,
     terrain::WaterTiles,
 };
@@ -34,7 +35,8 @@ impl Plugin for ScatterPlugin {
 
 #[derive(Resource)]
 struct Artwork {
-    near: [Option<Handle<WorldAsset>>; 8],
+    /// Read once a preset shows them: High and Ultra.
+    near: Option<[Option<Handle<Gltf>>; 8]>,
     rock: Handle<Mesh>,
     pebble: Handle<StandardMaterial>,
     plant: Handle<StandardMaterial>,
@@ -42,21 +44,11 @@ struct Artwork {
 
 fn prepare(
     mut commands: Commands,
-    directory: Res<AssetDirectory>,
-    server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let near = MODELS.map(|kind| {
-        let path = format!("scenery/{kind}/model.gltf");
-        directory
-            .0
-            .join(&path)
-            .is_file()
-            .then(|| server.load(GltfAssetLabel::Scene(0).from_asset(path)))
-    });
     commands.insert_resource(Artwork {
-        near,
+        near: None,
         rock: meshes.add(Sphere::new(0.5).mesh().ico(0).expect("icosahedron")),
         pebble: materials.add(StandardMaterial {
             base_color: Color::srgb(0.45, 0.41, 0.34),
@@ -86,8 +78,8 @@ fn scatter(
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
     camera: Single<&Transform, With<Camera3d>>,
-    artwork: Res<Artwork>,
-    server: Res<AssetServer>,
+    (mut artwork, files, mut scenery): (ResMut<Artwork>, Res<Assets<Gltf>>, ResMut<Scenery>),
+    (server, directory): (Res<AssetServer>, Res<AssetDirectory>),
     forest: Option<Res<Forest>>,
     scene: Res<WorldScene>,
     session: Option<NonSend<Session>>,
@@ -104,10 +96,13 @@ fn scatter(
         let world = session.world();
         (world.terrain_version(), world.building_count())
     });
-    let loaded = artwork.near.iter().flatten().all(|asset| {
-        server.is_loaded_with_dependencies(asset)
-            || matches!(server.load_state(asset), LoadState::Failed(_))
-    });
+    if quality.enhanced() && artwork.near.is_none() {
+        artwork.near = Some(MODELS.map(|kind| {
+            let path = format!("scenery/{kind}/model.gltf");
+            directory.0.join(&path).is_file().then(|| scenery.read(&server, path))
+        }));
+    }
+    let loaded = artwork.near.iter().flatten().flatten().all(|file| !scenery.reads(file));
     if patch.quality == Some(quality)
         && patch.revision == revision
         && !scene.is_changed()
@@ -197,11 +192,12 @@ fn scatter(
             let rotation = Quat::from_rotation_y(random(x, z, 4) * std::f32::consts::TAU);
             let size = 0.42 + random(x, z, 5) * 0.52;
             let transform = Transform::from_translation(position).with_rotation(rotation);
-            let near = artwork.near[kind].as_ref().filter(|model| {
-                quality != Quality::Medium
-                    && eye.distance_squared(position) < 40.0 * 40.0
-                    && server.is_loaded_with_dependencies(*model)
-            });
+            let near = artwork
+                .near
+                .as_ref()
+                .and_then(|near| near[kind].as_ref())
+                .filter(|_| loaded && quality != Quality::Medium && eye.distance_squared(position) < 40.0 * 40.0)
+                .and_then(|file| files.get(file)?.scenes.first());
             if kind >= CHEAP && near.is_none() {
                 continue;
             }

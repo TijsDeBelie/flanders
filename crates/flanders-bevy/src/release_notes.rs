@@ -1,5 +1,5 @@
 //! The release notes on the About page (web/src/releasenotes.ts): what is new, changed and fixed in
-//! each version. They are read from the browser game's own file, so there is one place to edit.
+//! each version, newest first. The versions from before the native game had numbers up to 0.10.0.
 
 use bevy::prelude::*;
 

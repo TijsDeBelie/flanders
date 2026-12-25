@@ -23,6 +23,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 
 use crate::{
@@ -230,6 +231,8 @@ pub(crate) const PHOTO_SETS: [&str; 4] = [
     "figure-iron",
 ];
 
+const PHOTO_MAPS: [&str; 3] = ["albedo", "normal", "arm"];
+
 /// The average brightness (linear) the textures are brought to; the colours are raised by as
 /// much, so a textured part keeps its colour on average.
 const MEAN: f32 = 0.6;
@@ -238,8 +241,13 @@ const MEAN: f32 = 0.6;
 struct FigureTextures {
     /// A small woven texture for the clothes on Low and Medium.
     weave: Option<Handle<Image>>,
-    /// The photo sets as loaded (albedo, normal, arm), if they are on disk.
+    /// Whether the photo sets (albedo, normal, arm) are on disk.
+    found: bool,
+    /// The photos on their way from the disk: read once a preset wants them, and let go of once they have its size
+    /// (all twelve are 190 MB).
     sources: Option<Vec<[Handle<Image>; 3]>>,
+    /// The photos being brought to a size on another thread.
+    making: Option<(u32, Task<Option<Vec<[Image; 3]>>>)>,
     /// The processed photo sets by edge length.
     ready: HashMap<u32, Vec<[Handle<Image>; 3]>>,
     /// What the materials use now: the edge length of the photo sets, or none for the weave.
@@ -247,7 +255,6 @@ struct FigureTextures {
 }
 
 fn load_photos(
-    server: Res<AssetServer>,
     directory: Option<Res<AssetDirectory>>,
     graphics: Res<Graphics>,
     mut textures: ResMut<FigureTextures>,
@@ -258,9 +265,8 @@ fn load_photos(
     if graphics.software {
         return;
     }
-    let maps = ["albedo", "normal", "arm"];
     let found = PHOTO_SETS.iter().all(|set| {
-        maps.iter().all(|map| {
+        PHOTO_MAPS.iter().all(|map| {
             directory
                 .0
                 .join("textures")
@@ -269,26 +275,49 @@ fn load_photos(
                 .is_file()
         })
     });
-    if !found {
-        return;
-    }
-    textures.sources = Some(
-        PHOTO_SETS
-            .iter()
-            .map(|set| {
-                maps.map(|map| {
-                    let srgb = map == "albedo";
-                    server
-                        .load_builder()
-                        .with_settings(move |settings: &mut ImageLoaderSettings| {
-                            settings.is_srgb = srgb;
-                            settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
-                        })
-                        .load(format!("textures/{set}/{map}.jpg"))
-                })
+    textures.found = found;
+}
+
+fn read_photos(server: &AssetServer) -> Vec<[Handle<Image>; 3]> {
+    PHOTO_SETS
+        .iter()
+        .map(|set| {
+            PHOTO_MAPS.map(|map| {
+                let srgb = map == "albedo";
+                server
+                    .load_builder()
+                    .with_settings(move |settings: &mut ImageLoaderSettings| {
+                        settings.is_srgb = srgb;
+                        settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                    })
+                    .load(format!("textures/{set}/{map}.jpg"))
             })
-            .collect(),
-    );
+        })
+        .collect()
+}
+
+/// Brings the photos to `size`, with their colours at the same average.
+fn sized_photos(photos: Vec<[Image; 3]>, size: u32) -> Option<Vec<[Image; 3]>> {
+    photos
+        .into_iter()
+        .map(|[mut albedo, mut normal, mut arm]| {
+            if let Some(mean) = mean_linear(&albedo) {
+                recolour(&mut albedo, Vec3::splat(MEAN) / mean.max(Vec3::splat(1e-4)));
+            }
+            for (image, kind) in [
+                (&mut albedo, Kind::Colour),
+                (&mut normal, Kind::Normal),
+                (&mut arm, Kind::Data),
+            ] {
+                if !mipmapped_at(image, kind, size) {
+                    return None;
+                }
+                repeating(image);
+                image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            }
+            Some([albedo, normal, arm])
+        })
+        .collect()
 }
 
 fn repeating(image: &mut Image) {
@@ -411,6 +440,7 @@ fn material(hex: u32, surface: Surface, textures: &InUse) -> StandardMaterial {
 fn texture_figures(
     quality: Res<Quality>,
     graphics: Res<Graphics>,
+    server: Res<AssetServer>,
     mut textures: ResMut<FigureTextures>,
     parts: Option<ResMut<Parts>>,
     mut images: ResMut<Assets<Image>>,
@@ -418,44 +448,35 @@ fn texture_figures(
 ) {
     let Some(mut parts) = parts else { return };
     let size = photo_size(*quality, &graphics);
-    if let (Some(size), Some(sources)) = (size, textures.sources.clone())
+    if let Some(size) = size
+        && textures.found
         && !textures.ready.contains_key(&size)
     {
-        let loaded: Option<Vec<[Image; 3]>> = sources
-            .iter()
-            .map(|set| {
-                Some([
-                    images.get(&set[0])?.clone(),
-                    images.get(&set[1])?.clone(),
-                    images.get(&set[2])?.clone(),
-                ])
-            })
-            .collect();
-        if let Some(loaded) = loaded {
-            let mut processed = Vec::new();
-            for [mut albedo, mut normal, mut arm] in loaded {
-                if let Some(mean) = mean_linear(&albedo) {
-                    recolour(&mut albedo, Vec3::splat(MEAN) / mean.max(Vec3::splat(1e-4)));
-                }
-                let mut ok = true;
-                for (image, kind) in [
-                    (&mut albedo, Kind::Colour),
-                    (&mut normal, Kind::Normal),
-                    (&mut arm, Kind::Data),
-                ] {
-                    ok &= mipmapped_at(image, kind, size);
-                    repeating(image);
-                    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                }
-                if !ok {
+        let textures = &mut *textures;
+        if let Some((size, task)) = &mut textures.making {
+            if let Some(made) = block_on(poll_once(task)) {
+                if let Some(made) = made {
+                    info!("Prepared the figures' photo textures at {size} pixels");
+                    let made = made.into_iter().map(|set| set.map(|image| images.add(image))).collect();
+                    textures.ready.insert(*size, made);
+                } else {
                     warn!("Could not prepare the figures' photo textures");
-                    textures.sources = None;
-                    return;
+                    textures.found = false;
                 }
-                processed.push([images.add(albedo), images.add(normal), images.add(arm)]);
+                textures.making = None;
             }
-            info!("Prepared the figures' photo textures at {size} pixels");
-            textures.ready.insert(size, processed);
+        } else if let Some(sources) = &textures.sources {
+            let failed = |photo: &Handle<Image>| matches!(server.load_state(photo), bevy::asset::LoadState::Failed(_));
+            if sources.iter().flatten().any(failed) {
+                textures.found = false;
+                textures.sources = None;
+            } else if sources.iter().flatten().all(|photo| images.contains(photo)) {
+                let photos = sources.iter().map(|set| set.each_ref().map(|photo| images.remove(photo).unwrap_or_default())).collect();
+                textures.sources = None;
+                textures.making = Some((size, AsyncComputeTaskPool::get().spawn(async move { sized_photos(photos, size) })));
+            }
+        } else {
+            textures.sources = Some(read_photos(&server));
         }
     }
     let using = size.filter(|s| textures.ready.contains_key(s));
@@ -1050,7 +1071,7 @@ fn pose(
         Res<crate::atmosphere::SceneMotion>,
     ),
     (prefs, roster): (Res<crate::settings::Prefs>, Res<crate::villagers::Roster>),
-    camera: Option<Single<&GlobalTransform, With<Camera3d>>>,
+    camera: Option<Single<(&GlobalTransform, &Projection), With<Camera3d>>>,
     mut players: Query<&mut AnimationPlayer>,
     mut motion_materials: ResMut<Assets<MotionMaterial>>,
     mut motion_cache: Local<HashMap<(u8, u32, bool), Handle<MotionMaterial>>>,
@@ -1085,7 +1106,7 @@ fn pose(
         let profile = options.resolve(*quality, &graphics, crate::renderer_options::Group::People);
         let distance = camera
             .as_ref()
-            .map_or(0.0, |camera| camera.translation().distance(draw.at));
+            .map_or(0.0, |camera| camera.0.translation().distance(draw.at) * crate::camera::shrinking(camera.1));
         let wanted = art.person.as_ref().and_then(|person| {
             if profile == Quality::Low || draw.look.mounted {
                 return None;

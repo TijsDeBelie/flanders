@@ -1,5 +1,4 @@
 use bevy::{
-    anti_alias::smaa::smaa,
     asset::embedded_asset,
     core_pipeline::tonemapping::tonemapping,
     core_pipeline::{Core3dSystems, FullscreenShader, schedule::Core3d},
@@ -28,6 +27,8 @@ pub(crate) struct SceneExposure {
     pub(crate) multiplier: f32,
     pub(crate) grain: f32,
     pub(crate) tonemap: u32,
+    /// Whether the stairs along edges are smoothed in the same go, for a picture with one sample a pixel.
+    pub(crate) smooth_edges: u32,
     /// From `Edges`: how strong, how wide the clear middle, and how soft; and the colour.
     pub(crate) edges: Vec4,
     pub(crate) edge_colour: Vec4,
@@ -87,6 +88,7 @@ impl SceneExposure {
             multiplier: 0.92 + 0.35 * night,
             grain: 0.0,
             tonemap: 1,
+            smooth_edges: 0,
             edges: Vec4::ZERO,
             edge_colour: Vec4::ZERO,
         }
@@ -107,11 +109,9 @@ impl Plugin for ColourGradePlugin {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(RenderStartup, prepare).add_systems(
                 Core3d,
-                // After bloom and depth of field, on the HDR image, and before SMAA,
-                // which expects the graded picture.
+                // After bloom and depth of field, on the HDR image.
                 grade
                     .after(tonemapping)
-                    .before(smaa)
                     .in_set(Core3dSystems::PostProcess),
             );
         }
