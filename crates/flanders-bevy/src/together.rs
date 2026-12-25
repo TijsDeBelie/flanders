@@ -34,6 +34,8 @@ const VILLAGE_IN_BATTLE: f64 = 2.0;
 const VILLAGE_WANTED: f64 = 3.0;
 /// A player not heard from for this long is dropped from the list.
 const FORGET_AFTER: f64 = 40.0;
+/// More players than ever fit on the land: whoever comes after these is not listened to.
+pub(crate) const CROWD: usize = 64;
 
 /// A room to enter at start (`--room`, `--join CODE`).
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
@@ -244,11 +246,10 @@ impl Together {
 
     /// Remembers how to reach a member. True when that is new.
     fn remember(&mut self, id: &str, code: &str) -> bool {
-        if code.len() > 4096 || self.members.get(id).is_some_and(|known| known == code) {
+        if self.members.get(id).is_some_and(|known| known == code) {
             return false;
         }
-        let fits = Invite::decode(code)
-            .is_ok_and(|invite| Some(&invite.world) == self.world.as_ref() && invite.addr.id.to_string() == id);
+        let fits = self.world.as_ref().is_some_and(|world| Invite::from_member(code, id, world).is_some());
         if !fits || self.members.len() >= 24 && !self.members.contains_key(id) {
             return false;
         }
@@ -569,6 +570,9 @@ fn listen(
                         new_members.extend(Invite::decode(&hello.invite));
                     }
                     if !together.players.contains_key(&from) {
+                        if together.players.len() >= CROWD {
+                            continue;
+                        }
                         together.hello_at = f64::NEG_INFINITY;
                     }
                     let player = together.players.entry(from.clone()).or_default();
@@ -576,7 +580,7 @@ fn listen(
                         together.met += 1;
                         player.number = together.met;
                     }
-                    player.hello = Hello { name: clean_name(&hello.name), ..*hello };
+                    player.hello = Hello { name: clean_name(&hello.name), pace: fair_pace(hello.pace), ..*hello };
                     player.name.clone_from(&player.hello.name);
                     (player.fits, player.heard) = (fits, now);
                     if !std::mem::replace(&mut player.here, true) {
@@ -722,6 +726,11 @@ fn speak(
 
 /// With others in the room time goes as fast as the slowest of them wants, and it goes on while somebody's soldiers
 /// fight here.
+/// How fast another player wants time to go, or 0 if they said nothing sensible: the clock cannot take any number.
+fn fair_pace(pace: f32) -> f32 {
+    if pace >= 1.0 { pace.min(f32::from(u8::MAX)) } else { 0.0 }
+}
+
 fn keep_time(
     mut together: ResMut<Together>,
     mut chat: ResMut<Chat>,
@@ -751,7 +760,7 @@ fn keep_time(
     if let Some(wish) = chosen {
         together.wish = wish;
     }
-    let pace = slowest.map_or(together.wish, |(pace, _)| pace.min(together.wish));
+    let pace = slowest.map_or(together.wish, |(pace, _)| pace.min(together.wish)).max(1.0);
     if let (Some(wish), Some((slowest, name))) = (asked, slowest)
         && slowest < wish
     {
@@ -1099,6 +1108,22 @@ mod tests {
         assert!(check_invite(&code(&one), 42).unwrap_err().contains("another map"));
         assert!(check_invite(&code("1337"), 1337).unwrap_err().contains("older version"), "a room without a name of its own");
         assert!(check_invite("hello", 1337).is_err());
+    }
+
+    #[test]
+    fn another_player_cannot_stop_the_clock_or_send_us_elsewhere() {
+        for (said, heard) in [(2.0, 2.0), (1.0, 1.0), (0.0, 0.0), (1e-30, 0.0), (-4.0, 0.0), (f32::NAN, 0.0), (f32::INFINITY, 255.0)] {
+            assert_eq!(fair_pace(said), heard, "{said}");
+        }
+        let room = new_room(1337);
+        let (eve, bob) = ([5; 32], [6; 32]);
+        let id = |key: &[u8; 32]| iroh::SecretKey::from_bytes(key).public();
+        let code = Invite { world: room.clone(), addr: iroh::EndpointAddr::new(id(&eve)) }.encode();
+        let from = |who: &[u8; 32], world: &str| Invite::from_member(&code, &id(who).to_string(), world).is_some();
+        assert!(from(&eve, &room));
+        assert!(!from(&bob, &room), "an invite for somebody else");
+        assert!(!from(&eve, &new_room(1337)), "another room");
+        assert!(Invite::from_member(&format!("{code}{}", " ".repeat(5000)), &id(&eve).to_string(), &room).is_none());
     }
 
     #[test]

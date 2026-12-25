@@ -135,6 +135,13 @@ impl Invite {
         }
         Ok(invite)
     }
+
+    /// What the member `from` of the room `world` says about how to reach them. Nobody can speak for another
+    /// player, or send us to another room.
+    pub(crate) fn from_member(code: &str, from: &str, world: &str) -> Option<Self> {
+        let invite = (code.len() <= 4096).then(|| Self::decode(code).ok())??;
+        (invite.world == world && invite.addr.id.to_string() == from).then_some(invite)
+    }
 }
 
 /// The room of a world: everyone who plays it with the same rules meets here.

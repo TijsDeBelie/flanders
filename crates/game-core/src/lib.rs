@@ -2798,6 +2798,7 @@ impl World {
     /// All relations: [tag, value, marriage 0/1, treaty bits] each, for every village we hold an opinion of or are married to; treaty bits: 1 trade pact, 2 peace, 4 alliance.
     pub fn relations_flat(&self) -> Vec<i32> {
         let mut tags = self.opinion_tags(); for m in self.bonds_flat().chunks_exact(7).map(|row| row[0]) { if !tags.contains(&m) { tags.push(m); } } for &m in &self.married { if !tags.contains(&m) { tags.push(m); } }
+        for t in self.treaties.iter().filter(|t| t.until > self.tick) { if !tags.contains(&t.tag) { tags.push(t.tag); } }   // (peace can be made with a village nobody has an opinion of yet)
         tags.retain(|&t| t != CROWN);   // (the Crown has its own card: `crown_flat`)
         tags.into_iter().flat_map(|t| [t, self.relation(t), self.married.contains(&t) as i32, self.has_treaty(t, TREATY_TRADE) as i32 | (self.has_treaty(t, TREATY_PEACE) as i32) << 1 | (self.has_treaty(t, TREATY_ALLIANCE) as i32) << 2]).collect()
     }
@@ -6482,6 +6483,13 @@ mod relation_tests {
         let mut c = world(); c.rel_add(5, 30); for d in 1..=30 { c.tick = DAY * d - 1; c.step(); c.stock[GR as usize] = 3000; }
         assert!(c.relation(5) < 30 && c.relation(5) >= 0, "feelings cool towards indifference: {}", c.relation(5));
         assert_eq!(c.relations_flat().len() % 4, 0);
+    }
+
+    #[test]
+    fn a_treaty_with_a_stranger_is_listed_while_it_lasts() {
+        let mut w = world(); assert!(w.relations_flat().is_empty());
+        assert!(w.treaty_set(9, TREATY_PEACE, 2)); assert_eq!(w.relations_flat(), [9, 0, 0, 2]);
+        w.tick += 2 * DAY; assert!(w.relations_flat().is_empty(), "{:?}", w.relations_flat());
     }
 
     #[test]

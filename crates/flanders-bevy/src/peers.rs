@@ -189,7 +189,8 @@ impl Mail {
     /// The first letter since this game started: if they have deeds of ours that we do not know of, our game went
     /// back to an older save, and what we did since gets numbers after those. Returns how many numbers later.
     fn meet(&mut self, taken: u32) -> u32 {
-        let shift = if self.met { 0 } else { taken.saturating_sub(self.old) };
+        // (more deeds than anybody ever does: they made that number up)
+        let shift = Some(taken.saturating_sub(self.old)).filter(|shift| !self.met && *shift < 1 << 24).unwrap_or(0);
         self.news |= !self.met;
         self.met = true;
         for (n, _) in self.waiting.iter_mut().filter(|(n, _)| *n > self.old) {
@@ -213,7 +214,7 @@ impl Mail {
         }
         let mut new = Vec::new();
         for (at, deed) in letter.deeds.into_iter().enumerate() {
-            if Some(self.taken) == (letter.first + at as u32).checked_sub(1) {
+            if Some(self.taken) == letter.first.saturating_add(at as u32).checked_sub(1) {
                 self.taken += 1;
                 self.news = true;
                 new.push((self.taken, deed));
@@ -236,6 +237,9 @@ pub(crate) struct Peer {
     pub out: Vec<Sent>,
     /// Our goods that they did not answer for yet.
     pub owed: Vec<(u8, i32)>,
+    /// The treaties we offered them, each with its days, that they did not answer yet.
+    #[serde(default)]
+    pub offered: Vec<(u8, i32)>,
     /// The treaties between us at the last tick, as `relations_flat` has them.
     pub treaties: i32,
     /// Our last deed that told them what became of theirs.
@@ -300,6 +304,27 @@ impl Peer {
     pub(crate) fn account(&mut self, deed: Deed) {
         self.settled = self.mail.next();
         self.mail.send(deed);
+    }
+
+    /// We offer them a treaty.
+    pub(crate) fn offer(&mut self, kind: u8, days: i32) {
+        if self.offered.len() >= 16 {
+            self.offered.remove(0);
+        }
+        self.offered.push((kind, days));
+        self.mail.send(Deed::Offer { kind, days });
+    }
+
+    /// They answered an offer. False if we never made it. (Of two offers of the same thing they only see the last
+    /// one, so the ones before it are done with too.)
+    pub(crate) fn answered(&mut self, kind: u8, days: i32) -> bool {
+        let Some(at) = self.offered.iter().position(|offer| *offer == (kind, days)) else { return false };
+        let mut i = 0;
+        self.offered.retain(|offer| {
+            i += 1;
+            i > at + 1 || offer.0 != kind
+        });
+        true
     }
 
     /// They told what became of the soldiers we sent up to our deed `upto`. Returns those, if any were still out,

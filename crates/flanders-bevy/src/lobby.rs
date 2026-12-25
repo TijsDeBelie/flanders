@@ -89,7 +89,9 @@ pub(crate) fn enter(
                 Notice::Neighbour { up: true, .. } => said = None,
                 Notice::Invite(code) => own = Some(code),
                 Notice::Message { from, body } => {
-                    if let Ok(Message::Hello(hello)) = serde_json::from_slice(&body) {
+                    if (heard.len() < crate::together::CROWD || heard.contains_key(&from))
+                        && let Ok(Message::Hello(hello)) = serde_json::from_slice(&body)
+                    {
                         heard.insert(from, *hello);
                     }
                 }
@@ -125,7 +127,10 @@ pub(crate) fn enter(
                 Some((site, since)) if free(site) => {
                     if since.elapsed() >= patience.claim {
                         let mut invites = vec![invite.clone()];
-                        invites.extend(heard.values().filter_map(|hello| Invite::decode(&hello.invite).ok()));
+                        let known = heard.iter().filter(|(_, hello)| same(hello));
+                        invites.extend(
+                            known.filter_map(|(from, hello)| Invite::from_member(&hello.invite, from, &invite.world)).take(23),
+                        );
                         return Ok(Lobby { link, online, room: invite.world, invites, own, site });
                     }
                 }

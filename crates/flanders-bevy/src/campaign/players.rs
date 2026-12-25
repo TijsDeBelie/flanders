@@ -97,6 +97,14 @@ fn treaty_name(kind: u8) -> &'static str {
     }
 }
 
+/// Whether this village has more than any real one: drawing it would choke our game.
+fn out_of_proportion(world: &World) -> bool {
+    let field = world.det_flat();
+    let soldiers: f32 = field.chunks_exact(17).map(|army| army[3..8].iter().sum::<f32>() + army[16]).sum();
+    let fighters = world.battle_units_flat().len() / 14;
+    field.len() / 17 > 200 || soldiers > 5000.0 || fighters > 10_000 || world.building_count() > 5000
+}
+
 fn villeins(n: u32) -> String {
     format!("{n} runaway villein{}", if n == 1 { "" } else { "s" })
 }
@@ -129,7 +137,7 @@ impl Rival {
     /// Lets time pass in the copy of a player's village, until it is about where they said they are.
     pub(super) fn follow(&mut self) {
         let Lord::Player(them) = &self.lord else { return };
-        if them.peer.here && them.peer.running && self.world.tick() < them.peer.tick + LEAD {
+        if them.peer.here && them.peer.running && self.world.tick() < them.peer.tick.saturating_add(LEAD) {
             self.world.step();
             self.world.take_events();
         }
@@ -295,6 +303,9 @@ impl Campaign {
         if world.map_seed() != self.seed || !world.royal_status().is_empty() {
             return Err("another world");
         }
+        if out_of_proportion(&world) {
+            return Err("their village is too large to be real");
+        }
         world.take_events();
         let mine = self.my_tag;
         let index = match self.index_of(from) {
@@ -305,7 +316,7 @@ impl Campaign {
                     return Err("not where their village was");
                 }
                 // The clock in our copy may be a little ahead: it does not go back for the eye.
-                let goal = rival.world.tick().min(peer.tick + LEAD);
+                let goal = rival.world.tick().min(peer.tick.saturating_add(LEAD));
                 for _ in 0..goal.saturating_sub(world.tick()).min(2 * LEAD) {
                     world.step();
                     world.take_events();
@@ -432,6 +443,13 @@ impl Campaign {
                 self.ask(from, Matter::Offer { kind, days }, now);
             }
             Deed::Answer { kind, days, yes } => {
+                if !peer.answered(kind, days) {
+                    // We never offered this (or our game went back to a save from before we did).
+                    if yes && !player.has_treaty(tag, kind) {
+                        peer.mail.send(Deed::Broken { kind });
+                    }
+                    return;
+                }
                 let what = treaty_name(kind);
                 if !yes {
                     say(format!("{name} turned down your offer of {what}."), Tone::Info);
@@ -511,7 +529,7 @@ impl Campaign {
                 if there.is_some() {
                     // (whoever does not come back has fallen there)
                     player.return_army_from(tag, &sum([units, coming].iter()), &[]);
-                    let left = units.iter().sum::<u32>();
+                    let left = units.iter().fold(0u32, |sum, n| sum.saturating_add(*n));
                     say(
                         match left {
                             0 => format!("None of the soldiers you sent to {name} is left."),
@@ -679,7 +697,7 @@ impl Campaign {
                 if peer.treaties & (1 << kind) == 0 {
                     player.treaty_end(tag, kind as u8);
                 }
-                peer.mail.send(Deed::Offer { kind: kind as u8, days });
+                peer.offer(kind as u8, days);
                 say(format!("{name} is thinking about it."), Tone::Info);
             }
             JK_ENVOY => peer.mail.send(Deed::Envoy),
@@ -1164,6 +1182,47 @@ mod tests {
         // and the two get on as new neighbours
         a.campaign.send(&mut a.world, 0, Errand::Envoy).unwrap();
         play(&mut a, &mut b, 1600, "an envoy", |a, b| a.heard("gifts reached Bob") && b.heard("Ada"));
+    }
+
+    #[test]
+    fn nobody_can_accept_what_was_not_offered() {
+        let (mut a, mut b) = pair();
+        let accept = |b: &mut Side, days| {
+            b.campaign.rivals[0].peer_mut().unwrap().mail.send(Deed::Answer { kind: JK_TRADE as u8, days, yes: true });
+        };
+        let bob = a.campaign.rivals[0].tag;
+        let pact = |a: &Side| a.world.has_treaty(bob, JK_TRADE as u8);
+        accept(&mut b, 120);
+        for _ in 0..3 {
+            talk(&mut a, &mut b, false);
+        }
+        assert!(!pact(&a) && !a.heard("Bob accepts"), "{:?}", a.said);
+        // And not for longer than it was offered.
+        a.campaign.rivals[0].peer_mut().unwrap().offer(JK_TRADE as u8, 30);
+        accept(&mut b, 120);
+        talk(&mut a, &mut b, false);
+        assert!(!pact(&a) && !a.heard("Bob accepts"), "{:?}", a.said);
+        accept(&mut b, 30);
+        talk(&mut a, &mut b, false);
+        assert!(pact(&a) && a.heard("for 30 days"), "{:?}", a.said);
+        assert!(a.campaign.standing(&a.world, 0).trade, "the player can see it");
+        a.world.treaty_end(bob, JK_TRADE as u8);
+        accept(&mut b, 30);
+        talk(&mut a, &mut b, false);
+        assert!(!pact(&a), "one offer is good for one treaty");
+    }
+
+    #[test]
+    fn a_village_without_measure_is_refused() {
+        let (mut a, mut b) = pair();
+        assert!(!out_of_proportion(&b.world));
+        assert!(b.world.cheat(2, 0, 9000));
+        assert!(b.world.det_form(&[6000, 0, 0, 0, 0, 0]) > 0);
+        let hello = b.hello();
+        let copy = game_core::world_restore(&b.world.snapshot()).unwrap();
+        let result = a.campaign.village_came(&mut a.world, "bob", &hello, copy, &mut |_, _| {});
+        assert_eq!(result, Err("their village is too large to be real"));
+        assert!(a.campaign.rivals[0].world.det_flat().is_empty());
     }
 
     #[test]
