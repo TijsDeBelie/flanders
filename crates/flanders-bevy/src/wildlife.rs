@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
+    barriers::Barriers,
     camera::Orbit,
     character_art::{Actor, CharacterArt, Fabric},
     figure::{Crowd, FillCrowd, Geo},
@@ -654,11 +655,39 @@ struct Animal {
     dead_for: f32,
     /// Fenced livestock stay within this distance of home.
     pen: Option<f32>,
+    /// The way round something it was running into, and for how long it keeps to it.
+    detour: Option<(Vec2, f32)>,
 }
 
 impl Animal {
     fn domestic(&self) -> bool {
         self.owner.is_some()
+    }
+
+    /// How much room it needs before its nose.
+    fn length(&self) -> f32 {
+        match self.species {
+            CHICKEN | RABBIT => 0.35,
+            COW | DEER => 1.25,
+            WOLF => 1.0,
+            _ => 0.85,
+        }
+    }
+
+    /// The way nearest to `wanted` that is free, when something stands right before it.
+    fn way_round(&self, wanted: Vec2, barriers: &Barriers) -> Option<Vec2> {
+        // (always round the same side first, so that it does not dither)
+        let side = if self.seed > 50.0 { 1.0 } else { -1.0 };
+        [0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0, 2.6, 2.6, 3.14]
+            .into_iter()
+            .enumerate()
+            .map(|(i, turn)| Vec2::from_angle(if i % 2 == 0 { side * turn } else { -side * turn }))
+            .map(|turn| turn.rotate(wanted))
+            .find(|way| {
+                [0.6, 1.8, 3.0]
+                    .iter()
+                    .all(|far| !barriers.block(self.at + *way * (self.length() * 0.5 + far), 0.35))
+            })
     }
 }
 
@@ -673,6 +702,8 @@ pub(crate) struct Wildlife {
     made: u32,
     seed: u32,
     time: f32,
+    /// What they cannot walk through.
+    barriers: Barriers,
     /// Counts each change of the herds; the entities follow when it moves on.
     generation: u32,
     spawned: Option<u32>,
@@ -738,6 +769,7 @@ impl Wildlife {
             head_clock: self.random() * 10.0,
             dead_for: 0.0,
             pen: None,
+            detour: None,
         }
     }
 
@@ -746,6 +778,7 @@ impl Wildlife {
         home: Vec2,
         reach: f32,
         species: usize,
+        fenceless: bool,
         people: &[Vec2],
         ground: &dyn Fn(Vec2) -> Option<f32>,
     ) -> Option<(Vec2, f32)> {
@@ -760,7 +793,7 @@ impl Wildlife {
         for _ in 0..24 {
             let angle = self.random() * std::f32::consts::TAU;
             let at = home + Vec2::from_angle(angle) * (self.random().sqrt() * reach);
-            let Some(y) = ground(at).filter(|&y| y >= 0.7) else {
+            let Some(y) = ground(at).filter(|&y| y >= 0.7 && !(fenceless && self.barriers.block(at, radius))) else {
                 continue;
             };
             let room = self
@@ -801,7 +834,8 @@ impl Wildlife {
                 let tree = trees[(self.random() * trees.len() as f32) as usize % trees.len()];
                 let n = 1 + (self.random() * size as f32) as usize;
                 for _ in 0..n {
-                    let Some((at, y)) = self.spawn_spot(tree, 6.0, species, people, ground) else {
+                    let Some((at, y)) = self.spawn_spot(tree, 6.0, species, true, people, ground)
+                    else {
                         continue;
                     };
                     let mut animal = self.make(species, at, tree, 12.0, None);
@@ -858,7 +892,8 @@ impl Wildlife {
                        pen: Option<f32>| {
                 for _ in 0..n {
                     let reach = pen.map_or(roam * 0.65, |fence| fence - 0.3);
-                    let Some((spot, y)) = me.spawn_spot(home, reach, species, people, ground)
+                    let Some((spot, y)) =
+                        me.spawn_spot(home, reach, species, pen.is_none(), people, ground)
                     else {
                         continue;
                     };
@@ -956,7 +991,8 @@ impl Wildlife {
                 if a.dead_for > 120.0 && !a.domestic() {
                     // new game comes into the wood
                     a.state = State::Graze;
-                    a.at = a.home + Vec2::new(self.random() - 0.5, self.random() - 0.5) * 8.0;
+                    let at = a.home + Vec2::new(self.random() - 0.5, self.random() - 0.5) * 8.0;
+                    a.at = self.barriers.free_near(at, 0.8).unwrap_or(at);
                 }
                 self.animals[i] = a;
                 continue;
@@ -1046,6 +1082,21 @@ impl Wildlife {
                 State::Flee => spec.run * (0.8 + 0.3 * a.pace),
                 _ => 0.0,
             };
+            let free = a.pen.is_none();
+            if free && self.barriers.block(a.at, 0.1) {
+                // something was built where it stands: out of there
+                if let Some(out) = self.barriers.free_near(a.at, 0.8) {
+                    a.at += (out - a.at).clamp_length_max(spec.run * dt);
+                }
+            }
+            if let Some((way, left)) = a.detour {
+                if a.state == State::Flee && left > dt {
+                    a.detour = Some((way, left - dt));
+                    a.target = a.at + way * 6.0;
+                } else {
+                    a.detour = None;
+                }
+            }
             let to = a.target - a.at;
             if matches!(a.state, State::Walk | State::Flee) && to.length() < 0.5 {
                 a.state = State::Graze;
@@ -1059,8 +1110,21 @@ impl Wildlife {
                     .rem_euclid(std::f32::consts::TAU)
                     - std::f32::consts::PI;
                 a.yaw += turn * (dt * if a.state == State::Flee { 8.0 } else { 3.5 }).min(1.0);
-                let step = a.speed * dt;
+                let mut step = a.speed * dt;
                 let forward = Vec2::new(a.yaw.sin(), a.yaw.cos());
+                if free && self.barriers.block(a.at + forward * (step + a.length()), 0.2) {
+                    // a wall or a building: it turns away from it before it goes on
+                    step = 0.0;
+                    if a.state != State::Flee {
+                        a.state = State::Graze;
+                        a.timer = 0.5 + self.random() * 2.0;
+                        a.speed = 0.0;
+                    } else if a.detour.is_none()
+                        && let Some(way) = a.way_round(to.normalize_or(forward), &self.barriers)
+                    {
+                        a.detour = Some((way, 0.9));
+                    }
+                }
                 a.at += forward * step;
                 a.gait += std::f32::consts::TAU * step
                     / (spec.stride * (1.0 + 0.12 * a.speed / spec.walk));
@@ -1178,7 +1242,7 @@ fn live(
     crowd: Res<Crowd>,
     clock: Res<Time<Real>>,
     mut looked: Local<Option<f32>>,
-    mut followed: Local<Option<u64>>,
+    (mut followed, mut built): (Local<Option<u64>>, Local<Vec<(i32, u64)>>),
     mut wildlife: ResMut<Wildlife>,
 ) {
     let (Some(session), Some(orbit)) = (session, orbit) else {
@@ -1190,6 +1254,21 @@ fn live(
     let origin = ground.origin();
     let centre = orbit.centre().xz();
     let scares: Vec<Vec2> = crowd.people.iter().map(|p| p.at.xz()).collect();
+    let look = looked.is_none_or(|since| clock.elapsed_secs() - since >= LOOK_ROUND);
+    if look || *followed != Some(session.revision()) {
+        let near = session.places_near(centre + origin, RANGE);
+        // (only when something was built or has fallen)
+        let sign: Vec<(i32, u64)> =
+            near.iter().map(|&(tag, place)| (tag, place.march_revision())).collect();
+        if *built != sign {
+            *built = sign;
+            let mut barriers = Barriers::default();
+            for (_, place) in near {
+                barriers.add_village(place, origin);
+            }
+            wildlife.barriers = barriers;
+        }
+    }
     if !wildlife.wild_ready
         && let Some(forest) = forest
     {
@@ -1197,7 +1276,10 @@ fn live(
         wildlife.seed = (world.map_seed() % 1_000_003) as u32 + 17;
         let buildings = world.buildings_flat();
         let hall = buildings.get(2..4).map_or(Vec2::ZERO, |at| Vec2::new(at[0], at[1])) - origin;
-        let trees = forest.trees_near(hall, 120.0);
+        // (not inside the walls, where they could not have come)
+        let open = wildlife.barriers.open_land(hall, 125.0);
+        let trees: Vec<Vec2> =
+            forest.trees_near(hall, 120.0).into_iter().filter(|&tree| open.has(tree)).collect();
         wildlife.place_wild(&trees, &scares, &height);
     }
     if *followed != Some(session.revision()) {
@@ -1205,7 +1287,7 @@ fn live(
         wildlife.sync_domestic(OWN, &world.buildings_flat(), origin, &scares, &height);
     }
     let now = clock.elapsed_secs();
-    if looked.is_none_or(|since| now - since >= LOOK_ROUND) {
+    if look {
         *looked = Some(now);
         for (tag, place) in session.other_places() {
             let hall = Vec2::new(place.origin_x() as f32, place.origin_y() as f32) - origin;
@@ -1413,7 +1495,7 @@ fn draw(
                 commands.entity(actor.root).despawn();
             }
             if let Some((model, coat, level)) = wanted {
-                let actor = model.spawn(&mut commands, entity, level);
+                let actor = model.spawn(&mut commands, entity, level, None);
                 for &(part, fabric) in &actor.parts {
                     let color = match fabric {
                         Fabric::Linen | Fabric::Hose | Fabric::Trim => coat,
@@ -1598,5 +1680,56 @@ mod tests {
             "it ran away from the person: {:?}",
             life.animals[0].at
         );
+    }
+
+    /// Runs with a hunter close behind until this many steps have passed.
+    fn chase(life: &mut Wildlife, steps: usize, mut each: impl FnMut(&Animal)) {
+        let flat = |_: Vec2| Some(5.0);
+        for i in 0..steps {
+            let behind = Vec2::from_angle(i as f32 * 0.013) * 4.0;
+            let hunters: Vec<Vec2> = life.animals.iter().map(|a| a.at + behind).collect();
+            life.update(0.03, &hunters, Vec2::ZERO, &flat);
+            life.animals.iter().for_each(&mut each);
+        }
+    }
+
+    #[test]
+    fn no_animal_goes_through_a_wall() {
+        let mut life = Wildlife::default();
+        let corners = [(-15.0, -15.0), (15.0, -15.0), (15.0, 15.0), (-15.0, 15.0)].map(Vec2::from);
+        for i in 0..4 {
+            life.barriers.wall(corners[i], corners[(i + 1) % 4], 0.6);
+        }
+        // some inside the walls, some outside
+        for species in [DEER, BOAR, RABBIT, SHEEP] {
+            for at in [Vec2::new(5.0, 3.0), Vec2::new(-8.0, 6.0), Vec2::new(25.0, 4.0)] {
+                let animal = life.make(species, at, at, 12.0, None);
+                life.animals.push(animal);
+            }
+        }
+        let inside: Vec<bool> = life.animals.iter().map(|a| a.at.abs().max_element() < 15.0).collect();
+        let first = life.animals[0].id;
+        let mut ran = vec![0.0; life.animals.len()];
+        let mut last: Vec<Vec2> = life.animals.iter().map(|a| a.at).collect();
+        chase(&mut life, 4000, |a| {
+            let i = (a.id - first) as usize;
+            assert_eq!(a.at.abs().max_element() < 15.0, inside[i], "animal {i} crossed the wall at {}", a.at);
+            ran[i] += a.at.distance(last[i]);
+            last[i] = a.at;
+        });
+        // and they do not just stand still before it either
+        assert!(ran.iter().all(|&far| far > 60.0), "{ran:?}");
+    }
+
+    #[test]
+    fn an_animal_leaves_a_place_where_something_was_built() {
+        let mut life = Wildlife::default();
+        let deer = life.make(DEER, Vec2::ZERO, Vec2::ZERO, 12.0, None);
+        life.animals.push(deer);
+        life.barriers.wall(Vec2::new(-3.0, 0.0), Vec2::new(3.0, 0.0), 1.5);
+        for _ in 0..60 {
+            life.update(0.05, &[], Vec2::ZERO, &|_| Some(5.0));
+        }
+        assert!(!life.barriers.block(life.animals[0].at, 0.1), "{}", life.animals[0].at);
     }
 }

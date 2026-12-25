@@ -808,7 +808,7 @@ fn layout(
                         row(body, &fonts, "Showcase village", "A square wall with round bastions, ramparts with crossbows and guns, gun towers, and one of every building; every villager and soldier lined up before the gate.", &[(Choice::Showcase, "Build it")]);
                         row(body, &fonts, "Building lineup", "No enemies and no castle: every kind of building in a row of its own, one per tier, to compare side by side.", &[(Choice::BuildingLineup, "Build it")]);
                         row(body, &fonts, "Building test hall", "Inspect building tiers in a separate window without editing this village.", &[(Choice::TestHall, "Open hall")]);
-                        row(body, &fonts, "Figures lineup", "Every kind of villager and soldier in a row before the hall, to compare their looks.", &[(Choice::Lineup, "")]);
+                        row(body, &fonts, "Figures lineup", "Every kind of villager and soldier in rows where you look, and everything they do, to compare them.", &[(Choice::Lineup, "")]);
                         heading(body, &fonts, "Ground");
                         row(body, &fonts, "Level ground", "Levels the ground round your town hall to height 5. No materials required.", &[(Choice::Level(30), "Level 30"), (Choice::Level(50), "Level 50"), (Choice::Level(72), "Level 72")]);
                         heading(body, &fonts, "Repair");

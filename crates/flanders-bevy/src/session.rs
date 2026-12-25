@@ -4841,8 +4841,9 @@ pub(crate) fn soldier_look(side: u8, kind: u8, seed: f32, colours: SideColours) 
     }
 }
 
-/// The `figures` start panel: villagers and every kind of soldier of both sides in a row in
-/// front of the hall, facing the camera, to compare the figures with the browser's.
+/// The `figures` start panel: villagers and every kind of soldier of both sides in rows where the
+/// camera looked when they came, facing it, and before them everything that people do, seen from
+/// the side.
 #[derive(Resource, Default)]
 pub(crate) struct Lineup(pub bool, pub Option<Vec2>);
 
@@ -4851,22 +4852,20 @@ fn draw_lineup(
     session: Option<NonSend<Session>>,
     time: Res<Time>,
     scene: Res<WorldScene>,
-    camera: Option<Single<&Transform, With<Camera3d>>>,
+    camera: Option<Single<(&Transform, &crate::camera::Orbit), With<Camera3d>>>,
     mut crowd: ResMut<crate::figure::Crowd>,
+    mut stand: Local<Option<(Vec2, Vec2)>>,
 ) {
     use crate::figure::Pose;
     let (true, Some(session), Some(camera)) = (lineup.0, session, camera) else {
+        *stand = None;
         return;
     };
-    let origin = scene.ground().origin();
-    let flat = session.world.buildings_flat();
-    let hall = Vec2::new(flat[2], flat[3]) - origin;
-    let centre = lineup.1.unwrap_or(hall);
-    let toward = (camera.translation.xz() - centre).normalize_or(Vec2::Y);
-    let centre = if lineup.1.is_some() {
-        centre
-    } else {
-        hall + toward * 11.0
+    // (they come along when the camera goes somewhere else, and stay put while it goes round them)
+    let wanted = lineup.1.unwrap_or(camera.1.centre().xz());
+    let (centre, toward) = match *stand {
+        Some(stand) if stand.0.distance(wanted) < 40.0 => stand,
+        _ => *stand.insert((wanted, (camera.0.translation.xz() - wanted).normalize_or(Vec2::Y))),
     };
     let across = toward.perp();
     let villagers = crate::villagers::variants();
@@ -4895,6 +4894,48 @@ fn draw_lineup(
             t,
         );
     }
+    if lineup.1.is_none() {
+        for (row, women) in [false, true].into_iter().enumerate() {
+            let line = centre + toward * (3.0 + 3.0 * row as f32);
+            for (i, mut draw) in deeds(women, t).into_iter().enumerate() {
+                let at = line + across * (i as f32 - 7.5) * 1.7;
+                draw.at = at.extend(scene.ground().height(at).unwrap_or(0.0)).xzy();
+                draw.yaw = across.x.atan2(across.y) + if i % 2 == 0 { 0.0 } else { 0.6 };
+                crowd.people.push(draw);
+            }
+        }
+    }
+}
+
+/// Somebody in the middle of everything that people do.
+fn deeds(woman: bool, t: f32) -> Vec<crate::figure::Draw> {
+    use crate::figure::{Draw, Pose, tool};
+    let (person, _, _) = crate::villagers::variants().swap_remove(if woman { 3 } else { 0 });
+    let deed = |pose: Pose, tool: u8, phase: f32, speed: f32| {
+        let mut draw = Draw { pose, phase, speed, look: person, scale: 1.0, ..default() };
+        draw.look.tool = tool;
+        draw
+    };
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let blow = 1.0 - (t * 0.8).fract();
+    vec![
+        deed(Pose::Idle, 0, t, 0.0),
+        deed(Pose::Walk, 0, 0.0, 1.3),
+        deed(Pose::Walk, 0, quarter, 1.3),
+        deed(Pose::Walk, 0, t * 4.0, 1.3),
+        deed(Pose::Walk, 0, t * 9.0, 4.2),
+        deed(Pose::Walk, tool::SACK, t * 3.6, 1.1),
+        deed(Pose::Work, 0, t, 0.0),
+        deed(Pose::Work, tool::HAMMER, t, 0.0),
+        deed(Pose::Work, tool::AXE, t, 0.0),
+        deed(Pose::Work, tool::HOE, t, 0.0),
+        deed(Pose::Work, tool::FORK, t, 0.0),
+        deed(Pose::Sit, 0, t, 0.0),
+        Draw { swing: Some(blow), ..deed(Pose::Fight, tool::SWORD, t, 0.0) },
+        Draw { swing: Some(blow), ..deed(Pose::Fight, tool::SPEAR, t, 0.0) },
+        deed(Pose::Fight, tool::BOW, t, 0.0),
+        deed(Pose::Fight, tool::CROSSBOW, t, 0.0),
+    ]
 }
 
 /// A row of figures across `centre`, each facing along `toward`.

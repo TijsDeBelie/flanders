@@ -254,12 +254,25 @@ fn dry(world: &game_core::World, point: Vec2, walk: f32) -> bool {
     walk >= world.walk_water_level(point.x, point.y) + 0.20
 }
 
+/// Half the width and depth of a building's solid mass; `None` where one can walk (fields, yards).
+pub(crate) fn solid_box(kind: u8, tier: u8) -> Option<Vec2> {
+    let radius = game_core::footprint_of(kind, tier);
+    let tier_steps = f32::from(tier);
+    match kind {
+        1 | 2 | 16 | 21..=24 | 30..=34 | 37 | 38 | 40 | 44 | 48 => None,
+        0 => Some(Vec2::new(1.95 + tier_steps * 0.25, 1.60 + tier_steps * 0.13)),
+        15 => Some(Vec2::new(radius * 0.72, radius * 0.57)),
+        // the solid mass the core keeps soldiers out of, less their elbow room
+        _ => Some(Vec2::splat(game_core::solid_radius_of(kind, tier) - 0.3)),
+    }
+}
+
 fn building_block(world: &game_core::World, buildings: &[f32], point: Vec2) -> bool {
     buildings.chunks_exact(10).enumerate().any(|(i, b)| {
         let kind = world.planned_kind(i as u32).unwrap_or(b[0] as u8);
-        if matches!(kind, 1 | 2 | 16 | 21..=24 | 30..=34 | 37 | 38 | 40 | 44 | 48) {
+        let Some(bounds) = solid_box(kind, b[1] as u8) else {
             return false;
-        }
+        };
         let offset = point - Vec2::new(b[2], b[3]);
         let radius = game_core::footprint_of(kind, b[1] as u8);
         // (a square's corners reach past its footprint circle)
@@ -268,12 +281,6 @@ fn building_block(world: &game_core::World, buildings: &[f32], point: Vec2) -> b
         }
         let angle = b[4] * std::f32::consts::FRAC_PI_4;
         let local = Vec2::from_angle(angle).rotate(offset).abs();
-        let bounds = match kind {
-            0 => Vec2::new(1.95 + b[1] * 0.25, 1.60 + b[1] * 0.13),
-            15 => Vec2::new(radius * 0.72, radius * 0.57),
-            // the solid mass the core keeps soldiers out of, less their elbow room
-            _ => Vec2::splat(game_core::solid_radius_of(kind, b[1] as u8) - 0.3),
-        };
         (local - bounds).max_element() < 0.26
     })
 }

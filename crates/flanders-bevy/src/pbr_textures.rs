@@ -1294,6 +1294,22 @@ pub(crate) fn recolour(image: &mut Image, gain: Vec3) {
     }
 }
 
+/// Leaves only the pattern of an sRGB image, in grey that is `mean` bright on average (linear), so that a
+/// dye alone gives it its colour.
+pub(crate) fn undye(image: &mut Image, mean: f32) {
+    let Some(colour) = mean_linear(image) else { return };
+    // (each channel counts for as much as it is bright: a yellow cloth has nothing in its blue)
+    let share = colour / colour.element_sum().max(1e-5);
+    let gain = mean / colour.dot(share).max(1e-5);
+    let linear: [f32; 256] = std::array::from_fn(|code| srgb_to_linear(code as u8));
+    if let Some(data) = image.data.as_mut() {
+        for texel in data.chunks_exact_mut(4) {
+            let here = Vec3::from_array(std::array::from_fn(|channel| linear[texel[channel] as usize]));
+            texel[..3].fill(linear_to_srgb(here.dot(share) * gain));
+        }
+    }
+}
+
 /// Multiplies the linear colour by `gain` and brings it closer to grey where `vivid` is below 1.
 fn tone(image: &mut Image, gain: Vec3, vivid: f32) {
     recolour(image, gain);
