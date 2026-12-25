@@ -1,4 +1,4 @@
-//! Worn ground (web/src/render/wear.ts): where the villagers walk most the grass gives way to
+//! Worn ground (tools/assets/src/render/wear.ts): where the villagers walk most the grass gives way to
 //! trodden earth. A map round the hall counts the treading and lets it fade slowly, so a short cut
 //! taken once leaves nothing, while the way between the houses and the well wears in over a few
 //! minutes and grows back when it is not used. The ground shader reads it. Only a look: nothing here

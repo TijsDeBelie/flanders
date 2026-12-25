@@ -40,7 +40,7 @@ pub const OUTER_GATES: [f32; 3] = [PI, -FRAC_PI_4, FRAC_PI_4];
 /// The inner gates, turned off the outer ones: who comes over the outer wall has to cross the lists under fire to reach them.
 const INNER_GATES: [f32; 3] = [PI - 0.3, -FRAC_PI_4 + 0.3, FRAC_PI_4 - 0.3];
 // Version, gate angle in degrees, outer/inner tower spacing, outer/inner wall tier,
-/// keep offset east/south and keep rotation. Edited by web/crown-editor.html.
+/// keep offset east/south and keep rotation. Edited with `--edit-castle` (docs/CROWN-EDITOR.md).
 pub(crate) const CASTLE_LAYOUT: [i32; 9] = include!("royal_castle_layout.json");
 
 fn castle_layout_valid(layout: &[i32]) -> bool {

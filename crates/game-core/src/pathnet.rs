@@ -48,7 +48,7 @@ fn net_radius(b: &Building) -> f32 { net_radius_kt(b.size_kind(), b.tier) }
 fn net_radius_kt(kind: u8, tier: u8) -> f32 { (crate::solid_radius(kind, tier) + 0.4).max(crate::footprint(kind, tier) + 0.6) }
 
 /// The ground that a building's fields and yards cover, as rectangles in the building's own frame: (centre x, centre z, half width, half depth), the same ones its model draws
-/// (web/src/render/buildings.ts). People and soldiers never walk across them: they are blocked as the rectangles they are, not as a circle.
+/// (tools/assets/src/render/buildings.ts). People and soldiers never walk across them: they are blocked as the rectangles they are, not as a circle.
 pub fn field_rects(kind: u8, tier: u8) -> Vec<(f32, f32, f32, f32)> {
     let t = tier as f32;
     match kind {

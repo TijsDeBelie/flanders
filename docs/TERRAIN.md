@@ -21,7 +21,7 @@ Raise Ground and Lower Ground also accept target heights from 1 to 24. An explic
 
 Terrain is identical for every log that has no Level ground patch beside a standing ditch and no flatten over standing buildings (both were bugs). A ditch beside a patch used to be half-filled by the patch's shoulder; it is now intact. Moats on ground above height 9 now have a bed that rises with the ground (shallower than the old fixed bed); natural land that high is rare near a village.
 
-Ground paint (`paint.rs`, op `paint`) is not a layer of the height: it changes only how the ground looks (docs/LOOK.md, phase 7).
+Ground paint (`paint.rs`, op `paint`) is not a layer of the height: it changes only how the ground looks (docs/archive/LOOK.md, phase 7).
 
 ## The Royal March (phase 2b as built)
 

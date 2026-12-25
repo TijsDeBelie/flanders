@@ -1,4 +1,4 @@
-//! Where each soldier of a marching army stands (web/src/marchfile.ts and the `slot` of
+//! Where each soldier of a marching army stands (tools/assets/src/marchfile.ts and the `slot` of
 //! render/field.ts). The core records the track the army's head has walked and each
 //! soldier's own way onto it, so the column follows the roads round buildings and narrows
 //! where there is no room to walk abreast.

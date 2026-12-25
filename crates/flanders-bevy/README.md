@@ -43,17 +43,17 @@ Terrain cells now fold along whichever diagonal follows the slope, so river bank
 
 Medium through Ultra subdivide nearby terrain to 1.25, 0.625 and roughly 0.31 m respectively. The extra relief fades as the camera moves away. Water and shoreline wetness share a distance field rebuilt after changes to the land or channels. High and Ultra refract the opaque scene through water and draw wakes around vessels and bridge supports.
 
-The portable package includes Poly Haven ground scenery. To install it into a local asset directory, run `node web/tools/bevy-scatter.mjs ASSET_DIRECTORY` from the repository root. Older asset packs continue to use simple native scatter meshes.
+The portable package includes Poly Haven ground scenery. To install it into a local asset directory, run `node tools/assets/bevy-scatter.mjs ASSET_DIRECTORY` from the repository root. Older asset packs continue to use simple native scatter meshes.
 
-Medium through Ultra use the native tree pack when installed. It contains scan-derived fir and pine plus original oak, beech, birch and willow, with three mesh detail levels, bare winter broadleaves and baked octahedral impostors. Run `node web/tools/bevy-vegetation.mjs ASSET_DIRECTORY` with Blender on the path to rebuild the pack. Re-export the reusable building library to get native farm and garden beds that follow the seasons.
+Medium through Ultra use the native tree pack when installed. It contains scan-derived fir and pine plus original oak, beech, birch and willow, with three mesh detail levels, bare winter broadleaves and baked octahedral impostors. Run `node tools/assets/bevy-vegetation.mjs ASSET_DIRECTORY` with Blender on the path to rebuild the pack. Re-export the reusable building library to get native farm and garden beds that follow the seasons.
 
-The native building kit is packaged beside `flanders-models.glb` as `flanders-buildings.glb`. Medium starts with the reduced kit. High and Ultra use denser masonry, timber and roofs up close. A building keeps its native design at every distance: the camera-facing pictures that `web/tools/bevy-building-impostor.ts` bakes into the pack are no longer drawn, because they have the browser's painted textures and turned pale or dark beside the photo textures.
+The native building kit is packaged beside `flanders-models.glb` as `flanders-buildings.glb`. Medium starts with the reduced kit. High and Ultra use denser masonry, timber and roofs up close. A building keeps its native design at every distance: the camera-facing pictures that `tools/assets/bevy-building-impostor.ts` bakes into the pack are no longer drawn, because they have the browser's painted textures and turned pale or dark beside the photo textures.
 
-All buildings share one material per surface. What sets one apart (shade, age, damage, lit windows) travels in its mesh tag, see `BuildingShell::tag`. Do not give each building materials of its own: the renderer prepares a draw group per material, and that took half of each frame. To rebuild the kit, bake the parts with `blender --background --python web/tools/bake-building-kit.py -- /tmp/building-parts.glb`, then run `node web/tools/bevy-assets.mjs ASSET_DIRECTORY http://127.0.0.1:5173/ --kit /tmp/building-parts.glb` with the web development server running. The texture downloader accepts a separate building map size through `node web/tools/bevy-textures.mjs ASSET_DIRECTORY 2k 4k`.
+All buildings share one material per surface. What sets one apart (shade, age, damage, lit windows) travels in its mesh tag, see `BuildingShell::tag`. Do not give each building materials of its own: the renderer prepares a draw group per material, and that took half of each frame. To rebuild the kit, bake the parts with `blender --background --python tools/assets/bake-building-kit.py -- /tmp/building-parts.glb`, then run `node tools/assets/bevy-assets.mjs ASSET_DIRECTORY http://127.0.0.1:5173/ --kit /tmp/building-parts.glb` with the web development server running. The texture downloader accepts a separate building map size through `node tools/assets/bevy-textures.mjs ASSET_DIRECTORY 2k 4k`.
 
 New native campaigns assign builders to construction sites and tier upgrades. The Selected page shows progress, assigned builders and the estimated time remaining. Cancelling a site returns its materials. Each campaign records its construction rules in its save.
 
-The `people` asset folder contains three LODs for the character and livestock rigs, animation clips and a vertex animation atlas for distant people. To rebuild both files, run `blender --background --python-exit-code 1 --python web/tools/bake-people.py -- ASSET_DIRECTORY/people/people.glb`. Medium uses the skinned models. High and Ultra also fit nearby characters' feet to the terrain.
+The `people` asset folder contains three LODs for the character and livestock rigs, animation clips and a vertex animation atlas for distant people. To rebuild both files, run `blender --background --python-exit-code 1 --python tools/assets/bake-people.py -- ASSET_DIRECTORY/people/people.glb`. Medium uses the skinned models. High and Ultra also fit nearby characters' feet to the terrain.
 
 The local minimap shows explored ground, buildings, neutral sites, field armies and the camera target. Click a spot on the map to move the camera there.
 
@@ -63,9 +63,9 @@ Click **?** or press F1 to open the glossary. Type a medieval term, use Up and D
 
 In a live village, open **Realm** with G. The manor, Crown, homage, fiefs and Church, and royal siege chapters open over the first five game days. **Unlock all feudal chapters** applies immediately and is saved in the platform's user settings directory. In the Crown chapter, answer demands for tribute, service, an aid or a royal visit, send outstanding tribute, and buy a licence to crenellate. The manor controls and Sunday truce also use the original simulation. The Homage chapter points to the Neighbours panel, where the feudal letters are sent. The Siege chapter shows the war with the Crown and its controls.
 
-Use `--snapshot path/to/world.snapshot --advance 1 --inspect` to check a single simulation tick. After building both Rust targets, run `node web/tools/bevy-replay.mjs target/release/flanders-bevy siege.snapshot 192` to compare each tick and report the first divergent state section. The `flanders` and seed 1337 sieges restored at tick 8 match at every checkpoint through tick 200. Native Crown city generation also matches the Wasm build for seeds 1, 1337 and 24718116680949. These checks cover Linux x86-64 and Wasm on shared fixtures.
+Use `--snapshot path/to/world.snapshot --advance 1 --inspect` to check a single simulation tick.
 
-Use `--orders path/to/orders.json --advance 64` with a village snapshot to replay local commands before opening the window or writing a new snapshot. The file is a JSON array of decoded commands with the browser's `op`, `tick`, and `n` fields. Ticks are absolute and sequence numbers must increase. Commands scheduled for the last requested tick are applied before writing the snapshot. Add the same trusted fixture file as the fourth argument to `bevy-replay.mjs` to compare the command history against the browser reducer.
+Use `--orders path/to/orders.json --advance 64` with a village snapshot to replay local commands before opening the window or writing a new snapshot. The file is a JSON array of decoded commands with the browser's `op`, `tick`, and `n` fields. Ticks are absolute and sequence numbers must increase. Commands scheduled for the last requested tick are applied before writing the snapshot.
 
 Start a live village with `--record-orders session.jsonl` to record the commands you issue in the native window. Keep the starting snapshot and that journal together. Both replay tools and the native peer sender accept the journal directly, with one JSON order per line.
 
@@ -83,7 +83,7 @@ Place moat pieces from **Defence** and river pieces from **Land**. Click for one
 
 Choose **Bridge** under **Defence** and click near water to find a crossing. The span determines the cost. Select the deck to upgrade the bridge.
 
-Roads use terrain-following ribbons with the browser's four surfaces, faded verges, and gradual paving transitions. The native icon and road textures are embedded. The scripts `web/tools/bevy-icons.mjs` and `web/tools/bevy-road-textures.mjs` regenerate them from the browser game.
+Roads use terrain-following ribbons with the browser's four surfaces, faded verges, and gradual paving transitions. The native icon and road textures are embedded. The scripts `tools/assets/bevy-icons.mjs` and `tools/assets/bevy-road-textures.mjs` regenerate them from the browser game.
 
 Select a workplace to adjust or pause its staffing, or return it to automatic allocation. The inspector also shows field fertility and crop rotation, and lets you switch a smokehouse between fish and meat.
 
@@ -105,14 +105,10 @@ The game opens on its title screen, without a village behind it: the art and the
 
 Add `--live` when capturing a snapshot's season and time of day. The session starts paused so the snapshot tick stays fixed during the camera arc. Cloud shadows drift on elapsed time, as in the browser.
 
-## Browser baseline
-
-Use the browser world's numeric seed for the shared fixture so the surroundings are generated from the same world. The baseline tool uses the same window size and camera arc in dry midday conditions and saves a screenshot and a JSON frame report. It needs Node.js, Playwright and the running web development server. `--software` on the native side and `FLANDERS_SOFTWARE=1` on the browser side disable shadow maps and use coarser terrain for software GPU smoke tests.
+## Measuring
 
 ```sh
-seed=$(node --input-type=module -e 'import { hashSeed } from "./web/src/worldname.ts"; console.log(hashSeed("flanders").toString())')
-cargo run -p flanders-bevy --release -- --seed "$seed" --siege --inspect --write-snapshot flanders-siege.snapshot
-node web/tools/bevy-baseline.mjs flanders flanders-siege.snapshot baseline http://localhost:5173/ 120
+cargo run -p flanders-bevy --release -- --seed 1337 --siege --inspect --write-snapshot flanders-siege.snapshot
 cargo run -p flanders-bevy --release -- --snapshot flanders-siege.snapshot --benchmark 120 --capture native-royal-siege.png
 ```
 
@@ -146,7 +142,7 @@ On a build machine with Playwright and the web dev server running, export the mo
 
 ```sh
 cargo build --locked --release -p flanders-bevy
-node web/tools/bevy-assets.mjs target/release/assets http://127.0.0.1:5173/
+node tools/assets/bevy-assets.mjs target/release/assets http://127.0.0.1:5173/
 ```
 
 Distribute the executable together with that `assets` directory. The installed game reads those assets offline. Pass a snapshot as the third script argument to include its building variants.
@@ -154,7 +150,7 @@ Distribute the executable together with that `assets` directory. The installed g
 Build a portable archive from those two files with the packaging script. It includes the SIL Open Font License notices for the browser game's Alegreya Sans, IM Fell English and IM Fell English SC fonts. [Font licenses](fonts/)
 
 ```sh
-node web/tools/bevy-package.mjs target/release/flanders-bevy target/release/assets/flanders-models.glb flanders-linux.tar.gz
+node tools/release/bevy-package.mjs target/release/flanders-bevy target/release/assets/flanders-models.glb flanders-linux.tar.gz
 ```
 
 For Windows, pass the Windows executable ending in `.exe`; the launcher `flanders.exe` must sit beside it (`cargo build -p flanders-bevy` builds both). Extract the entire `Flanders` folder before starting the game, then open `Flanders.exe`: it starts the game without a command window and keeps its output in `%LOCALAPPDATA%\Flanders\Logs`.

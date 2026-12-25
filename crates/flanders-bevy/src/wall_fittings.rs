@@ -1,4 +1,4 @@
-//! What walls and gates carry besides their masonry, as in the browser (web/src/render/walls.ts
+//! What walls and gates carry besides their masonry, as in the browser (tools/assets/src/render/walls.ts
 //! `decorate`, `decorateGate` and `door`; render/battery.ts; render/ivy.ts): banners, timber
 //! hoardings, fire baskets, the great crossbows and guns of a rampart, spikes, ivy, and the low
 //! doorways through the towers of a curtain wall.

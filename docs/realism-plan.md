@@ -64,11 +64,11 @@ The parent session's Medium figure (22 ms at 1920x1111, 4x to 2x MSAA) is the be
   source JPG/PNG are 12–18 MB each per 4K map plus the cached `.bc` files (22.4 MB per 4K map, 5.6 MB per 2K, 1.4 MB per 1K). Relief (parallax) mapping is
   applied to every set when the group is on (`parallax_depth_scale 0.037`, `max_parallax_layer_count 12`); anisotropy on wood.
 * **Buildings**: `assets/flanders-buildings.glb` (304 MB, 640 scenes, `-kit-0` dense / `-kit-1` medium / `-kit-far` impostor) built by
-  `web/tools/native-building-kit.ts` and `bake-building-kit.py`, plus `flanders-models.glb` (the browser's procedural models, 51 MB) as fallback.
+  `tools/assets/native-building-kit.ts` and `bake-building-kit.py`, plus `flanders-models.glb` (the browser's procedural models, 51 MB) as fallback.
   Per-instance finish (moss, door wear) via `BuildingMaterial` and `ClusteredDecal` in `building_surfaces.rs`.
 * **Forest** (`forest.rs`): per-60 m-tile LOD with four levels (full tree, 4k, 1k triangles, camera-facing impostor), custom vertex shader for wind. Oak/beech
   (types 0 and 1) are 13,000 / 4,000 / 1,050 triangles; the other four species are 2,120 / 872 / 312. Largest GPU cost, as the parent measured.
-* **People** (`figure.rs`, `character_art.rs`, `web/tools/bake-people.py`): `people/people.glb` has `person-lod-0/1/2` = **4,940 / 1,856 / 692** triangles,
+* **People** (`figure.rs`, `character_art.rs`, `tools/assets/bake-people.py`): `people/people.glb` has `person-lod-0/1/2` = **4,940 / 1,856 / 692** triangles,
   a **11-joint** rig (pelvis, torso, head, thigh/shin/arm/forearm per side), 6 materials, no embedded images, 30 clips (idle, walk, run, carry, hammer, sow,
   reap, fish, chop, saw, smith, churn, sit, talk, wave, thrust, slash, block, shoot, reload, die, plus horse/ox/sheep). A vertex-animation texture
   (`people/motion.png`) and `motion_level` serve the distance crowd; two-bone foot IK fits feet. Animals are in the same file (2.3–2.7k triangles at LOD0)
@@ -127,7 +127,7 @@ Causes, most to least important at eye level:
 
 1. **No buried footing in the kit.** Kit-0 scenes have their lowest vertex at y = 0.00 … −0.30 for ~80% of kinds (house −0.00 t0, −0.10 t3; farm 0.00; bakery
    0.00; smithy −0.02; market −0.05 …). Only kinds 2, 29, 35 and the castle go 1–3 m below. The browser models had a 3 m buried foundation box on houses
-   (`web/src/render/buildings.ts:1095`), the native kit dropped that. So any millimetre gap between the mesh and the wall bottom shows as a dark slit or a
+   (`tools/assets/src/render/buildings.ts:1095`), the native kit dropped that. So any millimetre gap between the mesh and the wall bottom shows as a dark slit or a
    sliver of sky, and at 1.7 m eye height the wall base is seen at a grazing angle, where a 5 cm gap is a visible line.
 2. **The pad is a circle sized for tier 0, and the shoulder is steep.** `pad_inner` uses `d.r`, not `footprint(kind, tier)` (which grows 10–25% per tier for
    farm, barracks, chapel, courthouse, market, storehouse, infirmary, graveyard, embassy, keep), and ignores the real extents of the L-shaped or elongated
@@ -155,7 +155,7 @@ The camera height (eye `ground + 1.66 m`, near plane 0.065 m) is **not** a cause
 
 | # | Change | Where | Cost |
 | --- | --- | --- | --- |
-| F1 | Bury a footing in the kit: extend the lowest ring of every pad building down to y = −0.8 m with a stone/earth plinth following the footprint (bake step); keep existing deeper footings. Optional runtime fallback: a tiny prism per building to the lowest ground sample under its footprint, cached by `(kind, tier, depth bucket)`. | `web/tools/native-building-kit.ts`, `bake-building-kit.py`; fallback in `scene.rs::BuildingArt::spawn` | 0 GPU; +24–100 triangles per building; +0 draw calls (same material) |
+| F1 | Bury a footing in the kit: extend the lowest ring of every pad building down to y = −0.8 m with a stone/earth plinth following the footprint (bake step); keep existing deeper footings. Optional runtime fallback: a tiny prism per building to the lowest ground sample under its footprint, cached by `(kind, tier, depth bucket)`. | `tools/assets/native-building-kit.ts`, `bake-building-kit.py`; fallback in `scene.rs::BuildingArt::spawn` | 0 GPU; +24–100 triangles per building; +0 draw calls (same material) |
 | F2 | Make the pad match the building: compute `r0` from `footprint(kind, tier)` (and a per-kind extents table from the kit bake, written next to the glb), not `d.r`; widen the shoulder to ~5.5 m for sizeable buildings. **This changes `game-core` terrain, so it affects saves, replays and multiplayer hashes**: put it behind the world-level versioning flag the build-time work already uses, or limit it to the render side (F1 covers the gap visually without touching the simulation). | `game-core/src/lib.rs` `pad_inner`, `height_layers` | 0 GPU; terrain regeneration cost unchanged |
 | F3 | Mask the displacement: in `near_tile`, compute weight 0 inside each pad's `r0 + 1` and along roads (data is already available through `Ground` + `world`), fade to 1 over 2 m. | `terrain.rs::near_tile`, `update_lod` | 0 GPU; small CPU at tile creation |
 | F4 | Resample the near tile from the true surface: fill near-tile heights with `World::terrain_region` at `STEP/subdivisions` on the background thread (the same call already used for the 2.5 m grid) instead of interpolating corners. Alternatively, keep the mesh and switch the eye/walk height to `Ground::height` (the drawn surface) plus bridges/walls (one-line change in `close_camera.rs::travel` and `safe_start`). Do the cheap one first. | `terrain.rs`, `close_camera.rs:349,384` | F4-eye: 0. F4-resample: Medium 4x vertices in 22 m radius ≈ +20 k vertices, ~0 ms GPU; CPU a few ms once per tile |
@@ -440,7 +440,7 @@ scenes, because Phase 11 landed afterwards. The viewer prints `Missing scene lan
 exits through the generic `the native viewer exited with an error` (`main.rs:850`). The `courtyard` panel I captured ran with the same stale file and showed the
 fallback placeholder, so it is **not** what Phase 11 now builds.
 * **Fix for the machine:** refresh the assets (the rolling `assets` release was republished on 2026-12-17: `flanders-assets.tar.gz`, 629 MB) or bake the kit
-  (`node web/tools/bevy-assets.mjs --landmarks --kit PARTS.glb`, needs Blender; not installed here).
+  (`node tools/assets/bevy-assets.mjs --landmarks --kit PARTS.glb`, needs Blender; not installed here).
 * **Fix for the code (small):** print the missing-asset message as the final error and a one-line "run the asset update" hint; better, have `ensure()` in
   `asset_pack.rs` compare an asset-pack version stamp (see 11.6) instead of only checking that the library file exists, so a stale pack is refreshed
   automatically.
@@ -653,7 +653,7 @@ The perf session also reports the local assets folder is stale (`bevy-package.mj
 
 **Status after round 4 (commits on `claude/busy-feistel-3dac54`):** done: bird altitude (unit-tested), ground relief masked under buildings, a buried stone plinth under
 every solid building (render-side F1; the baked footing in the kit is still better), asset freshness check, signed asset manifest (`assets.json` signed by
-`web/tools/bevy-assets-manifest.mjs` in `assets.yml`, verified in `asset_pack.rs` with its own prefix; since rc.8 every build replaces an older pack at the start, and tester builds have the key too; needs the
+`tools/release/bevy-assets-manifest.mjs` in `assets.yml`, verified in `asset_pack.rs` with its own prefix; since rc.8 every build replaces an older pack at the start, and tester builds have the key too; needs the
 `FLANDERS_UPDATE_KEY` secret on the Assets workflow), 6-hour game re-check. Not done, with reasons: **F2 (pad from footprint)** needs per-kind data for the overhangs, not a
 formula, and game-core golden hashes must be re-baselined with the web port; **forest depth prepass**: the perf session found cost is geometry, and a prepass runs the vertex
 work twice, so I expect it to *lose* at Medium: measure on the 860M with a throw-away before building it; **white clipping on trim**: bloom is already mild (0.06), the inputs
@@ -682,7 +682,7 @@ scripts (`bounds.py`, `overhang.py`, `overhang2.py`) and the screenshots are in 
 
 ## Status log (autumn build)
 
-- **Phase 5 (people), done with the free pack.** `web/tools/people_base.py` dresses the free Quaternius
+- **Phase 5 (people), done with the free pack.** `tools/assets/people_base.py` dresses the free Quaternius
   "Superhero Male" body (CC0, 12.5k triangles, 65 joints) in hair, belt, tunic, hose and boots, merges its
   skeleton into our 11 joints, and `bake-people.py` still builds the clips and the VAT atlas. LOD1/LOD2 are
   decimated. The old hand-lofted body remains the fallback if the base is missing. Limits of the free pack:
@@ -707,7 +707,7 @@ scripts (`bounds.py`, `overhang.py`, `overhang2.py`) and the screenshots are in 
 - **Building lineup (dev world).** Settings, development: every building kind in a row of its own, one per tier,
   no enemies and no castle, with a river for the waterwheel, port and fishing hut. Cheat 16 lifts the border limit
   for it. Houses now reach tier 3: upgrades run in a second pass once everything else stands.
-- **Polygon budget.** `web/tools/bevy-kit-budget.mjs` reads triangle counts from `flanders-buildings.glb` and holds
+- **Polygon budget.** `tools/assets/bevy-kit-budget.mjs` reads triangle counts from `flanders-buildings.glb` and holds
   level 0 to 60k, level 1 to 30k and (once level 0 has 10k) 70% of level 0, the far card to 1.5k. 45 scenes are over
   today (the castle at 72k is the worst); `kit-budget.json` lists them as a ratchet: lighter is fine, heavier or new is a failure. CI runs it
   after the kit bake.

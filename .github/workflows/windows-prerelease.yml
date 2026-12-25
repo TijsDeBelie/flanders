@@ -23,7 +23,7 @@ jobs:
       - id: key
         env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
         run: |
-          [ -n "$FLANDERS_UPDATE_KEY" ] || { echo "Add the FLANDERS_UPDATE_KEY secret (node web/tools/bevy-update-key.mjs)"; exit 1; }
+          [ -n "$FLANDERS_UPDATE_KEY" ] || { echo "Add the FLANDERS_UPDATE_KEY secret (node tools/release/bevy-update-key.mjs)"; exit 1; }
           key=$(node -e "const c=require('crypto');console.log(c.createPublicKey(c.createPrivateKey(process.env.FLANDERS_UPDATE_KEY)).export({format:'jwk'}).x)")
           echo "public-key=$key" >> "$GITHUB_OUTPUT"
 
@@ -63,7 +63,7 @@ jobs:
           ./crates/flanders-bevy/installer/sign.ps1 target/fast/flanders-bevy.exe target/fast/flanders.exe
           New-Item -ItemType Directory -Path dist, 'stage/Flanders' | Out-Null
           gh release download assets --pattern 'flanders-assets.tar.gz' --pattern 'assets.json*' --dir dist
-          $stamp = node web/tools/bevy-assets-verify.mjs dist
+          $stamp = node tools/release/bevy-assets-verify.mjs dist
           if ($LASTEXITCODE -ne 0 -or $stamp.Count -ne 3) { throw 'The downloaded asset pack failed verification' }
           tar.exe -xzf dist/flanders-assets.tar.gz -C stage/Flanders
           # Tells the game which pack this is, so it replaces it only when there is a newer one (asset_pack.rs).
@@ -125,11 +125,9 @@ jobs:
 
           From rc.8 on a tester build also updates itself: it downloads a newer version while you play and installs it at the next start. Older builds cannot do that: install this one by hand. `flanders-windows-x86_64.tar.gz` is what those updates download.
 
-          New since rc.8: the neighbours and the royal city stand in your own world and the camera can fly to them, ground tools (level, plant, paint), a guide for new players, previews of whole walls and roads before you lay them, a page for the end of a game (the crown, a land at peace, or a fallen village), achievements, computer lords who start again elsewhere when their village falls, and new building models, which come with a new asset pack.
+          New since rc.10: High is clearer and about twice as fast, rivers on High have water again and Ultra shows the village instead of a white picture. The game needs less memory and loads sooner. Villagers wear proper gowns and tunics and hold their tools and weapons as they should, animals go round walls, armour has its own colour on High and Ultra, and the woods, nights and the royal city look better. The game is there in Dutch (Settings, Display, Language), the guide is shorter and stops the time while it explains, and the About page tells what is new in each version.
 
-          The beginning is gentler: buildings and goods open step by step (a switch opens everything), the guide shows you where to click, and on the first day the crown helps a village that runs out. The page "From Hut to Castle" shows what leads to what, every building has a picture at every tier, messages wait behind a bell, and medieval words are underlined: point at one to read what it means, click it for the dictionary.
-
-          Playing together is new: everybody in a room starts with a new village on the same land. You can visit each other, trade, make treaties, go to war, help an ally and talk (Enter). One of you opens a room on the start screen and sends the invite; the others join with it while the first is there. Everybody needs this version.
+          Playing together: everybody in a room starts with a new village on the same land. You can visit each other, trade, make treaties, go to war, help an ally and talk (Enter). One of you opens a room on the start screen and sends the invite; the others join with it while the first is there. Everybody needs this version.
 
           **F10** opens Display settings. For laptop testing, start on Low. The full catalogue can use substantial memory on Medium.
           '@ | Set-Content tester-notes.md
@@ -152,7 +150,7 @@ jobs:
         with: { name: update-package, path: packages }
       - name: Signed manifest
         env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
-        run: node web/tools/bevy-release-manifest.mjs "${GITHUB_REF_NAME#v}" packages
+        run: node tools/release/bevy-release-manifest.mjs "${GITHUB_REF_NAME#v}" packages
       - name: Upload to the rolling tester release
         env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
         run: |

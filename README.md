@@ -15,11 +15,19 @@ cargo run --profile fast -p flanders-bevy
 See [crates/flanders-bevy/README.md](crates/flanders-bevy/README.md) for the options, the graphics presets and how releases are made.
 
 ## The browser game is retired
-The first version of Flanders ran in the browser (`web/`). It is no longer published, checked or fixed. The folder stays because the native game still takes these from it:
+The first version of Flanders ran in the browser. It is no longer published and no longer in this folder tree; git still has it, up to tag `v0.2.1-rc.10`, in `web/`. Comments in the code that name a file in `web/` mean that version: `git show v0.2.1-rc.10:web/src/main.ts`.
 
-- texts that are built into the game (`web/src/*.json` and `web/src/releasenotes.ts`);
-- the tools that package a release and sign its updates, and those that make the asset pack (`web/tools/`);
-- the building models, which the asset pack exports from the old renderer (`web/src/render/`, see `.github/workflows/assets.yml`).
+## Where everything is
+
+| Folder | What it holds |
+|---|---|
+| `crates/game-core` | the rules, without a window: the same for every player |
+| `crates/flanders-bevy` | the game itself; its texts are in `texts/` |
+| `tools/assets` | makes the asset pack: models, textures, people and scenery |
+| `tools/release` | packages a release and signs its updates |
+| `mcp` | lets an AI agent play under the same rules |
+| `docs` | how things work and why; `docs/archive` has old reviews and plans |
+| `vendor` | a graphics library with changes of our own |
 
 ## Security
 See [docs/SECURITY.md](docs/SECURITY.md) for the threat model, what was hardened and what is still open.

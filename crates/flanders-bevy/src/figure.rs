@@ -8,7 +8,7 @@
 //!
 //! Clothes, hose, leather and iron have their own surfaces. Low and Medium weave a small cloth
 //! texture into the clothes, as the browser's 'linen'. High and Ultra use Poly Haven's CC0
-//! photo-scanned linen, wool, leather and metal (`web/tools/bevy-textures.mjs` puts them in
+//! photo-scanned linen, wool, leather and metal (`tools/assets/bevy-textures.mjs` puts them in
 //! `assets/textures/figure-*`): albedo, normal and occlusion/roughness/metal maps. Each albedo is
 //! turned to a neutral grey on average first, so it adds the weave and wear while each person
 //! keeps the colours they wear.

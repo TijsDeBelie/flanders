@@ -3,7 +3,6 @@
 //   node server.mjs [--world flanders] [--save game.json]
 // It plays by the game's own rules (every action is a call into the core) and has no cheat tools. The village is deterministic, so --save keeps the game as a short list of actions
 // and a later run continues exactly where it stopped. Replies are deliberately tiny: arrays and numbers instead of prose, actions in batches, static data only on request.
-// (The old tool that drives a game in a browser tab is browser-bridge.mjs.)
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';

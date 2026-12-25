@@ -50,7 +50,7 @@ impl Definitions {
     }
 
     pub(super) fn load() -> Self {
-        serde_json::from_str(include_str!("../../../web/src/village-decisions.json"))
+        serde_json::from_str(include_str!("../texts/village-decisions.json"))
             .expect("valid shared village decisions")
     }
 }

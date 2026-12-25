@@ -28,9 +28,9 @@ Flanders has no server. What there is to protect is the computer it runs on, the
 - Saves and settings hold nothing secret. A damaged save is refused and never crashes the game.
 - The signing key for updates and asset packs is only a secret of the GitHub repository.
 
-## The bridge for agents
+## The server for agents
 
-The MCP server in `mcp/` lets a program follow and play a village. It is separate from the game and off unless somebody starts it. It listens on this computer only (127.0.0.1), checks who asks, compares its token in constant time, and limits the size and number of messages.
+The MCP server in `mcp/` lets a program play a village of its own, with the game's rules and without the game. It is separate from the game and off unless somebody starts it. It opens no port: it only talks with the program that started it, and writes only the save file it was given.
 
 ## Not solved
 

@@ -1,5 +1,5 @@
 #![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
-//! What a fight puts on the map beside its soldiers (web/src/render/army.ts, siegeworks.ts and
+//! What a fight puts on the map beside its soldiers (tools/assets/src/render/army.ts, siegeworks.ts and
 //! the labels of main.ts): the attackers' ladders, bridges, siege towers and saps, the marks
 //! under a boss, health bars, the orders and the objective, and a plate over each of your armies.
 

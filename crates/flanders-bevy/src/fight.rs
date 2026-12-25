@@ -1,5 +1,5 @@
 //! The soldiers in a fight, in the player's own village and in every other place, as
-//! web/src/render/army.ts draws them: they walk from where one tick left them to where the next
+//! tools/assets/src/render/army.ts draws them: they walk from where one tick left them to where the next
 //! one has them, lunge when they strike, flinch when they are hit and fall where they stood.
 //! Archers in a tower stand on its roof, crossbowmen wind their bows, catapults throw, rams swing
 //! and whoever has to cross water does so on a raft.

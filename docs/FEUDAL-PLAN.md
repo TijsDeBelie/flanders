@@ -1,6 +1,6 @@
 # A feudal realm: diplomacy, relationships and the manor (plan)
 
-[The implementation audit](FEUDAL-AUDIT.md) records current coverage, remaining design work, and verification for PR #166.
+[The implementation audit](archive/FEUDAL-AUDIT.md) records current coverage, remaining design work, and verification for PR #166.
 
 Status: **plan; phase 1 (opinion and honour, defiance), phase 2a (the Crown without the map), phase 2b (the Royal March), phase 2c (the siege of the Crown) and phase 3 (the manor) built** (December 2026, see "Phase 1 as built" under 3.2, "Phase 2a as built", "Phase 2b as built" and "Phase 2c as built" under 3.4, and "Phase 3 as built" under 3.8). Revised the same day: the Crown is now a giant kingdom on its own land far to the east (3.4). It replaces the flat "relation number plus three treaties" with the web of personal bonds that held medieval society together, and adds
 the people inside the village to it (lords and villeins, custom and the manor court). The last part looks at *Bergfried* (Quid Pro Games, announced June 2026) and lists what in its
@@ -729,7 +729,7 @@ the noble's visit with a feast. Bergfried has nothing on economy, trade, multipl
 
 0. **Building that feels natural and fast** (the owner's main point about Bergfried). Bergfried's line tool shows the **connected outline of the building** while you draw, not a box
    per piece, and the same goes for stairs and towers in free building. **Done for the wall pen** (December 2026): walls and fences show a see-through run joined piece to piece,
-   as tall and thick as what will stand and stepping with the ground; moats and rivers show the band they cut; green can be laid, red cannot (web/src/render/pen.ts).
+   as tall and thick as what will stand and stepping with the ground; moats and rivers show the band they cut; green can be laid, red cannot (tools/assets/src/render/pen.ts).
    **The rest is done too** (December 2026):
    * towers and gates dropped onto a wall run **snap onto it**: they take the place of the wall piece nearest the pointer (pulled down, then the new building placed where it
      stood, turned along the run; main.ts `wallSnap`), and a see-through wall shows the runs closing up to the tower's face or the gate's pillars. A tower standing in the line

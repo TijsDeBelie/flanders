@@ -2,7 +2,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File crates/flanders-bevy/installer/build.ps1
 #
-# Without -Package it builds the game and packages it with web/tools/bevy-package.mjs (needs
+# Without -Package it builds the game and packages it with tools/release/bevy-package.mjs (needs
 # cargo, node and the assets folder). With -Package it wraps an existing
 # flanders-windows-x86_64.tar.gz. Needs Inno Setup 6 (winget install JRSoftware.InnoSetup).
 param(
@@ -44,7 +44,7 @@ try {
         $env:FLANDERS_VERSION = $Version
         Invoke-Checked cargo @('build', '--locked', '--profile', $BuildProfile, '-p', 'flanders-bevy')
         $Package = Join-Path $work 'flanders-windows-x86_64.tar.gz'
-        Invoke-Checked node @('web/tools/bevy-package.mjs', "target/$BuildProfile/flanders-bevy.exe",
+        Invoke-Checked node @('tools/release/bevy-package.mjs', "target/$BuildProfile/flanders-bevy.exe",
             "$Assets/flanders-models.glb", $Package)
     }
     Invoke-Checked "$env:SystemRoot\System32\tar.exe" @('-xzf', (Resolve-Path $Package).Path, '-C', $work)

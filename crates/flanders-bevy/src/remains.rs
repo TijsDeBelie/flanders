@@ -1,4 +1,4 @@
-//! What the dead leave behind (web/src/render/remains.ts and `decay` in fight.ts), soldiers and
+//! What the dead leave behind (tools/assets/src/render/remains.ts and `decay` in fight.ts), soldiers and
 //! animals alike: blood that spreads and dries, then bones, until after a minute or so the ground
 //! has taken it all. Only a look.
 

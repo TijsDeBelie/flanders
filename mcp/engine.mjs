@@ -1,4 +1,4 @@
-// The game for an AI agent, with no browser: the same Rust core the game uses, run in-process (see web/src/agent.ts for the browser version this replaces).
+// The game for an AI agent, with no browser: the same Rust core the game uses, run in-process.
 //
 // Two goals shape everything here:
 //  - it must play exactly by the game's own rules (every action is a call into the core, which decides cost, terrain, workforce, ...; there are no cheat tools), and

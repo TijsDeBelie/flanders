@@ -1,4 +1,4 @@
-//! Which wall and fence pieces join up into runs, and where a gate's doorway lies. This is the same arrangement the client draws (web/src/render/wallgraph.ts and walls.ts), so
+//! Which wall and fence pieces join up into runs, and where a gate's doorway lies. This is the same arrangement the client draws (tools/assets/src/render/wallgraph.ts and walls.ts), so
 //! what you see is what blocks the way: pieces stand several units apart and the wall is the run between them, which circles round the pieces alone would leave open.
 //! A tower standing in the line of a wall (one piece's spacing from its neighbours, as one dropped onto a run takes the place of a piece) is part of the run: the wall
 //! runs up to it from either side, so a tower can close a wall as a piece does.

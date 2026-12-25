@@ -119,7 +119,7 @@ impl Texts {
     pub fn load() -> Self {
         Self {
             decisions: serde_json::from_str(include_str!(
-                "../../../web/src/village-decisions.json"
+                "../texts/village-decisions.json"
             ))
             .expect("valid shared village decisions"),
             units: serde_json::from_str(&game_core::units()).expect("valid unit catalogue"),

@@ -1,6 +1,6 @@
 # Flanders MCP server (headless)
 
-An AI agent plays Flanders through MCP with **no browser and no UI at all**. The game's Rust core, the same one the web game runs, is loaded into this Node process, so every action is decided by the game's own rules (cost, terrain, border, workforce, ...). There are no cheat tools.
+An AI agent plays Flanders through MCP with **no browser and no UI at all**. The game's Rust core, the same one the game runs, is loaded into this Node process, so every action is decided by the game's own rules (cost, terrain, border, workforce, ...). There are no cheat tools.
 
 ```
 agent ──MCP (stdio)──▶ server.mjs ──▶ engine.mjs ──▶ the game core (WebAssembly, in-process)
@@ -41,11 +41,8 @@ Actions (`act`): `["place",kind,dx,dy,rot?,search?]`, `["up",idx]`, `["opt",idx,
 - Measured: 20 game days of a scripted player took 222 calls and about 30 000 characters of traffic in total (a real agent needs far fewer calls). `npm test` enforces size limits on every reply.
 
 ## Limits (be honest)
-- **Single player.** The headless game is your own village on the map nearest the centre. It does not connect to other players (that is peer-to-peer WebRTC in the browser), so no trade, treaties, envoys or attacks on other villages. Raids by bandits, plague, fire, famine, harvests and decisions all happen.
+- **Single player.** The headless game is your own village on the map nearest the centre. It does not connect to other players, so no trade, treaties, envoys or attacks on other villages. Raids by bandits, plague, fire, famine, harvests and decisions all happen.
 - **Time only moves when the agent says so.** `advance` is the clock, so there is no real-time pressure and no pace limit; the cap is 1200 ticks a call. (A game day is 240 ticks.)
-- Saves made here are not browser saves and cannot be opened in the game.
+- Saves made here cannot be opened in the game.
 
-## The old browser bridge
-`browser-bridge.mjs` is the previous server: it drives a game in a browser tab over a local WebSocket, with human-pace limits (see `guardrails.mjs` and `web/src/agent.ts`). It is kept for playing alongside people in a shared world; it needs the game open in a tab.
-
-Tests: `npm test` (the bridge guardrails, the headless engine: rules, no cheats, save and load, size limits, and the server end to end over the MCP protocol).
+Tests: `npm test` (the headless engine: rules, no cheats, save and load, size limits, and the server end to end over the MCP protocol).

@@ -465,7 +465,7 @@ fn boundary(pieces: &[WallPiece], edges: &[(usize, usize)]) -> Vec<(Vec2, Vec2)>
         .collect()
 }
 
-/// The ways guards walk on the walls (web/src/render/walls.ts `buildWalks`): for every connected
+/// The ways guards walk on the walls (tools/assets/src/render/walls.ts `buildWalks`): for every connected
 /// stretch of stone wall with a stair, from the foot of the stair along every piece of the stretch,
 /// coming back the same way at a dead end; and how many of the points are the stair's. World
 /// coordinates.
@@ -849,7 +849,7 @@ impl WallDraw<'_> {
 
     /// Which side of the wall at `at` is the inner one: 1 along `normal`, -1 against it. It is the
     /// side with more walls between it and the open country, so it also holds for a ring within a
-    /// ring; with no difference, the side of the hall (web/src/render/wallgraph.ts `insideSide`).
+    /// ring; with no difference, the side of the hall (tools/assets/src/render/wallgraph.ts `insideSide`).
     fn inside(&self, at: Vec2, normal: Vec2) -> f32 {
         // the fewest walls that a look away from the wall crosses, but for one look through a gap
         let depth = |side: f32| {

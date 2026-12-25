@@ -2,7 +2,7 @@ name: Native release
 # Push a tag like v0.2.0 to publish the native game for Windows, Linux and macOS.
 # Installed games find the release through its signed latest.json and update themselves
 # (crates/flanders-bevy/src/update.rs). Needs the FLANDERS_UPDATE_KEY secret: see
-# web/tools/bevy-update-key.mjs.
+# tools/release/bevy-update-key.mjs.
 on:
   push:
     tags: ['v*', '!v*-rc.*']
@@ -32,7 +32,7 @@ jobs:
         name: Public half of the update key
         env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
         run: |
-          [ -n "$FLANDERS_UPDATE_KEY" ] || { echo "Add the FLANDERS_UPDATE_KEY secret (node web/tools/bevy-update-key.mjs)"; exit 1; }
+          [ -n "$FLANDERS_UPDATE_KEY" ] || { echo "Add the FLANDERS_UPDATE_KEY secret (node tools/release/bevy-update-key.mjs)"; exit 1; }
           key=$(node -e "const c=require('crypto');console.log(c.createPublicKey(c.createPrivateKey(process.env.FLANDERS_UPDATE_KEY)).export({format:'jwk'}).x)")
           echo "public-key=$key" >> "$GITHUB_OUTPUT"
 
@@ -83,7 +83,7 @@ jobs:
         env:
           FLANDERS_VERSION: ${{ needs.version.outputs.version }}
           FLANDERS_PLATFORM: ${{ matrix.platform }}
-        run: node web/tools/bevy-package.mjs target/release/${{ matrix.exe }} target/release/assets/flanders-models.glb flanders-${{ matrix.platform }}.tar.gz
+        run: node tools/release/bevy-package.mjs target/release/${{ matrix.exe }} target/release/assets/flanders-models.glb flanders-${{ matrix.platform }}.tar.gz
       - name: Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -116,7 +116,7 @@ jobs:
         with: { pattern: package-*, path: packages, merge-multiple: true }
       - name: Signed manifest
         env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
-        run: node web/tools/bevy-release-manifest.mjs "${{ needs.version.outputs.version }}" packages
+        run: node tools/release/bevy-release-manifest.mjs "${{ needs.version.outputs.version }}" packages
       - name: Release
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
