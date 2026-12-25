@@ -81,15 +81,15 @@ pub const RAM_VS_WALL: f32 = 0.9;
 pub const RAM_VS_OTHER: f32 = 0.5;
 
 /// How high the walk of a wall or gate of this tier is above the ground (where its defenders stand). The client draws the walk at the same heights
-/// (`WALL_TOP` in web/src/render/wallposts.ts; web/tests/wallbrush.test.mjs keeps the two equal), so a defender stands on the stone and not above it.
+/// (`WALL_TOP` in tools/assets/src/render/wallposts.ts; web/tests/wallbrush.test.mjs keeps the two equal), so a defender stands on the stone and not above it.
 pub(crate) fn wall_walk_height(tier: u8) -> f32 { [0.0, 3.0, 3.8, 4.4][tier.min(3) as usize] }
 
-/// How far apart the crossbowmen posted on one wall piece stand along it (the client draws them the same: `WALL_POST_GAP` in web/src/render/wallposts.ts).
+/// How far apart the crossbowmen posted on one wall piece stand along it (the client draws them the same: `WALL_POST_GAP` in tools/assets/src/render/wallposts.ts).
 pub(crate) const WALL_POST_GAP: f32 = 0.7;
 
 impl World {
     /// The unit direction wall piece `k` runs in: towards its nearest neighbouring wall or gate piece (within 7), else its own turn. The client's `wallAlong`
-    /// (web/src/render/wallposts.ts) is the same rule, so a crossbowman stands in battle where he stood in peace, on a bent wall too.
+    /// (tools/assets/src/render/wallposts.ts) is the same rule, so a crossbowman stands in battle where he stood in peace, on a bent wall too.
     pub(crate) fn wall_along(&self, k: usize) -> (f32, f32) {
         let b = &self.buildings[k];
         let (mut best, mut dx, mut dy) = (7.0f32 * 7.0, 0.0f32, 0.0f32);

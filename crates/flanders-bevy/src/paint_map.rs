@@ -1,4 +1,4 @@
-//! Painted ground (web/src/render/groundpaint.ts): every stroke the player laid, drawn into a map
+//! Painted ground (tools/assets/src/render/groundpaint.ts): every stroke the player laid, drawn into a map
 //! of ground kinds round the hall that the ground shader reads, so a patch of packed earth or
 //! gravel has a clear, ragged edge, much finer than the ground's own 2.5-unit grid. Strokes outside
 //! the map (far out along a road, or another village's) tint the ground's vertices instead.

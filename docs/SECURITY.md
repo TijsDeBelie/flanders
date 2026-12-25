@@ -1,5 +1,7 @@
 # Security notes
 
+> Written for the browser game, which is retired: files in `web/`, the Content-Security-Policy and the agent bridge are gone. The gates for what other players send, in the rules and in `crates/flanders-bevy/src/net.rs`, still work this way.
+
 Flanders has no server, so the things to protect are the players' browsers and their villages. This is the threat model, what the 2026-11 review checked and fixed, and what is still open.
 
 ## Who can attack what

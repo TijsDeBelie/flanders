@@ -1,4 +1,4 @@
-//! The pieces field armies are drawn with: the captain's banner (web/src/render/armybanner.ts),
+//! The pieces field armies are drawn with: the captain's banner (tools/assets/src/render/armybanner.ts),
 //! the camp an army pitches where it stops (render/armycamp.ts), and the boats, flags and dots of
 //! render/field.ts. What each army shows is decided in field.rs.
 

@@ -429,7 +429,7 @@ fn read_saves(opening: Res<Opening>, mut title: ResMut<Title>) {
         title.current_detail = save_library::saved_village(&launch.save).map_or_else(String::new, |save| save.detail());
     }
     title.tips = serde_json::from_str::<std::collections::BTreeMap<String, Lesson>>(include_str!(
-        "../../../web/src/realm-lessons.json"
+        "../texts/realm-lessons.json"
     ))
     .map(|lessons| {
         let mut lessons: Vec<_> = lessons.into_values().collect();

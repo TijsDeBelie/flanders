@@ -1,4 +1,4 @@
-//! The walled compounds: the Castle (a town hall of the top tier) and the Embassy. Each is drawn as a whole fortress (web/src/render/buildings.ts), so a single circle round its middle is a poor
+//! The walled compounds: the Castle (a town hall of the top tier) and the Embassy. Each is drawn as a whole fortress (tools/assets/src/render/buildings.ts), so a single circle round its middle is a poor
 //! picture of what stands in the way: the curtain wall runs outside that circle and the gardens, courts and halls inside it are open ground between buildings. Here the compound is laid out as
 //! it is drawn, in the building's own frame (x right, z forward, the middle at the origin, the same frame as `doors`): the wall runs, the towers and buildings that people cannot walk
 //! through, and the invisible paths inside it from the way out at the gate to the doors of its halls. `members` (what stops a person) and `pathnet` (the network they follow) both read it.

@@ -1,7 +1,7 @@
 //! The parts of a building that move or are fitted to where it stands: the sails and wheels of
 //! the mills turn while there is work, the doors of a castle shut while there is fighting, the
 //! race, boat and posts of a house at the water sit at the water, and the piles of a pier reach
-//! the ground (`Effects.update`, `fitShore` and `fitPortPier` of web/src/render/buildings.ts).
+//! the ground (`Effects.update`, `fitShore` and `fitPortPier` of tools/assets/src/render/buildings.ts).
 //! The model export names these parts; an older asset pack leaves them where they are.
 
 use std::{collections::HashMap, f32::consts::TAU};

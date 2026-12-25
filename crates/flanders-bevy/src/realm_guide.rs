@@ -128,7 +128,7 @@ impl Decree {
 impl Guide {
     pub(super) fn load() -> Self {
         let mut lessons: std::collections::BTreeMap<String, Lesson> =
-            serde_json::from_str(include_str!("../../../web/src/realm-lessons.json"))
+            serde_json::from_str(include_str!("../texts/realm-lessons.json"))
                 .expect("valid shared realm lessons");
         let path = settings_path();
         let settings = path

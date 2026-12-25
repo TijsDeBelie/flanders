@@ -23,7 +23,7 @@ jobs:
       - id: key
         env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
         run: |
-          [ -n "$FLANDERS_UPDATE_KEY" ] || { echo "Add the FLANDERS_UPDATE_KEY secret (node web/tools/bevy-update-key.mjs)"; exit 1; }
+          [ -n "$FLANDERS_UPDATE_KEY" ] || { echo "Add the FLANDERS_UPDATE_KEY secret (node tools/release/bevy-update-key.mjs)"; exit 1; }
           key=$(node -e "const c=require('crypto');console.log(c.createPublicKey(c.createPrivateKey(process.env.FLANDERS_UPDATE_KEY)).export({format:'jwk'}).x)")
           echo "public-key=$key" >> "$GITHUB_OUTPUT"
 
@@ -60,7 +60,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Path dist, 'stage/Flanders' | Out-Null
           gh release download assets --pattern 'flanders-assets.tar.gz' --pattern 'assets.json*' --dir dist
-          $stamp = node web/tools/bevy-assets-verify.mjs dist
+          $stamp = node tools/release/bevy-assets-verify.mjs dist
           if ($LASTEXITCODE -ne 0 -or $stamp.Count -ne 3) { throw 'The downloaded asset pack failed verification' }
           tar.exe -xzf dist/flanders-assets.tar.gz -C stage/Flanders
           # Tells the game which pack this is, so it replaces it only when there is a newer one (asset_pack.rs).
@@ -148,7 +148,7 @@ jobs:
         with: { name: update-package, path: packages }
       - name: Signed manifest
         env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
-        run: node web/tools/bevy-release-manifest.mjs "${GITHUB_REF_NAME#v}" packages
+        run: node tools/release/bevy-release-manifest.mjs "${GITHUB_REF_NAME#v}" packages
       - name: Upload to the rolling tester release
         env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
         run: |

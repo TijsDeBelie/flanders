@@ -1,4 +1,4 @@
-//! A village's flag (web/src/flag.ts): a pattern in two colours with an emblem in a third, and
+//! A village's flag (tools/assets/src/flag.ts): a pattern in two colours with an emblem in a third, and
 //! the roof tile palette chosen beside it. It travels as one whole number, the village's `style`,
 //! and is painted here into an RGBA picture for the interface.
 

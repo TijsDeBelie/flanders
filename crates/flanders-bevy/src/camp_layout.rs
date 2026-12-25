@@ -1,4 +1,4 @@
-//! Where an army that has arrived pitches its camp (web/src/camplayout.ts). Pure geometry: the
+//! Where an army that has arrived pitches its camp (tools/assets/src/camplayout.ts). Pure geometry: the
 //! same input always gives the same camp.
 //!
 //! The camp is a compact yard laid out in a frame that faces the way the army was marching (`u`

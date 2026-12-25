@@ -1,11 +1,11 @@
-//! The release notes on the About page (web/src/releasenotes.ts): what is new, changed and fixed in
-//! each version. They are read from the browser game's own file, so there is one place to edit.
+//! The release notes on the About page (texts/release-notes.json, newest first): what is new, changed and fixed in
+//! each version. Add an entry at the top when a version ships, about what a player sees.
 
 use bevy::prelude::*;
 
-const SOURCE: &str = include_str!("../../../web/src/releasenotes.ts");
+const SOURCE: &str = include_str!("../texts/release-notes.json");
 
-#[derive(Default, Clone, PartialEq, Eq, Debug)]
+#[derive(serde::Deserialize, Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Release {
     pub version: String,
     pub date: String,
@@ -17,55 +17,7 @@ pub(crate) struct Release {
 
 /// Every release, newest first.
 pub(crate) fn releases() -> Vec<Release> {
-    parse(SOURCE)
-}
-
-/// Reads the list of objects after `RELEASES`: words before a colon are keys, text in quotes is what
-/// belongs to the last key.
-fn parse(source: &str) -> Vec<Release> {
-    let list = source
-        .split_once("RELEASES: Release[] = [")
-        .map_or("", |(_, rest)| rest);
-    let mut out: Vec<Release> = Vec::new();
-    let (mut key, mut word, mut depth) = (String::new(), String::new(), 1);
-    let mut rest = list.chars().peekable();
-    while let Some(c) = rest.next() {
-        match c {
-            '\'' | '"' | '`' => {
-                let mut text = String::new();
-                while let Some(d) = rest.next() {
-                    match d {
-                        '\\' => text.extend(rest.next()),
-                        d if d == c => break,
-                        d => text.push(d),
-                    }
-                }
-                let Some(release) = out.last_mut() else { continue };
-                match key.as_str() {
-                    "version" => release.version = text,
-                    "date" => release.date = text,
-                    "title" => release.title = text,
-                    "added" => release.added.push(text),
-                    "changed" => release.changed.push(text),
-                    "fixed" => release.fixed.push(text),
-                    _ => {}
-                }
-            }
-            '/' if rest.peek() == Some(&'/') => while rest.next().is_some_and(|d| d != '\n') {},
-            '{' => out.push(Release::default()),
-            '[' => depth += 1,
-            ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            ':' => key = std::mem::take(&mut word),
-            c if c.is_alphanumeric() => word.push(c),
-            _ => word.clear(),
-        }
-    }
-    out
+    serde_json::from_str(SOURCE).expect("the release notes are well formed")
 }
 
 /// The part of the About page that shows one release.
@@ -129,22 +81,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_browsers_notes_are_read_whole() {
+    fn every_release_is_whole_and_the_newest_comes_first() {
         let all = releases();
-        assert_eq!(all.len(), SOURCE.matches("    version: '").count());
+        assert!(all.len() >= 16);
         for release in &all {
-            assert_eq!(release.version.split('.').count(), 3, "{release:?}");
+            assert_eq!(number(release).len(), 3, "{release:?}");
             assert_eq!(release.date.len(), 10, "{release:?}");
             assert!(!release.title.is_empty());
-            assert!(!release.added.is_empty() || !release.fixed.is_empty());
+            let items: Vec<_> = [&release.added, &release.changed, &release.fixed].into_iter().flatten().collect();
+            assert!(!items.is_empty() && items.iter().all(|item| !item.trim().is_empty()), "{release:?}");
         }
-        let last = all.last().unwrap();
-        assert_eq!((last.version.as_str(), last.added.len(), last.changed.len()), ("0.1.0", 5, 2));
-        assert!(last.added[0].contains("players' browsers"), "a quote inside: {}", last.added[0]);
-        // every line of a list in the file is an item
-        let lines = SOURCE.lines().filter(|line| line.starts_with("      '")).count();
-        let items: usize = all.iter().map(|r| r.added.len() + r.changed.len() + r.fixed.len()).sum();
-        assert!(items >= lines, "{items} of {lines}");
+        for pair in all.windows(2) {
+            assert!(number(&pair[0]) > number(&pair[1]), "{} before {}", pair[0].version, pair[1].version);
+            assert!(pair[0].date >= pair[1].date, "{} before {}", pair[0].date, pair[1].date);
+        }
+    }
+
+    fn number(release: &Release) -> Vec<u32> {
+        release.version.split('.').map(|part| part.parse().unwrap()).collect()
     }
 
     #[test]

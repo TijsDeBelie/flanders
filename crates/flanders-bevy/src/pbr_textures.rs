@@ -1,7 +1,7 @@
 //! Photo-scanned PBR texture sets for Medium through Ultra.
 //!
 //! The browser paints its building textures at 256–512 pixels on a canvas.
-//! When `web/tools/bevy-textures.mjs` has put Poly Haven's CC0 sets in
+//! When `tools/assets/bevy-textures.mjs` has put Poly Haven's CC0 sets in
 //! `assets/textures`, the building maps use 1K, 2K and 4K according to the preset:
 //! albedo, normal map and the packed occlusion/roughness/metal map, which feeds
 //! both Bevy's occlusion and metallic-roughness slots. Each set is brought towards
@@ -1283,9 +1283,9 @@ mod tests {
 
     #[test]
     fn every_set_has_a_painted_counterpart() {
-        let painted = include_str!("../../../web/src/render/painted.ts");
-        let buildings = include_str!("../../../web/src/render/buildings.ts");
-        let tool = include_str!("../../../web/tools/bevy-textures.mjs");
+        let painted = include_str!("../../../tools/assets/src/render/painted.ts");
+        let buildings = include_str!("../../../tools/assets/src/render/buildings.ts");
+        let tool = include_str!("../../../tools/assets/bevy-textures.mjs");
         for spec in SETS {
             assert!(
                 painted.contains(&format!("finish(p, '{}'", spec.name))

@@ -378,7 +378,7 @@ pub(super) struct StudyState(u8);
 /// Rows in the field-army list.
 const ARMY_ROWS: u8 = 8;
 
-/// Unit icons sit after the playback glyphs in the atlas (web/tools/bevy-icons.mjs).
+/// Unit icons sit after the playback glyphs in the atlas (tools/assets/bevy-icons.mjs).
 const UNIT_ICONS: usize = super::HUD_ICONS + 8;
 
 fn muted(parent: &mut ChildSpawnerCommands, text: &str) {

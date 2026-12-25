@@ -1,4 +1,4 @@
-//! The soldiers of a village at peace, as in the browser (web/src/render/army.ts): the standing
+//! The soldiers of a village at peace, as in the browser (tools/assets/src/render/army.ts): the standing
 //! army drilling before the barracks with its engines, archers pacing the tops of towers and keeps,
 //! crossbowmen on the walls, guards who walk their rounds through the village and along the wall
 //! walks. In a raid the guards on the walls take bows to the crenels nearest the raiders.

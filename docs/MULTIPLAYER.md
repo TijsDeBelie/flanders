@@ -66,7 +66,7 @@ Every player has one history: their own signed commands, numbered `n = 0, 1, 2, 
 * `SYNC_PROTOCOL` was **6** from phase 1 of the feudal realm (`docs/FEUDAL-PLAN.md`, December 2026): a village answers another's declaration of war or defiance (journey kind 7,
   `JK_DEFY`) that reached it with its own `heard` command (`kind` 5 or 7, `idx` their tag, `x` 1 when the war was lawful, read off its copy of their village), which older builds
   refuse; the rules revision is 10 (opinions with reasons, honour). Builds 5 and 6 see "different game version" and the older one is asked to reload.
-* `SYNC_PROTOCOL` was **5** from the fixes of the November 2026 audit (`docs/AUDIT-FIXES.md`): commands carry no absolute tick limit, a caravan's `accept` and `settle` say what was
+* `SYNC_PROTOCOL` was **5** from the fixes of the November 2026 audit (`docs/archive/AUDIT-FIXES.md`): commands carry no absolute tick limit, a caravan's `accept` and `settle` say what was
   paid (`y`), a `return` names the village it comes back from (`tag`), and the legacy `attack` is refused. Several rules changed with it, so the rules fingerprint changes too.
   Builds 4 and 5 see "different game version" and the older one is asked to reload, so they never silently desync. (4: the hello gained `b`, and the room speaks `hb`, `hbr`,
   `more` and an incremental `want`.)

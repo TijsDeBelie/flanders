@@ -1,12 +1,9 @@
 .vscode/settings.json
 node_modules/
-web/src/wasm/
-web/tests/.wasm/
+tools/assets/src/wasm/
 target/
-web/dist/
 mcp/wasm/
-web/icon-sheet.html
-web/tests/.tmp/
+__pycache__/
 .claude/settings.json
 graphify-out/graph.html
 graphify-out/.graphify_labels.json

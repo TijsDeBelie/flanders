@@ -1,6 +1,6 @@
 //! Where every building's front door is, and the short road that runs from it out of the building's plot to the village's network.
 //!
-//! The door positions are read off the models that the client draws (web/src/render/buildings.ts: the boxes of the door material), in the model's own frame (x right, z forward, the
+//! The door positions are read off the models that the client draws (tools/assets/src/render/buildings.ts: the boxes of the door material), in the model's own frame (x right, z forward, the
 //! building's middle at the origin). A building turned by `rot` quarter-eighths has the whole model turned about the vertical, so a model point (x, z) lands at
 //! (x cos + z sin, -x sin + z cos) from its middle (the same frame as `pathnet::in_fields`). web/tests/doors.test.mjs checks this table against the models, so it cannot drift.
 use super::*;

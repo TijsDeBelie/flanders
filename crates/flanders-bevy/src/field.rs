@@ -1,4 +1,4 @@
-//! Field armies on the map (the browser's `FieldView`, web/src/render/field.ts): the soldiers on
+//! Field armies on the map (the browser's `FieldView`, tools/assets/src/render/field.ts): the soldiers on
 //! the way the simulation walks, in dispatch order; the captain's banner; a dotted line to where
 //! an army is going with a little flag there; boats on the water; and the camp it makes where it
 //! stops, with guards on patrol, horses at the trough and the siege engines in rows. A chosen
@@ -512,7 +512,7 @@ fn look_of(kind: u8, colour: u32) -> Look {
 }
 
 /// What a camp has to keep off: water, steep ground, rocks and ore, buildings and standing
-/// trees (web/src/campsite.ts), gathered once for a whole search of places.
+/// trees (tools/assets/src/campsite.ts), gathered once for a whole search of places.
 struct Site<'a> {
     world: &'a World,
     discs: Vec<(Vec2, f32)>,
@@ -1411,7 +1411,7 @@ fn route(
     }
 }
 
-/// The boxes round what is drawn of an army (web/src/render/armypick.ts): the lowest and the
+/// The boxes round what is drawn of an army (tools/assets/src/render/armypick.ts): the lowest and the
 /// highest corner.
 mod bounds {
     use bevy::prelude::Vec3;

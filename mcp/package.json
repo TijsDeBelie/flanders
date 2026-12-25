@@ -10,11 +10,10 @@
   "scripts": {
     "wasm": "wasm-pack build ../crates/game-core --target nodejs --release --no-opt --out-dir ../../mcp/wasm && node -e \"require('fs').writeFileSync('wasm/package.json','{\\\"type\\\":\\\"commonjs\\\"}')\"",
     "start": "node server.mjs",
-    "test": "node test/guardrails.test.mjs && node --test test/engine.test.mjs test/server.test.mjs"
+    "test": "node --test test/engine.test.mjs test/server.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
-    "ws": "^8.18.0",
     "zod": "^4.6.7"
   }
 }

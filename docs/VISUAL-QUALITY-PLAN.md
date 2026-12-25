@@ -412,7 +412,7 @@ The five reference views cover a planted courtyard and fountain from above, an e
 
 **Acceptance.** Add fixed daytime shots for an oblique courtyard overview, a shaded street approach, a close view of a ruined arch, and a basin with ground cover. Compare each shot with the relevant supplied reference and the pre-phase capture. Review contact shadows, depth of openings, material scale, repetition, vegetation at edges, actor spacing and the transition between detail levels. Check the same scenes at all four presets and record frame-time results on a target GPU using the existing harness.
 
-The native viewer exposes these views through `--panel courtyard`, `--panel shaded-lane`, `--panel ruined-arch` and `--panel ruin-basin`. Use `--village 1 --live --no-rivals` for the fixed terrain fixture and `--benchmark 120 --warmup 60 --capture PATH` for the image and timing log. For a quick art bake, pass `--landmarks` with `--kit PARTS.glb` to `web/tools/bevy-assets.mjs`. The regular asset release includes the same kit alongside the other buildings.
+The native viewer exposes these views through `--panel courtyard`, `--panel shaded-lane`, `--panel ruined-arch` and `--panel ruin-basin`. Use `--village 1 --live --no-rivals` for the fixed terrain fixture and `--benchmark 120 --warmup 60 --capture PATH` for the image and timing log. For a quick art bake, pass `--landmarks` with `--kit PARTS.glb` to `tools/assets/bevy-assets.mjs`. The regular asset release includes the same kit alongside the other buildings.
 
 For an existing installation, point `FLANDERS_ASSETS` at the newly unpacked assets directory to review the current bake. The viewer opens the local asset pack when one is already installed.
 
@@ -420,7 +420,7 @@ For an existing installation, point `FLANDERS_ASSETS` at the newly unpacked asse
 
 Use the courtyard, arcade and ruin references for the quality of construction, material scale, weathering and planting. Review each building from the front and an oblique angle under the same daylight. Check openings, eaves, masonry joints and the surface beneath the entrance across every upgrade tier. Keep entrances, roof attachments, upgrade options and gameplay footprints aligned with the existing catalogue.
 
-Start with houses, farms and the everyday workshops before moving on to civic buildings, fortifications and larger estates. Keep one commit per building and bake the detailed geometry, reduced model and impostor from the same source. Pass `--kind ID` with `--kit PARTS.glb` to `web/tools/bevy-assets.mjs` to review one building without rebuilding the complete catalogue.
+Start with houses, farms and the everyday workshops before moving on to civic buildings, fortifications and larger estates. Keep one commit per building and bake the detailed geometry, reduced model and impostor from the same source. Pass `--kind ID` with `--kit PARTS.glb` to `tools/assets/bevy-assets.mjs` to review one building without rebuilding the complete catalogue.
 
 - **House.** Separate roof faces and gables, recessed doors and windows, weathered stone foundations and thresholds, and period details specific to the four tiers.
 - **Farm.** Full-depth barn entrances, worked field edges, tied straw sheaves, framed granaries, lattice sails and a covered loading shelter.

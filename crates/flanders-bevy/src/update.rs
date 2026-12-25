@@ -871,7 +871,7 @@ mod tests {
         assert!(verify_manifest(other.public_key().as_ref(), &bytes, &signature).is_err());
     }
 
-    /// A manifest signed by web/tools/bevy-release-manifest.mjs with a throwaway key.
+    /// A manifest signed by tools/release/bevy-release-manifest.mjs with a throwaway key.
     #[test]
     fn manifests_signed_by_the_release_script_verify() {
         let key = URL_SAFE_NO_PAD

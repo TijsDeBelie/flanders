@@ -22,7 +22,7 @@ use crate::{
     terrain::WaterTiles,
 };
 
-/// Poly Haven (CC0) models, fetched by web/tools/bevy-scatter.mjs into scenery/.
+/// Poly Haven (CC0) models, fetched by tools/assets/bevy-scatter.mjs into scenery/.
 const MODELS: [&str; 8] = [
     "wooden_crate_01",
     "wooden_crate_02",

@@ -35,7 +35,7 @@ pub(crate) struct Entry {
 
 /// The dictionary, shared with the browser.
 pub(crate) static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
-    let mut entries: Vec<Entry> = serde_json::from_str(include_str!("../../../web/src/realm-glossary.json"))
+    let mut entries: Vec<Entry> = serde_json::from_str(include_str!("../texts/realm-glossary.json"))
         .expect("the shared glossary is valid");
     for entry in &mut entries {
         entry.meaning = entry.meaning.replace('’', "'");
@@ -56,7 +56,7 @@ struct Lesson {
 /// The lessons in the order of their days.
 fn lessons_text() -> Vec<String> {
     let lessons: std::collections::BTreeMap<String, Lesson> =
-        serde_json::from_str(include_str!("../../../web/src/realm-lessons.json"))
+        serde_json::from_str(include_str!("../texts/realm-lessons.json"))
             .expect("the shared lessons are valid");
     let mut lessons: Vec<Lesson> = lessons.into_values().collect();
     lessons.sort_by_key(|lesson| lesson.day);

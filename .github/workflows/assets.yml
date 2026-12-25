@@ -9,22 +9,20 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    # The feature branch publishes until it is merged; remove it afterwards.
-    branches: [master, main, claude/pensive-sagan-h3u6mf]
+    branches: [master, main]
     paths:
-      - 'web/tools/bevy-*.mjs'
-      # Not the tools that only sign, check or package: a new pack is a large download for every player.
-      - '!web/tools/bevy-assets-manifest.mjs'
-      - '!web/tools/bevy-assets-verify.mjs'
-      - '!web/tools/bevy-release-manifest.mjs'
-      - '!web/tools/bevy-update-key.mjs'
-      - '!web/tools/bevy-package.mjs'
-      - 'web/tools/bake-*.py'
-      - 'web/tools/people_base.py'
-      - 'web/tools/people-base/**'
-      - 'web/tools/polyhaven-model.mjs'
-      - 'web/tools/native-building-kit.ts'
-      - 'web/src/render/**'
+      # Only what changes the pack, as a new one is a large download for every player: not tools/release, the
+      # tests, the versions in package.json, or the tools that check the pack or draw pictures for the game itself.
+      - 'tools/assets/src/**'
+      - 'tools/assets/bevy-*'
+      - '!tools/assets/bevy-kit-budget.mjs'
+      - '!tools/assets/bevy-icons.mjs'
+      - '!tools/assets/bevy-road-textures.mjs'
+      - 'tools/assets/native-building-kit.ts'
+      - 'tools/assets/polyhaven-model.mjs'
+      - 'tools/assets/bake-*.py'
+      - 'tools/assets/people_base.py'
+      - 'tools/assets/people-base/**'
       - '.github/workflows/assets.yml'
 
 permissions:
@@ -44,37 +42,37 @@ jobs:
         with: { targets: wasm32-unknown-unknown }
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
-        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+        with: { node-version: 22, cache: npm, cache-dependency-path: tools/assets/package-lock.json }
       - uses: taiki-e/install-action@wasm-pack
       - run: npm ci
-        working-directory: web
-      - run: wasm-pack build ../crates/game-core --target web --release --out-dir ../../web/src/wasm
-        working-directory: web
+        working-directory: tools/assets
+      - run: npm run wasm
+        working-directory: tools/assets
       - run: npm install --no-save playwright && npx playwright install --with-deps chromium
-        working-directory: web
+        working-directory: tools/assets
       - run: sudo apt-get update && sudo apt-get install -y blender python3-numpy
       - name: Bake the building kit and export the shared model library
-        working-directory: web
+        working-directory: tools/assets
         run: |
           trap 'echo "--- vite.log"; cat vite.log' ERR
           npx vite --host 127.0.0.1 --port 5173 --strictPort > vite.log 2>&1 &
-          for i in $(seq 60); do curl -sf http://127.0.0.1:5173/ >/dev/null && break; [ "$i" = 60 ] && { cat vite.log; exit 1; }; sleep 2; done
+          for i in $(seq 60); do curl -sf http://127.0.0.1:5173/bevy-reference.html >/dev/null && break; [ "$i" = 60 ] && { cat vite.log; exit 1; }; sleep 2; done
           export PLAYWRIGHT_MODULE="$PWD/node_modules/playwright"
-          node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/
-          blender --background --factory-startup --python-exit-code 1 --python tools/bake-building-kit.py -- "$RUNNER_TEMP/flanders-building-parts.glb"
-          node tools/bevy-assets.mjs ../release-assets http://127.0.0.1:5173/ --kit "$RUNNER_TEMP/flanders-building-parts.glb"
+          node bevy-assets.mjs ../../release-assets http://127.0.0.1:5173/
+          blender --background --factory-startup --python-exit-code 1 --python bake-building-kit.py -- "$RUNNER_TEMP/flanders-building-parts.glb"
+          node bevy-assets.mjs ../../release-assets http://127.0.0.1:5173/ --kit "$RUNNER_TEMP/flanders-building-parts.glb"
       - name: Building kit polygon budget
-        run: node web/tools/bevy-kit-budget.mjs release-assets/flanders-buildings.glb
+        run: node tools/assets/bevy-kit-budget.mjs release-assets/flanders-buildings.glb
       - name: Photo textures (Poly Haven, CC0)
-        run: node web/tools/bevy-textures.mjs release-assets 2k 4k
+        run: node tools/assets/bevy-textures.mjs release-assets 2k 4k
       - name: Ground scenery (Poly Haven, CC0)
-        run: node web/tools/bevy-scatter.mjs release-assets
+        run: node tools/assets/bevy-scatter.mjs release-assets
       - name: Bake native vegetation
-        run: node web/tools/bevy-vegetation.mjs release-assets
+        run: node tools/assets/bevy-vegetation.mjs release-assets
       - name: Bake skinned people and livestock
-        run: blender --background --factory-startup --python-exit-code 1 --python web/tools/bake-people.py -- release-assets/people/people.glb
+        run: blender --background --factory-startup --python-exit-code 1 --python tools/assets/bake-people.py -- release-assets/people/people.glb
       - name: Bake the smoke flipbook
-        run: blender --background --factory-startup --threads 2 --python-exit-code 1 --python web/tools/bake-smoke.py -- release-assets/fx/smoke.png
+        run: blender --background --factory-startup --threads 2 --python-exit-code 1 --python tools/assets/bake-smoke.py -- release-assets/fx/smoke.png
       - uses: actions/upload-artifact@v5
         with: { name: assets, path: release-assets, retention-days: 3 }
 
@@ -110,7 +108,7 @@ jobs:
           case "$GITHUB_REF" in refs/heads/master|refs/heads/main) tag=assets ;; esac
           if [ "$tag" = assets ]; then
             if [ -n "$FLANDERS_UPDATE_KEY" ]; then
-              node web/tools/bevy-assets-manifest.mjs flanders-assets.tar.gz .
+              node tools/release/bevy-assets-manifest.mjs flanders-assets.tar.gz .
             else
               echo "FLANDERS_UPDATE_KEY is not set: refusing to replace the signed assets release."
               exit 1
