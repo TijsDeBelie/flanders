@@ -1,5 +1,7 @@
 # Letting someone outside your network play
 
+> This is about the retired browser game (`web/`), which is no longer published. In the native game, choose **Play together** and send your friend the invite.
+
 ## How the game connects (why this is easier than it sounds)
 There is no game server. Every player's browser runs the game and the browsers talk to each other over WebRTC; they find each other through public Nostr relays (the `trystero` library). So gameplay traffic never passes through anything you host. What a friend needs from you is only **the web page** (the built files in `web/dist`) served over **HTTPS** (signing and WebRTC need a secure context; `localhost` also counts).
 
@@ -8,9 +10,6 @@ That gives three options, safest first:
 1. **Host the built page on a static host** (Cloudflare Pages, GitHub Pages, Netlify). Always on, free, and nothing on your computer is exposed. `cd web && npm run build` and publish `web/dist`. This is what I would use for anything longer than a game night.
 2. **A Cloudflare quick tunnel from your computer** (below): fastest for tonight, the URL changes every time, and it only works while your computer and the tunnel are running.
 3. **A named Cloudflare tunnel on your own domain**, optionally behind Cloudflare Access (only listed emails get in). Same as 2 but with a stable name and a login.
-
-## GitHub Pages (set up in `.github/workflows/pages.yml`)
-Once, in the repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**. After that every push to `master`/`main` (or a manual run from the Actions tab) builds the game and publishes it at `https://<your-user>.github.io/<repo>/`. The site is public even if you keep it unlisted (and Pages on a private repository needs a paid plan). The build uses relative links (`base: './'`), so it works from that sub-path; I checked a build served from `/flanders/` loads and starts with no failed requests.
 
 ## Quick tunnel, step by step
 ```
@@ -44,4 +43,4 @@ The sandbox this was written in cannot reach the Nostr relays, so peer discovery
 GitHub Pages cannot send custom headers, so the page carries a Content-Security-Policy in a `<meta>` tag. On Cloudflare Pages or Netlify, `web/public/_headers` is published with the build and adds what a meta tag cannot (framing protection, nosniff, long caching for hashed assets). See [SECURITY.md](SECURITY.md).
 
 ## A relay for everybody (optional)
-Some networks cannot connect peer to peer. You can bake a TURN relay into your build so nobody has to set one: build with `VITE_TURN_URLS=turn:your.host:3478 VITE_TURN_USERNAME=... VITE_TURN_CREDENTIAL=... npm run build` (the GitHub Pages workflow can pass these from repository variables). A player's own setting under Settings → Data & network still wins. **Anything in the build is public:** a static credential can be copied by anyone and will carry their traffic on your bill. Use a relay with a usage cap or a short-lived credential service, and rotate the secret if it leaks. No relay is configured by default, because there is no free one I could verify is safe to point everybody at. When nobody connects within 25 seconds the game now says how to set one.
+Some networks cannot connect peer to peer. You can bake a TURN relay into your build so nobody has to set one: build with `VITE_TURN_URLS=turn:your.host:3478 VITE_TURN_USERNAME=... VITE_TURN_CREDENTIAL=... npm run build`. A player's own setting under Settings → Data & network still wins. **Anything in the build is public:** a static credential can be copied by anyone and will carry their traffic on your bill. Use a relay with a usage cap or a short-lived credential service, and rotate the secret if it leaks. No relay is configured by default, because there is no free one I could verify is safe to point everybody at. When nobody connects within 25 seconds the game now says how to set one.
