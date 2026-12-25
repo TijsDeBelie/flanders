@@ -162,7 +162,14 @@ const NAMES: [Color; 6] = [
     Color::srgb_u8(240, 190, 90),
 ];
 
+/// The chat is as wide as the minimap under it, and wider only while one types.
+fn width(typing: bool) -> Val {
+    Val::Px(if typing { 360.0 } else { crate::minimap::CARD })
+}
+
 fn layout(mut commands: Commands) {
+    // (a word longer than the box is broken)
+    let wrap = TextLayout::new(Justify::Left, LineBreak::WordOrCharacter);
     commands
         .spawn((
             ChatPanel,
@@ -173,7 +180,7 @@ fn layout(mut commands: Commands) {
                 left: Val::Px(14.0),
                 // (over the minimap)
                 bottom: Val::Px(282.0),
-                width: Val::Px(360.0),
+                width: width(false),
                 row_gap: Val::Px(4.0),
                 flex_direction: FlexDirection::Column,
                 display: Display::None,
@@ -201,7 +208,7 @@ fn layout(mut commands: Commands) {
                     },
                 ))
                 .with_children(|input| {
-                    input.spawn((ChatDraft, Text::new(""), TextFont::from_font_size(14.0), TextColor(DIM)));
+                    input.spawn((ChatDraft, Text::new(""), wrap, TextFont::from_font_size(14.0), TextColor(DIM)));
                 });
         });
 }
@@ -272,8 +279,9 @@ fn show(
     let (Some(mut panel), Some(lines), Some(draft)) = (panel, lines, draft) else { return };
     let in_room = together.is_some_and(|together| together.in_room());
     let display = if in_room { Display::Flex } else { Display::None };
-    if panel.display != display {
-        panel.display = display;
+    let width = width(chat.typing);
+    if panel.display != display || panel.width != width {
+        (panel.display, panel.width) = (display, width);
     }
     let now = time.elapsed_secs_f64();
     let shown = chat.shown(now);
@@ -317,7 +325,8 @@ fn show(
                     let named = !line.name.is_empty();
                     let head = if named { format!("{}: ", line.name) } else { line.text.clone() };
                     let ink = if named { NAMES[line.who % NAMES.len()] } else { DIM };
-                    row.spawn((Text::new(head), TextFont::from_font_size(14.0), TextColor(ink))).with_children(
+                    let wrap = TextLayout::new(Justify::Left, LineBreak::WordOrCharacter);
+                    row.spawn((Text::new(head), wrap, TextFont::from_font_size(14.0), TextColor(ink))).with_children(
                         |words| {
                             if named {
                                 words.spawn((

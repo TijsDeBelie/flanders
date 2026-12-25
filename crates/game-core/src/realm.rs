@@ -174,7 +174,8 @@ impl World {
     /// A bandit raid's strength, after the village's title and the mercy shown to a village's first raid.
     pub(crate) fn bandit_raid_force(&mut self, rf: f32) -> [u32; NK] {
         let mut f = self.bandit_force(rf);
-        let scale = if self.realm.bandit_raids == 0 { 0.5 } else { 1.0 + 0.1 * self.realm.title as f32 };
+        let first_year = (self.tick as f32 / (4 * SEASON_DAYS * DAY) as f32).min(1.0);   // (a new village is raided by small bands at first: they come in full strength from the second year on)
+        let scale = (0.5 + 0.5 * first_year) * if self.realm.bandit_raids == 0 { 0.5 } else { 1.0 + 0.1 * self.realm.title as f32 };
         for n in f.iter_mut() { *n = ((*n as f32) * scale).round() as u32; }
         if f.iter().sum::<u32>() == 0 { f[0] = 2; }
         self.realm.bandit_raids += 1;

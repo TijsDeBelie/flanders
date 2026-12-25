@@ -65,9 +65,9 @@ pub(crate) struct LandCell {
 }
 
 impl LandCell {
-    /// How many meshes it takes.
-    pub(crate) fn size(&self) -> usize {
-        self.ground.len() + self.water.len()
+    /// How much its meshes bring to the graphics card, in bytes.
+    pub(crate) fn weight(&self) -> usize {
+        self.ground.iter().chain(&self.water).map(crate::mesh_memory::weight).sum()
     }
 
     pub(crate) fn spawn(

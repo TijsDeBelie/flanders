@@ -263,14 +263,7 @@ fn spawn_camera(
         } else {
             Msaa::default()
         },
-        // The browser's warm vignette at the screen edges (style.css `.vignette`).
-        bevy::post_process::effect_stack::Vignette {
-            intensity: 0.34,
-            radius: 0.85,
-            smoothness: 1.5,
-            color: Color::srgb_u8(38, 27, 12),
-            ..default()
-        },
+        crate::colour_grade::Edges::default(),
         DistanceFog {
             color: Color::srgb_u8(185, 205, 224),
             falloff: FogFalloff::ExponentialSquared { density: 0.0016 },

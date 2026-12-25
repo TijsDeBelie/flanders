@@ -5,6 +5,9 @@
 //! made in the background, in which the corners of one piece that lie within a hand's breadth are one corner, except for
 //! those on opposite sides of a thin board, and in which the faces that nobody outside can see are left out
 //! ([`crate::outside`]). What is left keeps its own normals and texture coordinates, so the look stays.
+//!
+//! A shape goes to the graphics card when the camera is first at the distance it is for. All shapes of the walls of the
+//! royal city together are hundreds of megabytes, of which a player at home sees next to nothing.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -20,6 +23,7 @@ use crate::{
     building_surfaces::{BuildingMaterial, BuildingShell},
     door_motion::{DrawbridgeRoot, Hinge},
     graphics::Quality,
+    mesh_memory::weight,
     outside,
     scene::Graphics,
 };
@@ -33,6 +37,8 @@ const FEWER_LEAVES_FROM: usize = 2;
 const SLACK: f32 = 5.0;
 const PER_TASK: usize = 2;
 const TASKS: usize = 4;
+/// How much goes to the graphics card in a frame, in bytes. More made the game stutter.
+const BYTES_A_FRAME: usize = 2 * 1024 * 1024;
 /// How finely a building, and a wide stretch of wall, is looked at for the faces nobody sees, in metres a pixel: 6
 /// centimetres is what a pixel of the screen covers at 70 metres.
 const FINE: f32 = 0.06;
@@ -45,7 +51,15 @@ pub(crate) struct BuildingLodPlugin;
 impl Plugin for BuildingLodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Shapes>()
-            .add_systems(PostUpdate, (adopt, make, choose).chain().before(bevy::camera::visibility::VisibilitySystems::CalculateBounds));
+            .add_observer(forget)
+            .add_systems(
+                PostUpdate,
+                (adopt, make, choose)
+                    .chain()
+                    .before(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
+                    // A mesh and the part that shows it get to the graphics card in the same frame.
+                    .before(bevy::asset::AssetEventSystems),
+            );
     }
 }
 
@@ -54,12 +68,24 @@ impl Plugin for BuildingLodPlugin {
 #[derive(Component)]
 pub(crate) struct LighterFarOff(pub u32);
 
+/// Its mesh is not on the graphics card, so nobody sees it yet: that depends on how far off it turns out to be.
+#[derive(Component)]
+pub(crate) struct Unseen;
+
+/// Keeps a mesh ready for the graphics card without sending it there.
+pub(crate) fn kept(mut mesh: Mesh) -> Mesh {
+    mesh.asset_usage = RenderAssetUsages::MAIN_WORLD;
+    mesh
+}
+
 /// The mesh a building part has up close, and which of its shapes it shows now.
 #[derive(Component)]
 struct Part {
     of: Key,
     full: Handle<Mesh>,
     level: usize,
+    /// No other part has this mesh.
+    own: bool,
 }
 
 /// A mesh in the model it belongs to: what hides its faces is not the same in another.
@@ -101,6 +127,9 @@ fn adopt(
     places: Query<(Option<&Transform>, Has<Hinge>)>,
     materials: Res<Assets<BuildingMaterial>>,
 ) {
+    if added.is_empty() {
+        return;
+    }
     let mut models: HashMap<(Entity, u32), (bool, Model)> = HashMap::new();
     for (entity, mesh, material, wall) in &added {
         let mut place = Affine3A::IDENTITY;
@@ -133,6 +162,7 @@ fn adopt(
             of,
             full: mesh.0.clone(),
             level: 0,
+            own: wall.is_some(),
         });
         let (new, model) = models.entry((root, wall.map_or(0, |wall| wall.0))).or_insert_with(|| {
             let pieces = Vec::new();
@@ -151,6 +181,16 @@ fn adopt(
     shapes.waiting.extend(models.into_values().filter_map(|(new, model)| new.then_some(model)));
 }
 
+/// Walls that are pulled down do not come back, and neither do their shapes.
+fn forget(gone: On<Remove<Part>>, parts: Query<&Part>, mut shapes: ResMut<Shapes>) {
+    if let Ok(part) = parts.get(gone.entity)
+        && part.own
+    {
+        shapes.asked.remove(&part.of);
+        shapes.ready.remove(&part.of);
+    }
+}
+
 fn make(quality: Res<Quality>, mut shapes: ResMut<Shapes>, mut meshes: ResMut<Assets<Mesh>>) {
     if shapes.tasks.is_empty() && (shapes.waiting.is_empty() || !used(*quality)) {
         return;
@@ -164,8 +204,11 @@ fn make(quality: Res<Quality>, mut shapes: ResMut<Shapes>, mut meshes: ResMut<As
         None => true,
     });
     for (id, lighter) in made {
-        let lighter = lighter.map(|mesh| mesh.map(|mesh| meshes.add(mesh)));
-        shapes.ready.insert(id, lighter);
+        // (it may be gone by now)
+        if shapes.asked.contains(&id) {
+            let lighter = lighter.map(|mesh| mesh.map(|mesh| meshes.add(kept(mesh))));
+            shapes.ready.insert(id, lighter);
+        }
     }
     while shapes.tasks.len() < TASKS && !shapes.waiting.is_empty() {
         let rest = shapes.waiting.len().saturating_sub(PER_TASK);
@@ -202,26 +245,56 @@ fn level(quality: Quality, distance: f32, now: usize) -> usize {
         .count()
 }
 
+/// Sends a mesh that was kept ready to the graphics card, unless enough goes there this frame.
+fn bring(
+    meshes: &mut Assets<Mesh>,
+    mesh: &Handle<Mesh>,
+    usage: RenderAssetUsages,
+    room: &mut usize,
+) -> bool {
+    match meshes.get(mesh) {
+        Some(waiting) if !waiting.asset_usage.contains(RenderAssetUsages::RENDER_WORLD) => {
+            if *room == 0 {
+                return false;
+            }
+            *room = room.saturating_sub(weight(waiting));
+        }
+        _ => return true,
+    }
+    if let Some(mut mesh) = meshes.get_mut(mesh) {
+        mesh.asset_usage = usage;
+    }
+    true
+}
+
 fn choose(
+    mut commands: Commands,
     quality: Res<Quality>,
     graphics: Res<Graphics>,
     shapes: Res<Shapes>,
     camera: Query<&GlobalTransform, With<Camera3d>>,
-    mut parts: Query<(&GlobalTransform, &mut Part, &mut Mesh3d, Option<&Aabb>)>,
-    mut previous: Local<Option<Vec3>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut parts: Query<(Entity, &GlobalTransform, &mut Part, &mut Mesh3d, Option<&Aabb>, Has<Unseen>)>,
+    (mut previous, mut behind): (Local<Option<Vec3>>, Local<bool>),
 ) {
     let Ok(eye) = camera.single().map(GlobalTransform::translation) else {
         return;
     };
     let still = previous.is_some_and(|before| before.distance_squared(eye) < 9.0);
     // New parts and new shapes both change `Shapes`.
-    if still && !quality.is_changed() && !shapes.is_changed() {
+    if still && !quality.is_changed() && !shapes.is_changed() && !*behind {
         return;
     }
     *previous = Some(eye);
-    for (at, mut part, mut mesh, bounds) in &mut parts {
-        let Some(lighter) = shapes.ready.get(&part.of) else {
-            continue;
+    *behind = false;
+    let mut room = BYTES_A_FRAME;
+    const NONE: &Lighter = &[const { None }; LEVELS.len()];
+    for (entity, at, mut part, mut mesh, bounds, unseen) in &mut parts {
+        let lighter = match shapes.ready.get(&part.of) {
+            Some(lighter) => lighter,
+            // Without lighter shapes there is nothing to wait for.
+            None if unseen && !used(*quality) => NONE,
+            None => continue,
         };
         // (a stretch of wall has its origin far from where it stands)
         let middle = if part.of.0.is_none() {
@@ -234,7 +307,7 @@ fn choose(
         } else {
             level(*quality, at.transform_point(middle).distance(eye), part.level)
         };
-        if wanted == part.level {
+        if wanted == part.level && !unseen {
             continue;
         }
         // Something else changed the mesh meanwhile: leave it alone.
@@ -242,15 +315,21 @@ fn choose(
         if shown.is_some_and(|shown| *shown != mesh.0) && mesh.0 != part.full {
             continue;
         }
-        part.level = wanted;
         // Without a mesh for this level the one before it serves.
-        let next = lighter[..wanted]
-            .iter()
-            .rev()
-            .find_map(Option::as_ref)
-            .unwrap_or(&part.full);
-        if mesh.0 != *next {
-            mesh.0 = next.clone();
+        let lighter = lighter[..wanted].iter().rev().find_map(Option::as_ref);
+        let next = lighter.unwrap_or(&part.full).clone();
+        // (from the full one others may still have to be made)
+        let usage = lighter.map_or(RenderAssetUsages::default(), |_| RenderAssetUsages::RENDER_WORLD);
+        if !bring(&mut meshes, &next, usage, &mut room) {
+            *behind = true;
+            continue;
+        }
+        part.level = wanted;
+        if unseen {
+            commands.entity(entity).remove::<Unseen>();
+        }
+        if mesh.0 != next {
+            mesh.0 = next;
         }
     }
 }
@@ -307,8 +386,25 @@ impl Sources {
         for (id, seen) in seen {
             self.meshes.get_mut(&id).expect("it was drawn").seen = seen;
         }
-        self.meshes.iter().map(|(id, source)| ((self.id, *id), source.lighter())).collect()
+        let ids: HashSet<_> = self.pieces.iter().map(|piece| piece.mesh.id()).collect();
+        let lighter = |id| self.meshes.get(&id).map_or([const { None }; LEVELS.len()], Source::lighter);
+        ids.into_iter().map(|id| ((self.id, id), lighter(id))).collect()
     }
+}
+
+/// The mesh with the corners of each piece that lie within `reach` of one another made one.
+pub(crate) fn coarser(mesh: &Mesh, reach: f32) -> Option<Mesh> {
+    let source = Source::of(mesh)?;
+    let (spot, pieces) = source.pieces();
+    let (corners, triangles) = source.merged(&spot, &pieces, reach);
+    (!triangles.is_empty()).then(|| source.build(&corners, triangles))?
+}
+
+/// A plant whose leaves are bent cards of many triangles, with each card flat: two triangles. Its stems are left out.
+pub(crate) fn flat_leaves(mesh: &Mesh) -> Option<Mesh> {
+    let source = Source::of(mesh)?;
+    let triangles = source.cards()?;
+    (!triangles.is_empty()).then(|| source.build(&source.positions, triangles))?
 }
 
 /// What a lighter mesh is made from.
@@ -380,6 +476,47 @@ impl Source {
     fn leaves(&self, pieces: &[Vec<usize>]) -> bool {
         const MANY: usize = 64;
         pieces.len() >= MANY && self.triangles.len() <= pieces.len() * 4
+    }
+
+    /// Two triangles for each piece, between the four corners it has on its picture.
+    fn cards(&self) -> Option<Vec<[u32; 3]>> {
+        const STEM: usize = 100;
+        let VertexAttributeValues::Float32x2(uv) = self.mesh.try_attribute(Mesh::ATTRIBUTE_UV_0).ok()? else {
+            return None;
+        };
+        let (spot, pieces) = self.pieces();
+        let mut piece_of = vec![0; pieces.iter().map(Vec::len).sum()];
+        for (piece, places) in pieces.iter().enumerate() {
+            places.iter().for_each(|at| piece_of[*at] = piece);
+        }
+        let mut size = vec![0; pieces.len()];
+        for [a, ..] in &self.triangles {
+            size[piece_of[spot[*a as usize]]] += 1;
+        }
+        // The vertex furthest towards each corner of the picture.
+        let mut corners = vec![[(f32::MIN, 0_u32); 4]; pieces.len()];
+        for (vertex, [u, v]) in uv.iter().enumerate() {
+            let best = &mut corners[piece_of[spot[vertex]]];
+            for (best, far) in best.iter_mut().zip([-u - v, u - v, u + v, v - u]) {
+                if far > best.0 {
+                    *best = (far, vertex as u32);
+                }
+            }
+        }
+        let mut order: Vec<_> = corners.iter().zip(size).filter(|(_, size)| *size > 0 && *size <= STEM).map(|(at, _)| at.map(|c| c.1)).collect();
+        order.sort_unstable();
+        let place = |vertex: u32| self.positions[vertex as usize];
+        Some(
+            order
+                .into_iter()
+                .flat_map(|[a, b, c, d]| [[a, b, c], [a, c, d]])
+                .filter_map(|[a, b, c]| {
+                    let face = (place(b) - place(a)).cross(place(c) - place(a));
+                    (face.length_squared() > 1e-10)
+                        .then(|| if face.dot(self.normals[a as usize]) < 0.0 { [a, c, b] } else { [a, b, c] })
+                })
+                .collect(),
+        )
     }
 
     /// One in `step`² of the pieces, each `step` times as large, so together they cover as much.
@@ -724,6 +861,66 @@ mod tests {
         *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() = GlobalTransform::from_xyz(0.0, 0.0, 20.0);
         app.update();
         assert_eq!(shown(&app), full);
+    }
+
+    #[test]
+    fn a_wall_far_off_stays_off_the_graphics_card_until_somebody_comes_near() {
+        AsyncComputeTaskPool::get_or_init(Default::default);
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<BuildingMaterial>()
+            .insert_resource(Quality::Medium)
+            .insert_resource(Graphics {
+                full_building_detail: false,
+                software: false,
+            })
+            .init_resource::<Shapes>()
+            .add_observer(forget)
+            .add_systems(Update, (adopt, make, choose).chain());
+        let full = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(kept(mesh(&beam(Vec3::splat(0.5), 0.02, Vec3::ZERO).repeat(2))));
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), GlobalTransform::from_xyz(0.0, 0.0, 300.0)))
+            .id();
+        let village = app.world_mut().spawn_empty().id();
+        let wall = app
+            .world_mut()
+            .spawn((
+                Mesh3d(full.clone()),
+                MeshMaterial3d::<BuildingMaterial>::default(),
+                GlobalTransform::default(),
+                LighterFarOff(1),
+                Unseen,
+                ChildOf(village),
+            ))
+            .id();
+        let on_card = |app: &App, mesh: &Handle<Mesh>| {
+            let mesh = app.world().resource::<Assets<Mesh>>().get(mesh).unwrap();
+            mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD)
+        };
+        let shown = |app: &App| app.world().get::<Mesh3d>(wall).unwrap().0.clone();
+        for _ in 0..500 {
+            app.update();
+            if !app.world().entity(wall).contains::<Unseen>() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!app.world().entity(wall).contains::<Unseen>());
+        assert_ne!(shown(&app), full);
+        assert!(on_card(&app, &shown(&app)) && !on_card(&app, &full));
+        *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() = GlobalTransform::from_xyz(0.0, 0.0, 20.0);
+        app.update();
+        assert_eq!(shown(&app), full);
+        assert!(on_card(&app, &full));
+        // Pulled down, it leaves nothing behind.
+        app.world_mut().despawn(wall);
+        let shapes = app.world().resource::<Shapes>();
+        assert!(shapes.ready.is_empty() && shapes.asked.is_empty());
     }
 
     #[test]

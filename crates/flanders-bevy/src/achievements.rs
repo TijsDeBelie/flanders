@@ -159,7 +159,7 @@ const FEATS: [Feat; 28] = [
     feat("raid-10", "Shield of the land", "Beat raiders 10 times, over all your villages.", 21, 10, |f| f.raids),
     feat("boss", "Giant slayer", "Beat an attack led by a warlord or an ogre.", 50, 1, |f| f.bosses),
     feat("camp", "Camp breaker", "Clear a bandit camp or a lair.", 18, 1, |f| f.camps),
-    feat("peace", "The land at peace", "Have every bandit camp and lair on the map cleared.", 17, 1, |f| {
+    feat("peace", "The land at peace", "Have every bandit camp and lair near your village cleared at one time.", 17, 1, |f| {
         u32::from(f.peace)
     }),
     feat("crown", "The crown is yours", "Take the royal city and wear the crown.", 14, 1, |f| u32::from(f.king)),

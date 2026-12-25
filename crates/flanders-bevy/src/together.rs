@@ -3,7 +3,8 @@
 //!
 //! A room starts from nothing for everybody: whoever opens or joins one founds a new village for it, and
 //! goes on with that one the next time (save_library.rs keeps the room's name beside the save). A village
-//! that grew up alone never enters a room, and is kept as it is. There are no computer lords in a room.
+//! that grew up alone never enters a room, and is kept as it is. Computer lords come only when a player asks
+//! them to (together/computers.rs), and found a village like everybody else.
 //!
 //! One player hosts and copies an invite to the clipboard. The others copy it and press
 //! "Join from clipboard"; a place for their village is found by lobby.rs. Anyone in the room can invite more.
@@ -13,7 +14,11 @@
 //! It also keeps the time of a room: that goes as fast as the slowest player wants, and it does not stop while
 //! somebody else's soldiers are fighting in the village.
 
+mod computers;
+
 use std::collections::BTreeMap;
+
+pub(crate) use computers::forget;
 
 use bevy::{app::{AppExit, RunFixedMainLoop, RunFixedMainLoopSystems}, prelude::*, ui::FocusPolicy};
 
@@ -127,6 +132,10 @@ pub(crate) struct Together {
     unsaved: bool,
     met: usize,
     notice: String,
+    /// The computer lords this game runs, whether those of an earlier day were called back, and how many more were asked for.
+    court: computers::Court,
+    recalled: bool,
+    wanted: usize,
     hello_at: f64,
     letters_at: f64,
     village_at: f64,
@@ -199,6 +208,8 @@ impl Together {
         self.home = Some(world.clone());
         self.world = Some(world);
         self.sent = None;
+        self.court.dismiss(false);
+        (self.recalled, self.wanted) = (false, 0);
         (self.hello_at, self.village_at) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     }
 
@@ -239,6 +250,7 @@ impl Together {
             }
             link.send(Request::Leave);
         }
+        self.court.dismiss(false);
         self.world = None;
         self.invite = None;
         self.notice = "You left the room. Your village goes on by itself, and you can go back in.".into();
@@ -263,6 +275,7 @@ impl Together {
 enum TogetherAction {
     Again,
     Copy,
+    Computer,
     Leave,
     Back,
 }
@@ -281,7 +294,7 @@ impl Plugin for TogetherPlugin {
         app.init_resource::<Together>()
             .init_resource::<StartRoom>()
             .add_systems(Startup, layout)
-            .add_systems(Update, (start_room, press, listen, speak, update, count_players).chain())
+            .add_systems(Update, (start_room, press, listen, speak, keep_court, update, count_players).chain())
             .add_systems(PreUpdate, rehearse_key.after(bevy::input::InputSystems).before(crate::confirm::ModalInput))
             .add_systems(Update, rehearse.run_if(resource_exists::<Rehearsal>))
             .add_systems(
@@ -294,11 +307,39 @@ impl Plugin for TogetherPlugin {
 }
 
 /// Whoever closes the game says so: the others need not wait until they miss us.
-fn say_goodbye(together: Res<Together>) {
+fn say_goodbye(mut together: ResMut<Together>) {
+    together.court.dismiss(true);
     if let Some(link) = together.link.as_ref().filter(|_| together.in_room())
         && let Ok(body) = serde_json::to_vec(&Message::Bye)
     {
         link.part(body);
+    }
+}
+
+/// Lets the computer lords live as fast as the village here, and lets those in who were asked for.
+fn keep_court(mut together: ResMut<Together>, session: Option<NonSend<Session>>) {
+    let Some(session) = session else { return };
+    if !together.in_room() {
+        return;
+    }
+    let quiet = together.bypass_change_detection();
+    quiet.court.follow(session.world().tick(), session.is_running());
+    let news = quiet.court.news();
+    // (they come through the door like everybody else: with our invite)
+    if (!quiet.recalled || quiet.wanted > 0)
+        && let (Some(room), Some(own)) = (quiet.world.clone(), quiet.invite.as_deref().and_then(|code| Invite::decode(code).ok()))
+        && quiet.court.is_ready()
+    {
+        let save = session.checkpoint_path();
+        if !std::mem::replace(&mut quiet.recalled, true) {
+            quiet.court.recall(&room, save, &own);
+        }
+        for _ in 0..std::mem::take(&mut quiet.wanted) {
+            quiet.court.invite(&room, save, &own);
+        }
+    }
+    if let Some(news) = news {
+        together.notice = news;
     }
 }
 
@@ -397,6 +438,7 @@ fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
                     for (action, title) in [
                         (TogetherAction::Again, "Go back in"),
                         (TogetherAction::Copy, "Copy the invite"),
+                        (TogetherAction::Computer, "Invite a computer lord"),
                         (TogetherAction::Leave, "Leave room"),
                         (TogetherAction::Back, "Close"),
                     ] {
@@ -476,6 +518,13 @@ fn press(
             Some(invite) => copy(&mut together, clipboard, &invite),
             None => together.notice = "The invite is not ready yet: try again in a moment.".into(),
         },
+        TogetherAction::Computer => {
+            if together.court.len() + together.wanted < computers::MOST {
+                together.wanted += 1;
+                together.notice =
+                    "A computer lord is on the way: it takes some seconds to find a place. It lives in your game, and is away when you are.".into();
+            }
+        }
         TogetherAction::Leave => {
             together.leave();
             for (id, _) in std::mem::take(&mut together.players) {
@@ -679,6 +728,7 @@ fn speak(
         let hello = Hello {
             v: net::PROTOCOL,
             name: player_name(&prefs.name),
+            computer: false,
             seed: world.map_seed(),
             rules: together.rules(world.map_seed()),
             life,
@@ -1022,8 +1072,9 @@ fn describe(together: &Together, now: f64) -> String {
                 " · another version of the game: update both".into()
             };
             lines.push(format!(
-                "{} · {} people, {} soldiers · day {}{route}{}{trouble}",
+                "{}{} · {} people, {} soldiers · day {}{route}{}{trouble}",
                 player.name,
+                if hello.computer { " (computer)" } else { "" },
                 hello.people,
                 hello.soldiers,
                 hello.tick / game_core::DAY + 1,
@@ -1074,6 +1125,7 @@ fn update(
     for (button, interaction, mut colour, mut node) in &mut buttons {
         let shown = match button.0 {
             TogetherAction::Copy | TogetherAction::Leave => in_room,
+            TogetherAction::Computer => in_room && together.court.len() + together.wanted < computers::MOST,
             TogetherAction::Again => !in_room,
             TogetherAction::Back => true,
         };

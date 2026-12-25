@@ -180,7 +180,7 @@ fn feelings(n: &NeighbourView) -> Vec<Block> {
             (f.honour.to_string(), honour_word(f.honour)),
             (f.my_honour.to_string(), "Your honour"),
         ]),
-        Block::Muted(if why.is_empty() { "No dealings yet.".into() } else { why }),
+        Block::Muted(if why.is_empty() { "They have no opinion of you yet.".into() } else { why }),
     ]
 }
 
@@ -510,7 +510,7 @@ mod tests {
         view.feelings.lawful = true;
         view.feelings.why.clear();
         assert!(words(&[war(&view)]).contains("[In force, not now]\nWar (You defied them"));
-        assert!(words(&village(&view)).contains("No dealings yet."));
+        assert!(words(&village(&view)).contains("They have no opinion of you yet."));
         assert_eq!([80, 50, 20, 0, -20, -50, -80].map(relation_word), ["Devoted", "Friendly", "Warm", "Neutral", "Cool", "Hostile", "Sworn enemies"]);
     }
 }

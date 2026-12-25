@@ -1,4 +1,4 @@
-//! How a game ends. The rules know two victories (every bandit camp and lair cleared, and the crown of
+//! How a game ends. The rules know two victories (the camps and lairs near the village cleared, and the crown of
 //! the realm) and never end a village, whatever becomes of it. The browser says the first in one line
 //! of news. Here each ending has a page: what happened, the village in numbers, and what to do next.
 //! The page also says it when a village has fallen: its hall burnt out and only a handful of people left,
@@ -56,7 +56,7 @@ pub(crate) enum Cause {
 pub(crate) enum End {
     /// The player rules the realm.
     Crown,
-    /// Every bandit camp and lair is cleared.
+    /// Every bandit camp and lair near the village is cleared.
     Peace,
     Fallen(Cause),
 }
@@ -212,8 +212,8 @@ impl End {
             Self::Crown => "The king has knelt in his own hall, and the realm looks to your village now. The Crown asks \
                 nothing more of you, and the royal city pays you its income every day."
                 .into(),
-            Self::Peace => "Every bandit camp and lair on the map is cleared, and the raiders are broken. Some may \
-                still come by sea and land, and outlaws move back into a camp that nobody watches."
+            Self::Peace => "Every bandit camp and lair near your village is cleared, and the raiders are broken. Some may \
+                still come from far away, and outlaws move back into a camp that nobody watches."
                 .into(),
             Self::Fallen(cause) => {
                 let people = match world.population() {
@@ -295,7 +295,7 @@ fn watch(session: Option<NonSendMut<Session>>, mut ending: ResMut<Ending>, mut s
     match seen.see(Look::at(world)) {
         Some(Turn::Crown) => ending.announce(End::Crown),
         Some(Turn::Peace) => {
-            session.report("Every bandit camp and lair is cleared: the raiders are broken. You have won — but raiders still come, and the village carries on.".into(), Tone::Good);
+            session.report("Every bandit camp and lair near your village is cleared: the raiders are broken. You have won — but raiders still come, and the village carries on.".into(), Tone::Good);
             ending.announce(End::Peace);
         }
         Some(Turn::Fallen) => {

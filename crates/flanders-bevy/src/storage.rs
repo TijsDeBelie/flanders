@@ -76,7 +76,16 @@ pub fn write_checkpoint(path: &Path, snapshot: &[u8]) -> io::Result<()> {
 
 /// Publish a complete snapshot while keeping the previous version readable until the rename.
 pub fn replace_snapshot(path: &Path, snapshot: &[u8]) -> io::Result<()> {
-    let (temporary, mut file) = temporary_file(path)?;
+    replace(path, snapshot, false)
+}
+
+/// The same for a file with a secret key in it: nobody else on this computer may read it, from the moment it exists.
+pub(crate) fn replace_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, true)
+}
+
+fn replace(path: &Path, snapshot: &[u8], secret: bool) -> io::Result<()> {
+    let (temporary, mut file) = temporary_file(path, secret)?;
     let written = file.write_all(snapshot).and_then(|()| file.sync_all());
     drop(file);
     let result = written.and_then(|()| fs::rename(&temporary, path));
@@ -88,7 +97,7 @@ pub fn replace_snapshot(path: &Path, snapshot: &[u8]) -> io::Result<()> {
 
 /// Publish without replacing a file another peer or process already wrote.
 pub fn publish_checkpoint(path: &Path, snapshot: &[u8]) -> io::Result<()> {
-    let (temporary, mut file) = temporary_file(path)?;
+    let (temporary, mut file) = temporary_file(path, false)?;
     let written = file.write_all(snapshot).and_then(|()| file.sync_all());
     drop(file);
     let result = written.and_then(|()| fs::hard_link(&temporary, path));
@@ -96,7 +105,7 @@ pub fn publish_checkpoint(path: &Path, snapshot: &[u8]) -> io::Result<()> {
     result
 }
 
-fn temporary_file(path: &Path) -> io::Result<(PathBuf, File)> {
+fn temporary_file(path: &Path, secret: bool) -> io::Result<(PathBuf, File)> {
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "expected a snapshot file name")
     })?;
@@ -105,7 +114,17 @@ fn temporary_file(path: &Path) -> io::Result<(PathBuf, File)> {
         let mut temporary_name = name.to_os_string();
         temporary_name.push(format!(".{}.{id}.tmp", std::process::id()));
         let temporary = path.with_file_name(temporary_name);
-        match File::create_new(&temporary) {
+        let mut options = File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if secret {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        // (on Windows the player's own folder is closed to others)
+        #[cfg(not(unix))]
+        let _ = secret;
+        match options.open(&temporary) {
             Ok(file) => return Ok((temporary, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
@@ -116,6 +135,18 @@ fn temporary_file(path: &Path) -> io::Result<(PathBuf, File)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_is_for_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("flanders-secret-{}", std::process::id()));
+        fs::write(&path, b"open to all").unwrap();
+        replace_secret(&path, b"key").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&path).unwrap(), b"key");
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn interrupted_checkpoint_recovers_the_last_valid_snapshot() {
