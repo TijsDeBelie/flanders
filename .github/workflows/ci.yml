@@ -50,31 +50,16 @@ jobs:
       - run: cargo test --release -p flanders-bevy
         env: { CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
 
-  web:
-    name: Web (types, tests, build)
+  shared:
+    name: Tools and texts the native game takes from web/
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: web } }
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: wasm32-unknown-unknown }
-      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
-        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
-      - uses: taiki-e/install-action@wasm-pack
-      - run: npm ci
-      - name: Build wasm (the TypeScript types come from it)
-        run: wasm-pack build ../crates/game-core --target web --release --no-opt --out-dir ../../web/src/wasm
-      - run: npx tsc --noEmit
-      - name: Known vulnerabilities in what ships to players
-        run: npm audit --omit=dev --audit-level=high
-      - run: npm test
-      - name: Demo village test (deterministic core under node)
-        run: |
-          wasm-pack build ../crates/game-core --target nodejs --release --no-opt --out-dir ../../web/tests/.wasm
-          node -e "require('fs').writeFileSync('tests/.wasm/package.json','{\"type\":\"commonjs\"}')"
-          node --experimental-strip-types --test tests/demo.test.mjs tests/replay.test.mjs tests/opening.wasm.test.mjs tests/desync.test.mjs
-      - run: npx vite build
+        with: { node-version: 22 }
+      # The browser game itself is retired and no longer checked.
+      - run: node --experimental-strip-types --test tests/kitbudget.test.mjs tests/releasenotes.test.mjs
 
   mcp:
     name: MCP server (tests, audit)
