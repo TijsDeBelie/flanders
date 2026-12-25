@@ -500,6 +500,19 @@ impl Effects {
         }
     }
 
+    /// An upgrade is finished: gold sparks rise all round the foot of the building.
+    pub(crate) fn raised(&mut self, ground: Vec3, reach: f32) {
+        let sparks = self.count(64);
+        for i in 0..sparks {
+            let a = (i as f32 + self.random()) / sparks as f32 * std::f32::consts::TAU;
+            let out = reach * (0.85 + self.random() * 0.3);
+            let from = ground + Vec3::new(a.cos() * out, 0.3 + self.random() * 0.8, a.sin() * out);
+            let v = Vec3::new(a.cos() * 0.25, 2.2 + self.random() * 2.6, a.sin() * 0.25);
+            let life = 1.1 + self.random() * 0.9;
+            self.flames.emit(from, v, life, 0.42, 0.08, [1.0, 0.8, 0.34], 0.85);
+        }
+    }
+
     /// A crossbow bolt strikes home: bright sparks off mail thrown back the way it came, and a
     /// puff of grit.
     pub(crate) fn bolt_hit(&mut self, at: Vec3, from: Vec3) {
@@ -641,6 +654,9 @@ impl Effects {
 
 #[derive(Component)]
 struct Layer(u8);
+
+/// Fires in villages farther off than this are not drawn.
+pub(crate) const FIRES_SEEN: f32 = 600.0;
 
 /// The mouth of a chimney in a building model (an empty node the model export names `smoke`).
 #[derive(Component)]
@@ -793,6 +809,7 @@ fn prepare(
 
 /// Every fire of the village (`World::fires_flat`: kind, x, y, radius) throws flames and
 /// smoke at a rate that falls off with distance; the nearest lights its surroundings.
+/// Those of the other villages burn too.
 fn burn(
     time: Res<crate::simclock::SimClock>,
     graphics: Res<Graphics>,
@@ -809,10 +826,10 @@ fn burn(
     };
     let dt = time.delta_secs().min(0.1);
     effects.time += dt;
-    let fires = session.world().fires_flat();
     let ground = scene.ground();
     let origin = ground.origin();
     let eye = camera.translation;
+    let fires = session.rows_near(eye.xz() + origin, FIRES_SEEN, game_core::World::fires_flat);
     let count = fires.len() / 4;
     effects.owed.resize(count, 0.0);
     let mut nearest: Option<(f32, Vec3, f32)> = None;
@@ -820,7 +837,7 @@ fn burn(
         let building = fire[0] == 0.0;
         let at = Vec2::new(fire[1], fire[2]) - origin;
         let radius = fire[3];
-        let Some(gy) = ground.height(at) else {
+        let Some(gy) = ground.height_afar(at) else {
             continue;
         };
         let centre = Vec3::new(at.x, gy, at.y);
@@ -841,7 +858,7 @@ fn burn(
             let y = if building {
                 gy + 1.2 + effects.random() * 3.6
             } else {
-                ground.height(spot).unwrap_or(gy) + 0.3 + effects.random() * 1.2
+                ground.height_afar(spot).unwrap_or(gy) + 0.3 + effects.random() * 1.2
             };
             let p = Vec3::new(spot.x, y, spot.y);
             let hot = effects.random();

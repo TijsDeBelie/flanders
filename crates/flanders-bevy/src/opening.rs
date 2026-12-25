@@ -39,6 +39,7 @@ use bevy::{
 use crate::{
     asset_pack,
     graphics::Quality,
+    lobby::{self, Lobby},
     pbr_textures::{AssetDirectory, PhotoSets},
     renderer_options::{Group, RendererOptions},
     save_library,
@@ -78,6 +79,8 @@ pub(crate) struct Launch {
 struct Package {
     session: Session,
     scene: WorldScene,
+    /// The room it was founded in, when we are there already.
+    lobby: Option<Lobby>,
 }
 
 /// Carries a finished village from the thread that opened it to the main one.
@@ -90,15 +93,27 @@ unsafe impl Send for Handover {}
 
 struct Job {
     village: Village,
+    /// The room a new village is founded for.
+    room: StartRoom,
     work: JoinHandle<Handover>,
     since: Instant,
+    /// What it is busy with, when that takes a while.
+    doing: lobby::Progress,
 }
 
 impl Job {
-    fn start(village: Village, launch: &Launch) -> Self {
+    fn start(village: Village, room: &StartRoom, launch: &Launch) -> Self {
         let (wanted, rivals, art) = (village.clone(), launch.rivals, launch.art);
-        let work = std::thread::spawn(move || Handover(open(&wanted, rivals, art)));
-        Self { village, work, since: Instant::now() }
+        // A saved village knows its room itself.
+        let room = if village == Village::New { room.clone() } else { StartRoom::None };
+        let doing = lobby::Progress::default();
+        let (into, tell) = (room.clone(), doing.clone());
+        let work = std::thread::spawn(move || Handover(open(&wanted, &into, rivals, art, &tell)));
+        Self { village, room, work, since: Instant::now(), doing }
+    }
+
+    fn is_for(&self, village: &Village, room: &StartRoom) -> bool {
+        self.village == *village && (*village != Village::New || self.room == *room)
     }
 
     /// Lets go of a village nobody chose, on a thread that waits for it: see `Handover`.
@@ -107,22 +122,43 @@ impl Job {
     }
 }
 
-fn open(village: &Village, rivals: bool, art: bool) -> Result<Package, String> {
+fn open(
+    village: &Village,
+    room: &StartRoom,
+    rivals: bool,
+    art: bool,
+    doing: &lobby::Progress,
+) -> Result<Package, String> {
     let started = Instant::now();
-    let (world, save) = match village {
-        Village::Saved(path) => (storage::load_checkpoint(path)?.0, Some(path.clone())),
-        Village::New => (crate::found_village()?, None),
+    let mut lobby = None;
+    let (world, save) = match (village, room) {
+        (Village::Saved(path), _) => (storage::load_checkpoint(path)?.0, Some(path.clone())),
+        // The others are there already: a place for this village has to be found first.
+        (Village::New, StartRoom::Join(code)) => {
+            let invite = crate::net::Invite::decode(code)?;
+            let seed = crate::together::seed_of(&invite.world).ok_or("That is not a Flanders invite.")?;
+            let name = crate::together::player_name(&crate::settings::Prefs::load().name);
+            let found =
+                lobby::enter(lobby::link(), &crate::net::own_id(), &name, invite, seed, lobby::PATIENCE, doing)?;
+            let site = lobby::sites(seed).iter().position(|&site| site == found.site);
+            let world = crate::found_at(seed, site.ok_or("There is no such place on this land.")?)?;
+            lobby = Some(found);
+            (world, None)
+        }
+        (Village::New, _) => (crate::found_village()?, None),
     };
     let mut scene = WorldScene::from_world(&world, None, false, art);
     scene.extend_horizon(&world);
     let mut session = Session::new(world, save);
     // The paths of the armies are kept per thread, so the main one gets its own copy, made alongside.
     session.prepare_navigation();
-    if rivals {
-        session.start_campaign();
+    match room.world().filter(|_| *village == Village::New) {
+        Some(room) => session.enter_room(&room, &crate::net::own_id()),
+        None if rivals => session.start_campaign(),
+        None => {}
     }
     info!("Opened {village:?} in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
-    Ok(Package { session, scene })
+    Ok(Package { session, scene, lobby })
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -171,16 +207,43 @@ pub(crate) struct Opening {
     message: &'static str,
 }
 
+/// The village that goes into a room: the one founded for it before, or else a new one. Never one that
+/// grew up alone, because everybody in a room starts from nothing.
+pub(crate) fn village_for(room: &StartRoom) -> Option<Village> {
+    let world = room.world()?;
+    Some(save_library::village_of_room(&world).map_or(Village::New, Village::Saved))
+}
+
 impl Opening {
     pub(crate) fn new(launch: Launch) -> Self {
         // Asked for a room: that is the choice made, too.
-        let chosen = launch.skip_title || !matches!(launch.room, StartRoom::None);
-        let first = if launch.saved { Village::Saved(launch.save.clone()) } else { Village::New };
+        let mut chosen = launch.skip_title || launch.room != StartRoom::None;
+        let mut first = if launch.saved { Village::Saved(launch.save.clone()) } else { Village::New };
+        let mut slot = (!launch.saved).then(|| launch.save.clone());
+        let mut notice = None;
+        let mut room = launch.room.clone();
+        match village_for(&room) {
+            Some(village) => {
+                first = village;
+                if first == Village::New && slot.is_none() {
+                    match save_library::new_slot() {
+                        Ok(path) => slot = Some(path),
+                        Err(error) => (chosen, notice) = (false, Some(error)),
+                    }
+                }
+            }
+            None if room != StartRoom::None => {
+                (chosen, notice) = (false, Some("That is not a Flanders invite.".into()));
+            }
+            // A village of a room goes back into it, also when it starts again on the same ground.
+            None => room = save_library::room_of(&launch.save).map_or(StartRoom::None, StartRoom::Again),
+        }
         let mut opening = Self {
             stage: if chosen { Stage::Loading } else { Stage::Title },
-            slot: (!launch.saved).then(|| launch.save.clone()),
+            slot,
+            notice,
             chosen: chosen.then(|| first.clone()),
-            room: launch.room.clone(),
+            room: if chosen { room } else { StartRoom::None },
             since: Some(Instant::now()),
             pack: Some(if launch.art { Pack::Checking } else { Pack::Ready }),
             launch: Some(launch),
@@ -188,7 +251,8 @@ impl Opening {
         };
         opening.fetch_pack();
         // Most games go on with the last village: it is ready by the time the player has read the menu.
-        opening.prepare(first);
+        let room = opening.room.clone();
+        opening.prepare(first, &room);
         opening
     }
 
@@ -269,11 +333,17 @@ impl Opening {
     }
 
     /// Starts opening a village in the background, unless that is going on already.
-    pub(crate) fn prepare(&mut self, village: Village) {
+    fn prepare(&mut self, village: Village, room: &StartRoom) {
         let Some(launch) = &self.launch else { return };
-        if !self.jobs.iter().any(|job| job.village == village) {
-            self.jobs.push(Job::start(village, launch));
+        if !self.jobs.iter().any(|job| job.is_for(&village, room)) {
+            self.jobs.push(Job::start(village, room, launch));
         }
+    }
+
+    /// The village the player chose, as it is being opened.
+    fn job(&self) -> Option<usize> {
+        let village = self.chosen.as_ref()?;
+        self.jobs.iter().position(|job| job.is_for(village, &self.room))
     }
 
     /// The player's choice: from here on the loading screen is up.
@@ -284,9 +354,15 @@ impl Opening {
         if village == Village::New && self.slot.is_none() {
             self.slot = Some(save_library::new_slot()?);
         }
-        self.prepare(village.clone());
+        self.room = match (&village, room) {
+            (Village::Saved(path), StartRoom::None) => {
+                save_library::room_of(path).map_or(StartRoom::None, StartRoom::Again)
+            }
+            (_, room) => room,
+        };
+        let room = self.room.clone();
+        self.prepare(village.clone(), &room);
         self.chosen = Some(village);
-        self.room = room;
         self.stage = Stage::Loading;
         self.since = Some(Instant::now());
         self.progress = 0.0;
@@ -565,13 +641,15 @@ fn measure(
         1.0
     } else {
         // Opening one takes two to three seconds; the bar slows down rather than stand still.
-        let waited = opening
-            .jobs
-            .iter()
-            .find(|job| Some(&job.village) == opening.chosen.as_ref())
-            .map_or(0.0, |job| job.since.elapsed().as_secs_f32());
+        let waited = opening.job().map_or(0.0, |job| opening.jobs[job].since.elapsed().as_secs_f32());
         1.0 - (-waited / 1.6).exp()
     };
+    // (finding the others takes as long as it takes)
+    let doing = opening
+        .job()
+        .map(|job| &opening.jobs[job])
+        .filter(|job| !raised && !job.work.is_finished())
+        .and_then(|job| *job.doing.lock().ok()?);
     let read = if !art || early.models.is_some() || (raised && models.is_none()) { 1.0 } else { 0.0 };
     let textures = options.resolve(*quality, &graphics, Group::Textures);
     // Until the models are read nobody knows which photo textures they need.
@@ -589,6 +667,7 @@ fn measure(
             (share * 0.6, "Fetching the game's art")
         }
         Some(Pack::Checking) if !raised && village > 0.95 => (made, "Checking the game's art"),
+        _ if doing.is_some() => (made.min(0.6), doing.unwrap_or_default()),
         _ if village < 1.0 => (made, "Waking the village"),
         _ if read < 1.0 || !standing && painted > 0.7 => (made, "Raising houses and walls"),
         _ if painted < 1.0 => (made, "Laying thatch, brick and stone"),
@@ -608,7 +687,7 @@ fn advance(world: &mut World) {
                 opening.back_to_title(error);
                 return;
             }
-            let Some(at) = opening.jobs.iter().position(|job| Some(&job.village) == opening.chosen.as_ref()) else {
+            let Some(at) = opening.job() else {
                 opening.back_to_title("The village could not be opened.".into());
                 return;
             };
@@ -621,7 +700,7 @@ fn advance(world: &mut World) {
             for other in opening.jobs.drain(..) {
                 other.discard();
             }
-            let Package { mut session, scene } = match job.work.join() {
+            let Package { mut session, scene, lobby } = match job.work.join() {
                 Ok(Handover(Ok(package))) => package,
                 Ok(Handover(Err(error))) => {
                     opening.back_to_title(format!("That village could not be opened. {error}"));
@@ -635,13 +714,22 @@ fn advance(world: &mut World) {
             if job.village == Village::New
                 && let Some(slot) = opening.slot.take()
             {
+                if let Err(error) = save_library::set_room(&slot, opening.room.world().as_deref()) {
+                    warn!("Could not keep the room with the village: {error}");
+                }
                 session.keep_at(slot);
             }
             session.save_on_close();
             opening.stage = Stage::Raising;
             opening.calm = 0;
             opening.since = Some(Instant::now());
-            let room = std::mem::take(&mut opening.room);
+            let mut room = std::mem::take(&mut opening.room);
+            if let Some(lobby) = lobby
+                && let Some(mut together) = world.get_resource_mut::<crate::together::Together>()
+            {
+                together.adopt(lobby);
+                room = StartRoom::None;
+            }
             if !matches!(room, StartRoom::None) {
                 world.insert_resource(room);
             }
@@ -718,6 +806,12 @@ pub(crate) fn return_to_title(village: Option<PathBuf>) {
     let _ = BACK_TO_TITLE.set(village);
 }
 
+/// Closes the village for the start screen: main.rs opens that once the village is saved and closed.
+pub(crate) fn leave_for_title(session: &crate::session::Session, exit: &mut MessageWriter<AppExit>) {
+    return_to_title(session.checkpoint_path().map(std::path::Path::to_path_buf));
+    exit.write(AppExit::Success);
+}
+
 pub(crate) fn returns_to_title() -> Option<&'static Option<PathBuf>> {
     BACK_TO_TITLE.get()
 }
@@ -762,7 +856,7 @@ mod tests {
 
     #[test]
     fn a_village_opened_on_another_thread_plays_on_here() {
-        let job = Job::start(Village::New, &test_launch(false));
+        let job = Job::start(Village::New, &StartRoom::None, &test_launch(false));
         let Ok(Handover(Ok(package))) = job.work.join() else { panic!("no village") };
         let mut here = crate::found_village().unwrap();
         let there = package.session.world();

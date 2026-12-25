@@ -672,6 +672,7 @@ fn follow(
             format!("Flanders {version} is downloaded: it is installed when you restart the game (Esc menu)."),
             crate::news::Tone::Good,
             session.as_ref().map_or(0, |s| s.world().tick()),
+            false,
         );
     }
     if let Status::Failed(why) = &latest {

@@ -285,6 +285,10 @@ fn weather(
         1 => {
             rain = 0.0;
             state.snowfall = 0.0;
+            // (not the last patches of a thaw either)
+            if state.snow < 0.05 {
+                state.snow = 0.0;
+            }
         }
         2 => {
             rain = 1.0;

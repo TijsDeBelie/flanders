@@ -41,6 +41,27 @@ pub(crate) struct Question {
     pub then: Then,
 }
 
+impl Question {
+    /// Whether the whole village is to be pulled down for a new one on the same ground.
+    pub(crate) fn restart(session: &Session) -> Self {
+        let lost = session
+            .restart_losses()
+            .iter()
+            .map(|line| format!("• {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Self {
+            title: "Start the village again".into(),
+            text: format!(
+                "This pulls down your whole village and begins again from nothing, on the same ground, as if you had just arrived.\n\nWhat you lose\n{lost}\n\nWhat stays\n• Your name, your flag and the place of your village on the map.\n• Your settings (sound, graphics, controls).\n• A copy of this village, kept beside your save: you can bring it back once from the settings."
+            ),
+            yes: "Pull it all down",
+            no: "Keep my village",
+            then: Then::Restart,
+        }
+    }
+}
+
 /// The keys of whatever is modal (this question, the start screen) are read first: nothing
 /// behind them sees a key they took.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -50,6 +71,9 @@ pub(crate) struct ModalInput;
 pub(crate) struct Confirm {
     open: Option<Question>,
     shown: bool,
+    /// The page of an ending (ending.rs) lies over the game, which then leaves the pointer and the
+    /// keys alone as it does under a question.
+    covered: bool,
 }
 
 impl Confirm {
@@ -58,8 +82,18 @@ impl Confirm {
         self.shown = false;
     }
 
+    /// Something modal is up: a question, or the page of an ending.
     pub(crate) fn is_open(&self) -> bool {
+        self.asks() || self.covered
+    }
+
+    /// A question waits for its answer.
+    pub(crate) fn asks(&self) -> bool {
         self.open.is_some()
+    }
+
+    pub(crate) fn cover(&mut self, covered: bool) {
+        self.covered = covered;
     }
 }
 
@@ -205,7 +239,7 @@ fn keys(
     mut session: Option<NonSendMut<Session>>,
     mut start: ResMut<crate::construction::StartPanel>,
 ) {
-    if !confirm.is_open() {
+    if !confirm.asks() {
         return;
     }
     let yes = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter);
@@ -233,12 +267,12 @@ fn answer(
     let Some(question) = confirm.open.take() else {
         return;
     };
-    if answer == Answer::No {
-        return;
-    }
     let Some(session) = session else {
         return;
     };
+    if answer == Answer::No {
+        return;
+    }
     match question.then {
         Then::Demolish(key, site) => session.demolish_building(key, site),
         Then::Showcase => *start = crate::construction::StartPanel::showcase(),
@@ -292,7 +326,7 @@ fn show(
     mut backdrop: Single<&mut Node, With<Backdrop>>,
     mut texts: Query<(&Part, &mut Text)>,
 ) {
-    let open = confirm.is_open();
+    let open = confirm.asks();
     let display = if open { Display::Flex } else { Display::None };
     if backdrop.display != display {
         backdrop.display = display;

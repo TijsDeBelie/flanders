@@ -2,6 +2,7 @@ use bevy::{
     asset::RenderAssetUsages, gltf::Gltf, light::NotShadowCaster, prelude::*,
     render::render_resource::PrimitiveTopology,
 };
+use game_core::World;
 
 use crate::{
     atmosphere::SceneMotion,
@@ -61,8 +62,11 @@ impl Growth {
 #[derive(Default)]
 pub(crate) struct CropView {
     entity: Option<Entity>,
-    cached: Option<(Growth, Quality, u32, Vec2)>,
+    cached: Option<(Growth, Quality, u64, Vec2)>,
 }
+
+/// How far off crops are drawn.
+const SEEN: f32 = 225.0;
 
 type Plot = (f32, f32, f32, f32);
 const FARM_PLOTS: [Plot; 4] = [
@@ -96,28 +100,33 @@ pub(crate) fn draw_crops(
     {
         return;
     }
-    let world = session.world();
-    let stage = Growth::at(world.tick());
+    let origin = scene.ground().origin();
+    let stage = Growth::at(session.world().tick());
     let quality = options.resolve(
         *quality,
         &graphics,
         crate::renderer_options::Group::Vegetation,
     );
     let focus = (camera.centre().xz() / 24.0).floor() * 24.0;
-    let signature = (stage, quality, world.map_version(), focus);
+    let places = session.places_near(focus + origin, SEEN);
+    let versions = places.iter().fold(0_u64, |all, &(tag, world)| {
+        let own = u64::from(world.map_version()) << 32 | u64::from(tag.cast_unsigned());
+        all.wrapping_mul(1_000_003) ^ own
+    });
+    let signature = (stage, quality, versions, focus);
     if view.cached == Some(signature) {
         return;
     }
     view.cached = Some(signature);
-    let origin = scene.ground().origin();
     let mut batch = CropBatch::default();
-    for building in world.buildings_flat().chunks_exact(10) {
+    let buildings = session.rows_near(focus + origin, SEEN, World::buildings_flat);
+    for building in buildings.chunks_exact(10) {
         let kind = building[0] as u8;
         if !matches!(kind, 1 | 30) {
             continue;
         }
         let position = Vec2::new(building[2], building[3]) - origin;
-        if position.distance_squared(focus) > 225.0 * 225.0 {
+        if position.distance_squared(focus) > SEEN * SEEN {
             continue;
         }
         let transform = Transform::from_xyz(position.x, building[5], position.y).with_rotation(

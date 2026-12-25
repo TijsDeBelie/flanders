@@ -273,7 +273,7 @@ impl PlantedView {
         }
         let mut planted = world.planted_flat();
         // the trees along the roads came fully grown
-        for at in &roadside.trees {
+        for at in roadside.all_trees() {
             planted.extend([at.x, at.y, -(game_core::TREE_GROW_TICKS as f32)]);
         }
         self.roadside = roadside.planted;

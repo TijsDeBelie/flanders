@@ -121,7 +121,13 @@ jobs:
 
           From rc.8 on a tester build also updates itself: it downloads a newer version while you play and installs it at the next start. Older builds cannot do that: install this one by hand. `flanders-windows-x86_64.tar.gz` is what those updates download.
 
-          This build opens on a new start screen (new game, load, play together, settings) and has new building models and textures, redrawn troops and brighter nights. **F10** opens Display settings. For laptop testing, start on Low. The full catalogue can use substantial memory on Medium.
+          New since rc.8: the neighbours and the royal city stand in your own world and the camera can fly to them, ground tools (level, plant, paint), a guide for new players, previews of whole walls and roads before you lay them, a page for the end of a game (the crown, a land at peace, or a fallen village), achievements, computer lords who start again elsewhere when their village falls, and new building models, which come with a new asset pack.
+
+          The beginning is gentler: buildings and goods open step by step (a switch opens everything), the guide shows you where to click, and on the first day the crown helps a village that runs out. The page "From Hut to Castle" shows what leads to what, every building has a picture at every tier, messages wait behind a bell, and medieval words are underlined: point at one to read what it means, click it for the dictionary.
+
+          Playing together is new: everybody in a room starts with a new village on the same land. You can visit each other, trade, make treaties, go to war, help an ally and talk (Enter). One of you opens a room on the start screen and sends the invite; the others join with it while the first is there. Everybody needs this version.
+
+          **F10** opens Display settings. For laptop testing, start on Low. The full catalogue can use substantial memory on Medium.
           '@ | Set-Content tester-notes.md
           gh release create $env:GITHUB_REF_NAME dist/Flanders-Setup-x64.exe dist/flanders-bevy.exe dist/flanders-windows-x86_64.zip dist/flanders-windows-x86_64.tar.gz dist/SHA256SUMS.txt --verify-tag --prerelease --latest=false --title "Flanders ${env:GITHUB_REF_NAME} Windows tester build" --notes-file tester-notes.md
       - uses: actions/upload-artifact@v5

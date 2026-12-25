@@ -695,7 +695,8 @@ fn places(session: &Session) -> Vec<Place> {
     for (k, rival) in session.rivals().iter().enumerate() {
         let (x, z) = rival.origin();
         out.push(Place {
-            key: format!("r{k}"),
+            // (with the tag: another village may take the place of a fallen one)
+            key: format!("r{k}:{}", rival.tag),
             tag: rival.tag,
             name: rival.name.into(),
             at: Vec2::new(x, z),
@@ -744,7 +745,7 @@ fn follow(time: Res<crate::simclock::SimClock>, session: Option<NonSend<Session>
         } else {
             p.key
                 .strip_prefix('r')
-                .and_then(|k| k.parse::<usize>().ok())
+                .and_then(|k| k.split(':').next()?.parse::<usize>().ok())
                 .and_then(|k| session.rivals().get(k))
                 .map(|r| &r.world)
         }

@@ -2,7 +2,8 @@
 //! the way the simulation walks, in dispatch order; the captain's banner; a dotted line to where
 //! an army is going with a little flag there; boats on the water; and the camp it makes where it
 //! stops, with guards on patrol, horses at the trough and the siege engines in rows. A chosen
-//! army stands in a golden ring, and its route is laid on the ground.
+//! army stands in a golden ring, and its route is laid on the ground. The armies of the other
+//! villages are drawn the same way in their own colours, so that one marching on you is seen.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -156,6 +157,8 @@ struct Army {
     clashed: f32,
     in_camp: usize,
     horses: Vec<(Place, u32)>,
+    /// Another village's army, far from where the camera looks.
+    away: bool,
 }
 
 impl Army {
@@ -195,11 +198,19 @@ pub(crate) struct Preview {
     pub possible: bool,
 }
 
-#[derive(Resource, Default)]
-pub(crate) struct FieldView {
+/// The armies in one village's books, and what their marches need of its world.
+#[derive(Default)]
+struct Host {
     armies: BTreeMap<u32, Army>,
     files: Files,
     bridges: Vec<f32>,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct FieldView {
+    own: Host,
+    /// The armies of the other villages by their tag, with the art dyed in their colours.
+    others: BTreeMap<i32, (Host, FieldArt)>,
     seen: Option<(u64, u64)>,
     t: f32,
     rings: Vec<Entity>,
@@ -216,6 +227,7 @@ fn sync(
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     art: Option<Res<FieldArt>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     mut field: ResMut<FieldView>,
     mut stage: Stage,
 ) {
@@ -230,103 +242,158 @@ fn sync(
     let field = &mut *field;
     field.seen = Some(now);
     field.origin = scene.ground().origin();
-    field.bridges = crate::scene::spans(world);
-    field.files = Files::of(world);
-    let flat = world.det_flat();
     let t = field.t;
-    let mut gone: Vec<u32> = field.armies.keys().copied().collect();
-    for (row, ally) in flat.chunks_exact(17).zip(world.det_ally_flat()) {
-        let id = row[0] as u32;
-        gone.retain(|&old| old != id);
-        let at = Vec2::new(row[1], row[2]);
-        let army = field.armies.entry(id).or_insert_with(|| Army {
-            ours: ally == 0,
-            at,
-            target: at,
-            heading: 0.0,
-            state: IDLE,
-            units: [0; 6],
-            members: Vec::new(),
-            engines: Vec::new(),
-            progress: HashMap::new(),
-            way: Vec::new(),
-            banner: Banner::raise(&mut stage, &art),
-            marks: None,
-            camp: None,
-            layout: None,
-            laid_for: None,
-            clashed: -9.0,
-            in_camp: 0,
-            horses: Vec::new(),
-        });
-        army.ours = ally == 0;
-        army.target = at;
-        army.state = row[8] as u8;
-        army.heading = row[14];
-        army.way = world
-            .det_path(id)
-            .chunks_exact(3)
-            .skip(1)
-            .map(|leg| [leg[0], leg[1], leg[2]])
-            .collect();
-        let units = [
-            whole(row[3]),
-            whole(row[4]),
-            whole(row[5]),
-            whole(row[6]),
-            whole(row[7]),
-            whole(row[16]),
-        ];
-        if units != army.units {
-            muster(army, id, units, &mut stage);
+    field.own.follow(world, t, &art, &mut stage);
+    let mut gone: Vec<i32> = field.others.keys().copied().collect();
+    for (tag, world) in session.other_places() {
+        if world.det_flat().is_empty() {
+            continue;
         }
-        for group in [0, 3, 4] {
-            let Some(track) = field.files.track(id, group) else {
-                army.progress.remove(&group);
-                continue;
-            };
-            let next = Progress {
-                from: track.dispatch,
-                to: track.dispatch,
-                gap: track.gap,
-                points: track.points.len(),
-                since: t,
-                lasts: 0.0,
-            };
-            let progress = match army.progress.get(&group) {
-                Some(old)
-                    if old.to == next.to && old.gap == next.gap && old.points == next.points =>
-                {
-                    continue;
-                }
-                Some(old)
-                    if old.gap == next.gap && old.to < next.to && next.to - old.to < 30.0 =>
-                {
-                    Progress {
-                        from: old.at(t),
-                        lasts: (t - old.since).clamp(0.12, 3.0),
-                        ..next
-                    }
-                }
-                _ => next,
-            };
-            army.progress.insert(group, progress);
+        gone.retain(|&old| old != tag);
+        let (host, art) = field
+            .others
+            .entry(tag)
+            .or_insert_with(|| (Host::default(), art.redyed(&mut materials)));
+        host.follow(world, t, art, &mut stage);
+    }
+    for tag in gone {
+        if let Some((host, _)) = field.others.remove(&tag) {
+            for army in host.armies.into_values() {
+                army.disband(&mut stage);
+            }
         }
     }
-    for id in gone {
-        if let Some(army) = field.armies.remove(&id) {
-            stage.drop(army.banner.root);
-            if let Some(marks) = army.marks {
-                marks.clear(&mut stage);
+}
+
+impl Army {
+    /// Takes down all that was put up for it.
+    fn disband(self, stage: &mut Stage) {
+        stage.drop(self.banner.root);
+        if let Some(marks) = self.marks {
+            marks.clear(stage);
+        }
+        if let Some(camp) = self.camp {
+            camp.clear(stage);
+        }
+        for engine in self.engines {
+            stage.drop(engine.entity);
+        }
+        for boat in self.members.iter().filter_map(|member| member.boat) {
+            stage.drop(boat);
+        }
+    }
+
+    /// Puts it out of sight, far from where the camera looks.
+    fn hide(&mut self, stage: &mut Stage) {
+        stage.show(self.banner.root, false);
+        if let Some(marks) = &self.marks {
+            marks.hide(stage);
+        }
+        if let Some(camp) = &mut self.camp {
+            camp.hide(stage);
+        }
+        for engine in &mut self.engines {
+            engine.visible = false;
+            stage.show(engine.entity, false);
+        }
+        for member in &mut self.members {
+            member.visible = false;
+            if let Some(boat) = member.boat {
+                stage.show(boat, false);
             }
-            if let Some(camp) = army.camp {
-                camp.clear(&mut stage);
+        }
+    }
+}
+
+impl Host {
+    /// Takes over where the simulation has the armies now.
+    fn follow(&mut self, world: &World, t: f32, art: &FieldArt, stage: &mut Stage) {
+        self.bridges = crate::scene::spans(world);
+        self.files = Files::of(world);
+        let flat = world.det_flat();
+        let mut gone: Vec<u32> = self.armies.keys().copied().collect();
+        for (row, ally) in flat.chunks_exact(17).zip(world.det_ally_flat()) {
+            let id = row[0] as u32;
+            gone.retain(|&old| old != id);
+            let at = Vec2::new(row[1], row[2]);
+            let army = self.armies.entry(id).or_insert_with(|| Army {
+                ours: ally == 0,
+                at,
+                target: at,
+                heading: 0.0,
+                state: IDLE,
+                units: [0; 6],
+                members: Vec::new(),
+                engines: Vec::new(),
+                progress: HashMap::new(),
+                way: Vec::new(),
+                banner: Banner::raise(stage, art),
+                marks: None,
+                camp: None,
+                layout: None,
+                laid_for: None,
+                clashed: -9.0,
+                in_camp: 0,
+                horses: Vec::new(),
+                away: false,
+            });
+            army.ours = ally == 0;
+            army.target = at;
+            army.state = row[8] as u8;
+            army.heading = row[14];
+            army.way = world
+                .det_path(id)
+                .chunks_exact(3)
+                .skip(1)
+                .map(|leg| [leg[0], leg[1], leg[2]])
+                .collect();
+            let units = [
+                whole(row[3]),
+                whole(row[4]),
+                whole(row[5]),
+                whole(row[6]),
+                whole(row[7]),
+                whole(row[16]),
+            ];
+            if units != army.units {
+                muster(army, id, units, stage);
             }
-            for engine in army.engines {
-                stage.drop(engine.entity);
+            for group in [0, 3, 4] {
+                let Some(track) = self.files.track(id, group) else {
+                    army.progress.remove(&group);
+                    continue;
+                };
+                let next = Progress {
+                    from: track.dispatch,
+                    to: track.dispatch,
+                    gap: track.gap,
+                    points: track.points.len(),
+                    since: t,
+                    lasts: 0.0,
+                };
+                let progress = match army.progress.get(&group) {
+                    Some(old)
+                        if old.to == next.to && old.gap == next.gap && old.points == next.points =>
+                    {
+                        continue;
+                    }
+                    Some(old)
+                        if old.gap == next.gap && old.to < next.to && next.to - old.to < 30.0 =>
+                    {
+                        Progress {
+                            from: old.at(t),
+                            lasts: (t - old.since).clamp(0.12, 3.0),
+                            ..next
+                        }
+                    }
+                    _ => next,
+                };
+                army.progress.insert(group, progress);
             }
-            for boat in army.members.iter().filter_map(|member| member.boat) {
-                stage.drop(boat);
+        }
+        for id in gone {
+            if let Some(army) = self.armies.remove(&id) {
+                army.disband(stage);
             }
         }
     }
@@ -728,18 +795,6 @@ fn advance(
     field.t += dt;
     let t = field.t;
     let origin = field.origin;
-    let bridges = &field.bridges;
-    let ground = |at: Vec2| {
-        let height = drawn_walk_ground(scene.ground(), world, bridges, at);
-        let local = at - origin;
-        Vec3::new(local.x, height, local.y)
-    };
-    let waterline = |at: Vec2| world.walk_water_level(at.x, at.y).max(0.25);
-    let around = Surroundings {
-        world,
-        files: &field.files,
-        t,
-    };
     // Soldiers are only drawn near what the camera looks at (`crowdView` of main.ts).
     let (centre, near) = orbit.map_or((origin, f32::MAX), |orbit| {
         (
@@ -747,364 +802,40 @@ fn advance(
             (orbit.distance() * 1.7 + 50.0).max(90.0),
         )
     });
-    let models = library.as_ref().and_then(|library| gltfs.get(&library.0));
+    let moment = Moment {
+        scene: &scene,
+        forest: forest.as_deref(),
+        models: library.as_ref().and_then(|library| gltfs.get(&library.0)),
+        origin,
+        centre,
+        near,
+        t,
+        dt,
+    };
     let mut yards: Vec<Yard> = Vec::new();
-
-    for (&id, army) in &mut field.armies {
-        let seed = id as f32;
-        let fighting = army.state == FIGHTING;
-        let leader = around.slot(id, army, 0, 0);
-        let parked = army.state == FORMING
-            || (matches!(army.state, IDLE | ARRIVED)
-                && around.files.track(id, 0).is_some_and(|track| track.parked()));
-        army.at = leader
-            .filter(|_| !parked)
-            .map_or(army.target, |spot| spot.at);
-        stage.show(army.banner.root, !fighting);
-        let mut foot = ground(army.at);
-        if leader.is_some_and(|spot| spot.mode == 2) {
-            foot.y = waterline(army.at) + 0.05;
-        }
-        stage.place(army.banner.root, Transform::from_translation(foot));
-        army.banner.wave(&mut stage, t, seed);
-
-        // Who has got there: every kind counts, and the first one starts the camp.
-        let riders_apart = army.progress.contains_key(&3);
-        let engines_apart = army.progress.contains_key(&4);
-        let (mut foot_rank, mut rider_rank) = (0, 0);
-        let ranks: Vec<(u8, usize)> = army
-            .members
-            .iter()
-            .map(|member| {
-                let (group, rank) = if member.kind == 3 && riders_apart {
-                    (3, &mut rider_rank)
-                } else {
-                    (0, &mut foot_rank)
-                };
-                *rank += 1;
-                (group, *rank - 1)
-            })
-            .collect();
-        let engine_rank = |i: usize| {
-            if engines_apart {
-                (4, i)
-            } else {
-                (0, foot_rank + i)
+    field
+        .own
+        .advance(world, colour, &moment, &art, &mut yards, &mut crowd, &mut stage);
+    for (tag, world) in session.other_places() {
+        if let Some((host, art)) = field.others.get_mut(&tag) {
+            for army in host.armies.values_mut() {
+                army.away = army.target.distance(centre) > near + FAR_OFF;
             }
-        };
-        let there: Vec<bool> = ranks
-            .iter()
-            .map(|&(group, rank)| !fighting && around.arrived(id, army, group, rank))
-            .collect();
-        let engines_there: Vec<bool> = (0..army.engines.len())
-            .map(|i| {
-                let (group, rank) = engine_rank(i);
-                !fighting && around.arrived(id, army, group, rank)
-            })
-            .collect();
-        for (member, &there) in army.members.iter_mut().zip(&there) {
-            member.arrived = there;
-        }
-        for (engine, &there) in army.engines.iter_mut().zip(&engines_there) {
-            engine.arrived = there;
-        }
-        let soldiers_there = there.iter().filter(|&&there| there).count();
-        let riders_there = army
-            .members
-            .iter()
-            .filter(|member| member.arrived && member.kind == 3)
-            .count();
-        let arrived = soldiers_there + engines_there.iter().filter(|&&there| there).count();
-        let total = army.members.len() + army.engines.len();
-
-        // The camp, built up as the soldiers get there and struck when the army moves on.
-        if fighting || arrived == 0 {
-            army.layout = None;
-            army.laid_for = None;
-            if let Some(camp) = &mut army.camp {
-                camp.hide(&mut stage);
-            }
-        } else {
-            let (at, yaw) = around.camp_place(id, army);
-            let wanted = LaidFor {
-                at,
-                yaw,
-                size: (army.members.len(), army.units[3].min(6), army.engines.len()),
-            };
-            // The army with the higher number gives way when two camps come up in one place.
-            let clash = t - army.clashed > 0.5
-                && army
-                    .layout
-                    .as_ref()
-                    .is_some_and(|camp| overlaps(camp, &yards));
-            if clash {
-                army.clashed = t;
-            }
-            let settled = army.laid_for.is_some_and(|laid| {
-                laid.size == wanted.size
-                    && laid.at.distance(at) <= 2.0
-                    && wrapped(laid.yaw - yaw).abs() <= 0.7
-            });
-            if clash || !settled {
-                army.layout = choose_site(world, forest.as_deref(), origin, wanted, &yards);
-                army.laid_for = Some(wanted);
-            }
-            if army.layout.is_none()
-                && let Some(camp) = &mut army.camp
-            {
-                camp.hide(&mut stage);
-            }
-        }
-        let share = arrived as f32 / total.max(1) as f32;
-        let up = |count: usize| (count as f32 * share - 1e-6).ceil().max(0.0) as usize;
-        army.in_camp = if army.layout.is_some() {
-            soldiers_there
-        } else {
-            0
-        };
-        army.horses.clear();
-        let mut watch = 0;
-        if let Some(layout) = &army.layout {
-            watch = up(layout.guards).min(layout.guards);
-            let camp = army
-                .camp
-                .get_or_insert_with(|| CampView::new(&mut stage, &art));
-            camp.show(
-                &mut stage,
-                &art,
-                layout,
-                Pitched {
-                    tents: up(layout.tents.len()),
-                    logs: up(layout.stakes.len()),
-                    trough: riders_there > 0,
-                    stores: share >= 0.5,
-                },
-                t,
-                ground,
-            );
-            yards.push((layout.middle, layout.radius));
-            let coats = HORSE_COATS.iter().copied().cycle();
-            army.horses
-                .extend(layout.horses.iter().copied().zip(coats).take(riders_there));
-        }
-
-        // The soldiers.
-        let slots: Vec<Option<Spot>> = ranks
-            .iter()
-            .zip(&there)
-            .map(|(&(group, rank), &there)| {
-                let hidden = fighting || (there && army.layout.is_some());
-                (!hidden)
-                    .then(|| around.slot(id, army, group, rank))
-                    .flatten()
-            })
-            .collect();
-        let mut posted = 0;
-        for (i, (member, slot)) in army.members.iter_mut().zip(slots).enumerate() {
-            // The first foot soldiers there stand watch: they patrol inside the fence. The
-            // others are in their tents; a rider's horse stands at the trough.
-            let post = army
-                .layout
-                .as_ref()
-                .filter(|_| member.arrived && member.kind != 3 && posted < watch)
-                .map(|camp| {
-                    let start = posted as f32 * camp.patrol_length / camp.guards.max(1) as f32;
-                    posted += 1;
-                    camp.patrol_at(t * PATROL_SPEED + start)
-                });
-            member.guard = post.is_some();
-            member.on_post &= member.guard;
-            let mut spot = slot;
-            if let Some(post) = post {
-                let way = post.at - member.at;
-                let distance = way.length();
-                spot = Some(if member.on_post || !member.visible || distance < 0.3 {
-                    member.on_post = true;
-                    Spot {
-                        at: post.at,
-                        mode: 0,
-                        yaw: Some(post.yaw),
-                    }
-                } else {
-                    // on the way to the post they walk there
-                    Spot {
-                        at: member.at + way / distance * distance.min(5.0 * dt),
-                        mode: 0,
-                        yaw: Some(way.x.atan2(way.y)),
-                    }
-                });
-            }
-            let Some(spot) = spot else {
-                member.visible = false;
-                if let Some(boat) = member.boat {
-                    stage.show(boat, false);
-                }
-                continue;
-            };
-            let moved = if member.visible {
-                spot.at.distance(member.at)
-            } else {
-                0.0
-            };
-            member.at = spot.at;
-            member.visible = true;
-            member.afloat = spot.mode == 2;
-            if let Some(yaw) = spot.yaw {
-                member.yaw = yaw;
-            }
-            if dt > 0.0 {
-                member.speed += (moved / dt - member.speed) * (dt * 8.0).min(1.0);
-            }
-            if !member.afloat {
-                member.gait += PI * moved / (0.55 + 0.13 * member.speed);
-            }
-            if member.afloat && member.boat.is_none() {
-                member.boat = Some(launch_boat(&mut stage, &art));
-            }
-            if let Some(boat) = member.boat {
-                stage.show(boat, member.afloat);
-                if member.afloat {
-                    let local = member.at - origin;
-                    let bob = 0.04 + (t * 2.0 + member.at.x).sin() * 0.04;
-                    stage.place(
-                        boat,
-                        Transform::from_xyz(local.x, waterline(member.at) + bob, local.y)
-                            .with_rotation(Quat::from_rotation_y(member.yaw - FRAC_PI_2))
-                            .with_scale(Vec3::splat(0.25)),
-                    );
-                }
-            }
-            if member.at.distance_squared(centre) > near * near {
-                continue;
-            }
-            crowd
-                .people
-                .push(figure(army.state, i, member, colour, t, |at| {
-                    let mut foot = ground(at);
-                    if member.afloat {
-                        foot.y = waterline(at) - 0.21;
-                    }
-                    foot
-                }));
-        }
-        for (place, coat) in &army.horses {
-            if place.at.distance_squared(centre) <= near * near {
-                crowd.people.push(Draw {
-                    at: ground(place.at),
-                    yaw: place.yaw,
-                    pose: Pose::Idle,
-                    phase: t + place.at.x,
-                    look: Look {
-                        mounted: true,
-                        riderless: true,
-                        coat: *coat,
-                        ..default()
-                    },
-                    scale: 1.0,
-                    ..default()
-                });
-            }
-        }
-
-        // The siege engines.
-        let slots: Vec<Option<Spot>> = (0..army.engines.len())
-            .map(|i| {
-                let (group, rank) = engine_rank(i);
-                (!fighting)
-                    .then(|| around.slot(id, army, group, rank))
-                    .flatten()
-            })
-            .collect();
-        for (i, (engine, slot)) in army.engines.iter_mut().zip(slots).enumerate() {
-            let parking = army
-                .layout
-                .as_ref()
-                .filter(|_| engine.arrived)
-                .and_then(|camp| camp.engines.get(i));
-            let spot = slot.map(|slot| match parking {
-                // an engine that has got there drives into its place in the rows outside the gate
-                Some(place) => {
-                    let from = if engine.visible { engine.at } else { slot.at };
-                    let way = place.at - from;
-                    let turn = wrapped(place.yaw - engine.yaw);
-                    Spot {
-                        at: from + way.clamp_length_max(5.0 * dt),
-                        mode: 0,
-                        yaw: Some(engine.yaw + turn.clamp(-3.0 * dt, 3.0 * dt)),
-                    }
-                }
-                None => slot,
-            });
-            stage.show(engine.entity, spot.is_some());
-            let Some(spot) = spot else {
-                engine.visible = false;
-                continue;
-            };
-            let yaw = spot.yaw.unwrap_or(engine.yaw);
-            let ahead = Vec2::new(yaw.sin(), yaw.cos());
-            let afloat = spot.mode == 2;
-            if engine.visible && !afloat && !engine.afloat {
-                engine.rolled += (spot.at - engine.at).dot(ahead);
-                let radius = if engine.ram { 0.43 } else { 0.46 };
-                for &axle in &engine.axles {
-                    stage.turn(axle, Quat::from_rotation_x((engine.rolled / radius) % TAU));
-                }
-            }
-            (engine.at, engine.yaw, engine.afloat, engine.visible) = (spot.at, yaw, afloat, true);
-            let half = SIEGE_LENGTH * 0.5;
-            let (nose, tail) = (
-                ground(spot.at + ahead * half).y,
-                ground(spot.at - ahead * half).y,
-            );
-            let mut at = ground(spot.at);
-            let mut tilt = -(nose - tail).atan2(SIEGE_LENGTH) * 0.8;
-            at.y = at.y.max((nose + tail) * 0.5);
-            if afloat {
-                at.y = waterline(spot.at) + 0.05;
-                tilt = 0.0;
-            }
-            engine.height = at.y;
-            stage.place(
-                engine.entity,
-                Transform::from_translation(at).with_rotation(Quat::from_euler(
-                    EulerRot::YXZ,
-                    yaw,
-                    tilt,
-                    0.0,
-                )),
-            );
-            // The model comes with the asset pack, which may arrive later than the army.
-            let name = if engine.ram { "unit-0-5" } else { "unit-0-4" };
-            if let Some(model) = models.and_then(|models| models.named_scenes.get(name)) {
-                stage.model(engine.entity, model);
-            }
-        }
-
-        // The dotted line to where it is going, and the flag there.
-        let going = army
-            .destination()
-            .filter(|to| army.moving() && to.distance(army.at) > 2.5);
-        if let Some(to) = going {
-            let marks = army
-                .marks
-                .get_or_insert_with(|| Marks::lay(&mut stage, &art));
-            let line: Vec<Vec2> = std::iter::once(army.at)
-                .chain(army.way.iter().map(|leg| Vec2::new(leg[0], leg[1])))
-                .collect();
-            let dots: Vec<Vec3> = dots_along(&line, DOT_GAP, t * 1.6, MAX_DOTS)
-                .into_iter()
-                .map(|at| ground(at) + Vec3::Y * 0.22)
-                .collect();
-            marks.draw(&mut stage, &dots, ground(to), t, seed);
-        } else if let Some(marks) = &army.marks {
-            marks.hide(&mut stage);
+            let colour = session.livery(tag).unwrap_or(0xb03030);
+            art.paint(colour, &mut materials);
+            host.advance(world, colour, &moment, art, &mut yards, &mut crowd, &mut stage);
         }
     }
+    let ground = |at: Vec2| {
+        let height = drawn_walk_ground(scene.ground(), world, &field.own.bridges, at);
+        let local = at - origin;
+        Vec3::new(local.x, height, local.y)
+    };
 
     // A golden ring under every chosen army.
     let chosen: Vec<Vec2> = menu
         .army_selection()
-        .filter_map(|id| field.armies.get(&id))
+        .filter_map(|id| field.own.armies.get(&id))
         .map(|army| army.at)
         .collect();
     while field.rings.len() < chosen.len() {
@@ -1127,6 +858,403 @@ fn advance(
             .base
             .base_color
             .set_alpha(0.65 + (t * 4.0).sin() * 0.25);
+    }
+}
+
+/// The armies of other villages this much farther off than the soldiers near the camera are drawn
+/// not at all.
+const FAR_OFF: f32 = 160.0;
+
+/// What a frame looks like to every army that is moved on in it.
+struct Moment<'a> {
+    scene: &'a WorldScene,
+    forest: Option<&'a Forest>,
+    models: Option<&'a Gltf>,
+    origin: Vec2,
+    centre: Vec2,
+    near: f32,
+    t: f32,
+    dt: f32,
+}
+
+impl Host {
+    /// Moves the armies on and draws them.
+    #[allow(clippy::too_many_arguments)]
+    fn advance(
+        &mut self,
+        world: &World,
+        colour: u32,
+        moment: &Moment,
+        art: &FieldArt,
+        yards: &mut Vec<Yard>,
+        crowd: &mut Crowd,
+        stage: &mut Stage,
+    ) {
+        let Self { armies, files, bridges } = self;
+        let Moment { scene, forest, models, origin, centre, near, t, dt } = moment;
+        let (origin, centre, near, t, dt) = (*origin, *centre, *near, *t, *dt);
+        let ground = |at: Vec2| {
+            let height = drawn_walk_ground(scene.ground(), world, bridges, at);
+            let local = at - origin;
+            Vec3::new(local.x, height, local.y)
+        };
+        let waterline = |at: Vec2| world.walk_water_level(at.x, at.y).max(0.25);
+        let around = Surroundings { world, files, t };
+        for (&id, army) in armies {
+            if army.away {
+                army.at = army.target;
+                army.hide(stage);
+                continue;
+            }
+            let seed = id as f32;
+            let fighting = army.state == FIGHTING;
+            let leader = around.slot(id, army, 0, 0);
+            let parked = army.state == FORMING
+                || (matches!(army.state, IDLE | ARRIVED)
+                    && around.files.track(id, 0).is_some_and(|track| track.parked()));
+            army.at = leader
+                .filter(|_| !parked)
+                .map_or(army.target, |spot| spot.at);
+            stage.show(army.banner.root, !fighting);
+            let mut foot = ground(army.at);
+            if leader.is_some_and(|spot| spot.mode == 2) {
+                foot.y = waterline(army.at) + 0.05;
+            }
+            stage.place(army.banner.root, Transform::from_translation(foot));
+            army.banner.wave(stage, t, seed);
+
+            // Who has got there: every kind counts, and the first one starts the camp.
+            let riders_apart = army.progress.contains_key(&3);
+            let engines_apart = army.progress.contains_key(&4);
+            let (mut foot_rank, mut rider_rank) = (0, 0);
+            let ranks: Vec<(u8, usize)> = army
+                .members
+                .iter()
+                .map(|member| {
+                    let (group, rank) = if member.kind == 3 && riders_apart {
+                        (3, &mut rider_rank)
+                    } else {
+                        (0, &mut foot_rank)
+                    };
+                    *rank += 1;
+                    (group, *rank - 1)
+                })
+                .collect();
+            let engine_rank = |i: usize| {
+                if engines_apart {
+                    (4, i)
+                } else {
+                    (0, foot_rank + i)
+                }
+            };
+            let there: Vec<bool> = ranks
+                .iter()
+                .map(|&(group, rank)| !fighting && around.arrived(id, army, group, rank))
+                .collect();
+            let engines_there: Vec<bool> = (0..army.engines.len())
+                .map(|i| {
+                    let (group, rank) = engine_rank(i);
+                    !fighting && around.arrived(id, army, group, rank)
+                })
+                .collect();
+            for (member, &there) in army.members.iter_mut().zip(&there) {
+                member.arrived = there;
+            }
+            for (engine, &there) in army.engines.iter_mut().zip(&engines_there) {
+                engine.arrived = there;
+            }
+            let soldiers_there = there.iter().filter(|&&there| there).count();
+            let riders_there = army
+                .members
+                .iter()
+                .filter(|member| member.arrived && member.kind == 3)
+                .count();
+            let arrived = soldiers_there + engines_there.iter().filter(|&&there| there).count();
+            let total = army.members.len() + army.engines.len();
+
+            // The camp, built up as the soldiers get there and struck when the army moves on.
+            if fighting || arrived == 0 {
+                army.layout = None;
+                army.laid_for = None;
+                if let Some(camp) = &mut army.camp {
+                    camp.hide(stage);
+                }
+            } else {
+                let (at, yaw) = around.camp_place(id, army);
+                let wanted = LaidFor {
+                    at,
+                    yaw,
+                    size: (army.members.len(), army.units[3].min(6), army.engines.len()),
+                };
+                // The army with the higher number gives way when two camps come up in one place.
+                let clash = t - army.clashed > 0.5
+                    && army
+                        .layout
+                        .as_ref()
+                        .is_some_and(|camp| overlaps(camp, yards));
+                if clash {
+                    army.clashed = t;
+                }
+                let settled = army.laid_for.is_some_and(|laid| {
+                    laid.size == wanted.size
+                        && laid.at.distance(at) <= 2.0
+                        && wrapped(laid.yaw - yaw).abs() <= 0.7
+                });
+                if clash || !settled {
+                    army.layout = choose_site(world, *forest, origin, wanted, yards);
+                    army.laid_for = Some(wanted);
+                }
+                if army.layout.is_none()
+                    && let Some(camp) = &mut army.camp
+                {
+                    camp.hide(stage);
+                }
+            }
+            let share = arrived as f32 / total.max(1) as f32;
+            let up = |count: usize| (count as f32 * share - 1e-6).ceil().max(0.0) as usize;
+            army.in_camp = if army.layout.is_some() {
+                soldiers_there
+            } else {
+                0
+            };
+            army.horses.clear();
+            let mut watch = 0;
+            if let Some(layout) = &army.layout {
+                watch = up(layout.guards).min(layout.guards);
+                let camp = army
+                    .camp
+                    .get_or_insert_with(|| CampView::new(stage, art));
+                camp.show(
+                    stage,
+                    art,
+                    layout,
+                    Pitched {
+                        tents: up(layout.tents.len()),
+                        logs: up(layout.stakes.len()),
+                        trough: riders_there > 0,
+                        stores: share >= 0.5,
+                    },
+                    t,
+                    ground,
+                );
+                yards.push((layout.middle, layout.radius));
+                let coats = HORSE_COATS.iter().copied().cycle();
+                army.horses
+                    .extend(layout.horses.iter().copied().zip(coats).take(riders_there));
+            }
+
+            // The soldiers.
+            let slots: Vec<Option<Spot>> = ranks
+                .iter()
+                .zip(&there)
+                .map(|(&(group, rank), &there)| {
+                    let hidden = fighting || (there && army.layout.is_some());
+                    (!hidden)
+                        .then(|| around.slot(id, army, group, rank))
+                        .flatten()
+                })
+                .collect();
+            let mut posted = 0;
+            for (i, (member, slot)) in army.members.iter_mut().zip(slots).enumerate() {
+                // The first foot soldiers there stand watch: they patrol inside the fence. The
+                // others are in their tents; a rider's horse stands at the trough.
+                let post = army
+                    .layout
+                    .as_ref()
+                    .filter(|_| member.arrived && member.kind != 3 && posted < watch)
+                    .map(|camp| {
+                        let start = posted as f32 * camp.patrol_length / camp.guards.max(1) as f32;
+                        posted += 1;
+                        camp.patrol_at(t * PATROL_SPEED + start)
+                    });
+                member.guard = post.is_some();
+                member.on_post &= member.guard;
+                let mut spot = slot;
+                if let Some(post) = post {
+                    let way = post.at - member.at;
+                    let distance = way.length();
+                    spot = Some(if member.on_post || !member.visible || distance < 0.3 {
+                        member.on_post = true;
+                        Spot {
+                            at: post.at,
+                            mode: 0,
+                            yaw: Some(post.yaw),
+                        }
+                    } else {
+                        // on the way to the post they walk there
+                        Spot {
+                            at: member.at + way / distance * distance.min(5.0 * dt),
+                            mode: 0,
+                            yaw: Some(way.x.atan2(way.y)),
+                        }
+                    });
+                }
+                let Some(spot) = spot else {
+                    member.visible = false;
+                    if let Some(boat) = member.boat {
+                        stage.show(boat, false);
+                    }
+                    continue;
+                };
+                let moved = if member.visible {
+                    spot.at.distance(member.at)
+                } else {
+                    0.0
+                };
+                member.at = spot.at;
+                member.visible = true;
+                member.afloat = spot.mode == 2;
+                if let Some(yaw) = spot.yaw {
+                    member.yaw = yaw;
+                }
+                if dt > 0.0 {
+                    member.speed += (moved / dt - member.speed) * (dt * 8.0).min(1.0);
+                }
+                if !member.afloat {
+                    member.gait += PI * moved / (0.55 + 0.13 * member.speed);
+                }
+                if member.afloat && member.boat.is_none() {
+                    member.boat = Some(launch_boat(stage, art));
+                }
+                if let Some(boat) = member.boat {
+                    stage.show(boat, member.afloat);
+                    if member.afloat {
+                        let local = member.at - origin;
+                        let bob = 0.04 + (t * 2.0 + member.at.x).sin() * 0.04;
+                        stage.place(
+                            boat,
+                            Transform::from_xyz(local.x, waterline(member.at) + bob, local.y)
+                                .with_rotation(Quat::from_rotation_y(member.yaw - FRAC_PI_2))
+                                .with_scale(Vec3::splat(0.25)),
+                        );
+                    }
+                }
+                if member.at.distance_squared(centre) > near * near {
+                    continue;
+                }
+                crowd
+                    .people
+                    .push(figure(army.state, i, member, colour, t, |at| {
+                        let mut foot = ground(at);
+                        if member.afloat {
+                            foot.y = waterline(at) - 0.21;
+                        }
+                        foot
+                    }));
+            }
+            for (place, coat) in &army.horses {
+                if place.at.distance_squared(centre) <= near * near {
+                    crowd.people.push(Draw {
+                        at: ground(place.at),
+                        yaw: place.yaw,
+                        pose: Pose::Idle,
+                        phase: t + place.at.x,
+                        look: Look {
+                            mounted: true,
+                            riderless: true,
+                            coat: *coat,
+                            ..default()
+                        },
+                        scale: 1.0,
+                        ..default()
+                    });
+                }
+            }
+
+            // The siege engines.
+            let slots: Vec<Option<Spot>> = (0..army.engines.len())
+                .map(|i| {
+                    let (group, rank) = engine_rank(i);
+                    (!fighting)
+                        .then(|| around.slot(id, army, group, rank))
+                        .flatten()
+                })
+                .collect();
+            for (i, (engine, slot)) in army.engines.iter_mut().zip(slots).enumerate() {
+                let parking = army
+                    .layout
+                    .as_ref()
+                    .filter(|_| engine.arrived)
+                    .and_then(|camp| camp.engines.get(i));
+                let spot = slot.map(|slot| match parking {
+                    // an engine that has got there drives into its place in the rows outside the gate
+                    Some(place) => {
+                        let from = if engine.visible { engine.at } else { slot.at };
+                        let way = place.at - from;
+                        let turn = wrapped(place.yaw - engine.yaw);
+                        Spot {
+                            at: from + way.clamp_length_max(5.0 * dt),
+                            mode: 0,
+                            yaw: Some(engine.yaw + turn.clamp(-3.0 * dt, 3.0 * dt)),
+                        }
+                    }
+                    None => slot,
+                });
+                stage.show(engine.entity, spot.is_some());
+                let Some(spot) = spot else {
+                    engine.visible = false;
+                    continue;
+                };
+                let yaw = spot.yaw.unwrap_or(engine.yaw);
+                let ahead = Vec2::new(yaw.sin(), yaw.cos());
+                let afloat = spot.mode == 2;
+                if engine.visible && !afloat && !engine.afloat {
+                    engine.rolled += (spot.at - engine.at).dot(ahead);
+                    let radius = if engine.ram { 0.43 } else { 0.46 };
+                    for &axle in &engine.axles {
+                        stage.turn(axle, Quat::from_rotation_x((engine.rolled / radius) % TAU));
+                    }
+                }
+                (engine.at, engine.yaw, engine.afloat, engine.visible) = (spot.at, yaw, afloat, true);
+                let half = SIEGE_LENGTH * 0.5;
+                let (nose, tail) = (
+                    ground(spot.at + ahead * half).y,
+                    ground(spot.at - ahead * half).y,
+                );
+                let mut at = ground(spot.at);
+                let mut tilt = -(nose - tail).atan2(SIEGE_LENGTH) * 0.8;
+                at.y = at.y.max((nose + tail) * 0.5);
+                if afloat {
+                    at.y = waterline(spot.at) + 0.05;
+                    tilt = 0.0;
+                }
+                engine.height = at.y;
+                stage.place(
+                    engine.entity,
+                    Transform::from_translation(at).with_rotation(Quat::from_euler(
+                        EulerRot::YXZ,
+                        yaw,
+                        tilt,
+                        0.0,
+                    )),
+                );
+                // The model comes with the asset pack, which may arrive later than the army.
+                let name = if engine.ram { "unit-0-5" } else { "unit-0-4" };
+                if let Some(model) = models.and_then(|models| models.named_scenes.get(name)) {
+                    stage.model(engine.entity, model);
+                }
+            }
+
+            // The dotted line to where it is going, and the flag there.
+            let going = army
+                .destination()
+                .filter(|to| army.moving() && to.distance(army.at) > 2.5);
+            if let Some(to) = going {
+                let marks = army
+                    .marks
+                    .get_or_insert_with(|| Marks::lay(stage, art));
+                let line: Vec<Vec2> = std::iter::once(army.at)
+                    .chain(army.way.iter().map(|leg| Vec2::new(leg[0], leg[1])))
+                    .collect();
+                let dots: Vec<Vec3> = dots_along(&line, DOT_GAP, t * 1.6, MAX_DOTS)
+                    .into_iter()
+                    .map(|at| ground(at) + Vec3::Y * 0.22)
+                    .collect();
+                marks.draw(stage, &dots, ground(to), t, seed);
+            } else if let Some(marks) = &army.marks {
+                marks.hide(stage);
+            }
+        }
     }
 }
 
@@ -1190,10 +1318,11 @@ fn find_axles(
     children: Query<&Children>,
     parts: Query<(&Aabb, &ChildOf), With<Mesh3d>>,
 ) {
-    let waiting = field
-        .bypass_change_detection()
-        .armies
-        .values_mut()
+    let field = field.bypass_change_detection();
+    let others = field.others.values_mut().map(|(host, _)| host);
+    let waiting = std::iter::once(&mut field.own)
+        .chain(others)
+        .flat_map(|host| host.armies.values_mut())
         .flat_map(|army| &mut army.engines)
         .filter(|engine| engine.axles.is_empty());
     for engine in waiting {
@@ -1231,7 +1360,7 @@ fn route(
     let chosen = menu
         .army_selection()
         .next()
-        .and_then(|id| field.armies.get(&id));
+        .and_then(|id| field.own.armies.get(&id));
     let wanted = chosen
         .and_then(|army| {
             field.preview.clone().or_else(|| {
@@ -1316,17 +1445,23 @@ fn enters(ray: Ray3d, [low, high]: [Vec3; 2], at: Vec3, yaw: f32) -> Option<f32>
     (near <= far).then_some(near)
 }
 
-impl FieldView {
+impl Host {
     /// The army under a ray (in scene coordinates): its banner, soldiers, engines and camp.
-    pub(crate) fn pick(&self, world: &World, scene: &WorldScene, ray: Ray3d) -> Option<Hit> {
+    fn pick(
+        &self,
+        world: &World,
+        scene: &WorldScene,
+        ray: Ray3d,
+        (origin, t): (Vec2, f32),
+    ) -> Option<Hit> {
         let ground = |at: Vec2| {
             let height = drawn_walk_ground(scene.ground(), world, &self.bridges, at);
-            let local = at - self.origin;
+            let local = at - origin;
             Vec3::new(local.x, height, local.y)
         };
         let mut best: Option<Hit> = None;
         for (&army, view) in &self.armies {
-            if view.state == FIGHTING {
+            if view.state == FIGHTING || view.away {
                 continue;
             }
             let mut test = |shape, at: Vec3, yaw: f32, part| {
@@ -1342,7 +1477,7 @@ impl FieldView {
             };
             let foot = ground(view.at);
             test(bounds::POLE, foot, 0.0, Part::Banner);
-            let sway = Banner::sway(self.t, army as f32);
+            let sway = Banner::sway(t, army as f32);
             test(bounds::FLAG, foot + CLOTH_AT, sway, Part::Banner);
             for member in view.members.iter().filter(|member| member.visible) {
                 let shape = if member.kind == 3 {
@@ -1353,7 +1488,7 @@ impl FieldView {
                 test(shape, ground(member.at), member.yaw, Part::Troops);
             }
             for engine in view.engines.iter().filter(|engine| engine.visible) {
-                let local = engine.at - self.origin;
+                let local = engine.at - origin;
                 let at = Vec3::new(local.x, engine.height, local.y);
                 test(bounds::ENGINE, at, engine.yaw, Part::Engine);
             }
@@ -1373,26 +1508,63 @@ impl FieldView {
         }
         best
     }
+}
+
+impl FieldView {
+    /// The army of ours (or of an ally with us) under a ray.
+    pub(crate) fn pick(&self, world: &World, scene: &WorldScene, ray: Ray3d) -> Option<Hit> {
+        self.own.pick(world, scene, ray, (self.origin, self.t))
+    }
+
+    /// The army of another village under a ray: whose it is.
+    pub(crate) fn pick_foreign(
+        &self,
+        session: &Session,
+        scene: &WorldScene,
+        ray: Ray3d,
+    ) -> Option<(i32, Hit)> {
+        session
+            .other_places()
+            .into_iter()
+            .filter_map(|(tag, world)| {
+                let (host, _) = self.others.get(&tag)?;
+                Some((tag, host.pick(world, scene, ray, (self.origin, self.t))?))
+            })
+            .min_by(|a, b| a.1.distance.total_cmp(&b.1.distance))
+    }
+
+    /// What is seen of another village's army: "35 spearmen, 9 rams · on the march".
+    pub(crate) fn foreign_words(&self, tag: i32, army: u32) -> Option<String> {
+        let army = self.others.get(&tag)?.0.armies.get(&army)?;
+        let doing = if army.moving() {
+            "on the march"
+        } else if army.layout.is_some() {
+            "in camp"
+        } else {
+            "standing ready"
+        };
+        Some(format!("{} · {doing}", counted(army.units, 0..6)))
+    }
 
     /// Where every army of ours is drawn (map coordinates).
     pub(crate) fn ours(&self) -> impl Iterator<Item = (u32, Vec2)> + '_ {
-        self.armies
+        self.own.armies
             .iter()
             .filter(|(_, army)| army.ours)
             .map(|(&id, army)| (id, army.at))
     }
 
     pub(crate) fn is_ours(&self, army: u32) -> bool {
-        self.armies.get(&army).is_some_and(|army| army.ours)
+        self.own.armies.get(&army).is_some_and(|army| army.ours)
     }
 
     /// The kinds of soldiers and engines in an army, for the march planner.
     pub(crate) fn units(&self, army: u32) -> Option<[usize; 6]> {
-        self.armies.get(&army).map(|army| army.units)
+        self.own.armies.get(&army).map(|army| army.units)
     }
 
     pub(crate) fn position(&self, army: u32) -> Option<Vec2> {
-        self.armies.get(&army).map(|army| army.at)
+        self.own.armies.get(&army).map(|army| army.at)
     }
 
     /// "12 soldiers", for the note beside the pointer.
@@ -1403,28 +1575,31 @@ impl FieldView {
     /// What a camp tells the player: how many troops are in it (of the whole army while some
     /// are still on the road), what kinds, and the engines beside it.
     pub(crate) fn camp_text(&self, army: u32) -> Option<String> {
-        let army = self.armies.get(&army)?;
+        let army = self.own.armies.get(&army)?;
         army.layout.as_ref()?;
         Some(camp_text(army.in_camp, army.units))
     }
 }
 
-fn camp_text(here: usize, units: [usize; 6]) -> String {
-    const NAMES: [&str; 6] = [
-        "spearmen",
-        "archers",
-        "swordsmen",
-        "knights",
-        "catapults",
-        "rams",
+/// "8 spearmen, 1 archer": how many there are of each of these kinds.
+fn counted(units: [usize; 6], kinds: std::ops::Range<usize>) -> String {
+    const NAMES: [[&str; 2]; 6] = [
+        ["spearman", "spearmen"],
+        ["archer", "archers"],
+        ["swordsman", "swordsmen"],
+        ["knight", "knights"],
+        ["catapult", "catapults"],
+        ["ram", "rams"],
     ];
-    let list = |kinds: std::ops::Range<usize>| {
-        kinds
-            .filter(|&kind| units[kind] > 0)
-            .map(|kind| format!("{} {}", units[kind], NAMES[kind]))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    kinds
+        .filter(|&kind| units[kind] > 0)
+        .map(|kind| format!("{} {}", units[kind], NAMES[kind][usize::from(units[kind] != 1)]))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn camp_text(here: usize, units: [usize; 6]) -> String {
+    let list = |kinds| counted(units, kinds);
     let of: usize = units[..4].iter().sum();
     let mut text = if here >= of {
         format!("{of} troops in camp")
@@ -1488,7 +1663,7 @@ mod tests {
     fn a_camp_says_who_is_in_it() {
         assert_eq!(
             camp_text(12, [8, 4, 0, 0, 1, 0]),
-            "12 troops in camp · 8 spearmen, 4 archers · 1 catapults parked outside"
+            "12 troops in camp · 8 spearmen, 4 archers · 1 catapult parked outside"
         );
         assert!(camp_text(3, [8, 4, 0, 0, 0, 0]).starts_with("3 of 12 troops in camp (the rest"));
     }

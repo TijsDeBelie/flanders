@@ -9,8 +9,8 @@ use crate::{
 };
 
 const HALL: u8 = 15;
-/// The player, two neighbours and the royal city.
-const TITLES: usize = 4;
+/// The player, the neighbours (nine at most, in a room) and the royal city.
+const TITLES: usize = 11;
 /// How often the halls are looked up, in seconds.
 const LOOK: f64 = 0.5;
 
@@ -96,7 +96,16 @@ fn titles(session: &Session, prefs: &Prefs) -> Vec<Title> {
         session
             .rivals()
             .iter()
-            .filter_map(|rival| title(&rival.world, rival.name.to_string())),
+            .filter_map(|rival| {
+                let name = if rival.is_ruin() {
+                    format!("Ruins of {}", rival.name)
+                } else if rival.is_away() {
+                    format!("{} (away)", rival.name)
+                } else {
+                    rival.name.to_string()
+                };
+                title(&rival.world, name)
+            }),
     );
     titles.extend(
         session

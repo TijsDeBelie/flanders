@@ -12,6 +12,19 @@ pub(crate) struct Moment {
     pub happiness: u32,
 }
 
+impl Moment {
+    pub(crate) fn of(world: &game_core::World) -> Self {
+        let tick = world.tick();
+        Self {
+            battle: world.battle_active(),
+            night: crate::atmosphere::sun_at(crate::atmosphere::day_phase(tick, 0.0)).night,
+            rain: crate::atmosphere::rain(tick),
+            snow: crate::atmosphere::snow(tick),
+            happiness: world.happiness(),
+        }
+    }
+}
+
 const BATTLE: &[&str] = &[
     "Get inside! They are at the gates!",
     "Is the wall holding? Tell me the wall is holding.",

@@ -526,15 +526,23 @@ enum Act {
     Clear,
 }
 
-const BUTTONS: [(Act, &str); 8] = [
-    (Act::Hold, "Hold (L)"),
-    (Act::Attack, "Attack"),
-    (Act::FallBack, "Fall back"),
-    (Act::HoldFire, "Hold fire (O)"),
-    (Act::Double, "Double rank (U)"),
-    (Act::Aggressive, "Aggressive"),
-    (Act::Defensive, "Defensive"),
-    (Act::Clear, "Clear"),
+const BUTTONS: [(Act, &str, &str); 8] = [
+    (Act::Hold, "Hold (L)", "Stop and hold the line where they stand"),
+    (
+        Act::Attack,
+        "Attack",
+        "Pick a point or an enemy company: they march there formed up and fall on whoever is near",
+    ),
+    (
+        Act::FallBack,
+        "Fall back",
+        "Pick a point: they withdraw to it facing the enemy, without stopping to fight",
+    ),
+    (Act::HoldFire, "Hold fire (O)", "Archers do not shoot until the enemy is upon them"),
+    (Act::Double, "Double rank (U)", "Stand twice as deep on half the front"),
+    (Act::Aggressive, "Aggressive", "Fight harder: 15% more damage, but they take 10% more"),
+    (Act::Defensive, "Defensive", "Fight tighter: 10% less damage, but they take 15% less"),
+    (Act::Clear, "Clear", "Give the selected companies back to their troop group's orders"),
 ];
 /// Quick selection by kind (None: every company of ours).
 const PICKS: [(Option<u8>, &str); 5] = [
@@ -557,6 +565,9 @@ pub(crate) enum CoButton {
 pub(crate) struct Bar;
 #[derive(Component)]
 struct BarText;
+/// What to do with the companies that are selected.
+#[derive(Component)]
+struct Hint;
 #[derive(Component)]
 struct Plate(usize);
 #[derive(Component)]
@@ -604,12 +615,12 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
                 // `raid_alert::make_room` sets the left edge and the width.
                 bottom: Val::Px(14.0),
                 left: Val::Px(216.0),
-                width: Val::Px(660.0),
-                padding: UiRect::all(Val::Px(8.0)),
+                max_width: Val::Px(660.0),
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::all(Val::Px(4.0)),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
+                row_gap: Val::Px(5.0),
                 display: Display::None,
                 ..default()
             },
@@ -635,8 +646,25 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
                     TextColor(Color::srgb_u8(186, 168, 136)),
                 ));
                 for (i, (_, label)) in PICKS.iter().enumerate() {
-                    bar_button(row, label, CoButton::Pick(i as u8));
+                    let whom = match i {
+                        0 => "Select every company of yours".to_string(),
+                        _ => format!("Select your {}", label.to_lowercase()),
+                    };
+                    bar_button(row, label, &whom, CoButton::Pick(i as u8));
                 }
+                crate::battle_controls::order_button(
+                    row,
+                    crate::battle_controls::OrderButton::Lay,
+                    "Orders",
+                    "Orders for all your infantry, archers, knights or siege at once (F2 to F9)",
+                );
+                row.spawn((
+                    Hint,
+                    Text::new("Right-click: march · right-drag: form a line"),
+                    TextFont::from_font_size(12.5),
+                    TextColor(Color::srgb_u8(186, 168, 136)),
+                    Node { display: Display::None, ..default() },
+                ));
             });
             bar.spawn(Node {
                 flex_wrap: FlexWrap::Wrap,
@@ -645,8 +673,8 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
                 ..default()
             })
             .with_children(|row| {
-                for (i, (_, label)) in BUTTONS.iter().enumerate() {
-                    bar_button(row, label, CoButton::Act(i as u8));
+                for (i, (_, label, note)) in BUTTONS.iter().enumerate() {
+                    bar_button(row, label, note, CoButton::Act(i as u8));
                 }
             });
         });
@@ -717,9 +745,10 @@ fn layout(mut commands: Commands, session: Option<NonSend<Session>>) {
     }
 }
 
-fn bar_button(parent: &mut ChildSpawnerCommands, label: &str, action: CoButton) {
+fn bar_button(parent: &mut ChildSpawnerCommands, label: &str, note: &str, action: CoButton) {
     parent.spawn((
         action,
+        crate::tooltip::Tip::new(note),
         Interaction::None,
         FocusPolicy::Block,
         crate::audio::ClickSound,
@@ -970,10 +999,11 @@ fn draw_bar(
     control: Res<CompanyControl>,
     help: Res<HelpState>,
     bar: Option<Single<&mut Node, With<Bar>>>,
-    mut text: Query<&mut Text, With<BarText>>,
+    mut text: Query<(&mut Text, &mut Node), (With<BarText>, Without<Bar>)>,
+    mut hint: Query<&mut Node, (With<Hint>, Without<Bar>, Without<BarText>)>,
     mut buttons: Query<
         (&CoButton, &Interaction, &mut Node, &mut BackgroundColor),
-        (Without<Bar>, Without<Plate>),
+        (Without<Bar>, Without<Plate>, Without<BarText>, Without<Hint>),
     >,
 ) {
     let (Some(session), Some(mut bar)) = (session, bar) else {
@@ -994,14 +1024,18 @@ fn draw_bar(
             Some(FALL_BACK) => " · click where to fall back to",
             _ => "",
         };
-    let line = if line.is_empty() {
-        "Click a soldier or a plate, or pick a kind: then right-click to march, right-drag to form a line.".to_string()
-    } else {
-        line
-    };
-    for mut t in &mut text {
+    let when = |shown: bool| if shown { Display::Flex } else { Display::None };
+    for (mut t, mut node) in &mut text {
+        if node.display != when(!line.is_empty()) {
+            node.display = when(!line.is_empty());
+        }
         if t.0 != line {
             t.0 = line.clone();
+        }
+    }
+    for mut node in &mut hint {
+        if node.display != when(!sel.is_empty()) {
+            node.display = when(!sel.is_empty());
         }
     }
     let all = |f: &dyn Fn(&Company) -> bool| !sel.is_empty() && sel.iter().all(f);

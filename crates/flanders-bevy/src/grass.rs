@@ -40,6 +40,8 @@ impl Mask {
 #[derive(Default)]
 pub(crate) struct Clearance {
     cells: BTreeMap<(i32, i32), Vec<Mask>>,
+    /// Forest left standing inside land that was cleared as a whole: [x, z, radius].
+    groves: Vec<[f32; 3]>,
 }
 
 impl Clearance {
@@ -110,6 +112,7 @@ impl Clearance {
     }
 
     fn add_felled(&mut self, world: &World) {
+        self.groves.extend(world.groves_flat().as_chunks::<3>().0);
         for clearings in [world.felled_flat(), world.scorch_flat()] {
             for disc in clearings.chunks_exact(3) {
                 let centre = Vec2::new(disc[0], disc[1]);
@@ -152,9 +155,23 @@ impl Clearance {
     }
 
     pub(crate) fn blocked(&self, point: Vec2) -> bool {
-        self.cells
-            .get(&cell(point))
-            .is_some_and(|masks| masks.iter().any(|mask| mask.covers(point)))
+        // A forest cleared as a whole keeps the groves that were left standing in it (trees.ts
+        // `clipped`); a house, a road or a felled tree is clear in a grove too.
+        const WHOLE: f32 = 30.0;
+        let mut cleared = false;
+        for mask in self.cells.get(&cell(point)).into_iter().flatten() {
+            if mask.covers(point) {
+                if mask.radius < WHOLE {
+                    return true;
+                }
+                cleared = true;
+            }
+        }
+        cleared
+            && !self
+                .groves
+                .iter()
+                .any(|[x, z, radius]| point.distance(Vec2::new(*x, *z)) < *radius)
     }
 }
 
@@ -206,16 +223,18 @@ impl Plugin for GrassPlugin {
 }
 
 #[derive(Default)]
-struct GrassPatch {
+pub(crate) struct GrassPatch {
     focus: Option<Vec2>,
     quality: Option<crate::graphics::Quality>,
     entity: Option<Entity>,
     live_clearance: Option<Clearance>,
     landscape: Option<(u32, u32, u32)>,
     gallery: Option<(Vec2, Vec2)>,
+    /// The painted ground it grows on, and whether the flowers are out.
+    season: Option<(u32, bool)>,
 }
 
-fn draw_grass(
+pub(crate) fn draw_grass(
     mut commands: Commands,
     graphics: Res<Graphics>,
     quality: Res<crate::graphics::Quality>,
@@ -228,9 +247,10 @@ fn draw_grass(
     mut materials: ResMut<Assets<GrassMaterial>>,
     motion: Res<atmosphere::SceneMotion>,
     trails: Res<GrassTrails>,
-    (gallery, others): (
+    (gallery, others, paint): (
         Option<Res<crate::landmarks::LandmarkShot>>,
         Res<crate::scene::lands::OtherClearings>,
+        Res<crate::paint_map::PaintMap>,
     ),
 ) {
     if graphics.software {
@@ -258,7 +278,14 @@ fn draw_grass(
         let world = session.world();
         (world.terrain_version(), world.building_count(), others.version)
     });
+    // Flowers from spring until the leaves turn.
+    let blooming = session.as_ref().is_none_or(|session| {
+        let tick = session.world().tick();
+        atmosphere::autumn(tick) < 0.35 && atmosphere::snow(tick) <= 0.0
+    });
+    let season = Some((paint.grown, blooming));
     if !scene.is_changed()
+        && patch.season == season
         && patch.quality == Some(quality)
         && landscape == patch.landscape
         && gallery == patch.gallery
@@ -277,11 +304,12 @@ fn draw_grass(
     patch.focus = Some(focus);
     patch.quality = Some(quality);
     patch.gallery = gallery;
+    patch.season = season;
     let masks = patch
         .live_clearance
         .as_ref()
         .unwrap_or_else(|| scene.clearance());
-    let mesh = grass_mesh(&scene, focus, (masks, &others), quality, gallery);
+    let mesh = grass_mesh(&scene, focus, (masks, &others), quality, gallery, (&paint, blooming));
     if mesh.count_vertices() == 0 {
         if let Some(entity) = patch.entity.take() {
             commands.entity(entity).despawn();
@@ -311,6 +339,7 @@ fn grass_mesh(
     (masks, others): (&Clearance, &crate::scene::lands::OtherClearings),
     quality: crate::graphics::Quality,
     gallery: Option<(Vec2, Vec2)>,
+    (paint, blooming): (&crate::paint_map::PaintMap, bool),
 ) -> Mesh {
     let (radius, max_tufts, cell_size) = quality.grass_budget();
     let ground = scene.ground();
@@ -343,14 +372,28 @@ fn grass_mesh(
                 * (point.y * 0.08 - point.x * 0.03).cos()
                 * 0.5
                 + 0.5;
-            let density =
-                (0.12 + drift * 0.5) * (1.0 - 0.88 * atmosphere::smooth(42.0, 64.0, distance));
+            // Painted meadow grows thicker than the open ground, and nothing on painted earth.
+            let kind = paint.kind_at(point);
+            let (thick, height_of) = match kind {
+                1 | 6 => (0.7, 0.95),
+                2 => (0.85, 1.25),
+                7 => (0.25, 0.55),
+                kind if crate::paint_map::is_bare(kind) => continue,
+                _ => (0.12 + drift * 0.5, 0.55 + drift * 0.45),
+            };
+            let density = thick * (1.0 - 0.88 * atmosphere::smooth(42.0, 64.0, distance));
             if random(3) > density {
                 continue;
             }
             let local = point - origin;
-            let Some((height, ground_color)) = ground.grass_sample(local) else {
+            let Some((height, ground_color)) = ground.grass_sample(local, kind > 0) else {
                 continue;
+            };
+            let ground_color = match crate::paint_map::colour(kind).map(|painted| painted.to_linear().to_vec3()) {
+                // a dry meadow is straw, not the yellow of its ground
+                Some(painted) if kind == 2 => painted.lerp(STRAW, 0.35),
+                Some(painted) => painted,
+                None => ground_color,
             };
             if masks.blocked(point)
                 || others.bars_grass(point)
@@ -361,25 +404,49 @@ fn grass_mesh(
                 continue;
             }
             let fade = 1.0 - ((distance - radius * 0.75) / (radius * 0.25)).max(0.0);
-            let tall = (0.55 + drift * 0.45) * (0.7 + random(4) * 0.6) * fade;
+            let tall = height_of * (0.7 + random(4) * 0.6) * fade;
             let wide = 0.8 + random(6) * 0.7;
             let angle = random(5) * std::f32::consts::TAU;
             let rotation = Quat::from_rotation_y(angle);
             let root = Vec3::new(local.x, height - 0.05, local.y);
             let grey = ground_color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
             let color = ground_color.lerp(Vec3::splat(grey), 0.18) * (0.9 + random(7) * 0.16);
-            tufts.push((distance, point, root, rotation, color, wide, tall, angle));
+            // Here and there a tuft with flowers; close together in a painted flower meadow.
+            let share = match kind {
+                6 => 0.62,
+                2 => 0.12,
+                7 => 0.0,
+                _ => 0.085 * atmosphere::smooth(0.35, 0.7, drift),
+            };
+            let bloom = (blooming && distance < BLOOM_REACH && random(8) < share)
+                .then(|| BLOOMS[(random(9) * BLOOMS.len() as f32) as usize % BLOOMS.len()]);
+            tufts.push((distance, point, root, rotation, color, wide, tall, angle, bloom));
         }
     }
     if tufts.len() > max_tufts {
         tufts.select_nth_unstable_by(max_tufts, |a, b| a.0.total_cmp(&b.0));
         tufts.truncate(max_tufts);
     }
-    for (_, point, root, rotation, color, wide, tall, angle) in tufts {
+    let heads = flower_heads();
+    for (_, point, root, rotation, color, wide, tall, angle, bloom) in tufts {
         for (position, shade) in &blades {
             let part = *position * Vec3::new(wide, tall, wide);
             positions.push((root + rotation * part).to_array());
             colors.push((color * *shade).extend(wide).to_array());
+            anchors.push(point.to_array());
+            wind.push([position.y, angle]);
+        }
+        let Some(petals) = bloom else { continue };
+        for (position, part) in &heads {
+            // The flowers keep their size, whatever the grass round them does.
+            let at = *position * Vec3::new(wide, 0.55 + tall * 0.45, wide);
+            positions.push((root + rotation * at).to_array());
+            let shade = match part {
+                Head::Stem => color * 0.7,
+                Head::Heart => Vec3::new(0.76, 0.48, 0.05),
+                Head::Petal(light) => petals * *light,
+            };
+            colors.push(shade.extend(wide).to_array());
             anchors.push(point.to_array());
             wind.push([position.y, angle]);
         }
@@ -394,6 +461,56 @@ fn grass_mesh(
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, anchors)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, wind)
+}
+
+/// The straw that dry meadow grass leans to.
+const STRAW: Vec3 = Vec3::new(0.60, 0.47, 0.17);
+/// How far from the view's middle single flowers are drawn; the ground shows them further off.
+const BLOOM_REACH: f32 = 90.0;
+/// Daisies, buttercups, clover and poppies (linear colours), the common ones more than once.
+const BLOOMS: [Vec3; 6] = [
+    Vec3::new(0.86, 0.84, 0.74),
+    Vec3::new(0.86, 0.84, 0.74),
+    Vec3::new(0.88, 0.60, 0.04),
+    Vec3::new(0.88, 0.60, 0.04),
+    Vec3::new(0.66, 0.24, 0.42),
+    Vec3::new(0.62, 0.05, 0.03),
+];
+
+#[derive(Clone, Copy)]
+enum Head {
+    Stem,
+    Heart,
+    Petal(f32),
+}
+
+/// Three flowers on their stems: shallow cups of six petals round a yellow heart.
+fn flower_heads() -> Vec<(Vec3, Head)> {
+    const PETALS: usize = 6;
+    let mut parts = Vec::with_capacity(3 * (3 + PETALS * 3));
+    for (turn, away, height, size) in [(0.4, 0.13, 1.02, 0.085), (2.6, 0.24, 0.84, 0.075), (4.5, 0.2, 0.93, 0.07)] {
+        let out = Vec3::new(f32::cos(turn), 0.0, f32::sin(turn));
+        let side = out.cross(Vec3::Y);
+        let top = out * away + Vec3::Y * height;
+        let foot = out * away * 0.4;
+        parts.extend([foot - side * 0.012, foot + side * 0.012, top].map(|at| (at, Head::Stem)));
+        // The cup leans out, so it shows from above and from the side.
+        let up = (Vec3::Y + out * 0.55).normalize();
+        let across = up.cross(side).normalize();
+        let rim = |step: usize| {
+            let angle = step as f32 / PETALS as f32 * std::f32::consts::TAU;
+            top + (side * angle.cos() + across * angle.sin()) * size + up * size * 0.3
+        };
+        for petal in 0..PETALS {
+            let light = if petal % 2 == 0 { 1.0 } else { 0.84 };
+            parts.extend([
+                (top, Head::Heart),
+                (rim(petal), Head::Petal(light)),
+                (rim(petal + 1), Head::Petal(light)),
+            ]);
+        }
+    }
+    parts
 }
 
 fn hash(x: i32, z: i32, salt: i32) -> f32 {

@@ -1,6 +1,7 @@
 // A window of its own and no command window beside it; see desktop.rs for where the game prints to.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod achievements;
 mod asset_pack;
 mod atmosphere;
 mod audio;
@@ -11,6 +12,7 @@ mod battle_controls;
 mod battle_view;
 mod birds;
 mod building_lod;
+mod building_pictures;
 mod building_surfaces;
 mod building_textures;
 mod building_work;
@@ -19,6 +21,7 @@ mod camp_layout;
 mod campaign;
 mod castle_editor;
 mod character_art;
+mod chat;
 mod close_camera;
 mod colour_grade;
 mod companies;
@@ -29,8 +32,10 @@ mod crops;
 mod deposits;
 #[cfg(windows)]
 mod desktop;
+mod discovery;
 mod door_motion;
 mod effects;
+mod ending;
 mod field;
 mod field_art;
 mod field_pointer;
@@ -40,6 +45,7 @@ mod foe_arrow;
 mod flag;
 mod forest;
 mod ghost;
+mod ground_tools;
 mod goals;
 mod garrison;
 mod gpu_effects;
@@ -51,9 +57,11 @@ mod ground_material;
 mod harbor;
 mod help;
 mod journal;
+mod jests;
 mod key_bindings;
 mod landmarks;
 mod lands_people;
+mod lobby;
 mod map_layers;
 mod march_file;
 mod menu;
@@ -71,11 +79,14 @@ mod orders;
 mod outside;
 mod pbr_textures;
 mod peer;
+mod peers;
+mod paint_map;
 mod pen;
 mod perf;
 mod photo;
 mod picture_format;
 mod placement;
+mod portraits;
 mod physics_cloth;
 mod physics_motion;
 mod physics_ragdoll;
@@ -83,6 +94,8 @@ mod projectiles;
 mod raid_alert;
 mod reach;
 mod rain;
+mod mist;
+mod map_art;
 mod render_scale;
 mod release_notes;
 mod remains;
@@ -114,6 +127,8 @@ mod steward;
 mod sound_device;
 mod storage;
 mod storm;
+mod stroke_ghost;
+mod terms;
 mod terrain;
 mod test_hall;
 mod texture_compression;
@@ -198,6 +213,7 @@ struct Options {
     panel: Option<construction::StartPanel>,
     ghost: Option<u8>,
     pointer: Option<Vec2>,
+    stroke: Option<(crate::pen::Shape, Vec2)>,
     room: together::StartRoom,
     title_script: Option<title::Script>,
 }
@@ -282,7 +298,7 @@ impl Options {
                     let steps = args.next().ok_or("--title-script needs steps")?;
                     options.title_script = Some(title::Script::parse(&steps)?);
                 }
-                "--room" => options.room = together::StartRoom::Host,
+                "--room" => options.room = together::StartRoom::new_room(),
                 "--join" => {
                     options.room = together::StartRoom::Join(
                         args.next().ok_or("--join needs an invite code")?,
@@ -294,6 +310,14 @@ impl Options {
                         return Err("--pointer needs X and Y, in hundredths of the window".into());
                     };
                     options.pointer = Some(Vec2::new(x, y) / 100.0);
+                }
+                "--stroke" => {
+                    let shape = args.next().and_then(|name| pen::Shape::named(&name));
+                    let mut share = || args.next()?.parse::<f32>().ok();
+                    let (Some(shape), Some(x), Some(y)) = (shape, share(), share()) else {
+                        return Err("--stroke needs a shape (line, rectangle, circle...), X and Y".into());
+                    };
+                    options.stroke = Some((shape, Vec2::new(x, y) / 100.0));
                 }
                 "--ghost" => {
                     let kind = args.next().ok_or("--ghost needs a building kind")?;
@@ -840,7 +864,7 @@ fn run() -> Result<(), String> {
              flanders-bevy --watch-replay PATH\n\
              flanders-bevy --test-hall\n\
              flanders-bevy --convert-browser-replay PATH [--backup-key KEY]\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --profile-gpu, --window WIDTH HEIGHT, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --pointer X Y, --skip-start-screen, --title-script STEPS, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|upgrades|group|place|crown|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --profile-gpu, --window WIDTH HEIGHT, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --pointer X Y, --stroke SHAPE X Y, --skip-start-screen, --title-script STEPS, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|upgrades|group|place|crown|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              Fixed benchmark shots: --still [--focus-offset X Z] [--run]\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
@@ -906,6 +930,7 @@ fn run() -> Result<(), String> {
         .insert_resource(options.panel.unwrap_or_default())
         .insert_resource(ghost::GhostPreview(options.ghost))
         .insert_resource(ghost::HeldPointer(options.pointer))
+        .insert_resource(ghost::HeldStroke(options.stroke))
         .insert_resource(options.room)
         .insert_resource(ClearColor(Color::srgb_u8(185, 205, 224)))
         .insert_resource(atmosphere::noon_ambient())
@@ -928,6 +953,11 @@ fn run() -> Result<(), String> {
                     }),
                     ..default()
                 })
+                // (late packets of the relays' address checks: the network library calls each of them a warning)
+                .set(bevy::log::LogPlugin {
+                    filter: format!("{},iroh::protocol=error", bevy::log::DEFAULT_FILTER),
+                    ..default()
+                })
                 // The sound device is opened beside the start of the game, not before it (sound_device.rs).
                 .disable::<bevy::audio::AudioPlugin>(),
         )
@@ -942,6 +972,7 @@ fn run() -> Result<(), String> {
             key_bindings::KeyBindingsPlugin,
             settings::SettingsPlugin,
             confirm::ConfirmPlugin,
+            achievements::AchievementsPlugin,
             audio::AudioPlugin,
             music::MusicPlugin,
             update::UpdatePlugin,
@@ -964,6 +995,7 @@ fn run() -> Result<(), String> {
             covered::CoveredPlugin,
             one_pass::OnePassPlugin,
             raid_alert::RaidAlertPlugin,
+            portraits::PortraitsPlugin,
             replay_viewer::ReplayViewerPlugin,
             test_hall::TestHallPlugin,
         ))
@@ -975,11 +1007,11 @@ fn run() -> Result<(), String> {
             harbor::HarborPlugin,
             graphics::GraphicsPlugin,
             news::NewsPlugin,
-            goals::GoalsPlugin,
+            (goals::GoalsPlugin, ending::EndingPlugin),
             menu::MenuPlugin,
         ))
         .add_plugins((
-            together::TogetherPlugin,
+            (together::TogetherPlugin, chat::ChatPlugin),
             ghost::GhostPlugin,
             map_layers::MapLayersPlugin,
             (ruins::RuinsPlugin, physics_motion::MotionPlugin),
@@ -1002,11 +1034,11 @@ fn run() -> Result<(), String> {
                 flag::FlagPlugin,
                 steward::StewardPlugin,
             ),
-            hall_label::HallLabelPlugin,
-            pen::PenPlugin,
+            (hall_label::HallLabelPlugin, jests::JestsPlugin),
+            (pen::PenPlugin, ground_tools::GroundToolsPlugin),
         ))
         .add_plugins((
-            ground_material::GroundMaterialPlugin,
+            (ground_material::GroundMaterialPlugin, paint_map::PaintMapPlugin),
             (
                 atmosphere::AtmospherePlugin,
                 night::NightPlugin,
@@ -1015,7 +1047,7 @@ fn run() -> Result<(), String> {
             ),
             grass::GrassPlugin,
             (forest::ForestPlugin, scatter::ScatterPlugin, props::PropsPlugin, contact::ContactPlugin),
-            rain::RainPlugin,
+            (rain::RainPlugin, mist::MistPlugin),
             water::WaterPlugin,
             scene::ScenePlugin,
             camera::OrbitPlugin,
@@ -1035,7 +1067,7 @@ fn run() -> Result<(), String> {
                 field_pointer::FieldPointerPlugin,
                 wild::WildPlugin,
                 battle_view::BattleViewPlugin,
-                tooltip::TooltipPlugin,
+                (terms::TermsPlugin, tooltip::TooltipPlugin),
             ),
             projectiles::ProjectilePlugin,
             help::HelpPlugin,

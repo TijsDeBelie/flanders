@@ -115,6 +115,11 @@
     "meaning": "Another village’s soldiers stationed with you. They eat from your stores and can help defend you. Their owner still controls their service."
   },
   {
+    "term": "Heriot",
+    "aliases": "death due best beast manor",
+    "meaning": "What the lord takes when a villein dies: by old custom the best animal, in Flanders a coin."
+  },
+  {
     "term": "Homage",
     "aliases": "liege simple invitation fealty",
     "meaning": "A formal promise of service for protection. Liege homage establishes your principal lord. Simple homage can coexist with a principal allegiance."
@@ -160,6 +165,11 @@
     "meaning": "Freeing villeins so they become free tenants. The Manor panel shows the court’s price and when manumission is available."
   },
   {
+    "term": "Merchet",
+    "aliases": "marriage fee child manor",
+    "meaning": "A fee that a villein owes the lord for a daughter’s marriage. In Flanders it is a coin when a villein’s child is born."
+  },
+  {
     "term": "Opinion",
     "aliases": "relations diplomacy goodwill",
     "meaning": "How one village regards another. Open its diplomacy card to see what raises or lowers it. Honour is your broader reputation."
@@ -168,6 +178,11 @@
     "term": "Penance",
     "aliases": "excommunication bishop Church",
     "meaning": "A payment to the bishop that ends excommunication. The bishop’s panel shows when it is available."
+  },
+  {
+    "term": "Reeve",
+    "aliases": "steward foreman manor",
+    "meaning": "A villager who sees to it that the work on the lord’s land gets done, and speaks for the others to the lord."
   },
   {
     "term": "Relief",
@@ -218,5 +233,10 @@
     "term": "Villein",
     "aliases": "serf labour labor runaway manor",
     "meaning": "A tenant bound to the manor who owes work and dues. High grievances can lead villeins to flee toward chartered towns."
+  },
+  {
+    "term": "Week-work",
+    "aliases": "labour labor days villein manor",
+    "meaning": "The days of each week that a villein works on the lord’s land instead of their own. More of it makes farms and workshops faster, and gives less rent and less happy villeins."
   }
 ]

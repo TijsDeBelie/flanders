@@ -5,7 +5,8 @@ use bevy::prelude::*;
 
 use super::{
     Action, BUILDING_ICONS, ConstructionMenu, PAPER_INK, RESOURCES, icon_node, ledger,
-    selected::{act, heading, muted},
+    page::{Look, card, chips, small},
+    selected::muted,
 };
 use crate::{session::Session, ui_fonts::UiFonts};
 
@@ -97,7 +98,10 @@ fn lay_out(
     icons: &Handle<Image>,
     facts: &Facts,
 ) {
-    heading(body, fonts, "Trade with the Crown");
+    card(body, fonts, "Trade with the Crown", |body| rows(body, icons, facts));
+}
+
+fn rows(body: &mut ChildSpawnerCommands, icons: &Handle<Image>, facts: &Facts) {
     muted(
         body,
         "Carts are decided when they reach the king: he buys what he lacks and sells what he has to spare, a quota a day, and pays by return cart.",
@@ -139,21 +143,20 @@ fn lay_out(
                 (deal.left > 0).then_some(Action::CrownCart { good, amount, want })
             };
             row.spawn(Node {
-                column_gap: Val::Px(5.0),
-                ..default()
+                ..chips()
             })
             .with_children(|buttons| {
                 if deal.buys {
                     let amount = deal.left.min(50);
                     let label = format!("Sell {amount}");
-                    act(buttons, &label, cart(deal.good, amount, GOLD), false);
+                    small(buttons, label, cart(deal.good, amount, GOLD), Look::Plain, ());
                     if let Some(gold) = facts.licence.filter(|_| deal.left > 0) {
                         let amount = for_the_licence(gold, deal.price);
                         let label = format!("Trade {amount} for the licence");
-                        act(buttons, &label, cart(deal.good, amount, WANT_LICENCE), false);
+                        small(buttons, label, cart(deal.good, amount, WANT_LICENCE), Look::Plain, ());
                     }
                 } else {
-                    act(buttons, "Buy with 100 gold", cart(GOLD, 100, deal.good), false);
+                    small(buttons, "Buy with 100 gold", cart(GOLD, 100, deal.good), Look::Plain, ());
                 }
             });
         });

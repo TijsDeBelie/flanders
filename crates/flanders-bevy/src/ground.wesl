@@ -36,6 +36,103 @@ var wear: texture_2d<f32>;
 var wear_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(113)
 var<uniform> wear_grid: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(114)
+var paint: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(115)
+var<uniform> painted: Painted;
+
+// The version without paint leaves all of it out (ground_material.rs `GroundKey`).
+@if(GROUND_PAINTED)
+const PAINTED: bool = true;
+@else
+const PAINTED: bool = false;
+
+struct Painted {
+    grid: vec4<f32>,
+    colours: array<vec4<f32>, 9>,
+}
+
+// What the player painted here: its colour over the natural one, how much of it is grass, how much
+// is bare (earth, gravel, sand and mud apart, for their photos), how thick the flowers stand and
+// how much of it is painted at all.
+struct Coat {
+    colour: vec3<f32>,
+    lawn: f32,
+    soil: vec4<f32>,
+    flowers: f32,
+    share: f32,
+}
+
+fn paint_kind(cell: vec2<i32>) -> u32 {
+    return u32(textureLoad(paint, cell, 0).r * 255.0 + 0.5);
+}
+
+fn is_bare(kind: u32) -> bool {
+    return (kind >= 3u && kind <= 5u) || kind == 8u;
+}
+
+fn coat_at(ground: vec2<f32>, natural: vec3<f32>, middle: vec3<f32>, fine: vec3<f32>) -> Coat {
+    var coat = Coat(natural, 0.0, vec4(0.0), 0.0, 0.0);
+    if !PAINTED {
+        return coat;
+    }
+    // A ragged edge in place of the map's steps.
+    let at = (ground - painted.grid.xy) * painted.grid.z - vec2(0.5)
+        + (middle.gb - vec2(0.5)) * 2.2 + (fine.rg - vec2(0.5)) * 0.7;
+    if painted.grid.w < 0.5 || any(at < vec2(3.0)) || any(at > vec2(painted.grid.w - 4.0)) {
+        return coat;
+    }
+    let cell = vec2<i32>(floor(at));
+    let part = fract(at);
+    let kinds = vec4(
+        paint_kind(cell), paint_kind(cell + vec2(1, 0)),
+        paint_kind(cell + vec2(0, 1)), paint_kind(cell + vec2(1, 1)),
+    );
+    if all(kinds == vec4(0u)) {
+        return coat;
+    }
+    let shares = vec4(
+        (1.0 - part.x) * (1.0 - part.y), part.x * (1.0 - part.y),
+        (1.0 - part.x) * part.y, part.x * part.y,
+    );
+    coat.colour = vec3(0.0);
+    for (var i = 0; i < 4; i++) {
+        let kind = kinds[i];
+        let share = shares[i];
+        coat.colour += select(natural, painted.colours[kind].rgb, kind > 0u) * share;
+        coat.share += select(0.0, share, kind > 0u);
+        switch kind {
+            case 0u: {}
+            case 3u: { coat.soil.x += share; }
+            case 4u: { coat.soil.y += share; }
+            case 5u: { coat.soil.z += share; }
+            case 8u: { coat.soil.w += share; }
+            // needles and dead leaves, with a little green
+            case 7u: { coat.soil.x += share * 0.65; coat.lawn += share * 0.35; }
+            default: { coat.lawn += share; }
+        }
+        coat.flowers += share * (select(0.0, 1.0, kind == 6u) + select(0.0, 0.15, kind == 2u));
+    }
+    // Bare ground is darker along its rim, where it is worn into the ground beside it.
+    let nearest = cell + vec2<i32>(step(vec2(0.5), part));
+    let own = paint_kind(nearest);
+    if is_bare(own) {
+        let beside = vec4(
+            paint_kind(nearest + vec2(2, 0)), paint_kind(nearest - vec2(2, 0)),
+            paint_kind(nearest + vec2(0, 2)), paint_kind(nearest - vec2(0, 2)),
+        );
+        let others = dot(vec4<f32>(beside != vec4(own)), vec4(1.0));
+        let bare = min(dot(coat.soil, vec4(1.0)), 1.0);
+        coat.colour *= mix(1.0, 0.72 * (0.8 + 0.25 * middle.g), min(1.0, others * 0.5) * bare);
+    }
+    return coat;
+}
+
+fn scatter_hash(at: vec2<f32>) -> f32 {
+    var p = fract(at * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
 
 struct Photo {
     albedo: vec3<f32>,
@@ -133,10 +230,14 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         clump = textureSampleGrad(detail, detail_sampler, ground * 0.55 + vec2(0.19, 0.83), dx * 0.55, dy * 0.55).g;
     }
     let scan = map_offset.z > 0.5;
-    let base = pbr.material.base_color.rgb;
+    let coat = coat_at(ground, pbr.material.base_color.rgb, middle.rgb, fine.rgb);
+    let laid = min(dot(coat.soil, vec4(1.0)), 1.0);
+    let base = coat.colour;
     let grain = textureSample(detail, detail_sampler, vec2(ground.x, -ground.y) * 0.22915).a;
     var color = base * mix(grain, 0.76, select(0.0, 0.65, scan));
-    var grass = smoothstep(-0.007, 0.045, base.g - max(base.r, base.b));
+    var grass = max(
+        smoothstep(-0.007, 0.045, base.g - max(base.r, base.b)) * (1.0 - laid), min(coat.lawn, 1.0),
+    );
     let patch_strength = (0.9 + 0.2 * broad.g) * (0.94 + 0.12 * middle.g);
     color *= patch_strength * mix(1.0, (0.84 + 0.32 * fine.r) * (0.9 + 0.2 * blades * grass), near);
     color = mix(color, color * vec3(1.12, 1.02, 0.81), grass * smoothstep(0.55, 0.85, middle.g) * 0.57);
@@ -153,6 +254,27 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         let worn = smoothstep(0.12, 0.75, trodden + (middle.r - 0.5) * 0.25);
         color = mix(color, vec3(0.30, 0.22, 0.13) * (0.85 + 0.3 * middle.g), grass * worn * 0.85);
         grass *= 1.0 - worn * 0.9;
+    }
+    // Flowers seen from further off than the grass is drawn: a white, yellow or pink dot in many of
+    // the cells of a painted flower meadow.
+    if PAINTED && coat.flowers > 0.0 && climate[0].z < 0.5 {
+        let cell = floor(ground * 0.75);
+        let away = length(
+            fract(ground * 0.75) - vec2(0.75)
+                + vec2(scatter_hash(cell + 3.0), scatter_hash(cell + 7.0)) * 0.5,
+        );
+        let pick = scatter_hash(cell + 17.0);
+        let bloom = select(
+            select(vec3(0.83, 0.26, 0.42), vec3(0.96, 0.64, 0.05), pick < 0.8),
+            vec3(0.89, 0.85, 0.69), pick < 0.45,
+        );
+        let blooms = step(mix(0.93, 0.55, min(coat.flowers, 1.0)), scatter_hash(cell));
+        let sharp = clamp(length(dx) * 0.75, 0.02, 0.4);
+        color = mix(
+            color, bloom * 0.8,
+            blooms * grass * (1.0 - smoothstep(0.09 - sharp * 0.5, 0.09 + sharp, away))
+                * (1.0 - smoothstep(110.0, 220.0, range)),
+        );
     }
     let snow = climate[0].w;
     let wet = climate[1].x;
@@ -174,8 +296,10 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
             g = photo_layer(ground, dx, dy, 0u, coarse);
         }
         if drawn.y {
-            e = photo_layer(ground, dx, dy, 1u, coarse);
-            if map_offset.w > 0.5 {
+            if !PAINTED || laid < 0.99 || coat.soil.x > 0.0 {
+                e = photo_layer(ground, dx, dy, 1u, coarse);
+            }
+            if map_offset.w > 0.5 && (!PAINTED || laid < 0.99) {
                 let sands = 1.0 - smoothstep(0.65, 1.85, pos.y + broad.r * 0.2);
                 let gravel = smoothstep(0.52, 0.82, middle.b) * (1.0 - sands) * 0.72;
                 let mud = wet * smoothstep(0.38, 0.72, 1.0 - broad.r) * (1.0 - sands);
@@ -188,6 +312,18 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
                 if sands > 0.0 {
                     e = mix_photo(e, photo_layer(ground, dx, dy, 4u, coarse), sands);
                 }
+            }
+            // Painted gravel, sand and mud show their own photo, whatever lies there by nature.
+            if PAINTED && coat.soil.y > 0.0 {
+                let over = max(1.0 - coat.soil.z - coat.soil.w, 0.01);
+                e = mix_photo(e, photo_layer(ground, dx, dy, 5u, coarse), min(coat.soil.y / over, 1.0));
+            }
+            if PAINTED && coat.soil.z > 0.0 {
+                let over = max(1.0 - coat.soil.w, 0.01);
+                e = mix_photo(e, photo_layer(ground, dx, dy, 4u, coarse), min(coat.soil.z / over, 1.0));
+            }
+            if PAINTED && coat.soil.w > 0.0 {
+                e = mix_photo(e, photo_layer(ground, dx, dy, 3u, coarse), min(coat.soil.w, 1.0));
             }
         }
         if drawn.z {
@@ -207,7 +343,10 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         let detail_normal = vec3(flat_normal.x, 0.0, flat_normal.y) + r.normal * blend.z;
         let arm = g.arm * blend.x + e.arm * blend.y + r.arm * blend.z;
         let fade = 1.0 - smoothstep(150.0, 420.0, range);
-        let scan_colour = clamp(albedo / 0.214, vec3(0.48), vec3(1.86));
+        // (a paint has a colour of its own: from the photo it takes mostly the light and dark)
+        let scan_light = vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722)));
+        let scan_tone = mix(albedo, scan_light, 0.8 * coat.share);
+        let scan_colour = clamp(scan_tone / 0.214, vec3(0.48), vec3(1.86));
         color *= mix(vec3(1.0), scan_colour, fade * mix(0.83, 0.57, far));
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, arm.g, fade);
         pbr.diffuse_occlusion *= mix(1.0, arm.r, fade);

@@ -97,6 +97,60 @@ fn step(brush: WallBrush, piece: WallPiece, posted: (u32, u32), undo: bool) -> S
     }
 }
 
+/// Why the brush leaves this piece as it is, if it does. Stone is only laid where the whole raise
+/// can be paid: no piece is left half raised, in timber.
+pub(crate) fn refusal(world: &World, brush: WallBrush, piece: WallPiece, undo: bool) -> Option<String> {
+    let posted = (
+        world.garrison_flat().get(piece.b).copied().unwrap_or(0),
+        world.garrison_cap(piece.b as u32),
+    );
+    let step = step(brush, piece, posted, undo);
+    match step {
+        Step::Skip(why) => return Some(why.into()),
+        Step::Has => return Some("it is there already".into()),
+        Step::HasNot => return Some("there is none here".into()),
+        Step::Option { bit, on: true } => {
+            if let Some(why) = blocker_words(world.option_blocker(piece.b as u32, bit)) {
+                return Some(why.into());
+            }
+        }
+        _ => {}
+    }
+    let mut need = [0; 64];
+    for pair in price(piece, step).chunks_exact(2) {
+        need[pair[0] as usize & 63] += pair[1];
+    }
+    let short = world.stocks().iter().zip(need).any(|(stock, need)| *stock < need);
+    short.then(|| match step {
+        Step::Raise(_) => "not enough resources to raise it to stone".into(),
+        _ => "not enough resources".into(),
+    })
+}
+
+/// Why an option cannot be added yet (the core's `option_blocker`).
+pub(crate) fn blocker_words(code: i32) -> Option<&'static str> {
+    Some(match code {
+        0 => return None,
+        -6 => "not enough resources",
+        -10 => "this piece needs a better tier first",
+        -11 => "needs a Barracks",
+        -12 => "needs a Barracks that trains knights",
+        -33 => "one weapon here: remove the other first",
+        -34 => "needs the Rampart first",
+        _ => "not now",
+    })
+}
+
+fn price(piece: WallPiece, step: Step) -> Vec<i32> {
+    match step {
+        Step::Raise(_) => (piece.tier + 1..=2)
+            .flat_map(|tier| game_core::upgrade_cost_flat(piece.kind, tier))
+            .collect(),
+        Step::Option { bit, on: true } => World::option_cost_for_flat(WALL, bit),
+        _ => Vec::new(),
+    }
+}
+
 /// "12 stone, 4 wood" from the core's [resource, amount, ...].
 fn cost_words(flat: &[i32]) -> String {
     let mut total = std::collections::BTreeMap::<i32, i32>::new();
@@ -122,18 +176,12 @@ fn words(world: &World, piece: WallPiece, name: &str, step: Step, posted: (u32, 
         Step::Post => format!("click to post a crossbowman ({} of {})", posted.0, posted.1),
         Step::Option { .. } => "click to add".into(),
     };
-    let cost = match step {
-        Step::Raise(_) => (piece.tier + 1..=2)
-            .flat_map(|tier| game_core::upgrade_cost_flat(piece.kind, tier))
-            .collect(),
-        Step::Option { bit, on: true } => World::option_cost_for_flat(WALL, bit),
-        _ => Vec::new(),
-    };
+    let cost = price(piece, step);
     let blocked = match step {
-        Step::Option { bit, on: true } => world.option_blocker(piece.b as u32, bit) != 0,
-        _ => false,
+        Step::Option { bit, on: true } => blocker_words(world.option_blocker(piece.b as u32, bit)),
+        _ => None,
     };
-    let mut words = format!("{name}\n{tier} · {}", if blocked { "not now" } else { &what });
+    let mut words = format!("{name}\n{tier} · {}", blocked.unwrap_or(&what));
     if !cost.is_empty() {
         words += &format!("\nCosts {}", cost_words(&cost));
     }

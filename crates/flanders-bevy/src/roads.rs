@@ -476,7 +476,102 @@ pub(crate) fn finished_meshes(world: &World, ground: &Ground) -> Vec<Mesh> {
         flat[at + 1] = LONG_AGO;
         at += 5 + 2 * flat[at + 4] as usize;
     }
+    through_gates(&mut flat, &world.buildings_flat());
     build_meshes(&flat, ground)
+}
+
+/// How far from a gate a road may end for its paving to run on through the doorway.
+const GATEWAY: f32 = 14.0;
+const GATEHOUSE: u8 = 22;
+
+/// How far past the middle of a gate the paving goes where no road meets it outside.
+const THRESHOLD: f32 = 4.0;
+
+/// A road's end that no other road takes up: where it is, which way it was going, its surface.
+#[derive(Clone, Copy)]
+struct LooseEnd {
+    at: Vec2,
+    way: Vec2,
+    tier: f32,
+}
+
+/// The core lays no road where a gatehouse stands, so a street stops short of it: here the
+/// paving runs on through the gate, to the road's other end or to just past the doorway.
+fn through_gates(flat: &mut Vec<f32>, buildings: &[f32]) {
+    let gates: Vec<Vec2> = buildings
+        .chunks_exact(10)
+        .filter(|building| building[0] as u8 == GATEHOUSE)
+        .map(|building| Vec2::new(building[2], building[3]))
+        .collect();
+    if gates.is_empty() {
+        return;
+    }
+    let mut ends = BTreeMap::<PositionKey, (LooseEnd, usize)>::new();
+    let mut tail = &flat[..];
+    while let [kind, _, tier, _, count, points @ ..] = tail {
+        let Some((samples, rest)) = points.split_at_checked((*count as usize).saturating_mul(2))
+        else {
+            break;
+        };
+        tail = rest;
+        if *kind as u8 != 1 || samples.len() < 4 {
+            continue;
+        }
+        let point = |i: usize| Vec2::new(samples[2 * i], samples[2 * i + 1]);
+        let last = samples.len() / 2 - 1;
+        for (end, before) in [(0, 1), (last, last - 1)] {
+            let end = LooseEnd {
+                at: point(end),
+                way: (point(end) - point(before)).normalize_or_zero(),
+                tier: *tier,
+            };
+            ends.entry(key(end.at)).or_insert((end, 0)).1 += 1;
+        }
+    }
+    let loose: Vec<LooseEnd> = ends
+        .into_values()
+        .filter(|(end, uses)| *uses == 1 && gates.iter().any(|gate| gate.distance(end.at) < GATEWAY))
+        .map(|(end, _)| end)
+        .collect();
+    for &gate in &gates {
+        let near: Vec<_> = loose
+            .iter()
+            .filter(|end| end.at.distance(gate) < GATEWAY)
+            .collect();
+        let pair = near
+            .iter()
+            .enumerate()
+            .flat_map(|(i, a)| near[i + 1..].iter().map(move |b| (*a, *b)))
+            .filter(|(a, b)| {
+                let way = (b.at - a.at).normalize_or_zero();
+                (a.at - gate).dot(b.at - gate) < 0.0 && way.perp_dot(gate - a.at).abs() < 2.0
+            })
+            .min_by(|(a, b), (c, d)| a.at.distance(b.at).total_cmp(&c.at.distance(d.at)))
+            .map(|(a, b)| (a.at, b.at, a.tier.max(b.tier)));
+        let alone = || {
+            near.iter()
+                .filter(|end| end.way.dot((gate - end.at).normalize_or_zero()) > 0.85)
+                .min_by(|a, b| a.at.distance(gate).total_cmp(&b.at.distance(gate)))
+                .map(|end| {
+                    let on = (gate - end.at).normalize_or_zero() * THRESHOLD;
+                    (end.at, gate + on, end.tier)
+                })
+        };
+        let Some((a, b, tier)) = pair.or_else(alone) else {
+            continue;
+        };
+        // (a sample every two units, so that the paving lies on the ground between them)
+        let steps = (a.distance(b) / 2.0).ceil().max(1.0) as usize;
+        flat.extend([1.0, LONG_AGO, tier, 0.0, (steps + 1) as f32]);
+        flat.extend((0..=steps).flat_map(|step| {
+            let at = match step {
+                0 => a,
+                _ if step == steps => b,
+                _ => a.lerp(b, step as f32 / steps as f32),
+            };
+            [at.x, at.y]
+        }));
+    }
 }
 
 const LONG_AGO: f32 = -1.0e6;
@@ -547,6 +642,28 @@ pub fn update_roads(
 mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn a_street_runs_on_through_a_gate_but_not_through_a_wall() {
+        let street = |from: f32, to: f32| vec![1.0, 0.0, 3.0, 0.0, 2.0, from, 0.0, to, 0.0];
+        let building = |kind: u8| [f32::from(kind), 1.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let laid = |kind: u8| {
+            let mut flat = [street(0.0, 14.0), street(26.0, 40.0)].concat();
+            through_gates(&mut flat, &building(kind));
+            whole_roads(&flat, Vec2::ZERO)
+        };
+        assert_eq!(laid(2).len(), 2);
+        let joined = laid(GATEHOUSE);
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].points.first(), Some(&Vec2::ZERO));
+        assert_eq!(joined[0].points.last(), Some(&Vec2::new(40.0, 0.0)));
+        // (with no road outside, the paving ends just past the doorway)
+        let mut flat = street(0.0, 14.0);
+        through_gates(&mut flat, &building(GATEHOUSE));
+        let alone = whole_roads(&flat, Vec2::ZERO);
+        assert_eq!(alone.len(), 1);
+        assert_eq!(alone[0].points.last(), Some(&Vec2::new(20.0 + THRESHOLD, 0.0)));
+    }
 
     #[test]
     fn uninterrupted_roads_join_across_a_corner_and_keep_a_paving_change() {

@@ -2,8 +2,9 @@ use bevy::prelude::*;
 use serde::Deserialize;
 
 use super::{
-    Action, PAPER_EDGE, PAPER_INK, RESOURCES, button, button_marked, icon_node,
-    ledger::{INK_SOFT, heading, subheading},
+    Action, PAPER_EDGE, PAPER_INK, RESOURCES, button_marked, icon_node,
+    ledger::{INK_SOFT, heading},
+    page::{Chosen, Look, Switch, card, chips, rule, small, switch_row},
 };
 use crate::session::Session;
 
@@ -306,7 +307,7 @@ pub(super) fn home_armies(world: &game_core::World) -> Vec<u32> {
         .collect()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum ArmyAction {
     Train(u8),
     Cancel(u8),
@@ -360,6 +361,9 @@ pub(super) struct SplitCount(u8);
 /// The split box: shown only while an army is selected.
 #[derive(Component)]
 pub(super) struct SplitBox;
+/// What an army in the field can be told; there while there is one.
+#[derive(Component)]
+pub(super) struct FieldOrders;
 
 /// The muster box's count of a kind.
 #[derive(Component)]
@@ -377,32 +381,59 @@ const ARMY_ROWS: u8 = 8;
 /// Unit icons sit after the playback glyphs in the atlas (web/tools/bevy-icons.mjs).
 const UNIT_ICONS: usize = super::HUD_ICONS + 8;
 
-fn card<'a>(parent: &'a mut ChildSpawnerCommands) -> EntityCommands<'a> {
-    parent.spawn((
-        Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(7.0),
-            padding: UiRect::all(Val::Px(12.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(3.0)),
-            flex_shrink: 0.0,
-            ..default()
-        },
-        BorderColor::all(PAPER_EDGE),
-        BackgroundColor(Color::srgba_u8(255, 250, 235, 90)),
-    ))
-}
-
 fn muted(parent: &mut ChildSpawnerCommands, text: &str) {
-    parent.spawn((
-        Text::new(text),
-        TextFont::from_font_size(13.0),
-        TextColor(INK_SOFT),
-    ));
+    super::selected::muted(parent, text);
 }
 
-/// The browser's Military pane (ui.ts `#pane-army`): troops at home, field armies, mustering,
-/// the Embassy, and training.
+/// A kind of soldier with its picture, and four buttons round a number.
+fn stepper(
+    parent: &mut ChildSpawnerCommands,
+    icons: &Handle<Image>,
+    (kind, name): (usize, &str),
+    number: impl Bundle,
+    step: impl Fn(i8) -> ArmyAction,
+) {
+    parent
+        .spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(4.0),
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn(icon_node(icons, UNIT_ICONS + kind, 22.0));
+            row.spawn((
+                Text::new(name),
+                TextFont::from_font_size(15.0),
+                TextColor(PAPER_INK),
+                Node { flex_grow: 1.0, ..default() },
+            ));
+            let press = |row: &mut ChildSpawnerCommands, words: &str, by: i8| {
+                small(row, words, Some(Action::Army(step(by))), Look::Plain, ());
+            };
+            press(row, "−5", -5);
+            press(row, "−", -1);
+            row.spawn((
+                number,
+                Text::new("0"),
+                TextFont::from_font_size(14.0),
+                TextColor(PAPER_INK),
+                TextLayout::justify(Justify::Center),
+                Node { width: Val::Px(52.0), ..default() },
+            ));
+            press(row, "+", 1);
+            press(row, "+5", 5);
+        });
+}
+
+fn price(cost: &[(usize, i32)]) -> String {
+    cost.iter()
+        .map(|(resource, count)| format!("{count} {}", RESOURCES[*resource].to_lowercase()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The browser's Military pane (ui.ts `#pane-army`), grouped: who is at home, training, the armies
+/// in the field, mustering a new one, and the studies.
 pub(super) fn layout(
     commands: &mut Commands,
     army: &ArmyMenu,
@@ -412,297 +443,244 @@ pub(super) fn layout(
     commands
         .spawn((ArmyPanel, super::ledger::pane_bundle()))
         .with_children(|panel| {
-            heading(panel, fonts, "Military", "Military");
+            heading(panel, fonts, "Your soldiers", "Military");
+            at_home(panel, army, fonts, icons);
+            card(panel, fonts, "Train soldiers", |body| training(body, army, icons));
+            card(panel, fonts, "Field armies", in_the_field);
             panel
-                .spawn((
+                .spawn((SplitBox, super::page::body()))
+                .with_children(|panel| {
+                    card(panel, fonts, "Split the selected army", |body| {
+                        muted(body, "How many of each kind leave as an army of their own.");
+                        for (kind, name) in ["Spearmen", "Archers", "Swordsmen", "Knights", "Catapults", "Rams"].into_iter().enumerate() {
+                            let kind_of = kind as u8;
+                            stepper(body, icons, (kind, name), SplitCount(kind_of), |by| ArmyAction::SplitStep(kind_of, by));
+                        }
+                        body.spawn(chips()).with_children(|row| {
+                            small(row, "Split off", Some(Action::Army(ArmyAction::SplitOff([0; 6]))), Look::Plain, ());
+                        });
+                    });
+                });
+            card(panel, fonts, "Muster a new army", |body| {
+                muted(body, "Soldiers leave the barracks and take the field.");
+                for unit in army.units.iter().take(6) {
+                    let kind = usize::from(unit.id);
+                    stepper(body, icons, (kind, &unit.name), MusterCount(unit.id), |by| ArmyAction::MusterStep(unit.id, by));
+                }
+                body.spawn(chips()).with_children(|row| {
+                    small(row, "Muster these", Some(Action::Army(ArmyAction::Muster([0; 8]))), Look::Plain, ());
+                    small(row, "Muster everyone (F)", Some(Action::Army(ArmyAction::Form)), Look::Plain, ());
+                });
+            });
+            card(panel, fonts, "Army studies", |body| studies(body, army));
+            card(panel, fonts, "Other villages", |body| {
+                muted(body, "Trade, treaties and marching on a neighbour.");
+                body.spawn(chips()).with_children(|row| {
+                    small(row, "Neighbours (P)", Some(Action::Pane(super::Pane::Embassy)), Look::Plain, ());
+                });
+            });
+        });
+}
+
+fn at_home(
+    panel: &mut ChildSpawnerCommands,
+    army: &ArmyMenu,
+    fonts: &crate::ui_fonts::UiFonts,
+    icons: &Handle<Image>,
+) {
+    panel
+        .spawn((
+            Node {
+                flex_wrap: FlexWrap::Wrap,
+                border: UiRect::top(Val::Px(1.0)),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BorderColor::all(PAPER_EDGE),
+        ))
+        .with_children(|grid| {
+            for unit in &army.units {
+                grid.spawn((
                     Node {
-                        flex_wrap: FlexWrap::Wrap,
-                        border: UiRect::top(Val::Px(1.0)),
-                        flex_shrink: 0.0,
+                        width: Val::Percent(33.3),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::axes(Val::Px(2.0), Val::Px(6.0)),
+                        border: UiRect::bottom(Val::Px(1.0)),
                         ..default()
                     },
                     BorderColor::all(PAPER_EDGE),
                 ))
-                .with_children(|grid| {
-                    for unit in &army.units {
-                        grid.spawn((
-                            Node {
-                                width: Val::Percent(33.33),
-                                flex_direction: FlexDirection::Column,
-                                align_items: AlignItems::Center,
-                                padding: UiRect::axes(Val::Px(4.0), Val::Px(7.0)),
-                                border: UiRect::new(Val::ZERO, Val::Px(1.0), Val::ZERO, Val::Px(1.0)),
-                                ..default()
-                            },
-                            BorderColor::all(PAPER_EDGE),
-                        ))
-                        .with_children(|cell| {
-                            cell.spawn((
-                                UnitCount(unit.id),
-                                Text::new("0"),
-                                TextFont::from_font_size(18.0).with_font(fonts.roman.clone()),
-                                TextColor(PAPER_INK),
-                            ));
-                            cell.spawn(icon_node(icons, UNIT_ICONS + usize::from(unit.id), 18.0));
-                            cell.spawn((
-                                Text::new(unit.name.clone()),
-                                TextFont::from_font_size(11.0),
-                                TextColor(INK_SOFT),
-                            ));
-                            cell.spawn((
-                                UnitExtra(unit.id),
-                                Text::new(""),
-                                TextFont::from_font_size(10.5),
-                                TextColor(INK_SOFT),
-                            ));
-                        });
-                    }
-                });
-            panel.spawn((
-                ArmyStatus,
-                Text::new(""),
-                TextFont::from_font_size(14.0),
-                TextColor(PAPER_INK),
-            ));
-            card(panel).with_children(|field| {
-                subheading(field, fonts, "Field armies");
-                field.spawn((
-                    ArmyField,
-                    Text::new(""),
-                    TextFont::from_font_size(14.0),
-                    TextColor(PAPER_INK),
-                ));
-                field
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(4.0),
-                        ..default()
-                    })
-                    .with_children(|list| {
-                        for row in 0..ARMY_ROWS {
-                            button_marked(list, String::new(), Action::Army(ArmyAction::Pick(row)), ArmyRow(row));
-                        }
-                    });
-                field
-                    .spawn(Node {
-                        flex_wrap: FlexWrap::Wrap,
+                .with_children(|cell| {
+                    cell.spawn(Node {
+                        align_items: AlignItems::Center,
                         column_gap: Val::Px(5.0),
-                        row_gap: Val::Px(4.0),
                         ..default()
                     })
-                    .with_children(|row| {
-                        for (title, order) in [
-                            ("Next army (Tab)", ArmyAction::Select),
-                            ("Halt", ArmyAction::Halt),
-                            ("Send home", ArmyAction::Recall),
-                            ("Split in two", ArmyAction::Split),
-                            ("Split by pace (T)", ArmyAction::SplitPace),
-                            ("Merge with nearest (J)", ArmyAction::Merge),
-                        ] {
-                            button(row, title.into(), Action::Army(order));
-                        }
+                    .with_children(|top| {
+                        top.spawn(icon_node(icons, UNIT_ICONS + usize::from(unit.id), 18.0));
+                        top.spawn((
+                            UnitCount(unit.id),
+                            Text::new("0"),
+                            TextFont::from_font_size(18.0).with_font(fonts.roman.clone()),
+                            TextColor(PAPER_INK),
+                        ));
                     });
-                muted(
-                    field,
-                    "Click an army or press Tab to select it. Drag a box to select several. Right-click the ground to march, or Ctrl+right-click to keep their spacing. Shift-click also marches.",
-                );
-                field
-                    .spawn(Node { flex_direction: FlexDirection::Column, ..default() })
-                    .with_children(|row| {
-                        button_marked(row, String::new(), Action::Army(ArmyAction::Bridges), BridgeToggle);
-                    });
-                field
-                    .spawn((
-                        SplitBox,
-                        Node {
-                            flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(6.0),
-                            display: Display::None,
-                            ..default()
-                        },
-                    ))
-                    .with_children(|split| {
-                    subheading(split, fonts, "Split the selected army");
-                    muted(split, "Choose how many of each kind leave the selected army as an army of their own.");
-                    for (kind, name) in ["Spearmen", "Archers", "Swordsmen", "Knights", "Catapults", "Rams"].iter().enumerate() {
-                        split
-                            .spawn(Node {
-                                align_items: AlignItems::Center,
-                                column_gap: Val::Px(4.0),
-                                ..default()
-                            })
-                            .with_children(|row| {
-                                row.spawn(icon_node(icons, UNIT_ICONS + kind, 22.0));
-                                row.spawn((
-                                    Text::new(*name),
-                                    TextFont::from_font_size(13.0),
-                                    TextColor(PAPER_INK),
-                                    Node { flex_grow: 1.0, ..default() },
-                                ));
-                                for (words, step) in [("−5", -5), ("−", -1)] {
-                                    button(row, words.into(), Action::Army(ArmyAction::SplitStep(kind as u8, step)));
-                                }
-                                row.spawn((
-                                    SplitCount(kind as u8),
-                                    Text::new("0"),
-                                    TextFont::from_font_size(14.0),
-                                    TextColor(PAPER_INK),
-                                    Node { min_width: Val::Px(34.0), justify_content: JustifyContent::Center, ..default() },
-                                ));
-                                for (words, step) in [("+", 1), ("+5", 5)] {
-                                    button(row, words.into(), Action::Army(ArmyAction::SplitStep(kind as u8, step)));
-                                }
-                            });
-                    }
-                    split
-                        .spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(5.0), ..default() })
-                        .with_children(|row| {
-                            button(row, "Split off".into(), Action::Army(ArmyAction::SplitOff([0; 6])));
-                        });
-                    });
-                subheading(field, fonts, "Muster a new army");
-                muted(field, "Take soldiers out of the barracks into a field army.");
-                for unit in army.units.iter().take(6) {
-                    field
-                        .spawn(Node {
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(4.0),
-                            ..default()
-                        })
-                        .with_children(|row| {
-                            row.spawn(icon_node(icons, UNIT_ICONS + usize::from(unit.id), 22.0));
-                            row.spawn((
-                                Text::new(unit.name.clone()),
-                                TextFont::from_font_size(13.0),
-                                TextColor(PAPER_INK),
-                                Node { flex_grow: 1.0, ..default() },
-                            ));
-                            for (words, step) in [("−5", -5), ("−", -1)] {
-                                button(row, words.into(), Action::Army(ArmyAction::MusterStep(unit.id, step)));
-                            }
-                            row.spawn((
-                                MusterCount(unit.id),
-                                Text::new("0"),
-                                TextFont::from_font_size(14.0),
-                                TextColor(PAPER_INK),
-                                Node { min_width: Val::Px(34.0), justify_content: JustifyContent::Center, ..default() },
-                            ));
-                            for (words, step) in [("+", 1), ("+5", 5)] {
-                                button(row, words.into(), Action::Army(ArmyAction::MusterStep(unit.id, step)));
-                            }
-                        });
-                }
-                field
-                    .spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(5.0), ..default() })
-                    .with_children(|row| {
-                        button(row, "Muster".into(), Action::Army(ArmyAction::Muster([0; 8])));
-                        button(row, "Everyone (F)".into(), Action::Army(ArmyAction::Form));
-                    });
-                muted(field, "Trade, diplomacy and marching on other villages are handled by the Embassy.");
-                field
-                    .spawn(Node { flex_direction: FlexDirection::Column, ..default() })
-                    .with_children(|row| {
-                        button(row, "Open the Embassy".into(), Action::Pane(super::Pane::Embassy))
-                    });
-            });
-            subheading(panel, fonts, "Army studies");
-            muted(panel, "Armour, weapons and drill are studied at the Library.");
-            panel
-                .spawn(Node { flex_direction: FlexDirection::Column, ..default() })
-                .with_children(|row| button(row, "Open the Library".into(), Action::OpenLibrary));
-            for study in army
-                .studies
-                .iter()
-                .filter(|s| s.id < 8 || ARMY_STUDIES.contains(&s.name.as_str()))
-            {
-                card(panel).with_children(|entry| {
-                    entry.spawn((
-                        Text::new(study.name.clone()),
-                        TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
-                        TextColor(PAPER_INK),
+                    cell.spawn((
+                        Text::new(unit.name.clone()),
+                        TextFont::from_font_size(12.0),
+                        TextColor(INK_SOFT),
                     ));
-                    muted(entry, &study.desc);
-                    let cost = study
-                        .cost
-                        .iter()
-                        .map(|(r, n)| format!("{n} {}", RESOURCES[*r]))
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    muted(entry, &cost);
-                    entry
-                        .spawn(Node {
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(8.0),
-                            ..default()
-                        })
-                        .with_children(|row| {
-                            button(row, "Study".into(), Action::Army(ArmyAction::Study(study.id)));
-                            row.spawn((
-                                StudyState(study.id),
-                                Text::new(""),
-                                TextFont::from_font_size(12.5),
-                                TextColor(INK_SOFT),
-                            ));
-                        });
-                });
-            }
-            subheading(panel, fonts, "Train soldiers");
-            for unit in &army.units {
-                card(panel).with_children(|entry| {
-                    entry
-                        .spawn(Node {
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(8.0),
-                            ..default()
-                        })
-                        .with_children(|top| {
-                            top.spawn(icon_node(icons, UNIT_ICONS + usize::from(unit.id), 26.0));
-                            top.spawn(Node {
-                                flex_direction: FlexDirection::Column,
-                                flex_grow: 1.0,
-                                ..default()
-                            })
-                            .with_children(|words| {
-                                words.spawn((
-                                    Text::new(unit.name.clone()),
-                                    TextFont::from_font_size(17.0).with_font(fonts.roman.clone()),
-                                    TextColor(PAPER_INK),
-                                ));
-                                let cost = unit
-                                    .cost
-                                    .iter()
-                                    .map(|(r, n)| format!("{n} {}", RESOURCES[*r]))
-                                    .collect::<Vec<_>>()
-                                    .join(" · ");
-                                words.spawn((
-                                    Text::new(format!(
-                                        "{cost} · {:.0}s",
-                                        f64::from(unit.time) / crate::session::TICKS_PER_SECOND
-                                    )),
-                                    TextFont::from_font_size(12.5),
-                                    TextColor(INK_SOFT),
-                                ));
-                            });
-                        });
-                    entry
-                        .spawn(Node {
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(5.0),
-                            ..default()
-                        })
-                        .with_children(|row| {
-                            button(row, "Train".into(), Action::Army(ArmyAction::Train(unit.id)));
-                            button(row, "Cancel one".into(), Action::Army(ArmyAction::Cancel(unit.id)));
-                            row.spawn((
-                                UnitQueue(unit.id),
-                                Text::new(""),
-                                TextFont::from_font_size(13.0),
-                                TextColor(INK_SOFT),
-                            ));
-                        });
+                    cell.spawn((
+                        UnitExtra(unit.id),
+                        Text::new(""),
+                        TextFont::from_font_size(11.0),
+                        TextColor(INK_SOFT),
+                    ));
                 });
             }
         });
+    panel.spawn((
+        ArmyStatus,
+        Text::new(""),
+        TextFont::from_font_size(14.0),
+        TextColor(INK_SOFT),
+    ));
+}
+
+fn training(body: &mut ChildSpawnerCommands, army: &ArmyMenu, icons: &Handle<Image>) {
+    for (index, unit) in army.units.iter().enumerate() {
+        if index > 0 {
+            rule(body);
+        }
+        body.spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(6.0),
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn(icon_node(icons, UNIT_ICONS + usize::from(unit.id), 26.0));
+            row.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                flex_basis: Val::ZERO,
+                min_width: Val::ZERO,
+                ..default()
+            })
+            .with_children(|words| {
+                words.spawn((
+                    Text::new(unit.name.clone()),
+                    TextFont::from_font_size(15.0),
+                    TextColor(PAPER_INK),
+                ));
+                words.spawn((
+                    Text::new(format!(
+                        "{}, {:.0} s",
+                        price(&unit.cost),
+                        f64::from(unit.time) / crate::session::TICKS_PER_SECOND
+                    )),
+                    TextFont::from_font_size(13.0),
+                    TextColor(INK_SOFT),
+                ));
+                words.spawn((
+                    UnitQueue(unit.id),
+                    Text::new(""),
+                    TextFont::from_font_size(13.0),
+                    TextColor(PAPER_INK),
+                    Node { display: Display::None, ..default() },
+                ));
+            });
+            small(row, "−1", Some(Action::Army(ArmyAction::Cancel(unit.id))), Look::Plain, ());
+            small(row, "Train", Some(Action::Army(ArmyAction::Train(unit.id))), Look::Plain, ());
+        });
+    }
+}
+
+fn in_the_field(field: &mut ChildSpawnerCommands) {
+    field.spawn((
+        ArmyField,
+        Text::new(""),
+        TextFont::from_font_size(15.0),
+        TextColor(PAPER_INK),
+    ));
+    field
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(4.0),
+            ..default()
+        })
+        .with_children(|list| {
+            for row in 0..ARMY_ROWS {
+                button_marked(list, String::new(), Action::Army(ArmyAction::Pick(row)), ArmyRow(row));
+            }
+        });
+    field.spawn((FieldOrders, chips())).with_children(|row| {
+        for (title, order) in [
+            ("Next army (Tab)", ArmyAction::Select),
+            ("Halt", ArmyAction::Halt),
+            ("Send home", ArmyAction::Recall),
+            ("Split in two", ArmyAction::Split),
+            ("Split by pace (T)", ArmyAction::SplitPace),
+            ("Merge with nearest (J)", ArmyAction::Merge),
+        ] {
+            small(row, title, Some(Action::Army(order)), Look::Plain, ());
+        }
+    });
+    switch_row(
+        field,
+        "Bridges on the way",
+        "Armies build one where that is shorter",
+        false,
+        Action::Army(ArmyAction::Bridges),
+        BridgeToggle,
+    );
+    muted(
+        field,
+        "Click an army to select it, or drag a box round several. Right-click the ground to march; with Ctrl they keep their spacing.",
+    );
+}
+
+fn studies(body: &mut ChildSpawnerCommands, army: &ArmyMenu) {
+    muted(body, "Armour, weapons and drill, studied at the Library.");
+    for study in army
+        .studies
+        .iter()
+        .filter(|s| s.id < 8 || ARMY_STUDIES.contains(&s.name.as_str()))
+    {
+        rule(body);
+        body.spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(8.0),
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                flex_basis: Val::ZERO,
+                min_width: Val::ZERO,
+                ..default()
+            })
+            .with_children(|words| {
+                words.spawn((
+                    Text::new(study.name.clone()),
+                    TextFont::from_font_size(15.0),
+                    TextColor(PAPER_INK),
+                ));
+                muted(words, &format!("{} {}.", study.desc, price(&study.cost)));
+                words.spawn((
+                    StudyState(study.id),
+                    Text::new(""),
+                    TextFont::from_font_size(13.0),
+                    TextColor(PAPER_INK),
+                ));
+            });
+            small(row, "Study", Some(Action::Army(ArmyAction::Study(study.id))), Look::Plain, ());
+        });
+    }
+    body.spawn(chips()).with_children(|row| {
+        small(row, "Open the Library", Some(Action::OpenLibrary), Look::Plain, ());
+    });
 }
 
 type ViewState = (u64, bool, Vec<u32>, &'static str);
@@ -716,8 +694,8 @@ pub(super) fn update(
     mut field: Query<&mut Text, (With<ArmyField>, Without<ArmyStatus>)>,
     mut counts: Query<(&UnitCount, &mut Text), (Without<ArmyStatus>, Without<ArmyField>)>,
     mut queues: Query<
-        (&UnitQueue, &mut Text),
-        (Without<ArmyStatus>, Without<ArmyField>, Without<UnitCount>),
+        (&UnitQueue, &mut Text, &mut Node),
+        (Without<ArmyStatus>, Without<ArmyField>, Without<UnitCount>, Without<ArmyPanel>),
     >,
     mut previous: Local<Option<ViewState>>,
 ) {
@@ -751,8 +729,9 @@ pub(super) fn update(
             text.0 = value;
         }
     }
-    for (queue, mut text) in &mut queues {
+    for (queue, mut text, mut node) in &mut queues {
         let waiting = queued.get(usize::from(queue.0)).copied().unwrap_or(0);
+        node.display = if waiting > 0 { Display::Flex } else { Display::None };
         let value = if waiting > 0 {
             format!("{waiting} in training")
         } else {
@@ -798,6 +777,7 @@ pub(super) fn update(
 /// muster box and the bridge toggle.
 #[allow(clippy::type_complexity)]
 pub(super) fn update_details(
+    mut commands: Commands,
     session: Option<NonSend<Session>>,
     menu: Res<super::ConstructionMenu>,
     mut extras: Query<(&UnitExtra, &mut Text), Without<MusterCount>>,
@@ -810,9 +790,9 @@ pub(super) fn update_details(
             Without<StudyState>,
         ),
     >,
-    mut rows: Query<(&ArmyRow, &Children, &mut Node)>,
-    mut split_box: Query<&mut Node, (With<SplitBox>, Without<ArmyRow>)>,
-    bridge: Query<&Children, With<BridgeToggle>>,
+    mut rows: Query<(Entity, &ArmyRow, &Children, &mut Node, Has<Chosen>)>,
+    mut split_box: Query<(&mut Node, Has<FieldOrders>), (Or<(With<SplitBox>, With<FieldOrders>)>, Without<ArmyRow>)>,
+    mut bridge: Query<&mut Switch, With<BridgeToggle>>,
     mut studies: Query<(&StudyState, &mut Text), (Without<UnitExtra>, Without<MusterCount>)>,
     mut words: Query<
         &mut Text,
@@ -866,8 +846,9 @@ pub(super) fn update_details(
         .selected
         .and_then(|id| session.army_units(id))
         .unwrap_or_default();
-    for mut node in &mut split_box {
-        let display = if army.selected.is_some() {
+    let afield = world.det_ally_flat().contains(&0);
+    for (mut node, orders) in &mut split_box {
+        let display = if if orders { afield } else { army.selected.is_some() } {
             Display::Flex
         } else {
             Display::None
@@ -906,22 +887,17 @@ pub(super) fn update_details(
                 .collect::<Vec<_>>()
                 .join(", ");
             let id = d[0] as u32;
-            let mark = if army.selection().any(|selected| selected == id) {
-                "▶ "
-            } else {
-                ""
-            };
             (
                 id,
                 format!(
-                    "{mark}Army {id} · {total:.0} soldier{} · {mix}\n{}",
+                    "Army {id} · {total:.0} soldier{} · {mix}\n{}",
                     if total == 1.0 { "" } else { "s" },
                     army_state(d, slowed)
                 ),
             )
         })
         .collect();
-    for (row, children, mut node) in &mut rows {
+    for (button, row, children, mut node, lit) in &mut rows {
         let entry = list.get(usize::from(row.0));
         let display = if entry.is_some() {
             Display::Flex
@@ -931,7 +907,13 @@ pub(super) fn update_details(
         if node.display != display {
             node.display = display;
         }
-        if let Some((_, label)) = entry {
+        if let Some((id, label)) = entry {
+            let chosen = army.selection().any(|selected| selected == *id);
+            if chosen && !lit {
+                commands.entity(button).insert(Chosen);
+            } else if lit && !chosen {
+                commands.entity(button).remove::<Chosen>();
+            }
             for child in children {
                 if let Ok(mut text) = words.get_mut(*child) {
                     set(&mut text, label.clone());
@@ -953,17 +935,8 @@ pub(super) fn update_details(
             set(&mut text, line);
         }
     }
-    let label = if world.army_bridge_shortcuts() {
-        "☑ Allow automatic bridge shortcuts"
-    } else {
-        "☐ Allow automatic bridge shortcuts"
-    };
-    for children in &bridge {
-        for child in children {
-            if let Ok(mut text) = words.get_mut(*child) {
-                set(&mut text, label.into());
-            }
-        }
+    for mut switch in &mut bridge {
+        switch.set_if_neq(Switch(world.army_bridge_shortcuts()));
     }
 }
 

@@ -7,18 +7,19 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     ui::{FocusPolicy, RelativeCursorPosition, UiSystems},
 };
-use game_core::{FOG_CELL, FOG_NX, FOG_NY, World};
-
 use crate::{
     camera::Orbit,
     construction::{ConstructionInput, ConstructionMenu},
     help::HelpState,
+    map_art::Canvas,
     scene::WorldScene,
     session::Session,
     terrain::RADIUS,
 };
 
-const SIDE: usize = 180;
+/// The map's pixels a side, and how large the small map shows them.
+const SIDE: usize = 384;
+const SHOWN: f32 = 192.0;
 const DIAMETER: f32 = RADIUS * 2.0;
 
 pub struct MinimapPlugin;
@@ -33,7 +34,7 @@ impl Plugin for MinimapPlugin {
                     .after(UiSystems::Focus)
                     .after(ConstructionInput),
             )
-            .add_systems(Update, (update_map, update_marker, fold));
+            .add_systems(Update, (update_map, fold));
     }
 }
 
@@ -43,8 +44,6 @@ pub(crate) struct MapArea;
 #[derive(Component)]
 struct MapPanel;
 
-#[derive(Component)]
-struct CameraMarker;
 #[derive(Component)]
 pub(crate) struct MapCaption;
 #[derive(Component)]
@@ -101,8 +100,14 @@ fn fold(
 #[derive(Resource)]
 pub(crate) struct MapPixels {
     pub(crate) image: Handle<Image>,
+    /// The land by itself; with what nobody has seen dimmed; and with everything on it.
     base: Vec<u8>,
+    land: Vec<u8>,
+    drawn: Vec<u8>,
+    explored: Vec<u8>,
     revision: Option<(u64, bool)>,
+    view: [Vec2; 4],
+    waited: f32,
 }
 
 fn layout(
@@ -122,14 +127,14 @@ fn layout(
             .height(local.clamp(Vec2::splat(-RADIUS + 3.0), Vec2::splat(RADIUS - 3.0)))
             .unwrap_or(0.0)
     };
+    let place = |pixel: usize| point_for_pixel(pixel % SIDE, pixel / SIDE);
+    let mut heights: Vec<f32> = (0..SIDE * SIDE).map(|pixel| height(place(pixel))).collect();
+    crate::map_art::join_rivers(&mut heights, SIDE);
     let mut base = Vec::with_capacity(SIDE * SIDE * 4);
-    for row in 0..SIDE {
-        for column in 0..SIDE {
-            let local = point_for_pixel(column, row);
-            let a = height(local - Vec2::splat(5.0));
-            let b = height(local + Vec2::splat(5.0));
-            base.extend_from_slice(&terrain_colour(height(local), a - b));
-        }
+    for (pixel, level) in heights.into_iter().enumerate() {
+        let a = height(place(pixel) - Vec2::splat(5.0));
+        let b = height(place(pixel) + Vec2::splat(5.0));
+        base.extend_from_slice(&terrain_colour(level, a - b));
     }
     let mut image = Image::new(
         Extent3d {
@@ -142,12 +147,17 @@ fn layout(
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
-    image.sampler = ImageSampler::nearest();
+    image.sampler = ImageSampler::linear();
     let image = images.add(image);
     commands.insert_resource(MapPixels {
         image: image.clone(),
+        land: base.clone(),
+        drawn: base.clone(),
         base,
+        explored: Vec::new(),
         revision: None,
+        view: [Vec2::ZERO; 4],
+        waited: 0.0,
     });
     commands
         .spawn((
@@ -215,25 +225,13 @@ fn layout(
                     FocusPolicy::Block,
                     ImageNode::new(image),
                     Node {
-                        width: Val::Px(SIDE as f32),
-                        height: Val::Px(SIDE as f32),
+                        width: Val::Px(SHOWN),
+                        height: Val::Px(SHOWN),
                         overflow: Overflow::clip(),
                         ..default()
                     },
                 ))
-                .with_children(|map| {
-                    map.spawn((
-                        CameraMarker,
-                        BorderColor::all(Color::WHITE),
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: Val::Px(9.0),
-                            height: Val::Px(9.0),
-                            border: UiRect::all(Val::Px(1.0)),
-                            ..default()
-                        },
-                    ));
-                });
+                ;
             crate::map_layers::buttons(panel);
         });
 }
@@ -269,17 +267,6 @@ pub(crate) fn travel_to(point: Vec2, scene: &WorldScene, orbit: &mut Orbit) {
     orbit.recenter(Vec3::new(at.x, y, at.y));
 }
 
-fn update_marker(orbit: Single<&Orbit>, marker: Option<Single<&mut Node, With<CameraMarker>>>) {
-    let Some(mut marker) = marker else { return };
-    let uv = (orbit.centre().xz() / DIAMETER + Vec2::splat(0.5)).clamp(Vec2::ZERO, Vec2::ONE);
-    let pixel =
-        (uv * SIDE as f32 - Vec2::splat(4.5)).clamp(Vec2::ZERO, Vec2::splat(SIDE as f32 - 9.0));
-    if marker.left != Val::Px(pixel.x) || marker.top != Val::Px(pixel.y) {
-        marker.left = Val::Px(pixel.x);
-        marker.top = Val::Px(pixel.y);
-    }
-}
-
 fn update_map(
     session: Option<NonSend<Session>>,
     pixels: Option<ResMut<MapPixels>>,
@@ -288,6 +275,8 @@ fn update_map(
     help: Res<HelpState>,
     menu: Res<ConstructionMenu>,
     layers: Res<crate::map_layers::Layers>,
+    time: Res<Time<Real>>,
+    camera: Single<(&Camera, &GlobalTransform, &Orbit), With<Camera3d>>,
     panel: Option<Single<&mut Node, With<MapPanel>>>,
 ) {
     let (Some(session), Some(mut pixels), Some(mut panel)) = (session, pixels, panel) else {
@@ -302,19 +291,45 @@ fn update_map(
     if panel.display != display {
         panel.display = display;
     }
-    let revision = (session.revision(), layers.deposits);
-    if (!visible && !layers.map) || pixels.revision == Some(revision) {
+    let pixels = &mut *pixels;
+    pixels.waited += time.delta_secs();
+    if !visible && !layers.map || pixels.waited < 0.1 {
         return;
     }
+    let revision = (session.revision(), layers.deposits);
+    let (camera, eye, orbit) = *camera;
+    let scale = SIDE as f32 / DIAMETER;
+    let view = crate::map_art::view_corners(camera, eye, orbit.centre().y, DIAMETER * 2.0)
+        .unwrap_or([orbit.centre().xz(); 4]);
+    let same = pixels.revision == Some(revision);
+    if same && view.iter().zip(&pixels.view).all(|(a, b)| a.distance(*b) * scale < 0.5) {
+        return;
+    }
+    pixels.waited = 0.0;
+    let origin = scene.ground().origin();
+    let corner = origin - Vec2::splat(RADIUS);
+    if !same {
+        let explored = session.world().explored_flat();
+        if pixels.explored != explored {
+            pixels.land.copy_from_slice(&pixels.base);
+            crate::map_art::dim_unseen(&mut pixels.land, SIDE, corner, scale, &explored);
+            pixels.explored = explored;
+        }
+        pixels.drawn.copy_from_slice(&pixels.land);
+        let mut canvas = Canvas { data: &mut pixels.drawn, width: SIDE, corner, scale };
+        crate::map_art::draw_realm(&mut canvas, &session, layers.deposits, false);
+        pixels.revision = Some(revision);
+    }
+    pixels.view = view;
     let Some(mut image) = images.get_mut(&pixels.image) else {
         return;
     };
     let Some(data) = image.data.as_mut() else {
         return;
     };
-    data.copy_from_slice(&pixels.base);
-    draw_world(data, session.world(), scene.ground().origin(), layers.deposits);
-    pixels.revision = Some(revision);
+    data.copy_from_slice(&pixels.drawn);
+    let mut canvas = Canvas { data, width: SIDE, corner, scale };
+    crate::map_art::draw_view(&mut canvas, &view.map(|at| at + origin), false);
 }
 
 fn point_for_pixel(column: usize, row: usize) -> Vec2 {
@@ -345,68 +360,3 @@ pub(crate) fn deposit_markers(deposits: &[f32]) -> impl Iterator<Item = (Vec2, [
     })
 }
 
-fn draw_world(image: &mut [u8], world: &World, origin: Vec2, show_deposits: bool) {
-    if show_deposits {
-        for (at, color) in deposit_markers(&world.deposits_flat()) {
-            mark(image, at - origin, 1, color);
-        }
-    }
-    for building in world.buildings_flat().chunks_exact(10) {
-        let colour = match building[0] as u8 {
-            15 => [255, 211, 77],
-            2 | 3 | 19 | 26 => [212, 212, 212],
-            0 => [240, 226, 189],
-            _ => [193, 139, 73],
-        };
-        mark(
-            image,
-            Vec2::new(building[2], building[3]) - origin,
-            1,
-            colour,
-        );
-    }
-    for neutral in world.neutrals_flat().chunks_exact(4) {
-        mark(
-            image,
-            Vec2::new(neutral[1], neutral[2]) - origin,
-            1,
-            [245, 204, 123],
-        );
-    }
-    for army in world.det_flat().chunks_exact(17) {
-        mark(
-            image,
-            Vec2::new(army[1], army[2]) - origin,
-            2,
-            [107, 181, 249],
-        );
-    }
-    let explored = world.explored_flat();
-    let corner = Vec2::new(FOG_NY as f32, FOG_NY as f32) * (FOG_CELL * 0.5);
-    for (index, rgba) in image.chunks_exact_mut(4).enumerate() {
-        let at = point_for_pixel(index % SIDE, index / SIDE) + origin;
-        let cell = ((at + corner) / FOG_CELL).floor().as_ivec2();
-        if cell.x < 0
-            || cell.x >= FOG_NX
-            || cell.y < 0
-            || cell.y >= FOG_NY
-            || explored[(cell.y * FOG_NX + cell.x) as usize] == 0
-        {
-            for (channel, fog) in rgba[..3].iter_mut().zip([8, 10, 14]) {
-                *channel = ((*channel as u16 * 97 + fog * 158) / 255) as u8;
-            }
-        }
-    }
-}
-
-fn mark(image: &mut [u8], point: Vec2, radius: i32, colour: [u8; 3]) {
-    let cell = ((point / DIAMETER + Vec2::splat(0.5)) * SIDE as f32)
-        .floor()
-        .as_ivec2();
-    for y in (cell.y - radius).max(0)..=(cell.y + radius).min(SIDE as i32 - 1) {
-        for x in (cell.x - radius).max(0)..=(cell.x + radius).min(SIDE as i32 - 1) {
-            let p = (y as usize * SIDE + x as usize) * 4;
-            image[p..p + 3].copy_from_slice(&colour);
-        }
-    }
-}

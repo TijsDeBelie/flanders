@@ -21,6 +21,10 @@ impl Tip {
     }
 }
 
+/// The part of the node that the note is about (physical pixels from its corner); else all of it.
+#[derive(Component, Clone, Copy, PartialEq, Default, Debug)]
+pub(crate) struct TipSpot(pub Option<Rect>);
+
 /// How long the pointer rests before the note comes up.
 const REST: f32 = 0.35;
 /// The longest line, in letters, that surely fits on one row.
@@ -158,22 +162,25 @@ fn beside(anchor: Rect, size: Vec2, window: Vec2) -> Vec2 {
 
 fn place(
     note: Single<(&mut Node, &ComputedNode), With<Note>>,
-    tips: Query<(&Interaction, &ComputedNode, &UiGlobalTransform), (With<Tip>, Without<Note>)>,
+    tips: Query<(&Interaction, &Tip, &ComputedNode, &UiGlobalTransform, Option<&TipSpot>), Without<Note>>,
     window: Option<Single<&Window, With<bevy::window::PrimaryWindow>>>,
 ) {
     let (mut node, computed) = note.into_inner();
     let Some(window) = window.filter(|_| node.display != Display::None) else {
         return;
     };
-    let Some((_, anchor, at)) = tips
+    let Some((_, _, anchor, at, spot)) = tips
         .iter()
-        .find(|(interaction, ..)| **interaction == Interaction::Hovered)
+        .find(|(interaction, tip, ..)| **interaction == Interaction::Hovered && !tip.0.is_empty())
     else {
         return;
     };
     let scale = anchor.inverse_scale_factor;
     let window = window.physical_size().as_vec2() * scale;
-    let anchor = Rect::from_center_size(at.translation * scale, anchor.size() * scale);
+    let whole = Rect::from_center_size(at.translation, anchor.size());
+    let part = spot.and_then(|spot| spot.0).map(|part| Rect { min: whole.min + part.min, max: whole.min + part.max });
+    let anchor = part.unwrap_or(whole);
+    let anchor = Rect { min: anchor.min * scale, max: anchor.max * scale };
     let at = beside(anchor, computed.size() * scale, window);
     let (left, top) = (Val::Px(at.x.round()), Val::Px(at.y.round()));
     if (node.left, node.top) != (left, top) {

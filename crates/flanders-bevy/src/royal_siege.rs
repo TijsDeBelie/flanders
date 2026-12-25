@@ -25,6 +25,8 @@ pub struct RoyalSiege {
     grace: u32,
     report_seq: i32,
     road: Vec<f32>,
+    /// The besieging player's tag.
+    mine: i32,
 }
 
 /// What the player chose when the keep fell.
@@ -35,15 +37,15 @@ pub enum Outcome {
 }
 
 impl RoyalSiege {
-    pub fn new(seed: u64, player: &World) -> Self {
+    pub fn new(seed: u64, player: &World, mine: i32) -> Self {
         let mut world = World::new_royal_city(seed);
         if player.crown_is_king() {
-            world.royal_set_king(crate::campaign::Campaign::local_tag());
+            world.royal_set_king(mine);
         }
-        Self::with_world(seed, world)
+        Self::with_world(seed, world, mine)
     }
 
-    pub fn with_world(seed: u64, world: World) -> Self {
+    pub fn with_world(seed: u64, world: World, mine: i32) -> Self {
         let report_seq = world.last_report().first().copied().unwrap_or(-1);
         Self {
             world,
@@ -51,6 +53,7 @@ impl RoyalSiege {
             grace: 0,
             report_seq,
             road: World::royal_road_flat(seed),
+            mine,
         }
     }
 
@@ -98,7 +101,7 @@ impl RoyalSiege {
 
     /// One tick of the royal city with the village's.
     pub fn step(&mut self, player: &mut World, say: Say) {
-        let mine = crate::campaign::Campaign::local_tag();
+        let mine = self.mine;
         let (camp, road) = self.camp_road(player);
         self.world.royal_watch(camp, road);
         self.world.royal_step();
@@ -198,7 +201,7 @@ impl RoyalSiege {
         }
         let code = self.world.royal_assault(
             &units,
-            crate::campaign::Campaign::local_tag(),
+            self.mine,
             player.military_tech(),
         );
         if code < 0 {
@@ -236,7 +239,7 @@ impl RoyalSiege {
             return;
         }
         self.report_seq = seq;
-        if report.len() < 12 || report[2] != crate::campaign::Campaign::local_tag() {
+        if report.len() < 12 || report[2] != self.mine {
             return;
         }
         let survivors: Vec<u32> = report[6..12].iter().map(|&n| n.max(0) as u32).collect();
@@ -280,7 +283,7 @@ impl RoyalSiege {
         }
         if outcome > 0 {
             self.world
-                .royal_resolve(outcome, crate::campaign::Campaign::local_tag());
+                .royal_resolve(outcome, self.mine);
         } else {
             say(
                 "The siege of the royal city is lost. The Crown's punitive army marches on your village.".into(),
@@ -349,6 +352,13 @@ impl RoyalSiege {
                 "Royalist resistance, wave {round} of 2: defend your village to secure the crown."
             ));
         }
+        if war[1] != 0 && round != 0 {
+            lines.push(format!(
+                "{} loyalists arrive in {} day(s).",
+                war[3],
+                (war[2] as u64).div_ceil(game_core::DAY).max(1)
+            ));
+        }
         if war[1] != 0 && round == 0 {
             lines.push(format!(
                 "The Crown's punitive army ({} men) reaches you in {} day(s). Pay {} grain, {} iron and {} gold to turn it back.",
@@ -392,13 +402,35 @@ impl RoyalSiege {
                     "quiet: repairs begin in {} min unless a camp stands",
                     (st[6] + 29) / 30
                 ),
-                1 => "repairing, the garrisons refilled from the reserve".into(),
+                1 => {
+                    let mut works = Vec::new();
+                    if st[12] != 0 {
+                        works.push(format!("{} damaged works", st[12]));
+                    }
+                    if st[11] != 0 {
+                        works.push(format!("{} in ruins", st[11]));
+                    }
+                    let works = if works.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", works.join(", "))
+                    };
+                    format!("repairing{works}, the garrisons refilled from the reserve")
+                }
                 _ => "whole and fully manned".into(),
             };
             lines.push(format!(
-                "The royal city: {where_}. {mood}. Reserve {} of {}.",
-                st[3], st[4]
+                "The royal city: {where_}. {mood}. Reserve {} of {}{}.",
+                st[3],
+                st[4],
+                if st[7] != 0 { " (your army on the king's road halves its refill)" } else { "" }
             ));
+            let behind: Vec<String> = (stage + 1..7)
+                .map(|ring| format!("{} {}", STAGE_NAMES[ring], st[16 + ring]))
+                .collect();
+            if !behind.is_empty() {
+                lines.push(format!("Men in the rings behind: {}.", behind.join(", ")));
+            }
         }
         if war[0] != 0 {
             lines.push("A siege is open: keep an army camped before the ring in front, or the siege is lost.".into());
@@ -431,7 +463,7 @@ mod tests {
     fn the_royal_city_waits_and_warns_of_rebellion() {
         let seed = 1337;
         let mut player = World::new(seed, 0, 0);
-        let mut siege = RoyalSiege::new(seed, &player);
+        let mut siege = RoyalSiege::new(seed, &player, crate::campaign::Campaign::local_tag());
         assert!(siege.pristine());
         assert!(!siege.awaiting_choice(&player));
         let warning = siege.march(&mut player, 1, false).unwrap_err();
@@ -455,7 +487,7 @@ mod tests {
         let (x, z) = (sites[0].0.round() as i32, sites[0].1.round() as i32);
         let mut player = World::new(seed, x, z);
         game_core::PreparedNavigation::build(seed).install();
-        let mut siege = RoyalSiege::new(seed, &player);
+        let mut siege = RoyalSiege::new(seed, &player, crate::campaign::Campaign::local_tag());
         assert!(player.cheat(2, 0, 200));
         assert!(player.cheat(3, 0, 0));
         let army = player.det_form(&[200, 0, 0, 0, 0, 0]);

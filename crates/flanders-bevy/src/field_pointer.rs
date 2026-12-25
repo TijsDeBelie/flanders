@@ -38,7 +38,7 @@ pub(crate) struct FieldPointerPlugin;
 impl Plugin for FieldPointerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Pointed>()
-            .init_resource::<OverPlace>()
+            .init_resource::<UnderPointer>()
             .init_resource::<Planner>()
             .add_systems(Startup, layout)
             .add_systems(
@@ -49,7 +49,7 @@ impl Plugin for FieldPointerPlugin {
                     .after(ConstructionInput)
                     .after(BattleInput),
             )
-            .add_systems(Update, (over_place, plan, note).chain().before(crate::figure::FillCrowd));
+            .add_systems(Update, (look, plan, note).chain().before(crate::figure::FillCrowd));
     }
 }
 
@@ -57,9 +57,43 @@ impl Plugin for FieldPointerPlugin {
 #[derive(Resource, Default)]
 pub(crate) struct Pointed(pub Option<(u32, Option<Part>)>);
 
-/// The wild place under the pointer, when no army is.
+/// What stands under the pointer when no army of ours does.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Under {
+    Building(crate::session::BuildingKey),
+    /// A building of a neighbour: whose, its kind and its tier.
+    Neighbour(usize, u8, u8),
+    /// An army of another village: whose, and its number there.
+    Army(i32, u32),
+    Place(crate::wild::Place),
+}
+
 #[derive(Resource, Default)]
-struct OverPlace(Option<crate::wild::Place>);
+pub(crate) struct UnderPointer {
+    what: Option<Under>,
+    /// How long the pointer has been on it, and how long ago that was looked up.
+    rested: f32,
+    looked: f32,
+}
+
+/// Seconds between two looks at what is under the pointer, and how long it rests on a building
+/// before that says what it is: a sweep over the village shows nothing.
+const LOOK_EVERY: f32 = 0.09;
+const REST: f32 = 0.22;
+
+impl UnderPointer {
+    fn shown(&self) -> Option<Under> {
+        self.what.filter(|what| matches!(what, Under::Place(_)) || self.rested >= REST)
+    }
+
+    /// Our building that the pointer rests on.
+    pub(crate) fn building(&self) -> Option<crate::session::BuildingKey> {
+        match self.shown() {
+            Some(Under::Building(key)) => Some(key),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Component)]
 struct PointerNote;
@@ -135,7 +169,8 @@ fn point(
         .map(|(army, _)| (army, None));
 }
 
-fn over_place(
+fn look(
+    time: Res<Time<Real>>,
     session: Option<NonSend<Session>>,
     menu: Res<ConstructionMenu>,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -143,23 +178,51 @@ fn over_place(
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     close: Res<crate::close_camera::CloseCamera>,
     scene: Res<WorldScene>,
-    pointed: Res<Pointed>,
-    mut over: ResMut<OverPlace>,
+    (pointed, field): (Res<Pointed>, Res<FieldView>),
+    mut under: ResMut<UnderPointer>,
 ) {
     let (camera, view) = *camera;
-    let place = session
-        .filter(|session| {
-            pointed.0.is_none() && !close.active() && free(session, &menu, &buttons)
-        })
-        .and_then(|session| {
-            let ray = camera
-                .viewport_to_world(view, window.cursor_position()?)
-                .ok()?;
-            let at = scene.ground().pick(ray)? + scene.ground().origin();
-            crate::wild::place_at(session.world(), at)
+    under.rested += time.delta_secs();
+    under.looked += time.delta_secs();
+    let session = session.filter(|session| {
+        pointed.0.is_none()
+            && !close.active()
+            && session.wall_brush().is_none()
+            && !buttons.pressed(MouseButton::Left)
+            && free(session, &menu, &buttons)
+    });
+    let Some(session) = session else {
+        under.what = None;
+        return;
+    };
+    if under.looked < LOOK_EVERY {
+        return;
+    }
+    under.looked = 0.0;
+    let origin = scene.ground().origin();
+    let what = window
+        .cursor_position()
+        .and_then(|cursor| camera.viewport_to_world(view, cursor).ok())
+        .and_then(|ray| Some((ray, scene.ground().pick(ray)? + origin)))
+        .and_then(|(ray, at)| {
+            let world = session.world();
+            // (an army behind a hill is not seen)
+            let height = scene.ground().height_afar(at - origin).unwrap_or(0.0);
+            let land = ray.origin.distance(Vec3::new(at.x - origin.x, height, at.y - origin.y));
+            field
+                .pick_foreign(&session, &scene, ray)
+                .filter(|(_, hit)| hit.distance <= land + 0.2)
+                .map(|(tag, hit)| Under::Army(tag, hit.army))
+                .or_else(|| session.building_at(at, ray, origin).map(Under::Building))
+                .or_else(|| {
+                    let (index, kind, tier) = session.rival_building_at(at)?;
+                    Some(Under::Neighbour(index, kind, tier))
+                })
+                .or_else(|| crate::wild::place_at(world, at).map(Under::Place))
         });
-    if over.0 != place {
-        over.0 = place;
+    if under.what != what {
+        under.what = what;
+        under.rested = 0.0;
     }
 }
 
@@ -428,7 +491,7 @@ fn note(
     (window, ui_scale): (Single<&Window>, Res<UiScale>),
     field: Res<FieldView>,
     pointed: Res<Pointed>,
-    over: Res<OverPlace>,
+    under: Res<UnderPointer>,
     planner: Res<Planner>,
     note: Single<(&mut Text, &mut Node, &ComputedNode, &mut Visibility), With<PointerNote>>,
 ) {
@@ -442,8 +505,27 @@ fn note(
                  selects every army in view"
             ),
         })
-    } else if let Some(place) = over.0 {
+    } else if let (Some(Under::Army(tag, army)), Some(session)) = (under.shown(), session.as_ref())
+        && let Some(seen) = field.foreign_words(tag, army)
+    {
+        Some(format!("The army of {}\n{seen}", session.name_of_tag(tag)))
+    } else if let Some(Under::Place(place)) = under.shown() {
         Some(place.tip(menu.army_selection().count()))
+    } else if let (Some(Under::Building(key)), Some(session), 0) =
+        (under.shown(), session.as_ref(), menu.army_selection().count())
+    {
+        menu.pointed_words(session, key)
+    } else if let (Some(Under::Neighbour(index, kind, tier)), Some(session)) =
+        (under.shown(), session.as_ref())
+        && field.preview.is_none()
+        && let Some(rival) = session.rivals().get(index)
+    {
+        Some(format!(
+            "{}: {}\n{} · click to trade, talk or march on it",
+            rival.name,
+            crate::village_report::tier_name(kind, tier),
+            menu.name(kind),
+        ))
     } else if let (Some(session), Some((asked, plan)), true) =
         (session, &planner.answer, field.preview.is_some())
     {

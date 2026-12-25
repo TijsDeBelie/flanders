@@ -393,8 +393,9 @@ fn collapse(
 
 #[derive(Default)]
 struct Built {
+    revision: Option<u64>,
     ruins: Vec<f32>,
-    terrain: u32,
+    terrain: Vec<u32>,
     collapse: u32,
 }
 
@@ -412,9 +413,23 @@ fn sync_ruins(
     let (Some(session), Some(materials)) = (session, materials) else {
         return;
     };
-    let world = session.world();
-    let ruins = world.ruins_flat();
-    let terrain = world.terrain_version();
+    let revision = Some(session.revision());
+    if revision == built.revision && collapses.revision == built.collapse {
+        return;
+    }
+    built.revision = revision;
+    // the player's own come first: they are the ones that fall before the player's eyes
+    let mut places = vec![session.world()];
+    places.extend(session.other_places().into_iter().map(|(_, world)| world));
+    let (mut ruins, mut owners, mut terrain) = (Vec::new(), Vec::new(), Vec::new());
+    for world in places {
+        let own = world.ruins_flat();
+        if !own.is_empty() {
+            owners.extend(std::iter::repeat_n(world, own.len() / 6));
+            terrain.push(world.terrain_version());
+            ruins.extend(own);
+        }
+    }
     if ruins == built.ruins && terrain == built.terrain && collapses.revision == built.collapse {
         return;
     }
@@ -426,7 +441,6 @@ fn sync_ruins(
     }
     let ground = scene.ground();
     let origin = ground.origin();
-    let height = |point: Vec2| world.height_at(point.x, point.y);
     let mut parts: [(Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>); 5] = Default::default();
     let cube = Cuboid::new(1.0, 1.0, 1.0).mesh().build();
     let (Some(positions), Some(normals), Some(indices)) = (
@@ -454,7 +468,11 @@ fn sync_ruins(
                 .map(|block| {
                     (
                         block.material,
-                        resting_transform(&block, origin, height(block.at)),
+                        resting_transform(
+                            &block,
+                            origin,
+                            owners[index].height_at(block.at.x, block.at.y),
+                        ),
                     )
                 })
                 .collect();

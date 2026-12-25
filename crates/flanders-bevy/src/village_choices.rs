@@ -1,14 +1,16 @@
-use bevy::{
-    prelude::*,
-    ui::{FocusPolicy, Val2},
-};
+use bevy::{prelude::*, ui::FocusPolicy};
 use serde::Deserialize;
 
-use super::{Action, ConstructionMenu, RESOURCES};
-use crate::{help::HelpState, session::Session, ui_fonts::UiFonts};
+use super::{Action, ConstructionMenu, RESOURCES, bell::Bell};
+use crate::{
+    news::{News, Tone},
+    session::Session,
+    terms::{Said, said},
+    ui_fonts::UiFonts,
+};
 
 const MAX_OPTIONS: u8 = 5;
-const PAPER: Color = Color::srgb_u8(243, 232, 204);
+const LETTER: Color = Color::srgb_u8(249, 241, 219);
 const INK: Color = Color::srgb_u8(42, 29, 16);
 const BUTTON: Color = Color::srgb_u8(228, 213, 176);
 
@@ -71,27 +73,21 @@ pub(super) struct DecisionOption(u8);
 #[derive(Component)]
 pub(super) struct OptionLabel;
 
-pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts) {
-    commands
+/// What the village asks, as a letter at the top of the sheet under the bell.
+pub(super) fn layout(sheet: &mut ChildSpawnerCommands, fonts: &UiFonts) {
+    sheet
         .spawn((
             DecisionPanel::default(),
             Interaction::None,
             FocusPolicy::Block,
-            BackgroundColor(PAPER),
-            BorderColor::all(Color::srgb_u8(122, 90, 34)),
-            ZIndex(2),
-            UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+            BackgroundColor(LETTER),
+            BorderColor::all(Color::srgb_u8(162, 116, 42)),
             Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                top: Val::Px(90.0),
-                width: Val::Px(460.0),
-                max_width: Val::Percent(92.0),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::axes(Val::Px(16.0), Val::Px(14.0)),
+                padding: UiRect::axes(Val::Px(11.0), Val::Px(9.0)),
                 row_gap: Val::Px(5.0),
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
                 display: Display::None,
                 ..default()
             },
@@ -99,15 +95,11 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts) {
         .with_children(|panel| {
             panel.spawn((
                 DecisionText::Title,
-                Text::new(""),
-                TextFont::from_font_size(21.0).with_font(fonts.display.clone()),
-                TextColor(INK),
+                said("", TextFont::from_font_size(17.0).with_font(fonts.display.clone()), INK),
             ));
             panel.spawn((
                 DecisionText::Body,
-                Text::new(""),
-                TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
-                TextColor(INK),
+                said("", TextFont::from_font_size(14.5).with_font(fonts.roman.clone()), INK),
             ));
             for option in 0..MAX_OPTIONS {
                 panel.spawn((
@@ -115,15 +107,17 @@ pub(super) fn layout(commands: &mut Commands, fonts: &UiFonts) {
                     Action::Choose(option),
                     Interaction::None,
                     FocusPolicy::Block,
+                    crate::audio::ClickSound,
                     BackgroundColor(BUTTON),
                     Node {
-                        padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                        border_radius: BorderRadius::all(Val::Px(3.0)),
                         ..default()
                     },
                     children![(
                         OptionLabel,
                         Text::new(""),
-                        TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
+                        TextFont::from_font_size(14.5).with_font(fonts.roman.clone()),
                         TextColor(INK)
                     )],
                 ));
@@ -136,19 +130,21 @@ type ViewState = (u64, bool, &'static str);
 pub(super) fn update(
     session: Option<NonSend<Session>>,
     menu: Res<ConstructionMenu>,
-    help: Res<HelpState>,
     definitions: Res<Definitions>,
     panel: Option<Single<(&mut DecisionPanel, &mut Node)>>,
-    mut text: Query<(&DecisionText, &mut Text), Without<OptionLabel>>,
+    mut text: Query<(&DecisionText, &mut Said)>,
     mut options: Query<(&DecisionOption, &Children, &mut Node), Without<DecisionPanel>>,
     mut labels: Query<&mut Text, With<OptionLabel>>,
     mut previous: Local<Option<ViewState>>,
+    mut bell: ResMut<Bell>,
+    mut news: Option<ResMut<News>>,
+    mut told: Local<Option<(u8, bool)>>,
 ) {
     let (Some(session), Some(panel)) = (session, panel) else {
         return;
     };
     let (mut decision, mut node) = panel.into_inner();
-    let obscured = menu.is_open() || help.is_open();
+    let obscured = menu.is_open();
     let world = session.world();
     let revision = session.revision();
     if *previous == Some((revision, obscured, decision.notice)) {
@@ -164,6 +160,22 @@ pub(super) fn update(
         decision.notice = "";
     }
     *previous = Some((revision, obscured, decision.notice));
+    // A line says that there is a question, and once more on its last day; the bell keeps it.
+    let asked = kind.map(|kind| (kind, waiting[2] == 0));
+    if asked != *told {
+        bell.asks(asked.is_some());
+        if let (Some((kind, last)), Some(news)) = (asked, news.as_mut())
+            && let Some(definition) = definitions.choices.get(usize::from(kind))
+        {
+            let (words, tone) = if last {
+                ("the last day to decide.", Tone::Bad)
+            } else {
+                ("your people await your word.", Tone::Info)
+            };
+            news.notice(format!("{}: {words}", definition.title), tone);
+        }
+        *told = asked;
+    }
     let Some((kind, definition)) = kind
         .and_then(|kind| {
             definitions
@@ -183,13 +195,13 @@ pub(super) fn update(
         days => format!("{days} days to decide"),
     };
     for (part, mut text) in &mut text {
-        text.0 = match part {
+        text.text = match part {
             DecisionText::Title => definition.title.clone(),
             DecisionText::Body => format!("{}\n{due}", definition.story),
         };
         if matches!(part, DecisionText::Body) && !decision.notice.is_empty() {
-            text.0.push('\n');
-            text.0.push_str(decision.notice);
+            text.text.push('\n');
+            text.text.push_str(decision.notice);
         }
     }
     let offered = if kind == game_core::CH_FOCUS {

@@ -17,6 +17,7 @@ use crate::{
     roads::Line,
     scene::WorldScene,
     session::Session,
+    terrain::Ground,
 };
 
 const TREES: u8 = 1;
@@ -41,7 +42,7 @@ pub(crate) struct RoadsidePlugin;
 impl Plugin for RoadsidePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Roadside>()
-            .init_resource::<Glow>()
+            .init_resource::<RoadsideArt>()
             .add_systems(Update, (furnish, light).chain());
     }
 }
@@ -52,8 +53,29 @@ impl Plugin for RoadsidePlugin {
 pub(crate) struct Roadside {
     pub trees: Vec<Vec2>,
     pub lanterns: Vec<Vec3>,
+    /// The lanterns of the neighbours and of the royal city (lands.rs), and the trees along
+    /// their roads.
+    pub elsewhere: [(Vec<Vec3>, Vec<Vec2>); 2],
     /// Goes up whenever the trees change.
     pub planted: u32,
+}
+
+impl Roadside {
+    pub(crate) fn all_lanterns(&self) -> impl Iterator<Item = &Vec3> {
+        self.lanterns.iter().chain(self.elsewhere.iter().flat_map(|(lanterns, _)| lanterns))
+    }
+
+    pub(crate) fn all_trees(&self) -> impl Iterator<Item = &Vec2> {
+        self.trees.iter().chain(self.elsewhere.iter().flat_map(|(_, trees)| trees))
+    }
+
+    /// The villages of a group have been furnished anew.
+    pub(crate) fn furnished(&mut self, group: usize, lanterns: Vec<Vec3>, trees: Vec<Vec2>) {
+        if self.elsewhere[group].1 != trees {
+            self.planted += 1;
+        }
+        self.elsewhere[group] = (lanterns, trees);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -666,17 +688,120 @@ impl Village<'_> {
     }
 }
 
+/// All that stands along the roads and between the buildings of one village, ready to be shown.
+#[derive(Default)]
+pub(crate) struct Furniture {
+    /// Merged by tile; those marked are the lanterns' flames.
+    pub meshes: Vec<(Mesh, bool)>,
+    /// Where the lanterns hang (scene coordinates).
+    pub lanterns: Vec<Vec3>,
+    /// Where the road trees stand (map coordinates).
+    pub trees: Vec<Vec2>,
+}
+
+impl Furniture {
+    pub(crate) fn of(world: &World, ground: &Ground) -> Self {
+        let origin = ground.origin();
+        let (flat, paths) = (world.buildings_flat(), world.roads_flat());
+        let mut lines = crate::roads::whole_roads(&world.road_lines_flat(), origin);
+        for point in lines.iter_mut().flat_map(|line| &mut line.points) {
+            *point += origin;
+        }
+        let village = Village {
+            world,
+            rows: flat.chunks_exact(10).collect(),
+            paths: &paths,
+            laid: lines
+                .iter()
+                .filter(|line| line.kind == 1)
+                .flat_map(|line| line.points.windows(2).map(|leg| [leg[0], leg[1]]))
+                .collect(),
+        };
+        let mut placed = village.furnish();
+        let mut made = Self::default();
+        for thing in plan(&lines, |at| village.dry(at)) {
+            let (geo, yaw) = match thing.kind {
+                Kind::Tree => {
+                    made.trees.push(thing.at);
+                    continue;
+                }
+                Kind::Hedge => (hedge(thing.v), thing.yaw),
+                Kind::Flowers => (flowers((thing.v * 1000.0).floor(), 6), thing.yaw),
+                Kind::Bench => (bench(), thing.yaw),
+                // its arm, +x, reaches over the road
+                Kind::Lantern => (lantern(), thing.yaw - PI * 0.5),
+            };
+            placed.push((geo, thing.at, yaw, thing.kind == Kind::Lantern));
+        }
+        let mut tiles: BTreeMap<(i32, i32), [Geo; 2]> = BTreeMap::new();
+        for (geo, at, yaw, lamp) in placed {
+            let local = at - origin;
+            let Some(y) = ground.height_afar(local) else {
+                continue;
+            };
+            let key = (local / TILE).floor().as_ivec2();
+            let foot = Vec3::new(local.x, y, local.y);
+            let turn = Quat::from_rotation_y(yaw);
+            let tile = tiles.entry((key.x, key.y)).or_default();
+            let mut put = |k: usize, geo: Geo| {
+                tile[k] = std::mem::take(&mut tile[k]).with(geo.turned(turn).moved(foot));
+            };
+            put(0, geo);
+            if lamp {
+                put(1, Geo::boxed(Vec3::new(0.2, 0.28, 0.2), 0xffffff, LIGHT));
+                made.lanterns.push(foot + turn * LIGHT);
+            }
+        }
+        for [things, lights] in tiles.into_values() {
+            for (geo, lights) in [(things, false), (lights, true)] {
+                if !geo.raw().0.is_empty() {
+                    made.meshes.push((geo.mesh(), lights));
+                }
+            }
+        }
+        made
+    }
+}
+
+/// What the scenery is made of, and the lanterns' flames.
+#[derive(Resource, Default)]
+pub(crate) struct RoadsideArt(Option<(Handle<BuildingMaterial>, Handle<StandardMaterial>)>);
+
+impl RoadsideArt {
+    pub(crate) fn ready(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Shows one mesh of a village's furniture.
+    pub(crate) fn show(
+        &self,
+        (mesh, lights): (Mesh, bool),
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+    ) -> Option<Entity> {
+        let (things, flames) = self.0.as_ref()?;
+        let range = VisibilityRange {
+            start_margin: 0.0..0.0,
+            end_margin: SEEN..SEEN,
+            use_aabb: true,
+        };
+        let mut shown = commands.spawn((Mesh3d(meshes.add(mesh)), range));
+        if lights {
+            shown.insert((MeshMaterial3d(flames.clone()), bevy::light::NotShadowCaster));
+        } else {
+            shown.insert(MeshMaterial3d(things.clone()));
+        }
+        Some(shown.id())
+    }
+}
+
 #[derive(Default)]
 struct Shown {
     checked: f32,
     seen: Vec<u32>,
     entities: Vec<Entity>,
-    material: Option<Handle<BuildingMaterial>>,
-    glow: Option<Handle<StandardMaterial>>,
-    night: f32,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn furnish(
     mut commands: Commands,
     session: Option<NonSend<Session>>,
@@ -688,7 +813,7 @@ fn furnish(
     mut materials: ResMut<Assets<BuildingMaterial>>,
     mut glows: ResMut<Assets<StandardMaterial>>,
     mut shown: Local<Shown>,
-    mut lit: ResMut<Glow>,
+    mut art: ResMut<RoadsideArt>,
 ) {
     shown.checked -= time.delta_secs();
     let Some(session) = session.filter(|_| shown.checked <= 0.0) else {
@@ -696,124 +821,45 @@ fn furnish(
     };
     shown.checked = LOOK_AGAIN;
     let world = session.world();
-    let (flat, lines, paths) = (world.buildings_flat(), world.road_lines_flat(), world.roads_flat());
     let mut seen = vec![world.terrain_version()];
-    for row in flat.chunks_exact(10) {
+    for row in world.buildings_flat().chunks_exact(10) {
         seen.extend(row[..4].iter().map(|v| v.to_bits()));
     }
+    let (lines, paths) = (world.road_lines_flat(), world.roads_flat());
     seen.extend(lines.iter().chain(&paths).map(|v| v.to_bits()));
     if seen == shown.seen {
         return;
     }
     shown.seen = seen;
     let ground = scene.ground();
-    let origin = ground.origin();
-    let mut lines = crate::roads::whole_roads(&lines, origin);
-    for point in lines.iter_mut().flat_map(|line| &mut line.points) {
-        *point += origin;
-    }
-    let village = Village {
-        world,
-        rows: flat.chunks_exact(10).collect(),
-        paths: &paths,
-        laid: lines
-            .iter()
-            .filter(|line| line.kind == 1)
-            .flat_map(|line| line.points.windows(2).map(|leg| [leg[0], leg[1]]))
-            .collect(),
-    };
-    let mut placed = village.furnish();
-    let mut trees = Vec::new();
-    for thing in plan(&lines, |at| village.dry(at)) {
-        let (geo, yaw) = match thing.kind {
-            Kind::Tree => {
-                trees.push(thing.at);
-                continue;
-            }
-            Kind::Hedge => (hedge(thing.v), thing.yaw),
-            Kind::Flowers => (flowers((thing.v * 1000.0).floor(), 6), thing.yaw),
-            Kind::Bench => (bench(), thing.yaw),
-            // its arm, +x, reaches over the road
-            Kind::Lantern => (lantern(), thing.yaw - PI * 0.5),
+    if !art.ready() {
+        let base = StandardMaterial {
+            perceptual_roughness: 0.9,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
         };
-        placed.push((geo, thing.at, yaw, thing.kind == Kind::Lantern));
+        let things = materials.add(building_surfaces::material(base, ground.origin(), &motion));
+        let flames = glows.add(StandardMaterial {
+            base_color: Color::srgb_u8(0xff, 0xd0, 0x70),
+            emissive: lantern_glow(0.0),
+            ..default()
+        });
+        art.0 = Some((things, flames));
     }
-    if roadside.trees != trees {
-        roadside.trees = trees;
+    let made = Furniture::of(world, ground);
+    if roadside.trees != made.trees {
+        roadside.trees = made.trees;
         roadside.planted += 1;
     }
-    let mut lanterns = Vec::new();
-    let mut tiles: BTreeMap<(i32, i32), [Geo; 2]> = BTreeMap::new();
-    for (geo, at, yaw, lamp) in placed {
-        let local = at - origin;
-        let Some(y) = ground.height(local) else {
-            continue;
-        };
-        let key = (local / TILE).floor().as_ivec2();
-        let foot = Vec3::new(local.x, y, local.y);
-        let turn = Quat::from_rotation_y(yaw);
-        let tile = tiles.entry((key.x, key.y)).or_default();
-        let mut put = |k: usize, geo: Geo| {
-            tile[k] = std::mem::take(&mut tile[k]).with(geo.turned(turn).moved(foot));
-        };
-        put(0, geo);
-        if lamp {
-            put(1, Geo::boxed(Vec3::new(0.2, 0.28, 0.2), 0xffffff, LIGHT));
-            lanterns.push(foot + turn * LIGHT);
-        }
-    }
-    roadside.lanterns = lanterns;
+    roadside.lanterns = made.lanterns;
     for entity in shown.entities.drain(..) {
         commands.entity(entity).despawn();
     }
-    let material = shown
-        .material
-        .get_or_insert_with(|| {
-            let base = StandardMaterial {
-                perceptual_roughness: 0.9,
-                double_sided: true,
-                cull_mode: None,
-                ..default()
-            };
-            materials.add(building_surfaces::material(base, origin, &motion))
-        })
-        .clone();
-    let glow = shown
-        .glow
-        .get_or_insert_with(|| {
-            glows.add(StandardMaterial {
-                base_color: Color::srgb_u8(0xff, 0xd0, 0x70),
-                emissive: lantern_glow(0.0),
-                ..default()
-            })
-        })
-        .clone();
-    lit.0 = Some(glow.clone());
-    shown.night = -1.0;
-    for [things, lights] in tiles.into_values() {
-        let range = || VisibilityRange {
-            start_margin: 0.0..0.0,
-            end_margin: SEEN..SEEN,
-            use_aabb: true,
-        };
-        if !things.raw().0.is_empty() {
-            let mesh = Mesh3d(meshes.add(things.mesh()));
-            let id = commands.spawn((mesh, MeshMaterial3d(material.clone()), range())).id();
-            shown.entities.push(id);
-        }
-        if !lights.raw().0.is_empty() {
-            let mesh = Mesh3d(meshes.add(lights.mesh()));
-            let id = commands
-                .spawn((mesh, MeshMaterial3d(glow.clone()), range(), bevy::light::NotShadowCaster))
-                .id();
-            shown.entities.push(id);
-        }
+    for mesh in made.meshes {
+        shown.entities.extend(art.show(mesh, &mut commands, &mut meshes));
     }
 }
-
-/// The lanterns' own material.
-#[derive(Resource, Default)]
-struct Glow(Option<Handle<StandardMaterial>>);
 
 fn lantern_glow(night: f32) -> LinearRgba {
     LinearRgba::new(1.0, 0.352, 0.03, 1.0) * (0.5 + 2.9 * night)
@@ -822,15 +868,15 @@ fn lantern_glow(night: f32) -> LinearRgba {
 /// Lanterns burn brighter as it gets dark.
 fn light(
     motion: Res<SceneMotion>,
-    glow: Res<Glow>,
+    art: Res<RoadsideArt>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut last: Local<Option<f32>>,
 ) {
     let night = motion.night();
-    if last.is_some_and(|last| (last - night).abs() < 0.02) && !glow.is_changed() {
+    if last.is_some_and(|last| (last - night).abs() < 0.02) && !art.is_changed() {
         return;
     }
-    if let Some(mut material) = glow.0.as_ref().and_then(|glow| materials.get_mut(glow)) {
+    if let Some(mut material) = art.0.as_ref().and_then(|(_, flames)| materials.get_mut(flames)) {
         material.emissive = lantern_glow(night);
         *last = Some(night);
     }

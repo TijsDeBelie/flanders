@@ -5,15 +5,21 @@ use bevy::{
     image::ImageSampler,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
     ui::{FocusPolicy, RelativeCursorPosition},
 };
 use game_core::{FOG_CELL, FOG_NX, FOG_NY, World};
 
-use crate::{camera::Orbit, map_layers::Layers, session::Session};
+use crate::{
+    camera::Orbit,
+    map_art::{self, Canvas},
+    map_layers::Layers,
+    session::Session,
+};
 
-const WIDTH: usize = FOG_NX as usize * 4;
-const HEIGHT: usize = FOG_NY as usize * 4;
-const CELL: f32 = FOG_CELL / 4.0;
+const WIDTH: usize = FOG_NX as usize * 10;
+const HEIGHT: usize = FOG_NY as usize * 10;
+const CELL: f32 = FOG_CELL / 10.0;
 const CORNER: Vec2 = Vec2::splat(-FOG_CELL * FOG_NY as f32 * 0.5);
 const EXTENT: Vec2 = Vec2::new(WIDTH as f32 * CELL, HEIGHT as f32 * CELL);
 pub(crate) const ASPECT: f32 = WIDTH as f32 / HEIGHT as f32;
@@ -43,7 +49,12 @@ struct Pin {
 #[derive(Default)]
 pub(crate) struct Cache {
     seed: Option<u64>,
+    /// The land being drawn, beside the game: it is a second's work.
+    task: Option<Task<Vec<u8>>>,
     base: Vec<u8>,
+    /// The land with what nobody has seen dimmed.
+    land: Vec<u8>,
+    explored: Vec<u8>,
     image: Handle<Image>,
     pins: Vec<Pin>,
     elapsed: f32,
@@ -64,23 +75,32 @@ pub(crate) fn render(
     time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
     surface: Single<Entity, With<RegionSurface>>,
-    orbit: Single<&Orbit>,
+    camera: Single<(&Camera, &GlobalTransform, &Orbit), With<Camera3d>>,
     mut cache: Local<Cache>,
 ) {
-    if !layers.map || layers.local_map {
+    let Some(session) = session.filter(|session| session.is_village()) else { return };
+    let world = session.world();
+    let open = layers.map && !layers.local_map;
+    // Drawn once a world, a little after the village has loaded or when the map is first opened.
+    if cache.seed != Some(world.map_seed()) && (open || time.elapsed_secs() > 20.0) {
+        cache.seed = Some(world.map_seed());
+        cache.base.clear();
+        let village = world.snapshot();
+        cache.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+            game_core::world_restore(&village).map_or_else(Vec::new, |world| landscape(&world))
+        }));
+    }
+    if !open {
         cache.elapsed = 0.25;
         return;
     }
-    let Some(session) = session else { return };
     cache.elapsed += time.delta_secs();
     if cache.elapsed < 0.25 && !layers.is_changed() {
         return;
     }
     cache.elapsed = 0.0;
-    let world = session.world();
-    if cache.seed != Some(world.map_seed()) {
-        cache.seed = Some(world.map_seed());
-        cache.base = landscape(world);
+    if let Some(land) = cache.task.as_mut().and_then(|task| block_on(poll_once(task))) {
+        cache.task = None;
         let mut image = Image::new(
             Extent3d {
                 width: WIDTH as u32,
@@ -88,12 +108,15 @@ pub(crate) fn render(
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
-            cache.base.clone(),
+            land.clone(),
             TextureFormat::Rgba8UnormSrgb,
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
         );
-        image.sampler = ImageSampler::nearest();
+        image.sampler = ImageSampler::linear();
         cache.image = images.add(image);
+        cache.land = land.clone();
+        cache.base = land;
+        cache.explored.clear();
         commands
             .entity(*surface)
             .insert(ImageNode::new(cache.image.clone()));
@@ -151,64 +174,49 @@ pub(crate) fn render(
             });
         cache.pins = pins;
     }
+    if cache.base.is_empty() {
+        return;
+    }
+    let cache = &mut *cache;
+    let scale = 1.0 / CELL;
+    let explored = world.explored_flat();
+    if cache.explored != explored {
+        cache.land.copy_from_slice(&cache.base);
+        map_art::dim_unseen(&mut cache.land, WIDTH, CORNER, scale, &explored);
+        cache.explored = explored;
+    }
     let Some(mut image) = images.get_mut(&cache.image) else {
         return;
     };
     let Some(data) = image.data.as_mut() else {
         return;
     };
-    data.copy_from_slice(&cache.base);
-    if layers.deposits {
-        for (at, color) in crate::minimap::deposit_markers(&world.deposits_flat()) {
-            mark(data, at, 1, color);
-        }
-    }
-    for (village, _, _, color) in villages {
-        for building in village.buildings_flat().chunks_exact(10) {
-            mark(data, Vec2::new(building[2], building[3]), 0, color);
-        }
-        for army in village.det_flat().chunks_exact(17) {
-            mark(data, Vec2::new(army[1], army[2]), 2, color);
-        }
-    }
-    for place in world.neutrals_flat().chunks_exact(4) {
-        mark(data, Vec2::new(place[1], place[2]), 1, [233, 193, 128]);
-    }
-    let explored = world.explored_flat();
-    for (cell, rgba) in data.chunks_exact_mut(4).enumerate() {
-        let fog = (cell / WIDTH / 4) * FOG_NX as usize + (cell % WIDTH / 4);
-        if explored.get(fog) == Some(&0) {
-            for (channel, shade) in rgba[..3].iter_mut().zip([8, 10, 14]) {
-                *channel = ((*channel as u16 * 97 + shade * 158) / 255) as u8;
-            }
-        }
-    }
+    data.copy_from_slice(&cache.land);
+    let mut canvas = Canvas { data, width: WIDTH, corner: CORNER, scale };
+    map_art::draw_realm(&mut canvas, &session, layers.deposits, true);
     let home = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
-    mark(data, home, 2, HOME);
-    mark(data, orbit.centre().xz() + home, 1, [255, 255, 255]);
+    let (camera, eye, orbit) = *camera;
+    if let Some(view) = map_art::view_corners(camera, eye, orbit.centre().y, 2400.0) {
+        map_art::draw_view(&mut canvas, &view.map(|at| at + home), true);
+    }
 }
 
 fn landscape(world: &World) -> Vec<u8> {
     let first = CORNER + Vec2::splat(CELL * 0.5);
     let land = world.natural_land_region(first.x, first.y, WIDTH as u32, HEIGHT as u32, CELL);
-    land.iter()
+    let mut heights: Vec<f32> = land.iter().map(|[height, _]| *height).collect();
+    map_art::join_rivers(&mut heights, WIDTH);
+    // The slope is read over a few cells: over one alone the hills would look flat.
+    const BESIDE: usize = 3 * (WIDTH + 1);
+    heights
+        .iter()
         .enumerate()
-        .flat_map(|(i, &[height, _])| {
-            let previous = land[i.saturating_sub(WIDTH + 1)][0];
-            let next = land[(i + WIDTH + 1).min(land.len() - 1)][0];
+        .flat_map(|(i, &height)| {
+            let previous = land[i.saturating_sub(BESIDE)][0];
+            let next = land[(i + BESIDE).min(land.len() - 1)][0];
             crate::minimap::terrain_colour(height, previous - next)
         })
         .collect()
-}
-
-fn mark(data: &mut [u8], at: Vec2, radius: i32, color: [u8; 3]) {
-    let cell = ((at - CORNER) / CELL).floor().as_ivec2();
-    for y in (cell.y - radius).max(0)..=(cell.y + radius).min(HEIGHT as i32 - 1) {
-        for x in (cell.x - radius).max(0)..=(cell.x + radius).min(WIDTH as i32 - 1) {
-            let index = (y as usize * WIDTH + x as usize) * 4;
-            data[index..index + 3].copy_from_slice(&color);
-        }
-    }
 }
 
 #[cfg(test)]

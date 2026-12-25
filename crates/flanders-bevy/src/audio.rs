@@ -614,6 +614,8 @@ pub(crate) struct Sound {
     queue: Vec<(Sfx, Option<Vec3>)>,
     place_queue: Vec<u8>,
     last_revision: u64,
+    /// The ground work done and the refusals heard so far (`Session::ground_sounds`).
+    last_ground: Option<[u32; 2]>,
     last_shape: Option<(u32, u32)>,
     notice: Option<(String, f32)>,
 }
@@ -869,6 +871,7 @@ fn setup(mut commands: Commands, start: Res<StartMuted>) {
         queue: Vec::new(),
         place_queue: Vec::new(),
         last_revision: 0,
+        last_ground: None,
         last_shape: None,
         notice: None,
     });
@@ -1030,6 +1033,15 @@ fn cues(
         }
     }
     let Some(session) = session else { return };
+    let now = session.ground_sounds();
+    if let Some([worked, refused]) = sound.last_ground.replace(now) {
+        if now[0] > worked {
+            sound.place(3);
+        }
+        if now[1] > refused {
+            sound.play(Sfx::Error);
+        }
+    }
     if session.revision() == sound.last_revision {
         return;
     }

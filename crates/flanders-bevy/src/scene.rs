@@ -16,7 +16,7 @@ use crate::{
     ground_material::{self, GroundMaterial},
     roads::{self, PreparedRoads, RoadMaterial},
     session::Session,
-    terrain::{FARTHEST, Ground, RADIUS, refresh_foundations, update_lod},
+    terrain::{FARTHEST, Ground, RADIUS, preview_pad, refresh_foundations, update_lod},
     walls::{self, WallViews},
     water::{self, WaterMaterial},
 };
@@ -32,6 +32,7 @@ impl Plugin for ScenePlugin {
                 (
                     refresh_foundations,
                     update_lod,
+                    preview_pad,
                     crate::terrain::cast_shadows,
                     load_native_buildings,
                     spawn_authored_buildings,

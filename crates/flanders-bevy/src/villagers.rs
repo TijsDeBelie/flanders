@@ -1169,6 +1169,12 @@ impl Village {
         people.draws(world, origin, out);
     }
 
+    /// Everyone: their number, the kind of building they work at and where they are (map coordinates).
+    pub(crate) fn everyone(&self) -> impl Iterator<Item = (u32, u8, Vec2)> + '_ {
+        let people = &self.0;
+        people.agents.iter().map(|a| (a.id, people.places.get(a.work).map_or(TOWN_HALL, |p| p.kind), a.at))
+    }
+
     /// Where everyone who is under way now walks (map coordinates).
     pub(crate) fn walkers(&self) -> impl Iterator<Item = Vec2> + '_ {
         self.0.agents.iter().filter(|a| a.walking() && a.pace > 0.2).map(|a| a.at)
@@ -1342,14 +1348,7 @@ fn overhear(
             .filter(|a| a.at.distance(eye) < HEARING)
             .min_by(|a, b| a.at.distance(eye).total_cmp(&b.at.distance(eye)))?;
         let kind = village.0.places.get(agent.work).map_or(TOWN_HALL, |p| p.kind);
-        let tick = world.tick();
-        let moment = crate::barks::Moment {
-            battle: world.battle_active(),
-            night: crate::atmosphere::sun_at(crate::atmosphere::day_phase(tick, 0.0)).night,
-            rain: crate::atmosphere::rain(tick),
-            snow: crate::atmosphere::snow(tick),
-            happiness: world.happiness(),
-        };
+        let moment = crate::barks::Moment::of(world);
         let slot = (time.elapsed_secs() / 20.0) as u32;
         let words = crate::barks::line(agent.id, kind, &moment, slot);
         Some(format!("{}: \u{201c}{words}\u{201d}", agent.name))

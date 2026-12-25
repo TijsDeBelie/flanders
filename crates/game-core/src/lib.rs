@@ -566,6 +566,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
         w.ledger.ensure_kinds(SITE as usize);
         w.moat_water = w.compute_moat_water();
         if !w.restorable() { return None; }
+        w.derive_road_tiers();
         return Some(w);
     }
     let mut extras = ([0u32; NK], [0u32; NK]);
@@ -695,7 +696,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
         if let Some(sg) = siege {
             if w.battle.is_some() != sg.is_some() { return None; }
             if let Some((b, sg)) = w.battle.as_mut().zip(sg) {
-                if sg.towers.len() > 8 || sg.saps.len() > 64 || sg.towers.iter().any(|t| !t.x.is_finite() || !t.y.is_finite() || !t.hp.is_finite()) || sg.saps.iter().any(|q| !q.x.is_finite() || !q.y.is_finite() || !q.secs.is_finite() || q.secs <= 0.0) { return None; }
+                if sg.towers.len() > 8 || sg.saps.len() > 4096 /* (older versions kept every shaft that was filled in) */ || sg.towers.iter().any(|t| !t.x.is_finite() || !t.y.is_finite() || !t.hp.is_finite()) || sg.saps.iter().any(|q| !q.x.is_finite() || !q.y.is_finite() || !q.secs.is_finite() || q.secs <= 0.0) { return None; }
                 b.siege = sg;
             }
         }
@@ -759,6 +760,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
     w.build_time = construction;
     if !w.restorable() { return None; }
     w.ledger.ensure_kinds(SITE as usize);
+    w.derive_road_tiers();
     Some(w)
 }
 
@@ -1231,6 +1233,12 @@ impl World {
     }
 
     fn base(&self, x: f32, y: f32) -> f32 { terrain::base_height_s(self.seed, &self.sites, x, y) }
+
+    /// The surface of each road segment, which a snapshot leaves out: without it an army walked every paved road of a loaded village at the pace of a dirt one until something was built.
+    fn derive_road_tiers(&mut self) {
+        let n = self.buildings.len();
+        self.road_tier = self.road_links.iter().map(|&(a, b)| if a == b || a as usize >= n || b as usize >= n { 0 } else { self.edge_style(a as usize, b as usize).0 }).collect();
+    }
 
     /// The graded roads of the village, rebuilt from what stands: the short stub of every building (from its door to the node at the edge of its plot) and the roads the player laid
     /// (chains of road pieces, see roadline.rs). Nothing is laid automatically: a building with no road to it still has its stub, and people walk over open ground to it.

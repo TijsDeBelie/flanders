@@ -320,8 +320,9 @@ fn setup(
                         RelativeCursorPosition::default(),
                         FocusPolicy::Block,
                         Node {
-                            width: Val::VMin(88.0),
-                            height: Val::VMin(88.0 / crate::region_map::ASPECT),
+                            width: Val::VMin(136.0),
+                            max_width: Val::Vw(90.0),
+                            aspect_ratio: Some(crate::region_map::ASPECT),
                             ..default()
                         },
                     ));

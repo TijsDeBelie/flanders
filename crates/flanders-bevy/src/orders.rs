@@ -907,22 +907,29 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
     let order = parse_signed(text, position, 0)?;
     let index = |idx| idx < 100_000;
     let coordinate = |n: f32| n.is_finite() && n.abs() <= 3000.0;
+    // A height goes with raised and lowered ground only.
+    let height = |kind: i32, h: Option<f32>| {
+        h.is_none_or(|h| {
+            matches!(kind, 33 | 34) && (game_core::FLAT_MIN_H..=game_core::FLAT_MAX_H).contains(&h)
+        })
+    };
     let valid = match &order.order {
         Order::Place { kind, x, y, rot, h } => {
             *kind < 52
                 && x.unsigned_abs() <= 3000
                 && y.unsigned_abs() <= 3000
                 && *rot < 8
-                && h.is_none()
+                && height(i32::from(*kind), *h)
         }
         Order::Batch { units, h } => {
-            h.is_none()
-                && (4..=1600).contains(&units.len())
+            (4..=1600).contains(&units.len())
                 && units.len() % 4 == 0
                 && units.chunks_exact(4).all(|piece| {
-                    matches!(piece,
-                    [2 | 21 | 24 | 32, x, y, 0..=7]
-                    if x.unsigned_abs() <= 3000 && y.unsigned_abs() <= 3000)
+                    matches!(piece, [kind @ 0..52, x, y, 0..=7]
+                        if crate::pen::spacing(*kind as u8).is_some()
+                            && height(*kind, *h)
+                            && x.unsigned_abs() <= 3000
+                            && y.unsigned_abs() <= 3000)
                 })
         }
         Order::Upgrade { idx, kind } => match kind {
@@ -960,14 +967,20 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
             kind,
             x,
             y,
-            units: [radius, 0],
+            units: [wide, deep],
             rot,
         } => {
-            (0..=8).contains(kind)
-                && x.unsigned_abs() <= 2000
-                && y.unsigned_abs() <= 2000
-                && (1..=16).contains(radius)
-                && *rot == Some(0)
+            // a disc of the brush, or a turned rectangle by its half sides
+            let longest = crate::ground_tools::LONGEST;
+            let size = match deep {
+                0 => (1..=16).contains(wide) && rot.unwrap_or(0) == 0,
+                deep => {
+                    (1..=longest).contains(wide)
+                        && (1..=longest).contains(deep)
+                        && rot.is_some_and(|turn| (0..360).contains(&turn))
+                }
+            };
+            (0..=8).contains(kind) && x.unsigned_abs() <= 2000 && y.unsigned_abs() <= 2000 && size
         }
         Order::Plant { x, y, kind } => {
             x.unsigned_abs() <= 2000
@@ -1139,6 +1152,36 @@ mod tests {
         replay(&mut world, WorldKind::Village, 0, vec![order], false).unwrap();
         assert_eq!(world.stocks()[8], before - price);
         assert!(world.bribe_greed() > 0);
+    }
+
+    #[test]
+    fn ground_work_from_native_players_can_be_replayed() {
+        let order = |rest: &str| format!(r#"{{"tick":0,"n":0,{rest}}}"#);
+        let area = order(r#""op":"paint","kind":4,"x":10,"y":12,"units":[12,7],"rot":35"#);
+        let raise = order(r#""op":"place","kind":33,"x":10,"y":12,"rot":0,"h":7.5"#);
+        let rampart = order(r#""op":"batch","units":[34,10,12,0,34,14,12,0],"h":4.0"#);
+        let houses = order(r#""op":"batch","units":[0,10,12,0,0,17,12,0]"#);
+        let disc = order(r#""op":"paint","kind":0,"x":10,"y":12,"units":[16,0],"rot":0"#);
+        for good in [&area, &raise, &rampart, &houses, &disc] {
+            assert!(parse_peer(good, 0).is_ok(), "{good}");
+        }
+        for bad in [
+            area.replace("[12,7]", "[12,61]"),
+            area.replace("[12,7]", "[0,7]"),
+            area.replace("35", "360"),
+            disc.replace("[16,0]", "[17,0]"),
+            raise.replace("7.5", "24.5"),
+            raise.replace("7.5", "0.0"),
+            raise.replace("\"kind\":33", "\"kind\":2"),
+            rampart.replace("[34,10", "[2,10"),
+            houses.replace("[0,10", "[19,10"),
+        ] {
+            assert!(parse_peer(&bad, 0).is_err(), "{bad}");
+        }
+        let mut world = World::new(24_718_116_680_949, 0, -300);
+        let entry = parse_peer(&area, 0).unwrap();
+        replay(&mut world, WorldKind::Village, 0, vec![entry], false).unwrap();
+        assert_eq!(world.paints_flat()[2..], [12.0, 7.0, 35.0, 4.0]);
     }
 
     #[test]

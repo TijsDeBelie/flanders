@@ -1,3 +1,4 @@
+#![allow(deprecated)] // Interaction gives the notices their hit areas.
 //! What happens in the village, said in words: the texts of the core's events (the
 //! browser's `EVENT_TEXT` in data.ts, `crownEventText`, `manorEventText` in manor.ts),
 //! shown as short-lived notices and kept in the village chronicle (C).
@@ -7,23 +8,16 @@ use std::collections::VecDeque;
 use bevy::prelude::*;
 use serde::Deserialize;
 
-use crate::ui_fonts::UiFonts;
+use crate::{
+    construction::{CoversWorld, bell},
+    ui_fonts::UiFonts,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tone {
     Good,
     Bad,
     Info,
-}
-
-impl Tone {
-    fn color(self) -> Color {
-        match self {
-            Tone::Good => Color::srgb_u8(170, 222, 150),
-            Tone::Bad => Color::srgb_u8(240, 150, 130),
-            Tone::Info => Color::srgb_u8(236, 226, 204),
-        }
-    }
 }
 
 const RESOURCES: [&str; 17] = [
@@ -784,6 +778,10 @@ pub struct News {
     pub chronicle: VecDeque<Entry>,
     fresh: Vec<Entry>,
     revision: u64,
+    /// How many lines of the chronicle were announced.
+    told: u64,
+    /// How many of those were bad news that the player did not cause a moment ago.
+    grave: u64,
     cues: Vec<Tone>,
     /// The last battle report that was told (-1: none yet); not known before the first look.
     battle: Option<i32>,
@@ -798,6 +796,8 @@ impl Default for News {
             chronicle: VecDeque::new(),
             fresh: Vec::new(),
             revision: 0,
+            told: 0,
+            grave: 0,
             cues: Vec::new(),
             battle: None,
         }
@@ -811,6 +811,7 @@ impl News {
             let (text, tone) = self
                 .texts
                 .event(event[0].into(), event[1].into(), event[2].into());
+            self.grave += u64::from(announce && tone == Tone::Bad);
             self.push(text, tone, event[3].max(0) as u64, announce);
         }
     }
@@ -823,9 +824,19 @@ impl News {
         self.battle = Some(number);
         if new && !bought {
             for (text, tone, announce) in self.texts.battle(report) {
+                self.grave += u64::from(announce && tone == Tone::Bad);
                 self.push(text, tone, tick, announce);
             }
         }
+    }
+
+    /// An empty chronicle, for another village.
+    pub(crate) fn begin_again(&mut self) {
+        self.chronicle.clear();
+        self.fresh.clear();
+        self.cues.clear();
+        (self.told, self.grave, self.battle) = (0, 0, None);
+        self.revision += 1;
     }
 
     /// Grows each time a line is added to the chronicle.
@@ -833,14 +844,30 @@ impl News {
         self.revision
     }
 
+    /// How much has been told so far: the bell has a dot while some of it is unread.
+    pub fn told(&self) -> u64 {
+        self.told
+    }
+
+    /// How much bad news has come so far: what the bell counts.
+    pub fn grave(&self) -> u64 {
+        self.grave
+    }
+
     /// The tones of the notices announced since the last call, for the sounds that go with them.
     pub fn take_cues(&mut self) -> Vec<Tone> {
         std::mem::take(&mut self.cues)
     }
 
-    /// Adds a line said by the session (rivals, trade, the Crown).
-    pub fn say(&mut self, text: impl Into<String>, tone: Tone, tick: u64) {
+    /// Adds a line said by the session (rivals, trade, the Crown). Only the answer to something the
+    /// player just did is also shown on a slip; what merely happens waits behind the bell.
+    pub fn say(&mut self, text: impl Into<String>, tone: Tone, tick: u64, answer: bool) {
         self.push(text.into(), tone, tick, true);
+        if answer {
+            self.fresh.extend(self.chronicle.front().cloned());
+        } else {
+            self.grave += u64::from(tone == Tone::Bad);
+        }
     }
 
     /// Shows a passing notice without writing it in the chronicle (the answer to a toggle).
@@ -861,7 +888,7 @@ impl News {
         };
         if announce {
             self.cues.push(entry.tone);
-            self.fresh.push(entry.clone());
+            self.told += 1;
         }
         self.chronicle.push_front(entry);
         self.chronicle.truncate(CHRONICLE_LENGTH);
@@ -883,26 +910,40 @@ impl Plugin for NewsPlugin {
 pub(crate) struct NoticeStack;
 
 #[derive(Component)]
-struct Notice(Timer);
+struct Notice {
+    timer: Timer,
+    text: String,
+    times: u32,
+}
 
-const PANEL: Color = Color::srgba(0.13, 0.1, 0.07, 0.86);
-const MAX_NOTICES: usize = 4;
+const PAPER: Color = Color::srgb_u8(239, 228, 200);
+const EDGE: Color = Color::srgb_u8(180, 152, 102);
+const INK: Color = Color::srgb_u8(56, 40, 26);
+/// Bad news is written in red, as a scribe would.
+const RED_INK: Color = Color::srgb_u8(146, 44, 34);
+/// More than this at once is only counted on the bell.
+const MAX_NOTICES: usize = 2;
+/// The most letters of a notice; the bell has the rest.
+const SHORT: usize = 74;
+
+/// The width of the column in which the notices come.
+pub(crate) const COLUMN: f32 = 290.0;
 
 fn layout(mut commands: Commands) {
     commands.spawn((
         NoticeStack,
         Node {
             position_type: PositionType::Absolute,
+            // `raid_alert::make_room` keeps it beside the ledger, clear of the other panels.
             top: Val::Px(108.0),
-            left: Val::Percent(50.0),
-            margin: UiRect::left(Val::Px(-260.0)),
-            width: Val::Px(520.0),
+            right: Val::Px(14.0),
+            width: Val::Px(COLUMN),
             flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: Val::Px(6.0),
+            align_items: AlignItems::FlexEnd,
+            row_gap: Val::Px(5.0),
             ..default()
         },
-        GlobalZIndex(40),
+        GlobalZIndex(11),
     ));
 }
 
@@ -910,39 +951,65 @@ fn show_notices(
     mut commands: Commands,
     mut news: ResMut<News>,
     fonts: Res<UiFonts>,
+    bell: Res<bell::Bell>,
     stack: Single<Entity, With<NoticeStack>>,
-    notices: Query<(Entity, &Notice)>,
+    mut notices: Query<(Entity, &mut Notice, &Children)>,
+    mut words: Query<&mut Text>,
 ) {
     if news.fresh.is_empty() {
         return;
     }
-    let fresh = std::mem::take(&mut news.fresh);
+    let mut fresh: Vec<(Entry, u32)> = Vec::new();
+    for entry in std::mem::take(&mut news.fresh) {
+        // (what is in the chronicle can be read on the open sheet)
+        if bell.is_open() && entry.day > 0 || entry.text.starts_with(crate::achievements::TOLD) {
+            continue;
+        }
+        // What is on the screen already, or comes several times at once, is counted instead of repeated.
+        if let Some((_, times)) = fresh.iter_mut().find(|(other, _)| other.text == entry.text) {
+            *times += 1;
+        } else if let Some((_, mut notice, children)) = notices.iter_mut().find(|(_, notice, _)| notice.text == entry.text) {
+            notice.times += 1;
+            notice.timer.reset();
+            if let Some(mut text) = children.first().and_then(|child| words.get_mut(*child).ok()) {
+                text.0 = counted(&short(&notice.text), notice.times);
+            }
+        } else {
+            fresh.push((entry, 1));
+        }
+    }
     // Many events in one tick (a battle report, a burning street): the latest few are shown.
     let skip = fresh.len().saturating_sub(MAX_NOTICES);
     let mut shown: Vec<_> = notices.iter().collect();
-    shown.sort_by(|a, b| a.1.0.elapsed().cmp(&b.1.0.elapsed()).reverse());
+    shown.sort_by(|a, b| a.1.timer.elapsed().cmp(&b.1.timer.elapsed()).reverse());
     let excess = (shown.len() + fresh.len() - skip).saturating_sub(MAX_NOTICES);
-    for (entity, _) in shown.into_iter().take(excess) {
+    for (entity, ..) in shown.into_iter().take(excess) {
         commands.entity(entity).despawn();
     }
-    for entry in fresh.into_iter().skip(skip) {
-        let seconds = if entry.tone == Tone::Bad { 8.0 } else { 6.0 };
+    for (entry, times) in fresh.into_iter().skip(skip) {
+        let bad = entry.tone == Tone::Bad;
+        let seconds = if bad { 7.0 } else { 5.0 };
         let child = commands
             .spawn((
-                Notice(Timer::from_seconds(seconds, TimerMode::Once)),
+                Notice { timer: Timer::from_seconds(seconds, TimerMode::Once), text: entry.text.clone(), times },
+                bell::Opens(true),
+                CoversWorld,
+                Interaction::None,
+                bevy::ui::FocusPolicy::Block,
+                bell::slide(0.0),
                 Node {
-                    padding: UiRect::axes(Val::Px(14.0), Val::Px(7.0)),
-                    border: UiRect::left(Val::Px(4.0)),
-                    border_radius: BorderRadius::all(Val::Px(5.0)),
-                    max_width: Val::Px(520.0),
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    max_width: Val::Px(COLUMN),
                     ..default()
                 },
-                BackgroundColor(PANEL),
-                BorderColor::all(entry.tone.color()),
+                BackgroundColor(PAPER),
+                BorderColor::all(EDGE),
                 children![(
-                    Text::new(entry.text),
-                    TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
-                    TextColor(Color::srgb_u8(244, 234, 214)),
+                    Text::new(counted(&short(&entry.text), times)),
+                    TextFont::from_font_size(14.0).with_font(fonts.roman.clone()),
+                    TextColor(if bad { RED_INK } else { INK }),
                 )],
             ))
             .id();
@@ -950,18 +1017,57 @@ fn show_notices(
     }
 }
 
+/// The first sentence of a text, or as many whole words of it as fit on a notice.
+fn short(text: &str) -> String {
+    if text.chars().count() <= SHORT {
+        return text.into();
+    }
+    if let Some((first, _)) = text.split_once(". ").filter(|(first, _)| first.chars().count() < SHORT) {
+        return format!("{first}.");
+    }
+    let mut kept = String::new();
+    for word in text.split(' ') {
+        if kept.chars().count() + word.chars().count() + 2 > SHORT {
+            break;
+        }
+        if !kept.is_empty() {
+            kept.push(' ');
+        }
+        kept.push_str(word);
+    }
+    format!("{}…", kept.trim_end_matches([',', ';', ':']))
+}
+
+pub(crate) fn counted(text: &str, times: u32) -> String {
+    if times > 1 { format!("{text} (×{times})") } else { text.into() }
+}
+
 fn fade_notices(
     time: Res<Time<Real>>,
+    bell: Res<bell::Bell>,
     mut commands: Commands,
-    mut notices: Query<(Entity, &mut Notice, &mut BackgroundColor)>,
+    mut notices: Query<(Entity, &mut Notice, &mut BackgroundColor, &mut BorderColor, &mut UiTransform, &Children)>,
+    mut inks: Query<&mut TextColor>,
 ) {
-    for (entity, mut notice, mut background) in &mut notices {
-        notice.0.tick(time.delta());
-        let left = notice.0.remaining_secs();
-        if notice.0.is_finished() {
+    for (entity, mut notice, mut background, mut edge, mut place, children) in &mut notices {
+        // (the open sheet says it already: what came just before it goes at once)
+        if bell.is_changed() && bell.is_open() && notice.timer.remaining_secs() > 0.2 {
+            let nearly = notice.timer.duration().saturating_sub(std::time::Duration::from_millis(200));
+            notice.timer.set_elapsed(nearly);
+        }
+        notice.timer.tick(time.delta());
+        let left = notice.timer.remaining_secs();
+        if notice.timer.is_finished() {
             commands.entity(entity).despawn();
-        } else if left < 0.6 {
-            background.0 = PANEL.with_alpha(0.86 * left / 0.6);
+        } else {
+            let alpha = (left / 0.5).min(1.0);
+            background.set_if_neq(BackgroundColor(PAPER.with_alpha(alpha)));
+            edge.set_if_neq(BorderColor::all(EDGE.with_alpha(alpha)));
+            place.set_if_neq(bell::slide(notice.timer.elapsed_secs() / 0.18));
+            if let Some(mut ink) = children.first().and_then(|child| inks.get_mut(*child).ok()) {
+                let faded = ink.0.with_alpha(alpha);
+                ink.set_if_neq(TextColor(faded));
+            }
         }
     }
 }
@@ -1017,6 +1123,34 @@ mod tests {
         news.record_battle(&next, true, 30);
         assert_eq!(news.chronicle.len(), 1, "paid off");
         assert!(texts.event(10, 0, 0).0.starts_with("A new "));
+    }
+
+    #[test]
+    fn what_happens_waits_behind_the_bell() {
+        let mut news = News::default();
+        news.record_events(&[0, 1, 0, 5], true);
+        news.say("The caravan of Bob arrives.", Tone::Info, 6, false);
+        assert!(news.fresh.is_empty(), "no slip over the village");
+        assert_eq!((news.told(), news.chronicle.len()), (2, 2));
+        news.say("Not enough resources.", Tone::Bad, 7, true);
+        assert_eq!(news.fresh.len(), 1);
+        assert_eq!((news.told(), news.chronicle.len()), (3, 3));
+        let before = news.grave();
+        news.say("Bob's soldiers burn your farm.", Tone::Bad, 8, false);
+        assert_eq!((before, news.grave()), (0, 1), "the bell counts bad news, not answers");
+        news.begin_again();
+        assert_eq!((news.told(), news.grave(), news.chronicle.len()), (0, 0, 0), "another village, another chronicle");
+    }
+
+    #[test]
+    fn a_notice_is_one_short_line() {
+        assert_eq!(short("Fire! A building has caught alight."), "Fire! A building has caught alight.");
+        assert_eq!(
+            short("Your watchtower sights bandits. They set out from the camp 210 paces away: clear it and the raids come less often."),
+            "Your watchtower sights bandits."
+        );
+        let long = short("Your renown is enough for a barony, but the Crown does not think well enough of you yet (it wants 20).");
+        assert!(long.ends_with('…') && long.chars().count() <= SHORT, "{long}");
     }
 
     #[test]

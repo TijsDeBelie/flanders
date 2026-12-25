@@ -75,6 +75,8 @@ struct Group {
 /// All that decides the look of a place's land, walls and roads.
 #[derive(PartialEq)]
 struct Shape {
+    /// Where it stands: another village may take the place of a fallen one.
+    origin: (i32, i32),
     buildings: u32,
     map: u32,
     roads: (u64, u32, u32, u32),
@@ -84,6 +86,7 @@ struct Shape {
 impl Shape {
     fn of(world: &World) -> Self {
         Self {
+            origin: (world.origin_x(), world.origin_y()),
             buildings: world.building_count(),
             map: world.map_version(),
             roads: world.road_render_revision(),
@@ -124,6 +127,7 @@ struct PreparedPlace {
     walls: Vec<walls::WallPart>,
     roads: Vec<Mesh>,
     bridges: Vec<Structure>,
+    furniture: crate::roadside::Furniture,
     trees: Option<Clearance>,
     grass: Option<Clearance>,
 }
@@ -174,6 +178,7 @@ fn prepare(
                 walls,
                 roads: roads::finished_meshes(world, &ground),
                 bridges: connected_structures(world, origin),
+                furniture: crate::roadside::Furniture::of(world, &ground),
                 trees: Some(Clearance::of_neighbour(world, true)),
                 grass: Some(Clearance::of_neighbour(world, false)),
             }
@@ -208,14 +213,19 @@ fn survey(
             continue;
         }
         let first = group.places.is_empty();
-        if group.arriving.is_some()
-            || now < group.next
-            || !(first || group.places.iter().any(|place| place.shown))
-        {
+        if group.arriving.is_some() || now < group.next {
+            continue;
+        }
+        let worlds = worlds(&session, index);
+        let moved = worlds
+            .iter()
+            .zip(&group.shapes)
+            .any(|(world, shape)| (world.origin_x(), world.origin_y()) != shape.origin);
+        let more = worlds.len() != group.shapes.len();
+        if !(first || moved || more || group.places.iter().any(|place| place.shown)) {
             continue;
         }
         group.next = now + SURVEY;
-        let worlds = worlds(&session, index);
         if worlds.is_empty()
             || worlds.len() == group.shapes.len()
                 && worlds.iter().zip(&group.shapes).all(|(world, shape)| Shape::of(world) == *shape)
@@ -248,8 +258,15 @@ fn raise(
         Option<Res<crate::terrain::WaterTiles>>,
         Option<Res<ScenePalette>>,
     ),
-    grounds: Query<&MeshMaterial3d<GroundMaterial>>,
+    grounds: Query<&MeshMaterial3d<GroundMaterial>, Without<crate::paint_map::Rehearsal>>,
+    (art, mut roadside): (
+        Res<crate::roadside::RoadsideArt>,
+        ResMut<crate::roadside::Roadside>,
+    ),
 ) {
+    if !art.ready() {
+        return;
+    }
     let (Some(walls), Some(roads), Some(water), Some(palette)) = (walls, roads, water, palette)
     else {
         return;
@@ -274,7 +291,7 @@ fn raise(
             }
             for (place, made) in next.places.iter_mut().enumerate() {
                 if let Some(old) = group.places.get_mut(place) {
-                    old.reach = made.reach;
+                    (old.hall, old.reach) = (made.hall, made.reach);
                 } else {
                     group.places.push(Place {
                         root: commands
@@ -346,7 +363,18 @@ fn raise(
                     .id();
                 place.rising.push(part);
             }
-            waiting |= !made.walls.is_empty() || !made.roads.is_empty();
+            while room > 0
+                && let Some(mesh) = made.furniture.meshes.pop()
+            {
+                room -= 1;
+                if let Some(part) = art.show(mesh, &mut commands, &mut meshes) {
+                    commands.entity(part).insert(ChildOf(place.root));
+                    place.rising.push(part);
+                }
+            }
+            waiting |= !made.walls.is_empty()
+                || !made.roads.is_empty()
+                || !made.furniture.meshes.is_empty();
         }
         if waiting {
             continue;
@@ -365,6 +393,12 @@ fn raise(
             place.joined = std::mem::take(&mut made.joined);
             place.next = 0.0;
         }
+        let (mut lanterns, mut trees) = (Vec::new(), Vec::new());
+        for made in &mut done.places {
+            lanterns.append(&mut made.furniture.lanterns);
+            trees.append(&mut made.furniture.trees);
+        }
+        roadside.furnished(index, lanterns, trees);
         if index == NEIGHBOURS {
             clearings.version += 1;
             clearings.trees = done.places.iter_mut().filter_map(|made| made.trees.take()).collect();

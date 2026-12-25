@@ -119,7 +119,7 @@ fn arrow_image() -> Image {
 }
 
 /// The middle of the attackers still on their feet (defence.ts `foeCentroid`).
-fn foes(world: &World) -> Option<Vec2> {
+pub(crate) fn foes(world: &World) -> Option<Vec2> {
     if !world.battle_active() || !world.battle_lair().is_empty() {
         return None;
     }
@@ -156,9 +156,17 @@ fn edge_arrow(toward: Vec2, window: Vec2, behind: bool) -> Option<(Vec2, f32)> {
     Some((half + way * room.min_element(), way.y.atan2(way.x)))
 }
 
+/// The arrow keeps off what stands along the edges: the bar, the guide, the ledger and the companies.
+fn clear_of_the_panels(at: Vec2, window: Vec2, ledger: bool) -> Vec2 {
+    let right = if ledger { crate::construction::LEDGER_EDGE } else { 0.0 };
+    let least = Vec2::new(322.0, 146.0) + SIZE * 0.5;
+    let most = window - Vec2::new(right, 62.0) - SIZE * 0.5;
+    at.min(most).max(least.min(window * 0.5))
+}
+
 fn point(
     session: Option<NonSend<Session>>,
-    scene: Res<WorldScene>,
+    (scene, menu): (Res<WorldScene>, Res<crate::construction::ConstructionMenu>),
     window: Single<&Window>,
     ui_scale: Res<UiScale>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
@@ -193,6 +201,7 @@ fn point(
         return;
     };
     arrow.0 = place;
+    let at = clear_of_the_panels(at, size, menu.shows_ledger());
     node.left = Val::Px((at.x - SIZE * 0.5).round());
     node.top = Val::Px((at.y - SIZE * 0.5).round());
     turn.rotation = Rot2::radians(angle);
@@ -271,6 +280,16 @@ mod tests {
         let (at, _) = edge_arrow(Vec2::new(200.0, 0.0), window, true).unwrap();
         assert_eq!(at.x, 36.0);
         assert!(edge_arrow(Vec2::ZERO, window, true).is_some());
+    }
+
+    #[test]
+    fn the_arrow_keeps_off_the_panels() {
+        let window = Vec2::new(1280.0, 800.0);
+        let free = |at| clear_of_the_panels(at, window, true);
+        assert_eq!(free(Vec2::new(600.0, 764.0)), Vec2::new(600.0, 719.0), "over the companies");
+        assert_eq!(free(Vec2::new(1244.0, 300.0)), Vec2::new(875.0, 300.0), "beside the ledger");
+        assert_eq!(free(Vec2::new(36.0, 36.0)), Vec2::new(341.0, 165.0), "past the guide, under the bar");
+        assert_eq!(clear_of_the_panels(Vec2::new(1244.0, 300.0), window, false).x, 1244.0);
     }
 
     #[test]

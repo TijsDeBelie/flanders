@@ -344,3 +344,22 @@ fn the_computer_pays_its_tribute_and_answers_the_crown() {
     let mut g = world(); g.crown.demand = CH_PROGRESS; g.crown_put_demand(); ai.answer_crown(&mut g); assert!(has_reason(&g, OP_FEAST).is_some());
     let mut a = world(); a.crown.demand = CH_AID; a.crown.demand_arg = 30; a.crown_put_demand(); ai.answer_crown(&mut a); assert_eq!(has_reason(&a, OP_AID_PAID), Some(8));
 }
+
+#[test]
+fn the_crown_helps_a_new_village_for_nothing_on_its_first_day() {
+    let mut w = World::new(1337, 0, 0);
+    assert!(w.crown_help_due().is_empty(), "a village starts with enough: {:?}", w.crown_help_due());
+    w.stock[GR as usize] = 1000;
+    w.stock[W as usize] = 19; w.stock[ST as usize] = 24;
+    assert_eq!(w.crown_help_due(), [W as i32, 80, ST as i32, 40], "the cart also brings what is getting low");
+    let coin = w.stock[GD as usize];
+    assert_eq!(w.crown_help(), [W as i32, 80, ST as i32, 40]);
+    assert_eq!((w.stock[W as usize], w.stock[ST as usize], w.stock[GD as usize]), (99, 64, coin));
+    assert!(w.crown_help().is_empty(), "nothing more while there is enough");
+    for food in FOODS { w.stock[food.0 as usize] = 0; }
+    w.meal_credit = 0;
+    assert_eq!(w.crown_help()[..2], [GR as i32, 360]);
+    assert!(w.food_reserve_days() > 1.0, "it lasts until the next day: {}", w.food_reserve_days());
+    w.stock[W as usize] = 0; w.tick = DAY;
+    assert!(w.crown_help_due().is_empty() && w.crown_help().is_empty(), "from the second day on a village stands on its own feet");
+}

@@ -88,7 +88,7 @@ fn live(
     let beat = Beat::of(&clock, &ticks);
     for (company, (tag, world)) in folk.0.iter_mut().zip(places) {
         let hall = Vec2::new(world.origin_x() as f32, world.origin_y() as f32) - origin;
-        let reach = if tag == crate::session::CROWN { 270.0 } else { 120.0 };
+        let reach = crate::session::land_reach(tag, world);
         let awake = eye.xz().distance(hall) < AWAKE + reach && eye.y < AWAKE * 1.5;
         if !awake {
             if company.awake {

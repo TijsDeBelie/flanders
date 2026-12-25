@@ -31,6 +31,9 @@ use super::*;
 pub const CROWN: i32 = -1;
 /// The fealty every tenant-in-chief owes and the Crown counts in its opinion.
 pub const FEALTY_BONUS: i32 = 15;
+/// The benevolence of the Crown (`crown_help`): the good, below how much of it a new village is in need, below how much some of it comes along on the cart, and how much that is.
+/// For the food the first two are days of meals, and the cart brings as much as a village starts with: a little more than its first ten people eat in a day.
+const HELP: [(u8, i32, i32, i32); 6] = [(GR, 1, 2, START_GRAIN), (W, 20, 60, 80), (PL, 6, 15, 20), (ST, 10, 25, 40), (TL, 2, 3, 4), (GD, 5, 10, 20)];
 /// The Crown's opinion needed for a title to be granted.
 pub const GRANT_OPINION: i32 = 20;
 /// At or below this the Crown takes nothing but tribute (and records a warning for every demand refused).
@@ -433,6 +436,20 @@ impl World {
         if code != 0 { return code; }
         self.crown.orders.push(CrownOrder { start: self.tick, res, amount, want, ask });
         0
+    }
+    /// What the Crown would send this village for nothing: [good, amount] each. Only on a village's first day, and only when it has run low on something it needs to live or build.
+    pub fn crown_help_due(&self) -> Vec<i32> {
+        if self.tick >= DAY { return vec![]; }
+        let days = self.food_reserve_days();
+        let below = |good: u8, level: i32| if good == GR { days >= 0.0 && days < f64::from(level) } else { self.stock[good as usize] < level };
+        if !HELP.iter().any(|&(good, need, ..)| below(good, need)) { return vec![]; }
+        HELP.iter().filter(|&&(good, _, some, _)| below(good, some)).flat_map(|&(good, .., amount)| [good as i32, amount]).collect()
+    }
+    /// The Crown's cart comes in (`crown` op, kind 7): the goods of `crown_help_due`, as far as the stores take them. Nothing is asked for them, and nobody thinks the worse of anybody.
+    pub fn crown_help(&mut self) -> Vec<i32> {
+        let due = self.crown_help_due(); let cap = self.storage_cap();
+        for gift in due.chunks_exact(2) { let good = gift[0] as usize; self.stock[good] = Self::add_capped(self.stock[good], gift[1], cap); }
+        due
     }
     /// Buy the licence to crenellate from the Crown for coin (`crown` op, kind 2). 0 bought, -1 already held, -6 too poor, -22 the Crown will not deal with us (embargo).
     pub fn buy_licence(&mut self) -> i32 {

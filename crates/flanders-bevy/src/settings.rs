@@ -90,6 +90,10 @@ pub(crate) struct Prefs {
     pub(crate) pause_for_raids: bool,
     pub(crate) jump_to_raiders: bool,
     pub(crate) classic_campaign: bool,
+    /// The guide for new players.
+    pub(crate) guide: crate::construction::tutorial::Progress,
+    /// Every building, good and page open from the start, in every village (discovery.rs).
+    pub(crate) everything: bool,
     /// Your name, over your town hall and to other players (the browser's "Your name").
     pub name: String,
 }
@@ -104,7 +108,8 @@ impl Default for Prefs {
             ui_scale: 1.0,
             show_fps: false,
             show_paths: false,
-            adaptive_resolution: false,
+            // (as in the browser: the picture gives way before the speed does)
+            adaptive_resolution: true,
             trees: true,
             smoke: true,
             figures: true,
@@ -116,6 +121,8 @@ impl Default for Prefs {
             pause_for_raids: true,
             jump_to_raiders: false,
             classic_campaign: false,
+            guide: default(),
+            everything: false,
             name: "Traveller".into(),
         }
     }
@@ -282,6 +289,8 @@ enum Choice {
     PauseBackground,
     PauseForRaids,
     JumpToRaiders,
+    RestartGuide,
+    Everything,
     CampaignRules(bool),
     CameraSpeed(i8),
     BindKey(KeyCode),
@@ -534,7 +543,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Full stop (.)", "Step one tick while paused"),
     ("B", "Build pane (again to fold the ledger)"),
     ("G", "Realm pane"),
-    ("P", "Embassy: rivals, trade and war"),
+    ("P", "Neighbours: trade, treaties and war"),
     ("1 … 9", "The buildings in the order of the Build pane"),
     ("R", "Rotate the building (widen a road)"),
     ("[  ]", "Brush size"),
@@ -712,6 +721,8 @@ fn layout(
                         heading(body, &fonts, "When you step away");
                         row(body, &fonts, "Pause village", "Pause while the game's window is not in front, and carry on when you come back.", &[(Choice::PauseBackground, "")]);
                         heading(body, &fonts, "Tutorial");
+                        row(body, &fonts, "Guide for new players", "A card that shows what to build next and why. Steps your village has already met are passed over.", &[(Choice::RestartGuide, "Restart the guide")]);
+                        row(body, &fonts, "Everything open from the start", "Off: buildings, goods and pages open step by step as your village grows.", &[(Choice::Everything, "")]);
                         muted(body, "The feudal chapters (all five at once or one by one as the days pass) are set in the Realm pane of the ledger.");
                         row(body, &fonts, "Rules for new villages", "Classic follows the browser's instant construction and starting ration rules. This choice applies when you found a village.", &[(Choice::CampaignRules(false), "Native"), (Choice::CampaignRules(true), "Classic")]);
                         heading(body, &fonts, "Raids");
@@ -1076,6 +1087,11 @@ fn press(
             Choice::PauseBackground => prefs.pause_in_background = !prefs.pause_in_background,
             Choice::PauseForRaids => prefs.pause_for_raids = !prefs.pause_for_raids,
             Choice::JumpToRaiders => prefs.jump_to_raiders = !prefs.jump_to_raiders,
+            Choice::RestartGuide => {
+                prefs.guide = crate::construction::tutorial::Progress::Step(0);
+                screen.close();
+            }
+            Choice::Everything => prefs.everything = !prefs.everything,
             Choice::CampaignRules(classic) => prefs.classic_campaign = classic,
             Choice::CameraSpeed(delta) => {
                 prefs.camera_speed = step(
@@ -1175,22 +1191,8 @@ fn press(
                     screen.notice = why.into();
                     return;
                 }
-                let lost = session
-                    .restart_losses()
-                    .iter()
-                    .map(|line| format!("• {line}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
                 screen.close();
-                confirm.ask(crate::confirm::Question {
-                    title: "Start the village again".into(),
-                    text: format!(
-                        "This pulls down your whole village and begins again from nothing, on the same ground, as if you had just arrived.\n\nWhat you lose\n{lost}\n\nWhat stays\n• Your name, your flag and the place of your village on the map.\n• Your settings (sound, graphics, controls).\n• A copy of this village, kept beside your save: you can bring it back once from this menu."
-                    ),
-                    yes: "Pull it all down",
-                    no: "Keep my village",
-                    then: crate::confirm::Then::Restart,
-                });
+                confirm.ask(crate::confirm::Question::restart(session));
                 return;
             }
             Choice::RestoreArchive => {
@@ -1411,6 +1413,7 @@ fn refresh(
             Choice::PauseBackground => on_off(prefs.pause_in_background),
             Choice::PauseForRaids => on_off(prefs.pause_for_raids),
             Choice::JumpToRaiders => on_off(prefs.jump_to_raiders),
+            Choice::Everything => on_off(prefs.everything),
             Choice::CameraSpeed(0) => format!("{:.1}×", prefs.camera_speed),
             Choice::CheckUpdates => updates
                 .as_ref()
@@ -1518,6 +1521,7 @@ fn rest(
     benchmark: Option<Res<crate::camera::Benchmark>>,
     roster: Option<Res<crate::villagers::Roster>>,
     winit: Option<ResMut<bevy::winit::WinitSettings>>,
+    portraits: Option<Res<crate::portraits::Portraits>>,
     mut resting: ResMut<Resting>,
 ) {
     use bevy::window::WindowEvent;
@@ -1528,6 +1532,7 @@ fn rest(
         > 0;
     let still = session.is_some_and(|session| !session.is_running() && !session.is_replay())
         && benchmark.is_none()
+        && portraits.is_none()
         && roster.is_none_or(|roster| roster.following().is_none());
     let before = resting.on;
     resting.update(touched, still, time.delta_secs());

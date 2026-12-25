@@ -64,7 +64,7 @@ const ENTRY_STEP: f32 = 0.055;
 const SHADER: &str = "embedded://flanders_bevy/title/painting.wesl";
 const MASKS: &str = "embedded://flanders_bevy/title/masks.png";
 const LETTERING: &str = "embedded://flanders_bevy/title/title.png";
-const PARCHMENT: &str = "embedded://flanders_bevy/title/parchment.png";
+pub(crate) const PARCHMENT: &str = "embedded://flanders_bevy/title/parchment.png";
 const COVER: &str = "embedded://flanders_bevy/graphics/loading-cover.jpg";
 
 /// The painting's state, as painting.wesl reads it.
@@ -114,6 +114,7 @@ enum Choice {
     New,
     Load,
     Together,
+    Achievements,
     Settings,
     Quit,
     /// Fetch the game's art again after that failed.
@@ -123,11 +124,15 @@ enum Choice {
     Quality(Quality),
     /// The field with the player's name.
     Name,
+    /// Everything open from the start, or step by step (discovery.rs).
+    Steps,
     Found,
     /// A row of the list of saved villages.
     Saved(usize),
     Newer,
     Older,
+    /// Back into the last room, with the village founded for it.
+    Again,
     Host,
     Join,
     Back,
@@ -140,14 +145,17 @@ impl Choice {
             "new" => Self::New,
             "load" => Self::Load,
             "together" => Self::Together,
+            "achievements" => Self::Achievements,
             "settings" => Self::Settings,
             "quit" => Self::Quit,
             "retry" => Self::Retry,
             "update" => Self::Update,
             "name" => Self::Name,
+            "steps" => Self::Steps,
             "found" => Self::Found,
             "newer" => Self::Newer,
             "older" => Self::Older,
+            "again" => Self::Again,
             "host" => Self::Host,
             "join" => Self::Join,
             "back" => Self::Back,
@@ -179,6 +187,8 @@ struct Title {
     notice: String,
     /// A newer version is downloaded.
     updated: bool,
+    /// The village last played in a room, and how it stands.
+    room: Option<(std::path::PathBuf, String)>,
     invite: Option<ClipboardRead<String>>,
     /// Seconds since the painting came into view.
     age: f32,
@@ -203,6 +213,7 @@ impl Title {
             Choice::Update => self.updated,
             Choice::Saved(row) => self.saves.get(self.first + row).is_some(),
             Choice::Newer => self.first > 0,
+            Choice::Again => self.room.is_some(),
             Choice::Older => self.first + ROWS < self.saves.len(),
             _ => true,
         }
@@ -216,18 +227,19 @@ impl Title {
                 Choice::New,
                 Choice::Load,
                 Choice::Together,
+                Choice::Achievements,
                 Choice::Settings,
                 Choice::Quit,
                 Choice::Retry,
                 Choice::Update,
             ]
             .to_vec(),
-            Page::New => [Choice::Name, Choice::Found, Choice::Back].to_vec(),
+            Page::New => [Choice::Name, Choice::Steps, Choice::Found, Choice::Back].to_vec(),
             Page::Load => (0..ROWS)
                 .map(Choice::Saved)
                 .chain([Choice::Newer, Choice::Older, Choice::Back])
                 .collect(),
-            Page::Together => [Choice::Name, Choice::Host, Choice::Join, Choice::Back].to_vec(),
+            Page::Together => [Choice::Name, Choice::Again, Choice::Host, Choice::Join, Choice::Back].to_vec(),
         };
         all.into_iter().filter(|choice| self.has(*choice, opening)).collect()
     }
@@ -364,10 +376,12 @@ enum Part {
 enum Words {
     Current,
     Name,
+    Steps,
+    StepsDetail,
     SavedName(usize),
     SavedDetail(usize),
     PageNumber,
-    Host,
+    Room,
     Notice,
     Pack,
     Update,
@@ -634,6 +648,7 @@ fn main_menu(menu: &mut ChildSpawnerCommands, fonts: &UiFonts) {
         (Choice::New, "New game"),
         (Choice::Load, "Load a village"),
         (Choice::Together, "Play together"),
+        (Choice::Achievements, "Achievements"),
         (Choice::Settings, "Settings"),
         (Choice::Quit, "Quit"),
     ]
@@ -953,6 +968,7 @@ fn new_sheet(sheet: &mut ChildSpawnerCommands, fonts: &UiFonts) {
         fonts,
     );
     name_field(sheet, fonts);
+    plate(sheet, Choice::Steps, (Words::Steps, Text::new("")), Some(Words::StepsDetail), false, 0.0, fonts);
     sheet.spawn(row()).with_children(|row| {
         plate(row, Choice::Found, Text::new("Found the village"), None, true, 1.0, fonts);
         plate(row, Choice::Back, Text::new("Back"), None, false, 0.0, fonts);
@@ -996,12 +1012,13 @@ fn together_sheet(sheet: &mut ChildSpawnerCommands, fonts: &UiFonts) {
     heading(
         sheet,
         "Play together",
-        "Everyone brings a village of their own to the same land. Open a room and send your friends the invite, or join \
-         the room of a friend whose invite you have copied.",
+        "Everybody in a room starts with a new village, so nobody has a head start. The villages you have are kept. \
+         You live on the same land: visit each other, trade, make treaties or war, and talk in the chat.",
         fonts,
     );
     name_field(sheet, fonts);
-    plate(sheet, Choice::Host, Text::new("Open a room"), Some(Words::Host), true, 0.0, fonts);
+    plate(sheet, Choice::Again, Text::new("Go back to your last room"), Some(Words::Room), true, 0.0, fonts);
+    plate(sheet, Choice::Host, Text::new("Open a new room"), None, true, 0.0, fonts);
     plate(sheet, Choice::Join, Text::new("Join with the copied invite"), None, false, 0.0, fonts);
     sheet
         .spawn(row())
@@ -1028,6 +1045,7 @@ fn keys(
     mut events: MessageReader<KeyboardInput>,
     mut prefs: ResMut<Prefs>,
     settings: Res<SettingsScreen>,
+    achievements: Res<crate::achievements::Achievements>,
     confirm: Res<Confirm>,
 ) {
     if opening.stage() != Stage::Title {
@@ -1039,7 +1057,7 @@ fn keys(
         return;
     }
     // Settings needs the keyboard, to set keys and to close.
-    if settings.is_open() || confirm.is_open() {
+    if settings.is_open() || achievements.is_open() || confirm.is_open() {
         events.clear();
         return;
     }
@@ -1098,10 +1116,11 @@ fn press(
     opening: Res<Opening>,
     mut title: ResMut<Title>,
     settings: Res<SettingsScreen>,
+    achievements: Res<crate::achievements::Achievements>,
     confirm: Res<Confirm>,
     buttons: Query<(&Choice, &Interaction), Changed<Interaction>>,
 ) {
-    if opening.stage() != Stage::Title || settings.is_open() || confirm.is_open() {
+    if opening.stage() != Stage::Title || settings.is_open() || achievements.is_open() || confirm.is_open() {
         return;
     }
     for (choice, interaction) in &buttons {
@@ -1119,7 +1138,7 @@ fn act(
     mut opening: ResMut<Opening>,
     mut title: ResMut<Title>,
     mut prefs: ResMut<Prefs>,
-    mut settings: ResMut<SettingsScreen>,
+    (mut settings, mut achievements): (ResMut<SettingsScreen>, ResMut<crate::achievements::Achievements>),
     clipboard: Option<ResMut<Clipboard>>,
     (mut quality, mut options, graphics, mut transition): (
         ResMut<Quality>,
@@ -1163,7 +1182,12 @@ fn act(
             title.first = 0;
             title.read_page();
         }
-        Some(Choice::Together) => title.open(Page::Together, Some(Choice::Host)),
+        Some(Choice::Together) => {
+            title.room = save_library::last_room().map(|save| (save.path.clone(), save.detail()));
+            let first = if title.room.is_some() { Choice::Again } else { Choice::Host };
+            title.open(Page::Together, Some(first));
+        }
+        Some(Choice::Achievements) => achievements.show(),
         Some(Choice::Settings) => settings.show(),
         Some(Choice::Quit) => {
             exit.write(AppExit::Success);
@@ -1180,6 +1204,10 @@ fn act(
         }
         Some(Choice::Quality(preset)) => wanted = Some((preset, true)),
         Some(Choice::Name) => title.typing = true,
+        Some(Choice::Steps) => {
+            prefs.everything = !prefs.everything;
+            prefs.save();
+        }
         Some(Choice::Found) => enter = Some((Village::New, StartRoom::None)),
         Some(Choice::Saved(row)) => {
             if let Some((save, _)) = title.saves.get(title.first + row) {
@@ -1194,7 +1222,10 @@ fn act(
             title.turn(1);
             title.focus = Some(if title.has(Choice::Older, &opening) { Choice::Older } else { Choice::Newer });
         }
-        Some(Choice::Host) => enter = Some((last(&opening), StartRoom::Host)),
+        Some(Choice::Again) => {
+            enter = title.room.as_ref().map(|(path, _)| (Village::Saved(path.clone()), StartRoom::None));
+        }
+        Some(Choice::Host) => enter = Some((Village::New, StartRoom::new_room())),
         Some(Choice::Join) => title.invite = clipboard.map(|mut clipboard| clipboard.fetch_text()),
         Some(Choice::Back) => {
             let from = match title.page {
@@ -1210,8 +1241,14 @@ fn act(
     }
     if let Some(read) = title.invite.as_mut().and_then(ClipboardRead::poll_result) {
         title.invite = None;
-        match read.map_err(|_| String::new()).and_then(|text| crate::net::Invite::decode(&text).map(|_| text)) {
-            Ok(text) => enter = Some((last(&opening), StartRoom::Join(text))),
+        let text = read.unwrap_or_default();
+        match crate::together::check_invite(&text, crate::DEFAULT_SEED) {
+            Ok(_) => {
+                let room = StartRoom::Join(text);
+                enter = opening::village_for(&room).map(|village| (village, room));
+            }
+            // An invite that leads nowhere says why; anything else on the clipboard was not one.
+            Err(error) if crate::net::Invite::decode(&text).is_ok() => title.notice = error,
             Err(_) => title.notice = "Copy the invite your friend sent you, then press this again.".into(),
         }
     }
@@ -1380,6 +1417,10 @@ fn write(
                 let caret = title.typing && time.elapsed_secs().fract() < 0.55;
                 format!("{}{}", prefs.name, if caret { "|" } else { "" })
             }
+            Words::Steps if prefs.everything => "Everything open from the start".into(),
+            Words::Steps => "Step by step".into(),
+            Words::StepsDetail if prefs.everything => "All buildings, goods and pages, for who knows the game.".into(),
+            Words::StepsDetail => "Buildings and goods open as you grow, and a guide shows the way.".into(),
             Words::SavedName(index) => {
                 row(index).map_or_else(String::new, |(save, _)| save_library::village_name(&save.path))
             }
@@ -1387,8 +1428,9 @@ fn write(
             Words::PageNumber => {
                 format!("{} of {}", title.first / ROWS + 1, title.saves.len().div_ceil(ROWS).max(1))
             }
-            Words::Host if title.current.is_empty() => "You bring a new village.".into(),
-            Words::Host => format!("You bring {} · {}", title.current, title.current_detail),
+            Words::Room => title.room.as_ref().map_or_else(String::new, |(path, detail)| {
+                format!("{} · {detail}", save_library::village_name(path))
+            }),
             Words::Notice => title.notice.clone(),
             Words::Pack => pack_words(opening.pack()),
             Words::Update => update_words(updates.as_ref().map(|updates| &updates.status)),
@@ -1583,6 +1625,8 @@ enum When {
 enum Deed {
     Shot(PathBuf),
     Press(Choice),
+    /// Something in the village (`together::Rehearsal`), so that two copies of the game can play with each other.
+    Do(String),
     /// Back to the title, as the game's menu does it.
     Leave,
     Quit,
@@ -1605,6 +1649,7 @@ impl Script {
                 let deed = match (deed, what) {
                     ("shot", Some(path)) => Deed::Shot(path.into()),
                     ("press", Some(name)) => Deed::Press(Choice::parse(name)?),
+                    ("do", Some(what)) => Deed::Do(what.into()),
                     ("leave", None) => Deed::Leave,
                     ("quit", None) => Deed::Quit,
                     _ => return None,
@@ -1650,6 +1695,7 @@ fn follow_script(
                 .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
                 .observe(bevy::render::view::screenshot::save_to_disk(path));
         }
+        Deed::Do(what) => commands.insert_resource(crate::together::Rehearsal(what)),
         Deed::Leave => {
             let village = session.and_then(|session| session.checkpoint_path().map(std::path::Path::to_path_buf));
             crate::opening::return_to_title(village);

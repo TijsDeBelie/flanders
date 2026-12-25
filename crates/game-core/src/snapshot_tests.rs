@@ -17,6 +17,7 @@ fn same_world(a: &World, b: &World, what: &str) {
     assert_eq!(a.state_hash(), b.state_hash(), "{what}: state hash");
     assert_eq!(a.roads_flat(), b.roads_flat(), "{what}: roads");
     assert_eq!(a.road_lines_flat(), b.road_lines_flat(), "{what}: road lines");
+    assert_eq!(a.road_tiers_flat(), b.road_tiers_flat(), "{what}: road surfaces");
     assert!(a.snapshot() == b.snapshot(), "{what}: written out again, the bytes differ");
 }
 

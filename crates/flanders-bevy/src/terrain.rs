@@ -18,6 +18,8 @@ pub(crate) mod land;
 const STEP: f32 = 2.5;
 const GRID: usize = 385;
 const TILE: usize = 32;
+/// How wide the slope is round the level ground under a building.
+const PAD_SLOPE: f32 = 3.5;
 const DISTANT_STEP: f32 = 4.0 * STEP;
 const DISTANT_INNER: usize = 4 * TILE;
 /// How far from the village the view may go: within the far ground on every side.
@@ -115,7 +117,7 @@ impl Ground {
     fn sample(world: &World, origin: Vec2, corner: Vec2, step: f32) -> Self {
         let heights = world.terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
         let natural = world.natural_land_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
-        let paint = PaintIndex::new(&world.paints_flat());
+        let paint = PaintIndex::beyond_map(&world.paints_flat(), origin);
         let scorch = world.scorch_flat();
         let palette = Palette::new();
         let colors = heights
@@ -190,7 +192,9 @@ impl Ground {
         }
     }
 
-    pub(crate) fn grass_sample(&self, point: Vec2) -> Option<(f32, Vec3)> {
+    /// The height and the colour of the ground where grass can grow; `painted` ground is green
+    /// enough whatever lies under it.
+    pub(crate) fn grass_sample(&self, point: Vec2, painted: bool) -> Option<(f32, Vec3)> {
         let Some(height) = self.height(point) else {
             return self.grass_beside(point);
         };
@@ -201,7 +205,7 @@ impl Ground {
         let color = Vec4::from_array(self.colors[z * GRID + x]).truncate();
         if height >= 0.9
             && ground_normal(&self.heights, STEP, x, z).y > 0.55
-            && color.y - color.x.max(color.z) >= 0.015
+            && (painted || color.y - color.x.max(color.z) >= 0.015)
         {
             Some((height, color))
         } else {
@@ -325,7 +329,7 @@ impl Ground {
         // Normals and slope colors also depend on adjacent height samples.
         let first = start.saturating_sub(UVec2::ONE);
         let last = (end + UVec2::ONE).min(UVec2::splat((GRID - 1) as u32));
-        let paint = PaintIndex::new(&world.paints_flat());
+        let paint = PaintIndex::beyond_map(&world.paints_flat(), self.origin);
         let scorch = world.scorch_flat();
         let palette = Palette::new();
         for z in first.y as usize..=last.y as usize {
@@ -346,6 +350,30 @@ impl Ground {
             }
         }
         Some((first, last, height_changed))
+    }
+
+    /// Levels a place as the core will for a building there; gives back the heights that were
+    /// there before.
+    fn level(&mut self, centre: Vec2, inner: f32, level: f32) -> Vec<(usize, f32)> {
+        let at = (centre + self.origin - self.corner) / STEP;
+        let reach = (inner + PAD_SLOPE) / STEP;
+        let limit = Vec2::splat((GRID - 1) as f32);
+        let first = (at - reach).floor().clamp(Vec2::ZERO, limit).as_uvec2();
+        let last = (at + reach).ceil().clamp(Vec2::ZERO, limit).as_uvec2();
+        let mut saved = Vec::new();
+        for z in first.y..=last.y {
+            for x in first.x..=last.x {
+                let away = at.distance(Vec2::new(x as f32, z as f32)) * STEP;
+                let share = 1.0 - crate::atmosphere::smooth(inner, inner + PAD_SLOPE, away);
+                let index = z as usize * GRID + x as usize;
+                if share > 0.0 {
+                    let height = self.heights[index];
+                    saved.push((index, height));
+                    self.heights[index] = height + (level - height) * share;
+                }
+            }
+        }
+        saved
     }
 
     /// Whether this sample of the fine ground lies nearer to another village.
@@ -439,6 +467,7 @@ impl Ground {
                     levels: [Some(mesh), None, None],
                     detail: None,
                     showing_detail: false,
+                    held: false,
                 },
             ));
         }
@@ -799,6 +828,23 @@ mod tests {
     }
 
     #[test]
+    fn a_place_shown_level_goes_back_to_what_it_was() {
+        let world = game_core::World::new(24_718_116_680_949, 0, -300);
+        let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        let mut ground = Ground::new(&world, origin);
+        let before = ground.heights.clone();
+        let at = Vec2::new(31.0, -22.0);
+        let level = ground.height(at).unwrap() + 2.0;
+        let saved = ground.level(at, 6.0, level);
+        assert!((ground.height(at).unwrap() - level).abs() < 1e-3);
+        assert_eq!(ground.height(at + 20.0), Ground::new(&world, origin).height(at + 20.0));
+        for (index, height) in saved {
+            ground.heights[index] = height;
+        }
+        assert_eq!(ground.heights, before);
+    }
+
+    #[test]
     fn relief_fades_out_under_and_around_buildings() {
         let pads = [[10.0, 10.0, 5.0]];
         assert_eq!(relief_weight(&pads, Vec2::new(10.0, 10.0)), 0.0);
@@ -1023,7 +1069,7 @@ pub(crate) fn refresh_foundations(
     mut water: ResMut<WaterTiles>,
     mut height_changes: MessageWriter<GroundHeightChange>,
     mut land: ResMut<land::LandChanges>,
-    grounds: Query<&MeshMaterial3d<GroundMaterial>>,
+    grounds: Query<&MeshMaterial3d<GroundMaterial>, Without<crate::paint_map::Rehearsal>>,
 ) {
     let Some(mut session) = session else { return };
     let foundation = session.take_foundation();
@@ -1101,6 +1147,7 @@ pub(crate) fn refresh_foundations(
         tile.levels[current] = Some(updated.clone());
         tile.detail = None;
         tile.showing_detail = false;
+        tile.held = false;
         mesh.0 = updated;
         if height_changed && !channels_changed {
             water.refresh(tile.at, ground, &mut commands, &mut meshes);
@@ -1116,6 +1163,57 @@ pub(crate) struct TileLod {
     levels: [Option<Handle<Mesh>>; 3],
     detail: Option<NearTile>,
     showing_detail: bool,
+    /// It shows the ground as a building that is being placed will level it.
+    held: bool,
+}
+
+/// A building that is still being placed: how far round its middle the ground will be level, if
+/// it can stand there.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub(crate) struct LevelsGround(pub(crate) Option<f32>);
+
+/// Shows the ground level under a building that is being placed, just as it will be (terrain.ts
+/// `setPreview`). Only the few tiles it touches are drawn anew, and only when it moves.
+pub(crate) fn preview_pad(
+    ghosts: Query<(&LevelsGround, &Transform)>,
+    mut scene: ResMut<WorldScene>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut tiles: Query<(&mut Mesh3d, &mut TileLod)>,
+    mut shown: Local<Option<(Vec3, f32)>>,
+) {
+    let wanted = ghosts
+        .iter()
+        .find_map(|(levels, place)| Some((place.translation, levels.0?)));
+    if wanted.is_none() && shown.is_none() {
+        return;
+    }
+    let same = *shown == wanted;
+    *shown = wanted;
+    let ground = scene.bypass_change_detection().ground_mut();
+    let saved = wanted.map(|(at, inner)| ground.level(at.xz(), inner, at.y));
+    for (mut mesh, mut tile) in &mut tiles {
+        let touched = wanted.is_some_and(|(at, inner)| {
+            let beyond = (at.xz() - tile.centre).abs() - TILE as f32 * STEP * 0.5;
+            beyond.max_element() < inner + PAD_SLOPE + STEP
+        });
+        if touched && !(same && tile.held) {
+            let stride = if tile.showing_detail { 1 } else { 1 << tile.current };
+            mesh.0 = meshes.add(ground.tile(tile.at, stride));
+            tile.held = true;
+        } else if !touched && tile.held {
+            tile.held = false;
+            let own = match &tile.detail {
+                Some(near) if tile.showing_detail => Some(near.handle.clone()),
+                _ => tile.levels[tile.current].clone(),
+            };
+            if let Some(own) = own {
+                mesh.0 = own;
+            }
+        }
+    }
+    for (index, height) in saved.into_iter().flatten() {
+        ground.heights[index] = height;
+    }
 }
 
 struct NearTile {
@@ -1196,6 +1294,9 @@ pub(crate) fn update_lod(
     };
     let altitude = camera.translation.y - ground.height(at).unwrap_or(0.0);
     for (mut mesh, mut tile) in &mut tiles {
+        if tile.held {
+            continue;
+        }
         let tile_edge = ((at - tile.centre).abs() - TILE as f32 * STEP * 0.5).max(Vec2::ZERO);
         let local_distance = Vec2::new(tile_edge.length(), altitude.max(0.0)).length();
         if subdivisions > 1 && local_distance < reach {
@@ -1291,7 +1392,7 @@ struct Palette {
     snow: LinearRgba,
     dirt: LinearRgba,
     scorch: [LinearRgba; 2],
-    painted: [LinearRgba; 8],
+    painted: [LinearRgba; crate::paint_map::GROUNDS.len()],
 }
 
 impl Palette {
@@ -1307,10 +1408,7 @@ impl Palette {
             snow: rgb(0xf2f5f8),
             dirt: rgb(0x8a765b),
             scorch: [0x15110e, 0x3a3430].map(rgb),
-            painted: [
-                0x4c8a30, 0xa9a24a, 0xc99a64, 0x9c968b, 0xdcc58e, 0x6a9a3a, 0x5b5330, 0x6a4f34,
-            ]
-            .map(rgb),
+            painted: crate::paint_map::GROUNDS.map(|(_, hex)| rgb(hex)),
         }
     }
 
@@ -1385,13 +1483,24 @@ struct PaintStroke {
 }
 
 struct PaintIndex {
+    /// The square (its middle and half its side) where a finer map shows the paint.
+    shown: Option<(Vec2, f32)>,
     strokes: Vec<PaintStroke>,
     cells: HashMap<IVec2, Vec<usize>>,
 }
 
 impl PaintIndex {
+    /// The strokes on the player's ground that the paint map round `hall` does not show.
+    fn beyond_map(raw: &[f32], hall: Vec2) -> Self {
+        Self {
+            shown: Some(crate::paint_map::covered(hall)),
+            ..Self::new(raw)
+        }
+    }
+
     fn new(raw: &[f32]) -> Self {
         let mut index = Self {
+            shown: None,
             strokes: Vec::with_capacity(raw.len() / 6),
             cells: HashMap::new(),
         };
@@ -1432,7 +1541,11 @@ impl PaintIndex {
     }
 
     fn kind_at(&self, point: Vec2) -> Option<usize> {
-        if self.strokes.is_empty() {
+        if self.strokes.is_empty()
+            || self.shown.is_some_and(|(middle, half)| {
+                (point - middle).abs().max_element() < half
+            })
+        {
             return None;
         }
         let cell = (point / PAINT_CELL).floor().as_ivec2();

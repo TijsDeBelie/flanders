@@ -1,5 +1,6 @@
 //! A building coming down on its plot: a little dust around it and a short shake of the view,
-//! stronger the heavier it is; more for one that is pulled down (the browser's `placedFx`).
+//! stronger the heavier it is; more for one that is pulled down (the browser's `placedFx`). One that has
+//! gone up a tier shows it with gold sparks all round its foot.
 
 use std::collections::HashMap;
 
@@ -33,6 +34,8 @@ struct Seen {
 struct Change {
     /// Kind and place of what was built or upgraded.
     built: Vec<(u8, Vec2)>,
+    /// Kind, new tier and place of those that stood there already.
+    raised: Vec<(u8, u8, Vec2)>,
     shake: f32,
 }
 
@@ -51,7 +54,11 @@ impl Seen {
         for (&(x, z), &(kind, tier)) in &next.standing {
             let was = self.standing.get(&(x, z));
             if was.is_none_or(|&(old, low)| old != kind || low < tier) {
-                change.built.push((kind, Vec2::new(f32::from_bits(x), f32::from_bits(z))));
+                let at = Vec2::new(f32::from_bits(x), f32::from_bits(z));
+                change.built.push((kind, at));
+                if was.is_some_and(|&(old, _)| old == kind) {
+                    change.raised.push((kind, tier, at));
+                }
                 if next.ruins < self.ruins {
                     change.shake += REBUILT;
                 } else if !OVER_WATER.contains(&kind) {
@@ -94,6 +101,12 @@ fn land(
         .unwrap_or_default();
     *last = Some((revision, next));
     let ground = scene.ground();
+    for (kind, tier, at) in change.raised {
+        let at = at - ground.origin();
+        if let Some(height) = ground.height_afar(at) {
+            effects.raised(Vec3::new(at.x, height, at.y), game_core::footprint_of(kind, tier));
+        }
+    }
     for (kind, at) in change.built {
         if OVER_WATER.contains(&kind) {
             continue;
@@ -131,6 +144,9 @@ mod tests {
         let shake = |next: &Seen| old.change(next, weight).shake;
         assert_eq!(old.change(&seen(&[(0.0, 15, 0), (9.0, 0, 0)], 0), weight), Change::default());
         assert!((shake(&seen(&[(0.0, 15, 0), (9.0, 0, 1)], 0)) - 0.13).abs() < 1e-5);
+        let raised = |next: &Seen| old.change(next, weight).raised;
+        assert_eq!(raised(&seen(&[(0.0, 15, 0), (9.0, 0, 1)], 0)), vec![(0, 1, Vec2::new(9.0, 0.0))]);
+        assert!(raised(&seen(&[(0.0, 15, 0), (9.0, 0, 0), (20.0, 0, 2)], 0)).is_empty(), "a new one");
         assert_eq!(shake(&seen(&[(0.0, 15, 0)], 0)), PULLED_DOWN);
         // burnt down: a ruin is left
         assert_eq!(shake(&seen(&[(0.0, 15, 0)], 6)), 0.0);

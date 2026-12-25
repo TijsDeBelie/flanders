@@ -816,7 +816,7 @@ fn layout(mut commands: Commands) {
             BorderColor::all(EDGE),
             Node {
                 padding: UiRect::axes(Val::Px(7.0), Val::Px(2.0)),
-                border: UiRect::new(Val::Px(4.0), Val::Px(1.0), Val::Px(1.0), Val::Px(1.0)),
+                border: UiRect::all(Val::Px(1.5)),
                 border_radius: BorderRadius::all(Val::Px(3.0)),
                 ..floating(Val::Auto, Val::Auto)
             },
@@ -1112,12 +1112,7 @@ fn army_plates(
         if text.0 != *words {
             text.0.clone_from(words);
         }
-        let around = if *chosen { GOLD } else { EDGE };
-        let edges = BorderColor {
-            left: hue,
-            ..BorderColor::all(around)
-        };
-        border.set_if_neq(edges);
+        border.set_if_neq(BorderColor::all(if *chosen { GOLD } else { hue }));
         let sheet = if *chosen {
             Color::srgb_u8(252, 240, 208)
         } else {

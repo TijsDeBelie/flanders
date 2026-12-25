@@ -1,9 +1,11 @@
 //! Animals (the browser's `wildlife.ts` and `animalmodels.ts`): deer, boar, rabbits and wolves
 //! in the woods round the village; sheep, cows, chickens and pigs about its farms, houses,
-//! pastures and sties. They graze, wander and run from people (and the wild ones from wolves,
+//! pastures and sties, and about those of the other villages while they are in view. They graze, wander and run from people (and the wild ones from wolves,
 //! which hunt them); each species walks, trots and gallops with its own stride, and each animal
 //! has its own pace. Hunters shoot the wild game (`villagers.rs`). Only animals near the camera
 //! move and are drawn. Only a look: nothing here is game state.
+
+use std::collections::BTreeMap;
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
@@ -18,6 +20,10 @@ use crate::{
 
 /// Only animals this near the camera's focus move and are drawn.
 const RANGE: f32 = 260.0;
+/// How often it is looked up which other villages are near, in seconds.
+const LOOK_ROUND: f32 = 1.0;
+/// Whose farm animals are the player's own; those of the others go by their village's tag.
+const OWN: i32 = i32::MIN;
 /// How far fenced livestock wander from their pasture or sty (the browser's `GRAZING_RADIUS`).
 const GRAZING_RADIUS: f32 = 3.65;
 const PASTURE: u8 = 45;
@@ -46,13 +52,13 @@ struct Spec {
     wolf: bool,
 }
 
-const DEER: usize = 0;
-const BOAR: usize = 1;
-const RABBIT: usize = 2;
-const WOLF: usize = 3;
-const SHEEP: usize = 4;
-const COW: usize = 5;
-const CHICKEN: usize = 6;
+pub(crate) const DEER: usize = 0;
+pub(crate) const BOAR: usize = 1;
+pub(crate) const RABBIT: usize = 2;
+pub(crate) const WOLF: usize = 3;
+pub(crate) const SHEEP: usize = 4;
+pub(crate) const COW: usize = 5;
+pub(crate) const CHICKEN: usize = 6;
 const PIG: usize = 7;
 
 const SPECIES: [Spec; 8] = [
@@ -637,7 +643,10 @@ struct Animal {
     home: Vec2,
     roam: f32,
     seed: f32,
-    domestic: bool,
+    /// Farm animals: the village whose they are.
+    owner: Option<i32>,
+    /// Its own number, which it keeps while the herds round it change.
+    id: u32,
     pace: f32,
     speed: f32,
     gait: f32,
@@ -647,15 +656,24 @@ struct Animal {
     pen: Option<f32>,
 }
 
+impl Animal {
+    fn domestic(&self) -> bool {
+        self.owner.is_some()
+    }
+}
+
 /// The animals, and what the domestic ones were made from.
 #[derive(Resource, Default)]
 pub(crate) struct Wildlife {
     animals: Vec<Animal>,
     wild_ready: bool,
-    domestic_sign: Vec<i32>,
+    /// The buildings each village's farm animals were made for.
+    signs: BTreeMap<i32, Vec<i32>>,
+    /// How many animals there have been, to number them.
+    made: u32,
     seed: u32,
     time: f32,
-    /// Counts each change of the herds; the entities are remade when it moves on.
+    /// Counts each change of the herds; the entities follow when it moves on.
     generation: u32,
     spawned: Option<u32>,
     /// Whether the animals were made with googly eyes.
@@ -663,6 +681,14 @@ pub(crate) struct Wildlife {
 }
 
 impl Wildlife {
+    /// The living animals: their number, their species and where they stand.
+    pub(crate) fn seen(&self) -> impl Iterator<Item = (u32, usize, Vec3)> + '_ {
+        self.animals
+            .iter()
+            .filter(|a| !matches!(a.state, State::Dead | State::Gone))
+            .map(|a| (a.id, a.species, Vec3::new(a.at.x, a.y, a.at.y)))
+    }
+
     /// The dead animals: where the body lies, which way, how large its bones are and for how long.
     pub(crate) fn dead(&self) -> impl Iterator<Item = (Vec3, f32, f32, f32)> + '_ {
         self.animals.iter().filter(|a| a.state == State::Dead).map(|a| {
@@ -691,8 +717,10 @@ impl Wildlife {
         self.seed as f32 / 4_294_967_296.0
     }
 
-    fn make(&mut self, species: usize, at: Vec2, home: Vec2, roam: f32, domestic: bool) -> Animal {
+    fn make(&mut self, species: usize, at: Vec2, home: Vec2, roam: f32, owner: Option<i32>) -> Animal {
+        self.made += 1;
         Animal {
+            id: self.made,
             species,
             at,
             y: 0.0,
@@ -703,7 +731,7 @@ impl Wildlife {
             home,
             roam,
             seed: self.random() * 100.0,
-            domestic,
+            owner,
             pace: 0.75 + self.random() * 0.55,
             speed: 0.0,
             gait: self.random() * std::f32::consts::TAU,
@@ -776,7 +804,7 @@ impl Wildlife {
                     let Some((at, y)) = self.spawn_spot(tree, 6.0, species, people, ground) else {
                         continue;
                     };
-                    let mut animal = self.make(species, at, tree, 12.0, false);
+                    let mut animal = self.make(species, at, tree, 12.0, None);
                     animal.y = y;
                     self.animals.push(animal);
                 }
@@ -784,9 +812,18 @@ impl Wildlife {
         }
     }
 
+    /// The farm animals of a village that is out of view go.
+    fn leave(&mut self, owner: i32) {
+        if self.signs.remove(&owner).is_some() {
+            self.generation += 1;
+            self.animals.retain(|a| a.owner != Some(owner));
+        }
+    }
+
     /// Farm animals follow the village's farms, small houses, pastures and sties.
     fn sync_domestic(
         &mut self,
+        owner: i32,
         buildings: &[f32],
         origin: Vec2,
         people: &[Vec2],
@@ -804,12 +841,12 @@ impl Wildlife {
                 ]);
             }
         }
-        if sign == self.domestic_sign {
+        if self.signs.get(&owner) == Some(&sign) {
             return;
         }
-        self.domestic_sign = sign;
+        self.signs.insert(owner, sign);
         self.generation += 1;
-        self.animals.retain(|a| !a.domestic);
+        self.animals.retain(|a| a.owner != Some(owner));
         for b in buildings.chunks_exact(10) {
             let (kind, tier) = (b[0] as u8, b[1] as u8);
             let at = Vec2::new(b[2], b[3]) - origin;
@@ -825,7 +862,7 @@ impl Wildlife {
                     else {
                         continue;
                     };
-                    let mut animal = me.make(species, spot, home, roam, true);
+                    let mut animal = me.make(species, spot, home, roam, Some(owner));
                     animal.y = y;
                     animal.pen = pen;
                     me.animals.push(animal);
@@ -860,7 +897,7 @@ impl Wildlife {
             .enumerate()
             .filter(|(_, a)| {
                 SPECIES[a.species].huntable
-                    && !a.domestic
+                    && !a.domestic()
                     && !matches!(a.state, State::Dead | State::Gone)
             })
             .map(|(i, a)| (i, a.at.distance_squared(at)))
@@ -916,7 +953,7 @@ impl Wildlife {
             let spec = &SPECIES[a.species];
             if a.state == State::Gone {
                 a.dead_for += dt;
-                if a.dead_for > 120.0 && !a.domestic {
+                if a.dead_for > 120.0 && !a.domestic() {
                     // new game comes into the wood
                     a.state = State::Graze;
                     a.at = a.home + Vec2::new(self.random() - 0.5, self.random() - 0.5) * 8.0;
@@ -940,14 +977,14 @@ impl Wildlife {
             let mut danger = Vec2::ZERO;
             let mut afraid = false;
             if !spec.wolf {
-                let near = if a.domestic { 16.0 } else { 150.0 };
+                let near = if a.domestic() { 16.0 } else { 150.0 };
                 for s in scares {
                     if s.distance_squared(a.at) < near {
                         afraid = true;
                         danger += a.at - *s;
                     }
                 }
-                if !a.domestic {
+                if !a.domestic() {
                     for w in &wolves {
                         if w.distance_squared(a.at) < 200.0 {
                             afraid = true;
@@ -1053,6 +1090,16 @@ impl Wildlife {
 
 // ---- drawing ------------------------------------------------------------------------------------
 
+/// A pig in one piece, its legs drawn up a little (`jests.rs`).
+pub(crate) fn whole_pig() -> Geo {
+    let spec = &SPECIES[PIG];
+    let whole = body(PIG).with(head(PIG, false).moved(spec.neck));
+    let Some(leg) = limb(PIG) else { return whole };
+    spec.legs.iter().fold(whole, |pig, at| {
+        pig.with(leg.clone().turned(Quat::from_rotation_x(0.9)).moved(Vec3::from(*at)))
+    })
+}
+
 #[derive(Resource)]
 struct Parts {
     bodies: Vec<Handle<Mesh>>,
@@ -1063,9 +1110,9 @@ struct Parts {
     coats: [Handle<StandardMaterial>; 7],
 }
 
-/// The animal an entity draws.
+/// The animal an entity draws: its place in the list, its number, and its finer model when near.
 #[derive(Component)]
-struct Body(usize, Option<Actor>);
+struct Body(usize, u32, Option<Actor>);
 
 #[derive(Component)]
 struct Head;
@@ -1129,38 +1176,59 @@ fn live(
     forest: Option<Res<crate::forest::Forest>>,
     orbit: Option<Single<&Orbit>>,
     crowd: Res<Crowd>,
+    clock: Res<Time<Real>>,
+    mut looked: Local<Option<f32>>,
+    mut followed: Local<Option<u64>>,
     mut wildlife: ResMut<Wildlife>,
 ) {
     let (Some(session), Some(orbit)) = (session, orbit) else {
         return;
     };
     let ground = scene.ground();
-    let height = |at: Vec2| ground.height(at);
+    let height = |at: Vec2| ground.height_afar(at);
     let world = session.world();
     let origin = ground.origin();
-    let buildings = world.buildings_flat();
+    let centre = orbit.centre().xz();
     let scares: Vec<Vec2> = crowd.people.iter().map(|p| p.at.xz()).collect();
     if !wildlife.wild_ready
         && let Some(forest) = forest
     {
         wildlife.wild_ready = true;
         wildlife.seed = (world.map_seed() % 1_000_003) as u32 + 17;
-        let hall = Vec2::new(buildings[2], buildings[3]) - origin;
+        let buildings = world.buildings_flat();
+        let hall = buildings.get(2..4).map_or(Vec2::ZERO, |at| Vec2::new(at[0], at[1])) - origin;
         let trees = forest.trees_near(hall, 120.0);
         wildlife.place_wild(&trees, &scares, &height);
     }
-    wildlife.sync_domestic(&buildings, origin, &scares, &height);
+    if *followed != Some(session.revision()) {
+        *followed = Some(session.revision());
+        wildlife.sync_domestic(OWN, &world.buildings_flat(), origin, &scares, &height);
+    }
+    let now = clock.elapsed_secs();
+    if looked.is_none_or(|since| now - since >= LOOK_ROUND) {
+        *looked = Some(now);
+        for (tag, place) in session.other_places() {
+            let hall = Vec2::new(place.origin_x() as f32, place.origin_y() as f32) - origin;
+            let reach = crate::session::land_reach(tag, place);
+            let away = hall.distance(centre) - reach;
+            if away < RANGE && height(hall).is_some() {
+                wildlife.sync_domestic(tag, &place.buildings_flat(), origin, &scares, &height);
+            } else if away > RANGE + 60.0 {
+                wildlife.leave(tag);
+            }
+        }
+    }
     let dt = if session.is_running() {
         time.delta_secs().min(0.1)
     } else {
         0.0
     };
-    wildlife.update(dt, &scares, orbit.centre().xz(), &height);
+    wildlife.update(dt, &scares, centre, &height);
 }
 
 fn draw(
     mut commands: Commands,
-    prefs: Res<crate::settings::Prefs>,
+    (prefs, jests): (Res<crate::settings::Prefs>, Res<crate::jests::Jests>),
     parts: Option<Res<Parts>>,
     orbit: Option<Single<&Orbit>>,
     mut wildlife: ResMut<Wildlife>,
@@ -1185,17 +1253,30 @@ fn draw(
     let (Some(parts), Some(orbit)) = (parts, orbit) else {
         return;
     };
-    // (re)make the animals' entities when the herds change
-    let eyes_changed = prefs.googly_eyes != wildlife.googly;
+    // the animals' entities follow the herds: who stayed keeps the one it has
+    let googly = prefs.googly_eyes || jests.googly();
+    let eyes_changed = googly != wildlife.googly;
     if wildlife.spawned != Some(wildlife.generation) || eyes_changed {
-        for (entity, ..) in &bodies {
-            commands.entity(entity).despawn();
+        let mut unseen: BTreeMap<u32, usize> =
+            wildlife.animals.iter().enumerate().map(|(i, a)| (a.id, i)).collect();
+        for (entity, mut body, ..) in &mut bodies {
+            match unseen.get(&body.1).filter(|_| !eyes_changed) {
+                Some(&at) => {
+                    body.0 = at;
+                    unseen.remove(&body.1);
+                }
+                None => {
+                    body.0 = usize::MAX;
+                    commands.entity(entity).despawn();
+                }
+            }
         }
-        for (i, a) in wildlife.animals.iter().enumerate() {
+        for i in unseen.into_values() {
+            let a = &wildlife.animals[i];
             let spec = &SPECIES[a.species];
             commands
                 .spawn((
-                    Body(i, None),
+                    Body(i, a.id, None),
                     Mesh3d(parts.bodies[a.species].clone()),
                     MeshMaterial3d(parts.material.clone()),
                     Transform::from_xyz(a.at.x, a.y, a.at.y)
@@ -1205,7 +1286,7 @@ fn draw(
                 .with_children(|animal| {
                     animal.spawn((
                         Head,
-                        Mesh3d(parts.heads[usize::from(prefs.googly_eyes)][a.species].clone()),
+                        Mesh3d(parts.heads[usize::from(googly)][a.species].clone()),
                         MeshMaterial3d(parts.material.clone()),
                         Transform::from_translation(spec.neck),
                     ));
@@ -1223,8 +1304,7 @@ fn draw(
                 });
         }
         wildlife.spawned = Some(wildlife.generation);
-        wildlife.googly = prefs.googly_eyes;
-        return;
+        wildlife.googly = googly;
     }
     let centre = orbit.centre().xz();
     for (entity, mut body, mut transform, mut visibility, children) in &mut bodies {
@@ -1273,7 +1353,7 @@ fn draw(
             pitch = phase.sin() * if gallop { 0.09 } else { 0.03 };
         }
         let side = if a.seed > 50.0 { 1.0 } else { -1.0 };
-        let size = if a.domestic {
+        let size = if a.domestic() {
             1.0
         } else {
             0.95 + (a.seed % 10.0) * 0.012
@@ -1297,7 +1377,7 @@ fn draw(
                 0.0,
             ))
         }
-        .with_scale(Vec3::splat(size));
+        .with_scale(Vec3::splat(size * jests.size(a.id)));
         let native = match a.species {
             DEER => ("deer", 0),
             BOAR => ("boar", 0),
@@ -1311,10 +1391,10 @@ fn draw(
         };
         let tier = options.resolve(*quality, &graphics, crate::renderer_options::Group::People);
         let distance = a.at.distance(centre);
-        let margin = if body.1.is_some() { 7.0 } else { 0.0 };
+        let margin = if body.2.is_some() { 7.0 } else { 0.0 };
         let skinned_range = if tier == Quality::Medium { 48.0 } else { 105.0 };
         // Googly eyes are part of the browser's animals, so those stand in for the finer ones.
-        let wanted = if tier != Quality::Low && !prefs.googly_eyes && distance < skinned_range + margin {
+        let wanted = if tier != Quality::Low && !googly && distance < skinned_range + margin {
             let level = if distance < 19.0 || tier != Quality::Medium && distance < 29.0 {
                 0
             } else if distance < 40.0 || tier != Quality::Medium && distance < 75.0 {
@@ -1328,8 +1408,8 @@ fn draw(
         } else {
             None
         };
-        if body.1.as_ref().map(|actor| actor.level) != wanted.as_ref().map(|(_, _, level)| *level) {
-            if let Some(actor) = body.1.take() {
+        if body.2.as_ref().map(|actor| actor.level) != wanted.as_ref().map(|(_, _, level)| *level) {
+            if let Some(actor) = body.2.take() {
                 commands.entity(actor.root).despawn();
             }
             if let Some((model, coat, level)) = wanted {
@@ -1351,7 +1431,7 @@ fn draw(
                         .entity(part)
                         .insert(MeshMaterial3d(material.clone()));
                 }
-                body.1 = Some(actor);
+                body.2 = Some(actor);
                 commands.entity(entity).remove::<Mesh3d>();
             } else {
                 commands
@@ -1369,7 +1449,7 @@ fn draw(
             }
         }
         if let Some((model, _, _)) = wanted {
-            if let Some(actor) = &mut body.1
+            if let Some(actor) = &mut body.2
                 && let Ok(mut player) = players.get_mut(actor.root)
             {
                 model.animate_animal(actor, &mut player, a.speed, phase, a.head_clock, dead);
@@ -1382,7 +1462,7 @@ fn draw(
         if dead {
             head_pitch = 0.4;
         } else if a.state == State::Graze {
-            let low = if a.domestic || spec.gait == Gait::Biped {
+            let low = if a.domestic() || spec.gait == Gait::Biped {
                 1.0
             } else {
                 0.85
@@ -1471,7 +1551,7 @@ mod tests {
             45.0, 1.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
             0.0, 0.0, 30.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         ];
-        life.sync_domestic(&buildings, Vec2::ZERO, &[], &|_| Some(1.0));
+        life.sync_domestic(OWN, &buildings, Vec2::ZERO, &[], &|_| Some(1.0));
         let count =
             |life: &Wildlife, s: usize| life.animals.iter().filter(|a| a.species == s).count();
         assert_eq!(
@@ -1488,7 +1568,15 @@ mod tests {
                 assert!(a.at.distance(b.at) >= 0.6);
             }
         }
-        life.sync_domestic(&buildings[..10], Vec2::ZERO, &[], &|_| Some(1.0));
+        // a neighbour with a farm comes into view: the village keeps its own animals
+        let before: Vec<u32> = life.animals.iter().map(|a| a.id).collect();
+        let farm = [1.0, 0.0, 300.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        life.sync_domestic(7, &farm, Vec2::ZERO, &[], &|_| Some(1.0));
+        assert_eq!(count(&life, SHEEP), 7);
+        assert!(before.iter().eq(life.animals[..before.len()].iter().map(|a| &a.id)));
+        life.leave(7);
+        assert_eq!(count(&life, SHEEP), 5);
+        life.sync_domestic(OWN, &buildings[..10], Vec2::ZERO, &[], &|_| Some(1.0));
         assert_eq!(
             count(&life, CHICKEN),
             0,
@@ -1499,7 +1587,7 @@ mod tests {
     #[test]
     fn game_runs_from_people() {
         let mut life = Wildlife::default();
-        let deer = life.make(DEER, Vec2::ZERO, Vec2::ZERO, 12.0, false);
+        let deer = life.make(DEER, Vec2::ZERO, Vec2::ZERO, 12.0, None);
         life.animals.push(deer);
         let flat = |_: Vec2| Some(5.0);
         for _ in 0..30 {
