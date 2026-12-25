@@ -2133,13 +2133,16 @@ fn attack_over(name: &str, lost: bool, gold: i32, say: Say) {
 }
 
 /// Takes in the letters that `other` sent us: homage, news of war and marriage (main.ts `pollHomage`).
-fn read_letters(player: &mut World, other: &World, idx: i32, mine: i32, name: &str, say: Say) {
+/// Returns whether one of them ends what was between us.
+fn read_letters(player: &mut World, other: &World, idx: i32, mine: i32, name: &str, say: Say) -> bool {
+    let mut hostile = false;
     let letters = other.homage_letters(mine, player.homage_seen(idx));
     for letter in letters.chunks_exact(3) {
         let (id, kind, x) = (letter[0], letter[1], letter[2]);
         if !player.homage_receive(idx, id, kind as u8, x) {
             break;
         }
+        hostile |= matches!(kind, 32 | 33);
         match kind {
             32 => say(
                 format!(
@@ -2173,6 +2176,7 @@ fn read_letters(player: &mut World, other: &World, idx: i32, mine: i32, name: &s
             ),
         }
     }
+    hostile
 }
 
 fn answer_offer(rival: &Rival, player: &mut World, kind: i32, days: i32, say: Say) {

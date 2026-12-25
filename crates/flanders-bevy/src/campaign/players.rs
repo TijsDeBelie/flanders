@@ -102,7 +102,15 @@ fn out_of_proportion(world: &World) -> bool {
     let field = world.det_flat();
     let soldiers: f32 = field.chunks_exact(17).map(|army| army[3..8].iter().sum::<f32>() + army[16]).sum();
     let fighters = world.battle_units_flat().len() / 14;
-    field.len() / 17 > 200 || soldiers > 5000.0 || fighters > 10_000 || world.building_count() > 5000
+    let paths: usize = field.chunks_exact(17).take(200).map(|army| world.det_path(army[0] as u32).len() / 3).sum();
+    field.len() / 17 > 200
+        || soldiers > 5000.0
+        || fighters > 10_000
+        || paths > 100_000
+        || world.building_count() > 5000
+        || world.journeys_flat().len() / 7 > 500
+        || world.ruins_flat().len() / 6 > 5000
+        || world.bridges_flat().len() > 10_000
 }
 
 fn villeins(n: u32) -> String {
@@ -372,8 +380,13 @@ impl Campaign {
                 self.rivals.len() - 1
             }
         };
-        let rival = &self.rivals[index];
-        read_letters(player, &rival.world, rival.tag, mine, rival.name, say);
+        let rival = &mut self.rivals[index];
+        if read_letters(player, &rival.world, rival.tag, mine, rival.name, say)
+            && let Some(peer) = rival.peer_mut()
+        {
+            // (nobody can say yes any more to what we offered before)
+            peer.offered.clear();
+        }
         Ok(())
     }
 
@@ -443,8 +456,8 @@ impl Campaign {
                 self.ask(from, Matter::Offer { kind, days }, now);
             }
             Deed::Answer { kind, days, yes } => {
-                if !peer.answered(kind, days) {
-                    // We never offered this (or our game went back to a save from before we did).
+                if !peer.answered(kind, days, now) {
+                    // We did not offer this, or too long ago (or our game went back to a save from before we did).
                     if yes && !player.has_treaty(tag, kind) {
                         peer.mail.send(Deed::Broken { kind });
                     }
@@ -697,12 +710,13 @@ impl Campaign {
                 if peer.treaties & (1 << kind) == 0 {
                     player.treaty_end(tag, kind as u8);
                 }
-                peer.offer(kind as u8, days);
+                peer.offer(kind as u8, days, player.tick());
                 say(format!("{name} is thinking about it."), Tone::Info);
             }
             JK_ENVOY => peer.mail.send(Deed::Envoy),
             JK_RECLAIM => peer.mail.send(Deed::Demand { n: days.max(0) as u32 }),
             // (war, defiance and marriage go as letters in the village itself: `read_letters`)
+            JK_WAR | JK_DEFY => peer.offered.clear(),
             _ => {}
         }
     }
@@ -1198,7 +1212,7 @@ mod tests {
         }
         assert!(!pact(&a) && !a.heard("Bob accepts"), "{:?}", a.said);
         // And not for longer than it was offered.
-        a.campaign.rivals[0].peer_mut().unwrap().offer(JK_TRADE as u8, 30);
+        a.campaign.rivals[0].peer_mut().unwrap().offer(JK_TRADE as u8, 30, 0);
         accept(&mut b, 120);
         talk(&mut a, &mut b, false);
         assert!(!pact(&a) && !a.heard("Bob accepts"), "{:?}", a.said);
@@ -1210,6 +1224,32 @@ mod tests {
         accept(&mut b, 30);
         talk(&mut a, &mut b, false);
         assert!(!pact(&a), "one offer is good for one treaty");
+    }
+
+    #[test]
+    fn a_yes_after_the_war_began_makes_no_peace() {
+        for ours in [true, false] {
+            let (mut a, mut b) = pair();
+            a.campaign.send(&mut a.world, 0, Errand::Peace).unwrap();
+            play(&mut a, &mut b, 1600, "an offer", |_, b| b.campaign.question().is_some());
+            assert_eq!(a.campaign.rivals[0].peer().unwrap().offered.len(), 1);
+            let (ada, bob) = (a.tag(), b.tag());
+            // (whoever brings the news of the war is there soon)
+            if ours {
+                a.campaign.errand_to_player(0, JK_WAR, 0, &mut a.world, &mut |_, _| {});
+            } else {
+                b.world.journey_start(JK_WAR as u8, ada, 0, 1.0);
+                for _ in 0..100 {
+                    b.step();
+                }
+                b.tell(&mut a, true);
+                assert!(a.heard("Bob has declared war on you"), "{:?}", a.said);
+            }
+            assert!(a.campaign.rivals[0].peer().unwrap().offered.is_empty(), "{ours}");
+            b.campaign.rivals[0].peer_mut().unwrap().mail.send(Deed::Answer { kind: JK_PEACE as u8, days: 30, yes: true });
+            talk(&mut a, &mut b, false);
+            assert!(!a.world.has_treaty(bob, JK_PEACE as u8), "{ours}");
+        }
     }
 
     #[test]

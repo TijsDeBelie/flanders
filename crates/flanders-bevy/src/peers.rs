@@ -19,6 +19,8 @@ pub(crate) const SILENCE: f64 = 14.0;
 pub(crate) const LEAD: u64 = 4;
 /// Ticks an offer waits for an answer: half a day (four minutes at the normal speed).
 pub(crate) const PATIENCE: u64 = 120;
+/// Ticks after which a yes to our offer comes too late: the time to answer, and as much again for the way.
+const OFFER_LASTS: u64 = 2 * PATIENCE;
 /// The largest village anybody has to read, unpacked.
 const LARGEST: u64 = 8 << 20;
 const PIECE: usize = 40 * 1024;
@@ -237,9 +239,9 @@ pub(crate) struct Peer {
     pub out: Vec<Sent>,
     /// Our goods that they did not answer for yet.
     pub owed: Vec<(u8, i32)>,
-    /// The treaties we offered them, each with its days, that they did not answer yet.
+    /// The treaties we offered them that they did not answer yet: the kind, for how many days, and when.
     #[serde(default)]
-    pub offered: Vec<(u8, i32)>,
+    pub offered: Vec<(u8, i32, u64)>,
     /// The treaties between us at the last tick, as `relations_flat` has them.
     pub treaties: i32,
     /// Our last deed that told them what became of theirs.
@@ -307,18 +309,19 @@ impl Peer {
     }
 
     /// We offer them a treaty.
-    pub(crate) fn offer(&mut self, kind: u8, days: i32) {
+    pub(crate) fn offer(&mut self, kind: u8, days: i32, now: u64) {
         if self.offered.len() >= 16 {
             self.offered.remove(0);
         }
-        self.offered.push((kind, days));
+        self.offered.push((kind, days, now));
         self.mail.send(Deed::Offer { kind, days });
     }
 
-    /// They answered an offer. False if we never made it. (Of two offers of the same thing they only see the last
-    /// one, so the ones before it are done with too.)
-    pub(crate) fn answered(&mut self, kind: u8, days: i32) -> bool {
-        let Some(at) = self.offered.iter().position(|offer| *offer == (kind, days)) else { return false };
+    /// They answered an offer. False if we never made it, or too long ago. (Of two offers of the same thing they
+    /// only see the last one, so the ones before it are done with too.)
+    pub(crate) fn answered(&mut self, kind: u8, days: i32, now: u64) -> bool {
+        self.offered.retain(|offer| now.saturating_sub(offer.2) <= OFFER_LASTS);
+        let Some(at) = self.offered.iter().position(|offer| (offer.0, offer.1) == (kind, days)) else { return false };
         let mut i = 0;
         self.offered.retain(|offer| {
             i += 1;
@@ -643,6 +646,19 @@ mod tests {
         assert_eq!(us.turned_away(2), None, "and not a second time when their answer comes");
         assert!(them.welcome(1), "the next one knows");
         assert_eq!(us.settle(9), (None, men(0)));
+    }
+
+    #[test]
+    fn an_offer_does_not_stand_for_ever() {
+        let mut us = Peer::default();
+        us.offer(1, 30, 100);
+        us.offer(1, 60, 110);
+        us.offer(0, 30, 110);
+        assert!(!us.answered(1, 90, 120), "never offered");
+        assert!(us.answered(1, 60, 120));
+        assert!(!us.answered(1, 30, 120), "the newer offer took its place");
+        assert!(!us.answered(0, 30, 111 + OFFER_LASTS), "too late");
+        assert!(us.offered.is_empty());
     }
 
     #[test]
