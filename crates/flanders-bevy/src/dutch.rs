@@ -355,8 +355,10 @@ impl Book {
         }
         let mut letters = text.chars();
         let first = letters.next()?;
-        if text.len() > 2 && !text.chars().any(char::is_lowercase) {
-            return self.word(&text.to_lowercase()).map(|found| found.to_uppercase());
+        // (most scripts have no small letters at all: there the lower case is the text itself, and nothing is gained by it)
+        let low = text.to_lowercase();
+        if text.len() > 2 && low != text && !text.chars().any(char::is_lowercase) {
+            return self.word(&low).map(|found| found.to_uppercase());
         }
         let turned: String = if first.is_lowercase() { first.to_uppercase().collect() } else { first.to_lowercase().collect() };
         let found = self.exact.get(&(turned + letters.as_str()))?;
@@ -490,6 +492,10 @@ mod tests {
             ("STORAGE (PER RESOURCE)", "OPSLAG (PER GOED)"),
             ("43 · 44s", "43 · 44s"),
             ("The bishop’s opinion", "Wat de bisschop van je vindt"),
+            // (scripts without capitals)
+            ("中文字", "中文字"),
+            ("مرحبا!", "مرحبا!"),
+            ("中文 is here.", "中文 is er."),
             ("28 guards defend your towers and hall for free. Soldiers eat grain.", "28 wachters verdedigen je torens en je hal voor niets. Soldaten eten graan."),
         ] {
             assert_eq!(dutch(english), expected, "{english:?}");

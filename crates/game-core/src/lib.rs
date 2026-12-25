@@ -808,6 +808,7 @@ impl World {
             || !lie(&self.groves, on_map) || !lie(&self.moat_water, on_map) || self.shots.iter().any(|s| s.iter().any(|v| !fin(*v)))
             || self.wildfires.iter().any(|w| !on_map(w.x, w.y) || !fin(w.r) || !fin(w.life)) || self.deposits.iter().any(|d| !on_map(d.x, d.y)) || self.sites.iter().chain(self.links.iter().flatten()).any(|at| !on_map(at.0, at.1)) { return false; }
         if self.bridges.iter().any(|b| !on_map(b[0], b[1]) || !on_map(b[2], b[3])) { return false; }
+        if self.planted.iter().any(|p| !on_map(p.0, p.1)) || self.plague_camp.is_some_and(|c| !on_map(c.x, c.y)) { return false; }
         if self.dets.iter().any(|d| !on_map(d.x, d.y) || !on_map(d.sx, d.sy) || d.path.iter().any(|w| !on_map(w.x, w.y))
             || d.grp.iter().any(|g| !on_map(g.x, g.y) || g.path.iter().any(|w| !on_map(w.x, w.y)))) { return false; }
         if !self.ledger.sound(SITE as usize) { self.ledger = ledger::Ledger::new(SITE as usize); }
@@ -818,6 +819,9 @@ impl World {
         self.neutral_done.resize(places, false);
         if let Some(b) = &self.battle {
             if b.units.iter().any(|u| (u.boss == 0 && u.kind as usize >= N_UNITS) || u.boss as usize > N_BOSSES || u.side > 1 || !on_map(u.x, u.y) || !on_map(u.hx, u.hy) || !fin(u.hp)) { return false; }
+            if b.tactics.companies.iter().any(|c| !on_map(c.cx, c.cy) || !on_map(c.gx, c.gy) || c.route.iter().any(|p| !on_map(p[0], p[1])) || [c.fx, c.fy, c.gfx, c.gfy].iter().any(|v| v.abs() > 2.0)) { return false; }
+            if b.tactics.orders.iter().flatten().any(|o| !on_map(o.x, o.y)) || b.tactics.strikes.iter().any(|s| !on_map(s.x, s.y) || ![s.at, s.dmg, s.reach, s.splash].iter().all(|v| fin(*v))) { return false; }
+            if b.siege.towers.iter().any(|t| !on_map(t.x, t.y) || !fin(t.face) || !fin(t.load)) || b.siege.saps.iter().any(|q| !on_map(q.x, q.y) || !fin(q.face) || !fin(q.done)) { return false; }
             if !lie(&b.spots, on_map) || !lie(&b.sites, on_map) || !lie(&b.bridges, on_map) || !lie(&b.fixed, on_map) || !lie(&[b.spawn, b.lair_at], on_map) { return false; }
         }
         true

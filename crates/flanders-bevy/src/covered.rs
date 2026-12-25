@@ -1,31 +1,41 @@
-//! Leaves out the part of the village that lies behind an opaque panel.
+//! Leaves out what lies behind an opaque panel or a building close by.
 //!
 //! The Build panel alone covers a fifth of the screen, and what is behind it costs as much as what is seen. Before
 //! anything is drawn, the depth of those areas is set to the nearest there is, so nothing drawn there gets any further.
+//! Somebody who walks along a wall has the whole village behind it: the few buildings that fill the view give their
+//! depth first too.
 
 use bevy::{
     asset::embedded_asset,
-    camera::MainPassResolutionOverride,
+    camera::{
+        MainPassResolutionOverride,
+        primitives::{Aabb, Frustum, Sphere},
+        visibility::{VisibilityRange, VisibilitySystems},
+    },
     core_pipeline::{
         Core3dSystems,
         core_3d::CORE_3D_DEPTH_FORMAT,
+        prepass::DepthPrepass,
         schedule::Core3d,
     },
+    mesh::MeshVertexBufferLayoutRef,
     platform::collections::HashMap,
     prelude::*,
     render::{
         Render, RenderApp, RenderStartup, RenderSystems,
         diagnostic::RecordDiagnostics,
         extract_resource::{ExtractResource, ExtractResourcePlugin},
+        mesh::{RenderMesh, RenderMeshBufferInfo, allocator::MeshAllocator},
+        render_asset::RenderAssets,
         render_resource::{binding_types::uniform_buffer, *},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
-        view::ViewDepthStencilTexture,
+        view::{ExtractedView, ViewDepthStencilTexture},
     },
     ui::{CalculatedClip, UiGlobalTransform, UiSystems},
     window::PrimaryWindow,
 };
 
-use crate::graphics::Quality;
+use crate::{building_surfaces::BuildingMaterial, graphics::Quality};
 
 const AREAS: usize = 4;
 /// The least part of the window that is worth it.
@@ -36,17 +46,48 @@ const LEAST: f32 = 0.02;
 #[extract_app(RenderApp)]
 struct Covered(Vec<Vec4>);
 
+/// The most buildings that give their depth first (as many as `covered.wesl` has room for), and the most corners they
+/// have together: it must cost less than it saves.
+const CLOSE: usize = 24;
+const CORNERS: u32 = 120_000;
+/// How large something must be, its radius against its distance, to hide enough behind it.
+const LARGE: f32 = 0.5;
+
+/// The shapes that fill the view of the village's camera, the largest first, and where they stand.
+#[derive(Resource, Default, Clone, ExtractResource)]
+#[extract_app(RenderApp)]
+struct Close {
+    camera: Option<Entity>,
+    shapes: Vec<(AssetId<Mesh>, Mat4)>,
+}
+
+#[derive(ShaderType, Clone)]
+struct Places {
+    clip_from_world: Mat4,
+    world_from_local: [Mat4; CLOSE],
+}
+
+impl Default for Places {
+    fn default() -> Self {
+        Self { clip_from_world: Mat4::IDENTITY, world_from_local: [Mat4::IDENTITY; CLOSE] }
+    }
+}
+
 pub(crate) struct CoveredPlugin;
 
 impl Plugin for CoveredPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "covered.wesl");
         app.init_resource::<Covered>()
-            .add_plugins(ExtractResourcePlugin::<Covered>::default())
-            .add_systems(PostUpdate, find.after(UiSystems::PostLayout));
+            .init_resource::<Close>()
+            .add_plugins((ExtractResourcePlugin::<Covered>::default(), ExtractResourcePlugin::<Close>::default()))
+            .add_systems(
+                PostUpdate,
+                (find.after(UiSystems::PostLayout), find_close.after(VisibilitySystems::CheckVisibility)),
+            );
         app.sub_app_mut(RenderApp)
             .add_systems(RenderStartup, start)
-            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
+            .add_systems(Render, (prepare, prepare_close).in_set(RenderSystems::PrepareResources))
             .add_systems(
                 Core3d,
                 block
@@ -104,6 +145,47 @@ fn find(
     covered.set_if_neq(Covered(found.into_iter().map(|(_, area)| area).collect()));
 }
 
+fn find_close(
+    camera: Option<Single<(Entity, &GlobalTransform, &Frustum, Has<DepthPrepass>), With<crate::camera::Orbit>>>,
+    // (what fades in or out with its distance is not whole)
+    parts: Query<
+        (&ViewVisibility, &Mesh3d, &MeshMaterial3d<BuildingMaterial>, &GlobalTransform, &Aabb),
+        Without<VisibilityRange>,
+    >,
+    materials: Option<Res<Assets<BuildingMaterial>>>,
+    mut close: ResMut<Close>,
+) {
+    let close = &mut *close;
+    close.shapes.clear();
+    close.camera = None;
+    let (Some(camera), Some(materials)) = (camera, materials) else { return };
+    let (camera, eye, frustum, prepass) = camera.into_inner();
+    // (with a depth pass of its own everything is hidden like this already)
+    if prepass {
+        return;
+    }
+    close.camera = Some(camera);
+    let eye = eye.translation_vec3a();
+    let mut found: Vec<(f32, AssetId<Mesh>, Mat4)> = parts
+        .iter()
+        .filter(|(visible, ..)| visible.get())
+        .filter_map(|(_, mesh, material, place, bounds)| {
+            let sphere = Sphere {
+                center: place.affine().transform_point3a(bounds.center),
+                radius: place.radius_vec3a(bounds.half_extents),
+            };
+            let large = sphere.radius / sphere.center.distance(eye).max(0.1);
+            (large > LARGE
+                && frustum.intersects_sphere(&sphere, false)
+                && materials.get(&material.0).is_some_and(|material| material.base.alpha_mode == AlphaMode::Opaque))
+            .then(|| (large, mesh.id(), place.to_matrix()))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    found.truncate(CLOSE);
+    close.shapes.extend(found.into_iter().map(|(_, mesh, place)| (mesh, place)));
+}
+
 fn clip_space(area: Rect, size: Vec2) -> Vec4 {
     let place = |at: Vec2| Vec2::new(at.x / size.x * 2.0 - 1.0, 1.0 - at.y / size.y * 2.0);
     let (upper, lower) = (place(area.min), place(area.max));
@@ -116,6 +198,11 @@ struct Blocker {
     shader: Handle<Shader>,
     pipelines: HashMap<u32, CachedRenderPipelineId>,
     areas: UniformBuffer<[Vec4; AREAS]>,
+    solids: HashMap<(u32, MeshVertexBufferLayoutRef), Option<CachedRenderPipelineId>>,
+    solid_layout: BindGroupLayoutDescriptor,
+    places: UniformBuffer<Places>,
+    /// What is drawn this time: the pipeline, the shape and its place in `places`.
+    drawn: Vec<(CachedRenderPipelineId, AssetId<Mesh>, u32)>,
 }
 
 fn start(mut commands: Commands, server: Res<AssetServer>) {
@@ -130,6 +217,13 @@ fn start(mut commands: Commands, server: Res<AssetServer>) {
         shader: server.load("embedded://flanders_bevy/covered.wesl"),
         pipelines: HashMap::new(),
         areas: UniformBuffer::default(),
+        solids: HashMap::new(),
+        solid_layout: BindGroupLayoutDescriptor::new(
+            "flanders_close",
+            &BindGroupLayoutEntries::single(ShaderStages::VERTEX, uniform_buffer::<Places>(false)),
+        ),
+        places: UniformBuffer::default(),
+        drawn: Vec::new(),
     });
 }
 
@@ -160,15 +254,10 @@ fn prepare(
             layout: vec![blocker.layout.clone()],
             vertex: VertexState {
                 shader: blocker.shader.clone(),
+                entry_point: Some("vertex".into()),
                 ..default()
             },
-            depth_stencil: Some(DepthStencilState {
-                format: CORE_3D_DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Always),
-                stencil: default(),
-                bias: default(),
-            }),
+            depth_stencil: Some(depth(CompareFunction::Always)),
             multisample: MultisampleState {
                 count: samples,
                 ..default()
@@ -179,35 +268,109 @@ fn prepare(
     }
 }
 
+fn depth(compare: CompareFunction) -> DepthStencilState {
+    DepthStencilState {
+        format: CORE_3D_DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(compare),
+        stencil: default(),
+        bias: default(),
+    }
+}
+
+/// Gives every shape close by its place and the pipeline that fits it.
+fn prepare_close(
+    close: Option<Res<Close>>,
+    mut blocker: ResMut<Blocker>,
+    views: Query<(&ExtractedView, &Msaa)>,
+    meshes: Res<RenderAssets<RenderMesh>>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+) {
+    let blocker = &mut *blocker;
+    blocker.drawn.clear();
+    let Some(close) = close.filter(|close| !close.shapes.is_empty()) else { return };
+    let Some((view, msaa)) =
+        views.iter().find(|(view, _)| Some(view.retained_view_entity.main_entity.id()) == close.camera)
+    else {
+        return;
+    };
+    let clip_from_world = view
+        .clip_from_world
+        .unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
+    let mut places = Places { clip_from_world, ..default() };
+    let mut corners = 0;
+    for (at, (id, place)) in close.shapes.iter().enumerate() {
+        let Some(mesh) = meshes.get(*id) else { continue };
+        if mesh.primitive_topology() != PrimitiveTopology::TriangleList || corners + mesh.vertex_count > CORNERS {
+            continue;
+        }
+        let pipeline = *blocker.solids.entry((msaa.samples(), mesh.layout.clone())).or_insert_with(|| {
+            let buffer = mesh.layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0)]).ok()?;
+            (buffer.attributes[0].format == VertexFormat::Float32x3).then(|| {
+                cache.queue_render_pipeline(RenderPipelineDescriptor {
+                    label: Some("flanders_close".into()),
+                    layout: vec![blocker.solid_layout.clone()],
+                    vertex: VertexState {
+                        shader: blocker.shader.clone(),
+                        entry_point: Some("solid".into()),
+                        buffers: vec![buffer],
+                        ..default()
+                    },
+                    // (a larger depth is nearer)
+                    depth_stencil: Some(depth(CompareFunction::GreaterEqual)),
+                    multisample: MultisampleState { count: msaa.samples(), ..default() },
+                    ..default()
+                })
+            })
+        });
+        let Some(pipeline) = pipeline else { continue };
+        corners += mesh.vertex_count;
+        places.world_from_local[at] = *place;
+        blocker.drawn.push((pipeline, *id, at as u32));
+    }
+    if !blocker.drawn.is_empty() {
+        blocker.places.set(places);
+        blocker.places.write_buffer(&device, &queue);
+    }
+}
+
 fn block(
     view: ViewQuery<(
         &ViewDepthStencilTexture,
         &Msaa,
         Option<&MainPassResolutionOverride>,
+        &ExtractedView,
     )>,
-    covered: Option<Res<Covered>>,
+    (covered, close): (Option<Res<Covered>>, Option<Res<Close>>),
     blocker: Res<Blocker>,
     cache: Res<PipelineCache>,
+    (meshes, allocator): (Res<RenderAssets<RenderMesh>>, Res<MeshAllocator>),
     mut context: RenderContext,
 ) {
-    let (depth, msaa, scaled) = view.into_inner();
-    let Some(covered) = covered.filter(|covered| !covered.0.is_empty()) else {
+    let (depth, msaa, scaled, view) = view.into_inner();
+    let device = context.render_device().clone();
+    let panels = covered.filter(|covered| !covered.0.is_empty()).and_then(|covered| {
+        let pipeline = cache.get_render_pipeline(*blocker.pipelines.get(&msaa.samples())?)?;
+        let bind = device.create_bind_group(
+            "flanders_covered",
+            &cache.get_bind_group_layout(&blocker.layout),
+            &BindGroupEntries::single(blocker.areas.binding()?),
+        );
+        Some((pipeline, bind, covered.0.len() as u32 * 6))
+    });
+    let village = close.is_some_and(|close| close.camera == Some(view.retained_view_entity.main_entity.id()));
+    let solids = (village && !blocker.drawn.is_empty()).then(|| blocker.places.binding()).flatten().map(|places| {
+        device.create_bind_group(
+            "flanders_close",
+            &cache.get_bind_group_layout(&blocker.solid_layout),
+            &BindGroupEntries::single(places),
+        )
+    });
+    if panels.is_none() && solids.is_none() {
         return;
-    };
-    let (Some(pipeline), Some(areas)) = (
-        blocker
-            .pipelines
-            .get(&msaa.samples())
-            .and_then(|id| cache.get_render_pipeline(*id)),
-        blocker.areas.binding(),
-    ) else {
-        return;
-    };
-    let bind = context.render_device().create_bind_group(
-        "flanders_covered",
-        &cache.get_bind_group_layout(&blocker.layout),
-        &BindGroupEntries::single(areas),
-    );
+    }
     let diagnostics = context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(context.command_encoder(), "covered");
@@ -221,9 +384,32 @@ fn block(
     if let Some(scaled) = scaled {
         pass.set_viewport(0.0, 0.0, scaled.0.x as f32, scaled.0.y as f32, 0.0, 1.0);
     }
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bind, &[]);
-    pass.draw(0..covered.0.len() as u32 * 6, 0..1);
+    if let Some((pipeline, bind, corners)) = &panels {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &**bind, &[]);
+        pass.draw(0..*corners, 0..1);
+    }
+    if let Some(bind) = &solids {
+        for (pipeline, id, at) in &blocker.drawn {
+            let (Some(pipeline), Some(mesh), Some(corners)) =
+                (cache.get_render_pipeline(*pipeline), meshes.get(*id), allocator.mesh_vertex_slice(id))
+            else {
+                continue;
+            };
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &**bind, &[]);
+            pass.set_vertex_buffer(0, *corners.buffer.slice(..));
+            match mesh.buffer_info {
+                RenderMeshBufferInfo::Indexed { count, index_format } => {
+                    let Some(index) = allocator.mesh_index_slice(id) else { continue };
+                    pass.set_index_buffer(*index.buffer.slice(..), index_format);
+                    let first = index.range.start;
+                    pass.draw_indexed(first..first + count, corners.range.start as i32, *at..*at + 1);
+                }
+                RenderMeshBufferInfo::NonIndexed => pass.draw(corners.range.clone(), *at..*at + 1),
+            }
+        }
+    }
     drop(pass);
     span.end(context.command_encoder());
 }

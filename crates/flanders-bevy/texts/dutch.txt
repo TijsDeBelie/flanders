@@ -786,6 +786,7 @@ Deep Clay Pit	Diepe kleiput
 Deep Gold Mine	Diepe goudmijn
 Deep Mine	Diepe mijn
 Deep Quarry	Diepe steengroeve
+Deer and other animals go round walls, towers and houses instead of through them.	Herten en andere dieren lopen om muren, torens en huizen heen in plaats van erdoor.
 Default keys	Standaardtoetsen
 Default keys restored.	Standaardtoetsen hersteld.
 Default shortcuts	Gewone sneltoetsen
@@ -892,6 +893,7 @@ Every building is at its highest tier.	Elk gebouw is op zijn hoogste niveau.
 Every cart is on the road: wait for one to come back, or upgrade the embassy.	Alle karren zijn onderweg: wacht tot er een terug is, of verbeter de ambassade.
 Every job is filled.	Alle banen zijn bezet.
 Every kind of villager and soldier in a row before the hall, to compare their looks.	Elke soort dorpeling en soldaat in een rij voor de dorpshal, om ze te vergelijken.
+Every kind of villager and soldier in rows where you look, and everything they do, to compare them.	Elke soort dorpeling en soldaat in rijen waar je kijkt, en alles wat ze doen, om ze te vergelijken.
 Every resource in store, and the market stock.	Alle goederen in voorraad, en de voorraad van de markt.
 Every study of the village is made here, the armoury's too. A better library opens deeper ones.	Hier wordt alles bestudeerd, ook voor de wapenkamer. Een betere bibliotheek opent diepere studies.
 Every trade	Elk ambacht
@@ -1706,6 +1708,7 @@ Old feelings and other dealings	Oude gevoelens en andere zaken
 Old yews, the churchyard's guardians. For the look of it.	Oude taxussen, de wachters van het kerkhof. Voor het mooi.
 Older	Ouder
 On	Aan
+On High and Ultra, armour, leather and horses have their own colours instead of green and red.	Op Hoog en Ultra hebben harnassen, leer en paarden hun eigen kleur in plaats van groen en rood.
 On Sunday, says the baker. If you are good.	Zondag, zegt de bakker. Als je braaf bent.
 On day {}	Op dag {0}
 On his way	Onderweg
@@ -1827,6 +1830,7 @@ Pennants on the parapet: defenders fight 1% harder (up to +15% in all)	Wimpels o
 People	Mensen
 People and animals	Mensen en dieren
 People and armies pass freely.	Mensen en legers kunnen vrij door.
+People have gowns and tunics that hang from the waist and move with their legs. They walk with their feet on the ground, and hold their tools and weapons as they should.	Mensen dragen jurken en tunieken die vanaf het middel hangen en met hun benen meebewegen. Ze lopen met hun voeten op de grond en houden hun gereedschap en wapens vast zoals het hoort.
 People, soldiers and animals	Mensen, soldaten en dieren
 Performance	Snelheid
 Performance or infantry	Snelheid, of voetvolk
@@ -2427,6 +2431,7 @@ The children are hungry. That is all I will say.	De kinderen hebben honger. Meer
 The church held a service. The tithe brought {} gold.	De kerk hield een dienst. De tiende bracht {0} goud op.
 The clipboard is not available on this computer.	Het klembord is niet beschikbaar op deze computer.
 The clipboard is not available: the invite is in the game's log.	Het klembord is niet beschikbaar: de uitnodiging staat in het logboek van het spel.
+The clock of another player differs hours from yours, so their messages are not read. Set the clock on both computers right.	De klok van een andere speler verschilt uren met die van jou, dus hun berichten worden niet gelezen. Zet de klok op beide computers juist.
 The cold took the most. A woodcutter and a good store of firewood carry a village through winter.	De kou eiste de meeste levens. Een houthakker en een goede voorraad brandhout helpen een dorp door de winter.
 The cook has never heard of it. Somebody will have to find America first.	De kok heeft er nog nooit van gehoord. Iemand moet eerst Amerika ontdekken.
 The crown	De kroon
