@@ -425,24 +425,79 @@ impl BuildingArt {
         Some((full, detail))
     }
 
-    fn spawn(
-        &self,
-        commands: &mut Commands,
-        palette: &ScenePalette,
-        libraries: BuildingLibraries,
-    ) -> Entity {
-        let transform = Transform::from_translation(self.position)
-            .with_rotation(Quat::from_rotation_y(self.yaw));
+    fn transform(&self) -> Transform {
+        Transform::from_translation(self.position).with_rotation(Quat::from_rotation_y(self.yaw))
+    }
+
+    fn shell(&self) -> crate::building_surfaces::BuildingShell {
+        crate::building_surfaces::BuildingShell::at(self.position.xz())
+            .condition(self.damage_stage, self.burning, self.charred, self.age)
+            .occupied(self.occupied)
+    }
+
+    /// About how high it is without a model, and how wide.
+    fn size(&self) -> (f32, f32) {
         let height = match self.kind {
             3 => 5.0 + f32::from(self.tier) * 2.0,
             15 | 17 | 26 => 5.0 + f32::from(self.tier) * 3.0,
             1 | 23 | 30 | 31 | 38 | 44 => 0.45,
             _ => 2.4 + f32::from(self.tier) * 0.9,
         };
-        let width = footprint_of(self.kind, self.tier) * 1.45;
-        let shell = crate::building_surfaces::BuildingShell::at(self.position.xz())
-            .condition(self.damage_stage, self.burning, self.charred, self.age)
-            .occupied(self.occupied);
+        (height, footprint_of(self.kind, self.tier) * 1.45)
+    }
+
+    /// A buried plinth: its top sits just under the pad, so it is hidden unless the ground falls away beside the walls,
+    /// where it keeps the building from hovering. It never reaches above the surface.
+    fn plinth(&self) -> Option<Transform> {
+        const DEPTH: f32 = 1.6;
+        let (height, width) = self.size();
+        let side = (width * 0.86).max(2.0);
+        (self.work.is_none() && height > 0.5)
+            .then(|| Transform::from_xyz(0.0, -0.03 - DEPTH * 0.5, 0.0).with_scale(Vec3::new(side, DEPTH, side)))
+    }
+
+    /// The house as part of a block far off (blocks.rs), or none for what has to stand by itself.
+    fn far(&self, palette: &ScenePalette, libraries: BuildingLibraries) -> Option<crate::blocks::FarHouse> {
+        use crate::{blocks::PlainBox, building_work::{CRATE, crates_at}};
+        if self.work.is_some() || self.damage_stage >= 2 || self.burning || self.kind == crate::door_motion::DRAWBRIDGE {
+            return None;
+        }
+        let far = |full: Handle<WorldAsset>, detail: Option<&BuildingDetail>| match detail {
+            Some(BuildingDetail { native: Some(native), .. }) if libraries.quality != Quality::Low => native.medium.clone(),
+            Some(detail) => detail.reduced.clone(),
+            None => full,
+        };
+        let (model, detail) = self.models(libraries)?;
+        let extras = self.extras(libraries);
+        let hung = extras.iter().fold(0, |all, (bit, ..)| all | 1 << bit);
+        let models = std::iter::once((far(model, detail.as_ref()), hung))
+            .chain(extras.iter().map(|(_, model, detail)| (far(model.clone(), Some(detail)), hung)))
+            .collect();
+        let stone = palette.surfaces[Surface::Stone as usize].clone();
+        let timber = palette.surfaces[Surface::Timber as usize].clone();
+        let plinth = self.plinth().map(|place| PlainBox { material: stone, place, shadow: false });
+        let goods = crates_at(self.kind, self.tier, self.stores).map(|at| PlainBox {
+            material: timber.clone(),
+            place: Transform::from_translation(at).with_scale(CRATE),
+            shadow: true,
+        });
+        Some(crate::blocks::FarHouse {
+            models,
+            place: self.transform(),
+            shell: self.shell(),
+            kind: self.kind,
+            boxes: plinth.into_iter().chain(goods).collect(),
+        })
+    }
+
+    fn spawn(
+        &self,
+        commands: &mut Commands,
+        palette: &ScenePalette,
+        libraries: BuildingLibraries,
+    ) -> Entity {
+        let (transform, shell) = (self.transform(), self.shell());
+        let (height, width) = self.size();
         let build_parts = |parts: &mut ChildSpawnerCommands| {
             if let Some(work) = self.work {
                 work.draw(parts, palette, width, height.max(2.1), self.simple_scaffold);
@@ -452,17 +507,11 @@ impl BuildingArt {
             if self.damage_stage >= 2 {
                 crate::building_work::damage(parts, palette, width, self.damage_stage);
             }
-            if self.work.is_none() && height > 0.5 {
-                // A buried plinth: its top sits just under the pad, so it is hidden unless the
-                // ground falls away beside the walls, where it keeps the building from
-                // hovering. It never reaches above the surface.
-                let depth = 1.6;
-                let size = (width * 0.86).max(2.0);
+            if let Some(plinth) = self.plinth() {
                 parts.spawn((
                     Mesh3d(palette.unit_box.clone()),
                     MeshMaterial3d(palette.surfaces[Surface::Stone as usize].clone()),
-                    Transform::from_xyz(0.0, -0.03 - depth * 0.5, 0.0)
-                        .with_scale(Vec3::new(size, depth, size)),
+                    plinth,
                     bevy::light::NotShadowCaster,
                 ));
             }
@@ -551,6 +600,15 @@ struct BuildingViews {
 }
 
 impl BuildingViews {
+    fn key(building: &BuildingArt) -> (u8, u32, u32) {
+        (building.kind, building.position.x.to_bits(), building.position.z.to_bits())
+    }
+
+    /// What stands in the place of this building now.
+    fn standing(&self, building: &BuildingArt) -> Option<Entity> {
+        self.by_location.get(&Self::key(building))?.front().map(|(_, entity)| *entity)
+    }
+
     fn update(
         &mut self,
         buildings: impl IntoIterator<Item = BuildingArt>,
@@ -572,11 +630,7 @@ impl BuildingViews {
         for mut building in buildings {
             building.simple_scaffold = building.work.is_some() && libraries.quality == Quality::Low;
             building.icy_eaves &= libraries.quality == Quality::Ultra;
-            let key = (
-                building.kind,
-                building.position.x.to_bits(),
-                building.position.z.to_bits(),
-            );
+            let key = Self::key(&building);
             let old = previous.get_mut(&key).and_then(VecDeque::pop_front);
             if let Some((before, _)) = &old {
                 building.charred |= before.charred && building.damage_stage > 0;

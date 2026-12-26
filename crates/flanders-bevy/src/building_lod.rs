@@ -4,7 +4,8 @@
 //! bevel is a fraction of a pixel and still costs as much as a wall. For every building part in use lighter meshes are
 //! made in the background, in which the corners of one piece that lie within a hand's breadth are one corner, except for
 //! those on opposite sides of a thin board, and in which the faces that nobody outside can see are left out
-//! ([`crate::outside`]). What is left keeps its own normals and texture coordinates, so the look stays.
+//! ([`crate::outside`]). What is left keeps its own normals and texture coordinates, so the look stays. Farther off a
+//! nail or a stone is less than a pixel and goes altogether, and of a beam or a board only the broad side stays.
 //!
 //! A shape goes to the graphics card when the camera is first at the distance it is for. All shapes of the walls of the
 //! royal city together are hundreds of megabytes, of which a player at home sees next to nothing.
@@ -13,14 +14,14 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::primitives::Aabb,
     math::Affine3A,
-    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+    mesh::{Indices, MeshTag, PrimitiveTopology, VertexAttributeValues},
     platform::collections::{HashMap, HashSet},
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 
 use crate::{
-    building_surfaces::{BuildingMaterial, BuildingShell},
+    building_surfaces::{BuildingMaterial, BuildingShell, WINDOW_TAG},
     camera::shrinking,
     door_motion::{DrawbridgeRoot, Hinge},
     graphics::Quality,
@@ -31,9 +32,14 @@ use crate::{
 
 /// The distance from which each lighter mesh is used, and how close two corners are to become one, both in metres. At
 /// 70 metres a pixel of a full-size window covers about 6 centimetres, and a corner moves by a part of this distance.
-const LEVELS: [(f32, f32); 4] = [(70.0, 0.07), (125.0, 0.12), (240.0, 0.25), (420.0, 0.45)];
-/// The first of them in which leaves are fewer and larger.
+const LEVELS: [(f32, f32); 5] = [(70.0, 0.07), (125.0, 0.12), (240.0, 0.25), (420.0, 0.45), (760.0, 0.8)];
+/// The first of them in which leaves are fewer and larger, and in which what is finer than a pixel is left out.
 const FEWER_LEAVES_FROM: usize = 2;
+const NOTHING_FINE_FROM: usize = 2;
+/// So many of them are for so far off that nobody misses a part for a moment.
+const FAR_OFF: usize = 4;
+/// How many of them, the last ones, a block of houses far off is made of (blocks.rs).
+pub(crate) const FAR_SHAPES: usize = 4;
 /// So a part does not change to and fro at the boundary.
 const SLACK: f32 = 5.0;
 const PER_TASK: usize = 2;
@@ -101,6 +107,8 @@ struct Piece {
     two_sided: bool,
     /// It moves, so other faces show later, or others use it too.
     whole: bool,
+    /// It is lit at night, and a light shows however small it is.
+    window: bool,
 }
 
 struct Model {
@@ -120,7 +128,7 @@ fn adopt(
     mut commands: Commands,
     mut shapes: ResMut<Shapes>,
     added: Query<
-        (Entity, &Mesh3d, &MeshMaterial3d<BuildingMaterial>, Option<&LighterFarOff>),
+        (Entity, &Mesh3d, &MeshMaterial3d<BuildingMaterial>, Option<&LighterFarOff>, Option<&MeshTag>),
         Added<MeshMaterial3d<BuildingMaterial>>,
     >,
     parents: Query<&ChildOf>,
@@ -132,7 +140,7 @@ fn adopt(
         return;
     }
     let mut models: HashMap<(Entity, u32), (bool, Model)> = HashMap::new();
-    for (entity, mesh, material, wall) in &added {
+    for (entity, mesh, material, wall, tag) in &added {
         let mut place = Affine3A::IDENTITY;
         let mut moves = false;
         let mut step = |at: Entity| {
@@ -180,6 +188,7 @@ fn adopt(
                 .get(&material.0)
                 .is_none_or(|material| material.base.cull_mode.is_none()),
             whole: moves || whole,
+            window: tag.is_some_and(|tag| tag.value & WINDOW_TAG != 0),
         });
     }
     shapes.waiting.extend(models.into_values().filter_map(|(new, model)| new.then_some(model)));
@@ -286,7 +295,7 @@ fn choose(
         let wanted = if graphics.full_building_detail { 0 } else { level(*quality, distance, part.level) };
         // Nobody misses what is far off for a moment. Nearby the full mesh stands there until there is a lighter one, as
         // it does where no lighter ones are made.
-        if ready.is_none() && (part.own || wanted == LEVELS.len()) && wanted > 0 {
+        if ready.is_none() && (part.own || wanted >= FAR_OFF) && wanted > 0 {
             continue;
         }
         let lighter = ready.unwrap_or(NONE);
@@ -317,6 +326,38 @@ fn choose(
     }
 }
 
+/// The meshes of a model of which only the shapes for far off are needed.
+pub(crate) struct FarSources(Sources);
+
+impl FarSources {
+    /// `parts`: each mesh, where it is in the model, whether both its sides show, and whether it is a window.
+    pub(crate) fn of(parts: impl Iterator<Item = (Handle<Mesh>, Affine3A, bool, bool)>, meshes: &Assets<Mesh>) -> Self {
+        let pieces = parts
+            .map(|(mesh, place, two_sided, window)| Piece { mesh, place, two_sided, whole: false, window })
+            .collect();
+        // (without a name of its own it is looked at less closely, which is all it needs)
+        Self(Sources::of(Model { id: None, pieces }, meshes))
+    }
+
+    /// The last [`FAR_SHAPES`] shapes of every mesh, or each time the full one where that is light already.
+    pub(crate) fn shapes(mut self, lighter: bool) -> HashMap<AssetId<Mesh>, [Mesh; FAR_SHAPES]> {
+        if lighter {
+            self.0.look();
+        }
+        let shapes = |source: &Source| {
+            let mut made = if lighter { source.lighter() } else { [const { None }; LEVELS.len()] };
+            let mut last = source.mesh.clone();
+            let mut all = made.iter_mut().map(|made| {
+                last = made.take().unwrap_or_else(|| last.clone());
+                last.clone()
+            });
+            all.nth(LEVELS.len() - FAR_SHAPES - 1);
+            std::array::from_fn(|_| all.next().expect("there is one for each distance"))
+        };
+        self.0.meshes.iter().map(|(id, source)| (*id, shapes(source))).collect()
+    }
+}
+
 /// The meshes of a model.
 struct Sources {
     id: Option<AssetId<WorldAsset>>,
@@ -329,7 +370,7 @@ impl Sources {
         let mut sources = HashMap::new();
         for piece in &model.pieces {
             if let Some(source) = meshes.get(&piece.mesh).and_then(Source::of) {
-                sources.entry(piece.mesh.id()).or_insert(source);
+                sources.entry(piece.mesh.id()).or_insert(source).window |= piece.window;
             }
         }
         Self {
@@ -340,6 +381,14 @@ impl Sources {
     }
 
     fn lighter(mut self) -> Made {
+        self.look();
+        let ids: HashSet<_> = self.pieces.iter().map(|piece| piece.mesh.id()).collect();
+        let lighter = |id| self.meshes.get(&id).map_or([const { None }; LEVELS.len()], Source::lighter);
+        ids.into_iter().map(|id| ((self.id, id), lighter(id))).collect()
+    }
+
+    /// Finds the faces that somebody outside can see.
+    fn look(&mut self) {
         let shown: Vec<_> = self
             .pieces
             .iter()
@@ -369,9 +418,6 @@ impl Sources {
         for (id, seen) in seen {
             self.meshes.get_mut(&id).expect("it was drawn").seen = seen;
         }
-        let ids: HashSet<_> = self.pieces.iter().map(|piece| piece.mesh.id()).collect();
-        let lighter = |id| self.meshes.get(&id).map_or([const { None }; LEVELS.len()], Source::lighter);
-        ids.into_iter().map(|id| ((self.id, id), lighter(id))).collect()
     }
 }
 
@@ -390,6 +436,49 @@ pub(crate) fn flat_leaves(mesh: &Mesh) -> Option<Mesh> {
     (!triangles.is_empty()).then(|| source.build(&source.positions, triangles))?
 }
 
+/// Which faces of a piece stay far off, by the way that they look.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kept {
+    All,
+    Side(Vec3),
+    Broad(Vec3),
+    Nothing,
+}
+
+impl Kept {
+    /// (How thick a piece is, is measured around the line between its farthest corners. That is rather too much than too
+    /// little for a slender one, so nothing goes too soon.)
+    fn of(corners: &[Vec3], largest: Vec3, least: f32) -> Self {
+        let farthest = |from: Vec3| {
+            let far = |at: &&Vec3| at.distance_squared(from);
+            corners.iter().max_by(|a, b| far(a).total_cmp(&far(b))).copied().unwrap_or(from)
+        };
+        let one = farthest(corners.first().copied().unwrap_or_default());
+        let along = farthest(one) - one;
+        if along.length() < least {
+            return Self::Nothing;
+        }
+        let along = along.normalize_or_zero();
+        let aside = corners.iter().map(|at| (*at - one).reject_from(along)).fold(Vec3::ZERO, |widest, at| {
+            if at.length_squared() > widest.length_squared() { at } else { widest }
+        });
+        let across = aside.normalize_or_zero();
+        let wide = |way: Vec3| {
+            let (low, high) = corners.iter().map(|at| at.dot(way)).fold((f32::MAX, f32::MIN), |(low, high), at| (low.min(at), high.max(at)));
+            high - low
+        };
+        let up = along.cross(across);
+        let (one, other) = (wide(across), wide(up));
+        if one.max(other) < least {
+            Self::Side(largest.normalize_or_zero())
+        } else if one.min(other) < least {
+            Self::Broad(if one < other { across } else { up })
+        } else {
+            Self::All
+        }
+    }
+}
+
 /// What a lighter mesh is made from.
 struct Source {
     positions: Vec<Vec3>,
@@ -397,6 +486,7 @@ struct Source {
     triangles: Vec<[u32; 3]>,
     /// Which of them somebody outside can see.
     seen: Vec<bool>,
+    window: bool,
     mesh: Mesh,
 }
 
@@ -423,6 +513,7 @@ impl Source {
             positions,
             normals: floats(Mesh::ATTRIBUTE_NORMAL)?,
             seen: vec![true; triangles.len()],
+            window: false,
             triangles,
             mesh: mesh.clone(),
         })
@@ -441,6 +532,9 @@ impl Source {
             } else {
                 self.merged(&spot, &pieces, LEVELS[at].1)
             };
+            if at >= NOTHING_FINE_FROM && !leaves && !self.window {
+                self.leave_out_fine(&spot, &pieces, LEVELS[at].1, &corners, &mut triangles);
+            }
             // A mesh cannot be empty.
             if triangles.is_empty() {
                 triangles.extend(self.triangles.first());
@@ -519,6 +613,54 @@ impl Source {
         }
         let triangles = self.in_sight().filter(|triangle| kept[spot[triangle[0] as usize]]).collect();
         (spot.iter().map(|at| places[*at]).collect(), triangles)
+    }
+
+    /// Leaves out the pieces that are smaller than `least`, from corner to corner. Of one that is only longer than that the side with the largest
+    /// face stays, and of a board its two broad sides. `moved`: where the corners are now. (A strip along a cut edge may
+    /// be the whole edge by then, so how a face looked before says nothing.)
+    fn leave_out_fine(
+        &self,
+        spot: &[usize],
+        pieces: &[Vec<usize>],
+        least: f32,
+        moved: &[Vec3],
+        triangles: &mut Vec<[u32; 3]>,
+    ) {
+        let count = pieces.iter().map(Vec::len).sum();
+        let mut places = vec![Vec3::ZERO; count];
+        for (vertex, at) in spot.iter().zip(&self.positions) {
+            places[*vertex] = *at;
+        }
+        let mut piece_of = vec![0; count];
+        for (piece, corners) in pieces.iter().enumerate() {
+            corners.iter().for_each(|at| piece_of[*at] = piece);
+        }
+        // Twice its area, along its normal.
+        let face = |corners: &[Vec3], triangle: [u32; 3]| {
+            let [a, b, c] = triangle.map(|vertex| corners[vertex as usize]);
+            (b - a).cross(c - a)
+        };
+        let mut largest = vec![Vec3::ZERO; pieces.len()];
+        for triangle in self.in_sight() {
+            let (face, largest) = (face(&self.positions, triangle), &mut largest[piece_of[spot[triangle[0] as usize]]]);
+            if face.length_squared() > largest.length_squared() {
+                *largest = face;
+            }
+        }
+        let kept: Vec<Kept> = pieces
+            .iter()
+            .zip(&largest)
+            .map(|(corners, largest)| Kept::of(&corners.iter().map(|at| places[*at]).collect::<Vec<_>>(), *largest, least))
+            .collect();
+        triangles.retain(|triangle| {
+            let towards = |way: Vec3| face(moved, *triangle).normalize_or_zero().dot(way);
+            match kept[piece_of[spot[triangle[0] as usize]]] {
+                Kept::All => true,
+                Kept::Side(way) => towards(way) > 0.7,
+                Kept::Broad(way) => towards(way).abs() > 0.5,
+                Kept::Nothing => false,
+            }
+        });
     }
 
     fn in_sight(&self) -> impl Iterator<Item = [u32; 3]> {
@@ -800,6 +942,25 @@ mod tests {
     }
 
     #[test]
+    fn what_is_finer_than_a_pixel_goes_far_off() {
+        let faces = |half: Vec3, window: bool| {
+            // (with a wall beside it, as a mesh cannot be empty)
+            let mut all = beam(Vec3::splat(3.0), 0.02, Vec3::X * 20.0);
+            all.extend(beam(half, 0.01, Vec3::ZERO));
+            let source = Source { window, ..Source::of(&mesh(&all)).unwrap() };
+            // (where a shape is no lighter than the one before it, that one serves)
+            let light = source.lighter().into_iter().take(NOTHING_FINE_FROM + 1).flatten().last();
+            light.unwrap().indices().unwrap().len() / 3 - 12
+        };
+        let [stone, beam] = [Vec3::splat(0.06), Vec3::new(1.5, 0.03, 0.04)];
+        let [board, chest] = [Vec3::new(1.5, 0.05, 1.0), Vec3::new(1.5, 0.5, 1.0)];
+        assert_eq!([stone, board, chest].map(|half| faces(half, false)), [0, 4, 12]);
+        // (one side of it, and the cut edges that look the same way)
+        assert!((2..=4).contains(&faces(beam, false)), "a beam neither goes nor stays whole");
+        assert!(faces(stone, true) > 0, "a window stays, however small");
+    }
+
+    #[test]
     fn a_part_far_off_gets_its_lighter_mesh_and_back() {
         AsyncComputeTaskPool::get_or_init(Default::default);
         let mut app = App::new();
@@ -925,6 +1086,7 @@ mod tests {
         assert_eq!(level(Quality::Medium, 200.0, 0), 2);
         assert_eq!(level(Quality::Medium, 300.0, 0), 3);
         assert_eq!(level(Quality::Medium, 600.0, 0), 4);
+        assert_eq!(level(Quality::Medium, 900.0, 0), 5);
         for (now, distance) in [(0, 71.0), (1, 69.0), (1, 126.0), (2, 124.0)] {
             assert_eq!(level(Quality::Medium, distance, now), now);
         }

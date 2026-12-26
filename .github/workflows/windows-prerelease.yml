@@ -125,7 +125,7 @@ jobs:
 
           From rc.8 on a tester build also updates itself: it downloads a newer version while you play and installs it at the next start. Older builds cannot do that: install this one by hand. `flanders-windows-x86_64.tar.gz` is what those updates download.
 
-          New since rc.10: High is clearer and about twice as fast, rivers on High have water again and Ultra shows the village instead of a white picture. The game needs less memory and loads sooner. Villagers wear proper gowns and tunics and hold their tools and weapons as they should, animals go round walls, armour has its own colour on High and Ultra, and the woods, nights and the royal city look better. The game is there in Dutch (Settings, Display, Language), the guide is shorter and stops the time while it explains, and the About page tells what is new in each version.
+          New since rc.11: what you buy for a building shows on it, such as a second chimney, flower boxes or banners. Computer lords come in twenty kinds of city, from a few farms without walls to a castle with two rings of them, and some have thicker walls, better soldiers or full granaries. Each turn they choose what matters most: goods, defence, soldiers or attack. Every five to ten days another one settles in the land, up to eight. Villages in the distance are drawn in a few large pieces, so that many neighbours do not slow the game down.
 
           Playing together: everybody in a room starts with a new village on the same land. You can visit each other, trade, make treaties, go to war, help an ally and talk (Enter). One of you opens a room on the start screen and sends the invite; the others join with it while the first is there. Everybody needs this version.
 

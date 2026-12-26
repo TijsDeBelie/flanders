@@ -9,7 +9,9 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use super::*;
 use crate::terrain::land::{self, Land, LandChanges, Owner};
 use crate::{
+    blocks::{Address, Blocks, Drawn, FarModels, Kit, Reach, Turn},
     building_lod::{LighterFarOff, Unseen, kept},
+    building_surfaces::{BuildingMaterial, Weathered},
     grass::Cleared,
     mesh_memory::weight,
 };
@@ -37,9 +39,10 @@ impl Plugin for LandsPlugin {
         app.init_resource::<LandChanges>()
             .init_resource::<Lands>()
             .init_resource::<OtherClearings>()
+            .init_resource::<FarModels>()
             .add_systems(
                 Update,
-                (survey, raise, raise_buildings, land::uncover)
+                (survey, raise, look_at_buildings, raise_blocks, raise_buildings, land::uncover)
                     .chain()
                     .before(update_building_detail)
                     .after(walls::update),
@@ -129,7 +132,10 @@ struct Place {
     built: Vec<Entity>,
     rising: Vec<Entity>,
     buildings: Vec<BuildingArt>,
-    raised: usize,
+    /// For each of them the block it is part of when it is far off.
+    addresses: Vec<Option<Address>>,
+    blocks: Blocks,
+    /// Something is not drawn yet as it should be.
     stale: bool,
     views: BuildingViews,
     next: f64,
@@ -346,7 +352,8 @@ fn raise(
                         built: Vec::new(),
                         rising: Vec::new(),
                         buildings: Vec::new(),
-                        raised: 0,
+                        addresses: Vec::new(),
+                        blocks: Blocks::default(),
                         stale: false,
                         views: BuildingViews::default(),
                         next: 0.0,
@@ -474,49 +481,69 @@ fn put(masks: &mut Vec<Clearance>, at: usize, next: Option<Clearance>) -> Cleare
     changed
 }
 
-/// Keeps the houses of the other villages as they are in their own worlds.
-fn raise_buildings(
-    mut commands: Commands,
-    session: Option<NonSend<Session>>,
-    pending: Option<Res<PendingModels>>,
-    assets: Res<Assets<Gltf>>,
-    (library, native): (Option<Res<ModelLibrary>>, Option<Res<NativeBuildingLibrary>>),
-    (scene, palette, time): (Res<WorldScene>, Option<Res<ScenePalette>>, Res<Time<Real>>),
-    (quality, graphics, options): (
-        Res<Quality>,
-        Res<Graphics>,
-        Res<crate::renderer_options::RendererOptions>,
-    ),
-    mut lands: ResMut<Lands>,
-) {
-    let (Some(session), Some(palette)) = (session, palette) else {
-        return;
-    };
-    if pending.is_some() {
-        return;
+/// The models the buildings are made from.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Models<'w> {
+    pending: Option<Res<'w, PendingModels>>,
+    pending_native: Option<Res<'w, PendingNativeBuildings>>,
+    assets: Res<'w, Assets<Gltf>>,
+    library: Option<Res<'w, ModelLibrary>>,
+    native: Option<Res<'w, NativeBuildingLibrary>>,
+    quality: Res<'w, Quality>,
+    graphics: Res<'w, Graphics>,
+    options: Res<'w, crate::renderer_options::RendererOptions>,
+}
+
+impl Models<'_> {
+    /// None until they have all come: distant villages can wait for the detailed ones.
+    fn libraries(&self) -> Option<BuildingLibraries<'_>> {
+        (self.pending.is_none() && self.pending_native.is_none()).then(|| BuildingLibraries {
+            quality: self.options.resolve(*self.quality, &self.graphics, crate::renderer_options::Group::Textures),
+            browser: self.library.as_ref().and_then(|library| self.assets.get(&library.0)),
+            native: self.native.as_ref().and_then(|library| self.assets.get(&library.0)),
+        })
     }
-    let libraries = BuildingLibraries {
-        quality: options.resolve(
-            *quality,
-            &graphics,
-            crate::renderer_options::Group::Textures,
-        ),
-        browser: library.as_ref().and_then(|library| assets.get(&library.0)),
-        native: native.as_ref().and_then(|library| assets.get(&library.0)),
+
+    /// Other models, or other shapes of them, than before.
+    fn changed(&self) -> bool {
+        self.quality.is_changed()
+            || self.options.is_changed()
+            || self.graphics.is_changed()
+            || self.native.as_ref().is_some_and(|library| library.is_added())
+    }
+}
+
+/// Keeps the houses of the other villages as they are in their own worlds.
+fn look_at_buildings(
+    session: Option<NonSend<Session>>,
+    models: Models,
+    (scene, palette, time): (Res<WorldScene>, Option<Res<ScenePalette>>, Res<Time<Real>>),
+    mut lands: ResMut<Lands>,
+    mut far: ResMut<FarModels>,
+    (assets, standard): (Res<Assets<WorldAsset>>, Res<Assets<StandardMaterial>>),
+    (mut surfaces, mut weathered): (ResMut<Assets<BuildingMaterial>>, ResMut<Weathered>),
+    motion: Res<crate::atmosphere::SceneMotion>,
+    (mut simple, mut restyle): (Local<Option<bool>>, Local<bool>),
+) {
+    *restyle |= models.changed();
+    let (Some(session), Some(palette), Some(libraries)) = (session, palette, models.libraries()) else {
+        return;
     };
-    let restyle = quality.is_changed()
-        || options.is_changed()
-        || native.as_ref().is_some_and(|library| library.is_added());
+    let restyle = std::mem::take(&mut *restyle);
+    // (Low has shapes of its own)
+    let low = *models.quality == Quality::Low;
+    if simple.replace(low).is_some_and(|before| before != low) {
+        *far = FarModels::default();
+    }
     let now = time.elapsed_secs_f64();
     let mut looked = false;
-    let mut room = BUILDINGS_A_FRAME;
     for (index, group) in lands.groups.iter_mut().enumerate() {
         if group.shapes.is_empty() {
             continue;
         }
         let worlds = worlds(&session, index);
         for (place, world) in group.places.iter_mut().zip(worlds) {
-            place.stale |= restyle;
+            let mut again = restyle;
             // one place a frame, and none that nobody can see
             if place.shown && !looked && now >= place.next {
                 looked = true;
@@ -540,24 +567,121 @@ fn raise_buildings(
                 }
                 if next != place.buildings {
                     place.buildings = next;
-                    place.stale = true;
+                    again = true;
                 }
             }
-            let more = place.buildings.len().saturating_sub(place.raised).min(room);
-            if !place.stale && more == 0 {
+            if !again {
                 continue;
             }
-            room -= more;
-            place.stale = false;
-            place.raised = (place.raised + more).min(place.buildings.len());
-            place.views.parent = Some(place.root);
-            place.views.update(
-                place.buildings[..place.raised].iter().cloned(),
-                &mut commands,
-                &palette,
-                libraries,
-            );
+            place.stale = true;
+            let mut kit = Kit {
+                models: &assets,
+                standard: &standard,
+                surfaces: &mut surfaces,
+                weathered: &mut weathered,
+                origin: scene.ground().origin(),
+                motion: &motion,
+            };
+            let houses = place
+                .buildings
+                .iter()
+                .map(|building| building.far(&palette, libraries).filter(|house| far.fit(house, &mut kit)))
+                .collect();
+            place.addresses = place.blocks.sort(houses, place.hall, place.reach);
         }
+    }
+}
+
+/// Puts up the houses that are far off as blocks, and takes a block down when all its houses stand separately.
+fn raise_blocks(
+    mut commands: Commands,
+    models: Models,
+    camera: Single<(&Transform, &Projection), With<Camera3d>>,
+    mut lands: ResMut<Lands>,
+    mut far: ResMut<FarModels>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    children: Query<&Children>,
+    parts: Query<Has<Unseen>, With<MeshMaterial3d<BuildingMaterial>>>,
+    (mut lens, mut told): (Local<f32>, Local<bool>),
+    time: Res<Time<Real>>,
+) {
+    let (eye, shrinking) = (camera.0.translation, crate::camera::shrinking(camera.1));
+    let other_lens = (std::mem::replace(&mut *lens, shrinking) - shrinking).abs() > 0.001;
+    far.work(*models.quality, &meshes);
+    let lands = lands.bypass_change_detection();
+    let places = || lands.groups.iter().flat_map(|group| &group.places);
+    let mut turn = Turn::of(places().map(|place| &place.blocks));
+    // Whether a building stands there with all that belongs to it.
+    let stands = |building: Entity| {
+        let mut parts = children.iter_descendants(building).filter_map(|part| parts.get(part).ok()).peekable();
+        parts.peek().is_some() && parts.all(|unseen| !unseen)
+    };
+    for place in lands.groups.iter_mut().flat_map(|group| &mut group.places) {
+        if other_lens || models.changed() {
+            place.blocks.look_again();
+        }
+        let reach = Reach::of(*models.quality, place.reach).filter(|_| !models.graphics.full_building_detail);
+        place.stale |= place.blocks.choose(eye, shrinking, reach.as_ref());
+        let (buildings, addresses, views) = (&place.buildings, &place.addresses, &place.views);
+        let separate = |cell| {
+            let of_cell = |address: &Option<Address>| address.is_some_and(|address| address.cell == cell);
+            let mut houses = buildings.iter().zip(addresses).filter(|(_, address)| of_cell(address));
+            houses.all(|(building, _)| views.standing(building).is_some_and(&stands))
+        };
+        place.stale |= place.blocks.step(place.root, &mut turn, (&mut commands, &mut meshes), &far, separate);
+    }
+    let places = || lands.groups.iter().flat_map(|group| &group.places);
+    let blocks: usize = places().map(|place| place.blocks.count()).sum();
+    let looked = |place: &Place| !place.shown || !place.buildings.is_empty() && !place.blocks.awaited();
+    if !*told && blocks > 0 && places().all(looked) {
+        *told = true;
+        info!("The villages in the distance are there, in {blocks} blocks, {:.1} s after the start", time.elapsed_secs());
+    }
+}
+
+/// Puts up the buildings that stand by themselves, a few in a frame.
+fn raise_buildings(
+    mut commands: Commands,
+    models: Models,
+    palette: Option<Res<ScenePalette>>,
+    mut lands: ResMut<Lands>,
+) {
+    let (Some(palette), Some(libraries)) = (palette, models.libraries()) else {
+        return;
+    };
+    let mut room = BUILDINGS_A_FRAME;
+    let mut leaving = BUILDINGS_A_FRAME;
+    for place in lands.groups.iter_mut().flat_map(|group| &mut group.places) {
+        if !place.stale {
+            continue;
+        }
+        place.stale = false;
+        let mut separate = Vec::new();
+        for (building, address) in place.buildings.iter().zip(&place.addresses) {
+            let there = place.views.standing(building).is_some();
+            let drawn = address.as_ref().map_or(Drawn::Separate, |address| place.blocks.drawn(address));
+            let (draw, later) = match drawn {
+                // (what stands there stays until the block has come)
+                Drawn::Awaited => (there, false),
+                Drawn::InBlock if there && leaving == 0 => (true, true),
+                Drawn::InBlock => {
+                    leaving -= usize::from(there);
+                    (false, false)
+                }
+                Drawn::Separate if there => (true, false),
+                Drawn::Separate if room == 0 => (false, true),
+                Drawn::Separate => {
+                    room -= 1;
+                    (true, false)
+                }
+            };
+            if draw {
+                separate.push(building.clone());
+            }
+            place.stale |= later;
+        }
+        place.views.parent = Some(place.root);
+        place.views.update(separate, &mut commands, &palette, libraries);
     }
 }
 

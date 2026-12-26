@@ -47,13 +47,36 @@ pub(crate) fn clearance(world: &game_core::World, kind: u8, [x, z, floor]: [f32;
     }
 }
 
+/// Whether this part of a model turns.
+pub(crate) fn is_rotor(name: &str) -> bool {
+    name.starts_with("native-rotor")
+}
+
+/// Whether this part is fitted to where the building stands, or opens and shuts with what happens there.
+pub(crate) fn is_fitted(name: &str) -> bool {
+    name.strip_prefix("native-").is_some_and(|part| FITTED.iter().any(|known| part.starts_with(known)))
+}
+
+const FITTED: [&str; 5] = ["gate-leaf", "millrace", "rowboat", "jettyPosts", "pile:"];
+
+fn phase(at: Vec2) -> f32 {
+    (at.x * 0.37 + at.y * 0.61).rem_euclid(TAU)
+}
+
 #[derive(Component)]
-struct Rotor {
+pub(crate) struct Rotor {
     at: Vec2,
     farm: bool,
     rest: Quat,
     angle: f32,
     speed: f32,
+}
+
+impl Rotor {
+    /// The sails of a building of this `kind` that stands `at` this place.
+    pub(crate) fn new(at: Vec2, kind: u8, rest: Quat) -> Self {
+        Self { at, farm: kind == FARM, rest, angle: phase(at), speed: TURN * DRIFT }
+    }
 }
 
 /// One of the two leaves of a castle's gate.
@@ -106,10 +129,7 @@ fn find(
         let Some(part) = name.as_str().strip_prefix("native-") else {
             continue;
         };
-        if !["rotor", "gate-leaf", "millrace", "rowboat", "jettyPosts", "pile:"]
-            .iter()
-            .any(|known| part.starts_with(known))
-        {
+        if !is_rotor(name) && !is_fitted(name) {
             continue;
         }
         let Some((root, site)) = parents
@@ -118,7 +138,7 @@ fn find(
         else {
             continue;
         };
-        let phase = (site.at.x * 0.37 + site.at.y * 0.61).rem_euclid(TAU);
+        let phase = phase(site.at);
         let mut entity = commands.entity(entity);
         let fitted = |part| Fitted { root, part };
         match part {
@@ -136,13 +156,7 @@ fn find(
                 entity.insert(fitted(Shore::Posts));
             }
             _ if part.starts_with("rotor") => {
-                entity.insert(Rotor {
-                    at: site.at,
-                    farm: site.kind == FARM,
-                    rest: pose.rotation,
-                    angle: phase,
-                    speed: TURN * DRIFT,
-                });
+                entity.insert(Rotor::new(site.at, site.kind, pose.rotation));
             }
             _ => {
                 if let Some(offset) = pile(name.as_str()) {
