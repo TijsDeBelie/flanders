@@ -249,7 +249,7 @@ impl ArmyMenu {
         if matches!(order, ArmyAction::SplitOff(_)) {
             self.split = [0; 6];
         }
-        if matches!(order, ArmyAction::Recall | ArmyAction::Halt) && !self.additional.is_empty() {
+        if matches!(order, ArmyAction::Recall | ArmyAction::Halt | ArmyAction::Patrol) && !self.additional.is_empty() {
             let ids: Vec<_> = self.selection().collect();
             for id in ids {
                 self.notice = session.apply_army_order(order, Some(id)).0;
@@ -325,6 +325,8 @@ pub(crate) enum ArmyAction {
     Select,
     Recall,
     Halt,
+    /// Walk along the border of the player's land until there is another order.
+    Patrol,
     /// Split the selected army in two halves.
     Split,
     /// Split the selected army by pace (T).
@@ -618,6 +620,7 @@ fn in_the_field(field: &mut ChildSpawnerCommands) {
         for (title, order) in [
             ("Next army (Tab)", ArmyAction::Select),
             ("Halt", ArmyAction::Halt),
+            ("Patrol the border", ArmyAction::Patrol),
             ("Send home", ArmyAction::Recall),
             ("Split in two", ArmyAction::Split),
             ("Split by pace (T)", ArmyAction::SplitPace),
@@ -892,7 +895,10 @@ pub(super) fn update_details(
                 format!(
                     "Army {id} · {total:.0} soldier{} · {mix}\n{}",
                     if total == 1.0 { "" } else { "s" },
-                    army_state(d, slowed)
+                    match army_state(d, slowed) {
+                        state if state == "Marching" && session.is_on_patrol(id) => "Patrolling the border".into(),
+                        state => state,
+                    }
                 ),
             )
         })

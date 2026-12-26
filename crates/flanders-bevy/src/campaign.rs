@@ -196,6 +196,11 @@ impl Rival {
     }
 }
 
+/// Whether this one has marched on a village of late (it remembers that for sixty days).
+fn attacked_by(world: &World, tag: i32) -> bool {
+    world.opinion_flat(tag).chunks_exact(3).any(|feeling| feeling[0] == i32::from(game_core::OP_ATTACKED))
+}
+
 /// Whether nothing will come of a computer village any more.
 pub(crate) fn hopeless(world: &World) -> bool {
     use crate::ending::{HANDFUL, TOO_FEW, has_fallen};
@@ -229,6 +234,8 @@ pub struct Campaign {
     /// Where the fallen ones stood, the last one last.
     graves: Vec<(i32, i32)>,
     pace: arrivals::Pace,
+    /// The land of lords whom the player brought down, until the player's game takes it over (`conquests`).
+    won: Vec<(&'static str, Vec<usize>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -434,14 +441,15 @@ impl Campaign {
             founded: 0,
             graves: Vec::new(),
             pace: Default::default(),
+            won: Vec::new(),
         }
     }
 
     /// The two lords who are there from the start.
     pub fn first_lords(&mut self, player: &mut World) {
-        let home = (player.origin_x(), player.origin_y());
         while self.rivals.len() < AI_COUNT {
-            let Some((x, z)) = reached(player, &self.spots(home, None)) else { break };
+            let spots = self.spots(player, None);
+            let Some((x, z)) = reached(player, &spots) else { break };
             let mut world = World::new(self.seed, x, z);
             if player.build_time() {
                 world.enable_build_time();
@@ -541,6 +549,11 @@ impl Campaign {
             }
             rival.fallen = Some(now);
             let (tag, name) = (rival.tag, rival.name);
+            // Whoever attacked them of late has brought them down. (In a room players take no land from anybody.)
+            if self.room.is_none() && attacked_by(&rival.world, mine) {
+                let land = rival.world.shires_for_others(tag).iter().map(|taken| usize::from(taken.shire)).collect();
+                self.won.push((name, land));
+            }
             // Nobody is left to keep a promise: soldiers go home, treaties and bonds end.
             let ours = rival.world.release_guests(mine);
             if ours.iter().any(|&n| n > 0) {
@@ -558,16 +571,26 @@ impl Campaign {
         }
     }
 
-    /// Where the next lord could settle, the best places first (`game_core::spots`): well away from everybody, and
-    /// not where the one of the ruin `leaving` lived.
-    fn spots(&self, home: (i32, i32), leaving: Option<usize>) -> Vec<(i32, i32)> {
+    /// The land of the lords whom the player has brought down since this was last asked, with their names.
+    pub(crate) fn conquests(&mut self) -> Vec<(&'static str, Vec<usize>)> {
+        std::mem::take(&mut self.won)
+    }
+
+    /// Where the next lord could settle, the best places first (`game_core::spots`): well away from everybody, not
+    /// where the one of the ruin `leaving` lived, and not in a territory of the player's.
+    fn spots(&self, player: &World, leaving: Option<usize>) -> Vec<(i32, i32)> {
         const LOOK_AT: usize = 4;
+        let home = (player.origin_x(), player.origin_y());
+        let land = game_core::shires::shires(self.seed);
+        let free = |at: &(f32, f32)| land.at(at.0, at.1).is_none_or(|j| !player.holds_shire(j));
         let place = |(x, z): (i32, i32)| (x as f32, z as f32);
         let held: Vec<_> = self.rivals.iter().map(Rival::origin).collect();
         let mut graves: Vec<_> = self.graves.iter().copied().map(place).collect();
         graves.extend(leaving.and_then(|index| held.get(index)));
-        village_spots(self.seed, self.founded as u64, place(home), &held, &graves, LOOK_AT)
+        village_spots(self.seed, self.founded as u64, place(home), &held, &graves, usize::MAX)
             .into_iter()
+            .filter(free)
+            .take(LOOK_AT)
             .map(site_origin)
             .collect()
     }

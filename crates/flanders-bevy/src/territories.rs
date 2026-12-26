@@ -242,6 +242,9 @@ pub(crate) struct Facts {
     pub holder: Option<(String, u32)>,
     pub at_war: bool,
     pub built: usize,
+    /// It was a fallen lord's, and how its people take it.
+    pub won: bool,
+    pub revolt: Option<shires::Revolt>,
 }
 
 pub(crate) fn facts(session: &Session, place: &Place) -> Option<Facts> {
@@ -258,6 +261,8 @@ pub(crate) fn facts(session: &Session, place: &Place) -> Option<Facts> {
         at_war: taken.is_some_and(|taken| session.may_take_land_of(taken.tag)),
         holder: taken.map(|taken| (session.name_of_tag(taken.tag), taken.men)),
         built: world.built_in_shire(j),
+        won: world.shires_held().iter().any(|held| usize::from(held.shire) == j && held.won),
+        revolt: world.revolt(j),
     })
 }
 
@@ -265,6 +270,7 @@ pub(crate) fn facts(session: &Session, place: &Place) -> Option<Facts> {
 pub(crate) fn tip(session: &Session, place: &Place, armies: usize) -> Option<String> {
     let facts = facts(session, place)?;
     let whose = match (&facts.holder, place.done) {
+        (_, true) if facts.revolt.is_some() => "yours, in revolt".to_string(),
         (_, true) => "yours".to_string(),
         (Some((who, _)), _) => who.clone(),
         _ => "nobody's".to_string(),
@@ -361,8 +367,35 @@ fn trace(time: Res<Time<Real>>, session: Option<NonSend<Session>>, mut borders: 
     }
 }
 
-/// The edge of everybody's land as closed lines, with the land on the side of `Vec2::perp`. Map coordinates.
+/// The land as squares of 12 m, for armies that walk along the border.
+const WALK: Grid = Grid { first: Vec2::splat(CORNER + 6.0), width: 200, step: 12.0 };
+
+pub(crate) fn patrol_cells(seed: u64) -> Vec<u8> {
+    cells(seed, WALK, WALK.width)
+}
+
+/// The way along the border of the player's land, a little inside it: a closed line for every piece of land.
+pub(crate) fn patrol_lines(session: &Session, cells: &[u8]) -> Vec<Vec<Vec2>> {
+    const INSIDE: f32 = 9.0;
+    let rings = rings(&Land::of(session), cells, WALK).into_iter();
+    // (the player is the first owner; a sliver between two circles is no land to walk round)
+    rings
+        .filter(|(owner, line)| *owner == 0 && line.len() >= 14)
+        .map(|(_, line)| {
+            let n = line.len();
+            (0..n).map(|k| line[k] + (line[(k + 1) % n] - line[(k + n - 1) % n]).normalize_or_zero().perp() * INSIDE).collect()
+        })
+        .collect()
+}
+
+/// The edge of everybody's land as closed lines in the colour of each. Map coordinates.
 fn outlines(land: &Land, cells: &[u8], grid: Grid) -> Outlines {
+    rings(land, cells, grid).into_iter().map(|(owner, line)| (land.colours[usize::from(owner)].1, line)).collect()
+}
+
+/// The edge of everybody's land as closed lines, with the land on the side of `Vec2::perp`, and whose it is by its place
+/// among the colours.
+fn rings(land: &Land, cells: &[u8], grid: Grid) -> Vec<(u8, Vec<Vec2>)> {
     let side = grid.width;
     let (owners, _) = land.whose(cells, grid);
     let owner = |x: i32, y: i32| {
@@ -383,7 +416,7 @@ fn outlines(land: &Land, cells: &[u8], grid: Grid) -> Outlines {
     }
     let mut starts: Vec<_> = edges.keys().copied().collect();
     starts.sort_unstable();
-    let mut lines = Outlines::new();
+    let mut lines = Vec::new();
     for start in starts {
         while let Some((of, mut next)) = edges.get_mut(&start).and_then(Vec::pop) {
             let mut line = vec![start];
@@ -394,7 +427,7 @@ fn outlines(land: &Land, cells: &[u8], grid: Grid) -> Outlines {
                 next = on.swap_remove(at).1;
             }
             let line = line.into_iter().map(|(x, y)| Vec2::new(x as f32, y as f32) * grid.step + grid.first - grid.step * 0.5).collect();
-            lines.push((land.colours[usize::from(of)].1, rounded(line)));
+            lines.push((of, rounded(line)));
         }
     }
     lines

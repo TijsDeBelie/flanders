@@ -3,6 +3,10 @@
 //! * **With soldiers.** An army beside the marker claims it and leaves up to `GARRISON` of its foot soldiers there. They eat like all others; without food one a day walks off, and
 //!   outlaws from a camp nearby attack them now and then. When none is left the territory is lost, unless the village has built there.
 //!
+//! The land of a lord whom the village has brought down is its own at once, but the people there are in revolt (`conquer_shire`). Every day that they get food and gold and see soldiers brings
+//! the end of the revolt a day nearer, and everything they lack puts it a day off; when that goes too far they drive the village out. Once calm they are loyal: such a territory stays
+//! without soldiers. Soldiers are seen where an army of `WATCHMEN` has been in the last `WATCH` ticks, also one that only walks by on patrol; outlaws keep away from such land too.
+//!
 //! What lies round the hall pays nothing extra: the village stands on it. Every other territory pays `GOLD` coins a day and something of its nature.
 //!
 //! Who else holds what is told to a village by the game that holds them all (`set_shires_taken`), and is no part of its state: like the borders (borders.rs) it only decides whether an order is
@@ -37,6 +41,20 @@ pub const SHIRE_LAPSED: i32 = 1;
 pub const SHIRE_ATTACKED: i32 = 2;
 pub const SHIRE_LOST: i32 = 3;
 pub const SHIRE_DESERTED: i32 = 4;
+pub const SHIRE_CALM: i32 = 5;
+pub const SHIRE_ROSE: i32 = 6;
+/// The people in revolt did not get what they want: this and the bits of what was missing (`Revolt::missing`).
+pub const SHIRE_RESTLESS: i32 = 8;
+
+/// How many days a revolt lasts when the people have what they want, and at how many they drive the village out.
+pub const REVOLT: u8 = 8;
+pub const REVOLT_MOST: u8 = 14;
+/// What the people of a territory in revolt want every day: the food of eight villagers, and about as many coins as two territories pay.
+pub const REVOLT_MEALS: i32 = 200;
+pub const REVOLT_GOLD: i32 = 30;
+/// How large an army must be to be noticed, and how long its passing is remembered.
+pub const WATCHMEN: u32 = 8;
+pub const WATCH: u64 = 2 * DAY;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shire { pub name: String, pub x: f32, pub y: f32, pub nature: u8 }
@@ -132,8 +150,37 @@ fn name(seed: u64, k: i32, nature: u8, others: &[Shire]) -> String {
 
 /// A territory that a village holds beside its own.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Held { pub shire: u16, pub garrison: [u32; NK], pub since: u64 }
-impl Held { pub fn men(&self) -> u32 { self.garrison.iter().sum() } }
+pub struct Held {
+    pub shire: u16, pub garrison: [u32; NK], pub since: u64,
+    /// When an army of the village was last there.
+    pub seen: u64,
+    /// How many days the revolt of its people still lasts; 0 when they are calm.
+    pub unrest: u8,
+    /// It was a fallen lord's: it needs no soldiers and no buildings to stay the village's own.
+    pub won: bool,
+    /// Whether the village sends food and gold while there is a revolt.
+    pub supplied: bool,
+}
+impl Held {
+    pub fn men(&self) -> u32 { self.garrison.iter().sum() }
+    fn new(j: usize, garrison: [u32; NK], now: u64) -> Self { Self { shire: j as u16, garrison, since: now, seen: now, unrest: 0, won: false, supplied: true } }
+}
+
+/// What the people of a territory in revolt want, and whether the village has it for them now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Revolt { pub days: u8, pub food: bool, pub gold: bool, pub soldiers: bool, pub supplied: bool }
+impl Revolt {
+    /// What they do not get: bit 0 food, bit 1 gold, bit 2 soldiers.
+    pub fn missing(&self) -> u8 { u8::from(!(self.food && self.supplied)) | u8::from(!(self.gold && self.supplied)) << 1 | u8::from(!self.soldiers) << 2 }
+}
+
+/// The territories in a snapshot, and whether it was one of layout O (lib.rs, layout P).
+pub(crate) fn read(block: &[u8]) -> Option<(Vec<Held>, bool)> {
+    if let Ok(now) = bincode::deserialize(block) { return Some(now); }
+    // (as it was before there were revolts: shorter, so that one never reads as the other)
+    let (held, timed): (Vec<(u16, [u32; NK], u64)>, bool) = bincode::deserialize(block).ok()?;
+    Some((held.into_iter().map(|(j, garrison, since)| Held::new(j as usize, garrison, since)).collect(), timed))
+}
 
 /// A territory that another village holds: `men` are its garrison, 0 where it lives there itself; `since` is 0 for the one its hall stands in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,11 +191,12 @@ impl Taken {
 }
 
 /// Whether what a snapshot says of the territories held can be true: it may come from another player's computer.
-pub(crate) fn valid(held: &[Held], seed: u64, tick: u64) -> bool {
+pub(crate) fn valid(held: &[Held], seed: u64, tick: u64, home: Option<usize>) -> bool {
     let n = shires(seed).list.len();
     // (every number by itself first: a sum of large ones could come out small)
     let garrison = |g: &[u32; NK]| g[..4].iter().all(|&n| n <= GARRISON) && g[4..].iter().all(|&n| n == 0) && g.iter().sum::<u32>() <= GARRISON;
-    held.iter().enumerate().all(|(k, h)| (h.shire as usize) < n && garrison(&h.garrison) && h.since <= tick && !held[..k].iter().any(|o| o.shire == h.shire))
+    held.iter().enumerate().all(|(k, h)| (h.shire as usize) < n && home != Some(h.shire as usize) && garrison(&h.garrison) && h.since <= tick && h.seen <= tick
+        && h.unrest <= REVOLT_MOST && (h.won || h.unrest == 0) && !held[..k].iter().any(|o| o.shire == h.shire))
 }
 
 /// What it takes to drive off a garrison of `men`: that many soldiers must come, and of those so many fall.
@@ -200,7 +248,7 @@ impl World {
         let d = &mut self.dets[di]; d.units = units; d.grp.clear();
         let at = (d.x, d.y);
         if units.iter().all(|&n| n == 0) { self.dets.remove(di); }
-        self.shires_held.push(Held { shire: j as u16, garrison, since: self.tick });
+        self.shires_held.push(Held::new(j, garrison, self.tick));
         self.reveal(at.0, at.1, 110.0);
         0
     }
@@ -224,8 +272,39 @@ impl World {
         if j >= shires(self.seed).list.len() { return -2; }
         if self.holds_shire(j) { return -3; }
         if self.built_in_shire(j) < SETTLED { return -6; }
-        self.shires_held.push(Held { shire: j as u16, garrison: [0; NK], since: self.tick });
+        self.shires_held.push(Held::new(j, [0; NK], self.tick));
         0
+    }
+
+    /// Takes a territory of a lord whom the village has brought down; its people rise at once. 0 done, -2 no such territory, -3 it is ours.
+    pub fn conquer_shire(&mut self, j: usize) -> i32 {
+        let map = shires(self.seed); let Some(s) = map.list.get(j) else { return -2 };
+        if self.holds_shire(j) { return -3; }
+        self.shires_held.push(Held { unrest: REVOLT, won: true, ..Held::new(j, [0; NK], self.tick) });
+        self.reveal(s.x, s.y, 110.0);
+        0
+    }
+    /// Sends food and gold to the people in revolt there every day, or stops that. 0 done, -3 there is no revolt of ours.
+    pub fn supply_shire(&mut self, j: usize, on: bool) -> i32 {
+        let Some(h) = self.shires_held.iter_mut().find(|h| h.shire as usize == j && h.unrest > 0) else { return -3 };
+        h.supplied = on; 0
+    }
+    /// The revolt in a territory of this village, if there is one.
+    pub fn revolt(&self, j: usize) -> Option<Revolt> { self.shires_held.iter().find(|h| h.shire as usize == j && h.unrest > 0).map(|h| self.revolt_of(h)) }
+    fn revolt_of(&self, h: &Held) -> Revolt {
+        Revolt { days: h.unrest, food: self.food() >= REVOLT_MEALS, gold: self.stock[GD as usize] >= REVOLT_GOLD, soldiers: self.patrolled(h), supplied: h.supplied }
+    }
+    /// Whether soldiers have been there lately.
+    fn patrolled(&self, h: &Held) -> bool { self.tick - h.seen < WATCH }
+    /// A day of a revolt: they get what there is for them. What becomes of it is told; false when they have driven the village out.
+    fn revolt_day(&mut self, h: &mut Held) -> bool {
+        let now = self.revolt_of(h); let missing = now.missing();
+        if missing & 1 == 0 { self.eat_units(REVOLT_MEALS as i64 * self.meal_units() as i64); }
+        if missing & 2 == 0 { self.stock[GD as usize] -= REVOLT_GOLD; }
+        h.unrest = if missing == 0 { h.unrest - 1 } else { h.unrest + missing.count_ones() as u8 };
+        let what = if h.unrest == 0 { SHIRE_CALM } else if h.unrest > REVOLT_MOST { SHIRE_ROSE } else if missing > 0 { SHIRE_RESTLESS + missing as i32 } else { return true };
+        self.push_event(EV_SHIRE, what, h.shire as i32);
+        what != SHIRE_ROSE
     }
 
     /// Calls a garrison home. The territory is given up, unless it is to be kept (`keep`) and the village has built there. 0 given up, 1 kept, -3 it is not ours to give.
@@ -241,13 +320,22 @@ impl World {
 
     /// Once a day: every territory pays, garrisons eat (`appetite`), desert when there is nothing to eat, and are attacked.
     pub(crate) fn shires_step(&mut self) {
-        if self.tick % DAY != 0 || self.shires_held.is_empty() { return; }
+        if self.shires_held.is_empty() { return; }
+        if self.tick % 10 == 0 {
+            let map = shires(self.seed);
+            for d in self.dets.iter().filter(|d| d.ally == 0 && d.units.iter().sum::<u32>() >= WATCHMEN) {
+                let Some(j) = map.at(d.x, d.y) else { continue };
+                if let Some(h) = self.shires_held.iter_mut().find(|h| h.shire as usize == j) { h.seen = self.tick; }
+            }
+        }
+        if self.tick % DAY != 0 { return; }
         let (day, cap, hungry) = (self.tick / DAY, self.storage_cap(), self.food() == 0);
         let (map, built) = (shires(self.seed), self.built_in_shires());
         for h in std::mem::take(&mut self.shires_held) {
             let (j, s) = (h.shire as usize, &map.list[h.shire as usize]);
-            let ours = built[j] >= SETTLED;
             let mut h = h;
+            if h.unrest > 0 { if self.revolt_day(&mut h) { self.shires_held.push(h); } continue; }
+            let ours = h.won || built[j] >= SETTLED;
             if h.men() == 0 && !ours { self.push_event(EV_SHIRE, SHIRE_LAPSED, j as i32); continue; }
             let (r, n) = s.good();
             self.gain(ledger::EX_OTHER, GD, GOLD, cap); self.gain(ledger::EX_OTHER, r, n, cap);
@@ -255,7 +343,7 @@ impl World {
                 else if hungry { if let Some(n) = h.garrison.iter_mut().rev().find(|n| **n > 0) { *n -= 1; } SHIRE_DESERTED }
                 else {
                     let near = self.nearest_outlaws(s.x, s.y);
-                    let attacked = near < wilds::OUTLAW_REACH && terrain::h01(self.seed ^ 0x5C1, j as i32, day as i32) < ATTACK * World::shaft_attack_chance(near, h.men());
+                    let attacked = near < wilds::OUTLAW_REACH && !self.patrolled(&h) && terrain::h01(self.seed ^ 0x5C1, j as i32, day as i32) < ATTACK * World::shaft_attack_chance(near, h.men());
                     if attacked { let mut fall = h.men().div_ceil(2); for n in &mut h.garrison { let k = fall.min(*n); *n -= k; fall -= k; } SHIRE_ATTACKED } else { 0 }
                 };
             let lost = what != 0 && h.men() == 0 && !ours;
@@ -376,11 +464,50 @@ mod tests {
     #[test]
     fn a_snapshot_with_impossible_garrisons_is_refused() {
         let mut w = rich(); w.tick = 500; let (id, _) = army_at_a_marker(&mut w, 6); w.claim_shire(id, 0);
-        let good = w.shires_held[0];
+        let (good, home) = (w.shires_held[0], w.home_shire());
         let mut with = |held: Vec<Held>| { w.shires_held = held; world_restore(&w.snapshot()).is_some() };
         assert!(with(vec![good]));
         for garrison in [[1 << 31, 1 << 31, 0, 0, 0, 0], [5, 0, 0, 0, 0, 0], [3, 2, 0, 0, 0, 0], [0, 0, 0, 0, 1, 0]] { assert!(!with(vec![Held { garrison, ..good }]), "{garrison:?}"); }
         assert!(!with(vec![good, good]) && !with(vec![Held { shire: 999, ..good }]) && !with(vec![Held { since: 501, ..good }]));
+        assert!(!with(vec![Held { seen: 501, ..good }]) && !with(vec![Held { unrest: 3, ..good }]) && !with(vec![Held { unrest: 99, won: true, ..good }]) && with(vec![Held { unrest: 3, won: true, ..good }]));
+        let home = home.unwrap() as u16; assert!(!with(vec![Held { shire: home, ..good }]), "its own territory is no entry");
+    }
+
+    #[test]
+    fn the_people_of_a_fallen_lord_are_won_over_with_food_gold_and_soldiers() {
+        let day = |w: &mut World| { w.stock = [3000; N_RES]; for _ in 0..DAY { w.step(); } w.shires_held.first().map(|h| h.unrest) };
+        let told = |w: &mut World| w.take_events().chunks_exact(4).filter(|e| e[0] == EV_SHIRE).map(|e| e[1]).collect::<Vec<_>>();
+        let mut w = rich(); let (id, j) = army_at_a_marker(&mut w, 10);
+        assert_eq!((w.conquer_shire(j), w.conquer_shire(j), w.conquer_shire(9999)), (0, -3, -2));
+        assert!(w.holds_shire(j) && w.shires_for_others(1).iter().any(|t| t.shire as usize == j && t.men == 0));
+        let again = world_restore(&w.snapshot()).unwrap(); assert_eq!((again.revolt(j), again.state_hash()), (w.revolt(j), w.state_hash()));
+        // everything they want: a day less every day, and in the end they are loyal without soldiers
+        for left in (0..REVOLT).rev() { assert_eq!(day(&mut w), Some(left)); }
+        assert_eq!(told(&mut w), [SHIRE_CALM]); assert_eq!(w.revolt(j), None);
+        w.dets.retain(|d| d.id != id); day(&mut w); day(&mut w); day(&mut w); assert!(w.holds_shire(j) && told(&mut w).is_empty());
+        // no soldiers: they remember the last for two days, then it grows until they drive us out
+        let mut w = rich(); w.conquer_shire(j);
+        assert_eq!((day(&mut w), day(&mut w), day(&mut w)), (Some(REVOLT - 1), Some(REVOLT), Some(REVOLT + 1)));
+        assert_eq!(told(&mut w), [SHIRE_RESTLESS + 4; 2]);
+        // nothing at all: that goes fast
+        assert_eq!(w.supply_shire(j, false), 0); assert_eq!(w.revolt(j).unwrap().missing(), 7);
+        assert_eq!((day(&mut w), day(&mut w)), (Some(REVOLT + 4), None)); assert!(!w.holds_shire(j)); assert_eq!(told(&mut w), [SHIRE_RESTLESS + 7, SHIRE_ROSE]);
+    }
+
+    #[test]
+    fn a_patrol_that_walks_by_is_remembered() {
+        let mut w = rich(); let (id, j) = army_at_a_marker(&mut w, 8); w.conquer_shire(j); w.tick = 10 * DAY;
+        assert!(!w.revolt(j).unwrap().soldiers); w.shires_step(); assert!(w.revolt(j).unwrap().soldiers);
+        w.dets.iter_mut().find(|d| d.id == id).unwrap().units[0] = 7; w.tick += WATCH; w.shires_held[0].unrest = REVOLT; w.shires_step();
+        assert!(!w.revolt(j).unwrap().soldiers, "seven are too few");
+    }
+
+    #[test]
+    fn saves_of_before_the_revolts_are_still_read() {
+        let block = bincode::serialize(&(vec![(5u16, [1u32, 2, 0, 0, 0, 0], 77u64), (9, [0; NK], 80)], true)).unwrap();
+        assert_eq!(read(&block), Some((vec![Held::new(5, [1, 2, 0, 0, 0, 0], 77), Held::new(9, [0; NK], 80)], true)));
+        let new = (vec![Held { unrest: 3, won: true, ..Held::new(5, [0; NK], 9) }], false);
+        assert_eq!(read(&bincode::serialize(&new).unwrap()), Some(new));
     }
 
     /// Four soldiers eat no more than what the fields or the waterside they hold bring in.

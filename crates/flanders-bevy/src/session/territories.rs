@@ -1,19 +1,25 @@
 //! What the player does with territories (game-core's shires.rs): claims them with an army, settles those the village
 //! has grown into, and gives them up. What others hold is known here and not to the rules, so every claim is checked
-//! here first, and what is ordered is then the same on every computer.
+//! here first, and what is ordered is then the same on every computer. The land of a lord who was brought down comes
+//! to the player here too, with its people in revolt.
 
 use bevy::math::Vec2;
-use game_core::shires::{self, GOLD, Shire, SETTLED, storming};
+use game_core::shires::{self, GOLD, REVOLT_MOST, Shire, SETTLED, storming};
 use serde_json::json;
 
 use super::Session;
-use crate::news::Tone;
+use crate::{news::Tone, territories};
 
 /// What a territory brings in a day, in words.
 pub(crate) fn pays(shire: &Shire) -> String {
     let (good, amount) = shire.good();
     let name = crate::campaign::RESOURCE_NAMES.get(usize::from(good)).copied().unwrap_or("goods");
     format!("{GOLD} gold and {amount} {name} a day")
+}
+
+/// What the people in a revolt go without, from its bits (`Revolt::missing`).
+pub(crate) fn lacking(missing: u8) -> &'static str {
+    ["nothing", "food", "gold", "food and gold", "soldiers", "food and soldiers", "gold and soldiers", "food, gold and soldiers"][usize::from(missing & 7)]
 }
 
 /// Whether an army can take a territory: how many of its soldiers would fall, or what stands in the way.
@@ -88,6 +94,47 @@ impl Session {
         }
     }
 
+    /// The land of lords whom the player has brought down comes to the player, and its people rise.
+    pub(super) fn take_conquests(&mut self) {
+        let won = self.campaign.as_mut().map(crate::campaign::Campaign::conquests).unwrap_or_default();
+        if won.is_empty() || self.is_replay() {
+            return;
+        }
+        self.hear_of_land();
+        for (lord, land) in won {
+            let mut names = Vec::new();
+            for j in land {
+                if self.world.shire_taken(j).is_none() && self.world.conquer_shire(j) == 0 {
+                    self.record(json!({"op":"shire","kind":5,"idx":j}));
+                    names.extend(self.shire(j).map(|shire| shire.name));
+                }
+            }
+            if !names.is_empty() {
+                let names = names.join(", ");
+                self.report(format!("You have brought {lord} down, and the land is yours: {names}. Its people are in revolt: they want food, gold and soldiers every day until they are calm."), Tone::Good);
+                self.revision += 1;
+            }
+        }
+    }
+
+    /// Sends food and gold to the people in revolt in the chosen territory, or stops that.
+    pub(crate) fn supply_territory(&mut self) {
+        let chosen = self.selected_place().filter(|place| place.kind == territories::KIND).map(|place| place.index as usize);
+        let Some((j, revolt)) = chosen.and_then(|j| Some((j, self.world.revolt(j)?))) else { return };
+        if self.world.supply_shire(j, !revolt.supplied) == 0 {
+            self.record(json!({"op":"shire","kind":if revolt.supplied { 7 } else { 6 },"idx":j}));
+            self.revision += 1;
+        }
+    }
+
+    /// Raises a revolt in the nearest territory that has been seen (for pictures).
+    pub(crate) fn show_a_revolt(&mut self) {
+        let near = territories::nearest(&self.world).and_then(|at| territories::place(&self.world, at, 1.0));
+        if let Some(place) = near {
+            self.world.conquer_shire(place.index as usize);
+        }
+    }
+
     /// Tells the village anew what the others hold.
     fn hear_of_land(&mut self) {
         if let Some(campaign) = &self.campaign {
@@ -122,7 +169,7 @@ impl Session {
     /// Chooses a territory for its page; false where somebody lives.
     pub(crate) fn choose_territory(&mut self, j: usize) -> bool {
         let Some(at) = self.shire(j).map(|shire| Vec2::new(shire.x, shire.y)) else { return false };
-        let known = crate::territories::place(&self.world, at, 1.0).is_some();
+        let known = territories::place(&self.world, at, 1.0).is_some();
         if known {
             self.select_place(at);
         }
@@ -131,13 +178,15 @@ impl Session {
 
     /// Calls the soldiers in the chosen territory home; it stays the village's own where enough of it is built there.
     pub(crate) fn leave_territory(&mut self) {
-        let Some(j) = self.selected_place().filter(|place| place.kind == crate::territories::KIND).map(|place| place.index as usize) else {
+        let Some(j) = self.selected_place().filter(|place| place.kind == territories::KIND).map(|place| place.index as usize) else {
             return;
         };
         let name = self.shire(j).map(|shire| shire.name).unwrap_or_default();
-        let keep = self.world.built_in_shire(j) >= SETTLED;
+        let revolt = self.world.revolt(j).is_some();
+        let keep = self.world.built_in_shire(j) >= SETTLED && !revolt;
         let text = match self.world.leave_shire(j, keep) {
             1 => format!("The soldiers come home from {name}. It stays yours: your people live there."),
+            0 if revolt => format!("{name} is given up: its people are free again."),
             0 => format!("{name} is given up, and its soldiers come home."),
             _ => return,
         };
@@ -149,19 +198,37 @@ impl Session {
     /// Takes what happened to territories out of the village's events, and tells it with their names.
     pub(super) fn hear_of_territories(&mut self, events: &mut Vec<i32>) {
         let mut others = Vec::with_capacity(events.len());
+        let mut restless: [Vec<String>; 8] = Default::default();
         for event in events.chunks_exact(4) {
             if event[0] != game_core::EV_SHIRE {
                 others.extend_from_slice(event);
                 continue;
             }
             let name = self.shire(event[2] as usize).map(|shire| shire.name).unwrap_or_default();
+            if event[1] > shires::SHIRE_RESTLESS {
+                restless[(event[1] - shires::SHIRE_RESTLESS) as usize & 7].push(name);
+                continue;
+            }
+            if event[1] == shires::SHIRE_CALM {
+                let pays = self.shire(event[2] as usize).map(|shire| pays(&shire)).unwrap_or_default();
+                self.report(format!("The people of {name} are calm and loyal to you now. It brings {pays}."), Tone::Good);
+                continue;
+            }
             let text = match event[1] {
+                shires::SHIRE_ROSE => format!("The people of {name} have driven your men out: the territory is lost."),
                 shires::SHIRE_LAPSED => format!("Too little of your village is left in {name}: the territory is nobody's again."),
                 shires::SHIRE_ATTACKED => format!("Outlaws attacked your soldiers in {name}: half of them fell."),
                 shires::SHIRE_DESERTED => format!("There is nothing to eat: a soldier in {name} has walked off."),
                 _ => format!("You have lost {name}: none of its soldiers are left."),
             };
             self.report(text, Tone::Bad);
+        }
+        // (all who lack the same in one message)
+        for (missing, names) in restless.iter().enumerate().filter(|(_, names)| !names.is_empty()) {
+            let days = self.world.shires_held().iter().map(|held| held.unrest).max().unwrap_or(0);
+            let left = u32::from(REVOLT_MOST + 1 - days.min(REVOLT_MOST)).div_ceil(missing.count_ones());
+            let lack = lacking(missing as u8);
+            self.report(format!("The revolt grows in {}: the people lack {lack}. Days left before they drive you out: {left}.", names.join(", ")), Tone::Bad);
         }
         *events = others;
     }
@@ -210,7 +277,7 @@ mod tests {
         assert!(session.world.holds_shire(j), "{:?}", session.notes);
         assert_eq!(session.men_of(army), men - 4);
         assert!(session.notes.iter().any(|note| note.0.contains("is yours: 4 soldiers stay to hold it")), "{:?}", session.notes);
-        assert!(crate::territories::place(&session.world, at, 1.0).is_some_and(|place| place.done && place.a == 4));
+        assert!(territories::place(&session.world, at, 1.0).is_some_and(|place| place.done && place.a == 4));
 
         // A neighbour holds another with soldiers. In peace it is theirs.
         let (tag, k, there) = {
@@ -254,5 +321,95 @@ mod tests {
         session.leave_territory();
         assert!(!session.world.holds_shire(k));
         assert_eq!(session.world.army().iter().sum::<u32>(), before + 4);
+    }
+
+    /// A game with computer lords and an army of so many spearmen in the field.
+    fn game(men: i32) -> (Session, u32) {
+        let mut world = World::new(1337, 0, 0);
+        assert!(world.cheat(2, 0, men));
+        let campaign = Campaign::new(1337, &mut world, "seed-1337", "player");
+        let mut session = Session::new(world, None);
+        session.campaign = Some(campaign);
+        let army = session.world.det_form(&session.world.army());
+        (session, army)
+    }
+
+    #[test]
+    fn whoever_brings_a_lord_down_gets_the_land_and_a_revolt() {
+        let (mut session, _) = game(20);
+        let mine = session.my_tag();
+        let home = |session: &Session, k: usize| session.rivals()[k].world.home_shire().expect("a village stands in a territory");
+        let (beaten, starved) = (home(&session, 0), home(&session, 1));
+        for k in 0..2 {
+            let world = &mut session.campaign.as_mut().unwrap().rivals[k].world;
+            assert!(world.cheat(1, -1000, 0));
+            for good in 0..12 {
+                world.cheat(0, good, -1_000_000);
+            }
+            if k == 0 {
+                world.start_raid(0.0, &[20, 0, 0, 0, 0], mine);
+            } else {
+                world.set_fire(0);
+            }
+        }
+        for _ in 0..8 * game_core::DAY {
+            session.step();
+            if (0..2).all(|k| session.rivals()[k].is_ruin()) {
+                break;
+            }
+        }
+        assert!((0..2).all(|k| session.rivals()[k].is_ruin()));
+        assert!(session.world.revolt(beaten).is_some_and(|revolt| revolt.supplied), "{:?}", session.notes);
+        assert!(!session.world.holds_shire(starved), "nobody attacked that one");
+        assert!(session.notes.iter().any(|note| note.0.contains("the land is yours")), "{:?}", session.notes);
+        // no lord settles on land that is the player's
+        let at = shires::shires(1337).list[beaten].clone();
+        session.world.reveal(at.x, at.y, 60.0);
+        session.select_place(Vec2::new(at.x, at.y));
+        session.supply_territory();
+        assert_eq!(session.world.revolt(beaten).map(|revolt| revolt.supplied), Some(false));
+        for _ in 0..4 * game_core::DAY {
+            session.step();
+        }
+        assert!(!session.world.holds_shire(beaten), "without food, gold and soldiers it is lost");
+        assert!(session.notes.iter().any(|note| note.0.contains("have driven your men out")), "{:?}", session.notes);
+    }
+
+    #[test]
+    fn an_army_patrols_the_border_until_it_gets_another_order() {
+        use crate::construction::army_menu::ArmyAction;
+        let (mut session, army) = game(20);
+        let (said, _) = session.apply_army_order(ArmyAction::Patrol, Some(army));
+        assert!(said.starts_with("The army patrols the border until"), "{said}");
+        let border = territories::patrol_lines(&session, &session.border_cells);
+        let round = border.iter().max_by_key(|line| line.len()).expect("the village has land").clone();
+        let mut passed = vec![false; round.len()];
+        let mut waits = Vec::new();
+        for _ in 0..3 * game_core::DAY {
+            let was = session.patrols.clone();
+            let began = std::time::Instant::now();
+            session.step();
+            if was != session.patrols {
+                waits.push((began.elapsed().as_micros(), session.patrols[0].missed));
+            }
+            let at = crate::session::army_position(&session.world, army).expect("still in the field");
+            for (passed, point) in passed.iter_mut().zip(&round) {
+                *passed |= point.distance(at) < 30.0;
+            }
+        }
+        waits.sort_unstable();
+        let share = passed.iter().filter(|passed| **passed).count() as f32 / passed.len() as f32;
+        println!("patrol: {share} of {} points, longest steps with a new leg {:?} us", round.len(), &waits[waits.len().saturating_sub(8)..]);
+        assert!(session.is_on_patrol(army), "{:?}", session.notes);
+        assert!(share > 0.7, "it has seen most of the border: {share}");
+
+        // It goes on after a save, and stops when it is told to.
+        let to = session.patrols[0].to;
+        let mut saved = [0u32, 0, 1, army].map(u32::to_le_bytes).concat();
+        saved.extend([to.x, to.y].map(f32::to_le_bytes).concat());
+        assert_eq!(crate::session::read_patrols(&saved, &session.world), [(army, to)]);
+        assert_eq!(crate::session::read_patrols(&saved[..8], &session.world), [], "saved before there were patrols");
+        session.apply_army_order(ArmyAction::Halt, Some(army));
+        assert!(!session.is_on_patrol(army));
     }
 }

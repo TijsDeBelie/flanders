@@ -434,6 +434,7 @@ impl ConstructionMenu {
         let mut actions = vec![
             ("Halt (G)".to_string(), Action::Army(ArmyAction::Halt)),
             ("Send home (B)".to_string(), Action::Army(ArmyAction::Recall)),
+            ("Patrol the border".to_string(), Action::Army(ArmyAction::Patrol)),
             ("Split in two".to_string(), Action::Army(ArmyAction::Split)),
         ];
         if paces > 1 {
@@ -597,6 +598,7 @@ impl StartPanel {
             "tree",
             "report",
             "territory",
+            "revolt",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -741,14 +743,17 @@ fn open_start_panel(
         }
         return;
     }
-    if panel == 39 || panel == 60 {
+    if matches!(panel, 39 | 60 | 61) {
         // The first wild place that has been found, or the nearest marker of a territory, chosen as if it were clicked.
         let origin = scene.ground().origin();
         if panel == 60 {
             session.tend_territories();
         }
+        if panel == 61 {
+            session.show_a_revolt();
+        }
         let found = match &session.world().neutrals_flat()[..] {
-            _ if panel == 60 => crate::territories::nearest(session.world()),
+            _ if panel >= 60 => crate::territories::nearest(session.world()),
             [_, x, y, _, ..] => Some(Vec2::new(*x, *y)),
             _ => None,
         };
@@ -1390,6 +1395,7 @@ fn tip_of(action: &Action) -> Option<&'static str> {
         Action::Army(order) => match order {
             ArmyAction::Halt => "The army stops where it is",
             ArmyAction::Recall => "The army marches back to the barracks",
+            ArmyAction::Patrol => "Walks round your land until it gets another order. Outlaws leave land alone where 8 soldiers or more pass, and people in revolt see them",
             ArmyAction::Split => "Split the army in two halves",
             ArmyAction::SplitPace => "Riders, foot and engines each march at their own pace",
             ArmyAction::Merge => "Join the nearest other army; it marches over when that is far away",
@@ -2682,6 +2688,7 @@ fn input(
                 wild_page::PlaceOrder::Abandon => session.abandon_shaft(),
                 wild_page::PlaceOrder::Road => session.road_to_shaft(),
                 wild_page::PlaceOrder::Leave => session.leave_territory(),
+                wild_page::PlaceOrder::Supply => session.supply_territory(),
             },
             Some(Action::NextHolding) => menu.guide.next_holding(session.world()),
             Some(Action::SendTribute) => menu.guide.send_tribute(session),

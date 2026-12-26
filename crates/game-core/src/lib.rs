@@ -623,7 +623,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
     let (magic, payload) = if magic == SHIRES_SNAP_MAGIC {
         let (rest, len) = payload.split_at_checked(payload.len().checked_sub(4)?)?;
         let (body, block) = rest.split_at_checked(rest.len().checked_sub(u32::from_le_bytes(len.try_into().ok()?) as usize)?)?;
-        let (held, timed): (Vec<shires::Held>, bool) = bincode::deserialize(block).ok()?;
+        let (held, timed) = shires::read(block)?;
         shires_held = held;
         (if timed { BUILD_TIME_SNAP_MAGIC } else { HOMAGE_SNAP_MAGIC } as &[u8], body)
     } else { (magic, payload) };
@@ -780,7 +780,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
         }
         w.crown_siege = war; w.royal = royal;
     }
-    if !shires::valid(&shires_held, w.seed, w.tick) { return None; }
+    if !shires::valid(&shires_held, w.seed, w.tick, w.home_shire()) { return None; }
     w.shires_held = shires_held;
     if let Some(state) = homage_state {
         if !state.valid(w.tick, w.seed) { return None; }
@@ -4218,7 +4218,7 @@ impl World {
                 for p in &self.planted { mix(p.0.to_bits() as u64); mix(p.1.to_bits() as u64); mix(p.2); }
                 if !self.paints.is_empty() { mix(self.paints.len() as u64); for p in &self.paints { for v in p { mix(v.to_bits() as u64); } } }   // (nothing when unpainted: the hash of a village that never painted is as before)
                 for b in &self.bridges { for v in b { mix(v.to_bits() as u64); } }
-                for h in &self.shires_held { mix(h.shire as u64 + 1); mix(h.since); for n in h.garrison { mix(n as u64); } }
+                for h in &self.shires_held { mix(h.shire as u64 + 1); mix(h.since); mix(h.seen); mix(h.unrest as u64); mix(h.won as u64 * 2 + h.supplied as u64); for n in h.garrison { mix(n as u64); } }
                 for l in &self.levels { for v in l { mix(v.to_bits() as u64); } } for l in &self.flats { for v in l { mix(v.to_bits() as u64); } } for c in &self.craters { mix(c[0].to_bits() as u64); mix(c[1].to_bits() as u64); }
                 mix(self.scorch.len() as u64); mix(self.ruins.len() as u64); for e in &self.ruin_extra { for &v in e { mix(v as u32 as u64); } }
             }),

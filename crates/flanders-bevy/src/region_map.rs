@@ -240,6 +240,9 @@ fn labels(world: &World, held: &Land, explored: &[u8], pins: &[Pin]) -> Vec<Labe
         at: Vec2::new(shire.x, shire.y),
         name: shire.name.clone(),
         pays: world.holds_shire(j).then(|| {
+            if let Some(revolt) = world.revolt(j) {
+                return format!("In revolt: {} day{}", revolt.days, if revolt.days == 1 { "" } else { "s" });
+            }
             let (good, amount) = shire.good();
             format!("+{GOLD} gold +{amount} {}", crate::campaign::RESOURCE_NAMES[usize::from(good)])
         }),

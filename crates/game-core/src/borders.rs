@@ -47,7 +47,7 @@ impl World {
 
     /// The land it lives on, as discs [x, y, radius]: the hall's circle first, then what is built beyond that, without the roads.
     pub fn home_land(&self) -> Vec<[f32; 3]> {
-        let hall = &self.buildings[0]; let wide = self.claim(hall);
+        let Some(hall) = self.buildings.first() else { return vec![] }; let wide = self.claim(hall);
         let beyond = self.buildings.iter().skip(1).filter(|b| !matches!(b.kind, ROAD | BRIDGE)).map(|b| [b.x, b.y, self.claim(b)]);
         std::iter::once([hall.x, hall.y, wide]).chain(beyond.filter(|c| c[2] > 0.0 && (c[0] - hall.x).hypot(c[1] - hall.y) + c[2] > wide)).collect()
     }

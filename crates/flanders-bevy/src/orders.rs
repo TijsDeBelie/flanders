@@ -247,7 +247,8 @@ enum Order {
     Visit {
         idx: u32,
     },
-    /// Territories: 1 an army claims one, of whom `x` fall; 2 a village settles one, 3 gives one up, 4 calls its garrison home.
+    /// Territories: 1 an army claims one, of whom `x` fall; 2 a village settles one, 3 gives one up, 4 calls its garrison
+    /// home, 5 it gets one of a lord it brought down, 6 sends food and gold to the people in revolt there, 7 stops that.
     Shire {
         kind: u8,
         idx: u32,
@@ -685,6 +686,8 @@ impl Order {
                 match kind {
                     1 => world.claim_shire(idx, x.unwrap_or_default()),
                     2 => world.settle_shire(idx as usize),
+                    5 => world.conquer_shire(idx as usize),
+                    6 | 7 => world.supply_shire(idx as usize, kind == 6),
                     _ => world.leave_shire(idx as usize, kind == 4),
                 };
             }

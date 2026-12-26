@@ -304,6 +304,7 @@ A world to share, in Dutch too	Een wereld om te delen, ook in het Nederlands
 A {} band	Een bende van {0}
 A {} of {} {} sets out for {}.	Een {0} met {1} {2} vertrekt naar {3}.
 An army needs at least 2 foot soldiers to hold a territory.	Een leger heeft minstens 2 voetsoldaten nodig om een gebied te bezetten.
+An army of {} or more there, or passing on patrol	Een leger van {0} of meer ter plaatse, of langskomend op patrouille
 ARMY {} · HERE	LEGER {0} · HIER
 ARMY {} · {} AWAY	LEGER {0} · {1} VER
 Abandon (the garrison comes home)	Verlaten (de bezetting komt naar huis)
@@ -391,6 +392,7 @@ Army studies	Studies voor het leger
 Army {}	Leger {0}
 Army {}   {}	Leger {0}   {1}
 Army {} could not catch up with army {}.	Leger {0} kon leger {1} niet inhalen.
+Army {} finds no way on along the border and waits for orders.	Leger {0} kan niet verder langs de grens en wacht op bevelen.
 Army {} joined army {}.	Leger {0} is samengegaan met leger {1}.
 Army {} stopped short of the royal city.	Leger {0} hield halt voor de koninklijke stad.
 Army {} · Right-click to march	Leger {0} · Klik rechts om op te trekken
@@ -508,6 +510,7 @@ Bricks	Bakstenen
 Brickworks	Steenbakkerij
 Bridge	Brug
 Bridges on the way	Bruggen onderweg
+Bring a computer lord down and all their land is yours, but its people revolt. With food, gold and soldiers they calm down day by day; without, they drive you out. Armies can also patrol your border, and outlaws keep away from land they pass.	Versla een computerheer en al het land is van jou, maar de mensen komen in opstand. Met voedsel, goud en soldaten bedaren ze dag na dag; zonder verjagen ze je. Legers kunnen ook langs je grens patrouilleren, en vogelvrijen blijven weg van land waar ze langskomen.
 Bring back the old village?	Het oude dorp terughalen?
 Bring back the old village…	Het oude dorp terughalen…
 Bring it back	Terughalen
@@ -936,6 +939,9 @@ Export	Maken
 Export a backup	Een reservekopie maken
 Extinguish all fires	Alle branden blussen
 Fields	Velden
+food and gold	voedsel en goud
+food and soldiers	voedsel en soldaten
+food, gold and soldiers	voedsel, goud en soldaten
 FULLY UPGRADED	VOLLEDIG VERBETERD
 Failed to protect you	Beschermde je niet
 Faithless	Trouweloos
@@ -1099,7 +1105,9 @@ Full screen	Volledig scherm
 Full stop (.)	Punt (.)
 Full-screen map	Kaart over het hele scherm
 Further protects all trained troops and siege crews.	Beschermt alle geoefende soldaten en belegeraars nog beter.
+Give it up	Opgeven
 Give it up (the soldiers come home)	Opgeven (de soldaten komen naar huis)
+gold and soldiers	goud en soldaten
 Gone: white edges on roofs, a step in the river at the edge of the near land, and a castle flag that hung loose in the air.	Weg: witte randen op daken, een trede in de rivier aan de rand van het nabije land, en een kasteelvlag die los in de lucht hing.
 GPU-driven geometry for detailed buildings on Ultra.	Gedetailleerde gebouwen op Ultra, gestuurd door de grafische kaart.
 Gameplay	Spel
@@ -1325,7 +1333,9 @@ Import a backup	Een reservekopie inlezen
 Import history	Geschiedenis inlezen
 Importing and checking the backup…	De reservekopie wordt ingelezen en gecontroleerd…
 In force	Van kracht
+In revolt: {}	In opstand: {0}
 In store now · {} grain · {} wood. Set a reserve to zero to turn off its limit.	Nu in voorraad · {0} graan · {1} hout. Zet een reserve op nul om geen grens te hebben.
+in your stores	in je voorraad
 In {}	Over {0}
 Industry	Nijverheid
 Infantry	Voetvolk
@@ -1362,6 +1372,7 @@ It slowly regrows, and rests when used up.	Hij groeit traag weer aan, en rust al
 It stands empty. In {} outlaws may move back in, unless an army, a watchtower or toll post within reach, or a mineshaft garrison nearby keeps watch.	Het staat leeg. Over {0} kunnen er weer vogelvrijen intrekken, tenzij een leger, een wachttoren of tolpost binnen bereik, of een bezette mijnschacht in de buurt de wacht houdt.
 It stands over your town hall, and other players see it.	Hij staat boven je dorpshal, en andere spelers zien hem.
 It stays yours for as long as three of your buildings stand there.	Het blijft van jou zolang er drie van je gebouwen staan.
+It was a fallen lord's, and its people have sworn to you: it stays yours without soldiers.	Het was van een gevallen heer, en de mensen hebben je trouw gezworen: het blijft zonder soldaten van jou.
 Its hoard is still there	De schat is er nog
 Its upgrades are the village's horses: each counts once, however many stables you build. Loading a caravan takes 60 seconds.	De verbeteringen zijn de paarden van het dorp: elk telt één keer, hoeveel stallen je ook bouwt. Een karavaan laden duurt 60 seconden.
 Ivy	Klimop
@@ -1708,6 +1719,7 @@ Nobody works in any building of this kind	Niemand werkt in een gebouw van deze s
 nobody's	van niemand
 Nobody's	Van niemand
 None	Geen
+none in the last two days	geen in de laatste twee dagen
 None now. Every twelve days your reeve proposes a few.	Nu geen. Om de twaalf dagen stelt je baljuw er enkele voor.
 None of the soldiers you sent to {} is left.	Van de soldaten die je naar {0} stuurde is er niemand over.
 None of the {} pieces can be laid: {}	Geen van de {0} stukken kan: {1}
@@ -1720,6 +1732,7 @@ Nosy	Neuswijs
 Not enough available recruits	Te weinig rekruten beschikbaar
 Not enough coin (150).	Te weinig munten (150).
 Not enough gold for the tithe.	Te weinig goud voor de tiende.
+not enough in your stores	niet genoeg in je voorraad
 Not enough resources	Te weinig goederen
 Not enough resources.	Te weinig goederen.
 Not enough supplies	Te weinig voorraad
@@ -1831,6 +1844,8 @@ Outside the map you can build on	Buiten de kaart waarop je kunt bouwen
 Outside your village border: build more to grow it	Buiten je dorpsgrens: bouw meer om ze te verleggen
 Oven fee	Ovengeld
 Overlays	Extra's
+Patrol the border	Patrouilleer langs de grens
+Patrolling the border	Patrouilleert langs de grens
 PRODUCTION CYCLE	PRODUCTIEBEURT
 Packed earth	Aangestampte aarde
 Packhorses make newly dispatched caravans travel twice as fast. One equipped stable supplies the village. A burning stable cannot supply horses.	Pakpaarden laten nieuwe karavanen dubbel zo snel reizen. Eén uitgeruste stal volstaat voor het dorp. Een brandende stal kan geen paarden leveren.
@@ -2122,6 +2137,7 @@ Runaways	Weglopers
 Running	Loopt
 Rustic	Landelijk
 Send an army: four foot soldiers stay to hold it. Or build there: with three buildings it is yours without soldiers.	Stuur een leger: vier voetsoldaten blijven er om het te bezetten. Of bouw er: met drie gebouwen is het van jou zonder soldaten.
+Send food and gold	Stuur voedsel en goud
 SOIL {}% RICH · {}	GROND {0}% RIJK · {1}
 Something wrong? Report a problem (F12, or in the menu) puts your village, a picture and the log in one file that you can send. Nothing is sent by itself.	Gaat er iets mis? Een probleem melden (F12, of in het menu) zet je dorp, een beeld en het logboek in één bestand dat je kunt versturen. Er wordt niets vanzelf verstuurd.
 SOWN · HARVEST {}%	GEZAAID · OOGST {0}%
@@ -2307,6 +2323,7 @@ Stance: fight harder (+15% damage) but take 10% more, and look further for a fig
 Stance: fight tighter (−10% damage) and take 15% less; steadier nerve, less eager to chase.	Houding: geslotener vechten (−10% schade) en 15% minder incasseren; rustiger, en minder snel achter de vijand aan.
 Stand 40 pieces of wall around your people.	Zet 40 stukken muur rond je mensen.
 Stand twice as deep on half the front	Sta dubbel zo diep op het halve front
+Standing guard	Staat op wacht
 Stands on the road, which runs through its gate · click to build	Staat op de weg, die door de poort loopt · klik om te bouwen
 Star	Ster
 Start again	Opnieuw beginnen
@@ -2350,6 +2367,7 @@ Stone works without a licence	Stenen werken zonder vergunning
 Stone, iron, planks and gold:	Steen, ijzer, planken en goud:
 Stop and hold the line where they stand	Stop en houd de linie waar ze staan
 Stop recording	Opname stoppen
+Stop sending food and gold	Stuur geen voedsel en goud meer
 Stop that.	Hou daarmee op.
 Storage (per resource)	Opslag (per goed)
 Storage full	Voorraad vol
@@ -2422,7 +2440,12 @@ That village could not be opened. {}	Dat dorp kon niet geopend worden. {0}
 That village is already open.	Dat dorp is al open.
 That water is too wide to cross.	Dat water is te breed om over te steken.
 That will not last the winter: cut more wood or buy firewood when winter begins.	Dat is niet genoeg voor de winter: hak meer hout of koop brandhout als de winter begint.
+The army finds no way along the border	Het leger vindt geen weg langs de grens
+The army marches to the boundary stone	Het leger marcheert naar de grenssteen
+The army marches to the boundary stone.	Het leger marcheert naar de grenssteen.
 The army marches to the boundary stone and will claim the territory when it arrives	Het leger marcheert naar de grenssteen en eist het gebied op als het aankomt
+The army patrols the border, but with fewer than 8 soldiers nobody takes notice	Het leger patrouilleert langs de grens, maar minder dan 8 soldaten maken geen indruk
+The army patrols the border until it gets another order	Het leger patrouilleert langs de grens tot het een ander bevel krijgt
 The bell tells you when homes have no dry way to the town hall. The people there stroll near their door.	De bel meldt het als er van huizen geen droge weg naar de dorpshal loopt. De mensen daar wandelen dicht bij hun deur.
 The Bishop	De bisschop
 The Crown	De Kroon
@@ -2443,9 +2466,12 @@ The Crown's punitive army, {} men, marches on {}	Het strafleger van de Kroon, {0
 The Crown's tribute	De schatting van de Kroon
 The game no longer slows down while somebody in the village is ill, or stops for a moment when another lord arrives.	Het spel wordt niet meer trager als iemand in het dorp ziek is, en hapert niet meer als er een heer bij komt.
 The land is divided into some eighty territories, each with a name, a boundary stone and something it brings in every day. You see everybody's land in their own colour on the maps and on the ground. Send an army to claim more, build your way into it, or win it in a war.	Het land is verdeeld in zo'n tachtig gebieden, elk met een naam, een grenssteen en iets dat het elke dag opbrengt. Je ziet ieders land in een eigen kleur op de kaarten en op de grond. Stuur een leger om er meer op te eisen, bouw ernaartoe, of verover het in een oorlog.
+The people of {} are calm and loyal to you now. It brings {}.	De mensen van {0} zijn bedaard en trouw aan jou. Het brengt {1} op.
+The people of {} have driven your men out: the territory is lost.	De mensen van {0} hebben je mannen verjaagd: het gebied is verloren.
 The Plague Doctor spreads sickness from here. Entering starts a battle: kill the doctor to end it.	De Pestdokter verspreidt hiervandaan ziekte. Ga je er binnen, dan begint een gevecht: dood de dokter om er een eind aan te maken.
 The Realm	Het rijk
 The report is saved as {} in {}. Send that file to whoever makes the game: it holds your village, this picture and the game's log. Nothing is sent by itself.	De melding is bewaard als {0} in {1}. Stuur dat bestand naar wie het spel maakt: je dorp, dit beeld en het logboek van het spel zitten erin. Er wordt niets vanzelf verstuurd.
+The revolt grows in {}: the people lack {}. Days left before they drive you out: {}.	De opstand groeit in {0}: de mensen missen {1}. Dagen voor ze je verjagen: {2}.
 The soldiers come home from {}. It stays yours: your people live there.	De soldaten komen naar huis uit {0}. Het blijft van jou: je mensen wonen er.
 The soldiers of {} are driven off. {}	De soldaten van {0} zijn verdreven. {1}
 The soldiers of {} hold {}: it takes at least {} men to drive them off.	De soldaten van {0} bezetten {1}: er zijn minstens {2} man nodig om ze te verdrijven.
@@ -2754,12 +2780,14 @@ These villages are run by the computer: {}. They grow, trade and raid like real 
 They do not like you enough for a trade pact yet. Send an envoy.	Ze mogen je nog niet genoeg voor een handelspact. Stuur een gezant.
 They do not like you enough yet. Send envoys first.	Ze mogen je nog niet genoeg. Stuur eerst gezanten.
 They have no opinion of you yet.	Ze hebben nog geen mening over je.
+they have seen them	ze hebben ze gezien
 They live there, free	Ze wonen daar, vrij
 They loathe you too much to take a gift.	Ze hebben een te grote hekel aan je om een geschenk aan te nemen.
 They march back to their lord	Ze trekken terug naar hun heer
 They march back to you	Ze trekken terug naar jou
 They pay in gold, if they have any.	Ze betalen in goud, als ze dat hebben.
 They wait {} for your answer.	Ze wachten {0} op je antwoord.
+They want their own lord back. Every day that they get what is below brings the end a day nearer, and each thing they lack puts it off by a day. At more than {} days they drive you out. Until then it pays nothing.	Ze willen hun eigen heer terug. Elke dag dat ze krijgen wat hieronder staat brengt het einde een dag dichterbij, en alles wat ze missen stelt het een dag uit. Bij meer dan {0} dagen verjagen ze je. Tot het voorbij is brengt het niets op.
 They will not ally with you yet: you need a trade pact and warm relations.	Ze willen nog geen bondgenootschap: je hebt een handelspact en een warme band nodig.
 They will not make peace with you.	Ze willen geen vrede met je sluiten.
 Things are hard, and nobody listens.	Het gaat slecht, en niemand luistert.
@@ -2943,6 +2971,7 @@ Villeins	Horigen
 Villeins freed	Horigen vrijgelaten
 Visit market	Naar de markt
 Visited: the monks have helped you	Bezocht: de monniken hebben je geholpen
+Walks round your land until it gets another order. Outlaws leave land alone where 8 soldiers or more pass, and people in revolt see them	Loopt rond je land tot het een ander bevel krijgt. Vogelvrijen laten land met rust waar 8 soldaten of meer langskomen, en opstandige mensen zien ze
 Waterside	Waterkant
 WILD PLACE	WILDE PLEK
 WILD PLACE · {}	WILDE PLEK · {0}
@@ -3099,6 +3128,7 @@ You defied the king first: it is war, not felony.	Je daagde de koning eerst uit:
 You defied them	Jij daagde hen uit
 You defied them: it costs no honour	Je daagde hen uit: het kost geen eer
 You do not have that much to send.	Zoveel heb je niet om te sturen.
+You have brought {} down, and the land is yours: {}. Its people are in revolt: they want food, gold and soldiers every day until they are calm.	Je hebt {0} verslagen, en het land is van jou: {1}. De mensen zijn in opstand: ze willen elke dag voedsel, goud en soldaten tot ze bedaard zijn.
 You have lost {}: none of its soldiers are left.	Je bent {0} kwijt: er zijn geen soldaten meer over.
 You have no army in the field. Form one at the barracks (Military tab), then send it here.	Je hebt geen leger te velde. Vorm er een in de kazerne (pagina Leger) en stuur het hierheen.
 You have no soldiers at {}.	Je hebt geen soldaten bij {0}.
@@ -3124,6 +3154,7 @@ You paid them not long ago: they ask more, and will be back even sooner. Their g
 You pay what is owed and a fine: the punitive army turns back.	Je betaalt je schuld en een boete: het strafleger keert om.
 You reach for the moon. An owl laughs.	Je reikt naar de maan. Een uil lacht.
 You rule a small village, and it can grow into a town with a castle. First look around: move with {} {} {} {}, turn with {} and {}, and zoom with the wheel.	Je bestuurt een klein dorp, en het kan uitgroeien tot een stad met een kasteel. Kijk eerst rond: beweeg met {0} {1} {2} {3}, draai met {4} en {5}, en zoom met het wiel.
+you send none	je stuurt niets
 You send {} back to {}.	Je stuurt {0} terug naar {1}.
 You sent {} runaway villein{} back to their lord.	Je stuurde {0} weggelopen {1?horige|horigen} terug naar hun heer.
 You sound the retreat. Your soldiers fall back.	Je blaast de aftocht. Je soldaten trekken zich terug.
@@ -3221,6 +3252,9 @@ Your village was sacked!	Je dorp is geplunderd!
 Your villages	Je dorpen
 Your watchtower sights bandits gathering to attack your village from the {}.{}	Je wachttoren ziet bandieten samenkomen om je dorp aan te vallen uit het {0}.{1}
 yours	van jou
+Yours, but its people are in revolt	Van jou, maar de mensen zijn in opstand
+yours, in revolt	van jou, in opstand
+Yours: its people are loyal to you	Van jou: de mensen zijn je trouw
 Yours: your people live there	Van jou: je mensen wonen er
 Yours: {} hold it	Van jou: bezet door {0}
 Yours: {} soldiers hold it	Van jou: {0} soldaten bezetten het
@@ -4004,3 +4038,6 @@ your vassal	je leenman
 {} soldiers	{0} soldaten
 {} of the three buildings stand there.	{0} van de drie gebouwen staan er al.
 +{} gold +{} {}	+{0} goud +{1} {2}
+{} is given up: its people are free again.	{0} is opgegeven: de mensen zijn weer vrij.
+{} meals a day	{0} maaltijden per dag
+{} gold a day	{0} goud per dag

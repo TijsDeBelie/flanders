@@ -159,8 +159,7 @@ impl Campaign {
         if self.pace.growing.is_some() {
             return;
         }
-        let home = (player.origin_x(), player.origin_y());
-        let spots = self.spots(home, slot);
+        let spots = self.spots(player, slot);
         if spots.is_empty() {
             // (the land is full: perhaps later)
             if slot.is_none() {
@@ -270,8 +269,7 @@ impl Campaign {
             }
             // nothing came of it: they begin with an empty field, like everybody
             _ if still => {
-                let home = (player.origin_x(), player.origin_y());
-                let spots = self.spots(home, slot);
+                let spots = self.spots(player, slot);
                 self.begin_here(slot, &spots, player, now, say);
             }
             _ => {}
@@ -513,7 +511,7 @@ mod tests {
         assert_eq!(head_start(900 * DAY, Grade::Stronghold), OLDEST);
         let (mut player, mut campaign) = start();
         play(&mut player, &mut campaign, 2 * DAY + 30);
-        let site = campaign.spots((player.origin_x(), player.origin_y()), None);
+        let site = campaign.spots(&player, None);
         let now = player.tick();
         campaign.set_out(None, site, 2 * DAY, &mut player, now, &mut |_, _| {});
         assert_eq!(campaign.rivals.len(), AI_COUNT, "it grows first");

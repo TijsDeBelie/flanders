@@ -7,7 +7,7 @@ use super::{
     Action, BAD_INK, RESOURCES,
     selected::{act, button_row, cost_row, eyebrow_line, heading, muted, paragraph, stat_row},
 };
-use game_core::shires::{GOLD as PAY, SETTLED, storming};
+use game_core::shires::{GOLD as PAY, REVOLT_GOLD, REVOLT_MEALS, REVOLT_MOST, Revolt, SETTLED, WATCHMEN, storming};
 
 use crate::{
     session::Session,
@@ -16,6 +16,7 @@ use crate::{
     wild::Place,
 };
 
+const GOOD_INK: Color = Color::srgb(0.2, 0.37, 0.14);
 const WOOD: usize = 0;
 const GOLD: usize = 8;
 const IRON: usize = 6;
@@ -45,6 +46,8 @@ pub(crate) enum PlaceOrder {
     Road,
     /// The garrison of a territory comes home.
     Leave,
+    /// Food and gold for the people in revolt there, or no longer.
+    Supply,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -184,6 +187,8 @@ fn territory(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Handle<Im
     let lives_there = of.built >= SETTLED;
     let whose = match &of.holder {
         _ if place.done && place.a > 0 => format!("Yours: {} hold it", men(place.a.into())),
+        _ if of.revolt.is_some() => "Yours, but its people are in revolt".into(),
+        _ if of.won => "Yours: its people are loyal to you".into(),
         _ if place.done => "Yours: your people live there".into(),
         Some((who, 0)) => format!("Held by {who}, whose people live there"),
         Some((who, garrison)) => format!("Held by {who} with {}", men((*garrison).into())),
@@ -193,11 +198,15 @@ fn territory(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Handle<Im
     paragraph(body, ABOUT[7]);
     heading(body, fonts, "Brings in every day");
     cost_row(body, icons, &[(GOLD, PAY, true), (of.good.0, of.good.1, true)]);
+    if let Some(revolt) = &of.revolt {
+        return in_revolt(body, fonts, facts, revolt);
+    }
     if place.done {
         heading(body, fonts, "Keeping it");
         paragraph(
             body,
             match (lives_there, place.a) {
+                _ if of.won => "It was a fallen lord's, and its people have sworn to you: it stays yours without soldiers.",
                 (true, 0) => "It stays yours for as long as three of your buildings stand there.",
                 (true, _) => "Your people live there: it stays yours without soldiers too.",
                 _ => "It is yours for as long as your soldiers hold it, or once three of your buildings stand there. They eat from your stores, and outlaws nearby may attack them.",
@@ -228,6 +237,34 @@ fn territory(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Handle<Im
             }
         }
     }
+    armies(body, fonts, facts);
+}
+
+/// The people of a fallen lord's land: how long their revolt lasts and what they want.
+fn in_revolt(body: &mut ChildSpawnerCommands, fonts: &UiFonts, facts: &PlaceFacts, revolt: &Revolt) {
+    let days = |n: u8| format!("{n} day{}", if n == 1 { "" } else { "s" });
+    heading(body, fonts, &format!("In revolt: {}", days(revolt.days)));
+    paragraph(body, &format!("They want their own lord back. Every day that they get what is below brings the end a day nearer, and each thing they lack puts it off by a day. At more than {REVOLT_MOST} days they drive you out. Until then it pays nothing."));
+    let stores = |enough: bool| match (revolt.supplied, enough) {
+        (false, _) => ("you send none", false),
+        (true, true) => ("in your stores", true),
+        (true, false) => ("not enough in your stores", false),
+    };
+    let soldiers = if revolt.soldiers { ("they have seen them", true) } else { ("none in the last two days", false) };
+    for (what, (now, good)) in [
+        (format!("{REVOLT_MEALS} meals a day"), stores(revolt.food)),
+        (format!("{REVOLT_GOLD} gold a day"), stores(revolt.gold)),
+        (format!("An army of {WATCHMEN} or more there, or passing on patrol"), soldiers),
+    ] {
+        body.spawn((Node { flex_direction: FlexDirection::Column, ..default() }, children![
+            (Text::new(what), TextFont::from_font_size(15.0), TextColor(super::PAPER_INK)),
+            (Text::new(now), TextFont::from_font_size(13.0), TextColor(if good { GOOD_INK } else { BAD_INK })),
+        ]));
+    }
+    button_row(body, |row| {
+        act(row, if revolt.supplied { "Stop sending food and gold" } else { "Send food and gold" }, Some(Action::Place(PlaceOrder::Supply)), !revolt.supplied);
+        act(row, "Give it up", Some(Action::Place(PlaceOrder::Leave)), false);
+    });
     armies(body, fonts, facts);
 }
 
@@ -480,7 +517,9 @@ fn armies(body: &mut ChildSpawnerCommands, fonts: &UiFonts, facts: &PlaceFacts) 
             line.spawn(Node::default()).with_children(|button| {
                 let ready = !facts.battle;
                 let claim = facts.territory.is_some();
-                if here {
+                if here && facts.place.done && claim {
+                    act(button, "Standing guard", None, false);
+                } else if here {
                     let order = ready.then_some(Action::Place(PlaceOrder::Enter(army.id)));
                     act(button, if claim { "Claim it" } else { "Enter" }, order, true);
                 } else if army.coming {

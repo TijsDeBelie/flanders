@@ -122,6 +122,9 @@ pub struct Session {
     notes: Vec<(String, crate::news::Tone, u64, bool)>,
     /// Armies marching to a wild place (army → the place's map position), to go in when they stop beside it.
     visits: Vec<(u32, Vec2)>,
+    /// Armies walking along the border (army → the end of its present leg), and the land as `patrol` measures it.
+    patrols: Vec<patrol::Patrol>,
+    border_cells: Vec<u8>,
     /// Armies marching over to join another (army → the army it joins, tries), as main.ts `joinUps`.
     join_ups: Vec<(u32, u32, u8)>,
     /// The rally point being chosen on the ground: 0 the barracks', 1 the castle's.
@@ -139,6 +142,7 @@ pub struct Session {
 /// The number of the crown's letter among the questions (`Session::question`).
 const CROWN_LETTER: u32 = u32::MAX;
 
+mod patrol;
 mod territories;
 
 impl Session {
@@ -157,6 +161,8 @@ impl Session {
             asked_speed: None,
             notes: Vec::new(),
             visits,
+            patrols: read_patrols(&orders, &world).into_iter().map(|(army, to)| patrol::Patrol { army, to, missed: 0 }).collect(),
+            border_cells: Vec::new(),
             join_ups,
             rally_pick: None,
             zone_pick: None,
@@ -260,6 +266,7 @@ impl Session {
             campaign.step(&mut self.world, &mut |text, tone| {
                 notes.push((text, tone, tick, false))
             });
+            self.take_conquests();
         }
         let terrain_changes = self.world.terrain_version().wrapping_sub(previous_terrain);
         if terrain_changes != 0 {
@@ -277,6 +284,7 @@ impl Session {
         }
         self.check_visits();
         self.check_join_ups();
+        self.check_patrols();
         if self.world.tick().is_multiple_of(60) {
             self.tend_territories();
         }
@@ -542,6 +550,7 @@ impl Session {
             ArmyAction::March(_)
                 | ArmyAction::Recall
                 | ArmyAction::Halt
+                | ArmyAction::Patrol
                 | ArmyAction::Split
                 | ArmyAction::SplitPace
                 | ArmyAction::SplitOff(_)
@@ -612,7 +621,7 @@ impl Session {
                 let Some(id) = current_army else {
                     return ("Select an army first", None);
                 };
-                self.visits.retain(|(army, _)| *army != id);
+                self.forget_errands(id);
                 if let Some(place) = wild_place_near(&self.world, at) {
                     return (self.send_to_place(id, place), None);
                 }
@@ -627,7 +636,7 @@ impl Session {
                 let Some(id) = current_army else {
                     return ("Select an army first", None);
                 };
-                self.visits.retain(|(army, _)| *army != id);
+                self.forget_errands(id);
                 if self.world.det_recall(id) == 0 {
                     "Army recalled"
                 } else {
@@ -638,9 +647,15 @@ impl Session {
                 let Some(id) = current_army else {
                     return ("Select an army first", None);
                 };
-                self.visits.retain(|(army, _)| *army != id);
+                self.forget_errands(id);
                 self.world.det_halt(id);
                 "Halt order issued"
+            }
+            ArmyAction::Patrol => {
+                let Some(id) = current_army else {
+                    return ("Select an army first", None);
+                };
+                self.patrol(id)
             }
             ArmyAction::Muster(counts) => {
                 let n = self.world.army().len().min(8);
@@ -696,7 +711,7 @@ impl Session {
                 let Some(id) = current_army else {
                     return ("Select an army first", None);
                 };
-                self.visits.retain(|(army, _)| *army != id);
+                self.forget_errands(id);
                 self.merge_army(id)
             }
             ArmyAction::Select
@@ -1309,17 +1324,21 @@ impl Session {
         let Some(path) = self.save.as_deref() else {
             return;
         };
-        let mut bytes = Vec::with_capacity(4 + self.visits.len() * 12);
-        bytes.extend((self.visits.len() as u32).to_le_bytes());
-        for (army, place) in &self.visits {
-            bytes.extend(army.to_le_bytes());
-            bytes.extend(place.x.to_le_bytes());
-            bytes.extend(place.y.to_le_bytes());
-        }
+        let places = |bytes: &mut Vec<u8>, list: &[(u32, Vec2)]| {
+            bytes.extend((list.len() as u32).to_le_bytes());
+            for (army, place) in list {
+                bytes.extend(army.to_le_bytes());
+                bytes.extend(place.x.to_le_bytes());
+                bytes.extend(place.y.to_le_bytes());
+            }
+        };
+        let mut bytes = Vec::with_capacity(12 + self.visits.len() * 12);
+        places(&mut bytes, &self.visits);
         bytes.extend((self.join_ups.len() as u32).to_le_bytes());
         for &(army, to, tries) in &self.join_ups {
             bytes.extend([army, to, tries.into()].into_iter().flat_map(u32::to_le_bytes));
         }
+        places(&mut bytes, &self.patrols.iter().map(|patrol| (patrol.army, patrol.to)).collect::<Vec<_>>());
         if let Err(error) = crate::storage::replace_snapshot(&orders_path(path), &bytes) {
             error!("Could not save the armies' orders: {error}");
         }
@@ -1328,10 +1347,19 @@ impl Session {
     /// Sends an army into a wild place (main.ts `sendToPlace`): at once when it stands beside it, otherwise
     /// it marches to the place's edge and goes in when it stops there (`check_visits`).
     fn send_to_place(&mut self, id: u32, place: WildPlace) -> &'static str {
+        self.forget_errands(id);
+        if place.done && place.kind == crate::territories::KIND {
+            // (to hold a revolt down, or to stand guard)
+            let to = place.at + Vec2::new(8.0, 0.0);
+            return if self.world.det_march(id, to.x, to.y, false, 0.0, 0.0) == 0 {
+                self.record(json!({"op":"march","idx":id,"x":to.x,"y":to.y}));
+                "The army marches to the boundary stone"
+            } else {
+                "No route to that place"
+            };
+        }
         if place.done {
-            return if place.kind == crate::territories::KIND {
-                "This territory is yours already"
-            } else if place.kind == 5 {
+            return if place.kind == 5 {
                 "You already hold this mineshaft"
             } else {
                 "This place has already been used"
@@ -2551,7 +2579,7 @@ impl Session {
 
     /// An army that stands beside a wild place goes in (main.ts `place:enter`).
     pub(crate) fn enter_place(&mut self, army: u32) {
-        self.visits.retain(|(id, _)| *id != army);
+        self.forget_errands(army);
         self.go_in(army, self.place.unwrap_or(Vec2::INFINITY));
     }
 
@@ -2568,7 +2596,7 @@ impl Session {
         let marching = self.visits.len();
         let text = self.send_to_place(army, place);
         if !text.is_empty() {
-            let tone = if self.visits.len() > marching {
+            let tone = if self.visits.len() > marching || text.starts_with("The army marches") {
                 crate::news::Tone::Info
             } else {
                 crate::news::Tone::Bad
@@ -3312,7 +3340,7 @@ impl Session {
         for &id in armies {
             let code = self.world.det_defend(id);
             if code == 0 {
-                self.visits.retain(|(army, _)| *army != id);
+                self.forget_errands(id);
                 self.record(json!({"op":"defend","idx":id}));
                 self.revision += 1;
                 self.tell("The army marches out to meet the raiders.".into(), Tone::Good);
@@ -5455,14 +5483,27 @@ fn orders_path(checkpoint: &std::path::Path) -> PathBuf {
 
 /// The visits saved by `save_orders`, for the armies still in the field. A damaged file loses only its orders.
 fn read_visits(bytes: &[u8], world: &World) -> Vec<(u32, Vec2)> {
-    let word = |at: usize| bytes.get(at..at + 4).map(|b| [b[0], b[1], b[2], b[3]]);
-    let Some(count) = word(0).map(u32::from_le_bytes) else {
+    read_places(bytes, 0, world)
+}
+
+/// The armies on patrol, saved behind the visits and the armies that are to join another.
+fn read_patrols(bytes: &[u8], world: &World) -> Vec<(u32, Vec2)> {
+    let behind = |start: usize| {
+        let count = bytes.get(start..start.checked_add(4)?)?;
+        (u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize).checked_mul(12)?.checked_add(start + 4)
+    };
+    behind(0).and_then(behind).map_or_else(Vec::new, |start| read_places(bytes, start, world))
+}
+
+fn read_places(bytes: &[u8], start: usize, world: &World) -> Vec<(u32, Vec2)> {
+    let word = |at: usize| bytes.get(at..at.checked_add(4)?).map(|b| [b[0], b[1], b[2], b[3]]);
+    let Some(count) = word(start).map(u32::from_le_bytes) else {
         return Vec::new();
     };
     let armies = world.det_flat();
     (0..count.min(500) as usize)
         .map_while(|i| {
-            let at = 4 + i * 12;
+            let at = start + 4 + i * 12;
             Some((
                 u32::from_le_bytes(word(at)?),
                 Vec2::new(
