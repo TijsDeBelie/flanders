@@ -204,14 +204,24 @@ fn forget(gone: On<Remove<Part>>, parts: Query<&Part>, mut shapes: ResMut<Shapes
     }
 }
 
-fn make(quality: Res<Quality>, mut shapes: ResMut<Shapes>, mut meshes: ResMut<Assets<Mesh>>) {
+/// Hands models to the other threads and takes over what they made: one of each in a frame while somebody plays, as the
+/// largest take a few milliseconds to copy.
+fn make(
+    quality: Res<Quality>,
+    opening: Option<Res<crate::opening::Opening>>,
+    mut shapes: ResMut<Shapes>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
     if shapes.tasks.is_empty() && (shapes.waiting.is_empty() || !used(*quality)) {
         return;
     }
+    let a_frame = if opening.is_some_and(|opening| opening.covers()) { TASKS } else { 1 };
     let mut made = Vec::new();
-    shapes.tasks.retain_mut(|task| match block_on(poll_once(task)) {
+    let mut room = a_frame;
+    shapes.tasks.retain_mut(|task| match (room > 0).then(|| block_on(poll_once(task))).flatten() {
         Some(all) => {
             made.extend(all);
+            room -= 1;
             false
         }
         None => true,
@@ -223,7 +233,10 @@ fn make(quality: Res<Quality>, mut shapes: ResMut<Shapes>, mut meshes: ResMut<As
             shapes.ready.insert(id, lighter);
         }
     }
-    while shapes.tasks.len() < TASKS && !shapes.waiting.is_empty() {
+    for _ in 0..a_frame {
+        if shapes.tasks.len() >= TASKS || shapes.waiting.is_empty() {
+            break;
+        }
         let rest = shapes.waiting.len().saturating_sub(PER_TASK);
         let batch = shapes
             .waiting

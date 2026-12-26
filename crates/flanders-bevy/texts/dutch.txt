@@ -2893,6 +2893,8 @@ Villagers eating	Dorpelingen die eten
 Villagers put out the fire with water from the well.	Dorpelingen hebben de brand geblust met water uit de put.
 Villagers sick with plague. A hospital cures them.	Dorpelingen met de pest. Een ziekenhuis geneest hen.
 Villages in the distance and the royal city are drawn in a few large pieces, so many neighbours no longer slow the game down.	Dorpen in de verte en de koninklijke stad worden in een paar grote stukken getekend, zodat veel buren het spel niet meer vertragen.
+Flying over the land is smooth: trees and grass near the camera no longer have to be made again as it moves.	Over het land vliegen gaat vloeiend: bomen en gras bij de camera hoeven niet meer opnieuw gemaakt te worden terwijl die beweegt.
+At High the trees close by are no longer white, and the bank of the royal city no longer glares at sunrise.	Op Hoog zijn de bomen dichtbij niet meer wit, en de oever van de koninklijke stad schittert niet meer bij zonsopgang.
 Villeins	Horigen
 Villeins freed	Horigen vrijgelaten
 Visit market	Naar de markt

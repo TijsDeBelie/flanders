@@ -1,7 +1,9 @@
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
+    camera::visibility::NoFrustumCulling,
     light::NotShadowCaster,
     material::OpaqueRendererMethod,
+    mesh::MeshTag,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::{
@@ -233,6 +235,8 @@ pub(crate) struct GrassWind {
     #[texture(102)]
     #[sampler(103)]
     trail: Handle<Image>,
+    #[storage(104, read_only)]
+    tufts: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for GrassWind {
@@ -264,16 +268,63 @@ impl Plugin for GrassPlugin {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct GrassPatch {
-    focus: Option<Vec2>,
-    quality: Option<crate::graphics::Quality>,
-    entity: Option<Entity>,
-    live_clearance: Option<Clearance>,
+/// How many tufts are drawn at a time. `grass.wesl` has the same number.
+const TUFTS: usize = 128;
+/// Room for tufts with flowers; the nearest are drawn if there are more.
+const FLOWERS: usize = 32 * TUFTS;
+/// In how many frames the grass round a new spot is grown.
+const STEPS: i32 = 5;
+
+/// What `grass.wesl` knows of a tuft: where it stands and its turn, its colour and width, and the spot on the map, its
+/// height and the colour of its petals.
+type Tuft = [[f32; 4]; 3];
+
+/// What the grass depends on, besides the spot it is round.
+#[derive(Clone, Copy, PartialEq)]
+struct Growth {
+    quality: crate::graphics::Quality,
     landscape: Option<(u32, u32, u32)>,
     gallery: Option<(Vec2, Vec2)>,
     /// The painted ground it grows on, and whether the flowers are out.
-    season: Option<(u32, bool)>,
+    season: (u32, bool),
+}
+
+/// The grass round the middle of the view: the same few meshes for every tuft, and a list of where the tufts are. The
+/// list is half a megabyte; all the blades one by one were 14, and that came every 23 metres of a flight.
+#[derive(Default)]
+pub(crate) struct GrassPatch {
+    focus: Option<Vec2>,
+    growth: Option<Growth>,
+    live_clearance: Option<Clearance>,
+    growing: Option<Growing>,
+    shown: Option<Shown>,
+}
+
+/// Grass that is not there yet.
+struct Growing {
+    focus: Vec2,
+    growth: Growth,
+    /// The next row of the field that has to be looked at.
+    row: i32,
+    /// With the distance to the focus.
+    tufts: Vec<(f32, Tuft)>,
+}
+
+struct Shown {
+    quality: crate::graphics::Quality,
+    tufts: Handle<ShaderBuffer>,
+    /// Those for the blades and those for the flowers, `TUFTS` each.
+    blades: Vec<Entity>,
+    flowers: Vec<Entity>,
+}
+
+impl GrassPatch {
+    fn wither(&mut self, commands: &mut Commands) {
+        (self.focus, self.growing) = (None, None);
+        if let Some(Shown { blades, flowers, .. }) = self.shown.take() {
+            blades.into_iter().chain(flowers).for_each(|entity| commands.entity(entity).despawn());
+        }
+    }
 }
 
 pub(crate) fn draw_grass(
@@ -287,6 +338,8 @@ pub(crate) fn draw_grass(
     mut patch: Local<GrassPatch>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GrassMaterial>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut visibility: Query<&mut Visibility>,
     motion: Res<atmosphere::SceneMotion>,
     trails: Res<GrassTrails>,
     (gallery, others, paint): (
@@ -303,206 +356,238 @@ pub(crate) fn draw_grass(
         &graphics,
         crate::renderer_options::Group::Vegetation,
     );
-    let (radius, _, _) = quality.grass_budget();
+    let (radius, most, _) = quality.grass_budget();
     if session
         .as_ref()
         .is_some_and(|session| atmosphere::snow(session.world().tick()) > 0.4)
     {
-        if let Some(entity) = patch.entity.take() {
-            commands.entity(entity).despawn();
-        }
-        patch.focus = None;
+        patch.wither(&mut commands);
         return;
     }
     let focus = camera.centre().xz();
-    let gallery = gallery.as_ref().map(|view| view.grass_patch());
-    let landscape = session.as_ref().map(|session| {
-        let world = session.world();
-        (world.terrain_version(), world.building_count(), others.version)
-    });
     // Flowers from spring until the leaves turn.
     let blooming = session.as_ref().is_none_or(|session| {
         let tick = session.world().tick();
         atmosphere::autumn(tick) < 0.35 && atmosphere::snow(tick) <= 0.0
     });
-    let season = Some((paint.grown, blooming));
-    if !scene.is_changed()
-        && patch.season == season
-        && patch.quality == Some(quality)
-        && landscape == patch.landscape
-        && gallery == patch.gallery
-        && patch
-            .focus
-            .is_some_and(|old| old.distance_squared(focus) < (radius * 0.2).powi(2))
-    {
+    let growth = Growth {
+        quality,
+        landscape: session.as_ref().map(|session| {
+            let world = session.world();
+            (world.terrain_version(), world.building_count(), others.version)
+        }),
+        gallery: gallery.as_ref().map(|view| view.grass_patch()),
+        season: (paint.grown, blooming),
+    };
+    let patch = &mut *patch;
+    let another_world = scene.is_changed();
+    if another_world {
+        patch.growing = None;
+    }
+    if patch.growing.is_none() {
+        let near = |old: Vec2| old.distance_squared(focus) < (radius * 0.2).powi(2);
+        if !another_world && patch.growth == Some(growth) && patch.focus.is_some_and(near) {
+            return;
+        }
+        if patch.growth.is_none_or(|old| old.landscape != growth.landscape) {
+            patch.live_clearance = session.as_ref().map(|session| Clearance::new(session.world()));
+        }
+        (patch.focus, patch.growth) = (Some(focus), Some(growth));
+        let row = rows(focus + scene.ground().origin(), quality).0;
+        patch.growing = Some(Growing { focus, growth, row, tufts: Vec::new() });
+    }
+    let Some(mut growing) = patch.growing.take() else { return };
+    let masks = patch.live_clearance.as_ref().unwrap_or_else(|| scene.clearance());
+    // (all at once where there was none)
+    let steps = if another_world || patch.shown.is_none() { 1 } else { STEPS };
+    if !growing.grow(&scene, (masks, &others), &paint, steps) {
+        patch.growing = Some(growing);
         return;
     }
-    if landscape != patch.landscape {
-        patch.live_clearance = session
-            .as_ref()
-            .map(|session| Clearance::new(session.world()));
-        patch.landscape = landscape;
+    let quality = growing.growth.quality;
+    let (list, blades, flowers) = tuft_list(growing.tufts, most);
+    if patch.shown.as_ref().is_some_and(|shown| shown.quality != quality) {
+        let focus = patch.focus;
+        patch.wither(&mut commands);
+        patch.focus = focus;
     }
-    patch.focus = Some(focus);
-    patch.quality = Some(quality);
-    patch.gallery = gallery;
-    patch.season = season;
-    let masks = patch
-        .live_clearance
-        .as_ref()
-        .unwrap_or_else(|| scene.clearance());
-    let mesh = grass_mesh(&scene, focus, (masks, &others), quality, gallery, (&paint, blooming));
-    if mesh.count_vertices() == 0 {
-        if let Some(entity) = patch.entity.take() {
-            commands.entity(entity).despawn();
+    if let Some(shown) = &patch.shown {
+        if let Some(mut tufts) = buffers.get_mut(&shown.tufts) {
+            tufts.clear();
+            tufts.extend_from_slice(&list);
+        }
+        for (pieces, count) in [(&shown.blades, blades), (&shown.flowers, flowers)] {
+            for (index, &piece) in pieces.iter().enumerate() {
+                if let Ok(mut visibility) = visibility.get_mut(piece) {
+                    visibility.set_if_neq(seen(index, count));
+                }
+            }
         }
         return;
     }
-    if let Some(entity) = patch.entity {
-        commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
-    } else {
-        let material = materials.add(trails.material(&motion));
-        patch.entity = Some(
-            commands
-                .spawn((
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(material),
-                    Transform::IDENTITY,
-                    NotShadowCaster,
-                ))
-                .id(),
-        );
+    let tufts = buffers.add(ShaderBuffer::from(list));
+    let material = materials.add(GrassMaterial {
+        extension: GrassWind { tufts: tufts.clone(), ..trails.wind(&motion) },
+        ..trails.material(&motion)
+    });
+    let fine = matches!(quality, crate::graphics::Quality::High | crate::graphics::Quality::Ultra);
+    let blade = clump(fine).into_iter().map(|(at, shade)| (at, shade.extend(0.0))).collect::<Vec<_>>();
+    let mut pieces = |corners: &[(Vec3, Vec4)], first: usize, room: usize, count: usize| -> Vec<Entity> {
+        let mesh = meshes.add(tuft_mesh(corners));
+        let pieces = (0..room.div_ceil(TUFTS)).map(|index| {
+            let looks = (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::IDENTITY, seen(index, count));
+            // (the number of its first tuft, in the list; nought is a mesh without a list)
+            let tag = MeshTag::new((first / TUFTS + index + 1) as u32);
+            commands.spawn((looks, tag, NoFrustumCulling, NotShadowCaster)).id()
+        });
+        pieces.collect()
+    };
+    let room = most.next_multiple_of(TUFTS);
+    let blades = pieces(&blade, 0, room, blades);
+    let flowers = pieces(&flower_heads(), room, FLOWERS, flowers);
+    patch.shown = Some(Shown { quality, tufts, blades, flowers });
+}
+
+/// Whether a piece of `TUFTS` tufts has any of the `count` that there are.
+fn seen(index: usize, count: usize) -> Visibility {
+    if index * TUFTS < count { Visibility::Inherited } else { Visibility::Hidden }
+}
+
+/// The first and last row of the field round this spot of the map.
+fn rows(focus: Vec2, quality: crate::graphics::Quality) -> (i32, i32) {
+    let (radius, _, cell_size) = quality.grass_budget();
+    (((focus.y - radius) / cell_size).floor() as i32, ((focus.y + radius) / cell_size).ceil() as i32)
+}
+
+impl Growing {
+    /// Looks at the next part of the field; true once all of it is done.
+    fn grow(
+        &mut self,
+        scene: &WorldScene,
+        (masks, others): (&Clearance, &crate::scene::lands::OtherClearings),
+        paint: &crate::paint_map::PaintMap,
+        steps: i32,
+    ) -> bool {
+        let Growth { quality, gallery, season: (_, blooming), .. } = self.growth;
+        let (radius, _, cell_size) = quality.grass_budget();
+        let ground = scene.ground();
+        let origin = ground.origin();
+        let focus = self.focus + origin;
+        let (first, last) = rows(focus, quality);
+        let end = (self.row + (last - first) / steps + 1).min(last + 1);
+        let low = ((focus.x - radius) / cell_size).floor() as i32;
+        let high = ((focus.x + radius) / cell_size).ceil() as i32;
+        for z in self.row..end {
+            for x in low..=high {
+                let random = |seed| hash(x, z, seed);
+                let point = Vec2::new(x as f32 + random(1), z as f32 + random(2)) * cell_size;
+                let distance = point.distance(focus);
+                if distance > radius {
+                    continue;
+                }
+                let drift = (point.x * 0.09 + (point.y * 0.05).sin() * 2.0).sin()
+                    * (point.y * 0.08 - point.x * 0.03).cos()
+                    * 0.5
+                    + 0.5;
+                // Painted meadow grows thicker than the open ground, and nothing on painted earth.
+                let kind = paint.kind_at(point);
+                let (thick, height_of) = match kind {
+                    1 | 6 => (0.7, 0.95),
+                    2 => (0.85, 1.25),
+                    7 => (0.25, 0.55),
+                    kind if crate::paint_map::is_bare(kind) => continue,
+                    _ => (0.12 + drift * 0.5, 0.55 + drift * 0.45),
+                };
+                let density = thick * (1.0 - 0.88 * atmosphere::smooth(42.0, 64.0, distance));
+                if random(3) > density {
+                    continue;
+                }
+                let local = point - origin;
+                let Some((height, ground_color)) = ground.grass_sample(local, kind > 0) else {
+                    continue;
+                };
+                let ground_color = match crate::paint_map::colour(kind).map(|painted| painted.to_linear().to_vec3()) {
+                    // a dry meadow is straw, not the yellow of its ground
+                    Some(painted) if kind == 2 => painted.lerp(STRAW, 0.35),
+                    Some(painted) => painted,
+                    None => ground_color,
+                };
+                if masks.blocked(point)
+                    || others.bars_grass(point)
+                    || gallery.is_some_and(|(centre, radii)| {
+                        ((local - centre) / radii).length_squared() < 1.0
+                    })
+                {
+                    continue;
+                }
+                let fade = 1.0 - ((distance - radius * 0.75) / (radius * 0.25)).max(0.0);
+                let tall = height_of * (0.7 + random(4) * 0.6) * fade;
+                let wide = 0.8 + random(6) * 0.7;
+                let angle = random(5) * std::f32::consts::TAU;
+                let root = Vec3::new(local.x, height - 0.05, local.y);
+                let grey = ground_color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+                let color = ground_color.lerp(Vec3::splat(grey), 0.18) * (0.9 + random(7) * 0.16);
+                // Here and there a tuft with flowers; close together in a painted flower meadow.
+                let share = match kind {
+                    6 => 0.62,
+                    2 => 0.12,
+                    7 => 0.0,
+                    _ => 0.085 * atmosphere::smooth(0.35, 0.7, drift),
+                };
+                let bloom = (blooming && distance < BLOOM_REACH && random(8) < share)
+                    .then(|| BLOOMS[(random(9) * BLOOMS.len() as f32) as usize % BLOOMS.len()]);
+                let petals = bloom.map_or(0.0, packed);
+                let tuft = [root.extend(angle), color.extend(wide), Vec4::new(point.x, point.y, tall, petals)];
+                self.tufts.push((distance, tuft.map(|part| part.to_array())));
+            }
+        }
+        self.row = end;
+        end > last
     }
 }
 
-fn grass_mesh(
-    scene: &WorldScene,
-    focus: Vec2,
-    (masks, others): (&Clearance, &crate::scene::lands::OtherClearings),
-    quality: crate::graphics::Quality,
-    gallery: Option<(Vec2, Vec2)>,
-    (paint, blooming): (&crate::paint_map::PaintMap, bool),
-) -> Mesh {
-    let (radius, max_tufts, cell_size) = quality.grass_budget();
-    let ground = scene.ground();
-    let origin = ground.origin();
-    let focus = focus + origin;
-    let low = ((focus - Vec2::splat(radius)) / cell_size)
-        .floor()
-        .as_ivec2();
-    let high = ((focus + Vec2::splat(radius)) / cell_size)
-        .ceil()
-        .as_ivec2();
-    let mut positions = Vec::new();
-    let mut colors = Vec::new();
-    let mut anchors = Vec::new();
-    let mut wind = Vec::new();
-    let blades = clump(matches!(
-        quality,
-        crate::graphics::Quality::High | crate::graphics::Quality::Ultra
-    ));
-    let mut tufts = Vec::new();
-    for z in low.y..=high.y {
-        for x in low.x..=high.x {
-            let random = |seed| hash(x, z, seed);
-            let point = Vec2::new(x as f32 + random(1), z as f32 + random(2)) * cell_size;
-            let distance = point.distance(focus);
-            if distance > radius {
-                continue;
-            }
-            let drift = (point.x * 0.09 + (point.y * 0.05).sin() * 2.0).sin()
-                * (point.y * 0.08 - point.x * 0.03).cos()
-                * 0.5
-                + 0.5;
-            // Painted meadow grows thicker than the open ground, and nothing on painted earth.
-            let kind = paint.kind_at(point);
-            let (thick, height_of) = match kind {
-                1 | 6 => (0.7, 0.95),
-                2 => (0.85, 1.25),
-                7 => (0.25, 0.55),
-                kind if crate::paint_map::is_bare(kind) => continue,
-                _ => (0.12 + drift * 0.5, 0.55 + drift * 0.45),
-            };
-            let density = thick * (1.0 - 0.88 * atmosphere::smooth(42.0, 64.0, distance));
-            if random(3) > density {
-                continue;
-            }
-            let local = point - origin;
-            let Some((height, ground_color)) = ground.grass_sample(local, kind > 0) else {
-                continue;
-            };
-            let ground_color = match crate::paint_map::colour(kind).map(|painted| painted.to_linear().to_vec3()) {
-                // a dry meadow is straw, not the yellow of its ground
-                Some(painted) if kind == 2 => painted.lerp(STRAW, 0.35),
-                Some(painted) => painted,
-                None => ground_color,
-            };
-            if masks.blocked(point)
-                || others.bars_grass(point)
-                || gallery.is_some_and(|(centre, radii)| {
-                    ((local - centre) / radii).length_squared() < 1.0
-                })
-            {
-                continue;
-            }
-            let fade = 1.0 - ((distance - radius * 0.75) / (radius * 0.25)).max(0.0);
-            let tall = height_of * (0.7 + random(4) * 0.6) * fade;
-            let wide = 0.8 + random(6) * 0.7;
-            let angle = random(5) * std::f32::consts::TAU;
-            let rotation = Quat::from_rotation_y(angle);
-            let root = Vec3::new(local.x, height - 0.05, local.y);
-            let grey = ground_color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-            let color = ground_color.lerp(Vec3::splat(grey), 0.18) * (0.9 + random(7) * 0.16);
-            // Here and there a tuft with flowers; close together in a painted flower meadow.
-            let share = match kind {
-                6 => 0.62,
-                2 => 0.12,
-                7 => 0.0,
-                _ => 0.085 * atmosphere::smooth(0.35, 0.7, drift),
-            };
-            let bloom = (blooming && distance < BLOOM_REACH && random(8) < share)
-                .then(|| BLOOMS[(random(9) * BLOOMS.len() as f32) as usize % BLOOMS.len()]);
-            tufts.push((distance, point, root, rotation, color, wide, tall, angle, bloom));
+/// The list for the graphics card, always of the same length: `most` tufts and behind them those with flowers. And how
+/// many of both there are.
+fn tuft_list(mut tufts: Vec<(f32, Tuft)>, most: usize) -> (Vec<Tuft>, usize, usize) {
+    let nearest = |tufts: &mut Vec<(f32, Tuft)>, most: usize| {
+        if tufts.len() > most {
+            tufts.select_nth_unstable_by(most, |a, b| a.0.total_cmp(&b.0));
+            tufts.truncate(most);
         }
-    }
-    if tufts.len() > max_tufts {
-        tufts.select_nth_unstable_by(max_tufts, |a, b| a.0.total_cmp(&b.0));
-        tufts.truncate(max_tufts);
-    }
-    let heads = flower_heads();
-    for (_, point, root, rotation, color, wide, tall, angle, bloom) in tufts {
-        for (position, shade) in &blades {
-            let part = *position * Vec3::new(wide, tall, wide);
-            positions.push((root + rotation * part).to_array());
-            colors.push((color * *shade).extend(wide).to_array());
-            anchors.push(point.to_array());
-            wind.push([position.y, angle]);
-        }
-        let Some(petals) = bloom else { continue };
-        for (position, part) in &heads {
-            // The flowers keep their size, whatever the grass round them does.
-            let at = *position * Vec3::new(wide, 0.55 + tall * 0.45, wide);
-            positions.push((root + rotation * at).to_array());
-            let shade = match part {
-                Head::Stem => color * 0.7,
-                Head::Heart => Vec3::new(0.76, 0.48, 0.05),
-                Head::Petal(light) => petals * *light,
-            };
-            colors.push(shade.extend(wide).to_array());
-            anchors.push(point.to_array());
-            wind.push([position.y, angle]);
-        }
-    }
-    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, anchors)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, wind)
+    };
+    nearest(&mut tufts, most);
+    let room = most.next_multiple_of(TUFTS);
+    let mut list: Vec<Tuft> = tufts.iter().map(|(_, tuft)| *tuft).collect();
+    let blades = list.len();
+    list.resize(room, Tuft::default());
+    tufts.retain(|(_, tuft)| tuft[2][3] > 0.0);
+    nearest(&mut tufts, FLOWERS);
+    list.extend(tufts.iter().map(|(_, tuft)| *tuft));
+    let flowers = list.len() - room;
+    list.resize(room + FLOWERS, Tuft::default());
+    (list, blades, flowers)
+}
+
+/// `TUFTS` times the same corners. Each has the number of its tuft, and in its colour's last part what the colour is of:
+/// 0 the grass, 1 itself, 2 the petals.
+fn tuft_mesh(corners: &[(Vec3, Vec4)]) -> Mesh {
+    let count = corners.len() * TUFTS;
+    let all = || (0..TUFTS).flat_map(|tuft| corners.iter().map(move |corner| (tuft, corner)));
+    let positions: Vec<[f32; 3]> = all().map(|(_, corner)| corner.0.to_array()).collect();
+    let colors: Vec<[f32; 4]> = all().map(|(_, corner)| corner.1.to_array()).collect();
+    let numbers: Vec<[f32; 2]> = all().map(|(tuft, _)| [tuft as f32, 0.0]).collect();
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; count])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, numbers)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0_f32; 2]; count])
+}
+
+/// Colours of three parts in one number that a fraction holds exactly; never nought.
+fn packed(colour: Vec3) -> f32 {
+    let part = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round().max(1.0);
+    part(colour.x) + part(colour.y) * 256.0 + part(colour.z) * 65_536.0
 }
 
 /// The straw that dry meadow grass leans to.
@@ -519,15 +604,11 @@ const BLOOMS: [Vec3; 6] = [
     Vec3::new(0.62, 0.05, 0.03),
 ];
 
-#[derive(Clone, Copy)]
-enum Head {
-    Stem,
-    Heart,
-    Petal(f32),
-}
-
 /// Three flowers on their stems: shallow cups of six petals round a yellow heart.
-fn flower_heads() -> Vec<(Vec3, Head)> {
+fn flower_heads() -> Vec<(Vec3, Vec4)> {
+    // (what the colour is of: see `tuft_mesh`)
+    let stem = Vec4::new(0.7, 0.7, 0.7, 0.0);
+    let heart = Vec4::new(0.76, 0.48, 0.05, 1.0);
     const PETALS: usize = 6;
     let mut parts = Vec::with_capacity(3 * (3 + PETALS * 3));
     for (turn, away, height, size) in [(0.4, 0.13, 1.02, 0.085), (2.6, 0.24, 0.84, 0.075), (4.5, 0.2, 0.93, 0.07)] {
@@ -535,7 +616,7 @@ fn flower_heads() -> Vec<(Vec3, Head)> {
         let side = out.cross(Vec3::Y);
         let top = out * away + Vec3::Y * height;
         let foot = out * away * 0.4;
-        parts.extend([foot - side * 0.012, foot + side * 0.012, top].map(|at| (at, Head::Stem)));
+        parts.extend([foot - side * 0.012, foot + side * 0.012, top].map(|at| (at, stem)));
         // The cup leans out, so it shows from above and from the side.
         let up = (Vec3::Y + out * 0.55).normalize();
         let across = up.cross(side).normalize();
@@ -544,11 +625,11 @@ fn flower_heads() -> Vec<(Vec3, Head)> {
             top + (side * angle.cos() + across * angle.sin()) * size + up * size * 0.3
         };
         for petal in 0..PETALS {
-            let light = if petal % 2 == 0 { 1.0 } else { 0.84 };
+            let petals = Vec3::splat(if petal % 2 == 0 { 1.0 } else { 0.84 }).extend(2.0);
             parts.extend([
-                (top, Head::Heart),
-                (rim(petal), Head::Petal(light)),
-                (rim(petal + 1), Head::Petal(light)),
+                (top, heart),
+                (rim(petal), petals),
+                (rim(petal + 1), petals),
             ]);
         }
     }
@@ -606,6 +687,7 @@ const TRAIL_EDGE: f32 = TRAIL_SIZE as f32 * TRAIL_STEP;
 pub(crate) struct GrassTrails {
     texture: Handle<Image>,
     grid: Handle<ShaderBuffer>,
+    no_tufts: Handle<ShaderBuffer>,
     origin: Option<Vec2>,
     positions: BTreeMap<Entity, Vec2>,
     update_in: f32,
@@ -620,11 +702,17 @@ impl GrassTrails {
                 opaque_render_method: OpaqueRendererMethod::Forward,
                 ..default()
             },
-            extension: GrassWind {
-                clock: motion.buffer.clone(),
-                trail_grid: self.grid.clone(),
-                trail: self.texture.clone(),
-            },
+            extension: self.wind(motion),
+        }
+    }
+
+    /// For meshes that have all their corners themselves.
+    fn wind(&self, motion: &atmosphere::SceneMotion) -> GrassWind {
+        GrassWind {
+            clock: motion.buffer.clone(),
+            trail_grid: self.grid.clone(),
+            trail: self.texture.clone(),
+            tufts: self.no_tufts.clone(),
         }
     }
 }
@@ -649,6 +737,7 @@ fn prepare_trails(
     commands.insert_resource(GrassTrails {
         texture: images.add(image),
         grid: buffers.add(ShaderBuffer::from(vec![[0.0_f32; 4]])),
+        no_tufts: buffers.add(ShaderBuffer::from(vec![Tuft::default()])),
         origin: None,
         positions: BTreeMap::new(),
         update_in: 0.0,
@@ -737,6 +826,30 @@ fn update_trails(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_of_tufts_keeps_its_length_and_the_nearest() {
+        let tuft = |distance: f32, petals: f32| (distance, [[0.0; 4], [0.0; 4], [distance, 0.0, 1.0, petals]]);
+        let few = vec![tuft(3.0, 0.0), tuft(1.0, packed(BLOOMS[0])), tuft(2.0, 0.0)];
+        let (list, blades, flowers) = tuft_list(few, 300);
+        assert_eq!((list.len(), blades, flowers), (3 * TUFTS + FLOWERS, 3, 1));
+        assert_eq!(list[3 * TUFTS][2][0], 1.0, "the one with flowers comes again, behind the grass");
+        let many = (0..900).rev().map(|at| tuft(at as f32, 0.0)).collect();
+        let (list, blades, flowers) = tuft_list(many, 300);
+        assert_eq!((list.len(), blades, flowers), (3 * TUFTS + FLOWERS, 300, 0));
+        assert!(list[..300].iter().all(|tuft| tuft[2][0] < 300.0));
+        assert_eq!([0, 2, 3].map(|index| seen(index, blades)), [Visibility::Inherited, Visibility::Inherited, Visibility::Hidden]);
+        assert!(include_str!("grass.wesl").contains(&format!("const TUFTS = {TUFTS}u;")));
+    }
+
+    #[test]
+    fn the_colour_of_petals_fits_in_a_number() {
+        for colour in BLOOMS {
+            let number = packed(colour) as u32;
+            let read = Vec3::new((number & 255) as f32, (number >> 8 & 255) as f32, (number >> 16 & 255) as f32) / 255.0;
+            assert!((read - colour).abs().max_element() < 0.0025, "{colour}");
+        }
+    }
 
     #[test]
     fn only_the_squares_where_something_was_built_count_as_changed() {

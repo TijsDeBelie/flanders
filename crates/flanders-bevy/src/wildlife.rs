@@ -1307,6 +1307,11 @@ fn live(
     wildlife.update(dt, &scares, centre, &height);
 }
 
+/// How many animals appear in a frame, and how many of them change between their finer and plainer looks: a whole herd at
+/// once made the game stutter when a village came near.
+const NEW_A_FRAME: usize = 8;
+const CHANGES_A_FRAME: usize = 3;
+
 fn draw(
     mut commands: Commands,
     (prefs, jests): (Res<crate::settings::Prefs>, Res<crate::jests::Jests>),
@@ -1352,7 +1357,8 @@ fn draw(
                 }
             }
         }
-        for i in unseen.into_values() {
+        let all = unseen.len() <= NEW_A_FRAME;
+        for i in unseen.into_values().take(NEW_A_FRAME) {
             let a = &wildlife.animals[i];
             let spec = &SPECIES[a.species];
             commands
@@ -1384,10 +1390,11 @@ fn draw(
                     }
                 });
         }
-        wildlife.spawned = Some(wildlife.generation);
+        wildlife.spawned = all.then_some(wildlife.generation);
         wildlife.googly = googly;
     }
     let centre = orbit.centre().xz();
+    let mut changes = CHANGES_A_FRAME;
     for (entity, mut body, mut transform, mut visibility, children) in &mut bodies {
         let Some(a) = wildlife.animals.get(body.0) else {
             continue;
@@ -1475,7 +1482,7 @@ fn draw(
         let margin = if body.2.is_some() { 7.0 } else { 0.0 };
         let skinned_range = if tier == Quality::Medium { 48.0 } else { 105.0 };
         // Googly eyes are part of the browser's animals, so those stand in for the finer ones.
-        let wanted = if tier != Quality::Low && !googly && distance < skinned_range + margin {
+        let mut wanted = if tier != Quality::Low && !googly && distance < skinned_range + margin {
             let level = if distance < 19.0 || tier != Quality::Medium && distance < 29.0 {
                 0
             } else if distance < 40.0 || tier != Quality::Medium && distance < 75.0 {
@@ -1489,7 +1496,13 @@ fn draw(
         } else {
             None
         };
-        if body.2.as_ref().map(|actor| actor.level) != wanted.as_ref().map(|(_, _, level)| *level) {
+        let has = body.2.as_ref().map(|actor| actor.level);
+        if has != wanted.as_ref().map(|(_, _, level)| *level) && changes == 0 {
+            // (it keeps the looks it has until its turn)
+            wanted = has.and_then(|level| art.animals.get(native.0).map(|model| (model, native.1, level)));
+        }
+        if has != wanted.as_ref().map(|(_, _, level)| *level) {
+            changes = changes.saturating_sub(1);
             if let Some(actor) = body.2.take() {
                 commands.entity(actor.root).despawn();
             }
