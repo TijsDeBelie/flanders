@@ -11,6 +11,7 @@ function modelManifest(bytes) {
 export function checkModelLibrary(bytes) {
   const manifest = modelManifest(bytes);
   const scenes = new Set((manifest.scenes ?? []).map(scene => scene.name));
+  if (!scenes.has('extra-0-1-1')) throw new Error('The export is missing the extras of the buildings');
   if (!scenes.has('building-0-0-0-0-0') || ![0, 1].every(side =>
     Array.from({ length: 8 }, (_, kind) => scenes.has(`unit-${side}-${kind}`)).every(Boolean))) {
     throw new Error('The export is missing building or army templates');
@@ -28,7 +29,9 @@ export function checkNativeBuildings(bytes) {
   const manifest = modelManifest(bytes);
   const kinds = new Set();
   const scenes = new Set((manifest.scenes ?? []).map(scene => scene.name));
+  if (!scenes.has('extra-0-1-1-kit-0')) throw new Error('The native kit is missing the extras of the buildings');
   for (const name of scenes) {
+    if (/^extra-.*-kit-0$/.test(name) && !scenes.has(`${name.slice(0, -1)}1`)) throw new Error(`The native kit is missing a reduced model for ${name}`);
     const base = /^building-(\d+)-\d+-0-0-0-kit-0$/.exec(name);
     if (!base) continue;
     if (!scenes.has(`${name.slice(0, -1)}1`)) throw new Error(`The native kit is missing a reduced model for ${name}`);

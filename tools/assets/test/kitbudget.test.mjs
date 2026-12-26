@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sceneTriangles, violations, judge, LEVEL0_MAX, LEVEL1_MAX, FAR_MAX } from '../bevy-kit-budget.mjs';
+import { sceneTriangles, violations, judge, LEVEL0_MAX, LEVEL1_MAX, FAR_MAX, EXTRA_MAX } from '../bevy-kit-budget.mjs';
 
 /** A glTF with one mesh per scene, each with the given triangle count. */
 function gltf(scenes) {
@@ -43,6 +43,15 @@ test('each level is held to its own limit', () => {
     'building-1-0-0-0-0-kit-far': FAR_MAX + 1,
   })));
   assert.equal(found.length, 3);
+});
+
+test('an extra has a limit of its own at each level', () => {
+  const found = violations(sceneTriangles(gltf({
+    'extra-0-1-1-kit-0': EXTRA_MAX[0],
+    'extra-0-1-1-kit-1': EXTRA_MAX[1] + 1,
+    'extra-3-1-0+2-kit-0': EXTRA_MAX[0] + 1,
+  })));
+  assert.deepEqual(found.map(v => v.scene), ['extra-0-1-1-kit-1', 'extra-3-1-0+2-kit-0']);
 });
 
 test('a middle level that barely reduces its near level is over budget', () => {

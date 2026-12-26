@@ -39,6 +39,7 @@ impl Plugin for ScenePlugin {
                     walls::update,
                     sync_live_buildings,
                     update_building_detail,
+                    make_way,
                     sync_connected_structures,
                     roads::update_roads,
                 )
@@ -119,6 +120,8 @@ struct BuildingArt {
 
 #[derive(Component)]
 struct BuildingDetail {
+    /// Where the building is. (What was bought for it hangs from it, so its own place tells nothing.)
+    at: Vec3,
     full: Handle<WorldAsset>,
     reduced: Handle<WorldAsset>,
     native: Option<NativeBuildingArt>,
@@ -128,6 +131,14 @@ struct BuildingDetail {
 struct NativeBuildingArt {
     dense: Handle<WorldAsset>,
     medium: Handle<WorldAsset>,
+}
+
+impl NativeBuildingArt {
+    /// Both levels of one model.
+    fn named(models: &Gltf, name: &str) -> Option<Self> {
+        let level = |level: u8| models.named_scenes.get(format!("{name}-kit-{level}").as_str()).cloned();
+        Some(Self { dense: level(0)?, medium: level(1)? })
+    }
 }
 
 impl BuildingDetail {
@@ -175,7 +186,7 @@ fn update_building_detail(
     options: Res<crate::renderer_options::RendererOptions>,
     quality: Res<Quality>,
     camera: Single<&Transform, With<Camera3d>>,
-    mut models: Query<(&Transform, &BuildingDetail, &mut WorldAssetRoot), Without<Camera3d>>,
+    mut models: Query<(&BuildingDetail, &mut WorldAssetRoot)>,
     refined: Query<(), Changed<BuildingDetail>>,
     mut previous: Local<Option<Vec3>>,
 ) {
@@ -187,8 +198,8 @@ fn update_building_detail(
         return;
     }
     *previous = Some(camera.translation);
-    for (transform, detail, mut root) in &mut models {
-        let distance = transform.translation.distance_squared(camera.translation);
+    for (detail, mut root) in &mut models {
+        let distance = detail.at.distance_squared(camera.translation);
         let next = detail.select(
             options.resolve(
                 *quality,
@@ -204,6 +215,33 @@ fn update_building_detail(
         }
     }
 }
+
+/// The extras a building shows, by option bit.
+#[derive(Component)]
+struct Extras(u32);
+
+/// Hides the parts of a building that an extra takes the place of, such as the roof of a tower under its spire: the
+/// models have them as `native-until:BIT`.
+fn make_way(
+    mut commands: Commands,
+    named: Query<(Entity, &Name), Added<Name>>,
+    parents: Query<&ChildOf>,
+    buildings: Query<&Extras>,
+) {
+    for (entity, name) in &named {
+        let Some(bit) = name.as_str().strip_prefix("native-until:").and_then(|bit| bit.parse::<u8>().ok()) else {
+            continue;
+        };
+        let shown = parents.iter_ancestors(entity).find_map(|parent| buildings.get(parent).ok());
+        if shown.is_some_and(|extras| extras.0 & (1 << bit) != 0) {
+            commands.entity(entity).insert(Visibility::Hidden);
+        }
+    }
+}
+
+/// The extra that looks different beside another one, by kind and option bit: the banner of a tower with a spire. Such
+/// a look is a model of its own (tools/assets/src/render/extras.ts `DEPENDS`).
+const BESIDE: (u8, u8, u8) = (3, 0, 2);
 
 impl BuildingArt {
     fn from_world(
@@ -309,22 +347,60 @@ impl BuildingArt {
     fn select_native(&self, models: &Gltf) -> Option<NativeBuildingArt> {
         let damage = u8::from(self.damaged);
         let style = if self.joined { "-wall" } else { "" };
-        for variant in [self.variant, 0] {
-            let name = format!(
-                "building-{}-{}-{}-{variant}-{damage}{style}-kit",
-                self.kind, self.tier, self.options
-            );
-            if let (Some(dense), Some(medium)) = (
-                models.named_scenes.get(format!("{name}-0").as_str()),
-                models.named_scenes.get(format!("{name}-1").as_str()),
-            ) {
-                return Some(NativeBuildingArt {
-                    dense: dense.clone(),
-                    medium: medium.clone(),
-                });
-            }
+        // (the building is whole in the models: its material shows the damage)
+        [(self.options, damage), (self.options, 0), (0, damage), (0, 0)]
+            .into_iter()
+            .flat_map(|(options, damage)| [(options, damage, self.variant), (options, damage, 0)])
+            .find_map(|(options, damage, variant)| {
+                NativeBuildingArt::named(
+                    models,
+                    &format!("building-{}-{}-{options}-{variant}-{damage}{style}", self.kind, self.tier),
+                )
+            })
+    }
+
+    /// What was bought for the building and has a model of its own, by option bit: it hangs on the plain building. (An
+    /// older asset pack has none, but whole buildings for a few choices.)
+    fn extras(&self, libraries: BuildingLibraries) -> Vec<(u8, Handle<WorldAsset>, BuildingDetail)> {
+        self.extra_names()
+            .filter_map(|(bit, names)| {
+                names.into_iter().find_map(|name| {
+                    let scene = |name: &str| libraries.browser.and_then(|models| models.named_scenes.get(name)).cloned();
+                    let native = libraries.native.and_then(|models| NativeBuildingArt::named(models, &name));
+                    let full = scene(&name).or_else(|| native.as_ref().map(|kit| kit.medium.clone()))?;
+                    let reduced = scene(&format!("{name}-lod")).unwrap_or_else(|| full.clone());
+                    Some((bit, full.clone(), self.detail(full, reduced, native)))
+                })
+            })
+            .collect()
+    }
+
+    /// The models of what was bought, by option bit: the first of each that there is.
+    fn extra_names(&self) -> impl Iterator<Item = (u8, Vec<String>)> {
+        let (kind, options) = (self.kind, self.options);
+        let bought = move |bit: u8| options & (1 << bit) != 0;
+        let of = format!("extra-{kind}-{}", self.tier);
+        (0..8).filter(move |bit| bought(*bit)).map(move |bit| {
+            let (whose, which, other) = BESIDE;
+            let alone = format!("{of}-{bit}");
+            let beside = ((kind, bit) == (whose, which) && bought(other)).then(|| format!("{alone}+{other}"));
+            (bit, beside.into_iter().chain([alone]).collect())
+        })
+    }
+
+    fn detail(
+        &self,
+        full: Handle<WorldAsset>,
+        reduced: Handle<WorldAsset>,
+        native: Option<NativeBuildingArt>,
+    ) -> BuildingDetail {
+        BuildingDetail {
+            at: self.position,
+            full,
+            reduced,
+            native,
+            switch_distance: (160.0 + footprint_of(self.kind, self.tier) * 5.0).min(310.0),
         }
-        None
     }
 
     /// Whether the building shows a model at all: a site is a scaffold, a ruin a heap.
@@ -344,12 +420,8 @@ impl BuildingArt {
             .browser
             .and_then(|models| self.select(models))
             .or_else(|| native.as_ref().map(|kit| (kit.medium.clone(), None)))?;
-        let detail = (reduced.is_some() || native.is_some()).then(|| BuildingDetail {
-            reduced: reduced.unwrap_or_else(|| full.clone()),
-            full: full.clone(),
-            native,
-            switch_distance: (160.0 + footprint_of(self.kind, self.tier) * 5.0).min(310.0),
-        });
+        let detail = (reduced.is_some() || native.is_some())
+            .then(|| self.detail(full.clone(), reduced.unwrap_or_else(|| full.clone()), native));
         Some((full, detail))
     }
 
@@ -419,6 +491,16 @@ impl BuildingArt {
             building.with_children(build_parts);
             if let Some(detail) = detail {
                 building.insert(detail);
+            }
+            let extras = self.extras(libraries);
+            if !extras.is_empty() {
+                building.insert(Extras(extras.iter().fold(0, |all, (bit, ..)| all | 1 << bit)));
+                building.with_children(|parts| {
+                    for (_, model, detail) in extras {
+                        // (with a shell of its own, so that its lighter shapes are made without the building's)
+                        parts.spawn((WorldAssetRoot(model), shell, Transform::default(), detail));
+                    }
+                });
             }
             return building.id();
         }
@@ -500,7 +582,8 @@ impl BuildingViews {
                 building.charred |= before.charred && building.damage_stage > 0;
             }
             let entity = match old {
-                Some((before, entity)) if before == building => {
+                // (what hangs on a building is hung again when its detailed models are there)
+                Some((before, entity)) if before == building && !(refine && building.options != 0) => {
                     if refine
                         && building.stands()
                         && let Some((_, Some(detail))) = building.models(libraries)
@@ -1611,8 +1694,42 @@ mod tests {
     }
 
     #[test]
+    fn what_was_bought_has_a_model_each() {
+        let world = World::new(1337, 0, 0);
+        let flat = world.buildings_flat();
+        let mut hall = BuildingArt::from_world(&world, &flat, Vec2::ZERO, None).swap_remove(0);
+        let names = |art: &BuildingArt| art.extra_names().collect::<Vec<_>>();
+        assert_eq!((hall.options, names(&hall)), (0, vec![]));
+        (hall.kind, hall.tier, hall.options) = (0, 1, 0b1001);
+        assert_eq!(names(&hall), [(0, vec!["extra-0-1-0".into()]), (3, vec!["extra-0-1-3".into()])]);
+        // A tower's banner flies from the tip of its spire, where a pack has that look.
+        (hall.kind, hall.options) = (3, 0b101);
+        let banner = vec!["extra-3-1-0+2".into(), "extra-3-1-0".into()];
+        assert_eq!(names(&hall), [(0, banner), (2, vec!["extra-3-1-2".into()])]);
+        hall.options = 1;
+        assert_eq!(names(&hall), [(0, vec!["extra-3-1-0".into()])]);
+    }
+
+    #[test]
+    fn an_extra_hides_only_what_it_takes_the_place_of() {
+        let mut app = App::new();
+        app.add_systems(Update, make_way);
+        let mut tower = |extras: u32| {
+            let root = app.world_mut().spawn(Extras(extras)).id();
+            let model = app.world_mut().spawn(ChildOf(root)).id();
+            let part = |name: &'static str| (Name::new(name), ChildOf(model), Visibility::Inherited);
+            let [roof, door] = ["native-until:2", "native-door-hinge"].map(|name| app.world_mut().spawn(part(name)).id());
+            app.update();
+            [roof, door].map(|part| *app.world().get::<Visibility>(part).unwrap() == Visibility::Hidden)
+        };
+        assert_eq!(tower(0b100), [true, false]);
+        assert_eq!(tower(0b011), [false, false]);
+    }
+
+    #[test]
     fn building_detail_stays_stable_near_the_switch_distance() {
         let detail = BuildingDetail {
+            at: Vec3::ZERO,
             full: Handle::default(),
             reduced: Handle::default(),
             native: None,
@@ -1630,6 +1747,7 @@ mod tests {
         let handle = |_| assets.reserve_handle();
         let (full, reduced, dense, medium) = (handle(1), handle(2), handle(3), handle(4));
         let mut detail = BuildingDetail {
+            at: Vec3::ZERO,
             full: full.clone(),
             reduced: reduced.clone(),
             native: Some(NativeBuildingArt {
