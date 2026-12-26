@@ -1,73 +1,78 @@
-# PVE mode: two computer-run villages
+# The computer lords
 
-A PVE game is a normal world with your village and **two AI villages** on other sites. The AI villages are real `World`s: same rules, same stock, population, food, housing,
-territory and building costs as yours. The AI has **no economy of its own**: it can only do what a player can do, by calling the same public `World` methods a signed command
-would call (`place`, `upgrade`, `train`, `garrison_set`, `journey_start`, `caravan_send`, `det_form`, `det_march`, `det_send`, …). If a call is refused (cannot afford, no room,
-no barracks) the AI simply waits.
+In a game of one player the other villages belong to **computer lords**. Their villages are real `World`s: the same rules, stores, people, food, land and prices as yours. A lord can only do what a
+player can do, by calling the same `World` methods (`place`, `upgrade`, `train`, `garrison_set`, `journey_start`, `caravan_send`, `det_form`, `det_march`, …). When a call is refused (too dear, no
+room, no barracks) the lord does something else or waits. What sets some lords above others are the **gifts** of their city, listed below.
 
 ## Where the code lives
 
-* `crates/game-core/src/ai.rs`: the `Ai` controller (a wasm class, kept **outside** `World` so snapshots, `state_hash` and `rules_fingerprint` do not change).
-  `Ai::new(seed, layout)`, `Ai::step(&mut World, tick)`; `Ai::layout_count()`; `Ai::snapshot()/restore()`.
-  * `layouts`: 10 demo layouts (ring, grid, cross, crescent, riverside line, citadel, farmstead, walled square, spiral, twin hamlets). A layout is an **ordered wish list** of plots
-    `(kind, dx, dy)` relative to the hall, grouped by role (housing, food, wood, stone, industry, civic, defence).
-  * Build planner: every `PLAN_EVERY` ticks it looks at the village's real numbers (housing vs population, food reserve, stocks, jobs vs hands, day count) and picks **which role is
-    most needed**, then takes the next unbuilt plot of that role in the layout, trying nearby spots when the exact one is blocked (and falling back to a ring scan for buildings that
-    need a deposit or forest). One building at a time, and only if `can_place` says 0 (so territory, slope, water, obstruction and cost all apply). Upgrades follow once the
-    basic set stands. This is what makes the village grow "slowly, by itself, from the start stock".
-  * Military: once there is a barracks and the economy is stable the AI trains a mix by tier, researches upgrades, garrisons its towers and, when its army is big enough relative to
-    what it knows of the target, **forms an army and marches** (`det_form`/`det_march`). When the army has arrived it asks the page to start the raid (see below). Raid timing,
-    size and the choice of target all come from the AI's own seeded stream.
-  * Diplomacy: envoys (20 coins, as for a player) every few days, then a trade-pact offer once relations allow, and caravans of surplus goods to a friend. Hostile personality
-    (seeded) skips diplomacy and raids early.
-* `web/src/pve.ts`: the glue. It owns the two AI `Village`s (as non-online rivals flagged `ai`), steps their worlds with the player's world (one `step()` per tick, followed by
-  `Ai::step`), and carries out the things that cross villages the way the multiplayer code does it:
-  * AI raid on the player: the same path as a human attacker's `sendatk`: `lv.world.start_raid_equipped` + a committed `raid` command, so the player's defence code is unchanged.
-  * The player's attack on an AI village: the existing `attackAway` path (AI villages are never "online"), except that an AI village is stepped continuously, so it fights back with
-    whatever it has trained, garrisoned and walled.
-  * Envoys, treaty offers and caravans from the AI arrive at the player through the existing `onTrade` handlers; the player's own envoys and caravans to the AI are answered by the AI
-    (accepts when `treaty_acceptable`, pays for goods).
-* The start screen has "Single player" (PVE: no network, only the computer villages) and "Multiplayer" (the shared world, with the computer villages added locally too); Single player starts a game with world name chosen as usual, with the two AI villages seeded from the world name.
+| File | What it does |
+| --- | --- |
+| `crates/game-core/src/ai.rs` | `Ai`: the lord. Kept outside `World`, so snapshots, `state_hash` and the rules' revision do not change with it. |
+| `crates/game-core/src/ai/focus.rs` | What a lord does with a turn. |
+| `crates/game-core/src/cities.rs` | The twenty cities: plan, walls, grade and gifts. |
+| `crates/flanders-bevy/src/campaign.rs` | The lords round the player: worlds, treaties, raids, ruins, saving. |
+| `crates/flanders-bevy/src/campaign/arrivals.rs` | Lords who come later, who may march, and which village plays its tick in which frame. |
+| `crates/flanders-bevy/src/campaign/turns.rs` | A village's tick on another thread. |
+| `crates/game-core/src/league.rs`, `arena.rs`, `tuning.rs`, `examples/balance.rs` | The balancing tool, see [BALANCE.md](BALANCE.md). Not in the game. |
 
-## Determinism and desync checks
+## A turn: one focus, one deed
 
-* Everything the AI decides is a pure function of `(world seed, AI seed, its own `World` state, a few numbers the page tells it about the target)`; the only randomness is the
-  AI's own PCG stream (`Rng` in `ai.rs`, seeded from the world seed, the AI's index and its layout). No `HashMap` iteration, no wall clock, no `Math.random`.
-* AI villages are **local only**: nothing of them is signed or broadcast, they are never part of `room` hello/hash messages, and `state_hash` of the player's village is unaffected
-  (the AI never writes into the player's world except through the same `raid`/`goods`/`treaty` commands a remote human would, which are committed to the player's own log as usual).
-  So `docs/DESYNC.md`'s replica checks do not see them, and replaying the player's log in another client reproduces the player's village exactly.
-* PVE games run alone (no `Room` peers are expected); `AI villages` are rebuilt from `(seed, tick)` is **not** claimed: the AI's reaction depends on the player. Persistence is by
-  `World::snapshot` + `Ai::snapshot`, kept next to the player's save.
-* Tests (`cargo test -p game-core ai_tests`): all 10 layouts build up and differ from one another; the AI never has negative stock, never houses more people than its
-  housing plus a small margin and never builds outside its land; the same seed gives the same state hash after N days and a different seed another; a snapshot of the world
-  and of the `Ai` restored mid-game continues identically; most seeds raise a barracks, an army and towers within 25 days even though bandits raid them like anyone's; and an
-  AI given a target sends an army to its border (`REQ_RAID`). `web/tests/pve.test.mjs` covers the page's choices (layouts, sites, keys, request decoding).
+Every `PLAN_EVERY` (10) ticks a lord has a turn, 24 a day. Some things go on by themselves first: hands to their work, archers to the towers, letters, the king's demands. Then:
 
-## How it plays (what the numbers are)
+1. `Ai::needs` says from the village itself how pressing each focus is, from 0 to about 100.
+2. A focus that has waited gains 3 points a turn, 45 at most, so nobody forgets the walls for the fields.
+3. The most pressing focus gets the turn. `Ai::choices` lists what serves it, the most useful first, and the first that can be done is done. When nothing on the list can, the next focus has the turn.
 
-* Growth is paced by the calendar, not by a handicap: the AI only builds houses while `housing < 20 + 5·day + day²/10` and the stores can feed its people, one building every
-  45–105 ticks (about 2–5 a day). Everything else (farms, woodcutters, sawmills, a barracks from day 2, towers from day 3, a market that lets it buy stone and tools, upgrades) is
-  chosen from its real stocks, population and jobs. A village that is sacked by bandits (or by you) rebuilds from what is left.
-* It raids on its own timetable: first after day 10 / 16 / 26 for a warlike / balanced / peaceful ruler (seeded), only against a target its army can beat (what it can see of
-  your soldiers and towers), sooner when you attacked it (`relation < -30`). A quarter of its soldiers stay home.
-* Marching and fighting use the real machinery. The AI forms a field army in its own world and marches it along the invisible road (`link_village`, laid at setup in both
-  directions) to just outside your border; when it arrives the page starts the raid in *your* world exactly as for a human attacker (`defendAgainst`: a `raid` command in your
-  own signed log), and when the battle report comes the survivors and loot go home (`Ai::returned`). If you are away or the village cannot be attacked the army is turned back
-  (`Ai::refused`).
-* Diplomacy: it sends envoys every few days (unless it is hostile) and offers a trade pact once its own relation allows it, at most one offer in ten days. As in multiplayer, the
-  receiver decides: you accept when `treaty_acceptable`, which depends on *your* relations (send envoys to the computer to warm them; the computer answers your offers by the same
-  rule from its side). With a pact it sends surplus grain or stone as caravans, which you pay for like any partner's goods.
+| Focus | Becomes pressing by | Can choose from |
+| --- | --- | --- |
+| Resources | little food, few goods, something missing in the village | raise a farm, house, workshop…; improve one; buy; haystacks; a study |
+| Defence | a damaged hall or buildings, gaps in the wall, few towers, a raid on its way | mend; lay walls; make them higher; towers and keep; galleries, spikes and engines; a study |
+| Soldiers | fewer men than the city should have, no barracks | barracks; call men to arms; improve the barracks; a study |
+| Offence | an army that can win, a warlike lord | raid; siege engines; explore the wild places |
 
-## Saving
+The neighbours page shows what a lord is busy with.
 
-A PVE game has its own save slot (`...:pve`) with your village's signed history as usual. The computer villages are not part of that history: on loading they are made again
-from the world name (same layouts, same sites) and **grown up to your tick** before the game starts (a few seconds for a month of game time). Their exact state therefore may differ
-from the session before the reload (they did not see your attacks); that is deliberate for this first version (see below).
+## Cities
 
-## Not in this first version
+How well a city is defended is its **grade**: *open* (no walls, a handful of men), *watched* (towers and a guard), *strong* (walls or a palisade) and *stronghold* (thick walls, many men).
 
-* Computer villages are not saved themselves (`World::snapshot` + `Ai::snapshot` exist and round-trip in tests; storing them next to your save is the obvious next step).
-* The AI keeps no memory of who raided whom beyond the world's `relations`, does not scout, and raids only you (not the other computer village).
+| Gift | What it does |
+| --- | --- |
+| Builders | building sites and improvements go twice as fast |
+| Masons | walls sooner in stone, engines on the towers |
+| Drill | more soldiers, many of them veterans in good armour |
+| Granaries | bread for every winter |
+| Merchants | gold from trade |
 
-* The AI does not use sieges beyond what its barracks tier allows, and has no naval or tunnel tactics.
-* AI villages do not move sites and are not shown in the multiplayer peer list as people.
+Open: Crescent (builders), Riverside street, Farmstead (granaries), Twin hamlets, Scattered farms (granaries), Woodland clearing, Market town (merchants), Abbey lands (granaries, merchants).
+Watched: Ring town, Grid town (builders), Crossroads (merchants), Spiral (granaries), Village green (builders), Smiths' town (drill).
+Strong: Walled square (granaries), Palisade fort (drill, builders), Border keep (drill).
+Stronghold: Citadel (masons, granaries), Bastion town (masons, builders), Castle town (masons, drill).
+
+A save counts the plots of a plan, so the lists of plans 0 to 9 must stay as they are. New plans go at the end.
+
+## Who comes when
+
+* A game starts with two lords: one open city and one watched. The names of the world and the player decide which.
+* Every five to ten days (random, but the same for the same game) another lord settles, until there are eight. The grades take turns: open, watched, strong, open, stronghold, watched, open.
+* Whoever comes late has some days behind them: half of the player's days for an open city up to four fifths for a stronghold, 40 days at most. Such a village grows on a thread of its own and joins when
+  it is done. A save made in the meantime does not have it; it grows again after loading.
+* A village whose hall is lost and whose people leave falls. The ruin stands for four days, then another lord comes on another site.
+* In a room with other players, computer lords come only by invitation (`together/computers.rs`).
+
+## Raids on the player
+
+* A lord first raids after day 10, 16 or 26 (warlike, balanced, peaceful), a strong city never before day 18, sooner after an attack on them. A quarter of the men stay home, and no more go than it takes.
+* One lord a day has the chance to march, and after a raid there is quiet for four days.
+* The army marches in the lord's own world to the border of the player, and then `start_raid_equipped` begins the fight in the player's world. The survivors go home with the loot (`Ai::returned`), or
+  the army turns round when it cannot attack (`Ai::refused`).
+
+## Saving and determinism
+
+* Everything a lord decides follows from the seed, their number, their own `World` and what they see of the player. The only chance is the lord's own `Rng`.
+* The lords are saved beside the player's village (`<save>.rivals`, format `FLRIVAL5`; 3 and 4 are still read). Without that file they are made again and grown to the player's day.
+* Each village plays every tick, but not all in the same frame. A tick in which something was built can take a tenth of a second, so each is played on another thread by a copy of the village, which then
+  takes the place of the old one (`campaign/turns.rs`). `Campaign::breathe` starts one turn a frame and takes over one a frame. `Campaign::catch_up` finishes them before the next tick and before a save.
+* When a building is finished, the paths to all neighbours are worked out again. For a big village that is close to a second of work, so it is done ahead on another thread as well
+  (`crates/game-core/src/ahead.rs`). The village uses the answer only when nothing has changed in between; otherwise it works it out itself, with the same result.

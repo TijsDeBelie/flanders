@@ -92,7 +92,12 @@ pub fn max_tier(kind: u8) -> u8 { match kind { FENCE | DRAWBRIDGE | MOAT | RIVER
 /// Pieces that reshape the ground instead of standing on it.
 pub fn is_edit(kind: u8) -> bool { matches!(kind, MOAT | RIVER | RAISE | LOWER) }
 
-pub static DEFS: [Def; 53] = [
+#[cfg(not(feature = "tuning"))]
+pub static DEFS: [Def; 53] = DEF_TABLE;
+/// (The balancing tool tries other prices: see tuning.rs. The game never does.)
+#[cfg(feature = "tuning")]
+pub static DEFS: std::sync::LazyLock<[Def; 53]> = std::sync::LazyLock::new(|| { let mut t = DEF_TABLE; for (i, d) in t.iter_mut().enumerate() { if let Some(cost) = crate::tuning::price(false, i) { d.cost = cost; } } t });
+const DEF_TABLE: [Def; 53] = [
     Def { name: "House", cat: 0, r: 3.2, weight: 1, cost: &[(W, 12)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 5, max_slope: 0.35, pad: true, desc: "Homes for your villagers: 5, then 12, 20 and 30 at each better tier." },
     Def { name: "Farm", cat: 1, r: 6.5, weight: 2, cost: &[(W, 25)], jobs: 2, inputs: &[], outputs: &[(GR, 10)], cycle: 8, req: 0, req_arg: 0, housing: 0, max_slope: 0.22, pad: true, desc: "Grows grain to feed the village. Needs flat ground." },
     Def { name: "Wall", cat: 4, r: 2.4, weight: 1, cost: &[(ST, 5)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 2.4, pad: true, desc: "A wall segment. Rotate with R and chain them into a curtain wall." },

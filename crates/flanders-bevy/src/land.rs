@@ -24,6 +24,7 @@ const INNER: i32 = ((GRID - 1) / CELL) as i32;
 pub(crate) struct CoarseTile(pub IVec2);
 
 /// Another village on the map, or the royal city.
+#[derive(Clone)]
 pub(crate) struct Owner {
     pub world: World,
     /// Whether all it touches is its own, whoever is nearer (the royal city).
@@ -33,18 +34,6 @@ pub(crate) struct Owner {
 impl Owner {
     pub(crate) fn centre(&self) -> Vec2 {
         Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32)
-    }
-
-    /// A copy for another thread: a world cannot be shared, but its bytes can.
-    fn bytes(&self) -> (Vec<u8>, bool) {
-        (self.world.snapshot(), self.alone)
-    }
-
-    pub(crate) fn restore((bytes, alone): &(Vec<u8>, bool)) -> Option<Self> {
-        Some(Self {
-            world: game_core::world_restore(bytes)?,
-            alone: *alone,
-        })
     }
 }
 
@@ -148,9 +137,11 @@ fn shaped(kind: u8, tier: u8) -> f32 {
 }
 
 /// Surveys the land of these villages. `lattice` is the corner of the player's ground, `origin`
-/// the player's hall; the cells in `drawn` are done again wherever the villages stand now.
+/// the player's hall. Only the land of the villages that have `changed` is done again, and what is
+/// not in `drawn` yet.
 pub(crate) fn survey(
     owners: &[Owner],
+    changed: &[bool],
     lattice: Vec2,
     origin: Vec2,
     drawn: &[IVec2],
@@ -186,8 +177,20 @@ pub(crate) fn survey(
         .filter(|(key, _)| !inside(*key))
         .collect();
     let fine: HashSet<IVec2> = keys.iter().map(|(key, _)| *key).collect();
+    // (a cell that comes new changes the edge of those beside it; one that nobody touches any more waits until all is done again)
+    let drawn: HashSet<IVec2> = drawn.iter().copied().collect();
+    let new = |key: IVec2| fine.contains(&key) && !drawn.contains(&key);
+    let all = changed.iter().all(|changed| *changed);
+    let keys: Vec<_> = keys
+        .into_iter()
+        .filter(|(key, owners)| {
+            let beside = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y];
+            all || new(*key)
+                || owners.iter().any(|&owner| changed[owner])
+                || beside.into_iter().any(|way| new(*key + way))
+        })
+        .collect();
     let surveyor = Surveyor::new(owners, origin);
-    let copies: Vec<_> = owners.iter().map(Owner::bytes).collect();
     let channels: Vec<Channel> = owners
         .iter()
         .flat_map(|owner| owner.world.channel_surfaces())
@@ -198,10 +201,9 @@ pub(crate) fn survey(
         let jobs: Vec<_> = keys
             .chunks(share)
             .map(|keys| {
-                let (copies, fine, channels) = (&copies, &fine, &channels);
+                // (a world cannot be shared between threads: each has its own copy)
+                let (own, fine, channels) = (owners.to_vec(), &fine, &channels);
                 scope.spawn(move || {
-                    let own: Vec<_> = copies.iter().filter_map(Owner::restore).collect();
-                    assert_eq!(own.len(), copies.len(), "a world's own bytes restore it");
                     let surveyor = Surveyor::new(&own, origin);
                     keys.iter()
                         .map(|(key, owners)| {
@@ -222,6 +224,7 @@ pub(crate) fn survey(
     let adopted = boxes
         .iter()
         .enumerate()
+        .filter(|(index, _)| changed[*index])
         .filter_map(|(index, &(low, high))| surveyor.adopt(index, low, high, lattice))
         .collect();
     let edge = lattice + Vec2::splat((GRID - 1) as f32 * STEP);
@@ -644,7 +647,7 @@ mod tests {
         let player = World::new(SEED, origin.x as i32, origin.y as i32);
         let ground = Ground::new(&player, origin);
         let owner = Owner { world: owner, alone };
-        let land = survey(std::slice::from_ref(&owner), ground.lattice(), origin, &[]);
+        let land = survey(std::slice::from_ref(&owner), &[true], ground.lattice(), origin, &[]);
         (ground, land, owner.world)
     }
 
@@ -679,6 +682,25 @@ mod tests {
                 assert!(at.x >= 300.0 - 0.01, "{at} is the player's");
             }
         }
+    }
+
+    #[test]
+    fn only_the_land_of_who_built_is_surveyed_again() {
+        let at = |x: i32, z: i32| Owner { world: World::new(SEED, x, z), alone: false };
+        let owners = [at(1500, 0), at(-1500, 0)];
+        let ground = Ground::new(&World::new(SEED, 0, 0), Vec2::ZERO);
+        let first = survey(&owners, &[true, true], ground.lattice(), Vec2::ZERO, &[]);
+        let drawn: Vec<IVec2> = first.cells.iter().map(|cell| cell.key).collect();
+        let again = survey(&owners, &[true, false], ground.lattice(), Vec2::ZERO, &drawn);
+        assert!(!again.cells.is_empty() && again.cells.len() < first.cells.len());
+        for cell in &again.cells {
+            let before = first.cells.iter().find(|other| other.key == cell.key).expect("a cell it had");
+            assert_eq!(cell.stamp, before.stamp, "nothing changed at {}", cell.key);
+        }
+        assert_eq!(again.centres, first.centres);
+        // what is not drawn yet comes too, whoever changed
+        let rest = survey(&owners, &[true, false], ground.lattice(), Vec2::ZERO, &[]);
+        assert_eq!(rest.cells.len(), first.cells.len());
     }
 
     #[test]

@@ -30,6 +30,8 @@ const TRACK: usize = 5;
 const SURFACES: usize = 6;
 const ROCK_COLORS: [u32; 4] = [0xa5a29b, 0xb9663a, 0x6d6560, 0x7c7770];
 const WORKED: f32 = 0.72;
+/// No rock, hill or track of a deposit lies farther from its middle than this.
+const REACH: f32 = 30.0;
 type Tile = (i32, i32);
 
 pub(crate) struct DepositPlugin;
@@ -193,19 +195,15 @@ fn refresh(
     let (Some(session), Some(mut views)) = (session, views) else {
         return;
     };
-    let edits = changes.read().fold(None::<(Vec2, Vec2)>, |range, edit| {
-        Some(range.map_or((edit.lower, edit.upper), |(lower, upper)| {
-            (lower.min(edit.lower), upper.max(edit.upper))
-        }))
-    });
+    let edits: Vec<(Vec2, Vec2)> = changes.read().map(|edit| (edit.lower, edit.upper)).collect();
     let revision = session.revision();
-    if views.revision == Some(revision) && edits.is_none() {
+    if views.revision == Some(revision) && edits.is_empty() {
         return;
     }
     views.revision = Some(revision);
     let world = session.world();
     let next = DepositLayout::from_world(world);
-    if next == views.layout && edits.is_none() {
+    if next == views.layout && edits.is_empty() {
         return;
     }
     let ground = scene.ground();
@@ -234,12 +232,14 @@ fn refresh(
         false
     });
     for (&tile, deposits) in &layout.tiles {
-        let changed_height = edits.map_or(terrain_changed, |(lower, upper)| {
-            // Rocks and worked hills can extend into the next tile.
-            let start = Vec2::new(tile.0 as f32, tile.1 as f32) * TILE;
-            let pad = Vec2::splat(24.0);
-            lower.cmple(start + Vec2::splat(TILE) + pad).all() && upper.cmpge(start - pad).all()
-        });
+        // Rocks and worked hills can extend into the next tile.
+        let near = |&(lower, upper): &(Vec2, Vec2)| {
+            deposits.iter().any(|deposit| {
+                let (at, reach) = (deposit.at, Vec2::splat(REACH));
+                lower.cmple(at + reach).all() && upper.cmpge(at - reach).all()
+            })
+        };
+        let changed_height = edits.is_empty() && terrain_changed || edits.iter().any(near);
         if !changed_height && previous.tiles.get(&tile) == Some(deposits) {
             continue;
         }

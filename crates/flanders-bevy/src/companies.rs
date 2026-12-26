@@ -10,6 +10,7 @@
 
 use bevy::{prelude::*, ui::FocusPolicy};
 
+use crate::afloat::Afloat;
 use crate::camera::OnScreen as _;
 use crate::{
     battle_controls::{BattleControls, BattleInput},
@@ -569,12 +570,14 @@ struct BarText;
 #[derive(Component)]
 struct Hint;
 #[derive(Component)]
+#[require(Afloat)]
 struct Plate(usize);
 #[derive(Component)]
 struct PlateText;
 #[derive(Component)]
 struct PlateFill;
 #[derive(Component)]
+#[require(Afloat)]
 struct GoalTag(usize);
 
 pub struct CompaniesPlugin;
@@ -1103,6 +1106,7 @@ fn draw_plates(
         (
             &Plate,
             &mut Node,
+            &mut Afloat,
             &mut CoButton,
             &mut BackgroundColor,
             &mut BorderColor,
@@ -1114,7 +1118,7 @@ fn draw_plates(
     mut fills: Query<(&mut Node, &mut BackgroundColor), (With<PlateFill>, Without<Plate>)>,
     children: Query<&Children>,
     mut goals: Query<
-        (&GoalTag, &mut Node, &mut Text),
+        (&GoalTag, &mut Node, &mut Afloat, &mut Text),
         (Without<Plate>, Without<PlateFill>, Without<PlateText>),
     >,
 ) {
@@ -1150,14 +1154,14 @@ fn draw_plates(
             }
         }
     }
-    for (plate, mut node, mut button, mut background, mut border, kids) in &mut plates {
+    for (plate, mut node, mut place, mut button, mut background, mut border, kids) in &mut plates {
         let Some((c, p)) = shown.get(plate.0) else {
             if node.display != Display::None {
                 node.display = Display::None;
             }
             continue;
         };
-        crate::battle_view::put(&mut node, *p - Vec2::splat(30.0));
+        crate::battle_view::show(&mut node, &mut place, Afloat::corner(*p - Vec2::splat(30.0)));
         *button = CoButton::Company(c.id);
         let mine = c.side == control.side;
         let selected = mine && control.selected.contains(&c.id);
@@ -1210,10 +1214,10 @@ fn draw_plates(
     } else {
         Vec::new()
     };
-    for (tag, mut node, mut text) in &mut goals {
+    for (tag, mut node, mut place, mut text) in &mut goals {
         match labels.get(tag.0) {
             Some((label, p)) => {
-                crate::battle_view::put(&mut node, *p - Vec2::new(50.0, 22.0));
+                crate::battle_view::show(&mut node, &mut place, Afloat::corner(*p - Vec2::new(50.0, 22.0)));
                 if text.0 != *label {
                     text.0 = label.clone();
                 }

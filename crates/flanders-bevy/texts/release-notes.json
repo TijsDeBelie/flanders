@@ -14,7 +14,9 @@
       "Achievements, and a page for the end of a game: the crown, a land at peace, or a fallen village. Some things you have to find yourself.",
       "Medieval words are underlined. Point at one to read what it means, or click it for the dictionary.",
       "Tools for the ground: level it, plant groves, and paint paths and fields, with the price before you click. Walls, fences, moats and rows of houses show themselves before you lay them.",
-      "A drill yard, patrols, archers and crossbowmen at their posts, and trees, benches, lanterns and stalls beside the roads."
+      "A drill yard, patrols, archers and crossbowmen at their posts, and trees, benches, lanterns and stalls beside the roads.",
+      "Computer lords come in twenty kinds of city, from a few farms without walls to a castle with two rings of them. Some build faster, have thicker walls, more and better soldiers, full granaries or much gold.",
+      "Every five to ten days another computer lord settles in the land, up to eight. Who comes later has a village already."
     ],
     "changed": [
       "Messages wait behind a bell instead of covering the picture. The goods at the top stand in groups, tell their names when you point at them, and turn red when one runs out.",
@@ -22,6 +24,7 @@
       "Nights are lighter, and lit windows and lanterns throw their light on the street.",
       "The game runs much smoother: about 60 pictures a second on Medium on a laptop, and far fewer stutters after the start.",
       "Walking through a village is smoother: what stands far off is drawn with less.",
+      "The picture no longer stands still for up to a second each time a building is finished.",
       "People have gowns and tunics that hang from the waist and move with their legs. They walk with their feet on the ground, and hold their tools and weapons as they should.",
       "Deer and other animals go round walls, towers and houses instead of through them.",
       "On High and Ultra, armour, leather and horses have their own colours instead of green and red.",
@@ -29,14 +32,18 @@
       "Computer villages lay in food for the winter, repair what a raid broke, and rebuild when they were nearly lost.",
       "Raids on a village that was brought low are smaller, and part of a beaten militia is wounded instead of dead.",
       "The game keeps itself and its art up to date, and fetches only the files that changed.",
-      "A building spot where nothing can stand shows stripes as well as red."
+      "A building spot where nothing can stand shows stripes as well as red.",
+      "A computer lord decides each turn what matters most: goods, defence, soldiers or attack. The neighbours page tells what they are busy with.",
+      "Only one lord at a time marches on you, and then you have some days of quiet."
     ],
     "fixed": [
       "What you buy for a building shows on it: a second chimney, flower boxes, a woodshed, banners and all the rest. Before, most of it stayed out of sight and the building turned plainer.",
       "Rivers and lakes on High have water again near the camera, and Ultra shows the village instead of a white picture.",
       "Roads in the royal city no longer run through walls and slopes, and guns and hoardings on the walls point outwards.",
       "No command windows open any more when the game checks its files.",
-      "A damaged village from somebody else, or an old message sent again, can no longer disturb your game."
+      "A damaged village from somebody else, or an old message sent again, can no longer disturb your game.",
+      "The game could close by itself when a road or an army looked for a way. That no longer happens.",
+      "Farm animals stay where they are when something is built, instead of jumping to another spot."
     ]
   },
   {

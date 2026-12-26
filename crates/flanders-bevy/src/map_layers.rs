@@ -11,6 +11,7 @@ use bevy::{
 };
 use game_core::radii::{self, FX_FIRE_FULL, FX_FIRE_HALF, FX_SHOOT, FX_YARD_HELP};
 
+use crate::afloat::Afloat;
 use crate::camera::OnScreen as _;
 use crate::{
     camera::Orbit,
@@ -91,6 +92,7 @@ struct WalkingPaths;
 struct VillageBorder;
 /// A deposit's label, and which deposit it stands for now.
 #[derive(Component)]
+#[require(Afloat)]
 struct DepositLabel(usize, Option<u32>);
 
 /// How long the first click on a label waits for the second.
@@ -894,7 +896,7 @@ fn deposit_labels(
     ui_scale: Res<UiScale>,
     orbit: Single<&Orbit>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
-    mut labels: Query<(&mut DepositLabel, &mut Text, &mut Node, &mut Visibility)>,
+    mut labels: Query<(&mut DepositLabel, &mut Text, &mut Afloat, &mut Visibility)>,
 ) {
     let Some(session) = session.filter(|_| layers.deposits) else {
         if layers.is_changed() {
@@ -934,27 +936,20 @@ fn deposit_labels(
             break;
         }
     }
-    for (mut label, mut text, mut node, mut visibility) in &mut labels {
+    for (mut label, mut text, mut place, mut visibility) in &mut labels {
         let Some((at, words, deposit)) = shown.get(label.0) else {
-            *visibility = Visibility::Hidden;
+            visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
         if label.1 != Some(*deposit) {
             label.1 = Some(*deposit);
         }
-        *visibility = Visibility::Inherited;
+        visibility.set_if_neq(Visibility::Inherited);
         if text.0 != *words {
             text.0 = words.clone();
         }
-        // Centred over the spot, standing on it (an estimate of the width keeps it steady).
-        let left = Val::Px(at.x - words.chars().count() as f32 * 3.1 - 7.0);
-        let top = Val::Px(at.y - 22.0);
-        if node.left != left {
-            node.left = left;
-        }
-        if node.top != top {
-            node.top = top;
-        }
+        // Centred over the spot, standing on it.
+        place.set_if_neq(Afloat::over(*at));
     }
 }
 

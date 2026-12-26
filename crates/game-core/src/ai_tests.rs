@@ -196,3 +196,94 @@ fn the_computer_buys_off_raiders_it_cannot_beat() {
     assert!(run(2000));
     assert!(!run(150));
 }
+
+// ---------- the lords' cities and their turns ----------
+
+use crate::ai::focus::{Act, Focus};
+use crate::cities::{self, Grade};
+
+/// A village with everything it needs for now.
+fn settled(layout: u32) -> (World, Ai) {
+    let (mut w, mut ai) = (World::new(1337, 0, 0), Ai::new(1337, 0, layout, 7));
+    while w.tick < 6 * DAY { w.step(); ai.step(&mut w); w.take_events(); }
+    w.stock = [400; N_RES];
+    (w, ai)
+}
+
+fn most_pressing(ai: &Ai, w: &World) -> Focus {
+    let needs = ai.needs(w);
+    crate::ai::FOCUSES.into_iter().max_by_key(|&f| needs[f as usize]).unwrap()
+}
+
+#[test]
+fn a_lord_looks_to_what_is_most_pressing() {
+    let (mut w, ai) = settled(7);
+    for r in [GR, FI, BD, SF] { w.stock[r as usize] = 0; }
+    assert_eq!(most_pressing(&ai, &w), Focus::Resources, "no bread: {:?}", ai.needs(&w));
+    assert!(matches!(ai.choices(&w, Focus::Resources)[0], Act::Raise(FARM) | Act::Buy), "{:?}", ai.choices(&w, Focus::Resources));
+    w.stock[GR as usize] = 4000;
+    w.buildings[0].hp *= 0.4;
+    assert_eq!(most_pressing(&ai, &w), Focus::Defence, "the hall is half down: {:?}", ai.needs(&w));
+    assert_eq!(ai.choices(&w, Focus::Defence)[0], Act::Mend);
+}
+
+#[test]
+fn a_turn_is_one_focus_and_one_deed() {
+    let (mut w, mut ai) = settled(7);
+    let mut had = std::collections::HashSet::new();
+    while w.tick < 14 * DAY {
+        let before = (w.buildings.len(), w.queue.iter().sum::<u32>());
+        w.step();
+        let (stood, called) = (w.buildings.len(), w.queue.iter().sum::<u32>());
+        ai.step(&mut w); w.take_events();
+        let (raised, called) = (w.buildings.len() as i32 - stood as i32, w.queue.iter().sum::<u32>() as i32 - called as i32);
+        assert!(raised <= 4 && (raised <= 0 || called <= 0), "building and calling men in one turn: {raised} {called} after {before:?}");
+        had.extend(ai.focus());
+    }
+    assert!(had.len() >= 3, "it does not do the same thing for ever: {had:?}");
+}
+
+#[test]
+fn what_a_lord_is_busy_with_is_saved_and_older_saves_are_read() {
+    let (w, ai) = settled(3);
+    let new = ai.snapshot();
+    assert_eq!(Ai::restore(&new).unwrap().focus(), ai.focus());
+    assert!(ai.focus().is_some());
+    let old = &new[..bincode::serialized_size(&ai).unwrap() as usize];
+    let read = Ai::restore(old).expect("a lord of an older version");
+    assert_eq!((read.focus(), read.layout()), (None, 3));
+    let (mut a, mut b) = (w.snapshot(), w.snapshot());
+    for (ai, bytes) in [(ai, &mut a), (Ai::restore(&new).unwrap(), &mut b)] {
+        let (mut ai, mut w) = (ai, crate::world_restore(bytes).unwrap());
+        for _ in 0..2 * DAY { w.step(); ai.step(&mut w); }
+        *bytes = w.snapshot();
+    }
+    assert!(a == b, "a saved lord goes on as if nothing happened");
+}
+
+#[test]
+fn there_are_cities_of_every_grade_and_the_strong_ones_are_closed() {
+    for grade in [Grade::Open, Grade::Watched, Grade::Strong, Grade::Stronghold] { assert!(cities::CITIES.iter().filter(|c| c.grade == grade).count() >= 3, "{grade:?}"); }
+    let names: std::collections::HashSet<_> = cities::CITIES.iter().map(|c| c.name).collect();
+    assert_eq!(names.len(), cities::LAYOUTS as usize);
+    for layout in 0..cities::LAYOUTS {
+        let ring = cities::walls(layout); let city = cities::city(layout);
+        assert_eq!(city.grade >= Grade::Strong, !ring.is_empty(), "{}", city.name);
+        for (i, p) in ring.iter().enumerate() {   // nothing planned may stand in the way of what else is planned
+            for q in &ring[i + 1..] { let d = ((q.dx - p.dx) as f32).hypot((q.dy - p.dy) as f32); let least = crate::DEFS[p.kind as usize].r + crate::DEFS[q.kind as usize].r - 0.4; assert!(d >= least, "{}: {},{} and {},{} are {d:.1} apart", city.name, p.dx, p.dy, q.dx, q.dy); }
+        }
+        if ring.is_empty() || ring.iter().any(|p| p.kind == FENCE) { continue; }   // (the palisade has openings for its roads)
+        for p in &ring {
+            let near = ring.iter().filter(|q| (q.dx, q.dy) != (p.dx, p.dy)).filter(|q| ((q.dx - p.dx) as f32).hypot((q.dy - p.dy) as f32) <= cities::joined(WALL, p.kind == TOWER || q.kind == TOWER).1).count();
+            assert!(near >= 2, "{}: the piece at {},{} joins {near} others", city.name, p.dx, p.dy);
+        }
+        assert!(ring.iter().any(|p| p.kind == GATE), "{} has a way in", city.name);
+    }
+}
+
+#[test]
+fn a_stronghold_holds_what_an_open_village_does_not() {
+    let sacked = |layout| crate::league::test_of_strength(1337, layout, &[22], &[60])[0][0].1;
+    let (open, strong) = std::thread::scope(|s| { let a = s.spawn(|| sacked(9)); let b = s.spawn(|| sacked(18)); (a.join().unwrap(), b.join().unwrap()) });
+    assert!(open >= 75 && strong <= 25, "60 men sack {open}% of the time against {strong}%");
+}

@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod achievements;
+mod afloat;
 mod asset_pack;
 mod atmosphere;
 mod audio;
@@ -1007,6 +1008,7 @@ fn run() -> Result<(), String> {
             picture_format::PictureFormatPlugin,
             shadow_turns::ShadowTurnsPlugin,
             idle::IdlePlugin,
+            afloat::AfloatPlugin,
             building_lod::BuildingLodPlugin,
             covered::CoveredPlugin,
             (one_pass::OnePassPlugin, mirror::MirrorPlugin, to_window::ToWindowPlugin, mesh_memory::MeshMemoryPlugin),

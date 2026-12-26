@@ -5,7 +5,7 @@
 //! has its own pace. Hunters shoot the wild game (`villagers.rs`). Only animals near the camera
 //! move and are drawn. Only a look: nothing here is game state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
@@ -632,6 +632,9 @@ enum State {
     Gone,
 }
 
+/// A building that keeps animals: its kind, tier and place, as they are in the building's row.
+type Yard = [u32; 4];
+
 #[derive(Clone)]
 struct Animal {
     species: usize,
@@ -646,6 +649,8 @@ struct Animal {
     seed: f32,
     /// Farm animals: the village whose they are.
     owner: Option<i32>,
+    /// The yard it belongs to, for a farm animal.
+    yard: Yard,
     /// Its own number, which it keeps while the herds round it change.
     id: u32,
     pace: f32,
@@ -697,7 +702,7 @@ pub(crate) struct Wildlife {
     animals: Vec<Animal>,
     wild_ready: bool,
     /// The buildings each village's farm animals were made for.
-    signs: BTreeMap<i32, Vec<i32>>,
+    signs: BTreeMap<i32, BTreeSet<Yard>>,
     /// How many animals there have been, to number them.
     made: u32,
     seed: u32,
@@ -763,6 +768,7 @@ impl Wildlife {
             roam,
             seed: self.random() * 100.0,
             owner,
+            yard: Yard::default(),
             pace: 0.75 + self.random() * 0.55,
             speed: 0.0,
             gait: self.random() * std::f32::consts::TAU,
@@ -863,25 +869,17 @@ impl Wildlife {
         people: &[Vec2],
         ground: &dyn Fn(Vec2) -> Option<f32>,
     ) {
-        let mut sign = Vec::new();
-        for b in buildings.chunks_exact(10) {
-            let (kind, tier) = (b[0] as u8, b[1] as u8);
-            if matches!(kind, PASTURE | PIGSTY | 1) || (kind == 0 && tier <= 1) {
-                sign.extend([
-                    kind as i32,
-                    tier as i32,
-                    b[2].to_bits() as i32,
-                    b[3].to_bits() as i32,
-                ]);
-            }
-        }
+        let keeps = |b: &[f32]| matches!(b[0] as u8, PASTURE | PIGSTY | 1) || (b[0] == 0.0 && b[1] <= 1.0);
+        let yard = |b: &[f32]| [b[0].to_bits(), b[1].to_bits(), b[2].to_bits(), b[3].to_bits()];
+        let sign: BTreeSet<Yard> = buildings.chunks_exact(10).filter(|b| keeps(b)).map(yard).collect();
         if self.signs.get(&owner) == Some(&sign) {
             return;
         }
-        self.signs.insert(owner, sign);
+        // only the yards that came or went: the animals of all others stay where they are
+        let old = self.signs.insert(owner, sign.clone()).unwrap_or_default();
         self.generation += 1;
-        self.animals.retain(|a| a.owner != Some(owner));
-        for b in buildings.chunks_exact(10) {
+        self.animals.retain(|a| a.owner != Some(owner) || sign.contains(&a.yard));
+        for b in buildings.chunks_exact(10).filter(|b| keeps(b) && !old.contains(&yard(b))) {
             let (kind, tier) = (b[0] as u8, b[1] as u8);
             let at = Vec2::new(b[2], b[3]) - origin;
             let add = |me: &mut Self,
@@ -899,6 +897,7 @@ impl Wildlife {
                     };
                     let mut animal = me.make(species, spot, home, roam, Some(owner));
                     animal.y = y;
+                    animal.yard = yard(b);
                     animal.pen = pen;
                     me.animals.push(animal);
                 }
@@ -1664,6 +1663,13 @@ mod tests {
             0,
             "the house is gone, and its hens with it"
         );
+        // another one is built, and the herd in the pasture does not move for it
+        let herd = |life: &Wildlife| -> Vec<(u32, Vec2)> {
+            life.animals.iter().filter(|a| a.species != CHICKEN).map(|a| (a.id, a.at)).collect()
+        };
+        let before = herd(&life);
+        life.sync_domestic(OWN, &buildings, Vec2::ZERO, &[], &|_| Some(1.0));
+        assert_eq!((count(&life, CHICKEN), herd(&life)), (2, before));
     }
 
     #[test]

@@ -17,6 +17,7 @@ use bevy::{
 };
 use game_core::World;
 
+use crate::afloat::Afloat;
 use crate::camera::OnScreen as _;
 use crate::{
     camera::Orbit,
@@ -747,7 +748,7 @@ fn follow(time: Res<crate::simclock::SimClock>, session: Option<NonSend<Session>
                 .strip_prefix('r')
                 .and_then(|k| k.split(':').next()?.parse::<usize>().ok())
                 .and_then(|k| session.rivals().get(k))
-                .map(|r| &r.world)
+                .map(|r| &*r.world)
         }
     };
     let crown_road = |from: &Place| {
@@ -1606,6 +1607,7 @@ fn robbers(paint: &mut Painter, world: &World, origin: Vec2, g: &Ghost, age: f32
 }
 
 #[derive(Component)]
+#[require(Afloat)]
 struct Caption(usize);
 const CAPTIONS: usize = 12;
 
@@ -1802,7 +1804,7 @@ fn captions(
     mut labels: Query<(
         &Caption,
         &mut Text,
-        &mut Node,
+        &mut Afloat,
         &mut Visibility,
         &mut BackgroundColor,
     )>,
@@ -1817,7 +1819,7 @@ fn captions(
             }
         }
     }
-    for (label, mut text, mut node, mut visibility, mut background) in &mut labels {
+    for (label, mut text, mut place, mut visibility, mut background) in &mut labels {
         let Some((at, words, robbed)) = shown.get(label.0) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
@@ -1832,14 +1834,7 @@ fn captions(
             Color::srgba(0.0, 0.0, 0.0, 0.7)
         };
         background.set_if_neq(BackgroundColor(colour));
-        let left = Val::Px(at.x - words.chars().count() as f32 * 2.9 - 8.0);
-        let top = Val::Px(at.y - 20.0);
-        if node.left != left {
-            node.left = left;
-        }
-        if node.top != top {
-            node.top = top;
-        }
+        place.set_if_neq(Afloat::over(*at));
     }
 }
 

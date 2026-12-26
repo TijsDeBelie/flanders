@@ -19,7 +19,7 @@ use game_core::{World, trees_in};
 
 use crate::{
     atmosphere::SceneMotion,
-    grass::Clearance,
+    grass::{Clearance, Cleared},
     scene::{Graphics, ModelLibrary, WorldScene},
     session::Session,
     terrain::Ground,
@@ -226,6 +226,8 @@ struct ForestViews {
     clearance_versions: Option<(u32, u32, u32)>,
     gallery_centre: Option<Vec2>,
     live_clearance: Option<Clearance>,
+    /// The clearings of the other villages that were last drawn (`OtherClearings::version`).
+    others: Option<u32>,
     planted: PlantedView,
     style: Option<(bool, bool, bool)>,
 }
@@ -629,13 +631,22 @@ fn draw_forest(
     let active_versions = session
         .as_ref()
         .map(|session| clearance_versions(session.world()));
-    let clearance_changed = active_versions != views.clearance_versions;
-    if clearance_changed {
+    // Only the tiles where something was cleared are made again: a house more is no reason to look at every tree.
+    let mut cleared = match views.others {
+        Some(version) if version == others.version => Cleared::default(),
+        Some(version) if version + 1 == others.version => others.changed.clone(),
+        _ => Cleared::All,
+    };
+    views.others = Some(others.version);
+    if active_versions != views.clearance_versions {
+        let old = views.live_clearance.take();
         views.live_clearance = session
             .as_ref()
             .filter(|_| active_versions != Some(forest.initial_versions))
             .map(|session| Clearance::for_trees(session.world()));
         views.clearance_versions = active_versions;
+        let first = &forest.initial_clearance;
+        cleared.add(views.live_clearance.as_ref().unwrap_or(first).since(old.as_ref().unwrap_or(first)));
     }
     let views = &mut *views;
     if let Some(session) = session.as_ref() {
@@ -659,10 +670,11 @@ fn draw_forest(
     }
     let at = camera.translation;
     let gallery_centre = gallery.as_ref().map(|view| view.centre.xz());
-    let clearance_changed =
-        clearance_changed || gallery_centre != views.gallery_centre || others.is_changed();
+    if gallery_centre != views.gallery_centre {
+        cleared = Cleared::All;
+    }
     views.gallery_centre = gallery_centre;
-    if !clearance_changed
+    if cleared.none()
         && !quality.is_changed()
         && !options.is_changed()
         && views
@@ -736,7 +748,8 @@ fn draw_forest(
         let thin = graphics.software && at.xz().distance_squared(centre) >= 120.0 * 120.0;
         let existing = views.tiles.get(key);
         let same_level = existing.is_some_and(|view| view.level == (level, thin));
-        if same_level && !clearance_changed {
+        let corner = Vec2::new(x as f32, z as f32) * TILE + forest.origin;
+        if same_level && !cleared.within(corner, corner + Vec2::splat(TILE)) {
             continue;
         }
         let drawn: Vec<_> = trees

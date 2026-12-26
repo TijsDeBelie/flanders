@@ -6,7 +6,11 @@
 use std::{collections::BTreeMap, f32::consts::PI};
 
 use bevy::{
-    camera::visibility::VisibilityRange, math::DVec2, platform::collections::HashMap, prelude::*,
+    camera::visibility::VisibilityRange,
+    math::DVec2,
+    platform::collections::HashMap,
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 use game_core::World;
 
@@ -800,6 +804,8 @@ struct Shown {
     checked: f32,
     seen: Vec<u32>,
     entities: Vec<Entity>,
+    /// It is worked out on another thread: with a big village that takes longer than a frame.
+    making: Option<Task<Furniture>>,
 }
 
 fn furnish(
@@ -815,6 +821,23 @@ fn furnish(
     mut shown: Local<Shown>,
     mut art: ResMut<RoadsideArt>,
 ) {
+    if let Some(made) = shown.making.as_mut().and_then(|making| block_on(poll_once(making))) {
+        shown.making = None;
+        if roadside.trees != made.trees {
+            roadside.trees = made.trees;
+            roadside.planted += 1;
+        }
+        roadside.lanterns = made.lanterns;
+        for entity in shown.entities.drain(..) {
+            commands.entity(entity).despawn();
+        }
+        for mesh in made.meshes {
+            shown.entities.extend(art.show(mesh, &mut commands, &mut meshes));
+        }
+    }
+    if shown.making.is_some() {
+        return;
+    }
     shown.checked -= time.delta_secs();
     let Some(session) = session.filter(|_| shown.checked <= 0.0) else {
         return;
@@ -847,18 +870,8 @@ fn furnish(
         });
         art.0 = Some((things, flames));
     }
-    let made = Furniture::of(world, ground);
-    if roadside.trees != made.trees {
-        roadside.trees = made.trees;
-        roadside.planted += 1;
-    }
-    roadside.lanterns = made.lanterns;
-    for entity in shown.entities.drain(..) {
-        commands.entity(entity).despawn();
-    }
-    for mesh in made.meshes {
-        shown.entities.extend(art.show(mesh, &mut commands, &mut meshes));
-    }
+    let (world, ground) = (world.clone(), ground.sketch());
+    shown.making = Some(AsyncComputeTaskPool::get().spawn(async move { Furniture::of(&world, &ground) }));
 }
 
 fn lantern_glow(night: f32) -> LinearRgba {

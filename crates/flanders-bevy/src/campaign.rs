@@ -1,11 +1,11 @@
 //! The computer-run villages of a solo game (the browser's PVE setup in main.ts and pve.ts):
 //! two neighbours on village sites a good way off, each run by the core's `Ai` with one of
-//! the demo layouts. They grow, answer offers, sell goods and raid the player by the same
-//! rules as the browser game.
+//! its cities. They grow, answer offers, sell goods and raid the player by the rules of the player.
+//! More of them come as the days go by: see `arrivals`.
 //!
 //! A computer lord does not rebuild a hall that burnt down, so its village can fall (ending.rs has the
 //! rule). In the browser the ruin stays for the rest of the game. Here it is empty for a few days, and
-//! then another lord founds a new village on another site, from nothing and on a calendar of its own.
+//! then another lord settles on another site, on a calendar of its own.
 //!
 //! In a room (together.rs) the neighbours are the other players instead: see `players`.
 
@@ -18,10 +18,15 @@ use game_core::{World, ai::Ai, village_sites};
 
 use crate::news::Tone;
 
+mod arrivals;
 mod players;
+mod turns;
 
+pub use arrivals::{MOST_LORDS, focus_words, gift_words, grade_words};
 pub(crate) use players::Lord;
+use turns::Town;
 
+/// The computer villages a game starts with; more come later (campaign/arrivals.rs).
 pub const AI_COUNT: usize = 2;
 const AI_NAMES: [&str; 10] = [
     "Lord Baldric",
@@ -35,6 +40,29 @@ const AI_NAMES: [&str; 10] = [
     "Lord Reynald",
     "Lady Joan",
 ];
+/// The lords after the first ten.
+const MORE_NAMES: [&str; 20] = [
+    "Lord Godric",
+    "Lady Maud",
+    "Sir Lambert",
+    "Dame Beatrix",
+    "Lord Arnulf",
+    "Lady Heloise",
+    "Sir Gervase",
+    "Dame Sibyl",
+    "Lord Thibault",
+    "Lady Avice",
+    "Sir Roland",
+    "Dame Emma",
+    "Lord Eustace",
+    "Lady Isolde",
+    "Sir Walter",
+    "Dame Clemence",
+    "Lord Boudewijn",
+    "Lady Matilda",
+    "Sir Tancred",
+    "Dame Rosamund",
+];
 /// Journey kinds (render/journey.ts `JK`).
 const JK_TRADE: i32 = 0;
 const JK_PEACE: i32 = 1;
@@ -46,8 +74,10 @@ const JK_DEFY: i32 = 7;
 const JK_RECLAIM: i32 = 10;
 const RESOURCES: usize = 17;
 const RIVALS_MAGIC: &[u8; 8] = b"FLRIVAL3";
-/// The same with the villages that fell and came after; only written once there is one.
+/// The same with the villages that fell and came after.
 const RIVALS_MAGIC_FATES: &[u8; 8] = b"FLRIVAL4";
+/// The same with any number of villages, and when the next one comes. The two above are only read.
+const RIVALS_MAGIC_ARRIVALS: &[u8; 8] = b"FLRIVAL5";
 /// How long a fallen village is a ruin before a new one is founded elsewhere.
 const EMPTY: u64 = 4 * game_core::DAY;
 /// A computer village has had its chance by then: it must be more than a handful of people.
@@ -86,7 +116,8 @@ pub fn ai_key(n: usize) -> String {
 }
 
 pub fn ai_name(world: &str, n: usize) -> &'static str {
-    AI_NAMES[((u64::from(hash_string(world)) + n as u64 * 3) % AI_NAMES.len() as u64) as usize]
+    let (names, n) = if n < AI_NAMES.len() { (&AI_NAMES[..], n) } else { (&MORE_NAMES[..], n - AI_NAMES.len()) };
+    names[((u64::from(hash_string(world)) + n as u64 * 3) % names.len() as u64) as usize]
 }
 
 pub fn pick_layouts(world: &str, player: &str, layouts: u32, count: usize) -> Vec<u32> {
@@ -164,7 +195,7 @@ pub struct Rival {
     pub name: &'static str,
     key: String,
     pub tag: i32,
-    pub world: World,
+    pub world: Town,
     lord: Lord,
     /// The last battle report seen in this village (the player's armies fight here).
     report_seq: i32,
@@ -226,6 +257,7 @@ pub struct Campaign {
     founded: usize,
     /// Where the fallen ones stood, the last one last.
     graves: Vec<(i32, i32)>,
+    pace: arrivals::Pace,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -310,6 +342,9 @@ pub struct NeighbourView {
     pub flag: crate::flag::Flag,
     /// Only its ruins are left.
     pub ruin: bool,
+    /// The city a computer lord builds, and what they are busy with.
+    pub city: Option<&'static game_core::cities::City>,
+    pub focus: Option<game_core::ai::Focus>,
     /// Another player, and whether they are here now.
     pub player: Option<bool>,
 }
@@ -415,8 +450,7 @@ impl Campaign {
                 d(a.1).total_cmp(&d(b.1))
             })
             .map_or(0, |(i, _)| i);
-        let all = Ai::layout_count();
-        let layouts = pick_layouts(world_name, player_name, all, all as usize);
+        let layouts = arrivals::city_order(world_name, player_name);
         let mut campaign = Self {
             rivals: Vec::new(),
             my_tag: Self::local_tag(),
@@ -430,6 +464,7 @@ impl Campaign {
             layouts,
             founded: 0,
             graves: Vec::new(),
+            pace: Default::default(),
         };
         for site in pick_sites(&sites, mine, AI_COUNT) {
             let rival = campaign.found(site_origin(sites[site]), 0, player.build_time());
@@ -443,9 +478,8 @@ impl Campaign {
     fn found(&mut self, (x, z): (i32, i32), born: u64, build_time: bool) -> Rival {
         let number = self.founded;
         self.founded += 1;
-        let (key, layouts) = (ai_key(number), self.layouts.len().max(1));
-        let tag = tag_of(&key);
-        let layout = self.layouts.get(number % layouts).copied().unwrap_or(number as u32);
+        let key = ai_key(number);
+        let (tag, layout) = (tag_of(&key), self.layout_of(number));
         let mut world = World::new(self.seed, x, z);
         if build_time {
             world.enable_build_time();
@@ -454,7 +488,7 @@ impl Campaign {
             name: ai_name(&self.world_name, number),
             key,
             tag,
-            world,
+            world: world.into(),
             lord: Lord::Computer(Ai::new(self.seed, number as u32, layout, tag)),
             report_seq: -1,
             number,
@@ -489,7 +523,7 @@ impl Campaign {
             }
             if let Some(fell) = rival.fallen {
                 if now >= fell + EMPTY {
-                    self.replace(index, player, now, say);
+                    self.begin(Some(index), player, now, say);
                 }
                 continue;
             }
@@ -519,45 +553,25 @@ impl Campaign {
         }
     }
 
-    /// Another lord founds a village where nobody lives, in the place of a fallen one.
-    fn replace(&mut self, index: usize, player: &mut World, now: u64, say: Say) {
-        let home = (player.origin_x(), player.origin_y());
-        let old = (self.rivals[index].world.origin_x(), self.rivals[index].world.origin_y());
-        let Some(site) = self.free_site(home, index) else { return };
-        let gone = self.rivals[index].name;
-        self.marches.retain(|march| march.neighbour != index);
-        self.graves.push(old);
-        let rival = self.found(site, now, player.build_time());
-        let (name, at) = (rival.name, rival.origin());
-        self.rivals[index] = rival;
-        self.link(player);
-        say(
-            format!(
-                "{name} founds a new village {} of you. The ruins of {gone}'s village are left to the grass.",
-                direction((home.0 as f32, home.1 as f32), at)
-            ),
-            Tone::Info,
-        );
-    }
-
     /// The best site for a new village: never where one stands, nor where the last one there fell; ground
     /// that nobody has held before comes first, then the oldest ruins; and as at the start of a game,
     /// the nearest one that is a good way off.
-    fn free_site(&self, home: (i32, i32), leaving: usize) -> Option<(i32, i32)> {
+    fn free_site(&self, home: (i32, i32), leaving: Option<usize>) -> Option<(i32, i32)> {
         const GAP: f32 = 150.0;
         const FAR: f32 = 500.0;
         let distance = |a: (i32, i32), b: (i32, i32)| ((a.0 - b.0) as f32).hypot((a.1 - b.1) as f32);
-        let left = (self.rivals[leaving].world.origin_x(), self.rivals[leaving].world.origin_y());
+        let origin = |rival: &Rival| (rival.world.origin_x(), rival.world.origin_y());
+        let left = leaving.and_then(|index| self.rivals.get(index)).map(origin);
         let held: Vec<_> = self
             .rivals
             .iter()
-            .map(|rival| (rival.world.origin_x(), rival.world.origin_y()))
+            .map(origin)
             .chain([home])
             .collect();
         sorted_sites(self.seed)
             .into_iter()
             .map(site_origin)
-            .filter(|&site| distance(site, left) >= GAP && held.iter().all(|&other| distance(site, other) >= GAP))
+            .filter(|&site| left.is_none_or(|left| distance(site, left) >= GAP) && held.iter().all(|&other| distance(site, other) >= GAP))
             .min_by(|&a, &b| {
                 let rank = |site: (i32, i32)| {
                     let grave = self.graves.iter().rposition(|&grave| distance(grave, site) < GAP);
@@ -604,31 +618,62 @@ impl Campaign {
         }
     }
 
+    /// Lets a computer lord look round before its turn; false for a village without one.
+    fn look_round(&mut self, index: usize, player: &World) -> bool {
+        let my_tag = self.my_tag;
+        let may_march = self.may_march(index, player.tick());
+        let rival = &mut self.rivals[index];
+        let (x, z) = rival.origin();
+        let Lord::Computer(ai) = &mut rival.lord else {
+            return false;
+        };
+        if rival.world.tick().is_multiple_of(60) {
+            let home = (player.origin_x() as f32, player.origin_y() as f32);
+            let road = ((home.0 - x).hypot(home.1 - z) * 1.15).min(2900.0);
+            ai.set_target(home.0, home.1, player.build_radius() as f32, my_tag, road);
+            // (whoever must keep still today sees a village that nobody could take)
+            let force = player.army().iter().sum::<u32>() + player.guards();
+            ai.observe(if may_march { force } else { u32::MAX });
+        }
+        true
+    }
+
+    /// Starts the turn of a computer village on another thread (campaign/turns.rs).
+    fn start_turn(&mut self, index: usize, player: &World) {
+        if self.look_round(index, player) {
+            let rival = &mut self.rivals[index];
+            if let Lord::Computer(ai) = &rival.lord {
+                rival.world.begin(ai, rival.fallen.is_some());
+            }
+        }
+    }
+
     fn tick_ai(
         &mut self,
         index: usize,
         player: &World,
         raids: Option<&mut Vec<(usize, [u32; 6])>>,
     ) {
-        let my_tag = self.my_tag;
-        let rival = &mut self.rivals[index];
-        let (x, z) = rival.origin();
-        let Lord::Computer(ai) = &mut rival.lord else {
-            return;
+        let request = if let Some(played) = self.rivals[index].world.played() {
+            let rival = &mut self.rivals[index];
+            (rival.world, rival.lord) = (played.world.into(), Lord::Computer(played.ai));
+            played.request
+        } else {
+            if !self.look_round(index, player) {
+                return;
+            }
+            let rival = &mut self.rivals[index];
+            let Lord::Computer(ai) = &mut rival.lord else {
+                return;
+            };
+            rival.world.step();
+            rival.world.take_events();
+            // (nobody gives orders in a ruin)
+            if rival.fallen.is_some() {
+                return;
+            }
+            ai.step(&mut rival.world)
         };
-        if rival.world.tick().is_multiple_of(60) {
-            let home = (player.origin_x() as f32, player.origin_y() as f32);
-            let road = ((home.0 - x).hypot(home.1 - z) * 1.15).min(2900.0);
-            ai.set_target(home.0, home.1, player.build_radius() as f32, my_tag, road);
-            ai.observe(player.army().iter().sum::<u32>() + player.guards());
-        }
-        rival.world.step();
-        rival.world.take_events();
-        // (nobody gives orders in a ruin)
-        if rival.fallen.is_some() {
-            return;
-        }
-        let request = ai.step(&mut rival.world);
         if let Some(raids) = raids {
             raids.extend(raid_requests(&request).into_iter().map(|u| (index, u)));
         }
@@ -638,31 +683,17 @@ impl Campaign {
     pub fn step(&mut self, player: &mut World, say: Say) {
         self.frame = self.frame.wrapping_add(1);
         let now = player.tick();
-        let mut raids = Vec::new();
+        self.catch_up(player, say);
         for index in 0..self.rivals.len() {
             if self.rivals[index].is_player() {
                 self.rivals[index].follow();
-                continue;
-            }
-            self.tick_ai(index, player, Some(&mut raids));
-            self.deliveries(index, player, now, say);
-        }
-        for (index, units) in raids {
-            let tech = self.rivals[index].world.military_tech();
-            let sent = self.raid(index, player, units, tech, say);
-            let rival = &mut self.rivals[index];
-            if !sent && let Lord::Computer(ai) = &mut rival.lord {
-                ai.refused(&mut rival.world, &units);
+            } else if !self.put_off(index) {
+                self.play(index, player, say);
             }
         }
         self.battle_report(player);
         self.errands_arrived(player, now, say);
         self.armies_arrived(player, say);
-        for index in 0..self.rivals.len() {
-            if !self.rivals[index].is_player() {
-                self.away_report(index, player, say);
-            }
-        }
         self.attend(player, now, say);
         if now.is_multiple_of(10) {
             self.homage(player, say);
@@ -670,8 +701,29 @@ impl Campaign {
         if now.is_multiple_of(60) {
             self.place_runaways(player, say);
             self.fates(player, now, say);
+            self.arrivals(player, now, say);
         }
         self.royal.step(player, say);
+    }
+
+    /// The tick of one computer village, and what comes of it for the player.
+    fn play(&mut self, index: usize, player: &mut World, say: Say) {
+        let now = player.tick();
+        let mut raids = Vec::new();
+        self.tick_ai(index, player, Some(&mut raids));
+        self.deliveries(index, player, now, say);
+        for (_, units) in raids {
+            let tech = self.rivals[index].world.military_tech();
+            let sent = now >= self.pace.quiet && self.raid(index, player, units, tech, say);
+            if sent {
+                self.hold_back(now);
+            }
+            let rival = &mut self.rivals[index];
+            if !sent && let Lord::Computer(ai) = &mut rival.lord {
+                ai.refused(&mut rival.world, &units);
+            }
+        }
+        self.away_report(index, player, say);
     }
 
     /// Runaway villeins find freedom in the nearest chartered town among the neighbours (main.ts `placeRunaways`).
@@ -806,7 +858,7 @@ impl Campaign {
                     );
                 }
             }
-            let other = &mut rival.world;
+            let other: &mut World = &mut rival.world;
             if other.guests_due_flat().contains(&mine) && !other.battle_active() {
                 let back = other.release_guests(mine);
                 if back.len() <= 6 && back.iter().any(|&n| n > 0) {
@@ -1038,6 +1090,8 @@ impl Campaign {
                     feelings: self.feelings(player, index),
                     flag: rival.flag(),
                     ruin: rival.is_ruin(),
+                    city: rival.city(),
+                    focus: rival.focus(),
                     player: rival.is_player().then_some(!rival.is_away()),
                 }
             })
@@ -1877,23 +1931,21 @@ impl Campaign {
         if let Some(room) = &self.room {
             return self.room_snapshot(room, tick);
         }
-        let fates = self.founded != self.rivals.len()
-            || self.rivals.iter().any(|rival| rival.failing.is_some() || rival.is_ruin());
-        let mut bytes = Vec::from(&(if fates { RIVALS_MAGIC_FATES } else { RIVALS_MAGIC })[..]);
+        let mut bytes = Vec::from(&RIVALS_MAGIC_ARRIVALS[..]);
         bytes.extend(tick.to_le_bytes());
         bytes.extend((self.rivals.len() as u32).to_le_bytes());
-        if fates {
-            bytes.extend((self.founded as u32).to_le_bytes());
-            bytes.extend((self.graves.len() as u32).to_le_bytes());
-            for (x, z) in &self.graves {
-                bytes.extend(x.to_le_bytes());
-                bytes.extend(z.to_le_bytes());
-            }
-            for rival in &self.rivals {
-                bytes.extend((rival.number as u32).to_le_bytes());
-                for tick in [Some(rival.born), rival.failing, rival.fallen] {
-                    bytes.extend(tick.unwrap_or(NEVER).to_le_bytes());
-                }
+        bytes.extend(self.pace.next.to_le_bytes());
+        bytes.extend(self.pace.quiet.to_le_bytes());
+        bytes.extend((self.founded as u32).to_le_bytes());
+        bytes.extend((self.graves.len() as u32).to_le_bytes());
+        for (x, z) in &self.graves {
+            bytes.extend(x.to_le_bytes());
+            bytes.extend(z.to_le_bytes());
+        }
+        for rival in &self.rivals {
+            bytes.extend((rival.number as u32).to_le_bytes());
+            for tick in [Some(rival.born), rival.failing, rival.fallen] {
+                bytes.extend(tick.unwrap_or(NEVER).to_le_bytes());
             }
         }
         for rival in &self.rivals {
@@ -1944,8 +1996,12 @@ impl Campaign {
         if self.room.is_some() {
             return self.restore_room(bytes, tick);
         }
-        let fates = bytes.starts_with(&RIVALS_MAGIC_FATES[..]);
-        let mut at = bytes.strip_prefix(&(if fates { RIVALS_MAGIC_FATES } else { RIVALS_MAGIC })[..])?;
+        let (magic, mut at) = bytes.split_at_checked(RIVALS_MAGIC.len())?;
+        let arrivals = magic == RIVALS_MAGIC_ARRIVALS;
+        let fates = arrivals || magic == RIVALS_MAGIC_FATES;
+        if !fates && magic != RIVALS_MAGIC {
+            return None;
+        }
         let mut take = |n: usize| -> Option<&[u8]> {
             let (head, rest) = at.split_at_checked(n)?;
             at = rest;
@@ -1953,8 +2009,13 @@ impl Campaign {
         };
         let saved_tick = u64::from_le_bytes(take(8)?.try_into().ok()?);
         let count = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
-        if saved_tick != tick || count != self.rivals.len() {
+        if saved_tick != tick || count == 0 || count > MOST_LORDS {
             return None;
+        }
+        let (mut next, mut quiet) = (0, 0);
+        if arrivals {
+            next = u64::from_le_bytes(take(8)?.try_into().ok()?);
+            quiet = u64::from_le_bytes(take(8)?.try_into().ok()?);
         }
         let (mut founded, mut graves) = (count, Vec::new());
         // (which village each one is, when it was founded, and how it fares)
@@ -1988,7 +2049,8 @@ impl Campaign {
             let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
             let ai = Ai::restore(take(len)?)?;
             let seq = i32::from_le_bytes(take(4)?.try_into().ok()?);
-            if world.tick() + life.1 != tick {
+            // (one tick behind is one that still waits for its turn)
+            if !(tick.saturating_sub(1)..=tick).contains(&(world.tick() + life.1)) {
                 return None;
             }
             restored.push((world, ai, seq));
@@ -2036,22 +2098,28 @@ impl Campaign {
             self.royal = crate::royal_siege::RoyalSiege::with_world(self.seed, world, self.my_tag);
         }
         self.royal.set_marching(marching);
-        for ((rival, (world, ai, seq)), life) in self.rivals.iter_mut().zip(restored).zip(lives) {
-            let key = ai_key(life.0);
-            *rival = Rival {
-                name: ai_name(&self.world_name, life.0),
-                tag: tag_of(&key),
-                key,
-                world,
-                lord: Lord::Computer(ai),
-                report_seq: seq,
-                number: life.0,
-                born: life.1,
-                failing: life.2,
-                fallen: life.3,
-            };
-        }
+        self.rivals = restored
+            .into_iter()
+            .zip(lives)
+            .map(|((world, ai, seq), life)| {
+                let key = ai_key(life.0);
+                Rival {
+                    name: ai_name(&self.world_name, life.0),
+                    tag: tag_of(&key),
+                    key,
+                    world: world.into(),
+                    lord: Lord::Computer(ai),
+                    report_seq: seq,
+                    number: life.0,
+                    born: life.1,
+                    failing: life.2,
+                    fallen: life.3,
+                }
+            })
+            .collect();
         (self.founded, self.graves) = (founded, graves);
+        let behind = self.rivals.iter().enumerate().filter(|(_, rival)| rival.world.tick() + rival.born < tick);
+        self.pace = arrivals::Pace::resumed(next, quiet, behind.map(|(index, _)| index).collect());
         self.marches = marches;
         Some(())
     }
@@ -2366,7 +2434,7 @@ mod tests {
         assert!(campaign.send(&mut player, 0, Errand::Envoy).unwrap_err().contains("has fallen"));
         assert!(campaign.views(&player)[0].ruin);
         let ruin = campaign.snapshot(now);
-        assert!(ruin.starts_with(RIVALS_MAGIC_FATES));
+        assert!(ruin.starts_with(RIVALS_MAGIC_ARRIVALS));
         let days = |player: &mut World, campaign: &mut Campaign, said: &mut Vec<String>, ticks: u64| {
             for _ in 0..ticks {
                 player.step();
@@ -2401,9 +2469,33 @@ mod tests {
         }
         // the sites do not run out: the oldest ruins are settled again
         for _ in 0..30 {
-            let now = player.tick();
-            campaign.replace(1, &mut player, now, &mut |_, _| {});
+            campaign.rivals[1].fallen = Some(player.tick());
+            campaign.begin(Some(1), &mut player, 0, &mut |_, _| {});
             assert!(apart(campaign.rivals[0].origin(), campaign.rivals[1].origin()) >= 150.0);
+        }
+    }
+
+    #[test]
+    fn saves_of_before_the_arrivals_are_still_read() {
+        let (x, z) = site_origin(sorted_sites(1337)[0]);
+        let mut player = World::new(1337, x, z);
+        let mut campaign = Campaign::new(1337, &mut player, "seed-1337", "player");
+        for _ in 0..90 {
+            player.step();
+            campaign.step(&mut player, &mut |_, _| {});
+        }
+        let (tick, new) = (player.tick(), campaign.snapshot(player.tick()));
+        // tick and count; then when the next one comes and until when it is quiet; then what became of each
+        let (head, worlds) = (&new[8..20], 20 + 16 + 8 + AI_COUNT * 28);
+        let plain = [&RIVALS_MAGIC[..], head, &new[worlds..]].concat();
+        let fates = [&RIVALS_MAGIC_FATES[..], head, &new[36..]].concat();
+        for old in [plain, fates] {
+            let mut fresh = Campaign::new(1337, &mut player, "seed-1337", "player");
+            fresh.restore(&old, tick).expect("an older save");
+            for (a, b) in fresh.rivals.iter().zip(&campaign.rivals) {
+                assert_eq!((a.name, a.world.state_hash()), (b.name, b.world.state_hash()));
+            }
+            assert_eq!(fresh.pace.next, 0, "the next lord is thought of again");
         }
     }
 

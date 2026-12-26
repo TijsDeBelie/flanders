@@ -6,6 +6,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use game_core::{WallPiece, World};
 
 use crate::{
+    afloat::Afloat,
     construction::{ConstructionMenu, RESOURCES},
     scene::WorldScene,
     session::Session,
@@ -29,6 +30,7 @@ impl Plugin for WallHoverPlugin {
 struct Flight;
 
 #[derive(Component)]
+#[require(Afloat)]
 struct Note;
 
 fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>) {
@@ -203,11 +205,11 @@ fn hover(
         (Entity, &MeshMaterial3d<StandardMaterial>, &mut Visibility),
         (With<Flight>, Without<Note>),
     >,
-    note: Single<(&mut Text, &mut Node, &mut Visibility), With<Note>>,
+    note: Single<(&mut Text, &mut Afloat, &mut Visibility), With<Note>>,
     mut drawn: Local<Option<(usize, u64)>>,
 ) {
     let (flight, material, mut flight_seen) = flight.into_inner();
-    let (mut text, mut node, mut note_seen) = note.into_inner();
+    let (mut text, mut place, mut note_seen) = note.into_inner();
     let undo = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let origin = scene.ground().origin();
     let found = (|| {
@@ -239,8 +241,7 @@ fn hover(
     if text.0 != says {
         text.0 = says;
     }
-    node.left = Val::Px(cursor.x / ui_scale.0 + 18.0);
-    node.top = Val::Px(cursor.y / ui_scale.0 + 16.0);
+    place.set_if_neq(Afloat::corner(cursor / ui_scale.0 + Vec2::new(18.0, 16.0)));
     note_seen.set_if_neq(Visibility::Inherited);
 
     if brush != STAIRS || step == Step::Has || piece.kind != WALL {

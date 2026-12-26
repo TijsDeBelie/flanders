@@ -13,6 +13,7 @@ use std::{
 use bevy::{input::InputSystems, prelude::*};
 use game_core::World;
 
+use crate::afloat::Afloat;
 use crate::camera::OnScreen as _;
 use crate::{
     battle_controls::BattleInput,
@@ -96,6 +97,7 @@ impl UnderPointer {
 }
 
 #[derive(Component)]
+#[require(Afloat)]
 struct PointerNote;
 
 fn layout(mut commands: Commands) {
@@ -254,7 +256,7 @@ struct Question {
 
 struct Order {
     /// The village as it is now, when it changed since the last plan.
-    village: Option<Vec<u8>>,
+    village: Option<World>,
     question: Question,
 }
 
@@ -276,8 +278,8 @@ impl Planner {
         thread::spawn(move || {
             let mut village: Option<World> = None;
             while let Ok(order) = inbox.recv() {
-                if let Some(bytes) = order.village {
-                    village = game_core::world_restore(&bytes);
+                if order.village.is_some() {
+                    village = order.village;
                 }
                 let Question {
                     units, from, to, ..
@@ -294,7 +296,7 @@ impl Planner {
     }
 
     fn ask(&mut self, question: Question, world: &World) {
-        let village = (self.sent_revision != Some(question.revision)).then(|| world.snapshot());
+        let village = (self.sent_revision != Some(question.revision)).then(|| world.clone());
         let (orders, _) = self.thread.get_or_insert_with(Self::start);
         if orders.send(Order { village, question }).is_ok() {
             self.sent_revision = Some(question.revision);
@@ -493,9 +495,9 @@ fn note(
     pointed: Res<Pointed>,
     under: Res<UnderPointer>,
     planner: Res<Planner>,
-    note: Single<(&mut Text, &mut Node, &ComputedNode, &mut Visibility), With<PointerNote>>,
+    note: Single<(&mut Text, &mut Afloat, &ComputedNode, &mut Visibility), With<PointerNote>>,
 ) {
-    let (mut text, mut node, size, mut visibility) = note.into_inner();
+    let (mut text, mut place, size, mut visibility) = note.into_inner();
     let words = if let Some((army, _)) = pointed.0 {
         let count = field.strength(army);
         Some(match field.camp_text(army) {
@@ -551,7 +553,7 @@ fn note(
         - size.size() * size.inverse_scale_factor()
         - Vec2::splat(6.0);
     let at = (cursor / ui_scale.0 + Vec2::new(18.0, 16.0)).min(room).max(Vec2::ZERO);
-    crate::battle_view::put(&mut node, at);
+    place.set_if_neq(Afloat::corner(at));
     visibility.set_if_neq(Visibility::Inherited);
 }
 

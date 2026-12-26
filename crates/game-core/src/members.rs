@@ -5,7 +5,7 @@
 //! along the network when it has got stuck (`member_route`). They only read the village; they change nothing and do not enter the state hash.
 use super::*;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// What stops a person: solid circles (buildings, shut gates), wall and fence runs, fields, and the decks that make water passable.
 pub(crate) struct Obst {
@@ -19,7 +19,7 @@ enum Solid {
     Circle(f32, f32, f32),
     Deposit(f32, f32, f32),
     Wall(f32, f32, f32, f32, f32),
-    Field(Rc<Building>),
+    Field(Arc<Building>),
 }
 
 fn bucket(v: f32) -> i32 { (v / 12.0).floor() as i32 }
@@ -48,7 +48,7 @@ impl World {
         stamp
     }
 
-    pub(crate) fn obst(&self) -> Rc<Obst> {
+    pub(crate) fn obst(&self) -> Arc<Obst> {
         let mut h: u64 = self.net_stamp() ^ 0x9e3779b97f4a7c15;
         let mut mix = |v: u64| { h ^= v; h = h.wrapping_mul(0x100000001b3); };
         for b in &self.bridges { for v in b { mix(v.to_bits() as u64); } }
@@ -69,7 +69,7 @@ impl World {
                 }
                 PLAZA => o.add(Solid::Circle(b.x, b.y, if b.opts & 4 != 0 { 1.3 } else { 0.4 })),
                 _ => {
-                    if matches!(b.kind, FARM | GARDEN | PARK | MARKET) { o.add(Solid::Field(Rc::new(b.clone()))); }
+                    if matches!(b.kind, FARM | GARDEN | PARK | MARKET) { o.add(Solid::Field(Arc::new(b.clone()))); }
                     match crate::compound::compound(b.size_kind(), b.tier) {
                         // a walled compound: its walls, towers and buildings as they are drawn, and (shut) the doors of its gates; the ground between them is open
                         Some(c) => {
@@ -93,7 +93,7 @@ impl World {
             let deck = (c.ax, c.ay, c.bx, c.by, c.half);
             if c.down { o.decks.push(deck); } else if c.lendable { o.lendable.push(deck); }
         }
-        let o = Rc::new(o);
+        let o = Arc::new(o);
         { let mut c = self.mem_cache.borrow_mut(); c[1] = c[0].take(); c[0] = Some((h, o.clone())); }   // (two kept: a battle substep asks with the battle both in the world and taken out of it, and one slot made each ask throw the other's away)
         o
     }

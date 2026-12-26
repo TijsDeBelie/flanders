@@ -10,6 +10,7 @@ use std::{
 
 use bevy::{light::NotShadowCaster, prelude::*, ui::FocusPolicy};
 
+use crate::afloat::Afloat;
 use crate::camera::OnScreen as _;
 use crate::{
     construction::ConstructionMenu,
@@ -702,16 +703,20 @@ fn boss_marks(
 }
 
 #[derive(Component)]
+#[require(Afloat)]
 struct UnitBar(usize);
 #[derive(Component)]
+#[require(Afloat)]
 struct BossBar;
 #[derive(Component)]
 struct BossName;
 #[derive(Component)]
 struct Fill;
 #[derive(Component)]
+#[require(Afloat)]
 struct Pin(usize);
 #[derive(Component)]
+#[require(Afloat)]
 pub(crate) struct ArmyPlate(usize, Option<u32>);
 
 const PAPER: Color = Color::srgb_u8(236, 222, 190);
@@ -831,20 +836,9 @@ pub(crate) fn hide(node: &mut Mut<Node>) {
     }
 }
 
-/// Shows a label with the middle of its foot at `at`.
-fn stand(node: &mut Mut<Node>, size: Vec2, at: Vec2) {
-    let wanted = Vec2::new(at.x - size.x * 0.5, at.y - size.y);
-    put(node, wanted);
-}
-
-/// Shows an element with its corner at `at`. It stays put for less than a pixel: its size comes in whole pixels, so one
-/// that is centred on something would else hop to and fro, with the whole interface laid out again for every hop.
-pub(crate) fn put(node: &mut Mut<Node>, at: Vec2) {
-    let near = |old: Val, new: f32| matches!(old, Val::Px(old) if (old - new).abs() < 0.75);
-    if !near(node.left, at.x) || !near(node.top, at.y) {
-        node.left = Val::Px(at.x);
-        node.top = Val::Px(at.y);
-    }
+/// Shows a label at a place in the window.
+pub(crate) fn show(node: &mut Mut<Node>, label: &mut Mut<Afloat>, place: Afloat) {
+    label.set_if_neq(place);
     if node.display != Display::Flex {
         node.display = Display::Flex;
     }
@@ -858,8 +852,8 @@ fn health_bars(
     photo: Res<crate::photo::Photo>,
     ui_scale: Res<UiScale>,
     eye: Eye,
-    mut bars: Query<(&UnitBar, &mut Node, &Children), (Without<Fill>, Without<BossBar>)>,
-    boss_bar: Single<(&mut Node, &ComputedNode), (With<BossBar>, Without<Fill>)>,
+    mut bars: Query<(&UnitBar, &mut Node, &mut Afloat, &Children), (Without<Fill>, Without<BossBar>)>,
+    boss_bar: Single<(&mut Node, &mut Afloat), (With<BossBar>, Without<Fill>)>,
     mut name: Single<&mut Text, With<BossName>>,
     mut fills: Query<(&mut Node, &mut BackgroundColor, &ChildOf), With<Fill>>,
     boxes: Query<&ChildOf, (Without<Fill>, Without<UnitBar>)>,
@@ -888,12 +882,12 @@ fn health_bars(
             node.width = width;
         }
     };
-    for (bar, mut node, children) in &mut bars {
+    for (bar, mut node, mut place, children) in &mut bars {
         let Some((at, foe, share)) = shown.get(bar.0) else {
             hide(&mut node);
             continue;
         };
-        stand(&mut node, Vec2::new(24.0, 4.0), *at);
+        show(&mut node, &mut place, Afloat::over(*at));
         for child in children {
             if let Ok((mut fill, mut colour, _)) = fills.get_mut(*child) {
                 fill_to(&mut fill, *share);
@@ -901,7 +895,7 @@ fn health_bars(
             }
         }
     }
-    let (mut node, _) = boss_bar.into_inner();
+    let (mut node, mut place) = boss_bar.into_inner();
     let boss = marks.boss.filter(|_| !photo.on).and_then(|boss| {
         let over = Vec3::Y * boss_size(boss.kind).1;
         Some((on_screen(boss.at + over)?, boss))
@@ -910,7 +904,7 @@ fn health_bars(
         hide(&mut node);
         return;
     };
-    stand(&mut node, Vec2::new(180.0, 28.0), at);
+    show(&mut node, &mut place, Afloat::over(at));
     let title = boss_title(boss.kind, boss.name);
     if name.0 != title {
         name.0 = title;
@@ -989,7 +983,7 @@ fn pins(
     help: Res<HelpState>,
     ui_scale: Res<UiScale>,
     eye: Eye,
-    mut labels: Query<(&Pin, &mut Text, &mut Node, &ComputedNode)>,
+    mut labels: Query<(&Pin, &mut Text, &mut Node, &mut Afloat)>,
 ) {
     let mut wanted = Vec::new();
     if let Some(session) = session.filter(|_| !photo.on && !help.is_open()) {
@@ -1018,7 +1012,7 @@ fn pins(
             Some((screen / ui_scale.0, text))
         })
         .collect();
-    for (pin, mut text, mut node, size) in &mut labels {
+    for (pin, mut text, mut node, mut place) in &mut labels {
         let Some((at, words)) = shown.get(pin.0) else {
             hide(&mut node);
             continue;
@@ -1026,7 +1020,7 @@ fn pins(
         if text.0 != *words {
             text.0.clone_from(words);
         }
-        stand(&mut node, size.size() * size.inverse_scale_factor(), *at);
+        show(&mut node, &mut place, Afloat::over(*at));
     }
 }
 
@@ -1057,7 +1051,7 @@ fn army_plates(
         &mut Node,
         &mut BorderColor,
         &mut BackgroundColor,
-        &ComputedNode,
+        &mut Afloat,
     )>,
 ) {
     /// The state of an army that is not in the field.
@@ -1101,7 +1095,7 @@ fn army_plates(
             shown.push((spot, id, format!("Army {id}   {men}"), !unchosen));
         }
     }
-    for (mut plate, mut text, mut node, mut border, mut paper, size) in &mut plates {
+    for (mut plate, mut text, mut node, mut border, mut paper, mut place) in &mut plates {
         let Some((at, id, words, chosen)) = shown.get(plate.0) else {
             hide(&mut node);
             continue;
@@ -1119,7 +1113,7 @@ fn army_plates(
             PAPER
         };
         paper.set_if_neq(BackgroundColor(sheet));
-        stand(&mut node, size.size() * size.inverse_scale_factor(), *at);
+        show(&mut node, &mut place, Afloat::over(*at));
     }
 }
 

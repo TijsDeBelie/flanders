@@ -5,7 +5,7 @@ use super::{
     page::{self, Block, Look},
 };
 use crate::{
-    campaign::{Errand, FeudalOrder, NeighbourView},
+    campaign::{Errand, FeudalOrder, NeighbourView, focus_words, gift_words, grade_words},
     session::Session,
     ui_fonts::UiFonts,
 };
@@ -337,6 +337,12 @@ fn village(n: &NeighbourView) -> Vec<Block> {
         (n.buildings.to_string(), "Buildings"),
         (format!("{:.0} m", n.road), "By road"),
     ]));
+    if let Some(city) = n.city {
+        let mut about = vec![(city.name.to_string(), "City"), (grade_words(city.grade).to_string(), "Defence")];
+        about.extend(n.focus.map(|focus| (focus_words(focus).to_string(), "Busy with")));
+        card.push(Block::Stats(about));
+        card.extend(city.gifts.iter().map(|&gift| Block::Text(gift_words(gift).into())));
+    }
     card.extend(feelings(n));
     card.push(Block::Buttons(vec![(
         "Look at the village".into(),
@@ -501,6 +507,8 @@ mod tests {
             },
             flag: crate::flag::DEFAULT,
             ruin: false,
+            city: None,
+            focus: None,
         };
         let text = words(&village(&view));
         assert!(text.starts_with("Trades with you.\n40 People\n5 Soldiers"), "{text}");
@@ -511,6 +519,11 @@ mod tests {
         view.feelings.why.clear();
         assert!(words(&[war(&view)]).contains("[In force, not now]\nWar (You defied them"));
         assert!(words(&village(&view)).contains("They have no opinion of you yet."));
+        assert!(!text.contains("City"), "a player builds what they like");
+        view.city = Some(game_core::cities::city(19));
+        view.focus = Some(game_core::ai::Focus::Defence);
+        let text = words(&village(&view));
+        assert!(text.contains("Castle town City\nStronghold Defence\nDefence Busy with\nGood masons"), "{text}");
         assert_eq!([80, 50, 20, 0, -20, -50, -80].map(relation_word), ["Devoted", "Friendly", "Warm", "Neutral", "Cool", "Hostile", "Sworn enemies"]);
     }
 }

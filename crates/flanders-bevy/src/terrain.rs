@@ -387,8 +387,8 @@ impl Ground {
     }
 
     /// Takes over what the villages round this one have made of their land; the samples of the
-    /// fine ground that changed.
-    fn take_land(&mut self, land: &mut land::LandChanges) -> Option<(UVec2, UVec2)> {
+    /// fine ground that changed, and those that are higher or lower than they were.
+    fn take_land(&mut self, land: &mut land::LandChanges) -> [Option<(UVec2, UVec2)>; 2] {
         if let Some(horizon) = land.horizon.as_ref() {
             self.continue_on(horizon);
         }
@@ -400,16 +400,19 @@ impl Ground {
             self.other_pads = std::mem::take(&mut land.pads);
             self.pads.extend(&self.other_pads);
         }
-        let mut changed: Option<(UVec2, UVec2)> = None;
+        let mut changed: [Option<(UVec2, UVec2)>; 2] = [None; 2];
         for part in land.adopted.drain(..) {
             for (index, height, color) in part.points {
                 if self.heights[index] == height && self.colors[index] == color {
                     continue;
                 }
+                let moved = self.heights[index] != height;
                 self.heights[index] = height;
                 self.colors[index] = color;
                 let at = UVec2::new((index % GRID) as u32, (index / GRID) as u32);
-                changed = Some(changed.map_or((at, at), |(low, high)| (low.min(at), high.max(at))));
+                for range in &mut changed[..1 + usize::from(moved)] {
+                    *range = Some(range.map_or((at, at), |(low, high)| (low.min(at), high.max(at))));
+                }
             }
             debug_assert!(part.first.cmple(part.last).all());
         }
@@ -1089,11 +1092,14 @@ pub(crate) fn refresh_foundations(
     }
     if land.is_changed() {
         let land = land.bypass_change_detection();
-        if let Some((low, high)) = ground.take_land(land) {
+        let [changed, moved] = ground.take_land(land);
+        if let Some((low, high)) = moved {
             height_changes.write(GroundHeightChange {
                 lower: ground.corner + low.as_vec2() * STEP,
                 upper: ground.corner + high.as_vec2() * STEP,
             });
+        }
+        if let Some((low, high)) = changed {
             // the slopes beside a changed sample change with it
             let low = low.saturating_sub(UVec2::ONE);
             let high = (high + UVec2::ONE).min(UVec2::splat((GRID - 1) as u32));

@@ -9,6 +9,7 @@ use bevy::{
 
 use super::{Action, ConstructionMenu, CoversWorld, INK, PAPER, PAPER_EDGE, PAPER_INK, Pane, SOFT_INK};
 use crate::{
+    afloat::Turned,
     audio::{Sfx, Sound},
     news::{Entry, News, Tone},
     session::Session,
@@ -134,7 +135,7 @@ pub(super) fn button(row: &mut ChildSpawnerCommands) {
     .with_children(|bell| {
         bell.spawn((
             Drawing,
-            UiTransform::default(),
+            Turned::default(),
             Node { width: Val::Px(18.0), height: Val::Px(18.0), ..default() },
         ))
         .with_children(|drawing| {
@@ -441,7 +442,7 @@ fn ring(
     mut sound: Option<ResMut<Sound>>,
     mut badge: Query<(&mut Node, &mut BackgroundColor, &Children), (With<Badge>, Without<Part>, Without<BellButton>)>,
     mut words: Query<&mut Text>,
-    mut drawing: Query<&mut UiTransform, With<Drawing>>,
+    mut drawing: Query<&mut Turned, With<Drawing>>,
     mut parts: Query<&mut BackgroundColor, (With<Part>, Without<BellButton>)>,
     mut button: Query<(&Interaction, &mut BackgroundColor), With<BellButton>>,
     mut before: Local<(u64, u64)>,
@@ -486,8 +487,8 @@ fn ring(
     }
     bell.swing = (bell.swing - time.delta_secs().min(0.1)).max(0.0);
     let turn = 0.42 * (bell.swing / SWING).powi(2) * ((SWING - bell.swing) * 17.0).sin();
-    for mut transform in &mut drawing {
-        transform.set_if_neq(UiTransform { rotation: Rot2::radians(turn), ..default() });
+    for mut turned in &mut drawing {
+        turned.set_if_neq(Turned(Rot2::radians(turn)));
     }
     let ink = if questions > 0 { LIT } else { INK };
     for mut part in &mut parts {

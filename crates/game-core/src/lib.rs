@@ -6,8 +6,17 @@ mod company;
 #[cfg(test)]
 mod company_tests;
 pub mod ai;
+pub mod cities;
+#[cfg(any(test, feature = "tuning"))]
+pub mod league;
+#[cfg(any(test, feature = "tuning"))]
+pub mod arena;
+#[cfg(feature = "tuning")]
+pub mod tuning;
 #[cfg(test)]
 mod ai_tests;
+mod ahead;
+pub use ahead::Ahead;
 mod bribe;
 mod build_time;
 mod catalog;
@@ -381,7 +390,7 @@ pub const TREATY_ALLIANCE: u8 = 2;
 const CARAVAN_SPEED: f32 = 1.2;
 
 #[wasm_bindgen]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct World {
     seed: u64,
     ox: i32,
@@ -477,18 +486,19 @@ pub struct World {
     next_det: u32,
     felled: Vec<[f32; 3]>,       // trees cleared by marching soldiers [x, y, radius]
     links: Vec<Vec<(f32, f32)>>,   // invisible paths chained from this city out to other villages' cities (set by `link_village`; part of the state)
-    #[serde(skip)] mem_cache: std::cell::RefCell<[Option<(u64, std::rc::Rc<members::Obst>)>; 2]>,   // what stops a walking soldier (derived)
+    #[serde(skip)] mem_cache: std::cell::RefCell<[Option<(u64, std::sync::Arc<members::Obst>)>; 2]>,   // what stops a walking soldier (derived)
     #[serde(skip)] deposit_layout: std::cell::Cell<Option<u64>>,   // stable while deposits are worked or regrowing
-    #[serde(skip)] ov_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<march::Ov>)>>,   // the grid overlays (derived; rebuilt when the village changes)
-    #[serde(skip)] march_heights: std::cell::RefCell<Option<(u64, std::rc::Rc<march::GroundSamples>)>>,
+    #[serde(skip)] ov_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<march::Ov>)>>,   // the grid overlays (derived; rebuilt when the village changes)
+    #[serde(skip)] march_heights: std::cell::RefCell<Option<(u64, std::sync::Arc<march::GroundSamples>)>>,
     #[serde(skip)] march_routes: std::cell::RefCell<march::RouteMemo>,
     #[serde(skip)] tree_memo: std::cell::RefCell<terrain::TreeMemo>,
     #[serde(skip, default = "no_box")] terrain_box: [f32; 4],   // where the ground changed by craters, scorch and ruins since the client last asked (derived: see `terrain_local`)
     #[serde(skip)] terrain_box_n: u32,   // ...and how many such changes that box holds   // the trees of cells looked at so far (derived: see terrain::trees_memo)
-    #[serde(skip)] ground_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<f32>>)>>,   // the natural land heights under the path network's grid (derived)
-    #[serde(skip)] height_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<f32>>)>>,   // the ground heights under the path network's grid (derived)
+    #[serde(skip)] ground_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<f32>>)>>,   // the natural land heights under the path network's grid (derived)
+    #[serde(skip)] height_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<f32>>)>>,   // the ground heights under the path network's grid (derived)
     #[serde(skip)] battle_heights: std::cell::RefCell<battle::GroundLattice>,   // the ground heights a battle has looked up (derived: see `battle::GroundLattice`)
-    #[serde(skip)] net_base: std::cell::RefCell<Option<(u64, std::rc::Rc<pathnet::Net>)>>,   // the same without the road marks: what the roads themselves are routed over (derived)
+    #[serde(skip)] net_base: std::cell::RefCell<Option<(u64, std::sync::Arc<pathnet::Net>)>>,   // the same without the road marks: what the roads themselves are routed over (derived)
+    #[serde(skip)] links_ahead: Option<(u64, Vec<Vec<(f32, f32)>>)>,   // the invisible paths as another thread worked them out, and for which village (derived: see ahead.rs)
     #[serde(skip)] link_stamp: std::cell::Cell<u64>,   // what the village looked like when the invisible paths were last worked out (derived: see `refresh_links`)
     moat_water: Vec<[f32; 4]>,   // the surface of the water in each moat piece, for drawing: [x, y, reach, level] (derived: see `compute_moat_water`)
     #[serde(skip)] paints: Vec<[f32; 6]>,   // ground the player painted [x, y, half_w, half_h, rot, kind] (paint.rs): only its look; carried in a snapshot (layout I), part of the state hash
@@ -1038,7 +1048,7 @@ impl World {
             seed, ox, oy, tick: 0, rng: Rng(seed ^ 0x9E3779B97F4A7C15 ^ ((ox as i64 as u64) << 20) ^ (oy as i64 as u64)),
             buildings: vec![], deposits: terrain::deposits(seed), stock: [0; N_RES], population: 10, sick: 0, children: 3, elders: 0, born: 0, arrived: 0, enlisted: 0, left: 0, died: [0; 5], unburied: 0, buried: 0, graves_used: 0, devotion: 0, old_relations: vec![], opinions: vec![], honour: feudal::HONOUR_START, defied: vec![], wars: vec![], crown: crown::Crown::default(), crown_siege: Default::default(), royal: None, homage: Default::default(), manor: manor::Manor::default(), married: vec![], last_envoy: vec![], market_sold: [0; market::MARKET_GOODS.len()], style: 0, hero: None, open_range: false, defer_roads: false, neutral_done: vec![], explored: vec![0; (FOG_NX * FOG_NY) as usize], choice: None, mood: 0, mood_until: 0, quarantine_until: 0, plague_start: 0, plague_end: 0, plague_camp: None, share_until: 0, caravans: vec![], journeys: vec![], arrivals: vec![], awaiting: vec![], delivered: vec![], treaties: vec![], warm: true, cold_days: 0, eff: 100, eff_first: 100, eff_rest: 100, jobs: 0,
             events: vec![], sites: terrain::sites(seed), flow: [0; N_RES], meal_credit: 0, emergency_tools: [0; 2], estate: estate::Estate { active: true, ..Default::default() }, build_time: Default::default(), ledger: ledger::Ledger::new(SITE as usize), levels: vec![], flats: vec![], roads: vec![], road_links: vec![], road_tier: vec![], road_conn: vec![], military_tech: 0, auto_bridge: false, rally: [None; 2], vets: [0; NK], train_acc: [0; NK], last_battle_frame: vec![], wilds: wilds::Wilds::default(), realm: realm::Realm::default(),
-            army: [0; NK], queue: [0; NK], train_prog: 0, away: [0; NK], away_to: vec![], battle: None, raid_warning_ticks: 0, raid_warning_angle: 0.0, raid_warning_rf: 0.0, raid_warning_boss: false, raid_warning_name: 0, wildfires: vec![], craters: vec![], scorch: vec![], ruins: vec![], ruin_extra: vec![], shots: vec![], terrain_ver: 0, report: vec![], report_seq: 0, report_bought: false, greed: 0, dets: vec![], next_det: 0, felled: vec![], paints: vec![], paint_ver: 0, planted: vec![], groves: vec![], ov_cache: Default::default(), march_heights: Default::default(), march_routes: Default::default(), mem_cache: Default::default(), deposit_layout: Default::default(), links: vec![], moat_water: vec![], bridges: vec![], db_want: vec![], map_ver: 0, road_sig: 0, net_base: Default::default(), link_stamp: Default::default(), ground_cache: Default::default(), tree_memo: Default::default(), terrain_box: no_box(), terrain_box_n: 0, height_cache: Default::default(), battle_heights: Default::default(),
+            army: [0; NK], queue: [0; NK], train_prog: 0, away: [0; NK], away_to: vec![], battle: None, raid_warning_ticks: 0, raid_warning_angle: 0.0, raid_warning_rf: 0.0, raid_warning_boss: false, raid_warning_name: 0, wildfires: vec![], craters: vec![], scorch: vec![], ruins: vec![], ruin_extra: vec![], shots: vec![], terrain_ver: 0, report: vec![], report_seq: 0, report_bought: false, greed: 0, dets: vec![], next_det: 0, felled: vec![], paints: vec![], paint_ver: 0, planted: vec![], groves: vec![], ov_cache: Default::default(), march_heights: Default::default(), march_routes: Default::default(), mem_cache: Default::default(), deposit_layout: Default::default(), links: vec![], moat_water: vec![], bridges: vec![], db_want: vec![], map_ver: 0, road_sig: 0, net_base: Default::default(), links_ahead: None, link_stamp: Default::default(), ground_cache: Default::default(), tree_memo: Default::default(), terrain_box: no_box(), terrain_box_n: 0, height_cache: Default::default(), battle_heights: Default::default(),
         };
         w.stock[W as usize] = 160;
         w.stock[PL as usize] = 20;
@@ -3162,6 +3172,13 @@ impl World {
         if self.links.is_empty() || self.tick % 8 != 0 || self.buildings.is_empty() || self.battle.is_some() { return; }
         let stamp = self.links_free_stamp();
         if stamp == self.link_stamp.get() { return; }
+        self.links = match self.links_ahead.take().filter(|(of, _)| *of == self.links_key(stamp)) { Some((_, links)) => links, None => self.links_again() };
+        self.link_stamp.set(stamp);
+        if !self.defer_roads { self.rebuild_roads(); }
+    }
+
+    /// The invisible paths of the village as it stands now, from the ones it had.
+    fn links_again(&mut self) -> Vec<Vec<(f32, f32)>> {
         let old = std::mem::take(&mut self.links);
         // What changed is in the village (a building, a road, a ditch): only the stretch of each path from the gate out past the last building is worked out again, and
         // the rest, out in the open land, is kept. Working out the whole way to a far village each time took about a second for every building put up.
@@ -3178,9 +3195,8 @@ impl World {
                 _ => full(),
             }
         }).collect();
-        self.links = fresh;
-        self.link_stamp.set(stamp);
-        if !self.defer_roads { self.rebuild_roads(); }
+        self.links = old;
+        fresh
     }
     /// Is there already an invisible path to the village whose hall is at (tx, ty)?
     pub fn link_exists(&self, tx: f32, ty: f32) -> bool { self.links.iter().any(|pl| pl.last().map_or(false, |e| (e.0 - tx).hypot(e.1 - ty) < 12.0)) }

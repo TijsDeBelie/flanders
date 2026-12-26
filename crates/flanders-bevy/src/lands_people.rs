@@ -9,7 +9,7 @@ use crate::{
     battle_view::Marks,
     field_art::Stage,
     fight::{Beat, Fight, FightArt, High, Props, Toll},
-    figure::{Crowd, FillCrowd},
+    figure::{Crowd, Draw, FillCrowd},
     garrison::{Garrison, Post},
     projectiles::Volley,
     scene::{ModelLibrary, WorldScene},
@@ -21,6 +21,9 @@ use crate::{
 /// How far from the view a place's people still go about, and how far a figure is drawn.
 const AWAKE: f32 = 420.0;
 const DRAWN: f32 = 360.0;
+/// Farther than this from its edge a village's people are a few pixels high: they move once in so many frames.
+const CLOSE: f32 = 110.0;
+const TURNS: u32 = 4;
 
 pub(crate) struct LandsPeoplePlugin;
 
@@ -57,6 +60,10 @@ struct Company {
     garrison: Garrison,
     fight: Fight,
     awake: bool,
+    /// Its people as they were last put down, for the frames in which it waits for its turn; none while it is near.
+    kept: Option<Vec<Draw>>,
+    /// The time that passed since: of the game's clock, of the beat and of the real one.
+    waited: [f32; 3],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -72,7 +79,7 @@ fn live(
     mut stage: Stage,
     mut crowd: ResMut<Crowd>,
     (mut marks, mut toll, mut high): (ResMut<Marks>, ResMut<Toll>, ResMut<High>),
-    mut volley: ResMut<Volley>,
+    (mut volley, mut frame): (ResMut<Volley>, Local<u32>),
 ) {
     let (Some(session), Some(camera), Some(art)) = (session, camera, art) else {
         return;
@@ -86,7 +93,8 @@ fn live(
         folk.0.resize_with(places.len(), Company::default);
     }
     let beat = Beat::of(&clock, &ticks);
-    for (company, (tag, world)) in folk.0.iter_mut().zip(places) {
+    *frame = frame.wrapping_add(1);
+    for (index, (company, (tag, world))) in folk.0.iter_mut().zip(places).enumerate() {
         let hall = Vec2::new(world.origin_x() as f32, world.origin_y() as f32) - origin;
         let reach = crate::session::land_reach(tag, world);
         let awake = eye.xz().distance(hall) < AWAKE + reach && eye.y < AWAKE * 1.5;
@@ -98,6 +106,9 @@ fn live(
             company.awake = false;
             continue;
         }
+        let far = company.awake && eye.xz().distance(hall) > CLOSE + reach && !world.battle_active();
+        let kept = company.kept.take().filter(|_| far);
+        let waits = kept.filter(|_| !(*frame + index as u32).is_multiple_of(TURNS));
         company.awake = true;
         let colours = session.colours_at(tag, world);
         let first = crowd.people.len();
@@ -105,23 +116,33 @@ fn live(
             (1.0 / ticks.timestep().as_secs_f64() / crate::session::TICKS_PER_SECOND) as f32
         });
         let people = &mut crowd.people;
-        company.people.live(world, clock.delta_secs(), speed, origin, people);
-        company.garrison.live(
-            &Post { world, colours, models, ground },
-            (beat.now, beat.frame, time.delta_secs()),
-            Some(&mut company.people),
-            &mut stage,
-            &mut volley,
-            people,
-        );
-        let mut kept = first;
-        for i in first..people.len() {
-            if people[i].at.distance_squared(eye) < DRAWN * DRAWN {
-                people.swap(kept, i);
-                kept += 1;
+        let passed = [clock.delta_secs(), beat.frame, time.delta_secs()];
+        let passed = std::array::from_fn(|i| company.waited[i] + passed[i]);
+        if let Some(kept) = waits {
+            company.waited = passed;
+            people.extend_from_slice(&kept);
+            company.kept = Some(kept);
+        } else {
+            company.waited = [0.0; 3];
+            company.people.live(world, passed[0], speed, origin, people);
+            company.garrison.live(
+                &Post { world, colours, models, ground },
+                (beat.now, passed[1], passed[2]),
+                Some(&mut company.people),
+                &mut stage,
+                &mut volley,
+                people,
+            );
+            let mut kept = first;
+            for i in first..people.len() {
+                if people[i].at.distance_squared(eye) < DRAWN * DRAWN {
+                    people.swap(kept, i);
+                    kept += 1;
+                }
             }
+            people.truncate(kept);
+            company.kept = far.then(|| people[first..].to_vec());
         }
-        people.truncate(kept);
         company.fight.follow(&session, (tag, world), origin, beat);
         company.fight.draw(
             (world, ground),

@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 
+use crate::afloat::Afloat;
 use crate::camera::OnScreen as _;
 use crate::{
     camera::Orbit, scene::WorldScene, session::Session, settings::Prefs, title::clean_name, ui_fonts::UiFonts,
@@ -15,6 +16,7 @@ const TITLES: usize = 11;
 const LOOK: f64 = 0.5;
 
 #[derive(Component)]
+#[require(Afloat)]
 struct HallLabel(usize);
 
 #[derive(Component)]
@@ -125,7 +127,7 @@ fn hall_label(
     time: Res<Time<Real>>,
     orbit: Single<&Orbit>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
-    mut labels: Query<(Entity, &HallLabel, &mut Node, &mut Visibility, &ComputedNode)>,
+    mut labels: Query<(Entity, &HallLabel, &mut Afloat, &mut Visibility)>,
     mut names: Query<(&HallName, &mut Text), Without<HallTier>>,
     mut tiers: Query<(&HallTier, &mut Text), Without<HallName>>,
     (mut commands, atlas, mut icons): (
@@ -164,7 +166,7 @@ fn hall_label(
         }
     }
     let (camera, transform) = camera.into_inner();
-    for (_, label, mut node, mut visibility, computed) in &mut labels {
+    for (_, label, mut place, mut visibility) in &mut labels {
         let screen = seen
             .1
             .get(label.0)
@@ -181,16 +183,8 @@ fn hall_label(
             continue;
         };
         visibility.set_if_neq(Visibility::Inherited);
-        // Centred over the hall, standing on the point (its size is known from the last frame).
-        let size = computed.size() * computed.inverse_scale_factor();
-        let left = Val::Px(screen.x - size.x * 0.5);
-        let top = Val::Px(screen.y - size.y);
-        if node.left != left {
-            node.left = left;
-        }
-        if node.top != top {
-            node.top = top;
-        }
+        // Centred over the hall, standing on the point.
+        place.set_if_neq(Afloat::over(screen));
     }
 }
 
