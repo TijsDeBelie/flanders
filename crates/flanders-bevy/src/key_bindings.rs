@@ -28,7 +28,7 @@ pub(crate) const BINDINGS: &[(KeyCode, &str)] = &[
     (KeyCode::KeyO, "Goals or hold fire"),
     (KeyCode::Space, "Pause or resume"),
     (KeyCode::Tab, "Next field army"),
-    (KeyCode::KeyF, "Muster everyone"),
+    (KeyCode::KeyF, "Walk, or follow with Shift"),
     (KeyCode::KeyT, "Split by pace"),
     (KeyCode::KeyJ, "Merge armies or focus attack"),
     (KeyCode::KeyK, "Battle command screen"),

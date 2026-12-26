@@ -1380,7 +1380,7 @@ fn tip_of(action: &Action) -> Option<&'static str> {
             ArmyAction::Split => "Split the army in two halves",
             ArmyAction::SplitPace => "Riders, foot and engines each march at their own pace",
             ArmyAction::Merge => "Join the nearest other army; it marches over when that is far away",
-            ArmyAction::Form => "Everyone in the barracks takes the field as one army (F)",
+            ArmyAction::Form => "Everyone in the barracks takes the field as one army",
             ArmyAction::Cancel(_) => "Take one out of the queue and get its cost back",
             ArmyAction::Bridges => "On: armies may spend planks on a bridge that shortens their way across water. Off: they bridge only where no way over land or an existing bridge is left",
             _ => return None,
@@ -2315,7 +2315,7 @@ fn input(
         menu.toggle(action, session);
         return;
     }
-    // Tab selects the next field army, F musters everyone in the barracks (the browser's keys).
+    // Tab selects the next field army. (F is for walking: it also called out the whole barracks when a walk ended.)
     if !menu.is_open() && !session.world().battle_active() {
         if menu.pane == Pane::Military && menu.army.selected.is_some() {
             if keys.just_pressed(KeyCode::KeyB) {
@@ -2329,7 +2329,6 @@ fn input(
         }
         for (key, order) in [
             (KeyCode::Tab, army_menu::ArmyAction::Select),
-            (KeyCode::KeyF, army_menu::ArmyAction::Form),
             (KeyCode::KeyJ, army_menu::ArmyAction::Merge),
             (KeyCode::KeyT, army_menu::ArmyAction::SplitPace),
         ] {

@@ -4,6 +4,8 @@
 //! Their land, walls, roads and bridges are made on another thread from a copy of their world, and
 //! made again only when these change, one village at a time. Everything is raised a little each frame.
 
+use std::sync::Arc;
+
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 
 use super::*;
@@ -59,15 +61,11 @@ pub(crate) struct OtherClearings {
     pub version: u32,
     /// Where the woods are different in this version from the one before.
     pub changed: Cleared,
-    pub trees: Vec<Clearance>,
-    pub grass: Vec<Clearance>,
+    pub trees: Vec<Arc<Clearance>>,
+    pub grass: Vec<Arc<Clearance>>,
 }
 
 impl OtherClearings {
-    pub(crate) fn bars_tree(&self, point: Vec2) -> bool {
-        self.trees.iter().any(|masks| masks.blocked(point))
-    }
-
     pub(crate) fn bars_grass(&self, point: Vec2) -> bool {
         self.grass.iter().any(|masks| masks.blocked(point))
     }
@@ -471,15 +469,15 @@ fn raise(
 }
 
 /// Puts what a village keeps clear in its place, and tells where that is different from before.
-fn put(masks: &mut Vec<Clearance>, at: usize, next: Option<Clearance>) -> Cleared {
+fn put(masks: &mut Vec<Arc<Clearance>>, at: usize, next: Option<Clearance>) -> Cleared {
     let Some(next) = next else { return Cleared::default() };
     let Some(old) = masks.get_mut(at) else {
         let changed = next.since(&Clearance::default());
-        masks.push(next);
+        masks.push(Arc::new(next));
         return changed;
     };
     let changed = next.since(old);
-    *old = next;
+    *old = Arc::new(next);
     changed
 }
 

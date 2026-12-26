@@ -224,7 +224,7 @@ fn keys(
     settings: Res<crate::settings::SettingsScreen>,
     (achievements, tree): (Res<crate::achievements::Achievements>, Res<crate::construction::growth_tree::GrowthTree>),
     menu: Option<Res<crate::construction::ConstructionMenu>>,
-    help: Option<Res<crate::help::HelpState>>,
+    (help, close): (Option<Res<crate::help::HelpState>>, Res<crate::close_camera::CloseCamera>),
     session: Option<NonSend<crate::session::Session>>,
     time: Res<Time<Real>>,
 ) {
@@ -244,7 +244,9 @@ fn keys(
         keys.reset_all();
         return;
     }
-    let busy = confirm.is_open()
+    // (on foot the chat is not in sight, and would take the keys to walk with)
+    let busy = close.active()
+        || confirm.is_open()
         || settings.is_open()
         || achievements.is_open()
         || tree.is_open()

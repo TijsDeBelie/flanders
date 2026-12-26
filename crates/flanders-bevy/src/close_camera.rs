@@ -4,10 +4,18 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 
+use game_core::{WallPiece, WallSegment, World};
+
 use crate::{
-    camera::Orbit, construction::ConstructionMenu, forest::Forest, help::HelpState, photo::Photo,
-    scene::WorldScene, session::Session, settings::SettingsScreen, ui_fonts::UiFonts,
-    villagers::Roster,
+    barriers::Barriers,
+    camera::Orbit,
+    forest::Forest,
+    photo::Photo,
+    scene::WorldScene,
+    session::Session,
+    terrain::Ground,
+    ui_fonts::UiFonts,
+    villagers::{Roster, Village},
 };
 
 pub(crate) struct CloseCameraPlugin;
@@ -22,7 +30,8 @@ impl Plugin for CloseCameraPlugin {
                     .after(crate::menu::escape)
                     .before(crate::construction::ConstructionInput),
             )
-            .add_systems(Update, (travel, show_bar).chain());
+            // (after the villagers have walked: where the one who is followed stands now)
+            .add_systems(Update, (travel, show_bar).chain().after(crate::villagers::walk));
     }
 }
 
@@ -31,7 +40,8 @@ enum View {
     #[default]
     Strategy,
     Walk,
-    Ride,
+    /// Behind somebody who is followed.
+    Behind,
     Eyes,
 }
 
@@ -44,8 +54,15 @@ enum Subject {
 #[derive(Resource, Default)]
 pub(crate) struct CloseCamera {
     view: View,
-    shown: View,
     subject: Option<Subject>,
+    /// The villager was chosen by this view, not from the list, so nobody is followed any more once it ends.
+    picked: bool,
+    /// Just set down: a good place to stand is still to be found.
+    arriving: bool,
+    /// Something to tell above the bar, and for how much longer.
+    note: Option<(&'static str, f32)>,
+    /// How long somebody has been walking against something.
+    pushing: f32,
     yaw: f32,
     pitch: f32,
     floor: Vec3,
@@ -76,22 +93,59 @@ impl CloseCamera {
     pub(crate) fn active(&self) -> bool {
         self.view != View::Strategy
     }
+
+    /// Nobody is followed any more by this view.
+    fn let_go(&mut self, roster: &mut Roster) {
+        self.subject = None;
+        if std::mem::take(&mut self.picked) {
+            roster.follow = None;
+        }
+    }
 }
 
 #[derive(Component)]
 struct WalkUi;
 
+/// How far off somebody may be to be followed, at least.
+const COMPANY: f32 = 150.0;
+const NOBODY: &str = "Nobody is near enough to follow.";
+const SHUT: &str = "This gate is shut. You can open it from above.";
+/// How long a note stays, in seconds.
+const NOTE: f32 = 4.0;
+
+/// The windows that lie over the game. On foot they are not in sight, so when one opens the walk ends.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Windows<'w> {
+    help: Res<'w, crate::help::HelpState>,
+    menu: Res<'w, crate::construction::ConstructionMenu>,
+    settings: Res<'w, crate::settings::SettingsScreen>,
+    game_menu: Res<'w, crate::menu::GameMenu>,
+    confirm: Res<'w, crate::confirm::Confirm>,
+    layers: Res<'w, crate::map_layers::Layers>,
+    together: Res<'w, crate::together::Together>,
+}
+
+impl Windows<'_> {
+    fn open(&self) -> bool {
+        self.help.is_open()
+            || self.menu.is_open()
+            || self.settings.is_open()
+            || self.game_menu.is_open()
+            || self.confirm.is_open()
+            || self.layers.map
+            || self.together.is_open()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn mode(
-    session: Option<NonSend<Session>>,
+    session: Option<NonSendMut<Session>>,
     scene: Res<WorldScene>,
     keys: Res<crate::key_bindings::StrategyKeys>,
     photo: Res<Photo>,
     gallery: Option<Res<crate::landmarks::LandmarkShot>>,
-    help: Res<HelpState>,
-    menu: Res<ConstructionMenu>,
-    settings: Res<SettingsScreen>,
-    game_menu: Res<crate::menu::GameMenu>,
+    windows: Windows,
+    village: Option<Res<Village>>,
     mut close: ResMut<CloseCamera>,
     mut roster: ResMut<Roster>,
     mut camera: Single<(&mut Orbit, &Transform, &mut Projection), With<Camera3d>>,
@@ -99,7 +153,7 @@ fn mode(
     mut start_walking: ResMut<StartWalking>,
     mut edges: Query<&mut crate::colour_grade::Edges, With<Camera3d>>,
 ) {
-    let Some(session) = session else {
+    let Some(mut session) = session else {
         return;
     };
     let was_active = close.active();
@@ -109,52 +163,49 @@ fn mode(
         close.view = View::Walk;
         close.unattended = true;
     }
-    if photo.on || gallery.is_some() || (was_active && keys.just_pressed(KeyCode::Escape)) {
+    let ends = photo.on || gallery.is_some() || windows.open() || keys.just_pressed(KeyCode::Escape);
+    if ends {
+        // (a walk always ends here, whatever lies over the game)
         close.view = View::Strategy;
-    } else if keys.just_pressed(KeyCode::KeyF)
-        && !settings.is_open()
-        && !game_menu.is_open()
-        && !help.captures_input()
-        && !menu.is_open()
-    {
+    } else if keys.just_pressed(KeyCode::KeyF) && (was_active || !windows.help.captures_input()) {
         let shifted = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-        close.view = match (close.view, shifted) {
+        let wanted = match (close.view, shifted) {
             (View::Strategy, false) => View::Walk,
-            (View::Strategy | View::Walk, true) => View::Ride,
-            (View::Ride, true) => View::Eyes,
-            (View::Eyes, true) => View::Ride,
+            (View::Strategy | View::Walk | View::Eyes, true) => View::Behind,
+            (View::Behind, true) => View::Eyes,
             _ => View::Strategy,
         };
-        if close.view == View::Eyes {
+        if wanted == View::Eyes {
             close.yaw = 0.0;
             close.pitch = 0.0;
         }
-        if close.view == View::Ride && close.subject.is_none() {
-            let origin = scene.ground().origin();
-            let world = session.world();
-            let near = camera.0.centre().xz();
-            let troops = world.battle_units_flat();
-            let matched = troops
-                .chunks_exact(14)
-                .enumerate()
-                .filter(|(_, s)| s[6] != 0.0 && world.battle_active() && !matches!(s[1], 4.0 | 5.0))
-                .min_by(|(_, a), (_, b)| {
-                    let distance =
-                        |s: &[f32]| (Vec2::new(s[2], s[3]) - origin).distance_squared(near);
-                    distance(a).total_cmp(&distance(b))
-                });
-            close.subject = if let Some((index, _)) = matched {
-                Some(Subject::Soldier(index))
+        if wanted == View::Behind && close.subject.is_none() {
+            let (middle, reach) = if was_active {
+                (close.floor.xz(), COMPANY)
             } else {
-                if roster.follow.is_none() {
-                    roster.follow = roster.rows.first().map(|row| row.id);
-                }
-                roster.follow.map(|_| Subject::Villager)
+                (camera.0.centre().xz(), camera.0.distance().max(COMPANY))
             };
-            if close.subject.is_none() {
-                close.view = View::Walk;
+            let middle = middle + scene.ground().origin();
+            if let Some(index) = nearest_soldier(session.world(), middle, reach) {
+                close.subject = Some(Subject::Soldier(index));
+            } else {
+                if roster.follow.is_none() && !roster.sheltering {
+                    roster.follow = village.as_ref().and_then(|village| nearest(village.everyone().map(|(id, _, at)| (id, at)), middle, reach));
+                    close.picked = roster.follow.is_some();
+                }
+                close.subject = roster.follow.filter(|_| !roster.sheltering).map(|_| Subject::Villager);
             }
         }
+        if wanted != View::Behind || close.subject.is_some() {
+            close.view = wanted;
+        } else if was_active {
+            close.note = Some((NOBODY, NOTE));
+        } else {
+            session.tell(NOBODY.into(), crate::news::Tone::Info);
+        }
+    } else if was_active && keys.just_pressed(KeyCode::Space) && !session.is_replay() {
+        let running = session.is_running();
+        session.set_running(!running);
     }
     if close.active() == was_active {
         return;
@@ -165,9 +216,9 @@ fn mode(
     }
     if close.active() {
         let start = camera.0.centre().xz() + offset;
-        let bridges = crate::scene::spans(session.world());
-        let safe = safe_start(session.world(), scene.ground().origin(), start, &bridges);
-        close.floor = safe;
+        close.floor = Vec3::new(start.x, camera.0.centre().y, start.y);
+        close.arriving = true;
+        close.note = None;
         close.yaw = camera.1.rotation.to_euler(EulerRot::YXZ).0;
         close.pitch = 0.0;
         close.gait = 0.0;
@@ -177,7 +228,7 @@ fn mode(
             lens.near = 0.065;
         }
     } else {
-        close.subject = None;
+        close.let_go(&mut roster);
         camera.0.recenter(close.floor);
         camera.0.set_view_centre(close.floor);
         if let (Projection::Perspective(lens), Some((fov, near))) =
@@ -204,54 +255,183 @@ fn mode(
     }
 }
 
-fn safe_start(world: &game_core::World, origin: Vec2, start: Vec2, bridges: &[f32]) -> Vec3 {
-    let solid = world.buildings_flat();
-    let (walls, _) = world.wall_geometry();
-    // Roomy first: 2.2 m of free ground all round, so the first view is not pressed against a hall or palisade; then any free spot.
-    let roomy = |candidate: Vec2| {
-        let clear = |p: Vec2| {
-            !building_block(world, &solid, p)
-                && !walls.iter().any(|wall| {
-                    let a = Vec2::new(wall.ax, wall.ay);
-                    let axis = Vec2::new(wall.bx, wall.by) - a;
-                    let alpha = ((p - a).dot(axis) / axis.length_squared().max(0.00001)).clamp(0.0, 1.0);
-                    p.distance_squared(a + axis * alpha) < (wall.r + 0.5).powi(2)
-                })
-        };
-        clear(candidate)
-            && (0..8).all(|i| {
-                let angle = i as f32 * std::f32::consts::TAU / 8.0;
-                clear(candidate + Vec2::from_angle(angle) * 2.2)
-            })
-    };
-    let mut at = start;
-    'search: for margin in [true, false] {
-        for ring in [0.0, 1.6, 3.2, 5.9, 8.8, 13.0, 19.0, 27.0, 34.0] {
-            for i in 0..12 {
-                let angle = i as f32 * std::f32::consts::TAU / 12.0;
-                let candidate = start + Vec2::new(angle.cos(), angle.sin()) * ring + origin;
-                let height = crate::scene::walk_ground(world, bridges, candidate);
-                let free = if margin {
-                    roomy(candidate)
-                } else {
-                    !building_block(world, &solid, candidate)
-                };
-                if free && dry(world, candidate, height) {
-                    at = candidate - origin;
-                    break 'search;
-                }
+/// Whoever is nearest to `middle` and no farther than `reach`.
+fn nearest<T>(all: impl Iterator<Item = (T, Vec2)>, middle: Vec2, reach: f32) -> Option<T> {
+    all.map(|(who, at)| (who, at.distance(middle)))
+        .filter(|(_, away)| *away <= reach)
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(who, _)| who)
+}
+
+/// The nearest of the player's soldiers who fights on foot or horseback, while there is a battle.
+fn nearest_soldier(world: &World, middle: Vec2, reach: f32) -> Option<usize> {
+    if !world.battle_active() {
+        return None;
+    }
+    let troops = world.battle_units_flat();
+    let standing = troops
+        .chunks_exact(14)
+        .enumerate()
+        .filter(|(_, s)| s[6] != 0.0 && !matches!(s[1], 4.0 | 5.0))
+        .map(|(index, s)| (index, Vec2::new(s[2], s[3])));
+    nearest(standing, middle, reach)
+}
+
+/// How much room somebody on foot needs beside a wall, a gate, a building and the middle of a tree.
+const WALL_ROOM: f32 = 0.3;
+const GATE_ROOM: f32 = 0.05;
+const HOUSE_ROOM: f32 = 0.26;
+const TREE_ROOM: f32 = 0.6;
+/// How far round the walker the villages are looked at.
+const NEAR: f32 = 60.0;
+/// Which ways are tried when the straight one is barred, so that one slides along a wall instead of standing still at it.
+const TURNS: [f32; 9] = [0.0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4];
+
+/// What stands in the way of somebody on foot, in the villages near by.
+#[derive(Default)]
+struct Obstacles {
+    /// Which villages those are, how they were built and which of their gates were shut.
+    of: Vec<(i32, u64, Vec<u32>)>,
+    houses: Barriers,
+    gates: Barriers,
+    walls: Barriers,
+    /// The walls without what sticks out of them, for who climbs the stairs that lean against them.
+    cores: Barriers,
+    /// The player's own walls can be climbed.
+    walkways: crate::walls::Walkways,
+}
+
+impl Obstacles {
+    fn look(&mut self, near: &[(i32, &World)], origin: Vec2) {
+        let of: Vec<_> = near
+            .iter()
+            .map(|(tag, world)| (*tag, world.march_revision(), world.gates_shut_flat()))
+            .collect();
+        if self.of == of {
+            return;
+        }
+        *self = Self { of, ..default() };
+        for (place, (_, world)) in near.iter().enumerate() {
+            self.houses.add_houses(world, origin);
+            let (walls, doors) = world.wall_geometry();
+            self.add_walls(walls, world.wall_pieces(), origin, place == 0);
+            let shut = &self.of[place].2;
+            for door in doors.iter().filter(|door| shut.contains(&(door.b as u32))) {
+                let (at, along) = (Vec2::new(door.x, door.y) - origin, Vec2::new(door.ux, door.uy) * 2.6);
+                self.gates.wall(at - along, at + along, 0.4);
             }
         }
     }
-    Vec3::new(
-        at.x,
-        crate::scene::walk_ground(world, bridges, at + origin),
-        at.y,
-    )
+
+    fn add_walls(&mut self, walls: Vec<WallSegment>, pieces: Vec<WallPiece>, origin: Vec2, own: bool) {
+        for wall in &walls {
+            let (a, b) = (Vec2::new(wall.ax, wall.ay), Vec2::new(wall.bx, wall.by));
+            // As thick as the stonework is drawn, which can differ from one end to the other.
+            let middle = a.midpoint(b);
+            for (from, to) in [(a, middle), (middle, b)] {
+                let thick = wall.r.max(crate::walls::half_width_at(&pieces, from.midpoint(to)));
+                self.walls.wall(from - origin, to - origin, thick);
+            }
+            self.cores.wall(a - origin, b - origin, wall.r);
+        }
+        if own {
+            self.walkways = crate::walls::Walkways::new(walls, pieces);
+        }
+    }
 }
 
-fn dry(world: &game_core::World, point: Vec2, walk: f32) -> bool {
-    walk >= world.walk_water_level(point.x, point.y) + 0.20
+/// Where somebody on foot can go. All places are in the scene's own coordinates.
+struct Ways<'a> {
+    ground: &'a Ground,
+    /// The villages near by, the player's own first.
+    near: Vec<(i32, &'a World)>,
+    bridges: Vec<f32>,
+    forest: Option<&'a Forest>,
+    obstacles: &'a Obstacles,
+}
+
+impl<'a> Ways<'a> {
+    fn new(
+        ground: &'a Ground,
+        near: Vec<(i32, &'a World)>,
+        forest: Option<&'a Forest>,
+        obstacles: &'a mut Obstacles,
+    ) -> Self {
+        obstacles.look(&near, ground.origin());
+        let bridges = near.iter().flat_map(|(_, world)| crate::scene::spans(world)).collect();
+        Self { ground, near, bridges, forest, obstacles }
+    }
+
+    /// The height at which somebody stands at `to` who comes from `from`; nothing when something is in the way.
+    fn stand(&self, to: Vec2, from: Vec3) -> Option<f32> {
+        let origin = self.ground.origin();
+        let (point, world) = (to + origin, self.near[0].1);
+        let edge = to.extend(0.0).xzy();
+        if self.ground.keep_in_view(edge) != edge || self.ground.height_afar(to).is_none() {
+            return None;
+        }
+        let ground = crate::scene::drawn_walk_ground(self.ground, world, &self.bridges, point);
+        let blocked = self.obstacles;
+        let walkway = blocked.walkways.height(world, point, from.y);
+        let y = walkway.unwrap_or(ground);
+        // A bridge's deck stands higher above its banks than an ordinary step.
+        let bridge = |at: Vec2| crate::scene::on_bridge(&self.bridges, at);
+        let step = if bridge(point) || bridge(from.xz() + origin) { 0.95 } else { 0.48 };
+        let water = self
+            .near
+            .iter()
+            .map(|(_, world)| world.walk_water_level(point.x, point.y))
+            .fold(0.0, f32::max);
+        let walls = if walkway.is_some() { &blocked.cores } else { &blocked.walls };
+        let free = y < from.y + step
+            && y >= water + 0.20
+            && !(y - ground < 1.60 && walls.block(to, WALL_ROOM))
+            && !blocked.gates.block(to, GATE_ROOM)
+            && !blocked.houses.block(to, HOUSE_ROOM)
+            && self.forest.is_none_or(|forest| forest.trees_near(to, TREE_ROOM).is_empty());
+        free.then_some(y)
+    }
+
+    /// One step: straight on, or else along what is in the way.
+    fn step(&self, at: Vec3, wish: Vec2) -> Vec3 {
+        TURNS
+            .iter()
+            .find_map(|&turn| {
+                let to = at.xz() + Vec2::from_angle(turn).rotate(wish) * turn.cos();
+                self.stand(to, at).map(|y| Vec3::new(to.x, y, to.y))
+            })
+            .unwrap_or(at)
+    }
+
+    /// Whether somebody there stands inside something, or cannot leave: a house was built on the spot, a tree came
+    /// up, a gate fell shut.
+    fn held(&self, at: Vec3) -> bool {
+        self.stand(at.xz(), at).is_none() || !around(12).any(|way| self.stand(at.xz() + way * 0.4, at).is_some())
+    }
+
+    /// The nearest place where somebody can stand and walk away from, if possible with this much room all round.
+    fn free_near(&self, at: Vec2, room: f32) -> Option<Vec3> {
+        let place = |to: Vec2| {
+            // (from its own height: how one gets there does not matter)
+            let ground = crate::scene::drawn_walk_ground(self.ground, self.near[0].1, &self.bridges, to + self.ground.origin());
+            let spot = Vec3::new(to.x, ground, to.y);
+            self.stand(to, spot).map(|_| spot)
+        };
+        let rings = || {
+            let ring = |far: f32| around(12).map(move |way| at + way * far);
+            std::iter::successors(Some(0.6_f32), |far| Some(far * 1.22 + 0.2)).take_while(|far| *far < 420.0).flat_map(ring)
+        };
+        [room, 0.4].into_iter().find_map(|room| {
+            std::iter::once(at).chain(rings()).find_map(|to| {
+                place(to).filter(|spot| around(8).all(|way| self.stand(to + way * room, *spot).is_some()))
+            })
+        })
+    }
+}
+
+/// The directions all round, this many.
+fn around(count: usize) -> impl Iterator<Item = Vec2> {
+    (0..count).map(move |i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / count as f32))
 }
 
 /// Half the width and depth of a building's solid mass; `None` where one can walk (fields, yards).
@@ -267,24 +447,6 @@ pub(crate) fn solid_box(kind: u8, tier: u8) -> Option<Vec2> {
     }
 }
 
-fn building_block(world: &game_core::World, buildings: &[f32], point: Vec2) -> bool {
-    buildings.chunks_exact(10).enumerate().any(|(i, b)| {
-        let kind = world.planned_kind(i as u32).unwrap_or(b[0] as u8);
-        let Some(bounds) = solid_box(kind, b[1] as u8) else {
-            return false;
-        };
-        let offset = point - Vec2::new(b[2], b[3]);
-        let radius = game_core::footprint_of(kind, b[1] as u8);
-        // (a square's corners reach past its footprint circle)
-        if offset.length_squared() > (radius * 1.5).powi(2) {
-            return false;
-        }
-        let angle = b[4] * std::f32::consts::FRAC_PI_4;
-        let local = Vec2::from_angle(angle).rotate(offset).abs();
-        (local - bounds).max_element() < 0.26
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 fn travel(
     session: Option<NonSend<Session>>,
@@ -294,9 +456,10 @@ fn travel(
     keys: Res<crate::key_bindings::StrategyKeys>,
     motion: Res<AccumulatedMouseMotion>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
-    roster: Res<Roster>,
+    mut roster: ResMut<Roster>,
     mut close: ResMut<CloseCamera>,
     mut camera: Single<(&mut Orbit, &mut Transform), With<Camera3d>>,
+    mut obstacles: Local<Obstacles>,
 ) {
     let Some(session) = session else {
         return;
@@ -304,14 +467,30 @@ fn travel(
     if !close.active() {
         return;
     }
+    let world = session.world();
+    let ground = scene.ground();
+    let origin = ground.origin();
+    let near = session.places_near(close.floor.xz() + origin, NEAR);
+    let ways = Ways::new(ground, near, forest.as_deref(), &mut obstacles);
+    // Roomy, so that the first view is not pressed against a hall or a palisade. (The land far off may still be on its
+    // way: then this waits for it.)
+    if close.arriving
+        && let Some(spot) = ways.free_near(close.floor.xz(), 2.2)
+    {
+        close.floor = spot;
+        close.arriving = false;
+    }
     if !close.unattended && window.is_none_or(|window| !window.focused) {
         return;
     }
     let dt = time.delta_secs().min(0.06);
-    let world = session.world();
-    let origin = scene.ground().origin();
-    let bridges = crate::scene::spans(world);
-    let buildings = world.buildings_flat();
+    if let Some((_, left)) = &mut close.note {
+        *left -= dt;
+        if *left <= 0.0 {
+            close.note = None;
+        }
+    }
+    let bridges = &ways.bridges;
     close.pitch = (close.pitch - motion.delta.y * 0.0025).clamp(-1.43, 1.43);
     close.yaw -= motion.delta.x * 0.0025;
     let forward = -Vec2::new(close.yaw.sin(), close.yaw.cos());
@@ -325,7 +504,7 @@ fn travel(
                     .filter(|s| s[6] != 0.0)
                     .map(|s| {
                         let p = Vec2::new(s[2], s[3]);
-                        let y = crate::scene::walk_ground(world, &bridges, p) + s[9];
+                        let y = crate::scene::walk_ground(world, bridges, p) + s[9];
                         (
                             Vec3::new(p.x - origin.x, y, p.y - origin.y),
                             std::f32::consts::FRAC_PI_2 - s[8],
@@ -345,9 +524,9 @@ fn travel(
             let eye = if eyes {
                 snapped
             } else {
-                let target_y = crate::scene::drawn_walk_ground(scene.ground(), world, &bridges, snapped.xz() + origin);
+                let target_y = crate::scene::drawn_walk_ground(ground, world, bridges, snapped.xz() + origin);
                 let raised = Vec3::new(snapped.x, snapped.y.max(target_y + 0.55), snapped.z);
-                if building_block(world, &buildings, raised.xz() + origin) {
+                if ways.obstacles.houses.block(raised.xz(), HOUSE_ROOM) {
                     at + Vec3::Y * 2.9
                 } else {
                     raised
@@ -371,8 +550,11 @@ fn travel(
             camera.1.rotation = gaze;
             return;
         }
-        close.subject = None;
+        // Gone, or indoors: on foot from here.
+        close.let_go(&mut roster);
         close.view = View::Walk;
+        close.arriving = true;
+        return;
     }
     let along =
         (i32::from(keys.pressed(KeyCode::KeyW)) - i32::from(keys.pressed(KeyCode::KeyS))) as f32;
@@ -383,70 +565,18 @@ fn travel(
     } else {
         2.8
     };
-    let step = (forward * along + forward.perp() * across).normalize_or_zero() * speed * dt;
+    let wish = (forward * along + forward.perp() * across).normalize_or_zero();
     let mut location = close.floor;
-    let (walls, doors) = world.wall_geometry();
-    let pieces = world.wall_pieces();
-    let shut = world.gates_shut_flat();
-    let near_tree = if step != Vec2::ZERO {
-        forest
-            .as_ref()
-            .map(|forest| forest.trees_near(close.floor.xz(), 6.0))
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    for delta in [Vec2::new(step.x, 0.0), Vec2::new(0.0, step.y)]
-        .into_iter()
-        .filter(|d| *d != Vec2::ZERO)
-    {
-        let n = location.xz() + delta;
-        let point = n + origin;
-        let ground = crate::scene::drawn_walk_ground(scene.ground(), world, &bridges, point);
-        let walkway = crate::walls::walk_height(world, &walls, point, location.y);
-        let y = walkway.unwrap_or(ground);
-        // A bridge's deck stands higher above its banks than an ordinary step.
-        let step_up = if crate::scene::on_bridge(&bridges, point)
-            || crate::scene::on_bridge(&bridges, location.xz() + origin)
-        {
-            0.95
-        } else {
-            0.48
-        };
-        let blocked_wall = walls.iter().any(|wall| {
-            let a = Vec2::new(wall.ax, wall.ay);
-            let b = Vec2::new(wall.bx, wall.by);
-            let axis = b - a;
-            let alpha =
-                ((point - a).dot(axis) / axis.length_squared().max(0.00001)).clamp(0.0, 1.0);
-            let foot = a + axis * alpha;
-            // Off the stairs and wall walk, keep clear of the stonework as drawn.
-            let thick = if walkway.is_some() {
-                wall.r
-            } else {
-                wall.r.max(crate::walls::half_width_at(&pieces, foot))
-            };
-            point.distance_squared(foot) < (thick + 0.3).powi(2) && y - ground < 1.60
-        });
-        let closed_gate = doors.iter().any(|door| {
-            if !shut.contains(&(door.b as u32)) {
-                return false;
+    if wish != Vec2::ZERO {
+        location = ways.step(location, wish * speed * dt);
+        close.pushing = if location == close.floor { close.pushing + dt } else { 0.0 };
+        if close.pushing > 0.25 {
+            if ways.held(location) {
+                location = ways.free_near(location.xz(), 0.4).unwrap_or(location);
+                close.pushing = 0.0;
+            } else if ways.obstacles.gates.block(location.xz() + wish * 0.6, GATE_ROOM) {
+                close.note = Some((SHUT, NOTE));
             }
-            let axis = Vec2::new(door.ux, door.uy);
-            let p = point - Vec2::new(door.x, door.y);
-            p.dot(axis).abs() < 2.8 && p.dot(axis.perp()).abs() < 0.44
-        });
-        if !blocked_wall
-            && !closed_gate
-            && !building_block(world, &buildings, point)
-            && !near_tree
-                .iter()
-                .any(|tree| tree.distance_squared(n) < 0.60_f32.powi(2))
-            && y < location.y + step_up
-            && dry(world, point, y)
-            && n.abs().max_element() < 490.0
-        {
-            location = Vec3::new(n.x, y, n.y);
         }
     }
     let moved = location.xz().distance(close.floor.xz());
@@ -462,45 +592,248 @@ fn travel(
     );
 }
 
+/// The bar at the foot of the screen: what this view is and which keys it has, and above it what there is to tell.
 fn show_bar(
     mut commands: Commands,
-    mut close: ResMut<CloseCamera>,
+    close: Res<CloseCamera>,
     fonts: Res<UiFonts>,
     bar: Query<Entity, With<WalkUi>>,
     prefs: Res<crate::settings::Prefs>,
+    session: Option<NonSend<Session>>,
+    roster: Res<Roster>,
+    mut shown: Local<Vec<String>>,
 ) {
-    if close.view == close.shown {
+    let label = |key| crate::key_bindings::label(crate::key_bindings::assigned(&prefs.key_bindings, key));
+    let mut lines = Vec::new();
+    if close.active() {
+        if session.is_some_and(|session| !session.is_running() && !session.is_replay()) {
+            lines.push(format!("Time stands still. {} lets it go on.", label(KeyCode::Space)));
+        }
+        lines.extend(close.note.map(|(note, _)| note.to_string()));
+        let who = match close.subject {
+            Some(Subject::Soldier(_)) => "a soldier",
+            _ => roster.following().unwrap_or("a villager"),
+        };
+        lines.push(match close.view {
+            View::Behind => format!("Following {who}   ·   Shift+{0} through their eyes   ·   {0} exit", label(KeyCode::KeyF)),
+            View::Eyes => format!(
+                "Through the eyes of {who}   ·   Mouse look   ·   Shift+{0} from behind   ·   {0} exit",
+                label(KeyCode::KeyF)
+            ),
+            _ => format!(
+                "Walk   ·   {} move   ·   Mouse look   ·   Shift+{1} follow somebody near   ·   {1} exit",
+                crate::key_bindings::movement_label(&prefs.key_bindings, ""),
+                label(KeyCode::KeyF)
+            ),
+        });
+    }
+    if *shown == lines {
         return;
     }
     for entity in &bar {
         commands.entity(entity).despawn();
     }
-    if close.active() {
-        let help = match close.view {
-            View::Walk => &format!(
-                "Walk   ·   {} move   ·   Mouse look   ·   Shift+F ride   ·   F exit",
-                crate::key_bindings::movement_label(&prefs.key_bindings, "")
-            ),
-            View::Ride => "Ride along   ·   Shift+F first person   ·   F exit",
-            View::Eyes => "First person   ·   Shift+F third person   ·   Mouse look   ·   F exit",
-            View::Strategy => "",
-        };
-        commands.spawn((
-            WalkUi,
-            crate::camera::CameraModeUi,
-            GlobalZIndex(100),
-            Node {
-                position_type: PositionType::Absolute,
-                bottom: px(17),
-                left: px(17),
-                padding: UiRect::axes(px(13), px(8)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba_u8(33, 24, 16, 222)),
-            Text::new(help),
-            TextFont::from_font_size(15.0).with_font(fonts.display.clone()),
-            TextColor(Color::srgb_u8(245, 229, 198)),
-        ));
+    if !lines.is_empty() {
+        commands
+            .spawn((
+                WalkUi,
+                crate::camera::CameraModeUi,
+                GlobalZIndex(100),
+                Node {
+                    position_type: PositionType::Absolute,
+                    bottom: px(17),
+                    left: px(17),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(4),
+                    padding: UiRect::axes(px(13), px(8)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba_u8(33, 24, 16, 222)),
+            ))
+            .with_children(|bar| {
+                let last = lines.len() - 1;
+                for (index, line) in lines.iter().enumerate() {
+                    let ink = if index == last { Color::srgb_u8(245, 229, 198) } else { Color::srgb_u8(255, 217, 138) };
+                    bar.spawn((
+                        Text::new(line.clone()),
+                        TextFont::from_font_size(15.0).with_font(fonts.display.clone()),
+                        TextColor(ink),
+                    ));
+                }
+            });
     }
-    close.shown = close.view;
+    *shown = lines;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A village with a wall, a shut gate in it and houses, on level ground.
+    fn village() -> (World, Ground) {
+        let mut world = World::new(1337, 0, 0);
+        world.flatten(60, 5.0);
+        let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        let ground = Ground::new(&world, origin);
+        (world, ground)
+    }
+
+    fn walk(ways: &Ways, mut at: Vec3, towards: Vec2, steps: usize) -> Vec3 {
+        for _ in 0..steps {
+            at = ways.step(at, towards.normalize() * 0.0467);
+        }
+        at
+    }
+
+    fn spot(ground: &Ground, at: Vec2) -> Vec3 {
+        Vec3::new(at.x, ground.height_afar(at).unwrap(), at.y)
+    }
+
+    #[test]
+    fn nobody_starts_inside_the_hall_or_is_held_by_what_is_built_on_the_spot() {
+        let (world, ground) = village();
+        let mut obstacles = Obstacles::default();
+        let ways = Ways::new(&ground, vec![(0, &world)], None, &mut obstacles);
+        let inside = spot(&ground, Vec2::new(0.4, 0.3));
+        assert!(ways.held(inside), "the hall stands here");
+        assert_eq!(walk(&ways, inside, Vec2::X, 5), inside);
+        let free = ways.free_near(inside.xz(), 2.2).unwrap();
+        assert!(!ways.held(free));
+        assert!(free.xz().length() < 25.0, "close by: {free}");
+        for way in around(8) {
+            assert!(walk(&ways, free, way, 40).xz().distance(free.xz()) > 1.0, "every way is open: {way}");
+        }
+    }
+
+    #[test]
+    fn one_slides_along_a_wall_instead_of_standing_still_at_it() {
+        let (world, ground) = village();
+        let mut obstacles = Obstacles::default();
+        Ways::new(&ground, vec![(0, &world)], None, &mut obstacles);
+        // (a wall at an angle: to go along each axis by itself does not get past it)
+        let along = Vec2::from_angle(std::f32::consts::FRAC_PI_4);
+        let middle = Vec2::new(24.0, -24.0);
+        obstacles.walls.wall(middle - along * 15.0, middle + along * 15.0, 0.4);
+        let near = vec![(0, &world)];
+        let ways = Ways::new(&ground, near, None, &mut obstacles);
+        let start = spot(&ground, middle + along.perp() * 1.5);
+        let end = walk(&ways, start, Vec2::from_angle(0.1), 300);
+        assert!((end.xz() - start.xz()).dot(along) > 4.0, "along it: {start} to {end}");
+        assert!((end.xz() - middle).dot(along.perp()) > 0.6, "not through it");
+        // straight at it: it stops
+        let end = walk(&ways, start, -along.perp(), 300);
+        assert!((end.xz() - start.xz()).dot(along).abs() < 0.4);
+    }
+
+    #[test]
+    fn the_stairs_lead_up_a_wall_and_along_its_top() {
+        let (world, ground) = village();
+        let origin = ground.origin();
+        let mut obstacles = Obstacles::default();
+        Ways::new(&ground, vec![(0, &world)], None, &mut obstacles);
+        let middle = origin + Vec2::new(24.0, -24.0);
+        // (its fourth piece has the stairs)
+        let piece = |i: usize| WallPiece {
+            b: 100 + i,
+            x: middle.x + (i as f32 - 3.0) * 3.0,
+            y: middle.y,
+            kind: 2,
+            rot: 0,
+            tier: 2,
+            options: u32::from(i == 3),
+        };
+        let wall = WallSegment { ax: middle.x - 9.0, ay: middle.y, bx: middle.x + 9.0, by: middle.y, r: 1.2 };
+        obstacles.add_walls(vec![wall], (0..7).map(piece).collect(), origin, true);
+        let ways = Ways::new(&ground, vec![(0, &world)], None, &mut obstacles);
+        let foot = middle - origin;
+        // Beside the wall there is no way up, and none through it.
+        let start = spot(&ground, foot + Vec2::new(-7.0, 3.0));
+        let end = walk(&ways, start, Vec2::NEG_Y, 200);
+        assert!(end.y < start.y + 0.3 && end.z > foot.y + 0.5, "{start} to {end}");
+        let climbs = [-1.0_f32, 1.0].into_iter().flat_map(|side| [-1.0_f32, 1.0].map(|way| (side, way))).any(|(side, way)| {
+            let beside = crate::walls::half_width_at(&[piece(3)], middle) + 0.8;
+            let start = spot(&ground, foot + Vec2::new(way * 9.0, side * beside));
+            let up = walk(&ways, start, Vec2::NEG_X * way, 170);
+            if up.y < start.y + 2.0 {
+                return false;
+            }
+            let top = walk(&ways, up, Vec2::NEG_Y * side, 24);
+            let along = walk(&ways, top, Vec2::NEG_X * way, 60);
+            (along.y - top.y).abs() < 0.3 && along.xz().distance(top.xz()) > 1.5
+        });
+        assert!(climbs, "somebody can climb the stairs and walk along the top");
+    }
+
+    #[test]
+    fn a_shut_gate_does_not_hold_who_stands_in_it() {
+        let (world, ground) = village();
+        let mut obstacles = Obstacles::default();
+        Ways::new(&ground, vec![(0, &world)], None, &mut obstacles);
+        let gate = Vec2::new(30.0, 20.0);
+        obstacles.gates.wall(gate - Vec2::X * 2.6, gate + Vec2::X * 2.6, 0.4);
+        let ways = Ways::new(&ground, vec![(0, &world)], None, &mut obstacles);
+        let at = spot(&ground, gate);
+        assert!(ways.held(at));
+        let free = ways.free_near(gate, 0.4).unwrap();
+        assert!(!ways.held(free) && free.xz().distance(gate) < 3.0);
+    }
+
+    #[test]
+    fn one_can_walk_far_from_home() {
+        let (world, mut ground) = village();
+        let distant = ground.distant(&world);
+        ground.continue_on(&distant);
+        let mut obstacles = Obstacles::default();
+        let ways = Ways::new(&ground, vec![(0, &world)], None, &mut obstacles);
+        for at in [Vec2::new(620.0, 90.0), Vec2::new(-560.0, 540.0), Vec2::new(60.0, 800.0)] {
+            let start = ways.free_near(at, 2.2).unwrap();
+            let far = around(8).map(|way| walk(&ways, start, way, 60).xz().distance(start.xz())).fold(0.0, f32::max);
+            assert!(far > 2.0, "from {start}: {far}");
+        }
+    }
+
+    /// The saved village has walls, houses, felled woods and water. (`SNAP` counts in another one.)
+    #[test]
+    fn nobody_is_held_wherever_a_walk_begins() {
+        let saved = include_bytes!("../../game-core/src/testdata/army_stuck_at_castle.snap").to_vec();
+        let bytes = std::env::var("SNAP").map_or(saved, |path| std::fs::read(path).unwrap());
+        let world = game_core::world_restore(&bytes).unwrap();
+        let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        let mut ground = Ground::new(&world, origin);
+        let distant = ground.distant(&world);
+        ground.continue_on(&distant);
+        let forest = Forest::for_test(&world, &ground);
+        let mut obstacles = Obstacles::default();
+        let ways = Ways::new(&ground, vec![(0, &world)], Some(&forest), &mut obstacles);
+        for (name, reach, stride) in [("village", 90, 6), ("land", 480, 30), ("far", 900, 90)] {
+            let (mut all, mut held, mut free, mut moved) = (0, 0, 0.0, 0.0_f32);
+            for x in (-reach..=reach).step_by(stride) {
+                for z in (-reach..=reach).step_by(stride) {
+                    let at = Vec2::new(x as f32, z as f32);
+                    if name == "far" && at.abs().max_element() < 500.0 {
+                        continue;
+                    }
+                    all += 1;
+                    let Some(start) = ways.free_near(at, 2.2) else {
+                        held += 1;
+                        continue;
+                    };
+                    moved = moved.max(start.xz().distance(at));
+                    let gone = around(8).map(|way| walk(&ways, start, way, 120).xz().distance(start.xz()));
+                    let (sum, best) = gone.fold((0.0, 0.0_f32), |(sum, best), far| (sum + far, best.max(far)));
+                    free += sum / 8.0 / 5.6;
+                    held += i32::from(best < 2.0);
+                }
+            }
+            println!("NEW {name}: {held} of {all} starts are held fast; {:.0}% of the free pace; set down at most {moved:.0} m off", free / all as f32 * 100.0);
+            assert_eq!(held, 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_nearest_one_is_followed_and_nobody_from_afar() {
+        let all = [(1, Vec2::new(90.0, 0.0)), (2, Vec2::new(20.0, 5.0)), (3, Vec2::new(-40.0, 0.0))];
+        assert_eq!(nearest(all.into_iter(), Vec2::ZERO, 150.0), Some(2));
+        assert_eq!(nearest(all.into_iter(), Vec2::new(500.0, 0.0), 150.0), None);
+    }
 }

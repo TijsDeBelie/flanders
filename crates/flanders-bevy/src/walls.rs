@@ -1705,15 +1705,29 @@ pub(crate) fn half_width_at(pieces: &[WallPiece], at: Vec2) -> f32 {
         .fold(0.0, f32::max)
 }
 
-pub(crate) fn walk_height(
-    world: &World,
-    walls: &[game_core::WallSegment],
-    point: Vec2,
-    previous: f32,
-) -> Option<f32> {
+/// The tops of a village's walls and the stairs that lead up to them, for who walks there.
+#[derive(Default)]
+pub(crate) struct Walkways {
+    walls: Vec<game_core::WallSegment>,
+    pieces: Vec<WallPiece>,
+    adjacent: Vec<Vec<usize>>,
+}
+
+impl Walkways {
+    pub(crate) fn new(walls: Vec<game_core::WallSegment>, pieces: Vec<WallPiece>) -> Self {
+        let (_, adjacent) = link_wall_pieces(&pieces);
+        Self { walls, pieces, adjacent }
+    }
+
+    /// The height of the wall walk or the stair at `point`, for somebody who stood at the height `previous`.
+    pub(crate) fn height(&self, world: &World, point: Vec2, previous: f32) -> Option<f32> {
+        walk_height(world, self, point, previous)
+    }
+}
+
+fn walk_height(world: &World, ways: &Walkways, point: Vec2, previous: f32) -> Option<f32> {
     let terrain = |p: Vec2| world.height_at(p.x, p.y);
-    let pieces = world.wall_pieces();
-    let (_, adjacent) = link_wall_pieces(&pieces);
+    let Walkways { walls, pieces, adjacent } = ways;
     let run_near = |p: Vec2, reach: f32| {
         walls.iter().any(|wall| {
             let a = Vec2::new(wall.ax, wall.ay);
@@ -1747,7 +1761,16 @@ pub(crate) fn walk_height(
         } else {
             None
         };
-        if piece.options & STAIR != 0 && (0.32..=1.28).contains(&(across.abs() - half)) {
+        let beside = across.abs() - half;
+        // At the head of the stairs a landing leads on to the wall walk.
+        if piece.options & STAIR != 0
+            && (-0.2..0.32).contains(&beside)
+            && (0.39..=1.40).contains(&along)
+            && previous >= top - 0.42
+        {
+            height = Some(top);
+        }
+        if piece.options & STAIR != 0 && (0.32..=1.28).contains(&beside) {
             let steps = (HEIGHT[level] / 0.34).ceil();
             if (0.39..=1.40 + steps * 0.34).contains(&along) {
                 let step = ((along - 1.4) / 0.34).floor().max(0.0);

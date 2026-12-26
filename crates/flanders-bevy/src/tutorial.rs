@@ -487,9 +487,10 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn follow(
     session: Option<NonSendMut<Session>>,
-    (battle, opening, news, time): (
+    (battle, opening, close, news, time): (
         Res<crate::battle_controls::BattleControls>,
         Res<crate::opening::Opening>,
+        Res<crate::close_camera::CloseCamera>,
         Option<Res<News>>,
         Res<Time<Real>>,
     ),
@@ -530,6 +531,11 @@ fn follow(
         (*fresh, *held) = (false, None);
         return show(None);
     };
+    if close.active() {
+        // On foot the card is not in sight: it waits, and does not stop the time either.
+        stop_or_go(&mut held, None, &mut session);
+        return show(None);
+    }
     let world = session.world();
     // A village that has just been founded.
     let founded = world.tick() < 5 && world.building_count() <= 1;
