@@ -101,6 +101,7 @@ fn collect(
     let mut about = vec![format!("Flanders {} on {} ({})", crate::update::version(), std::env::consts::OS, std::env::consts::ARCH)];
     let mut files = Files::new();
     let origin = scene.as_ref().map_or(Vec2::ZERO, |scene| scene.ground().origin());
+    let mut names = vec![prefs.name.clone()];
     if let Some(session) = &session {
         let world = session.world();
         about.push(format!(
@@ -113,7 +114,14 @@ fn collect(
         ));
         let (_, village, neighbours) = session.checkpoint();
         files.push(("village.snapshot", village));
-        files.extend(neighbours.map(|bytes| ("village.snapshot.rivals", bytes)));
+        // What is kept of the other players of a room is theirs: their names, their letters and how to reach them.
+        match session.room() {
+            Some(room) => {
+                names.extend(room.rivals.iter().map(|rival| rival.name.to_owned()));
+                about.push(format!("In a room with {} other villages, which are left out", room.rivals.len()));
+            }
+            None => files.extend(neighbours.map(|bytes| ("village.snapshot.rivals", bytes))),
+        }
     }
     about.push(format!("View: {}", close.describe(origin)));
     if let Some(camera) = camera {
@@ -135,7 +143,7 @@ fn collect(
     }
     files.push(("about.txt", about.join("\r\n").into_bytes()));
     if let Some(log) = last_log() {
-        files.push(("log.txt", private(&log, &[&prefs.name]).into_bytes()));
+        files.push(("log.txt", private(&log, &names).into_bytes()));
     }
     report.waiting = Some((files, PATIENCE));
     report.note = Some(("Your report is being put together…".into(), NOTE));
@@ -221,19 +229,27 @@ fn last_log() -> Option<String> {
         .filter(|(_, path)| path.extension().is_some_and(|kind| kind == "log"))
         .max()?
         .1;
-    let bytes = std::fs::read(newest).ok()?;
-    Some(String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(LOG)..]).into_owned())
+    Some(end_of(&std::fs::read(newest).ok()?, LOG))
 }
 
-/// The log without what is nobody's business: the invite to a room, the folder of the user, and names.
-fn private(log: &str, names: &[&str]) -> String {
+/// The last `most` bytes of a log, from the start of a line: what is left of a line cannot be told from others.
+fn end_of(log: &[u8], most: usize) -> String {
+    let cut = log.len().saturating_sub(most);
+    let start = if cut == 0 { 0 } else { log[cut..].iter().position(|&byte| byte == b'\n').map_or(log.len(), |end| cut + end + 1) };
+    String::from_utf8_lossy(&log[start..]).into_owned()
+}
+
+/// The log without what is nobody's business: the way into a room, the folder of the user, and names.
+fn private(log: &str, names: &[String]) -> String {
     let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
     let user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default();
-    hide(log, &home, names.iter().copied().chain([user.as_str()]))
+    hide(log, &home, names.iter().map(String::as_str).chain([user.as_str()]))
 }
 
 fn hide<'a>(log: &str, home: &str, names: impl Iterator<Item = &'a str>) -> String {
-    let mut text: String = log.lines().filter(|line| !line.contains("Invite: ")).flat_map(|line| [line, "\r\n"]).collect();
+    // ("The room": what earlier versions wrote down)
+    let secret = |line: &str| ["Invite: ", crate::net::INVITE_PREFIX, "The room "].iter().any(|word| line.contains(word));
+    let mut text: String = log.lines().filter(|line| !secret(line)).flat_map(|line| [line, "\r\n"]).collect();
     if !home.is_empty() {
         text = text.replace(home, "~").replace(&home.replace('\\', "/"), "~").replace(&home.replace('\\', "\\\\"), "~");
     }
@@ -358,8 +374,16 @@ mod tests {
 
     #[test]
     fn a_log_goes_along_without_invites_folders_and_names() {
-        let log = "Saved C:\\Users\\janna\\AppData\\x\nInvite: abcdef\nLoaded C:/Users/janna/y for Vrouwe Janna, janna";
+        let log = "Saved C:\\Users\\janna\\AppData\\x\nInvite: abcdef\nThe room 1337-abcdef01: 2 other villages known\nNetwork: flanders1:abc is away\nLoaded C:/Users/janna/y for Vrouwe Janna, janna";
         let kept = hide(log, "C:\\Users\\janna", ["Vrouwe Janna", "janna", "x"].into_iter());
         assert_eq!(kept, "Saved ~\\AppData\\x\r\nLoaded ~/y for …, …\r\n");
+    }
+
+    #[test]
+    fn a_long_log_starts_with_a_whole_line() {
+        let log = b"Invite: abcdef\nLoaded\nSaved\n";
+        assert_eq!(end_of(log, 100), String::from_utf8_lossy(log));
+        assert_eq!(end_of(log, 18), "Loaded\nSaved\n");
+        assert_eq!(end_of(log, 3), "");
     }
 }

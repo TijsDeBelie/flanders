@@ -4078,7 +4078,8 @@ impl Session {
             .and_then(|save| crate::campaign::read_rivals(save).find_map(|bytes| campaign.restore(&bytes, tick)))
             .is_some();
         info!(
-            "The room {room}: {} other villages known{}",
+            // (not its name: whoever has that can come in)
+            "Into the room: {} other villages known{}",
             campaign.rivals.len(),
             if known || tick == 0 { "" } else { ", nothing kept of this one" }
         );
