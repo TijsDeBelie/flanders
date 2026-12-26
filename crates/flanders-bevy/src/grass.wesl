@@ -4,7 +4,7 @@ import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_functions,
     mesh_functions::get_tag,
-    mesh_view_bindings::globals,
+    mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -53,7 +53,15 @@ fn vertex(input: Vertex) -> VertexOutput {
         let petals = u32(tuft.more.w);
         // Flowers keep their size, whatever the grass round them does.
         let tall = select(tuft.more.z, 0.55 + tuft.more.z * 0.45, tag > (arrayLength(&tufts) - FLOWERS) / TUFTS);
-        let part = v.position * vec3(wide, tall, wide);
+        var part = v.position * vec3(wide, tall, wide);
+        // A blade (`clump`): broad when seen from afar; thin, further apart and with more round it for who walks here.
+        if v.uv_b.x > 5.0 {
+            let more = v.uv_b.x > 20.0;
+            let spine = vec2(v.uv_b.x - select(10.0, 30.0, more), v.uv_b.y);
+            let near = 1.0 - smoothstep(8.0, 24.0, distance(view.world_position.xyz, tuft.root.xyz));
+            let blade = spine * (1.0 + 0.9 * near) + (v.position.xz - spine) * mix(1.0, 0.36, near);
+            part = vec3(blade.x * wide, part.y, blade.y * wide) * select(1.0, near, more);
+        }
         let turn = vec2(cos(angle), sin(angle));
         position = tuft.root.xyz
             + vec3(part.x * turn.x + part.z * turn.y, part.y, part.z * turn.x - part.x * turn.y);

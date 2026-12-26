@@ -16,7 +16,8 @@ pub mod tuning;
 #[cfg(test)]
 mod ai_tests;
 mod ahead;
-pub use ahead::Ahead;
+pub use ahead::{Ahead, FirstPath};
+pub mod borders;
 mod bribe;
 mod build_time;
 mod catalog;
@@ -70,6 +71,7 @@ mod route_height_tests;
 #[cfg(test)]
 mod snapshot_tests;
 mod siege;
+pub mod spots;
 mod terrain;
 mod wilds;
 mod world_math;
@@ -498,6 +500,7 @@ pub struct World {
     #[serde(skip)] height_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<f32>>)>>,   // the ground heights under the path network's grid (derived)
     #[serde(skip)] battle_heights: std::cell::RefCell<battle::GroundLattice>,   // the ground heights a battle has looked up (derived: see `battle::GroundLattice`)
     #[serde(skip)] net_base: std::cell::RefCell<Option<(u64, std::sync::Arc<pathnet::Net>)>>,   // the same without the road marks: what the roads themselves are routed over (derived)
+    #[serde(skip)] neighbours: Vec<borders::Neighbour>,   // the villages round this one and their land, as the game that holds them all tells it (borders.rs): no part of the state
     #[serde(skip)] links_ahead: Option<(u64, Vec<Vec<(f32, f32)>>)>,   // the invisible paths as another thread worked them out, and for which village (derived: see ahead.rs)
     #[serde(skip)] link_stamp: std::cell::Cell<u64>,   // what the village looked like when the invisible paths were last worked out (derived: see `refresh_links`)
     moat_water: Vec<[f32; 4]>,   // the surface of the water in each moat piece, for drawing: [x, y, reach, level] (derived: see `compute_moat_water`)
@@ -1048,7 +1051,7 @@ impl World {
             seed, ox, oy, tick: 0, rng: Rng(seed ^ 0x9E3779B97F4A7C15 ^ ((ox as i64 as u64) << 20) ^ (oy as i64 as u64)),
             buildings: vec![], deposits: terrain::deposits(seed), stock: [0; N_RES], population: 10, sick: 0, children: 3, elders: 0, born: 0, arrived: 0, enlisted: 0, left: 0, died: [0; 5], unburied: 0, buried: 0, graves_used: 0, devotion: 0, old_relations: vec![], opinions: vec![], honour: feudal::HONOUR_START, defied: vec![], wars: vec![], crown: crown::Crown::default(), crown_siege: Default::default(), royal: None, homage: Default::default(), manor: manor::Manor::default(), married: vec![], last_envoy: vec![], market_sold: [0; market::MARKET_GOODS.len()], style: 0, hero: None, open_range: false, defer_roads: false, neutral_done: vec![], explored: vec![0; (FOG_NX * FOG_NY) as usize], choice: None, mood: 0, mood_until: 0, quarantine_until: 0, plague_start: 0, plague_end: 0, plague_camp: None, share_until: 0, caravans: vec![], journeys: vec![], arrivals: vec![], awaiting: vec![], delivered: vec![], treaties: vec![], warm: true, cold_days: 0, eff: 100, eff_first: 100, eff_rest: 100, jobs: 0,
             events: vec![], sites: terrain::sites(seed), flow: [0; N_RES], meal_credit: 0, emergency_tools: [0; 2], estate: estate::Estate { active: true, ..Default::default() }, build_time: Default::default(), ledger: ledger::Ledger::new(SITE as usize), levels: vec![], flats: vec![], roads: vec![], road_links: vec![], road_tier: vec![], road_conn: vec![], military_tech: 0, auto_bridge: false, rally: [None; 2], vets: [0; NK], train_acc: [0; NK], last_battle_frame: vec![], wilds: wilds::Wilds::default(), realm: realm::Realm::default(),
-            army: [0; NK], queue: [0; NK], train_prog: 0, away: [0; NK], away_to: vec![], battle: None, raid_warning_ticks: 0, raid_warning_angle: 0.0, raid_warning_rf: 0.0, raid_warning_boss: false, raid_warning_name: 0, wildfires: vec![], craters: vec![], scorch: vec![], ruins: vec![], ruin_extra: vec![], shots: vec![], terrain_ver: 0, report: vec![], report_seq: 0, report_bought: false, greed: 0, dets: vec![], next_det: 0, felled: vec![], paints: vec![], paint_ver: 0, planted: vec![], groves: vec![], ov_cache: Default::default(), march_heights: Default::default(), march_routes: Default::default(), mem_cache: Default::default(), deposit_layout: Default::default(), links: vec![], moat_water: vec![], bridges: vec![], db_want: vec![], map_ver: 0, road_sig: 0, net_base: Default::default(), links_ahead: None, link_stamp: Default::default(), ground_cache: Default::default(), tree_memo: Default::default(), terrain_box: no_box(), terrain_box_n: 0, height_cache: Default::default(), battle_heights: Default::default(),
+            army: [0; NK], queue: [0; NK], train_prog: 0, away: [0; NK], away_to: vec![], battle: None, raid_warning_ticks: 0, raid_warning_angle: 0.0, raid_warning_rf: 0.0, raid_warning_boss: false, raid_warning_name: 0, wildfires: vec![], craters: vec![], scorch: vec![], ruins: vec![], ruin_extra: vec![], shots: vec![], terrain_ver: 0, report: vec![], report_seq: 0, report_bought: false, greed: 0, dets: vec![], next_det: 0, felled: vec![], paints: vec![], paint_ver: 0, planted: vec![], groves: vec![], ov_cache: Default::default(), march_heights: Default::default(), march_routes: Default::default(), mem_cache: Default::default(), deposit_layout: Default::default(), links: vec![], moat_water: vec![], bridges: vec![], db_want: vec![], map_ver: 0, road_sig: 0, net_base: Default::default(), neighbours: vec![], links_ahead: None, link_stamp: Default::default(), ground_cache: Default::default(), tree_memo: Default::default(), terrain_box: no_box(), terrain_box_n: 0, height_cache: Default::default(), battle_heights: Default::default(),
         };
         w.stock[W as usize] = 160;
         w.stock[PL as usize] = 20;
@@ -1765,7 +1768,7 @@ impl World {
         self.buildings.iter().filter_map(|b| { let c = self.claim(b); if c > 0.0 { Some([b.x, b.y, c]) } else { None } }).flatten().collect()
     }
 
-    /// -27 beyond the farthest the village can ever reach from its hall. -17 a deposit is in the way, -16 needs water, -18 no water to bridge near here, -19 too wide for this bridge.
+    /// -41 on the land of a neighbour (borders.rs). -27 beyond the farthest the village can ever reach from its hall. -17 a deposit is in the way, -16 needs water, -18 no water to bridge near here, -19 too wide for this bridge.
     /// 0 = ok, otherwise: -1 bad kind, -2 outside radius, -3 overlaps, -4 water, -5 too steep,
     /// -6 cannot afford, -7 needs deposit, -8 needs forest, -9 not buildable (town hall)
     pub fn can_place(&self, kind: u8, dx: i32, dy: i32) -> i32 {
@@ -1848,6 +1851,7 @@ impl World {
         } else {
             self.in_territory(x, y)
         };
+        if self.kept_out(kind, x, y) { return -41; }   // before the distance: no road and no growth makes a neighbour's land ours
         if !allowed {
             // past the hard limit no amount of building widens the border: say so (-27) instead of the "build more to grow it" of -2
             let (hx, hy) = (self.buildings[0].x, self.buildings[0].y);
@@ -2453,7 +2457,7 @@ impl World {
     pub fn clear_deposit(&mut self, i: u32) -> i32 {
         let Some(d) = self.deposits.get(i as usize).copied() else { return -1 };
         if d.max == 0 { return -3; }
-        if !self.in_territory(d.x, d.y) { return -2; }
+        if !self.is_ours(d.x, d.y) { return -2; }
         if self.deposit_in_use(i as usize) { return -4; }
         if self.stock[W as usize] < 40 || self.stock[TL as usize] < 10 { return -6; }
         self.stock[W as usize] -= 40; self.stock[TL as usize] -= 10;
@@ -3134,6 +3138,16 @@ impl World {
         let st = self.links_free_stamp(); self.link_stamp.set(st);
         if !self.defer_roads { self.rebuild_roads(); }   // the network changed: so do the roads that are made of it
         0
+    }
+
+    /// Forget the invisible path to a village that is no more; false when there was none.
+    pub fn unlink_village(&mut self, tx: f32, ty: f32) -> bool {
+        let before = self.links.len();
+        self.links.retain(|pl| !pl.last().is_some_and(|e| (e.0 - tx).hypot(e.1 - ty) < 12.0));
+        if self.links.len() == before { return false; }
+        let st = self.links_free_stamp(); self.link_stamp.set(st);
+        self.rebuild_roads();
+        true
     }
 
     /// Where the invisible paths leave the city: the node outside the gate of the hall (the Castle's walls and halls are never crossed), not the middle of the hall.
@@ -4227,8 +4241,8 @@ pub fn state_hash_part_names() -> String { HASH_PART_NAMES.to_string() }
 /// Two builds that would play the same log differently give different fingerprints, so players on different versions are told apart from players whose copies merely drifted.
 /// Cheap once the navigation grid of `seed` has been built (see `warm_navigation`).
 /// Moved by hand when a rule changes that the scripted village of `rules_fingerprint` never meets (a repair in a battle, the mint, a burning building pulled down...),
-/// so that builds which would replay a history differently still tell each other apart. 1: the fixes of the audit of 29 November 2026, second round; 2: the tier balance; 3: crossbow and gun batteries, ramparts; 4: the library and its studies, the armoury's among them (docs/archive/AUDIT-FIXES.md); 5: crossbowmen on stone walls (their bolts, pace and armour, the walk's height, crossbows handed back), and the archers posted in towers and on walls eat; 10: opinion with reasons, honour and defiance (feudal.rs), and high ground in battle (bows reach farther downhill, blows up a slope are weaker, climbing in a fight is slower); 11: the Crown without the map (crown.rs): titles granted by the Crown, tribute, summons, aids, the royal progress, trade by cart, the licence to crenellate; 12: the Royal March (phase 2b): the map runs east to x = 3000, carts to the Crown travel the real way to the royal city, the navigation grid and the fog of war cover the March; 12 also: a tower standing in the line of a wall joins its run (wallnet.rs); 13: the siege of the Crown (phase 2c, siege_crown.rs): a refusal below -50 after a warning sends the royal punitive army, weighted soldiers, the Crown's war and its outcomes; 14: the manor (phase 3, manor.rs): villeins and free tenants, demesne, boon-work, dues, the custom of the manor and grievances, the manor court and manumission, flight to chartered towns, the labourers after a plague, the peasants' revolt; 20: the royal city's closed walls, its castle ramp and the king's road square to its gates; 22: what soldiers and the keep cost (docs/BALANCE.md).
-const RULES_REVISION: u64 = 22;
+/// so that builds which would replay a history differently still tell each other apart. 1: the fixes of the audit of 29 November 2026, second round; 2: the tier balance; 3: crossbow and gun batteries, ramparts; 4: the library and its studies, the armoury's among them (docs/archive/AUDIT-FIXES.md); 5: crossbowmen on stone walls (their bolts, pace and armour, the walk's height, crossbows handed back), and the archers posted in towers and on walls eat; 10: opinion with reasons, honour and defiance (feudal.rs), and high ground in battle (bows reach farther downhill, blows up a slope are weaker, climbing in a fight is slower); 11: the Crown without the map (crown.rs): titles granted by the Crown, tribute, summons, aids, the royal progress, trade by cart, the licence to crenellate; 12: the Royal March (phase 2b): the map runs east to x = 3000, carts to the Crown travel the real way to the royal city, the navigation grid and the fog of war cover the March; 12 also: a tower standing in the line of a wall joins its run (wallnet.rs); 13: the siege of the Crown (phase 2c, siege_crown.rs): a refusal below -50 after a warning sends the royal punitive army, weighted soldiers, the Crown's war and its outcomes; 14: the manor (phase 3, manor.rs): villeins and free tenants, demesne, boon-work, dues, the custom of the manor and grievances, the manor court and manumission, flight to chartered towns, the labourers after a plague, the peasants' revolt; 20: the royal city's closed walls, its castle ramp and the king's road square to its gates; 22: what soldiers and the keep cost (docs/BALANCE.md); 23: nothing is built on the land of a neighbour (borders.rs).
+const RULES_REVISION: u64 = 23;
 
 #[wasm_bindgen]
 pub fn rules_fingerprint(seed: u64) -> String {

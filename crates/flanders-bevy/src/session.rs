@@ -2341,7 +2341,10 @@ impl Session {
         match brush.kind {
             BrushKind::Paint(kind) => self.lay_paint(kind, cell, [brush.radius, 0], 0),
             BrushKind::Plant => {
-                let planted = self.world.plant_trees(cell.x, cell.y, brush.radius);
+                // (asked here and not in the core, where the order has to do the same on every computer)
+                let (x, y) = (self.world.origin_x() + cell.x, self.world.origin_y() + cell.y);
+                let theirs = self.world.held_by(x as f32, y as f32).is_some();
+                let planted = if theirs { -2 } else { self.world.plant_trees(cell.x, cell.y, brush.radius) };
                 self.placement_result = Some(planted);
                 if planted >= 0 {
                     // A planting attempt can advance the random stream without planting a tree.
@@ -2624,7 +2627,17 @@ impl Session {
         while code == 0 && start + 1 < count {
             let end = (start + 59).min(count - 1);
             let piece = &plan[start * 2..(end + 1) * 2];
+            let free = self.world.road_before_border(piece);
+            let stopped = free * 2 < piece.len();
+            if free < 2 {
+                code = -41;
+                break;
+            }
+            let piece = &piece[..free * 2];
             code = self.world.lay_road(piece);
+            if code == 0 && stopped {
+                code = -41;
+            }
             // Kept even when it stopped part way: what was laid is laid.
             self.record(json!({"op":"road","units":piece}));
             for at in piece.chunks_exact(2) {
@@ -3816,8 +3829,17 @@ impl Session {
             .iter()
             .flat_map(|at| (*at + 0.5).floor().as_ivec2().to_array())
             .collect();
+        // What lies beyond a neighbour's buildings is no part of the order.
+        let mut flat = flat;
+        let free = self.world.road_before_border(&flat);
+        let stopped = free * 2 < flat.len();
+        flat.truncate(free * 2);
         let before = self.world.building_count();
-        let code = self.world.lay_road(&flat);
+        let code = match self.world.lay_road(&flat) {
+            _ if free < 2 => -41,
+            code if code >= 0 && stopped => -41,
+            code => code,
+        };
         let made = self.world.building_count().saturating_sub(before);
         self.placement_result = Some(if made > 0 { 0 } else { code });
         if made == 0 {
@@ -3893,9 +3915,14 @@ impl Session {
         let height = build
             .height
             .filter(|_| crate::placement::is_earthwork(build.kind));
-        let results = self
-            .world
-            .place_batch_height(&pieces, ground_tools::in_units(height));
+        // Pieces on a neighbour's land are no part of the order: the other computers do not know that border.
+        let beyond: Vec<bool> =
+            pieces.chunks_exact(4).map(|piece| self.world.beyond_border(build.kind, piece[1], piece[2])).collect();
+        let ordered: Vec<i32> =
+            pieces.chunks_exact(4).zip(&beyond).filter(|(_, beyond)| !**beyond).flat_map(|(piece, _)| piece).copied().collect();
+        let mut laid = self.world.place_batch_height(&ordered, ground_tools::in_units(height)).into_iter();
+        let results: Vec<i32> =
+            beyond.iter().map_while(|&beyond| if beyond { Some(-41) } else { laid.next() }).collect();
         self.placement_result = results.iter().copied().max();
         if self.placement_result.is_some_and(|result| result < 0) {
             self.refused += 1;
@@ -3904,7 +3931,7 @@ impl Session {
         self.tell(text, tone);
         if self.placement_result.is_some_and(|result| result >= 0) {
             if self.journal.is_some() {
-                let mut order = json!({"op":"batch","units":pieces});
+                let mut order = json!({"op":"batch","units":ordered});
                 if height.is_some() {
                     order["h"] = json!(ground_tools::in_units(height));
                 }
@@ -3992,9 +4019,9 @@ impl Session {
         }
         let seed = self.world.map_seed();
         let started = std::time::Instant::now();
-        let mut campaign = crate::campaign::Campaign::new(
+        let mut campaign = crate::campaign::Campaign::empty(
             seed,
-            &mut self.world,
+            &self.world,
             &format!("seed-{seed}"),
             "player",
         );
@@ -4003,9 +4030,13 @@ impl Session {
             .save
             .as_deref()
             .and_then(|save| crate::campaign::read_rivals(save).find_map(|bytes| campaign.restore(&bytes, tick)));
-        if restored.is_none() && tick > 0 {
-            campaign.grow_to(&self.world, tick);
+        if restored.is_none() {
+            campaign.first_lords(&mut self.world);
+            if tick > 0 {
+                campaign.grow_to(&self.world, tick);
+            }
         }
+        campaign.meet(&mut self.world);
         info!(
             "Computer neighbours {} in {:.0} ms",
             campaign
@@ -4228,6 +4259,8 @@ pub(crate) fn refusal(kind: u8, code: i32) -> &'static str {
         -19 if kind == 38 => "Too wide for a footbridge: bridges of better tiers span more",
         -20 => "A gate must stand in a wall: click a wall piece",
         -27 => "Too far out. Lay a road here first.",
+        -41 if matches!(kind, 37 | 38) => "A neighbour has built there",
+        -41 => "That land belongs to a neighbour",
         -104 => "Building is paused during battle",
         _ => "Cannot build here",
     }
@@ -4729,6 +4762,15 @@ impl Session {
     pub(crate) fn other_places(&self) -> Vec<(i32, &World)> {
         let rivals = self.rivals().iter().map(|rival| (rival.tag, &*rival.world));
         rivals.chain(self.royal_city().map(|city| (CROWN, city))).collect()
+    }
+
+    /// Why something cannot be built here (`refusal`), with the name of whoever holds the land.
+    pub(crate) fn refusal_at(&self, kind: u8, code: i32, at: Vec2) -> String {
+        let holder = (code == -41).then(|| self.world.held_by(at.x, at.y)).flatten();
+        match holder.and_then(|tag| self.rivals().iter().find(|rival| rival.tag == tag)) {
+            Some(rival) if !matches!(kind, 37 | 38) => format!("That land belongs to {}", rival.name),
+            _ => refusal(kind, code).into(),
+        }
     }
 
     /// The villages of whose land some lies within `reach` of a spot on the map, the player's own

@@ -1497,6 +1497,21 @@ fn render_world(
     ));
 }
 
+/// In the models the banner of a castle hangs in the air over the middle of its yard; it belongs on the spire of the
+/// chapel behind it.
+const ASTRAY: (&str, Vec3) = ("extra-15-3-0", Vec3::new(0.0, 0.0, -16.95));
+
+/// Moves what stands in the wrong place in the models, before any of them is used.
+fn put_right(models: &Gltf, scenes: &mut Assets<WorldAsset>) {
+    for (_, scene) in models.named_scenes.iter().filter(|(name, _)| name.starts_with(ASTRAY.0)) {
+        if let Some(mut scene) = scenes.get_mut(scene) {
+            let world = &mut scene.world;
+            let mut tops = world.query_filtered::<&mut Transform, Without<ChildOf>>();
+            tops.iter_mut(world).for_each(|mut place| place.translation += ASTRAY.1);
+        }
+    }
+}
+
 fn load_native_buildings(
     mut commands: Commands,
     directory: Res<crate::pbr_textures::AssetDirectory>,
@@ -1509,7 +1524,7 @@ fn load_native_buildings(
     pending: Option<Res<PendingNativeBuildings>>,
     assets: Res<Assets<Gltf>>,
     materials: Res<Assets<GltfMaterial>>,
-    mut images: ResMut<Assets<Image>>,
+    (mut images, mut scenes): (ResMut<Assets<Image>>, ResMut<Assets<WorldAsset>>),
     early: Option<Res<crate::opening::EarlyModels>>,
     mut requested: Local<bool>,
 ) {
@@ -1524,6 +1539,7 @@ fn load_native_buildings(
         ) {
             (LoadState::Loaded, RecursiveDependencyLoadState::Loaded) => {
                 if let Some(model) = assets.get(handle) {
+                    put_right(model, &mut scenes);
                     let textures =
                         crate::building_textures::prepare(model, &materials, &mut images);
                     info!(
@@ -1563,7 +1579,7 @@ fn spawn_authored_buildings(
     server: Res<AssetServer>,
     assets: Res<Assets<Gltf>>,
     imported_materials: Res<Assets<GltfMaterial>>,
-    mut images: ResMut<Assets<Image>>,
+    (mut images, mut scenes): (ResMut<Assets<Image>>, ResMut<Assets<WorldAsset>>),
     scene: Res<WorldScene>,
     palette: Res<ScenePalette>,
     mut views: ResMut<BuildingViews>,
@@ -1618,6 +1634,7 @@ fn spawn_authored_buildings(
         _ => return,
     };
     if let Some(model) = model {
+        put_right(model, &mut scenes);
         let texture_count =
             crate::building_textures::prepare(model, &imported_materials, &mut images);
         info!("Prepared filtered mipmaps for {texture_count} model textures");

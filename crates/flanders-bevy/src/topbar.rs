@@ -793,7 +793,12 @@ pub(super) fn update(
         let known_store = |store: usize| store == FOOD || discovery.knows_good(store);
         for (Group(index), mut node) in &mut groups {
             let known = STORES[*index].iter().any(|&store| known_store(store));
-            node.display = if known { Display::Flex } else { Display::None };
+            // (written only when it is new: any change lays out the whole interface again, and this runs in every frame
+            // while somebody is ill)
+            let display = if known { Display::Flex } else { Display::None };
+            if node.display != display {
+                node.display = display;
+            }
         }
         for (Explains(strip), mut node, ..) in &mut pills {
             let known = match strip {

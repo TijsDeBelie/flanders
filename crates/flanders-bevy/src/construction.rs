@@ -595,6 +595,7 @@ impl StartPanel {
             "bell",
             "portraits",
             "tree",
+            "report",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -611,7 +612,7 @@ fn open_start_panel(
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut layers: ResMut<crate::map_layers::Layers>,
     mut confirm: ResMut<crate::confirm::Confirm>,
-    (mut ending, mut achievements, mut travellers, mut photo, mut battle, mut bell, mut tree): (
+    (mut ending, mut achievements, mut travellers, mut photo, mut battle, mut bell, mut tree, mut report): (
         ResMut<crate::ending::Ending>,
         ResMut<crate::achievements::Achievements>,
         ResMut<crate::travellers::Travellers>,
@@ -619,6 +620,7 @@ fn open_start_panel(
         ResMut<crate::battle_controls::BattleControls>,
         ResMut<bell::Bell>,
         ResMut<growth_tree::GrowthTree>,
+        ResMut<crate::report::Report>,
     ),
     session: Option<NonSendMut<Session>>,
     (camera, scene, assets): (
@@ -671,6 +673,10 @@ fn open_start_panel(
     }
     if panel == 58 {
         tree.show();
+        return;
+    }
+    if panel == 59 {
+        report.ask();
         return;
     }
     if panel == 57 {

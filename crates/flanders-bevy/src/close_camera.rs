@@ -67,6 +67,8 @@ pub(crate) struct CloseCamera {
     pitch: f32,
     floor: Vec3,
     gait: f32,
+    /// How far back the camera behind somebody stands, from 0 to 1: less when something is in between.
+    back: f32,
     old_lens: Option<(f32, f32)>,
     previous_cursor: Option<(CursorGrabMode, bool)>,
     /// Started with `--walk`: the view also updates in a window that has no focus (captures).
@@ -92,6 +94,20 @@ pub(crate) fn strategy_controls(
 impl CloseCamera {
     pub(crate) fn active(&self) -> bool {
         self.view != View::Strategy
+    }
+
+    /// The view in words, for a report: which it is, whom it follows, and where it stands on the map.
+    pub(crate) fn describe(&self, origin: Vec2) -> String {
+        let whom = match self.subject {
+            Some(Subject::Villager) => ", a villager",
+            Some(Subject::Soldier(_)) => ", a soldier",
+            None => "",
+        };
+        let at = self.floor.xz() + origin;
+        match self.view {
+            View::Strategy => "from above".into(),
+            view => format!("{view:?}{whom} at {:.1}, {:.1} (height {:.1}), looks {:.2} round and {:.2} up", at.x, at.y, self.floor.y, self.yaw, self.pitch),
+        }
     }
 
     /// Nobody is followed any more by this view.
@@ -314,7 +330,7 @@ impl Obstacles {
         for (place, (_, world)) in near.iter().enumerate() {
             self.houses.add_houses(world, origin);
             let (walls, doors) = world.wall_geometry();
-            self.add_walls(walls, world.wall_pieces(), origin, place == 0);
+            self.add_walls(world, (walls, world.wall_pieces()), origin, place == 0);
             let shut = &self.of[place].2;
             for door in doors.iter().filter(|door| shut.contains(&(door.b as u32))) {
                 let (at, along) = (Vec2::new(door.x, door.y) - origin, Vec2::new(door.ux, door.uy) * 2.6);
@@ -323,7 +339,7 @@ impl Obstacles {
         }
     }
 
-    fn add_walls(&mut self, walls: Vec<WallSegment>, pieces: Vec<WallPiece>, origin: Vec2, own: bool) {
+    fn add_walls(&mut self, world: &World, (walls, pieces): (Vec<WallSegment>, Vec<WallPiece>), origin: Vec2, own: bool) {
         for wall in &walls {
             let (a, b) = (Vec2::new(wall.ax, wall.ay), Vec2::new(wall.bx, wall.by));
             // As thick as the stonework is drawn, which can differ from one end to the other.
@@ -335,7 +351,7 @@ impl Obstacles {
             self.cores.wall(a - origin, b - origin, wall.r);
         }
         if own {
-            self.walkways = crate::walls::Walkways::new(walls, pieces);
+            self.walkways = crate::walls::Walkways::new(world, walls, pieces);
         }
     }
 }
@@ -407,6 +423,23 @@ impl<'a> Ways<'a> {
     /// up, a gate fell shut.
     fn held(&self, at: Vec3) -> bool {
         self.stand(at.xz(), at).is_none() || !around(12).any(|way| self.stand(at.xz() + way * 0.4, at).is_some())
+    }
+
+    /// How much of the way from somebody's head back to the camera is clear, from 0 to 1.
+    fn clear_behind(&self, head: Vec3, eye: Vec3) -> f32 {
+        const STEPS: u8 = 14;
+        const ROOM: f32 = 0.45;
+        let blocked = self.obstacles;
+        let barred = |step: &u8| {
+            let at = head.lerp(eye, f32::from(*step) / f32::from(STEPS)).xz();
+            // (the first bit is the person: whoever leans against a wall or comes out of a door)
+            let room = if *step < 3 { 0.05 } else { ROOM };
+            blocked.houses.block(at, room)
+                || blocked.walls.block(at, room)
+                || blocked.gates.block(at, room)
+                || self.forest.is_some_and(|forest| !forest.trees_near(at, room + 0.3).is_empty())
+        };
+        (1..=STEPS).find(barred).map_or(1.0, |step| f32::from(step - 1) / f32::from(STEPS))
     }
 
     /// The nearest place where somebody can stand and walk away from, if possible with this much room all round.
@@ -516,18 +549,21 @@ fn travel(
             let eyes = close.view == View::Eyes;
             let align = Quat::from_rotation_y(facing);
             let behind = align * Vec3::NEG_Z;
+            let clear = ways.clear_behind(at + Vec3::Y * 1.6, at + behind * 4.2);
+            // (at once when something comes in between, and slowly back again)
+            close.back = if clear < close.back { clear } else { close.back.lerp(clear, 1.0 - (-2.5 * dt).exp()) };
             let snapped = if eyes {
                 at + Vec3::Y * 1.61 - behind * 0.28
             } else {
-                at + Vec3::Y * 2.8 + behind * 4.2
+                at + Vec3::Y * (1.9 + 0.9 * close.back) + behind * (4.2 * close.back).max(0.7)
             };
             let eye = if eyes {
                 snapped
             } else {
                 let target_y = crate::scene::drawn_walk_ground(ground, world, bridges, snapped.xz() + origin);
                 let raised = Vec3::new(snapped.x, snapped.y.max(target_y + 0.55), snapped.z);
-                if ways.obstacles.houses.block(raised.xz(), HOUSE_ROOM) {
-                    at + Vec3::Y * 2.9
+                if ways.obstacles.houses.block(raised.xz(), 0.0) {
+                    at + Vec3::Y * 2.9 + behind * 0.1
                 } else {
                     raised
                 }
@@ -743,14 +779,15 @@ mod tests {
             options: u32::from(i == 3),
         };
         let wall = WallSegment { ax: middle.x - 9.0, ay: middle.y, bx: middle.x + 9.0, by: middle.y, r: 1.2 };
-        obstacles.add_walls(vec![wall], (0..7).map(piece).collect(), origin, true);
+        obstacles.add_walls(&world, (vec![wall], (0..7).map(piece).collect()), origin, true);
         let ways = Ways::new(&ground, vec![(0, &world)], None, &mut obstacles);
         let foot = middle - origin;
         // Beside the wall there is no way up, and none through it.
         let start = spot(&ground, foot + Vec2::new(-7.0, 3.0));
         let end = walk(&ways, start, Vec2::NEG_Y, 200);
         assert!(end.y < start.y + 0.3 && end.z > foot.y + 0.5, "{start} to {end}");
-        let climbs = [-1.0_f32, 1.0].into_iter().flat_map(|side| [-1.0_f32, 1.0].map(|way| (side, way))).any(|(side, way)| {
+        // (the hall is on the side where y is larger)
+        let climbs = [-1.0_f32, 1.0].map(|side| [-1.0_f32, 1.0].into_iter().any(|way| {
             let beside = crate::walls::half_width_at(&[piece(3)], middle) + 0.8;
             let start = spot(&ground, foot + Vec2::new(way * 9.0, side * beside));
             let up = walk(&ways, start, Vec2::NEG_X * way, 170);
@@ -760,8 +797,9 @@ mod tests {
             let top = walk(&ways, up, Vec2::NEG_Y * side, 24);
             let along = walk(&ways, top, Vec2::NEG_X * way, 60);
             (along.y - top.y).abs() < 0.3 && along.xz().distance(top.xz()) > 1.5
-        });
-        assert!(climbs, "somebody can climb the stairs and walk along the top");
+        }));
+        assert!(climbs[1], "somebody can climb the stairs and walk along the top");
+        assert!(!climbs[0], "no stairs are drawn on the outside");
     }
 
     #[test]

@@ -352,7 +352,7 @@ fn share(frames: &VecDeque<f32>, over: f32) -> f32 {
 
 /// A small, anonymous summary of how the game runs here, to paste into a bug report: no player
 /// or village names.
-fn report(perf: &Perf, graphics: &str) -> String {
+pub(crate) fn report(perf: &Perf, graphics: &str) -> String {
     let (avg, fps, low) = perf.summary();
     let n = perf.frames.len();
     serde_json::json!({

@@ -203,13 +203,11 @@ impl Surface {
             }
         }
         let mut river_stages = vec![0.0; size * size];
-        for z in 1..size - 1 {
-            for x in 1..size - 1 {
-                let cell = z * cells + x;
-                if [cell, cell - 1, cell - cells, cell - cells - 1]
-                    .into_iter()
-                    .any(|i| !river_cells[i])
-                {
+        for z in 0..size {
+            for x in 0..size {
+                // (at the rim the cells there are decide: the river runs on beyond it)
+                let around = |at: usize| at.saturating_sub(1)..(at + 1).min(cells);
+                if around(z).any(|cz| around(x).any(|cx| !river_cells[cz * cells + cx])) {
                     continue;
                 }
                 let i = z * size + x;
@@ -701,6 +699,21 @@ mod tests {
                 .iter()
                 .all(|color| color[0] == 4.0 && color[2] == 1.0)
         );
+    }
+
+    #[test]
+    fn a_river_keeps_its_level_where_the_grid_ends() {
+        let size = 9;
+        let mut stages = vec![0.0; size * size];
+        for x in 0..size {
+            stages[4 * size + x] = 3.0;
+        }
+        let ground = vec![1.0; size * size];
+        let river = Surface::new(size, &stages);
+        for x in [0.0, 0.5, 4.0, 7.5, 7.99] {
+            assert_eq!(river.level(Vec2::new(x, 4.0), MEAN_TIDE, &ground), 3.0, "{x}");
+        }
+        assert!(river.level(Vec2::new(7.99, 0.5), MEAN_TIDE, &ground) < 0.0, "the bank is no river");
     }
 
     #[test]

@@ -116,7 +116,7 @@ impl Joinery {
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colours)
             .with_inserted_indices(Indices::U32(self.indices));
-        let _ = mesh.generate_tangents();
+        crate::mesh_memory::add_tangents(&mut mesh);
         mesh
     }
 }
@@ -124,6 +124,25 @@ impl Joinery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_directions_along_the_grain_are_those_of_the_engine() {
+        let mut wood = Joinery::default();
+        for (turn, size) in [(0.7, Vec3::new(3.0, 0.1, 0.4)), (2.0, Vec3::new(0.3, 4.0, 0.2)), (4.0, Vec3::new(0.2, 0.1, 2.0))] {
+            wood.board(Transform::from_xyz(5.0, turn, -2.0).with_rotation(Quat::from_rotation_y(turn)), size, SAWN);
+        }
+        let mesh = wood.mesh();
+        let of = |mesh: &Mesh| match mesh.attribute(Mesh::ATTRIBUTE_TANGENT) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x4(tangents)) => tangents.iter().map(|part| Vec4::from(*part)).collect::<Vec<_>>(),
+            _ => panic!("no directions"),
+        };
+        let mut other = mesh.clone();
+        other.remove_attribute(Mesh::ATTRIBUTE_TANGENT);
+        other.generate_tangents().unwrap();
+        for (ours, theirs) in of(&mesh).into_iter().zip(of(&other)) {
+            assert!(ours.distance(theirs) < 0.01, "{ours} for {theirs}");
+        }
+    }
 
     #[test]
     fn boards_face_outward_and_their_grain_runs_along_them() {

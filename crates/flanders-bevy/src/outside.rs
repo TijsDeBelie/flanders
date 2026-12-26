@@ -9,7 +9,11 @@
 use bevy::{math::Affine3A, prelude::*};
 
 /// From how high (radians above the horizon) and from how many sides it is looked at.
-const VIEWS: [(f32, usize); 6] = [(0.05, 8), (0.18, 8), (0.36, 8), (0.65, 8), (1.0, 6), (1.4, 4)];
+/// The last two look up: somebody on foot sees the roof of a tower from below.
+const VIEWS: [(f32, usize); 8] =
+    [(0.05, 8), (0.18, 8), (0.36, 8), (0.65, 8), (1.0, 6), (1.4, 4), (-0.12, 8), (-0.32, 8)];
+/// A lighter shape is never closer than this, in metres: what is low is not seen from below.
+const CLOSEST: f32 = 35.0;
 /// The widest picture; what does not fit is drawn with larger pixels.
 const WIDEST: f32 = 1200.0;
 
@@ -121,9 +125,16 @@ fn look(
             }
         }
     }
+    // (from below only what is high enough: the rest is behind the ground)
+    let floor = placed.iter().flatten().map(|at| at.y).fold(f32::MAX, f32::min);
+    let least = if toward.y < 0.0 { floor - CLOSEST * toward.y } else { f32::MIN };
     let mut last = u32::MAX;
-    for (_, number) in picture.iter() {
-        if *number != last {
+    for (at, (near, number)) in picture.iter().enumerate() {
+        if *number != last && *number != u32::MAX {
+            let height = up.y * (((at / wide) as f32 + 0.5) / scale + low.y) + toward.y * (near + low.z);
+            if height < least {
+                continue;
+            }
             last = *number;
             if let Some(seen) = seen.get_mut(*number as usize) {
                 *seen = true;
@@ -185,6 +196,18 @@ mod tests {
         assert!(stone[1], "its front");
         assert!(!stone[0] && !stone[2], "its back and its foot");
         assert!(seen[2].iter().all(|seen| !seen));
+    }
+
+    #[test]
+    fn the_underside_of_a_high_roof_is_seen_and_that_of_a_low_one_is_not() {
+        let (tower, roof) = (block(Vec3::new(3.0, 8.0, 3.0)), block(Vec3::new(4.0, 0.2, 4.0)));
+        let underside = |tall: f32| {
+            let post = Affine3A::from_scale(Vec3::new(1.0, tall, 1.0)) * Affine3A::from_translation(Vec3::Y * 8.0);
+            let cap = Affine3A::from_translation(Vec3::Y * (tall * 16.0 + 0.2));
+            faces(&seen(&[surface(&tower, post, false), surface(&roof, cap, false)], 0.06)[1])[2]
+        };
+        assert!(underside(1.0));
+        assert!(!underside(0.15));
     }
 
     #[test]

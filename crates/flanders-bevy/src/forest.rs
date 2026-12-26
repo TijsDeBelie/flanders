@@ -192,7 +192,7 @@ fn tree_seed(point: Vec2) -> f32 {
 pub struct ForestPlugin;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-struct TreeSeasons {
+pub(crate) struct TreeSeasons {
     #[uniform(100)]
     factors: Vec4,
     #[uniform(101)]
@@ -224,7 +224,7 @@ impl MaterialExtension for TreeSeasons {
     }
 }
 
-type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeSeasons>;
+pub(crate) type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeSeasons>;
 
 impl Plugin for ForestPlugin {
     fn build(&self, app: &mut App) {

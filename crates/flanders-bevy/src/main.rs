@@ -31,6 +31,7 @@ mod colour_grade;
 mod companies;
 mod confirm;
 mod construction;
+mod costs;
 mod covered;
 mod crops;
 mod deposits;
@@ -108,6 +109,7 @@ mod render_scale;
 mod release_notes;
 mod remains;
 mod replay_viewer;
+mod report;
 mod region_map;
 mod renderer_options;
 mod roads;
@@ -195,6 +197,7 @@ struct Options {
     save: Option<PathBuf>,
     advance: u32,
     benchmark_frames: Option<usize>,
+    costs: bool,
     profile_gpu: bool,
     /// The size of the window in logical pixels.
     window: Option<(u32, u32)>,
@@ -395,6 +398,7 @@ impl Options {
                             .ok_or("invalid benchmark frame count")?,
                     );
                 }
+                "--costs" => options.costs = true,
                 "--warmup" => {
                     let frames = args.next().ok_or("--warmup needs a frame count")?;
                     options.benchmark_warmup = Some(
@@ -523,6 +527,10 @@ impl Options {
                 || options.benchmark_still)
         {
             return Err("--capture, --warmup and --still need --benchmark".into());
+        }
+        if options.costs {
+            let frames = options.benchmark_frames.as_mut().ok_or("--costs needs --benchmark")?;
+            *frames = costs::FRAMES.max(*frames);
         }
         if options.benchmark_focus.is_some() && !options.benchmark_still {
             return Err("--focus-offset needs --still".into());
@@ -873,7 +881,7 @@ fn run() -> Result<(), String> {
              flanders-bevy --watch-replay PATH\n\
              flanders-bevy --test-hall\n\
              flanders-bevy --convert-browser-replay PATH [--backup-key KEY]\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --profile-gpu, --window WIDTH HEIGHT, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --pointer X Y, --stroke SHAPE X Y, --skip-start-screen, --title-script STEPS, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|upgrades|group|place|crown|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --profile-gpu, --costs, --window WIDTH HEIGHT, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --pointer X Y, --stroke SHAPE X Y, --skip-start-screen, --title-script STEPS, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|upgrades|group|place|crown|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              Fixed benchmark shots: --still [--focus-offset X Z] [--run]\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
@@ -910,6 +918,9 @@ fn run() -> Result<(), String> {
             options.benchmark_still,
             options.benchmark_focus.unwrap_or_default(),
         ));
+    }
+    if options.costs {
+        app.add_plugins(costs::CostsPlugin);
     }
     if let Some(view) = view {
         view.insert_into(&mut app);
@@ -1027,7 +1038,7 @@ fn run() -> Result<(), String> {
             graphics::GraphicsPlugin,
             news::NewsPlugin,
             (goals::GoalsPlugin, ending::EndingPlugin),
-            menu::MenuPlugin,
+            (menu::MenuPlugin, report::ReportPlugin),
         ))
         .add_plugins((
             (together::TogetherPlugin, chat::ChatPlugin),
@@ -1164,6 +1175,7 @@ mod start_tests {
     #[test]
     fn no_system_asks_for_the_same_thing_twice() {
         check("ghosts", ghost::GhostPlugin);
+        check("reports", report::ReportPlugin);
         check("map", map_layers::MapLayersPlugin);
         check("villagers", villagers::VillagersPlugin);
         check("titles over the halls", hall_label::HallLabelPlugin);

@@ -1161,6 +1161,20 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
         .id()
 }
 
+/// How finely somebody at this distance is drawn (0 the finest), and whether they move by themselves, without hat or
+/// tool; `last` is how they were drawn until now. A crowd has more triangles than its village if this is too fine: on
+/// Medium the plainest has to do as soon as somebody is no taller than some fifty pixels.
+fn detail(quality: Quality, distance: f32, last: Option<(usize, bool)>) -> (usize, bool) {
+    let (close, middle) = if quality == Quality::Medium { ((16.0, 19.0), (36.0, 40.0)) } else { ((35.0, 40.0), (75.0, 82.0)) };
+    let within = |(near, far): (f32, f32), finer: bool| distance < if finer { far } else { near };
+    let level = match last {
+        last if within(close, last.is_some_and(|(level, _)| level == 0)) => 0,
+        last if within(middle, last.is_none_or(|(level, _)| level < 2)) => 1,
+        _ => 2,
+    };
+    (level, level == 2 && !within((75.0, 82.0), last.is_none_or(|(_, far)| !far)))
+}
+
 /// How many people appear in a frame, and how many change between their finer and plainer looks. All of a village at once
 /// made the game stutter when it came near.
 const NEW_A_FRAME: usize = 6;
@@ -1227,26 +1241,9 @@ fn pose(
             if profile == Quality::Low || draw.look.mounted {
                 return None;
             }
-            let last = figure.actor.as_ref().map(|actor| actor.level);
-            let close = match (profile, last) {
-                (Quality::Medium, Some(0)) => 19.0,
-                (Quality::Medium, _) => 16.0,
-                (_, Some(0)) => 40.0,
-                _ => 35.0,
-            };
-            let middle = if last == Some(2) { 75.0 } else { 82.0 };
-            let level = if distance < close {
-                0
-            } else if distance < middle {
-                1
-            } else {
-                2
-            };
-            Some((
-                person,
-                level,
-                level == 2 && art.motion.is_some() && person.has_motion_mesh(),
-            ))
+            let last = figure.actor.as_ref().map(|actor| (actor.level, actor.distant));
+            let (level, far) = detail(profile, distance, last);
+            Some((person, level, far && art.motion.is_some() && person.has_motion_mesh()))
         });
         let rig = rig(draw);
         let mut restored_rigid = false;
@@ -2435,6 +2432,24 @@ fn shields() -> Vec<Geo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_are_plainer_further_off_and_do_not_flicker_between_two_looks() {
+        let at = |quality, distance| detail(quality, distance, None);
+        assert_eq!(at(Quality::Medium, 10.0), (0, false));
+        assert_eq!(at(Quality::Medium, 30.0), (1, false));
+        assert_eq!(at(Quality::Medium, 50.0), (2, false), "with their hats and tools");
+        assert_eq!(at(Quality::Medium, 90.0), (2, true));
+        assert_eq!(at(Quality::High, 50.0), (1, false));
+        for quality in [Quality::Medium, Quality::High] {
+            for tenth in 0..1200 {
+                // (somebody who sways to and fro there changes once at most)
+                let at = |last, step: f32| detail(quality, tenth as f32 / 10.0 + step, Some(last));
+                let first = at(at(detail(quality, tenth as f32 / 10.0, None), 0.5), -0.5);
+                assert_eq!(at(first, 0.5), first, "{tenth}");
+            }
+        }
+    }
 
     #[test]
     fn a_standing_person_stands_on_the_ground_and_reaches_head_height() {

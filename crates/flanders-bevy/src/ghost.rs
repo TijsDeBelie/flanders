@@ -985,7 +985,7 @@ fn update_ghost(
             } else if ok {
                 placement::hint(kind, state.height, &target)
             } else {
-                refusal(kind, code).into()
+                session.refusal_at(kind, code, centre + origin)
             };
             *note_visibility = Visibility::Inherited;
         }

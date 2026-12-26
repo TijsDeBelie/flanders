@@ -341,6 +341,17 @@ const SETS: &[SetSpec] = &[
         wear: None,
     },
     SetSpec {
+        name: LAWN,
+        folder: "ground-grass",
+        painted: [111, 130, 65],
+        scale: 0.5,
+        turn: false,
+        light: 0.8,
+        hue: 0.8,
+        vivid: 1.0,
+        wear: None,
+    },
+    SetSpec {
         name: "soil",
         folder: "ground-earth",
         painted: [89, 74, 53],
@@ -352,6 +363,19 @@ const SETS: &[SetSpec] = &[
         wear: None,
     },
 ];
+
+/// The yard of a castle and other level ground that belongs to a building has a plain colour in the models: the sets
+/// it is shown with, and those colours. (It looked like a painted floor beside the real grass.)
+const LAWN: &str = "lawn";
+const YARDS: [(&str, [f32; 3]); 3] =
+    [(LAWN, [0.158, 0.224, 0.052]), (LAWN, [0.184, 0.234, 0.062]), ("gravel", [0.427, 0.336, 0.224])];
+
+/// The set for the level ground of a building, by the plain colour it has.
+fn yard(base: &StandardMaterial) -> Option<usize> {
+    let colour = base.base_color.to_linear().to_vec3();
+    let (name, _) = YARDS.iter().find(|(_, plain)| colour.abs_diff_eq(Vec3::from(*plain), 0.002))?;
+    SETS.iter().position(|spec| base.perceptual_roughness > 0.98 && spec.name == *name)
+}
 
 const MAPS: [&str; 3] = ["albedo", "normal", "arm"];
 
@@ -448,7 +472,9 @@ impl PhotoSets {
 struct Original {
     set: usize,
     normal: Option<Handle<Image>>,
-    base: Handle<Image>,
+    /// None for a yard, which has a plain colour.
+    base: Option<Handle<Image>>,
+    colour: Color,
     uv: Affine2,
     anisotropy: f32,
 }
@@ -764,22 +790,14 @@ fn apply(
         let original = match sets.originals.get(&id) {
             Some(original) => original.clone(),
             None => {
-                let Some(set) = material
-                    .base
-                    .base_color_texture
-                    .as_ref()
-                    .and_then(|texture| sets.painted.get(&texture.id()))
-                else {
-                    continue;
-                };
+                let painted = material.base.base_color_texture.as_ref();
+                let set = painted.map_or_else(|| yard(&material.base), |texture| sets.painted.get(&texture.id()).copied());
+                let Some(set) = set else { continue };
                 let original = Original {
-                    set: *set,
+                    set,
                     normal: material.base.normal_map_texture.clone(),
-                    base: material
-                        .base
-                        .base_color_texture
-                        .clone()
-                        .expect("checked above"),
+                    base: painted.cloned(),
+                    colour: material.base.base_color,
                     uv: material.base.uv_transform,
                     anisotropy: material.base.anisotropy_strength,
                 };
@@ -789,6 +807,9 @@ fn apply(
         };
         let photo = wanted.and_then(|size| sets.ready.get(&(original.set, size)));
         let mut base = material.base.clone();
+        if original.base.is_none() {
+            base.base_color = if photo.is_some() { Color::WHITE } else { original.colour };
+        }
         match photo {
             Some([albedo, normal, arm]) => {
                 let spec = &SETS[original.set];
@@ -814,7 +835,7 @@ fn apply(
                 }
             }
             None => {
-                base.base_color_texture = Some(original.base.clone());
+                base.base_color_texture = original.base.clone();
                 base.normal_map_texture = original.normal.clone();
                 base.metallic_roughness_texture = None;
                 base.occlusion_texture = None;
@@ -853,7 +874,7 @@ fn surface(material: &StandardMaterial) -> impl PartialEq + use<> {
         ]
         .map(|texture| texture.as_ref().map(Handle::id)),
         material.uv_transform,
-        material.anisotropy_strength,
+        (material.anisotropy_strength, material.base_color),
         (relief, material.parallax_depth_scale, material.max_parallax_layer_count),
     )
 }
@@ -1364,6 +1385,18 @@ mod tests {
     }
 
     #[test]
+    fn the_yard_of_a_castle_is_grass_and_gravel() {
+        let of = |colour: [f32; 3], roughness| {
+            let base_color = Color::linear_rgb(colour[0], colour[1], colour[2]);
+            yard(&StandardMaterial { base_color, perceptual_roughness: roughness, ..default() }).map(|set| SETS[set].name)
+        };
+        assert_eq!(of([0.158_38, 0.223_65, 0.052_37], 1.0), Some(LAWN));
+        assert_eq!(of([0.426_93, 0.336_42, 0.223_65], 1.0), Some("gravel"));
+        assert_eq!(of([0.032, 0.09, 0.025], 1.0), None, "a hedge");
+        assert_eq!(of([0.158_38, 0.223_65, 0.052_37], 0.6), None);
+    }
+
+    #[test]
     fn colour_conversions_round_trip() {
         for code in [0u8, 1, 12, 100, 187, 255] {
             assert_eq!(linear_to_srgb(srgb_to_linear(code)), code);
@@ -1377,7 +1410,8 @@ mod tests {
         let tool = include_str!("../../../tools/assets/bevy-textures.mjs");
         for spec in SETS {
             assert!(
-                painted.contains(&format!("finish(p, '{}'", spec.name))
+                spec.name == LAWN
+                    || painted.contains(&format!("finish(p, '{}'", spec.name))
                     || buildings.contains(&format!("named('{}'", spec.name)),
                 "{} is not a painted texture",
                 spec.name

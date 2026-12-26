@@ -9,6 +9,7 @@ use bevy::{
     render::render_resource::PrimitiveTopology,
     ui::{FocusPolicy, RelativeCursorPosition},
 };
+use game_core::borders::Neighbour;
 use game_core::radii::{self, FX_FIRE_FULL, FX_FIRE_HALF, FX_SHOOT, FX_YARD_HELP};
 
 use crate::afloat::Afloat;
@@ -767,7 +768,16 @@ fn territory_outline(circles: &[[f32; 3]]) -> Vec<Vec2> {
     line
 }
 
-/// The village's border: a thin line of gold on the ground, as in the browser.
+/// The borders as they were drawn: of every village the land it was worked out for, and the outline of that land.
+#[derive(Default)]
+struct Borders {
+    mine: Option<((u32, u32), Vec<Vec2>)>,
+    others: Vec<(Neighbour, Vec<Vec2>)>,
+    ground: u32,
+}
+
+/// The village's border: a thin line of gold on the ground, as in the browser. Where it meets the land of a
+/// neighbour it runs halfway between the two halls, and the neighbour's own border is drawn in their colour.
 fn village_border(
     layers: Res<Layers>,
     photo: Res<crate::photo::Photo>,
@@ -776,7 +786,7 @@ fn village_border(
     scene: Res<WorldScene>,
     mut meshes: ResMut<Assets<Mesh>>,
     border: Single<(&Mesh3d, &mut Visibility), With<VillageBorder>>,
-    mut drawn: Local<Option<(u32, u32, u32)>>,
+    mut drawn: Local<Borders>,
 ) {
     let (mesh, mut visibility) = border.into_inner();
     let Some(session) = session
@@ -786,37 +796,80 @@ fn village_border(
         return;
     };
     let world = session.world();
-    let state = (
-        world.building_count(),
-        world.build_radius(),
-        world.terrain_version(),
-    );
-    if *drawn != Some(state) {
-        let ground = scene.ground();
+    let state = (world.building_count(), world.build_radius());
+    let mut changed = drawn.ground != world.terrain_version();
+    if drawn.mine.as_ref().is_none_or(|(of, _)| *of != state) {
         let circles: Vec<[f32; 3]> = world
             .territory_flat()
             .chunks_exact(3)
             .map(|circle| [circle[0], circle[1], circle[2]])
             .collect();
-        let positions: Vec<[f32; 3]> = territory_outline(&circles)
-            .into_iter()
-            .map(|at| {
+        drawn.mine = Some((state, territory_outline(&circles)));
+        changed = true;
+    }
+    let near = world.neighbours();
+    let before = drawn.others.len();
+    drawn.others.retain(|(of, _)| near.iter().any(|other| other.tag == of.tag));
+    changed |= drawn.others.len() != before;
+    // (one a frame: working out an outline takes a while)
+    let stale = near.iter().find(|&other| !drawn.others.iter().any(|(of, _)| of == other));
+    if let Some(other) = stale {
+        drawn.others.retain(|(of, _)| of.tag != other.tag);
+        let line = territory_outline(&other.circles());
+        drawn.others.push((other.clone(), line));
+        changed = true;
+    }
+    if changed {
+        drawn.ground = world.terrain_version();
+        const GOLD: [f32; 4] = [1.0, 0.65, 0.074, 0.6];
+        let ground = scene.ground();
+        let (mut positions, mut colours) = (Vec::new(), Vec::new());
+        let mut add = |line: &[Vec2], colour: [f32; 4]| {
+            for at in line {
                 let at = at - ground.origin();
-                let y = ground.height(at).unwrap_or_default().max(0.0) + 0.5;
-                [at.x, y, at.y]
-            })
-            .collect();
+                positions.push([at.x, ground.height(at).unwrap_or_default().max(0.0) + 0.5, at.y]);
+                colours.push(colour);
+            }
+        };
+        let hall = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        let mine = drawn.mine.iter().flat_map(|(_, line)| line.chunks_exact(2));
+        let mine: Vec<Vec2> = mine.filter(|ends| world.held_by(ends[0].x, ends[0].y).is_none()).flatten().copied().collect();
+        add(&mine, GOLD);
+        for (other, line) in &drawn.others {
+            let theirs = Vec2::from(other.hall);
+            // (what both claim belongs to the nearest hall)
+            let ours = |at: Vec2| at.distance_squared(hall) <= at.distance_squared(theirs) && world.in_territory(at.x, at.y);
+            let line: Vec<Vec2> = line.chunks_exact(2).filter(|ends| !ours(ends[0])).flatten().copied().collect();
+            let colour = session.livery(other.tag).map_or(GOLD, |rgb| {
+                let [_, r, g, b] = rgb.to_be_bytes();
+                let [r, g, b, _] = Color::srgb_u8(r, g, b).to_linear().to_f32_array();
+                [r, g, b, 0.7]
+            });
+            add(&line, colour);
+            add(&halfway(hall, theirs, |at| world.in_territory(at.x, at.y) && other.claims(at.x, at.y)), GOLD);
+        }
         if positions.is_empty() {
             visibility.set_if_neq(Visibility::Hidden);
             return;
         }
         if let Some(mut mesh) = meshes.get_mut(&mesh.0) {
-            let colours = vec![[1.0, 0.65, 0.074, 0.6]; positions.len()];
             *mesh = path_lines(positions, colours);
-            *drawn = Some(state);
         }
     }
     visibility.set_if_neq(Visibility::Inherited);
+}
+
+/// The line halfway between two halls, as far as both claim the ground there, as pairs of points.
+fn halfway(hall: Vec2, other: Vec2, both: impl Fn(Vec2) -> bool) -> Vec<Vec2> {
+    const STEP: f32 = 2.4;
+    const REACH: i32 = 80;
+    let (middle, along) = ((hall + other) * 0.5, (other - hall).perp().normalize_or_zero() * STEP);
+    let points: Vec<(Vec2, bool)> = (-REACH..=REACH)
+        .map(|step| middle + along * step as f32)
+        .map(|at| (at, both(at)))
+        .collect();
+    let pairs = points.windows(2).filter(|ends| ends[0].1 && ends[1].1);
+    pairs.flat_map(|ends| [ends[0].0, ends[1].0]).collect()
 }
 
 fn walking_paths(
@@ -955,7 +1008,7 @@ fn deposit_labels(
 
 #[cfg(test)]
 mod tests {
-    use super::{deposit_text, line_material, territory_outline};
+    use super::{Vec2, deposit_text, line_material, territory_outline};
 
     #[test]
     fn deposit_labels_read_as_in_the_browser() {
@@ -972,6 +1025,14 @@ mod tests {
     #[test]
     fn lines_have_no_depth_bias() {
         assert_eq!(line_material().depth_bias, 0.0);
+    }
+
+    #[test]
+    fn a_shared_border_runs_halfway_between_the_halls() {
+        let line = super::halfway(Vec2::ZERO, Vec2::new(100.0, 0.0), |at| at.y.abs() < 30.0);
+        assert!(line.len() > 20 && line.len() % 2 == 0);
+        assert!(line.iter().all(|at| (at.x - 50.0).abs() < 1e-3 && at.y.abs() < 30.0));
+        assert!(super::halfway(Vec2::ZERO, Vec2::X, |_| false).is_empty());
     }
 
     #[test]

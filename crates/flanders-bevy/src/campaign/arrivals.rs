@@ -16,12 +16,12 @@ use std::{
 };
 
 use game_core::{
-    DAY, World,
+    DAY, FirstPath, World,
     ai::{Ai, Focus},
     cities::{City, Gift, Grade, city},
 };
 
-use super::{Campaign, Lord, Rival, Say, Tone, ai_key, direction, hash_string, hopeless, pick_layouts, stream, tag_of};
+use super::{Campaign, Lord, Rival, Say, Tone, ai_key, direction, hash_string, hopeless, pick_layouts, reached, stream, tag_of};
 
 /// The most computer villages there are at a time, ruins included.
 pub const MOST_LORDS: usize = 8;
@@ -58,10 +58,18 @@ struct Growing {
     number: usize,
     job: Option<JoinHandle<Option<Village>>>,
     stop: Arc<AtomicBool>,
+    /// The village once it has grown, and the way there from the player's.
+    grown: Option<Village>,
+    way: Option<JoinHandle<Option<FirstPath>>>,
+    found: Option<FirstPath>,
+    /// How often the way was looked for: the player may build in the meantime.
+    tries: u32,
 }
 
-/// A world cannot go from one thread to another, but its bytes can.
-type Village = (Vec<u8>, Vec<u8>);
+type Village = Box<(World, Ai)>;
+
+/// How often the way to a new village is looked for on another thread before it is done on the spot.
+const TRIES: u32 = 4;
 
 impl Drop for Growing {
     fn drop(&mut self) {
@@ -108,7 +116,15 @@ fn grow(mut world: World, mut ai: Ai, age: u64, stop: &AtomicBool) -> Option<Vil
         world.take_events();
         ai.step(&mut world);
     }
-    (!hopeless(&world)).then(|| (world.snapshot(), ai.snapshot()))
+    (!hopeless(&world)).then(|| Box::new((world, ai)))
+}
+
+/// Finds the way from the player's village to one at `to`, perhaps in the place of the one at `gone`, on another
+/// thread: it takes most of a second.
+fn find_way(player: &World, gone: Option<(f32, f32)>, to: (f32, f32)) -> Option<JoinHandle<Option<FirstPath>>> {
+    let copy = player.clone();
+    let job = std::thread::Builder::new().name("way to a village".into()).stack_size(8 << 20);
+    job.spawn(move || copy.path_to(gone, to.0, to.1)).ok()
 }
 
 impl Campaign {
@@ -144,82 +160,134 @@ impl Campaign {
             return;
         }
         let home = (player.origin_x(), player.origin_y());
-        let Some(site) = self.free_site(home, slot) else {
+        let spots = self.spots(home, slot);
+        if spots.is_empty() {
             // (the land is full: perhaps later)
             if slot.is_none() {
                 self.pace.next = self.next_arrival(now);
             }
             return;
-        };
+        }
         let grade = city(self.layout_of(self.founded)).grade;
-        self.set_out(slot, site, head_start(now, grade), player, now, say);
+        self.set_out(slot, spots, head_start(now, grade), player, now, say);
     }
 
     pub(super) fn set_out(
         &mut self,
         slot: Option<usize>,
-        site: (i32, i32),
+        spots: Vec<(i32, i32)>,
         age: u64,
         player: &mut World,
         now: u64,
         say: Say,
     ) {
         let (number, build_time) = (self.founded, player.build_time());
-        if age == 0 {
-            let rival = self.found(site, now, build_time);
-            self.settle(slot, rival, player, now, say);
+        // (while somebody plays even an empty field is made ready elsewhere)
+        if age == 0 && !self.pace.spread {
+            self.begin_here(slot, &spots, player, now, say);
             return;
         }
         let (seed, layout, tag) = (self.seed, self.layout_of(number), tag_of(&ai_key(number)));
         let stop = Arc::new(AtomicBool::new(false));
         let halt = stop.clone();
+        let home = (player.origin_x() as f32, player.origin_y() as f32);
+        let hall = |&(x, z): &(i32, i32)| (x as f32, z as f32);
+        let near: Vec<_> = spots.iter().map(|spot| self.neighbours_of(hall(spot), slot, Some(player))).collect();
         let job = std::thread::Builder::new().name("new village".into()).stack_size(8 << 20).spawn(move || {
-            let mut world = World::new(seed, site.0, site.1);
+            // (a place that no road leads to would be a village that nobody can visit)
+            let way = |&(x, z): &(i32, i32)| World::new(seed, x, z).link_village(home.0, home.1) == 0;
+            let at = spots.iter().position(way).unwrap_or(0);
+            let mut world = World::new(seed, spots[at].0, spots[at].1);
+            world.set_neighbours(near.into_iter().nth(at).unwrap_or_default());
             if build_time {
                 world.enable_build_time();
             }
-            grow(world, Ai::new(seed, number as u32, layout, tag), age, &halt)
+            let mut village = grow(world, Ai::new(seed, number as u32, layout, tag), age, &halt)?;
+            village.0.link_village(home.0, home.1);
+            Some(village)
         });
         match job {
-            Ok(job) => self.pace.growing = Some(Growing { slot, number, job: Some(job), stop }),
+            Ok(job) => {
+                let (grown, way, found, tries) = (None, None, None, 0);
+                self.pace.growing = Some(Growing { slot, number, job: Some(job), stop, grown, way, found, tries });
+            }
             Err(error) => bevy::log::warn!("A new village could not be grown: {error}"),
         }
     }
 
+    /// A new lord begins with an empty field, at once.
+    fn begin_here(&mut self, slot: Option<usize>, spots: &[(i32, i32)], player: &mut World, now: u64, say: Say) {
+        let Some((x, z)) = reached(player, spots) else { return };
+        let mut world = World::new(self.seed, x, z);
+        if player.build_time() {
+            world.enable_build_time();
+        }
+        let rival = self.found(world, now);
+        self.settle(slot, rival, None, player, now, say);
+    }
+
+    /// Whether the village that was growing can join: it is done, and so is the way there.
+    fn is_grown(&mut self, player: &mut World) -> bool {
+        let Some(growing) = &mut self.pace.growing else { return false };
+        if let Some(job) = growing.job.take_if(|job| job.is_finished()) {
+            growing.grown = job.join().ok().flatten();
+        }
+        if growing.job.is_some() || growing.way.as_ref().is_some_and(|way| !way.is_finished()) {
+            return false;
+        }
+        let Some(village) = growing.grown.as_ref().filter(|_| self.pace.spread) else { return true };
+        // (no way at all is an answer too)
+        let way = growing.way.take().and_then(|way| way.join().ok());
+        let fits = way.as_ref().is_some_and(|way| way.as_ref().is_none_or(|way| player.is_as_for(way)));
+        if fits || growing.tries >= TRIES {
+            growing.found = way.flatten();
+            return true;
+        }
+        growing.tries += 1;
+        let gone = growing.slot.and_then(|slot| self.rivals.get(slot)).map(Rival::origin);
+        growing.way = find_way(player, gone, (village.0.origin_x() as f32, village.0.origin_y() as f32));
+        growing.way.is_none()
+    }
+
     /// The village that was growing joins, once it is done.
     fn join(&mut self, player: &mut World, now: u64, say: Say) {
-        if !self.pace.growing.as_ref().is_some_and(|growing| growing.job.as_ref().is_none_or(JoinHandle::is_finished)) {
+        if !self.is_grown(player) {
             return;
         }
         let Some(mut growing) = self.pace.growing.take() else { return };
         let slot = growing.slot;
-        let village = growing.job.take().and_then(|job| job.join().ok()).flatten();
-        let grown = village.and_then(|(world, ai)| Some((game_core::world_restore(&world)?, Ai::restore(&ai)?)));
         // (the land may have changed since: somebody else may be there, or the ruin may be gone)
         let still = growing.number == self.founded
             && slot.is_none_or(|index| self.rivals.get(index).is_some_and(Rival::is_ruin));
-        match grown {
+        match growing.grown.take().map(|village| *village) {
             Some((world, ai)) if still && world.tick() <= now => {
-                let mut rival = self.found((world.origin_x(), world.origin_y()), now - world.tick(), false);
-                rival.report_seq = world.last_report().first().copied().unwrap_or(-1);
-                (rival.world, rival.lord) = (world.into(), Lord::Computer(ai));
-                self.settle(slot, rival, player, now, say);
+                let (born, report) = (now - world.tick(), world.last_report().first().copied());
+                let mut rival = self.found(world, born);
+                (rival.lord, rival.report_seq) = (Lord::Computer(ai), report.unwrap_or(-1));
+                self.settle(slot, rival, growing.found.take(), player, now, say);
             }
             // nothing came of it: they begin with an empty field, like everybody
             _ if still => {
                 let home = (player.origin_x(), player.origin_y());
-                if let Some(site) = self.free_site(home, slot) {
-                    self.set_out(slot, site, 0, player, now, say);
-                }
+                let spots = self.spots(home, slot);
+                self.begin_here(slot, &spots, player, now, say);
             }
             _ => {}
         }
     }
 
-    /// The village takes its place among the others, and the player hears of it.
-    fn settle(&mut self, slot: Option<usize>, rival: Rival, player: &mut World, now: u64, say: Say) {
+    /// The village takes its place among the others, and the player hears of it. The way there may be known already.
+    fn settle(
+        &mut self,
+        slot: Option<usize>,
+        rival: Rival,
+        way: Option<FirstPath>,
+        player: &mut World,
+        now: u64,
+        say: Say,
+    ) {
         let home = (player.origin_x() as f32, player.origin_y() as f32);
-        let (name, way, grown) = (rival.name, direction(home, rival.origin()), rival.world.tick() > 0);
+        let (name, side, grown) = (rival.name, direction(home, rival.origin()), rival.world.tick() > 0);
         let kind = rival.city().map_or("a village", |city| settled(city.grade));
         let gone = match slot {
             Some(index) => {
@@ -227,6 +295,8 @@ impl Campaign {
                 self.pace.owed.retain(|&owed| owed != index);
                 let old = std::mem::replace(&mut self.rivals[index], rival);
                 self.graves.push((old.world.origin_x(), old.world.origin_y()));
+                let (x, z) = old.origin();
+                player.unlink_village(x, z);
                 Some(old.name)
             }
             None => {
@@ -235,11 +305,14 @@ impl Campaign {
                 None
             }
         };
-        self.link(player);
+        if let Some(way) = way {
+            player.link_ahead(way);
+        }
+        self.meet(player);
         let mut text = if grown {
-            format!("Word comes of {name}, who rules {kind} {way} of you.")
+            format!("Word comes of {name}, who rules {kind} {side} of you.")
         } else {
-            format!("{name} founds a new village {way} of you.")
+            format!("{name} founds a new village {side} of you.")
         };
         if let Some(gone) = gone {
             text = format!("{text} The ruins of {gone}'s village are left to the grass.");
@@ -438,7 +511,7 @@ mod tests {
         assert_eq!(head_start(900 * DAY, Grade::Stronghold), OLDEST);
         let (mut player, mut campaign) = start();
         play(&mut player, &mut campaign, 2 * DAY + 30);
-        let site = campaign.free_site((player.origin_x(), player.origin_y()), None).unwrap();
+        let site = campaign.spots((player.origin_x(), player.origin_y()), None);
         let now = player.tick();
         campaign.set_out(None, site, 2 * DAY, &mut player, now, &mut |_, _| {});
         assert_eq!(campaign.rivals.len(), AI_COUNT, "it grows first");
@@ -454,6 +527,30 @@ mod tests {
         assert!(campaign.rivals.len() == AI_COUNT + 1 && new.world.building_count() > 3, "{said:?}");
         assert_eq!(new.world.tick() + new.born, player.tick());
         assert!(said.iter().any(|text| text.contains(new.name) && text.contains("rules a")), "{said:?}");
+    }
+
+    #[test]
+    fn in_a_game_that_is_played_nobody_waits_for_the_way_to_a_new_lord() {
+        let (mut player, mut campaign) = start();
+        play(&mut player, &mut campaign, 60);
+        campaign.breathe(&mut player, &mut |_, _| {});
+        campaign.pace.next = player.tick();
+        let (mut said, mut ways) = (Vec::new(), 0);
+        for _ in 0..1200 {
+            said.extend(play(&mut player, &mut campaign, 1));
+            ways += usize::from(campaign.pace.growing.as_ref().is_some_and(|growing| growing.way.is_some()));
+            if campaign.rivals.len() > AI_COUNT {
+                break;
+            }
+            campaign.catch_up(&mut player, &mut |_, _| {});
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(campaign.rivals.len() == AI_COUNT + 1 && ways > 0, "{said:?}");
+        let new = campaign.rivals.last().unwrap();
+        let (hall, home) = (new.origin(), (player.origin_x() as f32, player.origin_y() as f32));
+        assert!(player.link_exists(hall.0, hall.1) && new.world.link_exists(home.0, home.1));
+        assert!(said.iter().any(|text| text.contains("founds a new village")), "{said:?}");
+        assert_eq!(new.world.tick() + new.born, player.tick());
     }
 
     #[test]

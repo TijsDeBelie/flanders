@@ -68,7 +68,7 @@ impl SkyLight {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Clone)]
-struct SkyMaterial {
+pub(crate) struct SkyMaterial {
     #[uniform(0)]
     light: SkyUniform,
     stars: bool,

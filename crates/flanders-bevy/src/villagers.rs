@@ -212,7 +212,7 @@ impl Plugin for VillagersPlugin {
             .add_systems(Startup, cart_parts)
             .add_systems(
                 Update,
-                (walk.in_set(crate::figure::FillCrowd), draw_carts, follow, overhear).chain(),
+                (walk.in_set(crate::figure::FillCrowd), draw_carts, follow, overhear, tell_of_homes).chain(),
             );
     }
 }
@@ -266,6 +266,8 @@ struct Agent {
     /// What is left of a hunter's shift, and the animal stalked.
     shift: f32,
     prey: Option<usize>,
+    /// The village (`Routes::layout`) in which there is no dry way to where they want to go.
+    stuck: Option<u64>,
 }
 
 impl Agent {
@@ -295,6 +297,8 @@ struct People {
     /// Damaged buildings, ruins and roads being paved, for the builders: where and how far out.
     jobs: Vec<(Vec2, f32)>,
     routes: crate::villager_routes::Routes,
+    /// The homes from which no dry way leads to the hall, in the village as it was then.
+    cut_off: (Option<u64>, std::collections::HashSet<usize>),
     roads: HashMap<(i32, i32), Vec<[f32; 5]>>,
     bridges: Vec<f32>,
     clock: f32,
@@ -435,6 +439,7 @@ impl People {
                     fire: None,
                     shift: 0.0,
                     prey: None,
+                    stuck: None,
                 });
             }
             let places = &self.places;
@@ -624,6 +629,10 @@ impl People {
                 if a.dwell > 0.0 || self.places.is_empty() {
                     continue;
                 }
+                if a.stuck.is_some() && a.stuck == self.routes.layout() {
+                    self.stay_near(i, world);
+                    continue;
+                }
                 let going = !a.going_to_work;
                 let from = if going { a.home } else { a.work };
                 let mut to = if going { a.work } else { a.home };
@@ -671,11 +680,39 @@ impl People {
                         a.next = 1;
                         a.haul = haul;
                     }
-                    // no dry way there: they stay and try again later
-                    None => a.dwell = 6.0 + a.rand(41.0) * 6.0,
+                    // no dry way there: they stay near by until something is built
+                    None => {
+                        a.stuck = self.routes.layout();
+                        a.dwell = 1.0 + a.rand(41.0) * 3.0;
+                    }
                 }
             }
         }
+    }
+
+    /// Somebody who cannot get to work walks a little round their home, and is counted if the hall is out of reach too.
+    fn stay_near(&mut self, i: usize, world: &World) {
+        let (at, home) = (self.agents[i].at, self.agents[i].home);
+        let (door, hall) = (self.spot(home, 1.0), self.spot(0, 1.0));
+        if home != 0
+            && let Some(way) = self.routes.get(door, hall)
+        {
+            let layout = self.routes.layout();
+            if self.cut_off.0 != layout {
+                self.cut_off = (layout, Default::default());
+            }
+            if way.is_none() {
+                self.cut_off.1.insert(home);
+            }
+        }
+        let a = &mut self.agents[i];
+        let round = if at.distance(door) < 14.0 { door } else { at };
+        let turn = self.clock.floor();
+        if let Some(to) = stroll(world, at, round, |k| hash(a.seed, turn + k)) {
+            a.route = vec![at, to];
+            a.next = 1;
+        }
+        a.dwell = 3.0 + hash(a.seed, turn) * 6.0;
     }
 
     /// A hunter's shift: find the nearest game within reach of the lodge, stalk to within
@@ -1009,6 +1046,19 @@ fn jobs(world: &World, places: &[Place]) -> Vec<(Vec2, f32)> {
     jobs
 }
 
+/// A dry spot round here that one can walk to in a straight line.
+fn stroll(world: &World, from: Vec2, round: Vec2, chance: impl Fn(f32) -> f32) -> Option<Vec2> {
+    let dry = |at: Vec2| world.height_at(at.x, at.y) >= world.walk_water_level(at.x, at.y) + 0.25;
+    (0..8).find_map(|k| {
+        let k = k as f32 * 7.0;
+        let to = round + Vec2::from_angle(chance(k + 1.0) * std::f32::consts::TAU) * (1.0 + 7.0 * chance(k + 2.0));
+        let steps = (from.distance(to) / 0.5).ceil().max(1.0);
+        // (their own doorstep counts as part of the house)
+        let free = |at: Vec2| at.distance(from) < 1.5 || !world.member_blocked(at.x, at.y, 0);
+        (1..=steps as usize).map(|step| from.lerp(to, step as f32 / steps)).all(|at| dry(at) && free(at)).then_some(to)
+    })
+}
+
 fn spot_of(places: &[Place], building: usize, salt: f32) -> Vec2 {
     let Some(p) = places.get(building) else {
         return Vec2::ZERO;
@@ -1183,6 +1233,48 @@ impl Village {
     /// The way from one place to another on foot; nothing while it is still being planned.
     pub(crate) fn way(&mut self, from: Vec2, to: Vec2) -> Option<crate::villager_routes::Way> {
         self.0.routes.get(from, to)
+    }
+}
+
+/// When to tell of homes without a way to the hall. They are found one after the other, as their people set out, and all
+/// over again after everything that is built; the player hears of it once, when their number has settled.
+#[derive(Default)]
+struct CutOff {
+    seen: usize,
+    /// How long that number has been the same, in seconds.
+    steady: f32,
+    told: usize,
+    since: f32,
+}
+
+impl CutOff {
+    fn tell(&mut self, homes: usize, dt: f32) -> bool {
+        self.steady = if homes == self.seen { self.steady + dt } else { 0.0 };
+        self.seen = homes;
+        self.since += dt;
+        if homes == 0 && self.steady > 90.0 {
+            self.told = 0;
+        }
+        let tell = homes > self.told && self.steady > 15.0 && (self.told == 0 || self.since > 300.0);
+        if tell {
+            (self.told, self.since) = (homes, 0.0);
+        }
+        tell
+    }
+}
+
+/// Tells the player, behind the bell, when the people of some homes cannot get to the hall.
+fn tell_of_homes(session: Option<NonSendMut<Session>>, village: Option<Res<Village>>, time: Res<Time<Real>>, mut cut_off: Local<CutOff>) {
+    let (Some(mut session), Some(village)) = (session, village) else { return };
+    if !session.is_running() {
+        return;
+    }
+    let homes = village.0.cut_off.1.len();
+    if cut_off.tell(homes, time.delta_secs()) {
+        session.report(
+            format!("No dry way leads from {homes} of your homes to the town hall, so the people there stay near their door. Lay a bridge or a road."),
+            crate::news::Tone::Info,
+        );
     }
 }
 
@@ -1595,6 +1687,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn homes_without_a_way_are_told_of_once() {
+        let mut cut_off = CutOff::default();
+        let mut told = Vec::new();
+        let mut look = |homes: usize, seconds: usize| {
+            for _ in 0..seconds {
+                if cut_off.tell(homes, 1.0) {
+                    told.push(homes);
+                }
+            }
+        };
+        // (found one after the other, and again after something was built)
+        (1..=14).for_each(|homes| look(homes, 4));
+        look(14, 60);
+        look(0, 10);
+        (1..=14).for_each(|homes| look(homes, 4));
+        look(14, 400);
+        // (one more home, a bridge, and trouble again much later)
+        look(15, 60);
+        look(0, 120);
+        look(2, 400);
+        assert_eq!(told, [14, 15, 2]);
+    }
+
+    #[test]
     fn residents_of_the_same_hall_start_apart() {
         let mut world = World::new(1337, 0, 0);
         world.flatten(18, 5.0);
@@ -1647,6 +1763,7 @@ mod tests {
             fire: None,
             shift: 0.0,
             prey: None,
+            stuck: None,
         };
         dress(&mut agent, 4);
         assert_eq!(agent.look.tool, tool::AXE, "a woodcutter carries an axe");
