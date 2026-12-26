@@ -97,9 +97,9 @@ jobs:
           ./crates/flanders-bevy/installer/build.ps1 -Package flanders-windows-x86_64.tar.gz -OutputDirectory installer
           ./crates/flanders-bevy/installer/sign.ps1 installer/Flanders-Setup-x64.exe
       - if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with: { name: package-windows-installer, path: installer/Flanders-Setup-x64.exe, retention-days: 3 }
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with: { name: 'package-${{ matrix.platform }}', path: 'flanders-${{ matrix.platform }}.tar.gz', retention-days: 3 }
 
   publish:

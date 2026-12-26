@@ -132,7 +132,7 @@ jobs:
           **F10** opens Display settings. For laptop testing, start on Low. The full catalogue can use substantial memory on Medium.
           '@ | Set-Content tester-notes.md
           gh release create $env:GITHUB_REF_NAME dist/Flanders-Setup-x64.exe dist/flanders-bevy.exe dist/flanders-windows-x86_64.zip dist/flanders-windows-x86_64.tar.gz dist/SHA256SUMS.txt --verify-tag --prerelease --latest=false --title "Flanders ${env:GITHUB_REF_NAME} Windows tester build" --notes-file tester-notes.md
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with: { name: update-package, path: dist/flanders-windows-x86_64.tar.gz, retention-days: 3 }
 
   announce:
