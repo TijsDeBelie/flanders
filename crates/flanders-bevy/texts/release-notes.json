@@ -37,7 +37,8 @@
       "The game keeps itself and its art up to date, and fetches only the files that changed.",
       "A building spot where nothing can stand shows stripes as well as red.",
       "A computer lord decides each turn what matters most: goods, defence, soldiers or attack. The neighbours page tells what they are busy with.",
-      "Only one lord at a time marches on you, and then you have some days of quiet."
+      "Only one lord at a time marches on you, and then you have some days of quiet.",
+      "Spearmen, archers and the keep cost less, swordsmen and knights a little more."
     ],
     "fixed": [
       "On foot you no longer get stuck: not on trees that were felled long ago, not inside a house or a gate, and not at a neighbour or in the royal city. Along a wall you slide on.",
