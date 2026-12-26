@@ -917,7 +917,6 @@ Every trade	Elk ambacht
 Every wall you see was carried here by hand.	Elke muur die je ziet is hier met de hand gebracht.
 Everybody in a room starts with a new village, so nobody has a head start. The villages you have are kept. You live on the same land: visit each other, trade, make treaties or war, and talk in the chat.	In een kamer begint iedereen met een nieuw dorp, zodat niemand een voorsprong heeft. Je andere dorpen blijven bewaard. Jullie wonen op hetzelfde land: bezoek elkaar, handel, sluit verdragen of voer oorlog, en praat in de chat.
 Everybody in this army marches at the same pace.	Iedereen in dit leger loopt even snel.
-Everyone in the barracks takes the field as one army (F)	Iedereen in de kazerne trekt als één leger te velde (F)
 Everyone with sense is in bed.	Al wie verstand heeft ligt in bed.
 Everything open	Alles open
 Everything open from the start	Alles open vanaf het begin
@@ -1009,7 +1008,6 @@ Firewood	Brandhout
 Firewood left: {}	Brandhout over: {0}
 Firewood {} ({}/day in winter, {} of it).	Brandhout {0} ({1}/dag in de winter, {2} ervan).
 Firewood: {} a day for {} villagers	Brandhout: {0} per dag voor {1} dorpelingen
-First person   ·   Shift+F third person   ·   Mouse look   ·   F exit	Door hun ogen   ·   Shift+F van achteren   ·   Muis kijken   ·   F stoppen
 First village	Eerste dorp
 Fish	Vis
 Fish Hall	Vishal
@@ -1031,7 +1029,6 @@ Flower meadow	Bloemenweide
 Fly to the royal city	Vlieg naar de koninklijke stad
 Focus	Aandacht
 Follow	Volgen
-Follow a villager or soldier, then switch to their view	Een dorpeling of soldaat volgen, en dan door hun ogen kijken
 Follow one with the camera; move the camera to stop.	Volg iemand met de camera; beweeg de camera om te stoppen.
 Following orders	Volgt bevelen
 Following {}	{0} wordt gevolgd
@@ -1590,7 +1587,6 @@ Must stand near forest	Moet dicht bij bos staan
 Muster	Oproeping
 Muster a new army	Een nieuw leger verzamelen
 Muster everyone	Iedereen verzamelen
-Muster everyone (F)	Iedereen verzamelen (F)
 Muster service ({} soldiers)	Dienst verzamelen ({0} soldaten)
 Muster these	Deze verzamelen
 Muster troops and man your towers.	Verzamel soldaten en bemand je torens.
@@ -2042,7 +2038,6 @@ Returning home	Keert terug naar huis
 Returns {} to your stock.	Geeft {0} terug aan je voorraad.
 Reward	Beloning
 Rich merchants: much gold to take, or to be bought off with.	Rijke kooplieden: veel goud om te roven, of om aanvallers mee af te kopen.
-Ride along   ·   Shift+F first person   ·   F exit	Meerijden   ·   Shift+F door hun ogen   ·   F stoppen
 Riders	Ruiters
 Riders, foot and engines each march at their own pace	Ruiters, voetvolk en tuigen trekken elk op hun eigen tempo
 Right	Rechts
@@ -2892,6 +2887,7 @@ Villagers are sheltering indoors.	De dorpelingen schuilen binnen.
 Villagers eating	Dorpelingen die eten
 Villagers put out the fire with water from the well.	Dorpelingen hebben de brand geblust met water uit de put.
 Villagers sick with plague. A hospital cures them.	Dorpelingen met de pest. Een ziekenhuis geneest hen.
+Villagers whose door is in a yard between houses find the way out, instead of standing there all day.	Dorpelingen met hun deur op een binnenplaats tussen de huizen vinden de weg naar buiten, in plaats van daar de hele dag te blijven staan.
 Villages in the distance and the royal city are drawn in a few large pieces, so many neighbours no longer slow the game down.	Dorpen in de verte en de koninklijke stad worden in een paar grote stukken getekend, zodat veel buren het spel niet meer vertragen.
 Flying over the land is smooth: trees and grass near the camera no longer have to be made again as it moves.	Over het land vliegen gaat vloeiend: bomen en gras bij de camera hoeven niet meer opnieuw gemaakt te worden terwijl die beweegt.
 At High the trees close by are no longer white, and the bank of the royal city no longer glares at sunrise.	Op Hoog zijn de bomen dichtbij niet meer wit, en de oever van de koninklijke stad schittert niet meer bij zonsopgang.
@@ -2910,7 +2906,6 @@ Waiting for orders	Wacht op bevelen
 Waiting for stock above reserve	Wacht op voorraad boven de reserve
 Waiting for this computer's addresses…	Wachten op de adressen van deze computer…
 Waking the village	Het dorp wordt wakker
-Walk   ·   {} move   ·   Mouse look   ·   Shift+F ride   ·   F exit	Wandelen   ·   {0} bewegen   ·   Muis kijken   ·   Shift+F meerijden   ·   F stoppen
 Walk at street level	Op straat lopen
 Walking through a village is smoother: what stands far off is drawn with less.	Door een dorp wandelen gaat vlotter: wat ver weg staat wordt met minder getekend.
 Wall	Muur
@@ -3201,12 +3196,14 @@ a new focus	iets nieuws
 a pact	een verdrag
 a piece is gone	er is een stuk verdwenen
 a second food besides grain (bread, fish or meat)	een tweede soort voedsel naast graan (brood, vis of vlees)
+a soldier	een soldaat
 a stronghold	een vesting
 a tenth of the villeins freed	een tiende van de horigen vrijgelaten
 a town with a guard	een stad met een wacht
 a trade pact	een handelspact
 a village	een dorp
 a village without walls	een dorp zonder muren
+a villager	een dorpeling
 a wall is never lowered	een muur wordt nooit verlaagd
 a well	een put
 a {}	een {0}
@@ -3313,6 +3310,7 @@ escheat	terugval
 every building that can burn has a well within reach	elk gebouw dat kan branden heeft een put binnen bereik
 every {}s · {} workers	om de {0} s · {1} arbeiders
 every {}s · {} worker{}	om de {0} s · {1} {2?arbeider|arbeiders}
+Everyone in the barracks takes the field as one army	Iedereen in de kazerne trekt als één leger te velde
 excommunication	excommunicatie
 far	ver
 farms +10%	boerderijen +10%
@@ -3322,6 +3320,8 @@ fifth	vijfde
 fish	vis
 flatten terrain height ditch	vlak terrein hoogte gracht
 flour	meel
+Follow the nearest villager or soldier, then look through their eyes	De dichtstbijzijnde dorpeling of soldaat volgen, en dan door hun ogen kijken
+Following {}   ·   Shift+{} through their eyes   ·   {} exit	{0} volgen   ·   Shift+{1} door hun ogen   ·   {2} stoppen
 food	eten
 forest wood tree forester grow saplings	bos hout boom boswachter groeien planten
 forfeiture	verbeurdverklaring
@@ -3399,6 +3399,7 @@ knight	ridder
 knights	ridders
 last	laatste
 lean: 80% food, −6, no births · generous: 120%, +4	karig: 80% voedsel, −6, geen geboorten · gul: 120%, +4
+Leaving the street view with F no longer calls out everyone in the barracks.	Als je met F stopt met wandelen, wordt niet meer iedereen uit de kazerne opgeroepen.
 less than a tenth of a day	minder dan een tiende van een dag
 liege	leenheer
 local custom	plaatselijk gebruik
@@ -3437,6 +3438,7 @@ no road to the castle: half pace	geen weg naar het kasteel: halve kracht
 no room for more crossbowmen	geen plaats voor meer kruisboogschutters
 no workers	geen arbeiders
 no {} here	geen {0} hier
+Nobody is near enough to follow.	Niemand is dichtbij genoeg om te volgen.
 nobody posted here	hier staat niemand
 none	geen
 none affordable to upgrade yet	nog geen verbetering te betalen
@@ -3462,6 +3464,8 @@ off	uit
 offers you homage	biedt je leenhulde aan
 on	aan
 on fire	in brand
+On foot you no longer get stuck: not on trees that were felled long ago, not inside a house or a gate, and not at a neighbour or in the royal city. Along a wall you slide on.	Te voet kom je niet meer vast te zitten: niet op bomen die al lang gekapt zijn, niet in een huis of een poort, en niet bij een buur of in de koninklijke stad. Langs een muur glijd je verder.
+On foot, Shift+F follows whoever is nearest to you, and the bar tells who it is. Space stops the time and lets it go on.	Te voet volg je met Shift+F wie het dichtst bij je is, en de balk zegt wie dat is. Met de spatiebalk zet je de tijd stil en weer aan.
 on the march	op mars
 once	één keer
 one more hour	nog een uur
@@ -3581,11 +3585,14 @@ their village stands on the same ground as another one	hun dorp staat op dezelfd
 there are no more archers in the barracks: train some first	er zijn geen boogschutters meer in de kazerne: leid er eerst op
 there is no place left on this land	er is geen plaats meer op dit land
 there is none here	er is er hier geen
+This gate is shut. You can open it from above.	Deze poort is dicht. Van bovenaf kun je ze openen.
 this piece needs a better tier first	dit stuk heeft eerst een beter niveau nodig
 this piece of wall has no room for more crossbowmen	op dit stuk muur is geen plaats voor meer kruisboogschutters
 through another player	via een andere speler
+Through the eyes of {}   ·   Mouse look   ·   Shift+{} from behind   ·   {} exit	Door de ogen van {0}   ·   Muis kijken   ·   Shift+{1} van achteren   ·   {2} stoppen
 tick	tik
 ticks	tikken
+Time stands still. {} lets it go on.	De tijd staat stil. Met {0} gaat hij verder.
 tithe	tiende
 tithes	tienden
 to the east	naar het oosten
@@ -3630,6 +3637,8 @@ villagers	dorpelingen
 villein	horige
 villeins	horigen
 waiting for what the village still lacks	wachten op wat het dorp nog mist
+Walk   ·   {} move   ·   Mouse look   ·   Shift+{} follow somebody near   ·   {} exit	Wandelen   ·   {0} bewegen   ·   Muis kijken   ·   Shift+{1} iemand dichtbij volgen   ·   {2} stoppen
+Walk, or follow with Shift	Wandelen, of volgen met Shift
 wall	muur
 walls	muren
 was	werd

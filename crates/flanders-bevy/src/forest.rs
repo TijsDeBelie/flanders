@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    sync::Arc,
     thread::{self, JoinHandle},
 };
 
@@ -41,6 +42,10 @@ pub(crate) struct Forest {
     origin: Vec2,
     initial_clearance: Clearance,
     initial_versions: (u32, u32, u32),
+    /// Where the player's village keeps the trees away now, once that is different from the start.
+    live_clearance: Option<Clearance>,
+    /// The same of the other villages.
+    others: Vec<Arc<Clearance>>,
 }
 
 struct Tree {
@@ -93,8 +98,22 @@ fn collect_forest(mut commands: Commands, pending: Option<ResMut<PendingForest>>
 }
 
 impl Forest {
+    #[cfg(test)]
+    pub(crate) fn for_test(world: &World, ground: &Ground) -> Self {
+        Self::new(world.map_seed(), Clearance::for_trees(world), clearance_versions(world), ground, ground)
+    }
+
+    fn clearance(&self) -> &Clearance {
+        self.live_clearance.as_ref().unwrap_or(&self.initial_clearance)
+    }
+
+    /// Whether a tree at this place on the map has not been felled, and nothing was built there.
+    fn stands(&self, point: Vec2) -> bool {
+        !self.clearance().blocked(point) && !self.others.iter().any(|masks| masks.blocked(point))
+    }
+
     /// Where the trees stand within `radius` of `centre` (scene coordinates), for the game
-    /// that lives in the woods.
+    /// that lives in the woods and for who walks there.
     pub(crate) fn trees_near(&self, centre: Vec2, radius: f32) -> Vec<Vec2> {
         let first = ((centre - radius) / TILE).floor().as_ivec2();
         let last = ((centre + radius) / TILE).floor().as_ivec2();
@@ -102,7 +121,7 @@ impl Forest {
             .flat_map(|x| self.tiles.range((x, first.y, 0)..=(x, last.y, usize::MAX)))
             .flat_map(|(_, trees)| trees)
             .map(|tree| tree.transform.translation.xz())
-            .filter(|at| at.distance_squared(centre) < radius * radius)
+            .filter(|&at| at.distance_squared(centre) < radius * radius && self.stands(at + self.origin))
             .collect()
     }
 
@@ -150,6 +169,8 @@ impl Forest {
             origin,
             initial_clearance: masks,
             initial_versions: versions,
+            live_clearance: None,
+            others: Vec::new(),
         }
     }
 }
@@ -247,7 +268,6 @@ struct ForestViews {
     lighting: Option<(f32, f32)>,
     clearance_versions: Option<(u32, u32, u32)>,
     gallery_centre: Option<Vec2>,
-    live_clearance: Option<Clearance>,
     /// The clearings of the other villages that were last drawn (`OtherClearings::version`).
     others: Option<u32>,
     planted: PlantedView,
@@ -433,7 +453,7 @@ fn show_trees(
 fn draw_forest(
     mut commands: Commands,
     library: Option<Res<ModelLibrary>>,
-    forest: Option<Res<Forest>>,
+    forest: Option<ResMut<Forest>>,
     (graphics, quality, options): (
         Res<Graphics>,
         Res<crate::graphics::Quality>,
@@ -463,7 +483,7 @@ fn draw_forest(
     ),
 ) {
     let Some(library) = library else { return };
-    let Some(forest) = forest else { return };
+    let Some(mut forest) = forest else { return };
     if !views.checked_library {
         let Some(asset) = gltf.get(&library.0) else {
             return;
@@ -691,17 +711,19 @@ fn draw_forest(
         Some(version) if version + 1 == others.version => others.changed.clone(),
         _ => Cleared::All,
     };
-    views.others = Some(others.version);
+    if views.others.replace(others.version) != Some(others.version) {
+        forest.others.clone_from(&others.trees);
+    }
     if active_versions != views.clearance_versions {
-        let old = views.live_clearance.take();
-        views.live_clearance = session
+        let old = forest.live_clearance.take();
+        forest.live_clearance = session
             .as_ref()
             .filter(|_| active_versions != Some(forest.initial_versions))
             .map(|session| Clearance::for_trees(session.world()));
         views.clearance_versions = active_versions;
-        let first = &forest.initial_clearance;
-        cleared.add(views.live_clearance.as_ref().unwrap_or(first).since(old.as_ref().unwrap_or(first)));
+        cleared.add(forest.clearance().since(old.as_ref().unwrap_or(&forest.initial_clearance)));
     }
+    let forest = &*forest;
     let views = &mut *views;
     if let Some(session) = session.as_ref() {
         let original = &views
@@ -746,10 +768,6 @@ fn draw_forest(
         .prototypes
         .as_ref()
         .expect("three species were loaded");
-    let clearance = views
-        .live_clearance
-        .as_ref()
-        .unwrap_or(&forest.initial_clearance);
     let detail = options
         .resolve(
             *quality,
@@ -811,8 +829,7 @@ fn draw_forest(
             .filter_map(|(id, tree)| {
                 let point = tree.transform.translation.xz() + forest.origin;
                 ((!thin || !tree.thinned)
-                    && !clearance.blocked(point)
-                    && !others.bars_tree(point)
+                    && forest.stands(point)
                     && gallery_view.is_none_or(|(centre, eye, axis)| {
                         let local = point - forest.origin;
                         let along =
@@ -1095,7 +1112,7 @@ mod tests {
             });
         }
         let all: Vec<Vec2> = tiles.values().flatten().map(|tree| tree.transform.translation.xz()).collect();
-        let forest = Forest { tiles, origin: Vec2::ZERO, initial_clearance: Clearance::default(), initial_versions: (0, 0, 0) };
+        let forest = Forest { tiles, origin: Vec2::ZERO, initial_clearance: Clearance::default(), initial_versions: (0, 0, 0), live_clearance: None, others: vec![] };
         for (centre, radius) in [(Vec2::ZERO, 36.0), (Vec2::new(-190.0, 70.0), 130.0), (Vec2::new(900.0, 0.0), 50.0)] {
             let near = all.iter().filter(|at| at.distance_squared(centre) < radius * radius).count();
             assert_eq!(forest.trees_near(centre, radius).len(), near);

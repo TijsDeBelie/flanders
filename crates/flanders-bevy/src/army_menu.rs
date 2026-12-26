@@ -469,7 +469,7 @@ pub(super) fn layout(
                 }
                 body.spawn(chips()).with_children(|row| {
                     small(row, "Muster these", Some(Action::Army(ArmyAction::Muster([0; 8]))), Look::Plain, ());
-                    small(row, "Muster everyone (F)", Some(Action::Army(ArmyAction::Form)), Look::Plain, ());
+                    small(row, "Muster everyone", Some(Action::Army(ArmyAction::Form)), Look::Plain, ());
                 });
             });
             card(panel, fonts, "Army studies", |body| studies(body, army));

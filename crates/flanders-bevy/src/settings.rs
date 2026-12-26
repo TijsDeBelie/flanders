@@ -568,7 +568,7 @@ const KEYS: &[(&str, &str)] = &[
     ("F", "Walk at street level"),
     (
         "Shift + F",
-        "Follow a villager or soldier, then switch to their view",
+        "Follow the nearest villager or soldier, then look through their eyes",
     ),
     ("F9", "Photo and flyover tools"),
     ("F10", "Graphics quality"),

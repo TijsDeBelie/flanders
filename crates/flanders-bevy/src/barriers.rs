@@ -64,8 +64,7 @@ impl Barriers {
         self.add(Barrier::Wall(a, b, thick));
     }
 
-    /// The buildings and walls of a village, its gates shut.
-    pub(crate) fn add_village(&mut self, world: &World, origin: Vec2) {
+    pub(crate) fn add_houses(&mut self, world: &World, origin: Vec2) {
         for (i, b) in world.buildings_flat().chunks_exact(10).enumerate() {
             let kind = world.planned_kind(i as u32).unwrap_or(b[0] as u8);
             if let Some(half) = crate::close_camera::solid_box(kind, b[1] as u8) {
@@ -73,6 +72,11 @@ impl Barriers {
                 self.add(Barrier::Block(Vec2::new(b[2], b[3]) - origin, turn, half));
             }
         }
+    }
+
+    /// The buildings and walls of a village, its gates shut.
+    pub(crate) fn add_village(&mut self, world: &World, origin: Vec2) {
+        self.add_houses(world, origin);
         let (walls, doors) = world.wall_geometry();
         for wall in walls {
             self.wall(Vec2::new(wall.ax, wall.ay) - origin, Vec2::new(wall.bx, wall.by) - origin, wall.r);

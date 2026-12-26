@@ -28,6 +28,7 @@
       "Flying over the land is smooth: trees and grass near the camera no longer have to be made again as it moves.",
       "The picture no longer stands still for up to a second each time a building is finished.",
       "People have gowns and tunics that hang from the waist and move with their legs. They walk with their feet on the ground, and hold their tools and weapons as they should.",
+      "On foot, Shift+F follows whoever is nearest to you, and the bar tells who it is. Space stops the time and lets it go on.",
       "Deer and other animals go round walls, towers and houses instead of through them.",
       "On High and Ultra, armour, leather and horses have their own colours instead of green and red.",
       "A new village has a bed for everybody. The goals fit what your village has already done.",
@@ -39,6 +40,9 @@
       "Only one lord at a time marches on you, and then you have some days of quiet."
     ],
     "fixed": [
+      "On foot you no longer get stuck: not on trees that were felled long ago, not inside a house or a gate, and not at a neighbour or in the royal city. Along a wall you slide on.",
+      "Villagers whose door is in a yard between houses find the way out, instead of standing there all day.",
+      "Leaving the street view with F no longer calls out everyone in the barracks.",
       "At High the trees close by are no longer white, and the bank of the royal city no longer glares at sunrise.",
       "What you buy for a building shows on it: a second chimney, flower boxes, a woodshed, banners and all the rest. Before, most of it stayed out of sight and the building turned plainer.",
       "Rivers and lakes on High have water again near the camera, and Ultra shows the village instead of a white picture.",
