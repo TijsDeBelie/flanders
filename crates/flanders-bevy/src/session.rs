@@ -139,6 +139,8 @@ pub struct Session {
 /// The number of the crown's letter among the questions (`Session::question`).
 const CROWN_LETTER: u32 = u32::MAX;
 
+mod territories;
+
 impl Session {
     pub fn new(mut world: World, save: Option<PathBuf>) -> Self {
         world.take_terrain_box();
@@ -275,8 +277,12 @@ impl Session {
         }
         self.check_visits();
         self.check_join_ups();
+        if self.world.tick().is_multiple_of(60) {
+            self.tend_territories();
+        }
         self.revision += 1;
-        let events = self.world.take_events();
+        let mut events = self.world.take_events();
+        self.hear_of_territories(&mut events);
         self.discovery.hear(&events);
         self.events.extend(events);
         if self.world.tick().is_multiple_of(crate::discovery::EVERY) {
@@ -1323,7 +1329,9 @@ impl Session {
     /// it marches to the place's edge and goes in when it stops there (`check_visits`).
     fn send_to_place(&mut self, id: u32, place: WildPlace) -> &'static str {
         if place.done {
-            return if place.kind == 5 {
+            return if place.kind == crate::territories::KIND {
+                "This territory is yours already"
+            } else if place.kind == 5 {
                 "You already hold this mineshaft"
             } else {
                 "This place has already been used"
@@ -1332,8 +1340,15 @@ impl Session {
         let Some(army) = army_position(&self.world, id) else {
             return "Select an army first";
         };
+        if place.kind == crate::territories::KIND
+            && let Some(marker) = crate::territories::place(&self.world, place.at, 1.0)
+            && let Err(text) = self.may_claim(marker.index as usize, id)
+        {
+            self.tell(text, crate::news::Tone::Bad);
+            return "";
+        }
         if army.distance(place.at) < VISIT_REACH {
-            self.visit(id);
+            self.go_in(id, place.at);
             return "";
         }
         let side = (army - place.at).normalize_or(Vec2::X);
@@ -1350,6 +1365,7 @@ impl Session {
                     4 => {
                         "The army marches on the Plague Doctor's camp and will go in when it arrives"
                     }
+                    7 => "The army marches to the boundary stone and will claim the territory when it arrives",
                     _ => "The army marches on the mineshaft and will go in when it arrives",
                 }
             }
@@ -1501,16 +1517,24 @@ impl Session {
                 return true; // still on the way
             }
             if Vec2::new(army[1], army[2]).distance(place) < VISIT_REACH {
-                arrived.push((id, state == 5));
+                arrived.push((id, place, state == 5));
             }
             false
         });
-        for (id, moving) in arrived {
+        for (id, place, moving) in arrived {
             if moving {
                 self.record(json!({"op":"halt","idx":id}));
                 self.world.det_halt(id);
             }
-            self.visit(id);
+            self.go_in(id, place);
+        }
+    }
+
+    /// An army goes into the wild place at `at`, or claims the territory whose marker stands there.
+    fn go_in(&mut self, id: u32, at: Vec2) {
+        match crate::territories::place(&self.world, at, 1.0) {
+            Some(marker) => self.claim_territory(id, marker.index as usize),
+            None => self.visit(id),
         }
     }
 
@@ -2528,7 +2552,7 @@ impl Session {
     /// An army that stands beside a wild place goes in (main.ts `place:enter`).
     pub(crate) fn enter_place(&mut self, army: u32) {
         self.visits.retain(|(id, _)| *id != army);
-        self.visit(army);
+        self.go_in(army, self.place.unwrap_or(Vec2::INFINITY));
     }
 
     /// Marches an army on the chosen place, to go in when it gets there (`place:send`).
@@ -5485,7 +5509,10 @@ struct WildPlace {
 
 /// The wild place a click at `at` (map coordinates) means, if any: the nearest one within reach of the click.
 fn wild_place_near(world: &World, at: Vec2) -> Option<WildPlace> {
-    wild_place_in(&world.neutrals_flat(), at)
+    wild_place_in(&world.neutrals_flat(), at).or_else(|| {
+        let marker = crate::territories::place(world, at, crate::territories::RADIUS)?;
+        Some(WildPlace { kind: marker.kind, at: marker.at, done: marker.done })
+    })
 }
 
 fn wild_place_in(places: &[f32], at: Vec2) -> Option<WildPlace> {

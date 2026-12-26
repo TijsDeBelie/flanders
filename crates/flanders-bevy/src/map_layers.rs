@@ -278,7 +278,7 @@ fn setup(
                             TextColor(GOLD),
                         ));
                         head.spawn((
-                            Text::new("Click to travel · Right-click a settlement for its page"),
+                            Text::new("Click to travel · Right-click a settlement or a territory for its page"),
                             TextFont::from_font_size(13.0),
                             TextColor(Color::srgb_u8(185, 168, 136)),
                             Node {
@@ -548,6 +548,7 @@ fn travel(
     {
         match pin {
             Destination::Neighbour(index) if index < session.rivals().len() => menu.open_neighbour(index, session),
+            Destination::Territory(shire) if session.choose_territory(shire) => {}
             Destination::Crown if session.royal_city().is_some() => menu.open_siege_chapter(session),
             _ => return,
         }
@@ -558,7 +559,7 @@ fn travel(
         return;
     }
     if !layers.local_map
-        && let Some(session) = session
+        && let Some(mut session) = session
         && let Some((&pin, _)) = pins.iter().find(|(_, interaction)| **interaction == Interaction::Pressed)
     {
         match pin {
@@ -574,6 +575,12 @@ fn travel(
                 Some(city) => visit_city(city, &scene, &mut orbit),
                 None => return,
             },
+            Destination::Territory(shire) => {
+                session.choose_territory(shire);
+                if let Some(at) = session.selected_place().map(|place| place.at) {
+                    orbit.visit(at - scene.ground().origin(), NEIGHBOUR_VIEW, scene.ground());
+                }
+            }
         }
         layers.map = false;
         return;
@@ -791,6 +798,8 @@ fn village_border(
     let (mesh, mut visibility) = border.into_inner();
     let Some(session) = session
         .filter(|session| session.is_village() && !layers.map && !photo.on && !close.active())
+        // (whose the land is the bands show, territories.rs: this line is how far one may build)
+        .filter(|session| layers.reach || session.is_placing())
     else {
         visibility.set_if_neq(Visibility::Hidden);
         return;

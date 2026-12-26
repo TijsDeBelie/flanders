@@ -141,6 +141,7 @@ mod storm;
 mod stroke_ghost;
 mod terms;
 mod terrain;
+mod territories;
 mod test_hall;
 mod texture_compression;
 mod title;
@@ -1095,7 +1096,7 @@ fn run() -> Result<(), String> {
                 (foe_arrow::FoeArrowPlugin, wall_hover::WallHoverPlugin),
                 (remains::RemainsPlugin, tunnels::TunnelsPlugin, wear::WearPlugin),
                 field_pointer::FieldPointerPlugin,
-                wild::WildPlugin,
+                (wild::WildPlugin, territories::TerritoriesPlugin),
                 battle_view::BattleViewPlugin,
                 (terms::TermsPlugin, tooltip::TooltipPlugin),
             ),

@@ -247,6 +247,12 @@ enum Order {
     Visit {
         idx: u32,
     },
+    /// Territories: 1 an army claims one, of whom `x` fall; 2 a village settles one, 3 gives one up, 4 calls its garrison home.
+    Shire {
+        kind: u8,
+        idx: u32,
+        x: Option<u32>,
+    },
     Clear {
         idx: u32,
     },
@@ -674,6 +680,13 @@ impl Order {
             }
             Self::Visit { idx } => {
                 world.visit_neutral(idx);
+            }
+            Self::Shire { kind, idx, x } => {
+                match kind {
+                    1 => world.claim_shire(idx, x.unwrap_or_default()),
+                    2 => world.settle_shire(idx as usize),
+                    _ => world.leave_shire(idx as usize, kind == 4),
+                };
             }
             Self::Clear { idx } => {
                 world.clear_deposit(idx);

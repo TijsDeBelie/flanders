@@ -467,12 +467,20 @@ impl Campaign {
         lords.chain(player.filter(|&world| near(world)).map(|world| world.as_neighbour(self.my_tag))).collect()
     }
 
+    /// The territories that everybody but the village `but` holds: the player too, unless it is asked for them.
+    fn shires_of_others(&self, but: Option<usize>, player: Option<&World>) -> Vec<game_core::shires::Taken> {
+        let lords = self.rivals.iter().enumerate().filter(|&(at, rival)| Some(at) != but && !rival.is_ruin());
+        let lords = lords.flat_map(|(_, rival)| rival.world.shires_for_others(rival.tag));
+        lords.chain(player.into_iter().flat_map(|world| world.shires_for_others(self.my_tag))).collect()
+    }
+
     /// Tells the player's village which land belongs to others.
-    fn borders(&self, player: &mut World) {
+    pub(crate) fn borders(&self, player: &mut World) {
         let near = self.neighbours_of((player.origin_x() as f32, player.origin_y() as f32), None, None);
         if player.neighbours() != near {
             player.set_neighbours(near);
         }
+        player.set_shires_taken(self.shires_of_others(None, None));
     }
 
     /// The next computer village, which stands in `world`.
@@ -606,6 +614,7 @@ impl Campaign {
         let (tick, hall) = (self.rivals[index].world.tick(), self.rivals[index].origin());
         // (now and then he hears how far the others have come)
         let near = tick.is_multiple_of(20).then(|| self.neighbours_of(hall, Some(index), Some(player)));
+        let taken = tick.is_multiple_of(20).then(|| self.shires_of_others(Some(index), Some(player)));
         let rival = &mut self.rivals[index];
         let (x, z) = hall;
         let Lord::Computer(ai) = &mut rival.lord else {
@@ -613,6 +622,9 @@ impl Campaign {
         };
         if let Some(near) = near.filter(|near| rival.world.neighbours() != near) {
             rival.world.set_neighbours(near);
+        }
+        if let Some(taken) = taken.filter(|taken| rival.world.shires_taken() != taken) {
+            rival.world.set_shires_taken(taken);
         }
         if tick.is_multiple_of(60) {
             let home = (player.origin_x() as f32, player.origin_y() as f32);

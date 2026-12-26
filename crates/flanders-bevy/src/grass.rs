@@ -103,6 +103,9 @@ impl Clearance {
                 radius: radius * 0.85,
             });
         }
+        for stone in crate::territories::stones(world) {
+            clearance.add(Mask { a: stone, b: stone, radius: 1.3 });
+        }
         clearance
     }
 
@@ -182,6 +185,10 @@ impl Clearance {
                 b: centre,
                 radius: radius + 2.0,
             });
+        }
+        // (the boundary stones stand in a glade, to be seen from above)
+        for stone in crate::territories::stones(world) {
+            masks.add(Mask { a: stone, b: stone, radius: 9.0 });
         }
         for rock in world
             .deposits_flat()

@@ -7,7 +7,14 @@ use super::{
     Action, BAD_INK, RESOURCES,
     selected::{act, button_row, cost_row, eyebrow_line, heading, muted, paragraph, stat_row},
 };
-use crate::{session::Session, ui_fonts::UiFonts, wild::Place};
+use game_core::shires::{GOLD as PAY, SETTLED, storming};
+
+use crate::{
+    session::Session,
+    territories::{self, Facts as Territory},
+    ui_fonts::UiFonts,
+    wild::Place,
+};
 
 const WOOD: usize = 0;
 const GOLD: usize = 8;
@@ -17,7 +24,7 @@ const BESIDE: f32 = 14.0;
 /// Goodwill at which the monks send herbs.
 const HERBS: i32 = 40;
 
-const ABOUT: [&str; 7] = [
+const ABOUT: [&str; 8] = [
     "Monks who tend the sick. An army that enters ends any plague in your village and lifts spirits for fifteen days.",
     "An abandoned castle with a hoard of stone, iron, gold and planks in its cellars. An army that enters carries it home.",
     "Outlaws behind a stockade. A strong enough army clears it and takes its coin and iron; a weak one loses half its men.",
@@ -25,6 +32,7 @@ const ABOUT: [&str; 7] = [
     "The Plague Doctor spreads sickness from here. Entering starts a battle: kill the doctor to end it.",
     "An old mine in the hills. An army that enters claims it and leaves up to eight foot soldiers as a garrison; while they hold it, ore comes home every day. Outlaws from camps nearby attack it now and then: a bigger garrison is attacked less often.",
     "A manor held from a lord. A Manor House provides grain. A Tower House watches the surrounding camps.",
+    "The whole country is divided into territories, each with a boundary stone in the middle. Whoever holds one is paid from it every day, and nobody else may build there.",
 ];
 
 /// An order given from the page.
@@ -35,6 +43,8 @@ pub(crate) enum PlaceOrder {
     Tithe,
     Abandon,
     Road,
+    /// The garrison of a territory comes home.
+    Leave,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -51,6 +61,7 @@ struct ArmyNear {
 #[derive(Clone, PartialEq, Debug)]
 pub(super) struct PlaceFacts {
     place: Place,
+    territory: Option<Territory>,
     armies: Vec<ArmyNear>,
     tithe: i32,
     gold: i32,
@@ -87,6 +98,7 @@ pub(super) fn gather(session: &Session, fiefs_open: bool) -> Option<PlaceFacts> 
     armies.truncate(5);
     let wants_road = place.kind == 5 && place.done && !place.road;
     Some(PlaceFacts {
+        territory: territories::facts(session, &place),
         armies,
         tithe: world.tithe_cost(),
         gold: stocks.get(GOLD).copied().unwrap_or(0),
@@ -110,6 +122,9 @@ pub(super) fn gather(session: &Session, fiefs_open: bool) -> Option<PlaceFacts> 
 }
 
 pub(super) fn eyebrow(facts: &PlaceFacts) -> String {
+    if let Some(territory) = &facts.territory {
+        return format!("TERRITORY · {}", territories::NATURES[territory.nature].to_uppercase());
+    }
     if facts.place.done {
         format!("WILD PLACE · {}", facts.place.status().to_uppercase())
     } else {
@@ -128,12 +143,15 @@ pub(super) fn page(
     facts: &PlaceFacts,
 ) {
     let place = &facts.place;
+    if let Some(of) = &facts.territory {
+        return territory(body, fonts, icons, facts, of);
+    }
     if place.kind == 2 && !place.done {
         muted(body, &format!("A {} band", place.strength_word()));
     } else {
         muted(body, &place.status());
     }
-    paragraph(body, ABOUT[usize::from(place.kind.min(6))]);
+    paragraph(body, ABOUT[usize::from(place.kind.min(7))]);
     if let Some([all, cleared]) = facts.near {
         paragraph(
             body,
@@ -157,6 +175,60 @@ pub(super) fn page(
     if !place.done {
         armies(body, fonts, facts);
     }
+}
+
+/// A territory: who holds it, what it brings in, and how it can be had or left.
+fn territory(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Handle<Image>, facts: &PlaceFacts, of: &Territory) {
+    let place = &facts.place;
+    let men = |n: i64| format!("{n} soldier{}", if n == 1 { "" } else { "s" });
+    let lives_there = of.built >= SETTLED;
+    let whose = match &of.holder {
+        _ if place.done && place.a > 0 => format!("Yours: {} hold it", men(place.a.into())),
+        _ if place.done => "Yours: your people live there".into(),
+        Some((who, 0)) => format!("Held by {who}, whose people live there"),
+        Some((who, garrison)) => format!("Held by {who} with {}", men((*garrison).into())),
+        None => "Nobody's".into(),
+    };
+    muted(body, &whose);
+    paragraph(body, ABOUT[7]);
+    heading(body, fonts, "Brings in every day");
+    cost_row(body, icons, &[(GOLD, PAY, true), (of.good.0, of.good.1, true)]);
+    if place.done {
+        heading(body, fonts, "Keeping it");
+        paragraph(
+            body,
+            match (lives_there, place.a) {
+                (true, 0) => "It stays yours for as long as three of your buildings stand there.",
+                (true, _) => "Your people live there: it stays yours without soldiers too.",
+                _ => "It is yours for as long as your soldiers hold it, or once three of your buildings stand there. They eat from your stores, and outlaws nearby may attack them.",
+            },
+        );
+        if place.a > 0 {
+            button_row(body, |row| {
+                let what = if lives_there { "Call the soldiers home" } else { "Give it up (the soldiers come home)" };
+                act(row, what, Some(Action::Place(PlaceOrder::Leave)), false);
+            });
+        }
+        return;
+    }
+    heading(body, fonts, "Claiming it");
+    match &of.holder {
+        Some((_, 0)) => return muted(body, "It cannot be claimed while somebody lives there."),
+        Some((_, garrison)) if of.at_war => {
+            let (need, fallen) = storming(*garrison);
+            paragraph(body, &format!("You are at war: an army of at least {need} men drives the soldiers off, and {fallen} of yours fall."));
+        }
+        Some(_) => return muted(body, "Only in a war can it be taken from them."),
+        None => {
+            paragraph(body, "Send an army: four foot soldiers stay to hold it. Or build there: with three buildings it is yours without soldiers.");
+            match of.built {
+                0 => {}
+                1 | 2 => muted(body, &format!("{} of the three buildings stand there.", of.built)),
+                _ => muted(body, "Your people live there already: it will be yours within the day."),
+            }
+        }
+    }
+    armies(body, fonts, facts);
 }
 
 /// What a lord may build where a camp stood, and what stands there.
@@ -407,14 +479,15 @@ fn armies(body: &mut ChildSpawnerCommands, fonts: &UiFonts, facts: &PlaceFacts) 
             });
             line.spawn(Node::default()).with_children(|button| {
                 let ready = !facts.battle;
+                let claim = facts.territory.is_some();
                 if here {
                     let order = ready.then_some(Action::Place(PlaceOrder::Enter(army.id)));
-                    act(button, "Enter", order, true);
+                    act(button, if claim { "Claim it" } else { "Enter" }, order, true);
                 } else if army.coming {
                     act(button, "On its way", None, false);
                 } else {
                     let order = ready.then_some(Action::Place(PlaceOrder::Send(army.id)));
-                    act(button, "Send in", order, false);
+                    act(button, if claim { "Send" } else { "Send in" }, order, false);
                 }
             });
         });

@@ -596,6 +596,7 @@ impl StartPanel {
             "portraits",
             "tree",
             "report",
+            "territory",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -740,12 +741,18 @@ fn open_start_panel(
         }
         return;
     }
-    if panel == 39 {
-        // The first wild place that has been found, chosen as if it were clicked.
+    if panel == 39 || panel == 60 {
+        // The first wild place that has been found, or the nearest marker of a territory, chosen as if it were clicked.
         let origin = scene.ground().origin();
-        let found = session.world().neutrals_flat();
-        if let [_, x, y, _, ..] = found[..] {
-            let at = Vec2::new(x, y);
+        if panel == 60 {
+            session.tend_territories();
+        }
+        let found = match &session.world().neutrals_flat()[..] {
+            _ if panel == 60 => crate::territories::nearest(session.world()),
+            [_, x, y, _, ..] => Some(Vec2::new(*x, *y)),
+            _ => None,
+        };
+        if let Some(at) = found {
             session.select_place(at);
             if let Some(camera) = camera {
                 let local = at - origin;
@@ -2674,6 +2681,7 @@ fn input(
                 wild_page::PlaceOrder::Tithe => session.pay_tithe(),
                 wild_page::PlaceOrder::Abandon => session.abandon_shaft(),
                 wild_page::PlaceOrder::Road => session.road_to_shaft(),
+                wild_page::PlaceOrder::Leave => session.leave_territory(),
             },
             Some(Action::NextHolding) => menu.guide.next_holding(session.world()),
             Some(Action::SendTribute) => menu.guide.send_tribute(session),
@@ -3001,7 +3009,7 @@ fn update_inspector(
     if let Some(place) = place {
         // The rest of a wild place's page is wild_page.rs's.
         panel.display = Display::Flex;
-        title.0 = place.name().into();
+        title.0 = crate::territories::facts(&session, &place).map_or_else(|| place.name().into(), |facts| facts.name);
         text.0.clear();
         for (_, mut row) in &mut tools {
             row.display = Display::None;

@@ -434,7 +434,7 @@ pub fn land_rows(seed: u64, x0: f32, y0: f32, nx: u32, step: f32, j0: u32, j1: u
 }
 
 /// Deposits and neutral sites are addressed by their index in saved games. Leave their original generation criteria in place.
-fn placement_slope(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> f32 {
+pub(crate) fn placement_slope(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> f32 {
     let hh = |x, y| land_sample::<false>(seed, sites, x, y, false).0;
     let hx = hh(x + 1.0, y) - hh(x - 1.0, y);
     let hy = hh(x, y + 1.0) - hh(x, y - 1.0);

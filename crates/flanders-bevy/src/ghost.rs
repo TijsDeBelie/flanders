@@ -409,7 +409,7 @@ fn chosen_rings(session: &Session, chosen: &Chosen) -> Vec<Ring> {
             .map(|ruin| ruin[2] + 1.1);
         rings.extend(radius.map(|radius| (key.at, radius, BRUSH_RING)));
     } else if let Some(place) = session.selected_place() {
-        let radius = crate::wild_art::PLACE_RADIUS[usize::from(place.kind.min(6))];
+        let radius = crate::wild_art::PLACE_RADIUS.get(usize::from(place.kind)).copied().unwrap_or(2.2);
         rings.push((place.at, radius, BRUSH_RING));
     }
     if let Some((key, (index, tier))) =

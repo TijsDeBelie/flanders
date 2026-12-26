@@ -8,13 +8,17 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
     ui::{FocusPolicy, RelativeCursorPosition},
 };
-use game_core::{FOG_CELL, FOG_NX, FOG_NY, World};
+use game_core::{
+    FOG_CELL, FOG_NX, FOG_NY, World,
+    shires::{GOLD, Shire, shires},
+};
 
 use crate::{
     camera::Orbit,
     map_art::{self, Canvas},
     map_layers::Layers,
     session::Session,
+    territories::{self, Grid, Land},
 };
 
 const WIDTH: usize = FOG_NX as usize * 10;
@@ -22,6 +26,7 @@ const HEIGHT: usize = FOG_NY as usize * 10;
 const CELL: f32 = FOG_CELL / 10.0;
 const CORNER: Vec2 = Vec2::splat(-FOG_CELL * FOG_NY as f32 * 0.5);
 const EXTENT: Vec2 = Vec2::new(WIDTH as f32 * CELL, HEIGHT as f32 * CELL);
+const GRID: Grid = Grid { first: Vec2::splat(-FOG_CELL * FOG_NY as f32 * 0.5 + CELL * 0.5), width: WIDTH, step: CELL };
 pub(crate) const ASPECT: f32 = WIDTH as f32 / HEIGHT as f32;
 
 const HOME: [u8; 3] = [142, 187, 253];
@@ -36,6 +41,17 @@ pub(crate) enum Destination {
     Home,
     Neighbour(usize),
     Crown,
+    Territory(usize),
+}
+
+/// The name of a territory on the map, and what it pays its holder if that is the player.
+#[derive(PartialEq)]
+struct Label {
+    at: Vec2,
+    name: String,
+    pays: Option<String>,
+    held: bool,
+    shire: usize,
 }
 
 #[derive(PartialEq)]
@@ -50,8 +66,12 @@ struct Pin {
 pub(crate) struct Cache {
     seed: Option<u64>,
     /// The land being drawn, beside the game: it is a second's work.
-    task: Option<Task<Vec<u8>>>,
+    task: Option<Task<(Vec<u8>, Vec<u8>)>>,
     base: Vec<u8>,
+    /// In which territory every pixel lies, and whose they were when `land` was drawn.
+    cells: Vec<u8>,
+    held: Land,
+    labels: Vec<Label>,
     /// The land with what nobody has seen dimmed.
     land: Vec<u8>,
     explored: Vec<u8>,
@@ -99,7 +119,7 @@ pub(crate) fn render(
         return;
     }
     cache.elapsed = 0.0;
-    if let Some(land) = cache.task.as_mut().and_then(|task| block_on(poll_once(task))) {
+    if let Some((land, cells)) = cache.task.as_mut().and_then(|task| block_on(poll_once(task))) {
         cache.task = None;
         let mut image = Image::new(
             Extent3d {
@@ -115,19 +135,23 @@ pub(crate) fn render(
         image.sampler = ImageSampler::linear();
         cache.image = images.add(image);
         cache.land = land.clone();
+        cache.cells = cells;
         cache.base = land;
         cache.explored.clear();
         commands
             .entity(*surface)
             .insert(ImageNode::new(cache.image.clone()));
     }
-    let mut villages = vec![(world, "Home", Destination::Home, HOME)];
+    let held = Land::of(&session);
+    let explored = world.explored_flat();
+    let ink = |tag: i32, usual: map_art::Rgb| held.colour(tag).map_or(usual, |colour| map_art::light(map_art::light(colour)));
+    let mut villages = vec![(world, "Home", Destination::Home, ink(session.my_tag(), HOME))];
     villages.extend(session.rivals().iter().enumerate().map(|(index, rival)| {
         (
             &*rival.world,
             rival.name,
             Destination::Neighbour(index),
-            RIVAL,
+            ink(rival.tag, RIVAL),
         )
     }));
     if let Some(royal) = session.royal_city() {
@@ -142,11 +166,15 @@ pub(crate) fn render(
             color,
         })
         .collect();
-    if cache.pins != pins {
+    let labels = labels(world, &held, &explored, &pins);
+    if cache.pins != pins || cache.labels != labels {
         commands
             .entity(*surface)
             .despawn_children()
             .with_children(|map| {
+                for label in &labels {
+                    put_label(map, label);
+                }
                 for pin in &pins {
                     let at = uv(pin.at);
                     map.spawn((
@@ -172,16 +200,17 @@ pub(crate) fn render(
                     ));
                 }
             });
-        cache.pins = pins;
+        (cache.pins, cache.labels) = (pins, labels);
     }
     if cache.base.is_empty() {
         return;
     }
     let cache = &mut *cache;
     let scale = 1.0 / CELL;
-    let explored = world.explored_flat();
-    if cache.explored != explored {
+    if cache.explored != explored || cache.held != held {
         cache.land.copy_from_slice(&cache.base);
+        held.tint(&mut cache.land, &cache.cells, GRID);
+        cache.held = held;
         map_art::dim_unseen(&mut cache.land, WIDTH, CORNER, scale, &explored);
         cache.explored = explored;
     }
@@ -193,7 +222,7 @@ pub(crate) fn render(
     };
     data.copy_from_slice(&cache.land);
     let mut canvas = Canvas { data, width: WIDTH, corner: CORNER, scale };
-    map_art::draw_realm(&mut canvas, &session, layers.deposits, true);
+    map_art::draw_realm(&mut canvas, &session, &cache.held, layers.deposits, true);
     let home = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
     let (camera, eye, orbit) = *camera;
     if let Some(view) = map_art::view_corners(camera, eye, orbit.centre().y, 2400.0) {
@@ -201,14 +230,72 @@ pub(crate) fn render(
     }
 }
 
-fn landscape(world: &World) -> Vec<u8> {
-    let first = CORNER + Vec2::splat(CELL * 0.5);
+/// The names of the territories that have been seen; where somebody lives the village's own name stands.
+fn labels(world: &World, held: &Land, explored: &[u8], pins: &[Pin]) -> Vec<Label> {
+    let map = shires(world.map_seed());
+    // (not under the name of a village)
+    let under = |shire: &Shire| pins.iter().any(|pin| (uv(Vec2::new(shire.x, shire.y)) - uv(pin.at) + Vec2::new(0.0, 0.028)).abs().cmplt(Vec2::new(0.05, 0.026)).all());
+    let seen = map.list.iter().enumerate().filter(|(j, shire)| !held.is_home(*j) && !under(shire) && map_art::is_explored(explored, Vec2::new(shire.x, shire.y)));
+    seen.map(|(j, shire)| Label {
+        at: Vec2::new(shire.x, shire.y),
+        name: shire.name.clone(),
+        pays: world.holds_shire(j).then(|| {
+            let (good, amount) = shire.good();
+            format!("+{GOLD} gold +{amount} {}", crate::campaign::RESOURCE_NAMES[usize::from(good)])
+        }),
+        held: held.holder(j).is_some(),
+        shire: j,
+    })
+    .collect()
+}
+
+fn put_label(map: &mut ChildSpawnerCommands, label: &Label) {
+    let at = uv(label.at);
+    let ink = if label.held { Color::srgb_u8(255, 248, 228) } else { Color::srgba_u8(244, 236, 214, 225) };
+    map.spawn((
+        Destination::Territory(label.shire),
+        Interaction::None,
+        RelativeCursorPosition::default(),
+        FocusPolicy::Block,
+        crate::audio::ClickSound,
+        UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(at.x * 100.0),
+            top: Val::Percent(at.y * 100.0),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+    ))
+    .with_children(|lines| {
+        let shadow = TextShadow { offset: Vec2::splat(1.0), color: Color::srgba(0.0, 0.0, 0.0, 0.75) };
+        lines.spawn((Text::new(label.name.clone()), TextFont::from_font_size(12.0), TextColor(ink), shadow, crate::dutch::Verbatim));
+        if let Some(pays) = &label.pays {
+            lines.spawn((
+                BackgroundColor(Color::srgba_u8(40, 31, 22, 220)),
+                Node { padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)), border_radius: BorderRadius::all(Val::Px(6.0)), ..default() },
+                children![(Text::new(pays.clone()), TextFont::from_font_size(11.0), TextColor(Color::srgb_u8(241, 214, 140)))],
+            ));
+        }
+    });
+}
+
+/// The land as it looks from above, and in which territory every pixel of it lies.
+fn landscape(world: &World) -> (Vec<u8>, Vec<u8>) {
+    let first = GRID.first;
     let land = world.natural_land_region(first.x, first.y, WIDTH as u32, HEIGHT as u32, CELL);
     let mut heights: Vec<f32> = land.iter().map(|[height, _]| *height).collect();
     map_art::join_rivers(&mut heights, WIDTH);
     // The slope is read over a few cells: over one alone the hills would look flat.
     const BESIDE: usize = 3 * (WIDTH + 1);
-    heights
+    let mut cells = territories::cells(world.map_seed(), GRID, HEIGHT);
+    for (cell, height) in cells.iter_mut().zip(&heights) {
+        if *height < 0.0 {
+            *cell = territories::NOBODY;
+        }
+    }
+    let land = heights
         .iter()
         .enumerate()
         .flat_map(|(i, &height)| {
@@ -216,7 +303,8 @@ fn landscape(world: &World) -> Vec<u8> {
             let next = land[(i + BESIDE).min(land.len() - 1)][0];
             crate::minimap::terrain_colour(height, previous - next)
         })
-        .collect()
+        .collect();
+    (land, cells)
 }
 
 #[cfg(test)]
