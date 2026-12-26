@@ -3,6 +3,7 @@ import flanders_bevy::surface_weather::{cloud_shade, cloud_lighting};
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_functions,
+    mesh_functions::get_tag,
     mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
@@ -90,9 +91,15 @@ fn vertex(input: Vertex) -> VertexOutput {
     let v = decompress_vertex(input, input.instance_index);
     let world = mesh_functions::get_world_from_local(input.instance_index);
     var out: VertexOutput;
-    var position = v.position;
-    var normal = v.normal;
+    var position = mesh_functions::mesh_position_local_to_world(world, vec4(v.position, 1.0)).xyz;
+    var normal = mesh_functions::mesh_normal_local_to_world(v.normal, input.instance_index);
     var color = v.color;
+    // A tree by itself has its tint and season in its tag (`Tree::tag`), those far away in their corners.
+    let tag = get_tag(input.instance_index);
+    if (tag >> 31u) == 1u {
+        let tint = vec3(f32(tag & 255u), f32((tag >> 8u) & 255u), f32((tag >> 16u) & 255u)) / 255.0;
+        color = vec4(color.rgb * (0.6 + 0.8 * tint), f32((tag >> 24u) & 127u) / 127.0);
+    }
     @if(VERTEX_UVS_A)
     var uv = v.uv;
     @if(VERTEX_UVS_A && VERTEX_UVS_B)
@@ -119,10 +126,10 @@ fn vertex(input: Vertex) -> VertexOutput {
     }
     @if(VERTEX_UVS_B)
     if map_origin.w > 0.5 && map_origin.w < 1.5 && map_origin.z > 0.5 {
-        let height = v.uv_b.x;
+        let height = v.uv_b.x * length(world[1].xyz);
         let leaf = v.uv_b.y;
         let time = climate[0].x;
-        let seed = v.color.a * 22.0;
+        let seed = color.a * 22.0;
         let wind = vec2(0.9257, 0.3787);
         let strength = pow(smoothstep(0.05, 7.0, height), 1.8);
         let gust = 0.45 + 0.55 * sin(time * 0.8 - dot(position.xz, wind) * 0.11);
@@ -135,9 +142,9 @@ fn vertex(input: Vertex) -> VertexOutput {
             * near * strength * leaf * 0.045;
         position += vec3(trunk.x + flutter.x, flutter.y * 0.25, trunk.y + flutter.y);
     }
-    out.world_position = mesh_functions::mesh_position_local_to_world(world, vec4(position, 1.0));
-    out.position = position_world_to_clip(out.world_position.xyz);
-    out.world_normal = mesh_functions::mesh_normal_local_to_world(normal, input.instance_index);
+    out.world_position = vec4(position, 1.0);
+    out.position = position_world_to_clip(position);
+    out.world_normal = normal;
     out.color = color;
     @if(VERTEX_UVS_A)
     out.uv = uv;

@@ -1161,6 +1161,11 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
         .id()
 }
 
+/// How many people appear in a frame, and how many change between their finer and plainer looks. All of a village at once
+/// made the game stutter when it came near.
+const NEW_A_FRAME: usize = 6;
+const CHANGES_A_FRAME: usize = 4;
+
 #[allow(clippy::too_many_arguments)]
 fn pose(
     mut commands: Commands,
@@ -1195,10 +1200,12 @@ fn pose(
         &[]
     };
     // grow the pool (new figures are posed from the next frame on)
-    while pool.len() < people.len() {
+    let room = pool.len() + NEW_A_FRAME;
+    while pool.len() < people.len().min(room) {
         let figure = spawn_figure(&mut commands, &parts);
         pool.push(figure);
     }
+    let mut changes = CHANGES_A_FRAME;
     for (index, &entity) in pool.iter().enumerate() {
         let Ok(mut figure) = figures.get_mut(entity) else {
             continue;
@@ -1216,7 +1223,7 @@ fn pose(
         let distance = camera
             .as_ref()
             .map_or(0.0, |camera| camera.0.translation().distance(draw.at) * crate::camera::shrinking(camera.1));
-        let wanted = art.person.as_ref().and_then(|person| {
+        let mut wanted = art.person.as_ref().and_then(|person| {
             if profile == Quality::Low || draw.look.mounted {
                 return None;
             }
@@ -1243,12 +1250,17 @@ fn pose(
         });
         let rig = rig(draw);
         let mut restored_rigid = false;
-        if figure
-            .actor
-            .as_ref()
-            .map(|actor| (actor.level, actor.distant))
-            != wanted.as_ref().map(|(_, level, far)| (*level, *far))
+        let has = figure.actor.as_ref().map(|actor| (actor.level, actor.distant));
+        // (who rides or stands close by does not wait)
+        if has != wanted.as_ref().map(|(_, level, far)| (*level, *far))
+            && changes == 0
+            && !draw.look.mounted
+            && distance > 25.0
         {
+            wanted = has.zip(art.person.as_ref()).map(|((level, far), person)| (person, level, far));
+        }
+        if has != wanted.as_ref().map(|(_, level, far)| (*level, *far)) {
+            changes = changes.saturating_sub(1);
             let was_skinned = figure.actor.is_some();
             if let Some(actor) = figure.actor.take() {
                 commands.entity(figure.head).add_child(figure.hat);

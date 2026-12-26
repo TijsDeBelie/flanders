@@ -1,12 +1,18 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     thread::{self, JoinHandle},
 };
 
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset},
+    camera::{
+        primitives::{Aabb, MeshAabb},
+        visibility::NoAutoAabb,
+    },
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
-    mesh::{Indices, VertexAttributeValues},
+    light::NotShadowCaster,
+    math::Vec3A,
+    mesh::{Indices, MeshTag, VertexAttributeValues},
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::{
@@ -44,6 +50,19 @@ struct Tree {
     thinned: bool,
 }
 
+/// The tints of trees lie between these.
+const TINTS: (f32, f32) = (0.6, 1.4);
+
+impl Tree {
+    /// Its tint and season for `forest.wesl`, marked as a tree by itself.
+    fn tag(&self) -> MeshTag {
+        let part = |value: f32, most: f32| (value.clamp(0.0, 1.0) * most).round() as u32;
+        let [red, green, blue] =
+            self.tint.to_array().map(|tint| part((tint - TINTS.0) / (TINTS.1 - TINTS.0), 255.0));
+        MeshTag::new(1 << 31 | part(self.seasonal_seed, 127.0) << 24 | blue << 16 | green << 8 | red)
+    }
+}
+
 #[derive(Resource)]
 pub(crate) struct PendingForest(Option<JoinHandle<Forest>>);
 
@@ -77,9 +96,11 @@ impl Forest {
     /// Where the trees stand within `radius` of `centre` (scene coordinates), for the game
     /// that lives in the woods.
     pub(crate) fn trees_near(&self, centre: Vec2, radius: f32) -> Vec<Vec2> {
-        self.tiles
-            .values()
-            .flatten()
+        let first = ((centre - radius) / TILE).floor().as_ivec2();
+        let last = ((centre + radius) / TILE).floor().as_ivec2();
+        (first.x..=last.x)
+            .flat_map(|x| self.tiles.range((x, first.y, 0)..=(x, last.y, usize::MAX)))
+            .flat_map(|(_, trees)| trees)
             .map(|tree| tree.transform.translation.xz())
             .filter(|at| at.distance_squared(centre) < radius * radius)
             .collect()
@@ -219,6 +240,7 @@ struct ForestViews {
     prototypes: Option<[[Prototype; 3]; 3]>,
     native: BTreeMap<(usize, usize, bool), Prototype>,
     checked_native: bool,
+    models: HashMap<AssetId<Mesh>, Model>,
     tiles: BTreeMap<(i32, i32, usize), TileView>,
     camera: Option<Vec3>,
     seasons: Option<Vec2>,
@@ -240,10 +262,48 @@ struct Prototype {
     level: usize,
 }
 
+/// One tree that all trees of its sort are drawn with. A copy of it for every tree, as the far ones have, was some
+/// 20 MB for a single tile near the camera: flying over the woods the game stood still for a moment every time.
+#[derive(Clone)]
+struct Model {
+    mesh: Handle<Mesh>,
+    bounds: Aabb,
+}
+
+impl Model {
+    fn of(source: &Handle<Mesh>, models: &mut HashMap<AssetId<Mesh>, Self>, meshes: &mut Assets<Mesh>) -> Option<Self> {
+        if let Some(model) = models.get(&source.id()) {
+            return Some(model.clone());
+        }
+        let plain = Tree { transform: Transform::IDENTITY, tint: Vec3::ONE, seasonal_seed: 0.0, thinned: false };
+        let mesh = batch_mesh(meshes.get(source)?, std::iter::once(&plain), false)?;
+        let mut bounds = mesh.get_aabb()?;
+        // (the wind bends it out of its own room)
+        bounds.half_extents += Vec3A::ONE;
+        let model = Self { mesh: meshes.add(mesh), bounds };
+        models.insert(source.id(), model.clone());
+        Some(model)
+    }
+
+    fn tree(&self, material: &Handle<TreeMaterial>, tree: &Tree) -> impl Bundle + use<> {
+        let shape = (Mesh3d(self.mesh.clone()), MeshMaterial3d(material.clone()), self.bounds, NoAutoAabb);
+        (shape, tree.transform, tree.tag())
+    }
+}
+
 struct TileView {
-    entity: Entity,
+    /// The trees one by one, or all of them in one piece.
+    trees: Vec<Entity>,
     level: (usize, bool),
     drawn: Vec<usize>,
+}
+
+impl TileView {
+    fn leave(self, commands: &mut Commands) {
+        for tree in self.trees {
+            commands.entity(tree).despawn();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -252,7 +312,8 @@ struct PlantedView {
     roadside: u32,
     positions: Vec<f32>,
     next_refresh: u64,
-    entity: Option<Entity>,
+    model: Option<AssetId<Mesh>>,
+    trees: Vec<Entity>,
 }
 
 impl PlantedView {
@@ -261,9 +322,9 @@ impl PlantedView {
         world: &World,
         ground: &Ground,
         roadside: &crate::roadside::Roadside,
-        model: &Prototype,
+        prototype: &Prototype,
         commands: &mut Commands,
-        meshes: &mut Assets<Mesh>,
+        (models, meshes): (&mut HashMap<AssetId<Mesh>, Model>, &mut Assets<Mesh>),
     ) {
         let tick = world.tick();
         let versions = clearance_versions(world);
@@ -289,20 +350,20 @@ impl PlantedView {
             return;
         }
         if planted.is_empty() {
-            if let Some(entity) = self.entity.take() {
-                commands.entity(entity).despawn();
+            for tree in self.trees.drain(..) {
+                commands.entity(tree).despawn();
             }
             self.versions = Some(versions);
             self.positions.clear();
             self.next_refresh = u64::MAX;
             return;
         }
-        let Some(source) = meshes.get(&model.mesh) else {
+        let Some(model) = Model::of(&prototype.mesh, models, meshes) else {
             return;
         };
         let origin = ground.origin();
         let mut growing = false;
-        let trees: Vec<_> = planted
+        let trees = planted
             .chunks_exact(3)
             .map(|row| {
                 let point = Vec2::new(row[0], row[1]);
@@ -325,27 +386,19 @@ impl PlantedView {
                     seasonal_seed: tree_seed((point * 0.25).floor()),
                     thinned: false,
                 }
-            })
-            .collect();
-        let Some(mesh) = batch_mesh(source, trees.iter(), false) else {
-            return;
-        };
-        let mesh = Mesh3d(meshes.add(mesh));
-        if let Some(entity) = self.entity {
-            commands
-                .entity(entity)
-                .insert((mesh, MeshMaterial3d(model.material.clone())));
-        } else {
-            self.entity = Some(
-                commands
-                    .spawn((
-                        mesh,
-                        MeshMaterial3d(model.material.clone()),
-                        Transform::IDENTITY,
-                        bevy::light::NotShadowCaster,
-                    ))
-                    .id(),
-            );
+            });
+        // While they grow only their size changes.
+        let same_model = self.model.replace(model.mesh.id()) == Some(model.mesh.id());
+        let mut standing = std::mem::take(&mut self.trees).into_iter();
+        for tree in trees {
+            self.trees.push(match standing.next() {
+                Some(entity) if same_model => commands.entity(entity).insert((tree.transform, tree.tag())).id(),
+                Some(entity) => commands.entity(entity).insert(model.tree(&prototype.material, &tree)).id(),
+                None => commands.spawn((model.tree(&prototype.material, &tree), NotShadowCaster)).id(),
+            });
+        }
+        for felled in standing {
+            commands.entity(felled).despawn();
         }
         self.versions = Some(versions);
         self.positions = planted;
@@ -562,15 +615,16 @@ fn draw_forest(
         if let Some(prototypes) = views.prototypes.as_ref() {
             for prototype in prototypes.iter().flatten().chain(views.native.values()) {
                 if let Some(mut material) = materials.get_mut(&prototype.material) {
-                    material.extension.factors.w =
-                        (prototype.level != 0 && !physical.0) as u8 as f32;
+                    // (only Low's nearest trees take the lamps' light too: the finer ones were white with it at High)
+                    let painted = !physical.0 && (native || prototype.level != 0);
+                    material.extension.factors.w = painted as u8 as f32;
                     material.base.diffuse_transmission = if physical.0 { 0.32 } else { 0.0 };
                     material.extension.origin.z = physical.0 as u8 as f32;
                 }
             }
         }
         for view in std::mem::take(&mut views.tiles).into_values() {
-            commands.entity(view.entity).despawn();
+            view.leave(&mut commands);
         }
         views.camera = None;
         views.planted.versions = None;
@@ -665,7 +719,7 @@ fn draw_forest(
             &roadside,
             model,
             &mut commands,
-            &mut meshes,
+            (&mut views.models, &mut meshes),
         );
     }
     let at = camera.translation;
@@ -715,14 +769,13 @@ fn draw_forest(
         ));
         if distance > MAX_DISTANCE {
             if let Some(view) = views.tiles.remove(key) {
-                commands.entity(view.entity).despawn();
+                view.leave(&mut commands);
             }
             continue;
         }
         let old = views.tiles.get(key).map(|view| view.level.0);
         let level = if native {
-            // Batches duplicate vertices for every tree on a tile. Reserve the full
-            // meshes for street views, and use cards across the large strategy view.
+            // The full meshes are for street views, the cards for the large strategy view.
             if distance < detail * if old == Some(0) { 58.0 } else { 43.0 }
                 && quality_now != crate::graphics::Quality::Medium
             {
@@ -772,7 +825,7 @@ fn draw_forest(
             .collect();
         if drawn.is_empty() {
             if let Some(view) = views.tiles.remove(key) {
-                commands.entity(view.entity).despawn();
+                view.leave(&mut commands);
             }
             continue;
         }
@@ -793,43 +846,28 @@ fn draw_forest(
         } else {
             &prototype.mesh
         };
-        let Some(mesh) = meshes.get(source).and_then(|mesh| {
-            batch_mesh(
-                mesh,
-                drawn.iter().map(|&id| &trees[id]),
-                prototype.level == 3,
-            )
-        }) else {
-            continue;
-        };
-        let bundle = (
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(prototype.material.clone()),
-        );
-        let entity = if let Some(view) = views.tiles.get_mut(key) {
-            commands.entity(view.entity).insert(bundle);
-            view.level = (level, thin);
-            view.drawn = drawn;
-            view.entity
+        let standing = drawn.iter().map(|&id| &trees[id]);
+        // Far away there are thousands, of a few corners each: those are one piece for a whole tile.
+        let entities: Vec<Entity> = if level < if native { 3 } else { 2 } {
+            let Some(model) = Model::of(source, &mut views.models, &mut meshes) else {
+                continue;
+            };
+            standing.map(|tree| commands.spawn(model.tree(&prototype.material, tree)).id()).collect()
         } else {
-            let entity = commands.spawn((bundle, Transform::IDENTITY)).id();
-            views.tiles.insert(
-                *key,
-                TileView {
-                    entity,
-                    level: (level, thin),
-                    drawn,
-                },
-            );
-            entity
+            let Some(mesh) = meshes.get(source).and_then(|mesh| batch_mesh(mesh, standing, prototype.level == 3)) else {
+                continue;
+            };
+            let piece = (Mesh3d(meshes.add(mesh)), MeshMaterial3d(prototype.material.clone()), Transform::IDENTITY);
+            vec![commands.spawn(piece).id()]
         };
-        // A tile can cross a detail boundary while its entity is still alive.
-        if physical.0 && level < 2 {
-            commands
-                .entity(entity)
-                .remove::<bevy::light::NotShadowCaster>();
-        } else {
-            commands.entity(entity).insert(bevy::light::NotShadowCaster);
+        if !(physical.0 && level < 2) {
+            for &tree in &entities {
+                commands.entity(tree).insert(NotShadowCaster);
+            }
+        }
+        let view = TileView { trees: entities, level: (level, thin), drawn };
+        if let Some(old) = views.tiles.insert(*key, view) {
+            old.leave(&mut commands);
         }
     }
 }
@@ -1016,4 +1054,67 @@ fn batch_mesh<'a>(
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, batch_wind)
         .with_inserted_indices(Indices::U32(batch_indices)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sapling() -> Mesh {
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [0.0, 2.0, 1.0]])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.2, 0.6, 0.1, 1.0]; 3])
+            .with_inserted_indices(Indices::U32(vec![0, 1, 2]))
+    }
+
+    #[test]
+    fn the_tag_of_a_tree_holds_its_tint_and_season() {
+        for (tint, season) in [(Vec3::ONE, 0.0), (Vec3::new(0.82, 1.21, 0.69), 0.4), (Vec3::new(1.22, 0.86, 1.16), 0.999)] {
+            let tag = Tree { transform: Transform::IDENTITY, tint, seasonal_seed: season, thinned: false }.tag().value;
+            assert_eq!(tag >> 31, 1, "a tree by itself");
+            // as `forest.wesl` reads it
+            let part = |shift: u32| 0.6 + 0.8 * ((tag >> shift) & 255) as f32 / 255.0;
+            assert!((Vec3::new(part(0), part(8), part(16)) - tint).abs().max_element() < 0.002, "{tint}");
+            assert!((((tag >> 24) & 127) as f32 / 127.0 - season).abs() < 0.005);
+        }
+        assert!(include_str!("forest.wesl").contains("color.rgb * (0.6 + 0.8 * tint)"));
+    }
+
+    #[test]
+    fn the_trees_near_a_spot_are_found_by_their_tile() {
+        let mut tiles: BTreeMap<_, Vec<Tree>> = BTreeMap::new();
+        for step in 0..900 {
+            let at = Vec2::new((step % 30) as f32 * 17.0 - 250.0, (step / 30) as f32 * 17.0 - 250.0);
+            let tile = (at / TILE).floor().as_ivec2();
+            tiles.entry((tile.x, tile.y, step as usize % 3)).or_default().push(Tree {
+                transform: Transform::from_xyz(at.x, 1.0, at.y),
+                tint: Vec3::ONE,
+                seasonal_seed: 0.0,
+                thinned: false,
+            });
+        }
+        let all: Vec<Vec2> = tiles.values().flatten().map(|tree| tree.transform.translation.xz()).collect();
+        let forest = Forest { tiles, origin: Vec2::ZERO, initial_clearance: Clearance::default(), initial_versions: (0, 0, 0) };
+        for (centre, radius) in [(Vec2::ZERO, 36.0), (Vec2::new(-190.0, 70.0), 130.0), (Vec2::new(900.0, 0.0), 50.0)] {
+            let near = all.iter().filter(|at| at.distance_squared(centre) < radius * radius).count();
+            assert_eq!(forest.trees_near(centre, radius).len(), near);
+        }
+    }
+
+    #[test]
+    fn all_trees_of_a_sort_share_one_mesh() {
+        let mut meshes = Assets::<Mesh>::default();
+        let source = meshes.add(sapling());
+        let mut models = HashMap::new();
+        let model = Model::of(&source, &mut models, &mut meshes).unwrap();
+        let again = Model::of(&source, &mut models, &mut meshes).unwrap();
+        assert_eq!((model.mesh.id(), meshes.len()), (again.mesh.id(), 2));
+        let mesh = meshes.get(&model.mesh).unwrap();
+        assert_eq!(mesh.count_vertices(), 3);
+        // the wind needs to know how high a leaf is, and that it is one
+        let Some(VertexAttributeValues::Float32x2(wind)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else { panic!("no wind") };
+        assert_eq!(wind[1], [2.0, 1.0]);
+        assert!(model.bounds.max().y > 2.5, "there is room to bend");
+    }
 }

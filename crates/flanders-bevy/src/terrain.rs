@@ -1447,7 +1447,8 @@ impl Palette {
         }
         color = color.mix(&self.sand, 1.0 - smooth(h, 0.5, 1.7));
         color = color.mix(&self.wet, (1.0 - smooth(h, -0.4, 0.5)) * 0.9);
-        let rock = (smooth(slope, 0.1, 0.24) + smooth(h, 40.0, 62.0) * 0.5).clamp(0.0, 1.0);
+        let steep = smooth(slope, 0.1, 0.24);
+        let rock = (steep + smooth(h, 40.0, 62.0) * 0.5).clamp(0.0, 1.0);
         color = color.mix(&self.rock[(noise > 0.2) as usize], rock * 0.92);
         color = color.mix(
             &self.snow,
@@ -1470,12 +1471,12 @@ impl Palette {
         if edit > 0.04 {
             color = color.mix(&self.dirt, smooth(edit + noise * 0.25, 0.3, 1.4) * 0.8);
         }
-        if let Some(painted) = paint
-            .kind_at(at)
-            .and_then(|kind| kind.checked_sub(1))
-            .and_then(|i| self.painted.get(i))
+        if let Some(kind) = paint.kind_at(at)
+            && let Some(painted) = kind.checked_sub(1).and_then(|i| self.painted.get(i))
         {
-            return painted.to_f32_array();
+            // Grass is thin on a steep bank. A lawn that is as green there as on the flat glares in a low sun.
+            let thin = if crate::paint_map::is_bare(kind as u8) { 0.0 } else { steep * 0.55 };
+            return painted.mix(&color, thin).to_f32_array();
         }
         color.to_f32_array()
     }

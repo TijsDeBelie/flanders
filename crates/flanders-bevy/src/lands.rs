@@ -19,7 +19,9 @@ use crate::{
 /// Past this the haze hides a place altogether (its share of the light is under a hundredth).
 const SIGHT: f32 = 1350.0;
 /// For all villages together. Each building is some twenty parts, and putting up hundreds at once made the game stutter.
-const BUILDINGS_A_FRAME: usize = 5;
+/// Under the loading screen there can be a few more.
+const BUILDINGS_A_FRAME: usize = 3;
+const BUILDINGS_A_FRAME_COVERED: usize = 6;
 /// How much of the roads and the land goes to the graphics card in a frame, in bytes. More made the game stutter.
 const BYTES_A_FRAME: usize = 2 * 1024 * 1024;
 /// What a part of a wall counts for: it goes there later, and only in the shape that is seen (building_lod.rs).
@@ -644,13 +646,15 @@ fn raise_buildings(
     mut commands: Commands,
     models: Models,
     palette: Option<Res<ScenePalette>>,
+    opening: Option<Res<crate::opening::Opening>>,
     mut lands: ResMut<Lands>,
 ) {
     let (Some(palette), Some(libraries)) = (palette, models.libraries()) else {
         return;
     };
-    let mut room = BUILDINGS_A_FRAME;
-    let mut leaving = BUILDINGS_A_FRAME;
+    let covered = opening.is_some_and(|opening| opening.covers());
+    let mut room = if covered { BUILDINGS_A_FRAME_COVERED } else { BUILDINGS_A_FRAME };
+    let mut leaving = room;
     for place in lands.groups.iter_mut().flat_map(|group| &mut group.places) {
         if !place.stale {
             continue;

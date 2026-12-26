@@ -49,14 +49,19 @@ pub(crate) struct LandCell {
     /// Changes whenever the look of the cell does.
     pub stamp: u64,
     fine: Arc<Fine>,
-    ground: Vec<Mesh>,
+    /// And whether it is a hill that somebody raised.
+    ground: Vec<(Mesh, bool)>,
     water: Vec<Mesh>,
 }
+
+/// Ground this much above the land as it was casts a shadow. Without one a low sun shone right through the mound of the
+/// royal city, on the walls and banks behind it.
+const RAISED: f32 = 5.0;
 
 impl LandCell {
     /// How much its meshes bring to the graphics card, in bytes.
     pub(crate) fn weight(&self) -> usize {
-        self.ground.iter().chain(&self.water).map(crate::mesh_memory::weight).sum()
+        self.ground.iter().map(|(mesh, _)| mesh).chain(&self.water).map(crate::mesh_memory::weight).sum()
     }
 
     pub(crate) fn spawn(
@@ -69,12 +74,11 @@ impl LandCell {
         commands
             .spawn((Transform::IDENTITY, Visibility::default()))
             .with_children(|cell| {
-                for mesh in self.ground {
-                    cell.spawn((
-                        Mesh3d(meshes.add(mesh)),
-                        MeshMaterial3d(ground.clone()),
-                        bevy::light::NotShadowCaster,
-                    ));
+                for (mesh, raised) in self.ground {
+                    let mut tile = cell.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(ground.clone())));
+                    if !raised {
+                        tile.insert(bevy::light::NotShadowCaster);
+                    }
                 }
                 for mesh in self.water {
                     cell.spawn((
@@ -357,7 +361,9 @@ impl<'a> Surveyor<'a> {
         let mut water = Vec::new();
         for z in (MARGIN..MARGIN + CELL).step_by(TILE) {
             for x in (MARGIN..MARGIN + CELL).step_by(TILE) {
-                ground.push(tile(&heights, &normals, &colors, (x, z), offset));
+                let mut corners = (z..=z + TILE).flat_map(|z| (x..=x + TILE).map(move |x| z * SIDE + x));
+                let raised = corners.any(|i| heights[i] - natural[i] > RAISED);
+                ground.push((tile(&heights, &normals, &colors, (x, z), offset), raised));
                 water.extend(rivers.tile(
                     offset,
                     STEP,
@@ -661,6 +667,10 @@ mod tests {
         for cell in &land.cells {
             assert_eq!(cell.ground.len(), 16);
         }
+        // the mound casts a shadow, the fields round it do not
+        let tiles = land.cells.iter().flat_map(|cell| &cell.ground);
+        let raised = tiles.clone().filter(|(_, raised)| *raised).count();
+        assert!(raised >= 9 && raised * 2 < tiles.count(), "{raised} tiles are raised");
         ground.lay(&land);
         let keep = Vec2::new(2300.0, 0.0);
         let height = ground.height_afar(keep).expect("the city is on the map");

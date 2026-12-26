@@ -70,6 +70,8 @@ struct Patch {
     quality: Option<Quality>,
     revision: Option<(u32, u32)>,
     loaded: bool,
+    /// The houses and roads as they were at `revision`.
+    clearance: Option<Clearance>,
 }
 
 fn scatter(
@@ -118,6 +120,9 @@ fn scatter(
         commands.entity(entity).despawn();
     }
     patch.quality = Some(quality);
+    if patch.revision != revision || patch.clearance.is_none() {
+        patch.clearance = session.as_ref().map(|session| Clearance::new(session.world()));
+    }
     patch.revision = revision;
     patch.anchor = Some(eye);
     patch.loaded = loaded;
@@ -133,10 +138,8 @@ fn scatter(
     let trees = forest
         .as_ref()
         .map_or_else(Vec::new, |forest| forest.trees_near(eye.xz(), radius + 8.0));
-    let clearance = session
-        .as_ref()
-        .map(|session| Clearance::new(session.world()));
-    let clearance = clearance.as_ref().unwrap_or_else(|| scene.clearance());
+    let patch = &mut *patch;
+    let clearance = patch.clearance.as_ref().unwrap_or_else(|| scene.clearance());
     let first = ((centre - radius) / spacing).floor().as_ivec2();
     let last = ((centre + radius) / spacing).ceil().as_ivec2();
     for z in first.y..=last.y {
