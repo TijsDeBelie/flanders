@@ -27,6 +27,7 @@ impl Plugin for BuildingSurfacesPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "building_surface.wesl");
         app.add_plugins(MaterialPlugin::<BuildingMaterial>::default())
+            .init_resource::<Weathered>()
             .add_systems(Startup, prepare_finish)
             .add_systems(
                 PostUpdate,
@@ -189,7 +190,7 @@ impl BuildingShell {
     /// What the shader needs to know of one part, packed in its mesh tag. A material for each
     /// building's shade, age and damage would do too, but the renderer prepares a draw group for
     /// every material: that took half of each frame.
-    fn tag(self, window: bool) -> u32 {
+    pub(crate) fn tag(self, window: bool) -> u32 {
         const SET: u32 = 1 << 31;
         SET | u32::from(self.variation & 15)
             | u32::from(self.damage.min(3)) << 4
@@ -197,9 +198,15 @@ impl BuildingShell {
             | u32::from(self.charred) << 7
             | u32::from(self.age.min(3)) << 8
             | u32::from(self.occupied) << 10
-            | u32::from(window) << 11
+            | if window { WINDOW_TAG } else { 0 }
     }
 }
+
+/// This bit of a mesh tag is set for a window.
+pub(crate) const WINDOW_TAG: u32 = 1 << 11;
+
+/// The mesh tag of a block of houses in one mesh (blocks.rs): there each corner has the tag of its own house.
+pub(crate) const BLOCK_TAG: u32 = 1 << 30;
 
 /// The kit has hundreds of materials, and a material that cannot share its bindings is drawn, culled and
 /// prepared as a group of its own, in the shadows too. Where the graphics card allows it ("bindless") they
@@ -315,6 +322,11 @@ fn is_glass(base: &StandardMaterial) -> bool {
         && colour.green < colour.blue
 }
 
+/// Whether a part is a window that is lit at night. `names` are its own and that of the part it hangs from.
+pub(crate) fn is_window<'a>(mut names: impl Iterator<Item = &'a str>, base: &StandardMaterial) -> bool {
+    names.any(|name| name.starts_with("native-window")) || is_glass(base)
+}
+
 /// Colours the clay tiles in the palette chosen beside the village's flag, as the browser does.
 fn tint_roofs(
     session: Option<NonSend<crate::session::Session>>,
@@ -369,6 +381,23 @@ fn tiled(plain: LinearRgba, roof: u8) -> Color {
     )
 }
 
+/// The materials of the models as the buildings have them, by the one in the file.
+#[derive(Resource, Default)]
+pub(crate) struct Weathered(BTreeMap<AssetId<StandardMaterial>, Handle<BuildingMaterial>>);
+
+impl Weathered {
+    pub(crate) fn of(
+        &mut self,
+        source: &Handle<StandardMaterial>,
+        base: &StandardMaterial,
+        materials: &mut Assets<BuildingMaterial>,
+        origin: Vec2,
+        motion: &SceneMotion,
+    ) -> Handle<BuildingMaterial> {
+        self.0.entry(source.id()).or_insert_with(|| materials.add(material(base.clone(), origin, motion))).clone()
+    }
+}
+
 fn weather_imported_buildings(
     mut commands: Commands,
     added: Query<
@@ -383,7 +412,7 @@ fn weather_imported_buildings(
     names: Query<&Name>,
     standard: Res<Assets<StandardMaterial>>,
     mut weathered: ResMut<Assets<BuildingMaterial>>,
-    mut converted: Local<BTreeMap<AssetId<StandardMaterial>, Handle<BuildingMaterial>>>,
+    mut converted: ResMut<Weathered>,
     motion: Res<SceneMotion>,
     scene: Res<WorldScene>,
 ) {
@@ -397,23 +426,15 @@ fn weather_imported_buildings(
         let Some(base) = standard.get(&source.0) else {
             continue;
         };
-        let window = names
-            .get(entity)
-            .is_ok_and(|name| name.as_str().starts_with("native-window"))
-            || parents.get(entity).ok().is_some_and(|parent| {
-                names
-                    .get(parent.parent())
-                    .is_ok_and(|name| name.as_str().starts_with("native-window"))
-            })
-            || is_glass(base);
-        let handle = converted.entry(source.0.id()).or_insert_with(|| {
-            weathered.add(material(base.clone(), scene.ground().origin(), &motion))
-        });
+        let above = parents.get(entity).ok().map(ChildOf::parent);
+        let near = [Some(entity), above].into_iter().flatten().filter_map(|at| names.get(at).ok());
+        let window = is_window(near.map(Name::as_str), base);
+        let handle = converted.of(&source.0, base, &mut weathered, scene.ground().origin(), &motion);
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert((
-                MeshMaterial3d(handle.clone()),
+                MeshMaterial3d(handle),
                 MeshTag::new(shell.tag(window)),
             ));
     }

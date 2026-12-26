@@ -191,22 +191,21 @@ pub(crate) fn stores(
     tier: u8,
     amount: u8,
 ) {
+    for at in crates_at(kind, tier, amount) {
+        block(parts, palette, Surface::Timber, at, CRATE);
+    }
+}
+
+/// How large a crate of goods is, and where they stand beside the door.
+pub(crate) const CRATE: Vec3 = Vec3::new(0.54, 0.42, 0.51);
+
+pub(crate) fn crates_at(kind: u8, tier: u8, amount: u8) -> impl Iterator<Item = Vec3> {
     let ((x, z), (nx, nz)) = game_core::doors::door_local(kind, tier);
-    for i in 0..amount {
+    (0..amount).map(move |i| {
         let offset = 0.64 + f32::from(i / 2) * 0.65;
         let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-        block(
-            parts,
-            palette,
-            Surface::Timber,
-            Vec3::new(
-                x + nx * 0.9 + nz * offset * side,
-                0.21,
-                z + nz * 0.9 - nx * offset * side,
-            ),
-            Vec3::new(0.54, 0.42, 0.51),
-        );
-    }
+        Vec3::new(x + nx * 0.9 + nz * offset * side, 0.21, z + nz * 0.9 - nx * offset * side)
+    })
 }
 
 fn block(

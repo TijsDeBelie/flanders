@@ -150,7 +150,7 @@ fn find_close(
     // (what fades in or out with its distance is not whole)
     parts: Query<
         (&ViewVisibility, &Mesh3d, &MeshMaterial3d<BuildingMaterial>, &GlobalTransform, &Aabb),
-        Without<VisibilityRange>,
+        (Without<VisibilityRange>, Without<crate::blocks::InBlock>),
     >,
     materials: Option<Res<Assets<BuildingMaterial>>>,
     mut close: ResMut<Close>,

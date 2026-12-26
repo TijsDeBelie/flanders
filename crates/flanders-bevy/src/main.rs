@@ -13,6 +13,7 @@ mod barriers;
 mod battle_controls;
 mod battle_view;
 mod birds;
+mod blocks;
 mod building_lod;
 mod building_pictures;
 mod building_surfaces;

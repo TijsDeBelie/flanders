@@ -1,7 +1,7 @@
 [
   {
     "version": "0.2.1",
-    "date": "2026-12-25",
+    "date": "2026-12-26",
     "title": "A world to share, in Dutch too",
     "added": [
       "A start screen with your saved villages, a new game, playing together, achievements and settings. Nothing is loaded behind it, so it is there at once.",
@@ -24,6 +24,7 @@
       "Nights are lighter, and lit windows and lanterns throw their light on the street.",
       "The game runs much smoother: about 60 pictures a second on Medium on a laptop, and far fewer stutters after the start.",
       "Walking through a village is smoother: what stands far off is drawn with less.",
+      "Villages in the distance and the royal city are drawn in a few large pieces, so many neighbours no longer slow the game down.",
       "The picture no longer stands still for up to a second each time a building is finished.",
       "People have gowns and tunics that hang from the waist and move with their legs. They walk with their feet on the ground, and hold their tools and weapons as they should.",
       "Deer and other animals go round walls, towers and houses instead of through them.",

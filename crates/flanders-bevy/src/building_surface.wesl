@@ -52,7 +52,10 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     );
     apply_decals(&pbr);
     // `BuildingShell::tag`: what sets this building apart from others with the same material.
-    let tag = get_tag(vertex.instance_index);
+    var tag = get_tag(vertex.instance_index);
+    // A block of houses in one mesh (blocks.rs): each corner has the tag of its own house.
+    @if(VERTEX_UVS_B)
+    tag = select(tag, 0x80000000u | u32(round(vertex.uv_b.x)), (tag & 0x40000000u) != 0u);
     let shell = tag >> 31u;
     let tint = (f32(tag & 3u) - 1.5) * 0.036;
     let stains = (f32((tag >> 2u) & 3u) + 1.0) * 0.027;
