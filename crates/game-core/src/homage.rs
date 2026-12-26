@@ -66,7 +66,7 @@ struct Fief {
     lord: i32,
 }
 
-#[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Homage {
     bonds: Vec<Bond>,
     sent: Vec<Letter>,

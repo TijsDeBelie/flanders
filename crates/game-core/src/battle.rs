@@ -162,7 +162,7 @@ impl World {
 /// in a cell and kept while the ground is unchanged (`stamp`: `ground_stamp` when it was filled). A height depends only on the ground and the corner, never on who
 /// asked first, so the lattice is not part of the game's state (a snapshot or a replay that starts with an empty one gets the same heights). It spares the
 /// terrain noise for every soldier every step: a battle walks over the same few thousand corners again and again.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct GroundLattice { stamp: u64, ok: bool, cells: std::collections::HashMap<(i32, i32), f32, CellHash>, edits: Vec<Building> }
 impl GroundLattice {
     const STEP: f32 = 1.0;

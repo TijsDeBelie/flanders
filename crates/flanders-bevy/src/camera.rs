@@ -628,11 +628,14 @@ pub(crate) fn sample_benchmark(
         let percentile =
             |p: f64| benchmark.samples[((benchmark.samples.len() - 1) as f64 * p).round() as usize];
         println!(
-            "frames={} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2}",
+            "frames={} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} max_ms={:.2} over_50ms={}",
             benchmark.frames,
             percentile(0.50),
             percentile(0.95),
-            percentile(0.99)
+            percentile(0.99),
+            // (one frame in a thousand is below the percentiles, but everybody sees the game stand still)
+            percentile(1.0),
+            benchmark.samples.iter().filter(|&&ms| ms > 50.0).count()
         );
         if let Some(path) = benchmark.capture.take() {
             commands.spawn(Screenshot::primary_window()).observe(

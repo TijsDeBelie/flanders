@@ -153,10 +153,10 @@ fn the_ai_mans_its_stone_walls_once_its_towers_are_full() {
     let p = put(&mut w, WALL, 2, hx + 20.0, hy);
     w.army[1] = 6;
     let mut ai = crate::ai::Ai::new(1337, 0, 0, 7);
-    ai.military(&mut w);
+    ai.man_posts(&mut w);
     assert_eq!(w.buildings[p].garrison, 1, "no tower to man: a crossbowman goes up on the wall");
     w.stock[IR as usize] = 2;
-    ai.military(&mut w);
+    ai.man_posts(&mut w);
     assert_eq!(w.buildings[p].garrison, 1, "but not with the last of the iron");
 }
 

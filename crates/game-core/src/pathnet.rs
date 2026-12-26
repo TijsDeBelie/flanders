@@ -9,7 +9,7 @@
 use super::*;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
-use std::rc::Rc;
+use std::sync::Arc;
 
 const RC: f32 = 1.0;
 /// What a road is worth next to open ground: walking a road costs this much of the distance.
@@ -23,11 +23,31 @@ pub fn tier_speed(level: u8) -> f32 { 1.0 + ROAD_TIER_SPEED * level.min(3) as f3
 const LINK_RANGE: f32 = 12.0;
 const MAX_CELLS: i32 = 100_000;
 
+/// A number for the grid the network lies on, another one for every other grid: heights kept for one are never read for another.
+fn grid_stamp(seed: u64, nx: i32, ny: i32, x0: f32, y0: f32) -> u64 {
+    [nx as u64, ny as u64, x0.to_bits() as u64, y0.to_bits() as u64].iter().fold(seed ^ 0xcbf2_9ce4_8422_2325, |h, v| {
+        let h = (h ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        h ^ h >> 32
+    })
+}
+
+#[cfg(test)]
+mod grid_tests {
+    /// Two sizes of a growing village once had the same number, and the heights of the smaller one were read for the larger: the game went down.
+    #[test]
+    fn every_grid_has_a_number_of_its_own() {
+        let mut seen = std::collections::HashSet::new();
+        for x in 1..=16 { for y in 1..=16 { for w in x + 1..=x + 20 { for h in y + 1..=y + 20 {
+            assert!(seen.insert(super::grid_stamp(1337, w * 16 + 1, h * 16 + 1, x as f32 * -16.0, y as f32 * -16.0)), "{w} x {h} at {x}, {y}");
+        } } } }
+    }
+}
+
 #[derive(Clone)]
 pub struct Net {
     x0: f32, y0: f32, nx: i32, ny: i32,
     ok: Vec<bool>,
-    obstacles: Rc<members::Obst>,
+    obstacles: Arc<members::Obst>,
     pub nodes: Vec<(f32, f32)>,
     /// The nodes of the doorstep ring round each building (indexed like the buildings; u32::MAX where a ring node would stand on ground that is not walkable). Empty for buildings without a ring.
     pub ring: Vec<Vec<u32>>,
@@ -103,7 +123,7 @@ pub fn field_distance(b: &Building, x: f32, y: f32) -> f32 {
 }
 
 impl Net {
-    fn empty(obstacles: Rc<members::Obst>) -> Net { Net { x0: 0.0, y0: 0.0, nx: 0, ny: 0, ok: vec![], obstacles, nodes: vec![], ring: vec![], adj: vec![], comp: vec![] } }
+    fn empty(obstacles: Arc<members::Obst>) -> Net { Net { x0: 0.0, y0: 0.0, nx: 0, ny: 0, ok: vec![], obstacles, nodes: vec![], ring: vec![], adj: vec![], comp: vec![] } }
 
     fn cell(&self, x: f32, y: f32) -> Option<usize> {
         let (i, j) = (((x - self.x0) / RC).floor() as i32, ((y - self.y0) / RC).floor() as i32);
@@ -216,16 +236,16 @@ impl World {
     }
 
     /// The path network (rebuilt only when the village changed).
-    pub(crate) fn net_base(&self) -> std::rc::Rc<Net> {
+    pub(crate) fn net_base(&self) -> Arc<Net> {
         let stamp = self.net_stamp();
         if let Some((s, n)) = &*self.net_base.borrow() { if *s == stamp { return n.clone(); } }
-        let n = std::rc::Rc::new(self.build_net());
+        let n = Arc::new(self.build_net());
         *self.net_base.borrow_mut() = Some((stamp, n.clone()));
         n
     }
 
     /// The path network that people and soldiers walk (the roads the player laid are edges of it: cheap to walk, see `build_net`).
-    pub(crate) fn net(&self) -> std::rc::Rc<Net> { self.net_base() }
+    pub(crate) fn net(&self) -> Arc<Net> { self.net_base() }
 
     pub(crate) fn build_net(&self) -> Net {
         let obstacles = self.obst();
@@ -245,25 +265,25 @@ impl World {
         let cxy = |i: i32, j: i32| (x0 + (i as f32 + 0.5) * RC, y0 + (j as f32 + 0.5) * RC);
         let cnt = (nx * ny) as usize;
         // the natural land under the box, which never changes (levelling, ditches, drawbridge banks and craters are added on top of it, cell by cell)
-        let gstamp = self.seed ^ (nx as u64) << 20 ^ (ny as u64) << 40 ^ (x0.to_bits() as u64) << 7 ^ (y0.to_bits() as u64).rotate_left(13);
+        let gstamp = grid_stamp(self.seed, nx, ny, x0, y0);
         let cached = self.ground_cache.borrow().as_ref().filter(|(g, _)| *g == gstamp).map(|(_, v)| v.clone());
-        let land: std::rc::Rc<Vec<f32>> = match cached {
+        let land: Arc<Vec<f32>> = match cached {
             Some(v) => v,
             None => {
                 let mut l = vec![0.0f32; cnt];
                 for j in 0..ny { for i in 0..nx { let (x, y) = cxy(i, j); l[(j * nx + i) as usize] = self.base(x, y); } }
-                let v = std::rc::Rc::new(l); *self.ground_cache.borrow_mut() = Some((gstamp, v.clone())); v
+                let v = Arc::new(l); *self.ground_cache.borrow_mut() = Some((gstamp, v.clone())); v
             }
         };
         // and the ground as it stands (levelling, ditches, drawbridge banks, craters on top of the land): it changes only when the ground does, not when a house goes up
         let hstamp = self.ground_stamp() ^ gstamp.rotate_left(29);
         let cached_h = self.height_cache.borrow().as_ref().filter(|(g, _)| *g == hstamp).map(|(_, v)| v.clone());
-        let h: std::rc::Rc<Vec<f32>> = match cached_h {
+        let h: Arc<Vec<f32>> = match cached_h {
             Some(v) => v,
             None => {
                 let mut h = vec![0.0f32; cnt];
                 for j in 0..ny { for i in 0..nx { let (x, y) = cxy(i, j); let k = (j * nx + i) as usize; h[k] = self.height_from(x, y, true, false, land[k]); } }
-                let v = std::rc::Rc::new(h); *self.height_cache.borrow_mut() = Some((hstamp, v.clone())); v
+                let v = Arc::new(h); *self.height_cache.borrow_mut() = Some((hstamp, v.clone())); v
             }
         };
         let mut blocked = vec![false; cnt]; let mut deck = vec![false; cnt];

@@ -8,11 +8,16 @@ use bevy::{
     input::mouse::MouseWheel,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-    ui::{FocusPolicy, UiTransform},
+    ui::FocusPolicy,
 };
 use game_core::World;
 
-use crate::{camera::Orbit, scene::WorldScene, session::Session};
+use crate::{
+    afloat::{Afloat, Turned},
+    camera::Orbit,
+    scene::WorldScene,
+    session::Session,
+};
 
 const SIZE: f32 = 38.0;
 const MARGIN: f32 = 36.0;
@@ -49,6 +54,7 @@ impl Tracking {
 }
 
 #[derive(Component)]
+#[require(Afloat)]
 struct Arrow(usize);
 
 fn layout(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
@@ -58,7 +64,7 @@ fn layout(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         Interaction::None,
         FocusPolicy::Block,
         GlobalZIndex(7),
-        UiTransform::default(),
+        Turned::default(),
         Node {
             position_type: PositionType::Absolute,
             width: Val::Px(SIZE),
@@ -172,9 +178,9 @@ fn point(
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     photo: Res<crate::photo::Photo>,
     time: Res<Time<Real>>,
-    arrow: Single<(&mut Arrow, &mut Node, &mut UiTransform, &mut ImageNode)>,
+    arrow: Single<(&mut Arrow, &mut Node, &mut Afloat, &mut Turned, &mut ImageNode)>,
 ) {
-    let (mut arrow, mut node, mut turn, mut image) = arrow.into_inner();
+    let (mut arrow, mut node, mut spot, mut turn, mut image) = arrow.into_inner();
     let size = window.size() / ui_scale.0;
     let ground = scene.ground();
     let place = session
@@ -202,9 +208,8 @@ fn point(
     };
     arrow.0 = place;
     let at = clear_of_the_panels(at, size, menu.shows_ledger());
-    node.left = Val::Px((at.x - SIZE * 0.5).round());
-    node.top = Val::Px((at.y - SIZE * 0.5).round());
-    turn.rotation = Rot2::radians(angle);
+    spot.set_if_neq(Afloat { at, anchor: Vec2::splat(0.5) });
+    turn.set_if_neq(Turned(Rot2::radians(angle)));
     let pulse = (time.elapsed_secs() * std::f32::consts::TAU / 1.2).cos() * 0.5 + 0.5;
     image.color = Color::WHITE.with_alpha(0.55 + 0.45 * pulse);
 }

@@ -160,6 +160,7 @@ A clock face on the front. +1 happiness (up to +10 from such pride).	Een wijzerp
 A cloth awning. Shade for the workers: this building works 10% faster.	Een doek als luifel. Schaduw voor de werkers: dit gebouw werkt 10% sneller.
 A coin when a villein dies	Een munt als er een horige sterft
 A coin when a villein's child is born	Een munt als er een kind van een horige geboren wordt
+A computer lord decides each turn what matters most: goods, defence, soldiers or attack. The neighbours page tells what they are busy with.	Een heer van de computer beslist elke beurt wat het belangrijkst is: goederen, verdediging, soldaten of aanval. De pagina van de buren vertelt waarmee hij bezig is.
 A computer lord is on the way: it takes some seconds to find a place. It lives in your game, and is away when you are.	Er is een computerheer onderweg: hij zoekt enkele seconden naar een plek. Hij leeft in jouw spel, en is weg als jij weg bent.
 A concentric castle with two wards, a moat, a drawbridge, and outlying farms and workshops.	Een kasteel met twee muurringen, een slotgracht en een ophaalbrug, met boerderijen en werkplaatsen eromheen.
 A covered walk round a small court. +1 happiness (up to +10 from such pride).	Een overdekte gang rond een kleine hof. +1 geluk (tot +10 door zulke trots).
@@ -306,6 +307,7 @@ Abandon (the garrison comes home)	Verlaten (de bezetting komt naar huis)
 Abandoned	Verlaten
 Abandoned mineshaft	Verlaten mijnschacht
 Abbey	Abdij
+Abbey lands	Abdijland
 About	Over
 About {} s left	Nog ongeveer {0} s
 Accept homage terms	De voorwaarden aanvaarden
@@ -452,6 +454,7 @@ Banners	Banieren
 Barn	Schuur
 Barracks	Kazerne
 Barred: nobody marches through, your own armies included.	Vergrendeld: niemand komt erdoor, ook je eigen legers niet.
+Bastion town	Bastionstad
 Battering rams deal more damage to buildings.	Stormrammen doen gebouwen meer schade.
 Battle	Gevecht
 Battle at the lair	Gevecht bij het hol
@@ -484,6 +487,7 @@ Bodies lie unburied and sickness spreads: {} dead have no grave.	Er liggen doden
 Boon-work	Herendienst
 Boon-work called	Herendienst afgeroepen
 Border	Rand
+Border keep	Grensburcht
 Border radius	Straal van je grens
 Born	Geboren
 Both villages must be your vassals and have an open dispute.	Beide dorpen moeten je leenman zijn en een open geschil hebben.
@@ -556,6 +560,7 @@ Built: {} × {}{}.	Gebouwd: {0} × {1}{2}.
 Burial Ground	Begraafplaats
 Burial plots	Graven
 Burn selected building	Gekozen gebouw aansteken
+Busy with	Bezig met
 Buy the licence ({} gold)	De vergunning kopen ({0} goud)
 Buy with 100 gold	Kopen voor 100 goud
 Buy with gold at a markup. Basic goods restock at the turn of every day (next in {} hours). Grander markets stock more basic goods.	Koop met goud, iets duurder. Gewone goederen komen elke dag opnieuw binnen (over {0} uur). Grotere markten hebben meer gewone goederen.
@@ -601,6 +606,7 @@ Carts take about {} to the king.	De karren doen er ongeveer {0} over naar de kon
 Carved and painted bargeboards and a sunburst on the gable end. +2 happiness (up to +10 from such pride).	Gesneden en beschilderde windveren en een zonnerad op de gevel. +2 geluk (tot +10 door zulke trots).
 Carved gable	Gesneden gevel
 Castle	Kasteel
+Castle town	Kasteelstad
 Catapults	Katapulten
 Catapults fire farther and recover faster between shots.	Katapulten schieten verder en zijn sneller weer geladen.
 Catapults need spearmen or swordsmen with them to cut a way through the forest.	Katapulten hebben speerdragers of zwaardvechters bij zich nodig om een weg door het bos te hakken.
@@ -646,6 +652,8 @@ Chronicle	Kroniek
 Church	Kerk
 Church tithe	Tiende voor de kerk
 Circle	Cirkel
+Citadel	Citadel
+City	Stad
 Civic	Gemeenschap
 Clamp Kiln	Veldoven
 Classic	Klassiek
@@ -704,6 +712,7 @@ Coming next	Hierna
 Commutation granted: the free tenants are paid higher wages	Afkoop toegestaan: de vrije pachters krijgen hoger loon
 Companies	Compagnieën
 Complete	Klaar
+Computer lords come in twenty kinds of city, from a few farms without walls to a castle with two rings of them. Some build faster, have thicker walls, more and better soldiers, full granaries or much gold.	Heren van de computer bouwen twintig soorten steden, van een paar hoeven zonder muren tot een kasteel met twee ringen. Sommigen bouwen sneller, of hebben dikkere muren, meer en betere soldaten, volle graanschuren of veel goud.
 Computer lords join a room when you invite them. They run a village like any other player.	Computerheren komen in een kamer als je ze uitnodigt. Ze besturen een dorp zoals elke andere speler.
 Computer villages lay in food for the winter, repair what a raid broke, and rebuild when they were nearly lost.	Computerdorpen leggen eten aan voor de winter, herstellen wat een overval kapot maakte, en bouwen weer op als ze bijna verloren waren.
 Connected fortifications	Aansluitende vestingwerken
@@ -746,6 +755,7 @@ Court jester	Hofnar
 Courthouse	Gerechtsgebouw
 Coverage	Bereik
 Coverage: {}{}.	Bereik: {0}{1}.
+Crescent	Halve maan
 Cross	Kruis
 Crossbow and gun batteries hit 25% harder and reach 10% farther.	Kruisboog- en kanonopstellingen raken 25% harder en reiken 10% verder.
 Crossbow battery	Kruisboogbatterij
@@ -754,6 +764,7 @@ Crossbowman	Kruisboogschutter
 Crossbowmen	Kruisboogschutters
 Crossbowmen shoot {}, through armour	Kruisboogschutters schieten tot {0}, dwars door harnassen
 Crossing by boat	Steekt over met een boot
+Crossroads	Kruispunt
 Crown	Kroon
 Cure plague	Pest genezen
 Curious	Nieuwsgierig
@@ -764,9 +775,14 @@ Cycles per day	Beurten per dag
 DEPOSIT · {}	ADER · {0}
 Dame Agnes	Vrouwe Agnes
 Dame Alys	Vrouwe Alys
+Dame Beatrix	Vrouwe Beatrix
+Dame Clemence	Vrouwe Clemence
+Dame Emma	Vrouwe Emma
 Dame Hawise	Vrouwe Hawise
 Dame Isolde	Vrouwe Isolde
 Dame Mabel	Vrouwe Mabel
+Dame Rosamund	Vrouwe Rosamund
+Dame Sibyl	Vrouwe Sibyl
 Data & updates	Gegevens
 Day 1 · Your people have arrived. Build houses and farms, and find stone, clay, iron and gold nearby.	Dag 1 · Je mensen zijn aangekomen. Bouw huizen en boerderijen, en zoek steen, klei, ijzer en goud in de buurt.
 Day {}	Dag {0}
@@ -891,6 +907,7 @@ Every bed in your village is taken. Pick House and give it a place: new villager
 Every building ({}), road, wall and field.	Elk gebouw ({0}), elke weg, muur en akker.
 Every building is at its highest tier.	Elk gebouw is op zijn hoogste niveau.
 Every cart is on the road: wait for one to come back, or upgrade the embassy.	Alle karren zijn onderweg: wacht tot er een terug is, of verbeter de ambassade.
+Every five to ten days another computer lord settles in the land, up to eight. Who comes later has a village already.	Om de vijf tot tien dagen vestigt zich nog een heer van de computer in het land, tot er acht zijn. Wie later komt, heeft al een dorp.
 Every job is filled.	Alle banen zijn bezet.
 Every kind of villager and soldier in a row before the hall, to compare their looks.	Elke soort dorpeling en soldaat in een rij voor de dorpshal, om ze te vergelijken.
 Every kind of villager and soldier in rows where you look, and everything they do, to compare them.	Elke soort dorpeling en soldaat in rijen waar je kijkt, en alles wat ze doen, om ze te vergelijken.
@@ -920,6 +937,7 @@ Falling back	Trekt zich terug
 Fallow	Braak
 Famine! A villager starves.	Hongersnood! Een dorpeling sterft van de honger.
 Farm	Boerderij
+Farm animals stay where they are when something is built, instead of jumping to another spot.	Boerderijdieren blijven staan waar ze staan wanneer er iets wordt gebouwd, in plaats van naar een andere plek te springen.
 Farming charter	Boerencharter
 Farms and workshops +{}%, rent {}% of the usual{}.	Boerderijen en werkplaatsen +{0}%, pacht {1}% van het gewone{2}.
 Farms make {}% grain ({}% with haystacks).	Boerderijen maken {0}% graan ({1}% met hooibergen).
@@ -1068,6 +1086,7 @@ From Hut to Castle	Van hut tot kasteel
 From summer	Vanaf de zomer
 From {} on.	Vanaf {0}.
 Fuel for every furnace and kiln.	Brandstof voor elke smeltoven en steenoven.
+Full granaries: bread for every winter.	Volle graanschuren: brood voor elke winter.
 Full map	Hele kaart
 Full screen	Volledig scherm
 Full stop (.)	Punt (.)
@@ -1116,7 +1135,10 @@ Gold Mine	Goudmijn
 Gold ore	Gouderts
 Gold vein	Goudader
 Golden stacks beside the field. Winter harvest drops to 85% instead of 55%.	Gouden hopen naast het veld. De winteroogst zakt naar 85% in plaats van 55%.
+Good builders: everything goes up in half the time.	Goede bouwers: alles staat er in de helft van de tijd.
 Good company	Goed gezelschap
+Good drill-masters: more soldiers, many of them veterans.	Goede drilmeesters: meer soldaten, waarvan velen veteraan.
+Good masons: thicker walls, and engines on the towers.	Goede metselaars: dikkere muren, en geschut op de torens.
 Good morning to you.	Goedemorgen.
 Good neighbours	Goede buren
 Good weather for the ducks, if no one else.	Goed weer voor de eenden, als het al voor iemand is.
@@ -1166,6 +1188,7 @@ Great Sawmill	Grote zagerij
 Great Smokery	Groot rookhuis
 Great Warehouse	Groot pakhuis
 Green	Plantsoen
+Grid town	Rasterstad
 Grievances	Klachten
 Ground	Grond
 Ground here {}	Grond hier {0}
@@ -1173,6 +1196,7 @@ Ground here {}, patch to {}	Grond hier {0}, stuk naar {1}
 Ground is too steep	De grond is te steil
 Grows grain to feed the village. Needs flat ground.	Verbouwt graan om het dorp te voeden. Heeft vlakke grond nodig.
 Guard hut	Wachthut
+Guarded	Bewaakt
 Guards	Bewaakt
 Guide for new players	Gids voor nieuwe spelers
 Guild Hall	Gildehuis
@@ -1186,6 +1210,7 @@ Hand every building back to automatic staffing	Laat het dorp weer elk gebouw zel
 Happiness	Geluk
 Happiness\nGardens, parks, chapels, markets and courts lift it; hunger, plague and overcrowding lower it. Happy villages grow faster and pay more tax.	Geluk\nTuinen, parken, kapellen, markten en gerechten verhogen het; honger, pest en te kleine huizen verlagen het. Gelukkige dorpen groeien sneller en betalen meer belasting.
 Harbour	Haven
+Hardly any	Bijna geen
 Have 100 villagers.	Heb 100 dorpelingen.
 Have 20 different kinds of building.	Heb 20 verschillende soorten gebouwen.
 Have 20 soldiers at home.	Heb 20 soldaten thuis.
@@ -1356,9 +1381,13 @@ Knight's fee	Riddersleen
 Knights	Ridders
 Knights (F5)	Ridders (F5)
 Knights move faster in battle and deliver a stronger charge.	Ridders zijn sneller in de strijd en hun stormloop is sterker.
+Lady Avice	Vrouwe Avice
 Lady Cecily	Vrouwe Cecily
 Lady Eleanor	Vrouwe Eleanor
+Lady Heloise	Vrouwe Heloise
+Lady Isolde	Vrouwe Isolde
 Lady Joan	Vrouwe Joan
+Lady Matilda	Vrouwe Matilda
 Lady Maud	Vrouwe Maud
 Lady Ysolde	Vrouwe Ysolde
 Lair	Hol
@@ -1426,11 +1455,16 @@ Looking for your friends	Je vrienden zoeken
 Looks for a newer signed release of the native game.	Zoekt naar een nieuwere, ondertekende versie van het spel.
 Looted	Leeggehaald
 Lord	Heer
+Lord Arnulf	Heer Arnulf
 Lord Baldric	Heer Baldric
+Lord Boudewijn	Heer Boudewijn
 Lord Edmund	Heer Edmund
+Lord Eustace	Heer Eustace
 Lord Godfrey	Heer Godfrey
+Lord Godric	Heer Godric
 Lord Reynald	Heer Reynald
 Lord Roland	Heer Roland
+Lord Thibault	Heer Thibault
 Lord Wymund	Heer Wymund
 Lord of the manor	Heer van het landgoed
 Low	Laag
@@ -1480,6 +1514,7 @@ Market Square	Marktplein
 Market Stalls	Marktkramen
 Market charter	Marktcharter
 Market cross	Marktkruis
+Market town	Marktstad
 Marriage	Huwelijk
 Married into your house	Getrouwd in jouw huis
 Marry into their house: it needs good relations, and binds when the wedding party arrives	Trouw in hun huis: dat vraagt een goede band, en het bindt zodra de bruidsstoet aankomt
@@ -1724,6 +1759,7 @@ One of your fields is wearing out, and its harvest shrinks. Click the farm and s
 One person is left	Er is nog één mens over
 Online without a relay: only players on this network can join.	Online zonder tussenstation: alleen spelers op dit netwerk kunnen komen.
 Online: friends can join from anywhere.	Online: vrienden kunnen van overal komen.
+Only one lord at a time marches on you, and then you have some days of quiet.	Er trekt maar één heer tegelijk tegen je op, en daarna heb je enkele dagen rust.
 Only your own land can be painted: keep the whole stroke inside the border.	Je kunt alleen je eigen land schilderen: houd de hele streek binnen de grens.
 Only your own saved village can be started again.	Alleen je eigen bewaarde dorp kan opnieuw beginnen.
 Only {} people are left	Er zijn nog maar {0} mensen over
@@ -1782,6 +1818,7 @@ Page Up and Page Down change it, Home is Auto	Page Up en Page Down veranderen he
 Page {} of {}	Bladzijde {0} van {1}
 Paint Ground	Grond schilderen
 Paints the ground with a brush or by dragging out an area: lush grass, dry meadow, packed earth, gravel, sand, a flower meadow, forest floor or mud. Wipe brings back the natural ground. It only changes the look.	Schildert de grond met een kwast of door een gebied te slepen: mals gras, droge weide, aangestampte aarde, grind, zand, een bloemenweide, bosgrond of modder. Vegen brengt de gewone grond terug. Het verandert alleen het uitzicht.
+Palisade fort	Palissadefort
 Pan back	Achteruit
 Pan forward	Vooruit
 Pan left	Naar links
@@ -1919,7 +1956,7 @@ Raids on a village that was brought low are smaller, and part of a beaten militi
 Raids, events and other	Plundertochten, voorvallen en de rest
 Raise	Verhoog
 Raise Ground	Grond ophogen
-Raise a village out of the fields, and a castle to keep it. Two villages near you are run by the computer: they trade with you, and they raid you. The villages you already have are kept.	Laat een dorp uit de velden groeien, met een kasteel om het te behouden. Twee dorpen bij jou in de buurt worden door de computer bestuurd: ze handelen met je, en ze plunderen je. De dorpen die je al hebt blijven bewaard.
+Raise a village out of the fields, and a castle to keep it. Two villages near you are run by the computer: they trade with you, and they raid you. Every five to ten days another lord joins them. The villages you already have are kept.	Laat een dorp uit de velden groeien, met een kasteel om het te behouden. Twee dorpen bij jou in de buurt worden door de computer bestuurd: ze handelen met je, en ze plunderen je. Om de vijf tot tien dagen komt er een heer bij. De dorpen die je al hebt blijven bewaard.
 Raise a watchtower and a well	Bouw een wachttoren en een put
 Raise the drawbridge	De ophaalbrug ophalen
 Raise the pieces you touch to stone	Trek de stukken die je aanraakt op in steen
@@ -2004,6 +2041,7 @@ Retreat	Aftocht
 Returning home	Keert terug naar huis
 Returns {} to your stock.	Geeft {0} terug aan je voorraad.
 Reward	Beloning
+Rich merchants: much gold to take, or to be bought off with.	Rijke kooplieden: veel goud om te roven, of om aanvallers mee af te kopen.
 Ride along   ·   Shift+F first person   ·   F exit	Meerijden   ·   Shift+F door hun ogen   ·   F stoppen
 Riders	Ruiters
 Riders, foot and engines each march at their own pace	Ruiters, voetvolk en tuigen trekken elk op hun eigen tempo
@@ -2012,9 +2050,11 @@ Right drag	Rechts slepen
 Right-click to march	Klik rechts om op te trekken
 Right-click: march · right-drag: form a line	Rechts klikken: optrekken · rechts slepen: een linie vormen
 Right. You were warned.	Goed. Je was gewaarschuwd.
+Ring town	Ringstad
 Rise to a higher title to grant another charter.	Verwerf een hogere titel om nog een charter te verlenen.
 River	Rivier
 Rivers and lakes on High have water again near the camera, and Ultra shows the village instead of a white picture.	Rivieren en meren hebben op Hoog weer water dicht bij de camera, en Ultra toont het dorp in plaats van een wit beeld.
+Riverside street	Oeverdorp
 Road	Weg
 Road action unavailable	Dat kan niet met deze weg
 Road laid. It does not reach the castle yet: workplaces on it still work at half pace.	Weg aangelegd. Hij komt nog niet tot bij het kasteel: werkplaatsen eraan werken nog op halve kracht.
@@ -2080,6 +2120,7 @@ Sawmill	Zagerij
 Sawn timber for better buildings.	Gezaagd hout voor betere gebouwen.
 Saws logs into planks.	Zaagt stammen tot planken.
 Scarecrow	Vogelverschrikker
+Scattered farms	Verspreide hoeven
 Scholars and scribes: every study of the village is made here, the armoury's and the library's own. A better library opens deeper studies (crop rotation, masonry, longbows, ballistics...).	Geleerden en schrijvers: elke studie van het dorp wordt hier gedaan, die van de wapenkamer en die van de bibliotheek zelf. Een betere bibliotheek opent diepere studies (vruchtwisseling, metselwerk, langbogen, ballistiek ...).
 Scouts spotted raiders. Review your defences.	Verkenners zagen plunderaars. Kijk je verdediging na.
 Screen rate	Schermritme
@@ -2162,9 +2203,14 @@ Siege engines need infantry to clear a way.	Belegeringstuigen hebben voetvolk no
 Silence the game while its window is not in front.	Maakt het spel stil als het venster niet vooraan staat.
 Sir Aldric	Ridder Aldric
 Sir Baldwin	Ridder Baldwin
+Sir Gervase	Ridder Gervase
 Sir Hubert	Ridder Hubert
 Sir Hugh	Ridder Hugh
+Sir Lambert	Ridder Lambert
 Sir Osmund	Ridder Osmund
+Sir Roland	Ridder Roland
+Sir Tancred	Ridder Tancred
+Sir Walter	Ridder Walter
 Size	Grootte
 Skip guide	Gids overslaan
 Slate blue	Leiblauw
@@ -2173,6 +2219,7 @@ Small Farm	Kleine boerderij
 Small raid	Kleine plundertocht
 Smelted ingots, forged into tools.	Gesmolten staven, gesmeed tot gereedschap.
 Smelter	Smelterij
+Smiths' town	Smedenstad
 Smithy	Smidse
 Smoked fish	Gerookte vis
 Smoked in a smokehouse. Cooked food fills half as much again as raw.	Gerookt in een rokerij. Bereid eten vult de helft meer dan rauw.
@@ -2214,6 +2261,7 @@ Spearmen deal more damage to mounted enemies.	Speerdragers doen ruiters meer sch
 Speed of your parties	Snelheid van je gezelschappen
 Spiked Logs	Puntige palen
 Spikes	Pinnen
+Spiral	Spiraal
 Spire	Spits
 Split by pace	Splitsen naar snelheid
 Split by pace (T)	Splitsen naar snelheid (T)
@@ -2290,6 +2338,7 @@ Strength {}{}	Sterkte {0}{1}
 Strikes coin from gold ore: three coins for every ore.	Slaat munten uit gouderts: drie munten per stuk erts.
 Striped canopies	Gestreepte luifels
 Stripes	Strepen
+Stronghold	Vesting
 Studied	Bestudeerd
 Study	Bestuderen
 Study complete	Studie voltooid
@@ -2457,6 +2506,7 @@ The first huts	De eerste hutten
 The food reserve is empty.	De voedselvoorraad is leeg.
 The forester plants round the hut again	De boswachter plant weer rond de hut
 The forester will plant there.	De boswachter gaat daar planten.
+The game could close by itself when a road or an army looked for a way. That no longer happens.	Het spel kon vanzelf afsluiten wanneer een weg of een leger een route zocht. Dat gebeurt niet meer.
 The game could not find its replay directory.	Het spel kon de map met opnames niet vinden.
 The game could not find its save directory.	Het spel kon de map met bewaarde dorpen niet vinden.
 The game in Dutch: Settings, Display, Language.	Het spel in het Nederlands: Instellingen, Beeld, Taal.
@@ -2528,6 +2578,7 @@ The others left. People go when there are more of them than beds.	De anderen zij
 The pay chest is empty: a soldier deserts.	De soldijkist is leeg: er deserteert een soldaat.
 The pay chest is empty: {} soldiers desert.	De soldijkist is leeg: er deserteren {0} soldaten.
 The peace orders could not be sent. Check for an order already on its way.	Het bevel tot vrede kon niet gestuurd worden. Kijk of er al een bevel onderweg is.
+The picture no longer stands still for up to a second each time a building is finished.	Het beeld staat niet langer tot een seconde stil telkens als een gebouw klaar is.
 The pier turns toward open water by itself · click to build · Esc cancels	De steiger draait vanzelf naar open water · klik om te bouwen · Esc annuleert
 The plague has passed.	De pest is voorbij.
 The plague has thinned the village and labour is scarce. The villeins ask for their services to be commuted to rent, the free tenants for higher wages.	De pest heeft het dorp uitgedund en er zijn te weinig handen. De horigen vragen of ze hun diensten mogen afkopen met pacht, de vrije pachters vragen meer loon.
@@ -2658,6 +2709,7 @@ There is no title above Duke but the crown itself.	Boven Hertog is er geen titel
 There is no way through to there.	Daar is geen doorgang.
 There is not enough gold in the treasury	Er zit te weinig goud in de schatkist
 There is one in the forest. It has asked not to be found.	Er zit er een in het bos. Hij vroeg om niet gevonden te worden.
+These villages are run by the computer: {}. They grow, trade and raid like real players, and now and then another lord settles in the land.	Deze dorpen worden door de computer bestuurd: {0}. Ze groeien, handelen en plunderen als echte spelers, en af en toe vestigt zich nog een heer in het land.
 They do not like you enough for a trade pact yet. Send an envoy.	Ze mogen je nog niet genoeg voor een handelspact. Stuur een gezant.
 They do not like you enough yet. Send envoys first.	Ze mogen je nog niet genoeg. Stuur eerst gezanten.
 They have no opinion of you yet.	Ze hebben nog geen mening over je.
@@ -2774,8 +2826,8 @@ Turns raw fish from the Fishing Hut into smoked fish using wood.	Maakt met hout 
 Turrets	Torentjes
 Tutorial	Uitleg
 Twenty souls	Twintig zielen
+Twin hamlets	Tweelinggehucht
 Two points of the road are too far apart	Twee punten van de weg liggen te ver uit elkaar
-Two villages near you are run by the computer: {}. They grow, trade and raid like real players.	Twee dorpen bij jou in de buurt worden door de computer bestuurd: {0}. Ze groeien, handelen en plunderen als echte spelers.
 Type to search: homage, scutage, crenellate…	Typ om te zoeken: homage, scutage, crenellate…
 USES PER DAY	VERBRUIKT PER DAG
 Unavailable	Niet beschikbaar
@@ -2829,6 +2881,7 @@ Very fast, four times the speed	Heel snel, vier keer het tempo
 Victory! Your army returns from {} with {} gold and other spoils.	Overwinning! Je leger keert terug van {0} met {1} goud en andere buit.
 Village	Dorp
 Village 	Dorp 
+Village green	Brinkdorp
 Village of	Dorp van
 Village resident	Dorpeling
 Village {}	Dorp {0}
@@ -2860,6 +2913,7 @@ Walking through a village is smoother: what stands far off is drawn with less.	D
 Wall	Muur
 Wall designer	Muurontwerper
 Walled Garden	Ommuurde tuin
+Walled square	Ommuurd vierkant
 War	Oorlog
 War is declared: treaties and marriage with them are ended.	De oorlog is verklaard: verdragen en huwelijk met hen zijn voorbij.
 War took the most. A watchtower sees raiders coming, and archers in towers keep them off.	Oorlog eiste de meeste levens. Een wachttoren ziet plunderaars komen, en boogschutters in torens houden hen tegen.
@@ -2946,9 +3000,12 @@ Woodcutter's Hut	Houthakkershut
 Wooden Gate	Houten poort
 Wooden Lookout	Houten uitkijk
 Wooden galleries on the battlements. They pour boiling oil on ladders.	Houten galerijen op de kantelen. Ze gieten kokende olie op ladders.
+Woodland clearing	Open plek in het bos
 Woodshed	Houtschuur
 Woodwarden's Hall	Zaal van de houtvester
 Woof? No. Forget that.	Woef? Nee. Vergeet het.
+Word comes of {}, who rules {} {} of you.	Er wordt gesproken over {0}, die ten {2} van jou regeert over {1}.
+Word comes of {}, who rules {} {} of you. The ruins of {}'s village are left to the grass.	Er wordt gesproken over {0}, die ten {2} van jou regeert over {1}. De ruïnes van het dorp van {3} blijven achter in het gras.
 Work done per worker	Werk per arbeider
 Work overview	Werkoverzicht
 Work pace {}% ({}). Included below.	Werktempo {0}% ({1}). Hieronder meegerekend.
@@ -3134,14 +3191,19 @@ a chapel	een kapel
 a county	een graafschap
 a day	een dag
 a duchy	een hertogdom
+a fortified town	een versterkte stad
 a market	een markt
 a minute	een minuut
 a new focus	iets nieuws
 a pact	een verdrag
 a piece is gone	er is een stuk verdwenen
 a second food besides grain (bread, fish or meat)	een tweede soort voedsel naast graan (brood, vis of vlees)
+a stronghold	een vesting
 a tenth of the villeins freed	een tiende van de horigen vrijgelaten
+a town with a guard	een stad met een wacht
 a trade pact	een handelspact
+a village	een dorp
+a village without walls	een dorp zonder muren
 a wall is never lowered	een muur wordt nooit verlaagd
 a well	een put
 a {}	een {0}
@@ -3653,6 +3715,7 @@ your vassal	je leenman
 {} fleeing	{0} op de vlucht
 {} for {} more day{}: {}.	{0} nog {1} {2?dag|dagen}: {3}.
 {} found no way here. {}	{0} vond hier geen weg. {1}
+{} founds a new village {} of you.	{0} sticht een nieuw dorp ten {1} van jou.
 {} founds a new village {} of you. The ruins of {}'s village are left to the grass.	{0} sticht een nieuw dorp ten {1} van jou. De ruïnes van het dorp van {2} blijven achter in het gras.
 {} fps	{0} fps
 {} fps · {} ms	{0} fps · {1} ms

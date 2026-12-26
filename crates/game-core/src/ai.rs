@@ -6,106 +6,20 @@
 //! its own seeded stream, the village's real numbers and the few numbers the page tells it about its target.
 use crate::catalog::*;
 use crate::march::{S_ARRIVED, S_BLOCKED, S_IDLE};
-use crate::{battle, terrain, wilds, realm};
+use crate::cities::{city, plots, polar, walls, City, Gift, Grade, Plot};
+pub use crate::cities::LAYOUTS;
+use crate::{battle, tactics, terrain, wilds, realm};
 use crate::military::*;
 use crate::{Rng, World, DAY, JK_ENVOY, TREATY_TRADE, TREATY_PEACE, TREATY_ALLIANCE, CH_TRIBUTE, CH_SUMMONS, CH_AID, CH_PROGRESS, CH_COMMUTATION, CH_REVOLT};
 use wasm_bindgen::prelude::*;
 
+pub(crate) mod focus;
+pub use focus::{Focus, FOCUSES};
+
 /// How often (ticks) the AI looks at its village.
 const PLAN_EVERY: u64 = 10;
-/// Number of demo layouts.
-pub const LAYOUTS: u32 = 10;
 /// Request kinds handed back to the page by `Ai::step`: [REQ_RAID, spearmen, archers, swordsmen, knights, catapults, rams].
 pub const REQ_RAID: i32 = 1;
-
-#[derive(Clone, Copy)]
-struct Plot { kind: u8, dx: i32, dy: i32 }
-
-fn polar(r: f32, deg: f32) -> (i32, i32) { let a = deg.to_radians(); ((a.cos() * r).round() as i32, (a.sin() * r).round() as i32) }
-
-/// The names of the demo layouts.
-pub const LAYOUT_NAMES: [&str; LAYOUTS as usize] = ["Ring town", "Grid town", "Crossroads", "Crescent", "Riverside street", "Citadel", "Farmstead", "Walled square", "Spiral", "Twin hamlets"];
-
-/// The wish list of a layout: where it would like each building, nearest the hall first within a kind. Buildings that need a deposit or forest are not listed (they are found by scanning).
-fn plots(layout: u32) -> Vec<Plot> {
-    let mut v: Vec<Plot> = Vec::new();
-    let mut add = |kind: u8, (dx, dy): (i32, i32)| v.push(Plot { kind, dx, dy });
-    let ring = |r: f32, n: u32, phase: f32| -> Vec<(i32, i32)> { (0..n).map(|k| polar(r, phase + 360.0 * k as f32 / n as f32)).collect() };
-    match layout % LAYOUTS {
-        0 => { // ring town
-            for p in ring(17.0, 7, 10.0) { add(HOUSE, p); } for p in ring(27.0, 11, 25.0) { add(HOUSE, p); } for p in ring(37.0, 13, 5.0) { add(HOUSE, p); }
-            for p in ring(52.0, 7, 20.0) { add(FARM, p); } for p in ring(66.0, 9, 5.0) { add(FARM, p); }
-            for p in ring(44.0, 5, 40.0) { add(TOWER, p); }
-            add(WELL, (0, 11)); add(MARKET, (-12, 0)); add(CHAPEL, (12, 0)); add(BARRACKS, (0, -15)); add(STOREHOUSE, (0, 14)); add(SAWMILL_KIND, (-12, -13)); add(BLACKSMITH_KIND, (12, -13));
-        }
-        1 => { // grid town
-            for r in 0..5 { for c in 0..5 { if (r, c) != (0, 0) { add(HOUSE, (-24 + c * 11, 12 + r * 10)); } } }
-            for c in 0..4 { add(FARM, (-36 + c * 24, 66)); add(FARM, (-36 + c * 24, -34)); }
-            for c in 0..3 { add(FARM, (56, -20 + c * 24)); }
-            for p in [(-34, 8), (34, 8), (-34, 70), (34, 70)] { add(TOWER, p); }
-            add(WELL, (0, 10)); add(MARKET, (-18, -12)); add(CHAPEL, (18, -12)); add(BARRACKS, (36, -8)); add(STOREHOUSE, (0, -14)); add(SAWMILL_KIND, (-36, -8)); add(BLACKSMITH_KIND, (-36, -22));
-        }
-        2 => { // crossroads
-            for k in 1..=5 { let d = 10 + k * 8; for p in [(d, 9), (d, -9), (-d, 9), (-d, -9), (9, d), (-9, d), (9, -d), (-9, -d)] { add(HOUSE, p); } }
-            for p in [(62, 30), (62, -30), (-62, 30), (-62, -30), (30, 62), (-30, 62), (30, -62), (-30, -62), (74, 0), (-74, 0)] { add(FARM, p); }
-            for p in [(48, 48), (-48, 48), (48, -48), (-48, -48)] { add(TOWER, p); }
-            add(WELL, (0, 0)); add(MARKET, (14, 14)); add(CHAPEL, (-14, 14)); add(BARRACKS, (14, -14)); add(STOREHOUSE, (-14, -14)); add(SAWMILL_KIND, (24, 24)); add(BLACKSMITH_KIND, (-24, 24));
-        }
-        3 => { // crescent
-            for p in (0..9).map(|k| polar(18.0, 200.0 + k as f32 * 17.0)) { add(HOUSE, p); } for p in (0..12).map(|k| polar(28.0, 195.0 + k as f32 * 13.0)) { add(HOUSE, p); }
-            for p in (0..14).map(|k| polar(38.0, 190.0 + k as f32 * 11.5)) { add(HOUSE, p); }
-            for p in (0..8).map(|k| polar(54.0, 10.0 + k as f32 * 20.0)) { add(FARM, p); } for p in (0..6).map(|k| polar(70.0, 20.0 + k as f32 * 25.0)) { add(FARM, p); }
-            for p in (0..5).map(|k| polar(48.0, 200.0 + k as f32 * 35.0)) { add(TOWER, p); }
-            add(WELL, (0, -10)); add(MARKET, (6, 12)); add(CHAPEL, (-6, 14)); add(BARRACKS, (18, 0)); add(STOREHOUSE, (14, 10)); add(SAWMILL_KIND, (22, -12)); add(BLACKSMITH_KIND, (24, 8));
-        }
-        4 => { // riverside street: a long east-west street
-            for k in 0..9 { let x = -44 + k * 11; add(HOUSE, (x, 11)); add(HOUSE, (x, -11)); }
-            for k in 0..6 { let x = -40 + k * 16; add(HOUSE, (x, 24)); }
-            for k in 0..7 { let x = -48 + k * 16; add(FARM, (x, 40)); } for k in 0..6 { let x = -40 + k * 16; add(FARM, (x, -36)); }
-            for p in [(-56, 0), (56, 0), (-30, 30), (30, 30)] { add(TOWER, p); }
-            add(WELL, (0, 0)); add(MARKET, (-12, 0)); add(CHAPEL, (12, 0)); add(BARRACKS, (0, -22)); add(STOREHOUSE, (0, 22)); add(SAWMILL_KIND, (-22, -22)); add(BLACKSMITH_KIND, (22, -22));
-        }
-        5 => { // citadel: dense inside a wall ring
-            for p in ring(15.0, 6, 0.0) { add(HOUSE, p); } for p in ring(23.0, 9, 15.0) { add(HOUSE, p); } for p in ring(31.0, 12, 0.0) { add(HOUSE, p); }
-            for p in ring(40.0, 8, 22.0) { add(TOWER, p); }
-            for p in ring(45.0, 32, 0.0) { add(WALL, p); }
-            for p in ring(62.0, 8, 10.0) { add(FARM, p); } for p in ring(78.0, 8, 28.0) { add(FARM, p); }
-            add(WELL, (0, 10)); add(MARKET, (-9, -8)); add(CHAPEL, (9, -8)); add(BARRACKS, (0, -18)); add(STOREHOUSE, (-18, 0)); add(SAWMILL_KIND, (18, 0)); add(BLACKSMITH_KIND, (0, 18));
-        }
-        6 => { // farmstead: farm-heavy
-            for p in ring(17.0, 6, 30.0) { add(HOUSE, p); } for p in ring(26.0, 9, 0.0) { add(HOUSE, p); }
-            for p in ring(40.0, 6, 0.0) { add(FARM, p); } for p in ring(56.0, 9, 20.0) { add(FARM, p); } for p in ring(72.0, 11, 0.0) { add(FARM, p); } for p in ring(86.0, 12, 15.0) { add(FARM, p); }
-            for p in ring(33.0, 4, 45.0) { add(TOWER, p); }
-            add(WELL, (0, 10)); add(MARKET, (-12, 0)); add(CHAPEL, (12, 0)); add(BARRACKS, (0, -15)); add(STOREHOUSE, (0, 14)); add(SAWMILL_KIND, (-12, -13)); add(BLACKSMITH_KIND, (12, -13));
-        }
-        7 => { // walled square
-            for r in 0..4 { for c in 0..5 { add(HOUSE, (-24 + c * 12, 12 + r * 10)); } } for c in 0..5 { add(HOUSE, (-24 + c * 12, -14)); }
-            for k in 0..15 { let t = -40 + k * 5; add(WALL, (t, -40)); add(WALL, (t, 50)); } for k in 1..14 { let t = -40 + k * 7; add(WALL, (-40, t)); add(WALL, (40, t)); }
-            for p in [(-38, -38), (38, -38), (-38, 48), (38, 48)] { add(TOWER, p); }
-            for c in 0..5 { add(FARM, (-48 + c * 24, 72)); add(FARM, (-48 + c * 24, -64)); }
-            add(WELL, (0, 4)); add(MARKET, (-26, -2)); add(CHAPEL, (26, -2)); add(BARRACKS, (0, -26)); add(STOREHOUSE, (-26, -26)); add(SAWMILL_KIND, (26, -26)); add(BLACKSMITH_KIND, (30, 12));
-        }
-        8 => { // spiral
-            for k in 0..34 { let a = 25.0 + k as f32 * 31.0; let r = 14.0 + k as f32 * 1.35; add(HOUSE, polar(r, a)); }
-            for k in 0..12 { let a = 300.0 + k as f32 * 29.0; add(FARM, polar(60.0 + (k % 3) as f32 * 14.0, a)); }
-            for p in ring(45.0, 4, 70.0) { add(TOWER, p); }
-            add(WELL, (0, 9)); add(MARKET, (-11, 0)); add(CHAPEL, (11, 0)); add(BARRACKS, (0, -14)); add(STOREHOUSE, (-11, -11)); add(SAWMILL_KIND, (11, -11)); add(BLACKSMITH_KIND, (-11, 12));
-        }
-        _ => { // twin hamlets
-            for h in [-32, 32] { for r in 0..3 { for c in 0..3 { add(HOUSE, (h - 10 + c * 10, -10 + r * 10)); } } }
-            for k in 0..6 { add(FARM, (-60 + k * 24, 36)); add(FARM, (-60 + k * 24, -40)); }
-            for p in [(-32, -26), (32, -26), (-32, 28), (32, 28)] { add(TOWER, p); }
-            add(WELL, (0, 0)); add(MARKET, (0, 14)); add(CHAPEL, (0, -14)); add(BARRACKS, (-32, 20)); add(STOREHOUSE, (32, 20)); add(SAWMILL_KIND, (-48, 0)); add(BLACKSMITH_KIND, (48, 0));
-        }
-    }
-    // nearest first within a kind (walls keep their ring order so a wall grows round the village, not outwards)
-    let mut idx: Vec<usize> = (0..v.len()).collect();
-    idx.sort_by(|&a, &b| {
-        let (pa, pb) = (&v[a], &v[b]);
-        pa.kind.cmp(&pb.kind).then_with(|| if pa.kind == WALL { a.cmp(&b) } else { ((pa.dx * pa.dx + pa.dy * pa.dy)).cmp(&(pb.dx * pb.dx + pb.dy * pb.dy)).then(a.cmp(&b)) })
-    });
-    idx.into_iter().map(|i| v[i]).collect()
-}
 
 const WOODCUTTER_K: u8 = 4;
 const SAWMILL_KIND: u8 = 5;
@@ -148,6 +62,14 @@ pub struct Ai {
     next_wild: u64,
     next_road: u64,
     roads_tried: Vec<u32>,
+    /// What it chose to do with its turns (written after the rest: games saved before this had none).
+    #[serde(skip)] mind: focus::Mind,
+}
+
+/// Whether a building of this kind would stand where the wall is to come.
+pub(crate) fn in_the_line(line: &[Plot], kind: u8, dx: i32, dy: i32) -> bool {
+    let room = crate::footprint(kind, 0) + if kind == FARM { 1.6 } else { 3.0 };
+    line.iter().any(|p| ((p.dx - dx) as f32).hypot((p.dy - dy) as f32) < room)
 }
 
 impl Army { fn idle(&self) -> bool { matches!(self, Army::Idle) } }
@@ -166,12 +88,13 @@ impl Ai {
         let mut rng = Rng(seed ^ 0xA1_5EED_0F_C0DE ^ ((index as u64 + 1) << 40) ^ ((layout as u64) << 20));
         for _ in 0..4 { rng.next(); }
         let aggr = rng.range(3);
+        let aggr = match city(layout).grade { Grade::Open => aggr.min(1), Grade::Watched => aggr, _ => aggr.max(1) };   // (who cannot defend himself does not pick fights)
         let used = vec![0; plots(layout).len()];
-        Ai { rng, layout: layout % LAYOUTS, tag, aggr, used, next_build: 40, next_train: 0, next_up: 0, next_research: 0, next_envoy: 2 * DAY, next_offer: 6 * DAY, next_caravan: 6 * DAY, next_raid: 0, scan_cool: vec![], no_up: vec![], army: Army::Idle, target: None, their_force: 0, raids: 0, wild: None, next_wild: 4 * DAY, next_road: 0, roads_tried: vec![] }
+        Ai { rng, layout: layout % LAYOUTS, tag, aggr, used, next_build: 40, next_train: 0, next_up: 0, next_research: 0, next_envoy: 2 * DAY, next_offer: 6 * DAY, next_caravan: 6 * DAY, next_raid: 0, scan_cool: vec![], no_up: vec![], army: Army::Idle, target: None, their_force: 0, raids: 0, wild: None, next_wild: 4 * DAY, next_road: 0, roads_tried: vec![], mind: focus::Mind::default() }
     }
 
     pub fn layout_count() -> u32 { LAYOUTS }
-    pub fn layout_name(i: u32) -> String { LAYOUT_NAMES[(i % LAYOUTS) as usize].to_string() }
+    pub fn layout_name(i: u32) -> String { city(i).name.to_string() }
     pub fn layout(&self) -> u32 { self.layout }
     pub fn personality(&self) -> u32 { self.aggr }
     pub fn raids(&self) -> u32 { self.raids }
@@ -181,9 +104,17 @@ impl Ai {
     /// What the AI can see of the enemy's strength (soldiers at home and in towers).
     pub fn observe(&mut self, force: u32) { self.their_force = force; }
 
-    pub fn snapshot(&self) -> Vec<u8> { bincode::serialize(self).unwrap_or_default() }
-    pub fn restore(bytes: &[u8]) -> Option<Ai> { bincode::deserialize(bytes).ok() }
+    pub fn snapshot(&self) -> Vec<u8> { let mut out = bincode::serialize(self).unwrap_or_default(); out.extend(bincode::serialize(&self.mind).unwrap_or_default()); out }
+    pub fn restore(bytes: &[u8]) -> Option<Ai> {
+        let mut ai: Ai = bincode::deserialize(bytes).ok()?;
+        let own = bincode::serialized_size(&ai).ok()? as usize;
+        ai.mind = bytes.get(own..).filter(|rest| !rest.is_empty()).and_then(|rest| bincode::deserialize(rest).ok()).unwrap_or_default();
+        if ai.used.len() != plots(ai.layout).len() { return None; }
+        Some(ai)
+    }
 
+    #[cfg(any(test, feature = "tuning"))]
+    pub(crate) fn target_tag(&self) -> i32 { self.target.map_or(0, |t| t.3) }
     /// How many soldiers the village has in all: home, in the queue, in towers and out marching.
     pub fn soldiers(&self, w: &World) -> u32 { Self::force(w) }
 
@@ -198,22 +129,153 @@ impl Ai {
         self.army_step(w, &mut out);
         if w.tick % PLAN_EVERY != self.tag as u64 % PLAN_EVERY { return out; }
         if w.battle.is_some() { Self::buy_off(w); return out; }
-        self.shop(w);
+        // what goes on by itself: supplies, hands, posts, letters and the king's demands
+        self.provide(w);
+        self.hurry(w);
         Self::resettle(w);
         Self::before_winter(w);
-        self.mend(w);
         Self::hands(w);
-        self.build(w);
-        self.military(w);
+        self.free_plots(w);
+        self.man_posts(w);
         self.diplomacy(w);
-        self.consider_raid(w);
-        self.wild_places(w);
+        self.expedition(w);
         self.rule(w);
+        // and the lord's own turn
+        self.turn(w);
         out
     }
 }
 
 impl Ai {
+    fn city(&self) -> &'static City { city(self.layout) }
+    fn has(&self, gift: Gift) -> bool { self.city().gifts.contains(&gift) }
+
+    /// Once a day: what comes in from the lord's other lands, and what his drill-masters and masons have taught. Supplies fill the stores up to a level and no further, so nobody gets rich by
+    /// robbing the same village every week.
+    fn provide(&self, w: &mut World) {
+        if w.tick % DAY >= PLAN_EVERY || w.tick < DAY { return; }
+        let day = w.tick / DAY; let rank = self.city().grade as i32; let cap = w.storage_cap();
+        let people = (w.population + Self::force(w)) as i32;
+        let mut send = |good: u8, a_day: i32, level: i32| { let have = &mut w.stock[good as usize]; let level = level.min(cap); if *have < level { *have = (*have + a_day).min(level); } };
+        if rank >= 2 {
+            let k = rank - 1;
+            send(GR, people * 2, people * 7); send(ST, 60 * k, 240); send(PL, 60 * k, 180); send(W, 40 * k, 200); send(TL, 3 * k, 12); send(BR, 15 * k, 60);
+        }
+        if self.has(Gift::Masons) { send(ST, 80, 320); send(BR, 45, 160); send(PL, 20, 140); }
+        if self.has(Gift::Drill) { send(IR, 10, 60); send(TL, 6, 24); send(CH, 6, 40); send(PL, 20, 120); }
+        if self.has(Gift::Builders) { send(PL, 25, 120); send(W, 40, 180); }
+        if self.has(Gift::Granaries) { send(GR, people * 2, people * 9); }
+        if self.has(Gift::Merchants) { send(GD, 45, 900); }
+        if self.has(Gift::Drill) {
+            for (from, studies) in [(6, tactics::PADDED_ARMOR), (12, tactics::SPEAR_DRILL | tactics::FIRE_ARROWS), (18, tactics::MAIL_ARMOR | tactics::TEMPERED_BLADES), (26, tactics::YEW_LONGBOWS | tactics::CAVALRY_TACK)] { if day >= from { w.military_tech |= studies; } }
+            for k in 0..NK { w.vets[k] = w.vets[k].max(w.army[k] * (day as u32).min(20) / 25); }
+        }
+        if self.has(Gift::Masons) { if day >= 6 { w.military_tech |= tactics::MASONRY; } if day >= 20 { w.military_tech |= tactics::BALLISTICS; } }
+    }
+
+    /// Good builders: the sites and the bigger versions in the making go on twice as fast.
+    fn hurry(&self, w: &mut World) {
+        if !self.has(Gift::Builders) { return; }
+        for b in w.buildings.iter_mut().filter(|b| b.kind == SITE && b.staff > 0) { b.progress = b.progress.saturating_add(4 * PLAN_EVERY as u32); }
+        for work in w.build_time.upgrades.iter_mut().filter(|work| work.workers > 0) { work.done = work.done.saturating_add(4 * PLAN_EVERY as u32); }
+    }
+
+    /// The walls go up a few pieces at a time along their line, the towers first; where a road to another village comes through there is a gate. A piece that was broken down is laid again.
+    /// The walls it can think of now: none before there are fields to live on, and a second ring only once there is a town for it.
+    pub(crate) fn wall_plan(&self, w: &World) -> Vec<Plot> {
+        let day = w.tick / DAY;
+        if count(w, FARM) < 2 && day < 9 { return vec![]; }
+        let mut line = walls(self.layout);
+        if self.layout % LAYOUTS == 19 && w.population < 60 && day < 18 { line.retain(|p| p.dx * p.dx + p.dy * p.dy < 40 * 40); }
+        line
+    }
+
+    /// How many pieces of its walls are still to be laid (none when it has no plan for walls).
+    fn gaps(&self, w: &World) -> usize {
+        self.wall_plan(w).iter().filter(|p| { let (x, y) = ((w.ox + p.dx) as f32, (w.oy + p.dy) as f32); !w.buildings.iter().any(|b| b.hp > 0.0 && matches!(b.size_kind(), WALL | GATE | FENCE | TOWER | KEEP) && (b.x - x).hypot(b.y - y) < 3.3) }).count()
+    }
+
+    fn wall_in(&self, w: &mut World) -> bool {
+        let day = w.tick / DAY;
+        if day < 4 || count(w, BARRACKS) == 0 { return false; }
+        let line = self.wall_plan(w); if line.is_empty() { return false; }
+        let at = |w: &World, p: &Plot| ((w.ox + p.dx) as f32, (w.oy + p.dy) as f32);
+        let crossed = |w: &World, x: f32, y: f32| w.links.iter().any(|link| link.windows(2).any(|s| {
+            let (ax, ay, dx, dy) = (s[0].0, s[0].1, s[1].0 - s[0].0, s[1].1 - s[0].1);
+            let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy).max(1e-3)).clamp(0.0, 1.0);
+            (ax + dx * t - x).hypot(ay + dy * t - y) < 3.1
+        }));
+        let mut open: Vec<Plot> = line.into_iter().filter(|p| { let (x, y) = at(w, p); !w.buildings.iter().any(|b| b.hp > 0.0 && matches!(b.size_kind(), WALL | GATE | FENCE | TOWER | KEEP) && (b.x - x).hypot(b.y - y) < 3.3) }).collect();
+        if open.is_empty() { return false; }
+        for p in open.iter_mut().filter(|p| p.kind == WALL) { let (x, y) = at(w, p); if crossed(w, x, y) { p.kind = GATE; } }
+        open.retain(|p| p.kind != FENCE || { let (x, y) = at(w, p); !crossed(w, x, y) });
+        open.sort_by_key(|p| match p.kind { TOWER => 0, GATE => 2, _ => 1 });
+        let from = (w.tick / PLAN_EVERY) as usize * 5 % open.len().max(1);
+        let (mut laid, mut looked) = (0, 0);
+        for k in 0..open.len() {
+            // the towers in their order, then the line from a place that moves on, so that a spot where nothing can stand does not hold up the rest
+            let p = if k == 0 { open[0] } else { open[(from + k) % open.len()] };
+            looked += 1; if looked > 6 || laid >= 4 { break; }
+            let keep = |r: u8| match r { ST => 35, PL => 30, _ => 30 };
+            if DEFS[p.kind as usize].cost.iter().any(|&(r, n)| w.stock[r as usize] < n + keep(r)) { continue; }
+            for (ox, oy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (-2, 0), (0, 2), (0, -2)] {
+                let code = w.can_place(p.kind, p.dx + ox, p.dy + oy);
+                if code == 0 && w.place(p.kind, p.dx + ox, p.dy + oy, 0) >= 0 { laid += 1; if p.kind == TOWER { return true; } break; }
+                if matches!(code, -2 | -6 | -20 | -27) { break; }
+                // (a corner with no room for a tower gets a piece of wall, so that the ring still closes)
+                if p.kind == TOWER && (ox, oy) == (0, -2) {
+                    let free = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)].into_iter().find(|(ox, oy)| w.can_place(WALL, p.dx + ox, p.dy + oy) == 0);
+                    if free.is_some_and(|(ox, oy)| w.place(WALL, p.dx + ox, p.dy + oy, 0) >= 0) { laid += 1; }
+                }
+            }
+        }
+        laid > 0
+    }
+
+    /// Walls grow thicker several pieces at a time (one by one a ring would take a year).
+    fn raise_walls(&self, w: &mut World) -> bool {
+        let day = w.tick / DAY; let masons = self.has(Gift::Masons) as u64;
+        let grade = self.city().grade; if grade < Grade::Strong { return false; }
+        let goal = (day >= 12 - 2 * masons) as u8 + (day >= 24 - 3 * masons) as u8 + (grade == Grade::Stronghold && day >= 48) as u8;
+        let mut done = 0;
+        for i in 0..w.buildings.len() {
+            let b = &w.buildings[i];
+            if !matches!(b.kind, WALL | GATE) || b.tier >= goal || b.hp <= 0.0 { continue; }
+            if crate::catalog::upgrade_cost_for(b.kind, b.tier + 1).iter().any(|&(r, n)| w.stock[r as usize] < n + 30) { break; }
+            if w.upgrade(i as u32) == 0 { done += 1; if done >= 4 { break; } }
+        }
+        done > 0
+    }
+
+    /// What is added to the buildings: galleries, spikes and engines on the defences of a strong city, and now and then something pretty on a house.
+    fn fit_out(&mut self, w: &mut World) -> bool {
+        let day = w.tick / DAY;
+        if day < 7 || count(w, BARRACKS) == 0 { return false; }
+        let grade = self.city().grade;
+        let best = w.buildings.iter().filter(|b| b.kind == BARRACKS).map(|b| b.tier).max().unwrap_or(0);
+        let mut wish: Vec<(u8, u8)> = vec![];
+        if grade >= Grade::Strong {
+            wish.extend([(BARRACKS, 2), (BARRACKS, 1), (TOWER, 1), (KEEP, 1), (GATE, 2), (KEEP, 0), (GATE, 0), (TOWER, 0), (BARRACKS, 5), (KEEP, 2)]);
+            if best >= CROSSBOW_BARRACKS { wish.insert(2, (TOWER, TOWER_CROSSBOW_BIT)); }
+            if grade == Grade::Stronghold && best >= GUN_BARRACKS { wish.insert(2, (TOWER, TOWER_GUN_BIT)); }
+        }
+        let dear = |w: &World, kind: u8, bit: u8| option_cost(kind, bit, DEFS[kind as usize].weight).iter().any(|&(r, n)| w.stock[r as usize] < n + if matches!(r, PL | ST) { 30 } else { 0 });
+        for (kind, bit) in wish {
+            if dear(w, kind, bit) { continue; }
+            for i in 0..w.buildings.len() {
+                let b = &w.buildings[i];
+                if b.kind != kind || b.hp <= 0.0 || b.opts & (1 << bit) != 0 || kind == TOWER && battery_of(kind, bit) == 1 && grade == Grade::Stronghold && i % 2 == 0 { continue; }   // (every other tower of a stronghold waits for its gun)
+                if w.set_option(i as u32, bit, true) == 0 { return true; }
+            }
+        }
+        if w.stock[PL as usize] < 60 { return false; }
+        let homes: Vec<usize> = w.buildings.iter().enumerate().filter(|(_, b)| b.kind == HOUSE && b.hp > 0.0).map(|(i, _)| i).collect();
+        if homes.is_empty() { return false; }
+        let i = homes[self.rng.range(homes.len() as u32) as usize];
+        for bit in [self.rng.range(8) as u8, 3, 2] { if !dear(w, HOUSE, bit) && w.buildings[i].opts & (1 << bit) == 0 && w.set_option(i as u32, bit, true) == 0 { return true; } }
+        false
+    }
+
     fn force(w: &World) -> u32 {
         let home: u32 = w.army.iter().sum::<u32>() + w.queue.iter().sum::<u32>();
         let away: u32 = w.away.iter().sum::<u32>();
@@ -240,13 +302,17 @@ impl Ai {
         want(farms < 1, FARM);
         want(n(WOODCUTTER_K) < 1, WOODCUTTER_K);
         want(pop >= 12 && n(SAWMILL_KIND) < 1, SAWMILL_KIND);
-        want(pop >= 14 && day >= 2 && !barracks_ok, BARRACKS);
+        want(pop >= 14 && day >= if self.city().grade == Grade::Open { 6 } else { 2 } && !barracks_ok, BARRACKS);
         want(hungry && farms < pop / 6 + 2, FARM);
         want(cap < pop + 6 + pop / 5 && cap < max_pop + 10 && fed, HOUSE);
-        want(barracks_ok && day >= 3 && n(TOWER) < 2 + (day as u32) / 3, TOWER);   // bandits come about once a week: the walls and towers matter more than comfort
+        let grade = self.city().grade; let walled = !walls(self.layout).is_empty();
+        let towers = match grade { Grade::Open => (day >= 9) as u32, _ if walled => 0, _ => (2 + day as u32 / 3).min(12) };   // (the towers of a walled city stand on its walls: see `wall_in`)
+        want(barracks_ok && day >= 3 && n(TOWER) < towers, TOWER);   // bandits come about once a week: the walls and towers matter more than comfort
+        want(barracks_ok && grade >= Grade::Strong && day >= 12 && n(KEEP) < 1, KEEP);
+        want(barracks_ok && grade == Grade::Stronghold && day >= 9 && pop >= 40 && n(BARRACKS) < 2, BARRACKS);
         want(w.unburied > 0 && w.grave_plots() < w.graves_used + w.unburied, GRAVEYARD);   // (the dead lie in the open once the graves are full: sickness and gloom)
         want(farms < pop / if w.season() == 0 { 9 } else { 7 } + 2, FARM);
-        want(pop >= 14 && n(SAWMILL_KIND) < 1 + pop / 40 + (w.stock[PL as usize] < 30) as u32, SAWMILL_KIND);
+        want(pop >= 14 && n(SAWMILL_KIND) < 1 + pop / 40 + (w.stock[PL as usize] < 30) as u32 + (w.stock[PL as usize] < 30 && w.stock[W as usize] > 250) as u32, SAWMILL_KIND);
         want((n(WOODCUTTER_K) < 1 + pop / 50 || w.stock[W as usize] < 80) && n(WOODCUTTER_K) < 4, WOODCUTTER_K);
         want(pop >= 12 && n(QUARRY) < 1, QUARRY);
         want(pop >= 15 && n(WELL) < 1, WELL);
@@ -258,47 +324,46 @@ impl Ai {
         want(pop >= 45 && day >= 15 && n(IRON_MINE_K) < 1, IRON_MINE_K);
         want(pop >= 45 && day >= 15 && n(CHARCOAL_KIND) < 1, CHARCOAL_KIND);
         want(pop >= 45 && day >= 15 && n(IRON_MINE_K) > 0 && n(SMELTER_KIND) < 1, SMELTER_KIND);
-        want(day >= 18 && n(TOWER) >= 3 && w.stock[ST as usize] > 90, WALL);
+        want(!walled && grade == Grade::Watched && day >= 18 && n(TOWER) >= 3 && w.stock[ST as usize] > 90 && n(WALL) < 12, WALL);
+        want(self.has(Gift::Merchants) && pop >= 30 && n(MARKET) < 2 + (pop >= 60) as u32, MARKET);
+        want(self.has(Gift::Merchants) && pop >= 35 && n(PLAZA) < 1 && w.stock[ST as usize] > 80, PLAZA);
+        want(self.has(Gift::Drill) && pop >= 60 && n(BLACKSMITH_KIND) < 2, BLACKSMITH_KIND);
+        let garden = plots(self.layout).iter().filter(|p| matches!(p.kind, PARK | GARDEN)).count() as u32;
+        want(pop >= 30 && n(PARK) + n(GARDEN) < garden && w.stock[W as usize] > 120, if n(PARK) < garden / 2 { PARK } else { GARDEN });
+        want(garden >= 6 && pop >= 40 && n(HOSPITAL) < 1, HOSPITAL);
         want(pop + 12 > cap && cap < max_pop + 10 && fed && w.stock[W as usize] > 100, HOUSE);
         v
     }
 
     fn cooling(&self, kind: u8, tick: u64) -> bool { self.scan_cool.iter().any(|&(k, t)| k == kind && t > tick) }
 
-    fn build(&mut self, w: &mut World) {
-        if w.tick >= self.next_up && self.upgrades(w) { self.next_build = w.tick + 40; return; }
-        if w.tick < self.next_build { return; }
-        // a plot whose building was lost (burnt, razed) is free again
-        if w.tick % (DAY / 4) < PLAN_EVERY {
-            let list = plots(self.layout);
-            for (i, p) in list.iter().enumerate() {
-                if self.used[i] == 1 && !w.buildings.iter().any(|b| b.size_kind() == p.kind && b.hp > 0.0 && (b.x - (w.ox + p.dx) as f32).abs() < 10.0 && (b.y - (w.oy + p.dy) as f32).abs() < 10.0) { self.used[i] = 0; }
+    /// A plot whose building was lost (burnt, razed) is free again.
+    fn free_plots(&mut self, w: &World) {
+        if w.tick % (DAY / 4) >= PLAN_EVERY { return; }
+        for (i, p) in plots(self.layout).iter().enumerate() {
+            if self.used[i] == 1 && !w.buildings.iter().any(|b| b.size_kind() == p.kind && b.hp > 0.0 && (b.x - (w.ox + p.dx) as f32).abs() < 10.0 && (b.y - (w.oy + p.dy) as f32).abs() < 10.0) { self.used[i] = 0; }
+        }
+    }
+
+    /// Raise a building of this kind: on a plot of the plan first (the nearest free one), then wherever it can stand.
+    fn raise(&mut self, w: &mut World, kind: u8) -> bool {
+        if !affordable(w, kind) { return false; }
+        // the barracks come first: until they stand, the stone and planks they need are not spent on anything else
+        if count(w, BARRACKS) == 0 && kind != BARRACKS && self.wants(w).contains(&BARRACKS) && DEFS[kind as usize].cost.iter().any(|&(r, n)| (r == ST && w.stock[ST as usize] - n < 30) || (r == PL && w.stock[PL as usize] - n < 25)) { return false; }
+        let mut tried = 0;
+        for (i, p) in plots(self.layout).iter().enumerate() {
+            if p.kind != kind || self.used[i] != 0 { continue; }
+            tried += 1; if tried > 3 { break; }   // a few plots per look: the rest wait for the land to grow
+            match self.try_plot(w, kind, p.dx, p.dy) {
+                Some(true) => { self.used[i] = 1; self.after_build(w); return true; }
+                Some(false) => { self.used[i] = 2; }
+                None => {}
             }
         }
-        let (mut looked, mut saving) = (0, false);
-        for kind in self.wants(w) {
-            if saving && !matches!(kind, FARM | WOODCUTTER_K | GRAVEYARD) { continue; }   // what a village in ruins needs to get up again
-            if !affordable(w, kind) { saving |= matches!(kind, HOUSE | FARM); continue; }
-            // the barracks come first: until they stand, the stone and planks they need are not spent on anything else
-            if count(w, BARRACKS) == 0 && kind != BARRACKS && DEFS[kind as usize].cost.iter().any(|&(r, n)| (r == ST && w.stock[ST as usize] - n < 30) || (r == PL && w.stock[PL as usize] - n < 25)) { continue; }   // saving up for houses and farms comes first
-            // a layout position first (the nearest unbuilt plot of that kind), then a scan for a spot
-            let list = plots(self.layout);
-            let mut tried = 0;
-            for (i, p) in list.iter().enumerate() {
-                if p.kind != kind || self.used[i] != 0 { continue; }
-                tried += 1; if tried > 3 { break; } looked += 1; if looked > 8 { return; }   // a few plots per look: the rest wait for the land to grow
-                match self.try_plot(w, kind, p.dx, p.dy) {
-                    Some(true) => { self.used[i] = 1; self.after_build(w); return; }
-                    Some(false) => { self.used[i] = 2; }
-                    None => {}
-                }
-            }
-            if !self.cooling(kind, w.tick) {
-                looked += 1; if looked > 8 { return; }
-                if self.scan(w, kind) { self.after_build(w); return; }
-                self.scan_cool.retain(|&(_, t)| t > w.tick); self.scan_cool.push((kind, w.tick + DAY / 4));
-            }
-        }
+        if self.cooling(kind, w.tick) { return false; }
+        if self.scan(w, kind) { self.after_build(w); return true; }
+        self.scan_cool.retain(|&(_, t)| t > w.tick); self.scan_cool.push((kind, w.tick + DAY / 4));
+        false
     }
 
     /// A village with hardly anyone left gets another start: landless families come to live in it, bring what they own and lay the dead to rest. Once in eight days at most, and never
@@ -312,12 +377,13 @@ impl Ai {
         w.staffing();
     }
 
-    fn after_build(&mut self, w: &World) { self.next_build = w.tick + 45 + self.rng.range(60) as u64; }
+    fn after_build(&mut self, w: &World) { let pause = 20 + self.rng.range(30) as u64; self.next_build = w.tick + if self.has(Gift::Builders) { pause / 2 } else { pause }; }
 
     /// Try a plot and a few spots round it. Some(true) built, Some(false) given up (nothing works here), None wait (too poor, or outside the land for now).
     fn try_plot(&self, w: &mut World, kind: u8, dx: i32, dy: i32) -> Option<bool> {
-        let mut outside = false;
+        let mut outside = false; let line = self.wall_line(kind);
         for (ox, oy) in [(0, 0), (3, 0), (-3, 0), (0, 3), (0, -3), (4, 4), (-4, -4), (4, -4), (-4, 4), (6, 0), (-6, 0), (0, 6), (0, -6)] {
+            if in_the_line(&line, kind, dx + ox, dy + oy) { continue; }
             match w.can_place(kind, dx + ox, dy + oy) {
                 0 => { let rot = if kind == WALL || kind == TOWER { 0 } else { 0 }; if w.place(kind, dx + ox, dy + oy, rot) >= 0 { return Some(true); } }
                 -6 => return None,
@@ -328,14 +394,18 @@ impl Ai {
         if outside { None } else { Some(false) }
     }
 
+    /// Where its walls will stand, for a building that is not part of them: a farm on that line would leave a hole in the ring for good.
+    fn wall_line(&self, kind: u8) -> Vec<Plot> { if matches!(kind, WALL | GATE | FENCE | TOWER | KEEP) { vec![] } else { walls(self.layout) } }
+
     /// Look for a spot that works round the hall, in widening rings (for buildings that need a deposit or a forest, and when the layout is used up).
     fn scan(&mut self, w: &mut World, kind: u8) -> bool {
-        let start = self.rng.range(16) as f32 * 22.5;
+        let start = self.rng.range(16) as f32 * 22.5; let line = self.wall_line(kind);
         let mut r = 12.0f32;
         while r <= 100.0 {
             let n = ((r * 0.6).max(8.0)) as u32;
             for k in 0..n {
                 let (dx, dy) = polar(r, start + 360.0 * k as f32 / n as f32);
+                if in_the_line(&line, kind, dx, dy) { continue; }
                 match w.can_place(kind, dx, dy) { 0 => { if w.place(kind, dx, dy, 0) >= 0 { return true; } } -6 => return false, _ => {} }
             }
             r += 6.0;
@@ -367,12 +437,16 @@ impl Ai {
         let heads = (w.population + Self::force(w)) as i64; let food = food_stock(w); let season = w.season();
         let rations = if food < heads * 2 || season == 3 && food < heads * 4 { 1 } else if food >= heads * 5 || season != 3 && food >= heads * 3 { 0 } else { w.realm.rations as i32 };
         if w.realm.rations as i32 != rations { w.realm_act(2, rations); }
-        if season == 0 { return; }
+    }
+
+    /// Haystacks beside a field, for the winter.
+    fn haystack(w: &mut World) -> bool {
+        if w.season() == 0 { return false; }
         const HAYSTACKS: u8 = 1;
         let firewood = 2 * w.winter_need().max(0) + 40;
         let cost = crate::option_cost(FARM, HAYSTACKS, DEFS[FARM as usize].weight);
-        if cost.iter().any(|&(r, n)| w.stock[r as usize] < n + if r == W { firewood } else { 0 }) { return; }
-        if let Some(i) = w.buildings.iter().position(|b| b.kind == FARM && b.hp > 0.0 && b.opts & (1 << HAYSTACKS) == 0) { w.set_option(i as u32, HAYSTACKS, true); }
+        if cost.iter().any(|&(r, n)| w.stock[r as usize] < n + if r == W { firewood } else { 0 }) { return false; }
+        w.buildings.iter().position(|b| b.kind == FARM && b.hp > 0.0 && b.opts & (1 << HAYSTACKS) == 0).is_some_and(|i| w.set_option(i as u32, HAYSTACKS, true) == 0)
     }
 
     /// Pay raiders to turn back when they are far too many for the soldiers at home and there is gold enough left for bread. The price rises each time (see bribe.rs), so it is no way of life.
@@ -386,7 +460,7 @@ impl Ai {
 
     /// Mend what a raid or a fire left, as a player would by hand: the hall before anything, then what feeds, houses and warms people, then the rest, the worst first. Ruins are
     /// raised again only with the homes and farms standing whole. One thing a look, and never the last of the firewood.
-    pub(crate) fn mend(&mut self, w: &mut World) {
+    pub(crate) fn mend(&mut self, w: &mut World) -> bool {
         let firewood = if w.season() >= 2 { 2 * w.winter_need().max(0) } else { 0 };
         let spare = |w: &World, cost: &[Amount]| w.can_afford(cost) && cost.iter().all(|&(r, n)| r != W || w.stock[W as usize] - n >= firewood);
         let mut hurt: Vec<((bool, u8, u32), usize)> = w.buildings.iter().enumerate()
@@ -396,28 +470,34 @@ impl Ai {
         for &(_, i) in hurt.iter().take(8) {
             let b = &w.buildings[i];
             let cost = World::repair_cost_frac(b.kind, b.tier, 1.0 - b.hp / battle::max_hp(b.kind, b.tier));
-            if spare(w, &cost) && w.repair(i as u32) == 0 { return; }
+            if spare(w, &cost) && w.repair(i as u32) == 0 { return true; }
         }
-        if hurt.first().is_some_and(|((_, supplies, _), _)| *supplies == 0) { return; }
+        if hurt.first().is_some_and(|((_, supplies, _), _)| *supplies == 0) { return false; }
         let mut ruins: Vec<(u8, usize)> = w.ruins.iter().enumerate().map(|(i, r)| (World::recovery_priority(r[3] as u8), i)).collect();
         ruins.sort();
         for &(_, i) in &ruins {   // (many cannot be raised again, something else stands there now: `rebuild` refuses those)
             let r = w.ruins[i];
-            if spare(w, &World::rebuild_cost(r[3] as u8, r[4] as u8)) && w.rebuild(i as u32) == 0 { return; }
+            if spare(w, &World::rebuild_cost(r[3] as u8, r[4] as u8)) && w.rebuild(i as u32) == 0 { return true; }
         }
+        false
     }
 
     /// Upgrade something when there is plenty to spare. Returns whether one was done.
-    fn upgrades(&mut self, w: &mut World) -> bool {
-        self.next_up = w.tick + 15;
+    fn upgrades(&mut self, w: &mut World, part: focus::Kinds) -> bool {
         let day = w.tick / DAY; let pop = w.population;
         if count(w, BARRACKS) == 0 && day < 12 { return false; }   // the barracks' stone and planks come first
         let (rich_w, rich_pl, rich_st) = (w.stock[W as usize] > 140, w.stock[PL as usize] > 50, w.stock[ST as usize] > 60);
         if !(rich_w && rich_pl || rich_st) { return false; }
         // what is worth a bigger version, and how far (a village first grows outwards, then up)
         let step = |c: bool| -> u8 { c as u8 };
+        let (grade, sooner) = (self.city().grade, if self.has(Gift::Masons) { 3 } else { 0 });
         let target = |b: &crate::Building| -> u8 {
             match b.kind {
+                TOWER if grade == Grade::Open => step(day >= 24),
+                TOWER | KEEP if grade >= Grade::Strong => step(day >= 9 - sooner) + step(day >= 17 - sooner) + step(grade == Grade::Stronghold && day >= 32 - sooner),
+                BARRACKS if grade == Grade::Open => step(day >= 20),
+                BARRACKS if grade >= Grade::Strong => step(day >= 6) + step(day >= 13) + step(day >= 24),
+                WALL if grade >= Grade::Strong => 0,
                 TOWN_HALL => step(pop >= 22) + step(pop >= 45 && day >= 10) + step(pop >= 80 && day >= 25),
                 HOUSE => step(day >= 6 && pop >= 20) + step(day >= 18 && pop >= 50),
                 FARM => step(day >= 8) + step(day >= 24),
@@ -432,70 +512,94 @@ impl Ai {
         let order = |k: u8| match k { TOWN_HALL => 0, FARM => 1, HOUSE => 2, BARRACKS => 3, TOWER => 4, _ => 5 };
         let mut best: Option<(u32, usize)> = None;
         for (i, b) in w.buildings.iter().enumerate() {
-            if b.tier >= target(b).min(max_tier(b.kind)) || b.hp <= 0.0 || self.no_up.iter().any(|&(j, t)| j == i as u32 && t > w.tick) { continue; }
+            if !part.has(b.kind) || b.tier >= target(b).min(max_tier(b.kind)) || b.hp <= 0.0 || self.no_up.iter().any(|&(j, t)| j == i as u32 && t > w.tick) { continue; }
             let key = order(b.kind) * 1000 + b.tier as u32 * 100 + (i as u32).min(99);
             if best.map_or(true, |(k, _)| key < k) { best = Some((key, i)); }
         }
         let Some((_, i)) = best else { return false };
         match w.upgrade(i as u32) {
-            0 => true,
+            0 => { self.next_up = w.tick + if self.has(Gift::Builders) { 10 } else { 25 }; true }
             -6 => false,
             _ => { self.no_up.retain(|&(_, t)| t > w.tick); self.no_up.push((i as u32, w.tick + 3 * DAY)); false }
         }
     }
 
     /// Buy what the land does not give (stone where there is no quarry, tools, planks) at the market with the coin it earns, as a player may.
-    fn shop(&mut self, w: &mut World) {
-        if count(w, MARKET) == 0 || w.tick % (DAY / 8) >= PLAN_EVERY { return; }
+    fn shop(&mut self, w: &mut World) -> bool {
+        if count(w, MARKET) == 0 { return false; }
         let gold = w.stock[GD as usize];
         if food_stock(w) < 5 * (w.population + Self::force(w)) as i64 && gold >= 60 {   // (bread before anything: a hungry village cannot work its fields either)
             let left = World::market_slot(GR).map_or(0, |slot| w.market_left(slot));   // (what the merchants still have: asking for more buys nothing)
-            for part in [4, 2, 1] { if left >= part * 20 && w.buy(GR, part * 20) == 0 { break; } }
+            for part in [4, 2, 1] { if left >= part * 20 && w.buy(GR, part * 20) == 0 { return true; } }
         }
-        else if count(w, BARRACKS) == 0 && gold >= 40 && DEFS[BARRACKS as usize].cost.iter().any(|&(r, n)| r == TL && w.stock[TL as usize] < n) { w.buy(TL, 1); }   // (no village makes tools before it has a smithy, and new barracks after a fire need some)
-        else if w.stock[ST as usize] < 70 && gold >= 120 { w.buy(ST, 20); }
-        else if w.stock[PL as usize] < 40 && gold >= 120 { w.buy(PL, 20); }
-        else if w.stock[TL as usize] < 4 && gold >= 90 && count(w, BARRACKS) > 0 { w.buy(TL, 1); }
+        if count(w, BARRACKS) == 0 {   // (no village makes tools before it has a smithy, and new barracks after a fire need some)
+            if gold >= 40 && DEFS[BARRACKS as usize].cost.iter().any(|&(r, n)| r == TL && w.stock[TL as usize] < n) { return w.buy(TL, 1) == 0; }
+        }
+        // what is short, the rarest first; when the merchants are out of one thing the next is asked for (a chest full of gold and no planks is no way to run a village)
+        for (good, least, coins) in [(TL, 4, 90), (PL, 50, 120), (ST, 70, 120)] {
+            if good == TL && count(w, BARRACKS) == 0 { continue; }
+            if w.stock[good as usize] < least && gold >= coins && w.buy(good, if good == TL { 2 } else { 20 }) == 0 { return true; }
+        }
+        false
     }
 
     // ------------------------------------------------------------------------------------------------ soldiers
-    pub(crate) fn military(&mut self, w: &mut World) {
-        let day = w.tick / DAY; let pop = w.population;
-        if count(w, BARRACKS) == 0 { return; }
-        // the drill-masters are always found their hands first (an unstaffed barracks never finishes a recruit)
+    /// How many soldiers the village should have by now, of all kinds and wherever they are.
+    /// (One for three at work: more leaves the fields and the woods without hands; a strong city has bread from elsewhere and can spare more.)
+    pub(crate) fn muster(&self, w: &World) -> u32 {
+        let d = (w.tick / DAY) as u32; let pop = w.population; let drill = self.has(Gift::Drill) as u32;
+        let men = match self.city().grade {
+            Grade::Open => (3 + d / 3 + pop / 20).min(pop / 8),
+            Grade::Watched => (6 + 2 * d + pop / 6 + self.aggr * 2 + drill * 8).min(pop / 3),
+            Grade::Strong => (12 + 5 * d / 2 + pop / 5 + drill * 10).min(pop / 2),
+            Grade::Stronghold => (14 + 3 * d + pop / 4 + drill * 12).min(pop * 3 / 5),
+        };
+        (men * crate::cities::men_pct(self.layout) / 100).min(200)
+    }
+
+    /// The drill-masters are always found their hands first (an unstaffed barracks never finishes a recruit), and the towers are manned with archers, one a look; once they are full,
+    /// crossbowmen are posted on the stone walls while the stores can spare the crossbows (two of the iron and tools are kept back for the smithy and the builders).
+    pub(crate) fn man_posts(&mut self, w: &mut World) {
         for i in 0..w.buildings.len() { let b = &w.buildings[i]; if b.kind == BARRACKS && b.target < 0 { let n = (DEFS[BARRACKS as usize].jobs * (b.tier as u32 + 1)) as i32; w.set_workers(i as u32, n); } }
-        if w.tick >= self.next_research { self.next_research = w.tick + DAY; for id in 0..8u8 { if w.military_research(id) == 0 { break; } } }
-        // man the towers with archers (one a look); once they are full, post crossbowmen on the stone walls, while the stores can spare the crossbows
-        // (iron and tools beyond what the smithy and the builders want: two of each are kept back)
         let room = |b: &crate::Building| b.hp > 0.0 && (b.garrison as u32) < World::garrison_cap_of(b);
         let arms = CROSSBOW_ARMS.iter().all(|&(r, k)| w.stock[r as usize] >= k + 2);
-        if let Some(i) = w.buildings.iter().position(|b| matches!(b.kind, TOWER | KEEP) && room(b))
-            .or_else(|| if arms { w.buildings.iter().position(|b| b.kind == WALL && room(b)) } else { None }) {
-            let cap = World::garrison_cap_of(&w.buildings[i]);
-            let garrisoned: u32 = w.buildings.iter().map(|b| b.garrison as u32).sum();
-            if w.army[1] >= 1 && garrisoned * 5 < Self::force(w) * 2 { let n = (w.buildings[i].garrison as u32 + 1).min(cap); w.garrison_set(i as u32, n); }
-        }
-        if w.tick < self.next_train { return; }
-        self.next_train = w.tick + 12;
-        let have = Self::force(w);
-        let want = (6 + 2 * day as u32 + pop / 6 + self.aggr * 2).min(pop / 3).min(200);   // (one soldier for three at work: more leaves the fields and the woods without hands)
-        let heads = (pop + have) as i64;
-        if w.queue.iter().sum::<u32>() >= 4 { return; }
-        if have >= want || food_stock(w) < heads * 2 { return; }
-        // a mix of what the barracks can make: archers and spearmen first, heavier troops when the stores and barracks allow
+        let Some(i) = w.buildings.iter().position(|b| matches!(b.kind, TOWER | KEEP) && room(b))
+            .or_else(|| if arms { w.buildings.iter().position(|b| b.kind == WALL && room(b)) } else { None }) else { return };
+        let cap = World::garrison_cap_of(&w.buildings[i]);
+        let garrisoned: u32 = w.buildings.iter().map(|b| b.garrison as u32).sum();
+        if w.army[1] >= 1 && garrisoned * 5 < Self::force(w) * 2 { let n = (w.buildings[i].garrison as u32 + 1).min(cap); w.garrison_set(i as u32, n); }
+    }
+
+    /// A study at the library that serves this part of the village.
+    fn study(&mut self, w: &mut World, part: focus::Kinds) -> bool {
+        if w.tick < self.next_research { return false; }
+        let ids: &[u8] = match part { focus::Kinds::Army => &[0, 2, 3, 1, 4, 5, 13, 14, 7, 6], focus::Kinds::Defence => &[10, 15], focus::Kinds::Economy => &[8, 9, 12, 11] };
+        let done = ids.iter().any(|&id| w.military_research(id) == 0);
+        if done { self.next_research = w.tick + DAY; }
+        done
+    }
+
+    /// Call up to three men to arms, as the army needs them.
+    fn recruit(&mut self, w: &mut World) -> bool {
+        if w.tick < self.next_train || count(w, BARRACKS) == 0 || w.queue.iter().sum::<u32>() >= 5 { return false; }
+        if food_stock(w) < (w.population + Self::force(w)) as i64 * 2 { return false; }
+        // a mix of what the barracks can make, tilted against what the last raiders brought (arrows glance off plate; spears answer riders): only what the world itself remembers is used, so a
+        // restored game plays on the same
         let best = w.buildings.iter().filter(|b| b.kind == BARRACKS).map(|b| b.tier).max().unwrap_or(0);
-        // siege engines: once the barracks can build them, one engine for every eight soldiers (rams first for gates, then catapults for stone), so raids can break more than timber
+        let short = self.muster(w).saturating_sub(Self::force(w)).min(if self.has(Gift::Drill) { 4 } else { 3 });
+        let mut called = 0;
+        for _ in 0..short { match Self::wanted_kind(w, best) { Some(k) if w.try_train(k, 1) == 0 => called += 1, _ => break } }
+        if called > 0 { self.next_train = w.tick + 12; }
+        called > 0
+    }
+
+    /// Siege engines, once the barracks can build them: one for every eight soldiers (rams first for gates, then catapults for stone), so raids can break more than timber.
+    fn engine(&mut self, w: &mut World) -> bool {
+        let best = w.buildings.iter().filter(|b| b.kind == BARRACKS).map(|b| b.tier).max().unwrap_or(0);
         let engines = w.army[4] + w.army[5] + w.queue[4] + w.queue[5];
-        if day >= 12 && engines < have / 8 {
-            let k = if best >= UNITS[4].tier && (w.army[5] + w.queue[5] > w.army[4] + w.queue[4]) { 4 } else if best >= UNITS[5].tier { 5 } else { 0 };
-            if k >= 4 && w.stock[PL as usize] >= 60 && w.stock[W as usize] >= 60 && w.try_train(k, 1) != 0 { return; }
-        }
-        // a balanced army, tilted against what the last raiders brought (arrows glance off plate; spears answer riders): only what the world itself remembers is used, so a restored game plays on the same
-        if let Some(k) = Self::wanted_kind(w, best) { if w.try_train(k, 1) == 0 { let _ = self.rng.range(10); return; } }
-        let pick = self.rng.range(10);
-        let kinds: [u8; 4] = if best >= 2 && pick < 2 { [3, 2, 0, 1] } else if best >= 1 && pick < 5 { [2, 0, 1, 3] } else if pick < 6 { [1, 0, 2, 3] } else { [0, 1, 2, 3] };
-        // keep some wood and planks for building
-        for k in kinds { if k == 4 || k == 5 { continue; } if UNITS[k as usize].tier > best { continue; } if w.stock[W as usize] < 40 && k != 2 && k != 3 { continue; } if k == 1 && w.stock[PL as usize] < 40 { continue; } if w.try_train(k, 1) == 0 { break; } }
+        if w.tick < 12 * DAY || engines >= Self::force(w) / 8 || w.queue.iter().sum::<u32>() >= 5 { return false; }
+        let k = if best >= UNITS[4].tier && w.army[5] + w.queue[5] > w.army[4] + w.queue[4] { 4 } else if best >= UNITS[5].tier { 5 } else { return false };
+        w.stock[PL as usize] >= 60 && w.stock[W as usize] >= 60 && w.try_train(k, 1) == 0
     }
 
     /// The soldier kind this army is furthest short of, given the barracks tier and the survivors of the last raid on this village (the report keeps their kinds).
@@ -537,41 +641,46 @@ impl Ai {
     }
 
     // ------------------------------------------------------------------------------------------------ raids
-    fn consider_raid(&mut self, w: &mut World) {
-        let Some((tx, ty, tr, tag, _)) = self.target else { return };
-        if !self.army.idle() || w.battle.is_some() || w.tick < self.next_raid { return; }
-        let day = w.tick / DAY;
+    /// The army it could send against its target now, when it is ready to and has reason to.
+    fn may_raid(&self, w: &World) -> Option<[u32; NK]> {
+        let (_, _, _, tag, _) = self.target?;
+        if !self.army.idle() || w.battle.is_some() || w.tick < self.next_raid { return None; }
         let first = [26u64, 16, 10][self.aggr as usize];
-        if day < first || w.has_treaty(tag, TREATY_PEACE) || w.has_treaty(tag, TREATY_ALLIANCE) { return; }
+        let first = if self.city().grade >= Grade::Strong { first.max(18) } else { first };
+        if w.tick / DAY < first || w.has_treaty(tag, TREATY_PEACE) || w.has_treaty(tag, TREATY_ALLIANCE) { return None; }
         let revenge = w.relation(tag) < -30;
         let stay = (Self::force(w) / 4).max(3);                     // a quarter stays home
         let ready: u32 = w.army[..4].iter().sum();   // the engines do not count as men: they go along with whatever marches
-        if ready <= stay { return; }
-        let send = ready - stay;
-        let need = (self.their_force * [14, 10, 7][self.aggr as usize] / 10).max(6 + self.aggr * 2) / if revenge { 2 } else { 1 };
-        if send < need { return; }
-        // the raiders: three quarters of the men in the barracks, with every siege engine it has
-        let mut units = [0u32; NK];
-        for k in 0..NK { units[k] = if k >= 4 { w.army[k] } else { w.army[k] * send / ready.max(1) }; }
-        if units[..4].iter().sum::<u32>() == 0 { return; }
+        if ready <= stay { return None; }
+        // (an army is meant to be a fight, not an execution: a mighty lord sends no more than it takes)
+        let send = (ready - stay).min(8 + self.their_force.saturating_mul([12, 14, 17][self.aggr as usize]) / 10);
+        let need = (self.their_force.saturating_mul([14, 10, 7][self.aggr as usize]) / 10).max(6 + self.aggr * 2) / if revenge { 2 } else { 1 };
+        if send < need { return None; }
+        let units: [u32; NK] = std::array::from_fn(|k| if k >= 4 { w.army[k].min(1 + send / 8) } else { w.army[k] * send / ready.max(1) });
+        (units[..4].iter().sum::<u32>() > 0).then_some(units)
+    }
+
+    fn consider_raid(&mut self, w: &mut World) -> bool {
+        let Some((tx, ty, tr, _, _)) = self.target else { return false };
+        let Some(units) = self.may_raid(w) else { return false };
         let (hx, hy) = (w.buildings[0].x, w.buildings[0].y);
         let (dx, dy) = (hx - tx, hy - ty); let dl = (dx * dx + dy * dy).sqrt().max(1.0);
         let stand = tr + 12.0;
         let (px, py) = (tx + dx / dl * stand, ty + dy / dl * stand);
         let id = w.det_form_inner(units);
-        if id == 0 { self.next_raid = w.tick + DAY / 2; return; }
+        if id == 0 { self.next_raid = w.tick + DAY / 2; return false; }
         if w.det_march_inner(id, px, py, Some((tx, ty)), false) != 0 {
             self.disband(w, id);
-            self.next_raid = w.tick + DAY; return;   // no way through: the men go back to the barracks and it tries again another day
+            self.next_raid = w.tick + DAY; return false;   // no way through: the men go back to the barracks and it tries again another day
         }
-        self.army = Army::Marching(id); self.raids += 1; let _ = &mut self.rng;
+        self.army = Army::Marching(id); self.raids += 1;
+        true
     }
 
     // ------------------------------------------------------------------------------------------------ wild places
     /// The computer uses the wild places as a player would (only through the same `World` calls): tithes to the abbeys it has met, small parties to meet the monks
     /// and loot the ruins, a garrison for a mineshaft, a band to clear a camp it is clearly strong enough for, and a road out to every shaft it holds.
-    fn wild_places(&mut self, w: &mut World) {
-        let day = w.tick / DAY;
+    fn expedition(&mut self, w: &mut World) {
         w.wilds.fit(w.seed);
         // the monks: a tithe when their healing is due and someone is sick, or to keep their herbs coming
         let places = terrain::neutrals(w.seed);
@@ -595,14 +704,19 @@ impl Ai {
                 if w.det_recall(id) != 0 { self.disband(w, id); }
                 self.wild = None; self.next_wild = w.tick + DAY;
             }
-            return;
         }
-        if day < 4 || w.tick < self.next_wild || w.battle.is_some() || !self.army.idle() { return; }
+    }
+
+    /// Send a party out to the wild places: what for, see `expedition`.
+    fn explore(&mut self, w: &mut World) -> bool {
+        let day = w.tick / DAY;
+        if day < 4 || self.wild.is_some() || w.tick < self.next_wild || w.battle.is_some() || !self.army.idle() { return false; }
+        w.wilds.fit(w.seed); let places = terrain::neutrals(w.seed);
         self.next_wild = w.tick + DAY;
         let (hx, hy) = (w.buildings[0].x, w.buildings[0].y);
         let stay = (Self::force(w) / 4).max(3);
         let foot: u32 = w.army[..4].iter().sum();
-        if foot <= stay { return; }
+        if foot <= stay { return false; }
         let spare = foot - stay;
         const REACH_AI: f32 = 420.0;
         let near = |x: f32, y: f32| (x - hx).hypot(y - hy);
@@ -630,12 +744,13 @@ impl Ai {
             camps.sort_by(|a, b| a.0.total_cmp(&b.0));
             if let Some(&(_, i)) = camps.first() { goal = Some((places[i].1, places[i].2, u)); }
         }
-        let Some((tx, ty, units)) = goal else { return };
+        let Some((tx, ty, units)) = goal else { return false };
         let (dx, dy) = (hx - tx, hy - ty); let dl = dx.hypot(dy).max(1.0);
         let (px, py) = (tx + dx / dl * 11.0, ty + dy / dl * 11.0);
-        let id = w.det_form_inner(units); if id == 0 { return; }
-        if w.det_march_inner(id, px, py, None, false) != 0 { self.disband(w, id); self.next_wild = w.tick + 2 * DAY; return; }
+        let id = w.det_form_inner(units); if id == 0 { return false; }
+        if w.det_march_inner(id, px, py, None, false) != 0 { self.disband(w, id); self.next_wild = w.tick + 2 * DAY; return false; }
         self.wild = Some((id, tx, ty, w.tick));
+        true
     }
 
     /// A road from the castle's gate out to every shaft it holds that has none yet (once per shaft: a road that cannot be laid all the way is not tried again).

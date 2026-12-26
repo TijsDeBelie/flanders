@@ -30,7 +30,11 @@ pub struct UnitDef {
     pub desc: &'static str,
 }
 
-pub static UNITS: [UnitDef; N_UNITS] = [
+#[cfg(not(feature = "tuning"))]
+pub static UNITS: [UnitDef; N_UNITS] = UNIT_TABLE;
+#[cfg(feature = "tuning")]
+pub static UNITS: std::sync::LazyLock<[UnitDef; N_UNITS]> = std::sync::LazyLock::new(|| { let mut t = UNIT_TABLE; for (i, u) in t.iter_mut().enumerate() { if let Some(cost) = crate::tuning::price(true, i) { u.cost = cost; } } t });
+const UNIT_TABLE: [UnitDef; N_UNITS] = [
     UnitDef { name: "Spearman", hp: 70.0, dmg: 10.0, range: 2.6, speed: 3.2, cd: 1.2, armor: 1.0, cost: &[(W, 4), (TL, 1)], tier: 0, time: 12, desc: "Cheap line infantry. Holds the line against knights." },
     UnitDef { name: "Archer", hp: 45.0, dmg: 8.0, range: crate::radii::ARCHER_RANGE, speed: 3.4, cd: 1.6, armor: 0.0, cost: &[(PL, 3), (W, 2)], tier: 0, time: 12, desc: "Keeps its distance. Research fire arrows to set thatched roofs alight." },
     UnitDef { name: "Swordsman", hp: 115.0, dmg: 17.0, range: 2.4, speed: 3.0, cd: 1.0, armor: 3.0, cost: &[(IR, 2), (TL, 1), (CH, 1)], tier: 1, time: 18, desc: "Mail-clad heavy infantry." },

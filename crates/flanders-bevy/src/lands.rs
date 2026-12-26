@@ -2,7 +2,7 @@
 //! that the view can fly to them (web/src/main.ts `villages`, `setupRoyal`).
 //!
 //! Their land, walls, roads and bridges are made on another thread from a copy of their world, and
-//! made again only when these change. Everything is raised a little each frame.
+//! made again only when these change, one village at a time. Everything is raised a little each frame.
 
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 
@@ -10,6 +10,7 @@ use super::*;
 use crate::terrain::land::{self, Land, LandChanges, Owner};
 use crate::{
     building_lod::{LighterFarOff, Unseen, kept},
+    grass::Cleared,
     mesh_memory::weight,
 };
 
@@ -24,6 +25,10 @@ const WALL: usize = BYTES_A_FRAME / 12;
 /// How often a place is looked at for new buildings, and for new land and walls, in seconds.
 const LOOK: f64 = 1.0;
 const SURVEY: f64 = 2.5;
+/// Past this from its edge a village is far off: there it is looked at less often, for nobody sees one house more at once.
+const NEAR: f32 = 140.0;
+const LOOK_FAR: f64 = 4.0;
+const SURVEY_FAR: f64 = 20.0;
 
 pub(crate) struct LandsPlugin;
 
@@ -47,6 +52,8 @@ impl Plugin for LandsPlugin {
 #[derive(Resource, Default)]
 pub(crate) struct OtherClearings {
     pub version: u32,
+    /// Where the woods are different in this version from the one before.
+    pub changed: Cleared,
     pub trees: Vec<Clearance>,
     pub grass: Vec<Clearance>,
 }
@@ -73,6 +80,8 @@ const CITY: usize = 1;
 #[derive(Default)]
 struct Group {
     shapes: Vec<Shape>,
+    /// The village to look at next.
+    turn: usize,
     job: Option<Task<Option<Prepared>>>,
     arriving: Option<Prepared>,
     cells: BTreeMap<(i32, i32), (u64, Entity)>,
@@ -110,6 +119,12 @@ struct Place {
     /// How far from the hall it reaches.
     reach: f32,
     shown: bool,
+    near: bool,
+    /// When its land, walls and roads were last made again.
+    surveyed: f64,
+    /// What stands beside its roads (`Roadside::furnished`).
+    lanterns: Vec<Vec3>,
+    trees: Vec<Vec2>,
     joined: BTreeSet<usize>,
     built: Vec<Entity>,
     rising: Vec<Entity>,
@@ -124,7 +139,8 @@ struct Prepared {
     shapes: Vec<Shape>,
     land: Land,
     horizon: Option<Box<Ground>>,
-    places: Vec<PreparedPlace>,
+    /// None for a place that stays as it is.
+    places: Vec<Option<PreparedPlace>>,
     announced: bool,
 }
 
@@ -143,22 +159,21 @@ struct PreparedPlace {
 /// The worlds of a group, in the order of its places.
 fn worlds(session: &Session, group: usize) -> Vec<&World> {
     if group == NEIGHBOURS {
-        session.rivals().iter().map(|rival| &rival.world).collect()
+        session.rivals().iter().map(|rival| &*rival.world).collect()
     } else {
         session.royal_city().into_iter().collect()
     }
 }
 
 fn prepare(
-    copies: &[(Vec<u8>, bool)],
+    owners: &[Owner],
+    changed: &[bool],
     mut ground: Ground,
     drawn: &[IVec2],
     first: bool,
 ) -> Option<Prepared> {
-    let owners: Option<Vec<Owner>> = copies.iter().map(Owner::restore).collect();
-    let owners = owners?;
     let origin = ground.origin();
-    let land = land::survey(&owners, ground.lattice(), origin, drawn);
+    let land = land::survey(owners, changed, ground.lattice(), origin, drawn);
     let horizon = owners
         .iter()
         .find(|owner| owner.alone && first)
@@ -169,7 +184,11 @@ fn prepare(
     ground.lay(&land);
     let places = owners
         .iter()
-        .map(|owner| {
+        .zip(changed)
+        .map(|(owner, changed)| {
+            if !changed {
+                return None;
+            }
             let world = &owner.world;
             let geometry = walls::Layout::from_world(world).geometry(world, origin);
             let (walls, joined) = geometry.parts();
@@ -179,7 +198,7 @@ fn prepare(
                 .chunks_exact(10)
                 .map(|b| (Vec2::new(b[2], b[3]) - origin).distance(hall))
                 .fold(40.0, f32::max);
-            PreparedPlace {
+            Some(PreparedPlace {
                 hall,
                 reach,
                 joined,
@@ -189,7 +208,7 @@ fn prepare(
                 furniture: crate::roadside::Furniture::of(world, &ground),
                 trees: Some(Clearance::of_neighbour(world, true)),
                 grass: Some(Clearance::of_neighbour(world, false)),
-            }
+            })
         })
         .collect();
     Some(Prepared {
@@ -230,25 +249,33 @@ fn survey(
             .zip(&group.shapes)
             .any(|(world, shape)| (world.origin_x(), world.origin_y()) != shape.origin);
         let more = worlds.len() != group.shapes.len();
-        if !(first || moved || more || group.places.iter().any(|place| place.shown)) {
+        let all = first || moved || more;
+        group.next = now + SURVEY / if all { 1.0 } else { worlds.len().max(1) as f64 };
+        if worlds.is_empty() {
             continue;
         }
-        group.next = now + SURVEY;
-        if worlds.is_empty()
-            || worlds.len() == group.shapes.len()
-                && worlds.iter().zip(&group.shapes).all(|(world, shape)| Shape::of(world) == *shape)
-        {
-            continue;
+        let mut changed = vec![all; worlds.len()];
+        if !all {
+            // one village a look
+            let turn = group.turn % worlds.len();
+            group.turn = turn + 1;
+            let place = &group.places[turn];
+            let rest = if place.near { SURVEY } else { SURVEY_FAR };
+            if !place.shown || now < place.surveyed + rest || Shape::of(worlds[turn]) == group.shapes[turn] {
+                continue;
+            }
+            changed[turn] = true;
         }
-        let copies: Vec<_> = worlds
-            .iter()
-            .map(|world| (world.snapshot(), index == CITY))
-            .collect();
+        for (place, _) in group.places.iter_mut().zip(&changed).filter(|(_, changed)| **changed) {
+            place.surveyed = now;
+        }
+        let copy = |world: &&World| Owner { world: (*world).clone(), alone: index == CITY };
+        let owners: Vec<_> = worlds.iter().map(copy).collect();
         let ground = scene.ground().sketch();
         let drawn: Vec<IVec2> = group.cells.keys().map(|&(x, z)| IVec2::new(x, z)).collect();
         group.job = Some(
             AsyncComputeTaskPool::get()
-                .spawn(async move { prepare(&copies, ground, &drawn, first) }),
+                .spawn(async move { prepare(&owners, &changed, ground, &drawn, first) }),
         );
     }
 }
@@ -299,7 +326,8 @@ fn raise(
             if let Some(horizon) = next.horizon.take() {
                 changes.horizon = Some(horizon);
             }
-            for (place, made) in next.places.iter_mut().enumerate() {
+            for (place, made) in next.places.iter().enumerate() {
+                let Some(made) = made else { continue };
                 if let Some(old) = group.places.get_mut(place) {
                     (old.hall, old.reach) = (made.hall, made.reach);
                 } else {
@@ -310,6 +338,10 @@ fn raise(
                         hall: made.hall,
                         reach: made.reach,
                         shown: true,
+                        near: false,
+                        surveyed: 0.0,
+                        lanterns: Vec::new(),
+                        trees: Vec::new(),
                         joined: BTreeSet::new(),
                         built: Vec::new(),
                         rising: Vec::new(),
@@ -339,6 +371,7 @@ fn raise(
         }
         let mut waiting = !next.land.cells.is_empty();
         for (place, made) in group.places.iter_mut().zip(&mut next.places) {
+            let Some(made) = made else { continue };
             // (what stands together comes together: building_lod.rs)
             let mut tile = None;
             while let Some(walls::WallPart { style, tile: next, at, mesh }) =
@@ -393,6 +426,9 @@ fn raise(
         // all has come: the old walls and roads make way
         let mut done = group.arriving.take().expect("it was being raised");
         for (place, made) in group.places.iter_mut().zip(&mut done.places) {
+            let Some(made) = made else { continue };
+            (place.lanterns, place.trees) =
+                (std::mem::take(&mut made.furniture.lanterns), std::mem::take(&mut made.furniture.trees));
             for part in place.built.drain(..) {
                 commands.entity(part).despawn();
             }
@@ -404,19 +440,38 @@ fn raise(
             place.joined = std::mem::take(&mut made.joined);
             place.next = 0.0;
         }
-        let (mut lanterns, mut trees) = (Vec::new(), Vec::new());
-        for made in &mut done.places {
-            lanterns.append(&mut made.furniture.lanterns);
-            trees.append(&mut made.furniture.trees);
-        }
+        let lanterns = group.places.iter().flat_map(|place| place.lanterns.iter().copied()).collect();
+        let trees = group.places.iter().flat_map(|place| place.trees.iter().copied()).collect();
         roadside.furnished(index, lanterns, trees);
         if index == NEIGHBOURS {
-            clearings.version += 1;
-            clearings.trees = done.places.iter_mut().filter_map(|made| made.trees.take()).collect();
-            clearings.grass = done.places.iter_mut().filter_map(|made| made.grass.take()).collect();
+            // (the woods and the grass are made again only when something changed for them)
+            let masks = clearings.bypass_change_detection();
+            let (mut woods, mut meadows) = (Cleared::default(), Cleared::default());
+            for (at, made) in done.places.iter_mut().enumerate() {
+                let Some(made) = made else { continue };
+                woods.add(put(&mut masks.trees, at, made.trees.take()));
+                meadows.add(put(&mut masks.grass, at, made.grass.take()));
+            }
+            if !(woods.none() && meadows.none()) {
+                clearings.version += 1;
+                clearings.changed = woods;
+            }
         }
         group.shapes = done.shapes;
     }
+}
+
+/// Puts what a village keeps clear in its place, and tells where that is different from before.
+fn put(masks: &mut Vec<Clearance>, at: usize, next: Option<Clearance>) -> Cleared {
+    let Some(next) = next else { return Cleared::default() };
+    let Some(old) = masks.get_mut(at) else {
+        let changed = next.since(&Clearance::default());
+        masks.push(next);
+        return changed;
+    };
+    let changed = next.since(old);
+    *old = next;
+    changed
 }
 
 /// Keeps the houses of the other villages as they are in their own worlds.
@@ -465,13 +520,24 @@ fn raise_buildings(
             // one place a frame, and none that nobody can see
             if place.shown && !looked && now >= place.next {
                 looked = true;
-                place.next = now + LOOK;
-                let next = BuildingArt::from_world(
+                place.next = now + if place.near { LOOK } else { LOOK_FAR };
+                let mut next = BuildingArt::from_world(
                     world,
                     &world.buildings_flat(),
                     scene.ground().origin(),
                     Some(&place.joined),
                 );
+                if !place.near {
+                    // how far along a building site is cannot be seen from here, and each step is a new scaffold
+                    for (new, old) in next.iter_mut().zip(&place.buildings) {
+                        if (new.kind, new.tier, new.position) == (old.kind, old.tier, old.position)
+                            && new.work.is_some()
+                            && old.work.is_some()
+                        {
+                            new.work = old.work;
+                        }
+                    }
+                }
                 if next != place.buildings {
                     place.buildings = next;
                     place.stale = true;
@@ -502,7 +568,8 @@ fn hide_far_places(
 ) {
     let eye = camera.translation.xz();
     for place in lands.bypass_change_detection().groups.iter_mut().flat_map(|group| &mut group.places) {
-        place.shown = eye.distance(place.hall) - place.reach < SIGHT;
+        let away = eye.distance(place.hall) - place.reach;
+        (place.shown, place.near) = (away < SIGHT, away < NEAR);
         if let Ok(mut visibility) = roots.get_mut(place.root) {
             visibility.set_if_neq(if place.shown {
                 Visibility::Inherited

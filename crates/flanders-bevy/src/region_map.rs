@@ -85,9 +85,9 @@ pub(crate) fn render(
     if cache.seed != Some(world.map_seed()) && (open || time.elapsed_secs() > 20.0) {
         cache.seed = Some(world.map_seed());
         cache.base.clear();
-        let village = world.snapshot();
+        let village = world.clone();
         cache.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-            game_core::world_restore(&village).map_or_else(Vec::new, |world| landscape(&world))
+            landscape(&village)
         }));
     }
     if !open {
@@ -124,7 +124,7 @@ pub(crate) fn render(
     let mut villages = vec![(world, "Home", Destination::Home, HOME)];
     villages.extend(session.rivals().iter().enumerate().map(|(index, rival)| {
         (
-            &rival.world,
+            &*rival.world,
             rival.name,
             Destination::Neighbour(index),
             RIVAL,

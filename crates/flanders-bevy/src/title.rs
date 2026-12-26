@@ -965,7 +965,7 @@ fn new_sheet(sheet: &mut ChildSpawnerCommands, fonts: &UiFonts) {
         sheet,
         "A new village",
         "Raise a village out of the fields, and a castle to keep it. Two villages near you are run by the computer: \
-         they trade with you, and they raid you. The villages you already have are kept.",
+         they trade with you, and they raid you. Every five to ten days another lord joins them. The villages you already have are kept.",
         fonts,
     );
     name_field(sheet, fonts);

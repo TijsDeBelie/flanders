@@ -218,6 +218,7 @@ impl Campaign {
             layouts: Vec::new(),
             founded: 0,
             graves: Vec::new(),
+            pace: Default::default(),
         }
     }
 
@@ -333,7 +334,7 @@ impl Campaign {
                     world.step();
                     world.take_events();
                 }
-                rival.world = world;
+                rival.world = world.into();
                 index
             }
             None => {
@@ -360,7 +361,7 @@ impl Campaign {
                     name,
                     key: from.into(),
                     tag,
-                    world,
+                    world: world.into(),
                     lord: Lord::Player(Box::new(Them { peer })),
                     report_seq: -1,
                     number: self.rivals.len(),
@@ -907,7 +908,7 @@ impl Campaign {
                 name: keep(&name),
                 key: peer.id.clone(),
                 tag: tag_of(&peer.id),
-                world,
+                world: world.into(),
                 lord: Lord::Player(Box::new(Them { peer })),
                 report_seq: -1,
                 number,

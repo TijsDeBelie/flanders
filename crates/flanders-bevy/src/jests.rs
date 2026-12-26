@@ -18,6 +18,7 @@ use bevy::{
 };
 
 use crate::{
+    afloat::Afloat,
     audio::{Sfx, Sound},
     camera::{OnScreen as _, Orbit},
     construction::{ConstructionMenu, bell::Bell},
@@ -565,6 +566,7 @@ fn dance(jests: Res<Jests>, mut crowd: ResMut<Crowd>) {
 // ---- what is said --------------------------------------------------------------------------------
 
 #[derive(Component)]
+#[require(Afloat)]
 struct Bubble;
 
 fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
@@ -595,9 +597,9 @@ fn speak(
     animals: Res<Wildlife>,
     ui_scale: Res<UiScale>,
     camera: Option<Single<(&Camera, &GlobalTransform), With<Camera3d>>>,
-    bubble: Single<(&mut UiTransform, &mut Text, &mut Visibility, &ComputedNode), With<Bubble>>,
+    bubble: Single<(&mut Afloat, &mut Text, &mut Visibility), With<Bubble>>,
 ) {
-    let (mut pose, mut text, mut visibility, computed) = bubble.into_inner();
+    let (mut place, mut text, mut visibility) = bubble.into_inner();
     let ground = scene.ground();
     let spot = jests.says.as_ref().filter(|(_, _, until)| jests.now < *until).and_then(|(who, line, _)| {
         let head = match *who {
@@ -617,9 +619,7 @@ fn speak(
     if text.0 != *line {
         text.0.clone_from(line);
     }
-    let size = computed.size() * computed.inverse_scale_factor();
-    let corner = (at - Vec2::new(size.x * 0.5, size.y)).round();
-    pose.set_if_neq(UiTransform::from_xy(Val::Px(corner.x), Val::Px(corner.y)));
+    place.set_if_neq(Afloat::over(at));
     visibility.set_if_neq(Visibility::Inherited);
 }
 

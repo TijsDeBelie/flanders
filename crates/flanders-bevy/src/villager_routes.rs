@@ -27,7 +27,7 @@ type Walk = [u32; 4];
 pub(crate) type Way = Option<Vec<Vec2>>;
 
 enum Order {
-    Village(Vec<u8>),
+    Village(Box<World>),
     Plan(u32, Walk),
 }
 
@@ -58,7 +58,7 @@ impl Routes {
             self.known.clear();
             self.asked.clear();
             self.copy.fetch_add(1, Ordering::Relaxed);
-            self.send(Order::Village(world.snapshot()));
+            self.send(Order::Village(Box::new(world.clone())));
         }
         let Some(planner) = &self.planner else { return };
         let Ok(answers) = planner.answers.lock() else { return };
@@ -105,8 +105,8 @@ fn start(latest: Arc<AtomicU32>) -> Planner {
         let mut village: Option<World> = None;
         while let Ok(order) = inbox.recv() {
             match order {
-                Order::Village(bytes) => {
-                    village = game_core::world_restore(&bytes);
+                Order::Village(copy) => {
+                    village = Some(*copy);
                     // The first search maps the whole land: before anybody asks.
                     if let Some(village) = &village {
                         let (x, y) = (village.origin_x() as f32, village.origin_y() as f32);

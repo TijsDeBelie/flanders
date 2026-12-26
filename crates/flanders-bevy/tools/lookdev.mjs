@@ -64,7 +64,7 @@ for (const shot of new Set(requested.length ? requested : Object.keys(shots))) {
       closeSync(fd);
     }
     const receipt = readFileSync(log, 'utf8')
-      .match(/^frames=(\d+) p50_ms=([\d.]+) p95_ms=([\d.]+) p99_ms=([\d.]+)$/m);
+      .match(/^frames=(\d+) p50_ms=([\d.]+) p95_ms=([\d.]+) p99_ms=([\d.]+)\b/m);
     if (run.status !== 0 || !receipt || !statSync(capture, { throwIfNoEntry: false })?.size) {
       console.error(`Capture failed for ${name}. See ${log}`);
       if (run.error) console.error(run.error.message);

@@ -14,6 +14,7 @@ use bevy::{
 use game_core::footprint_of;
 
 use crate::{
+    afloat::Afloat,
     construction::ConstructionMenu,
     ground_tools::{ADDED, BrushView, CUT, GroundUnder, in_units},
     placement::{self, BRIDGE, ROAD, RoadPlan, Target},
@@ -163,6 +164,7 @@ struct StrokeShape;
 struct ChosenRings;
 
 #[derive(Component)]
+#[require(Afloat)]
 struct GhostNote;
 
 fn setup(
@@ -646,7 +648,7 @@ fn update_ghost(
         Single<(&Mesh3d, &mut Visibility), (With<StrokeShape>, Without<GhostRings>)>,
     ),
     note: Single<
-        (&mut Text, &mut Node, &mut Visibility),
+        (&mut Text, &mut Afloat, &mut Visibility),
         (With<GhostNote>, Without<GhostRings>, Without<StrokeShape>, Without<GhostModel>),
     >,
     (pen, keys, mut under): (
@@ -658,7 +660,7 @@ fn update_ghost(
 ) {
     let (ring_mesh_handle, mut ring_visibility) = rings.into_inner();
     let (shape_mesh, mut shape_visibility) = shape.into_inner();
-    let (mut text, mut node, mut note_visibility) = note.into_inner();
+    let (mut text, mut note_place, mut note_visibility) = note.into_inner();
     let placing = session.as_ref().and_then(|session| session.placing());
     let brushing = session.as_ref().is_some_and(|session| session.brush().is_some());
     let cursor = window.cursor_position();
@@ -729,12 +731,11 @@ fn update_ghost(
         shape: pen.shape,
     };
     // (on the right of the picture the note stands left of the pointer, clear of the ledger)
-    (node.left, node.right) = if cursor.x > window.width() * 0.55 {
-        (Val::Auto, Val::Px((window.width() - cursor.x) / ui_scale.0 + 18.0))
-    } else {
-        (Val::Px(cursor.x / ui_scale.0 + 18.0), Val::Auto)
-    };
-    node.top = Val::Px(cursor.y / ui_scale.0 + 16.0);
+    let left = cursor.x > window.width() * 0.55;
+    note_place.set_if_neq(Afloat {
+        at: cursor / ui_scale.0 + Vec2::new(if left { -18.0 } else { 18.0 }, 16.0),
+        anchor: if left { Vec2::X } else { Vec2::ZERO },
+    });
     if shown.as_ref() == Some(&state) {
         return;
     }

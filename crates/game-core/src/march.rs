@@ -6,7 +6,7 @@ use crate::military::*;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
-use std::rc::Rc;
+use std::sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc, Mutex, OnceLock};
 
 #[path = "march_formation.rs"]
 mod formation;
@@ -292,11 +292,13 @@ impl Det {
 struct Part { c0: usize, w: usize, h: Vec<f32>, slope: Vec<f32>, dens: Vec<u8>, tun: Vec<bool>, river: Vec<bool> }
 
 /// The static navigation grid of a seed (terrain, slopes, forest, tunnels, natural water). Cells are numbered row by row over the whole map (`NX` a row).
-pub struct NavStatic { seed: u64, west: Part, east: std::cell::OnceCell<Part> }
+pub struct NavStatic { seed: u64, west: Part, east: OnceLock<Part> }
 
-thread_local! { static NAV: RefCell<Option<(u64, Rc<NavStatic>)>> = const { RefCell::new(None) }; }
+thread_local! { static NAV: RefCell<Option<(u64, Arc<NavStatic>)>> = const { RefCell::new(None) }; }
+/// The grid that was built last, for every other thread: villages play their turns on several, and each would need more than a second to build its own.
+static NAV_SHARED: Mutex<Option<(u64, Arc<NavStatic>)>> = Mutex::new(None);
 
-pub fn nav_static(seed: u64) -> Rc<NavStatic> {
+pub fn nav_static(seed: u64) -> Arc<NavStatic> {
     if let Some(n) = nav_cached(seed) { return n; }
     cache_navigation(build_navigation(seed))
 }
@@ -309,8 +311,12 @@ pub(crate) fn build_navigation(seed: u64) -> NavStatic {
     navigation_from_samples(seed, h, cnt)
 }
 
-fn nav_cached(seed: u64) -> Option<Rc<NavStatic>> {
-    NAV.with(|c| match &*c.borrow() { Some((s, n)) if *s == seed => Some(n.clone()), _ => None })
+fn nav_cached(seed: u64) -> Option<Arc<NavStatic>> {
+    let own = NAV.with(|c| match &*c.borrow() { Some((s, n)) if *s == seed => Some(n.clone()), _ => None });
+    if own.is_some() { return own; }
+    let shared = NAV_SHARED.lock().ok()?.as_ref().filter(|(s, _)| *s == seed).map(|(_, n)| n.clone())?;
+    NAV.with(|c| *c.borrow_mut() = Some((seed, shared.clone())));
+    Some(shared)
 }
 
 /// Count trees [x, y, ...] (5 numbers each) into the cells of a part `w` cells wide starting at column `c0`.
@@ -359,14 +365,15 @@ fn part_from(seed: u64, c0: usize, w: usize, h: Vec<f32>, cnt: Vec<u8>, corridor
 fn navigation_from_samples(seed: u64, h: Vec<f32>, cnt: Vec<u8>) -> NavStatic {
     let tunnels: Vec<[f32; 5]> = terrain::tunnels(seed).into_iter().map(|t| [t[0], t[1], t[2], t[3], 3.6]).collect();
     let west = part_from(seed, 0, NW as usize, h, cnt, &tunnels);
-    NavStatic { seed, west, east: std::cell::OnceCell::new() }
+    NavStatic { seed, west, east: OnceLock::new() }
 }
 
-pub(crate) fn cache_navigation(grid: NavStatic) -> Rc<NavStatic> {
+pub(crate) fn cache_navigation(grid: NavStatic) -> Arc<NavStatic> {
     let seed = grid.seed;
     if let Some(n) = nav_cached(seed) { return n; }
-    let ns = Rc::new(grid);
+    let ns = Arc::new(grid);
     NAV.with(|c| *c.borrow_mut() = Some((seed, ns.clone())));
+    if let Ok(mut shared) = NAV_SHARED.lock() { *shared = Some((seed, ns.clone())); }
     ns
 }
 
@@ -449,7 +456,8 @@ pub(crate) struct Ov { blocked: Vec<bool>, soft: Vec<bool>, cleared: Vec<bool>, 
 const GROUND_SAMPLE_COUNT: usize = 1 << 15;
 
 /// Recent exact samples, shared by overlapping paths and cleared when the terrain changes.
-pub(crate) struct GroundSamples(Vec<Cell<(u64, f32)>>, Vec<Building>);
+/// (each is two numbers, the height and the place mixed with it: if two threads ever wrote one at the same time, the halves would not fit and it is worked out again)
+pub(crate) struct GroundSamples(Vec<[AtomicU64; 2]>, Vec<Building>);
 
 impl GroundSamples {
     fn height(&self, world: &World, x: f32, y: f32) -> f32 {
@@ -458,15 +466,16 @@ impl GroundSamples {
         let hash = xb.wrapping_mul(0x9e3779b1) ^ yb.rotate_left(15).wrapping_mul(0x85ebca6b);
         let hash = (hash ^ (hash >> 16)).wrapping_mul(0x7feb352d);
         let entry = &self.0[(hash ^ (hash >> 16)) as usize & (GROUND_SAMPLE_COUNT - 1)];
-        let (cached, h) = entry.get();
-        if cached == key { return h; }
+        let bits = entry[1].load(Relaxed);
+        if entry[0].load(Relaxed) ^ bits == key { return f32::from_bits(bits as u32); }
         let h = world.height_ground_in(x, y, &self.1);
-        entry.set((key, h));
+        let bits = u64::from(h.to_bits());
+        entry[0].store(key ^ bits, Relaxed); entry[1].store(bits, Relaxed);
         h
     }
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RouteMemo {
     revision: Option<u64>,
     entries: VecDeque<(RouteKey, Result<Vec<Wp>, i32>)>,
@@ -491,12 +500,12 @@ fn stamp(grid: &mut [bool], x: f32, y: f32, r: f32) {
 }
 
 impl World {
-    fn ground_samples(&self) -> Rc<GroundSamples> {
+    fn ground_samples(&self) -> Arc<GroundSamples> {
         let stamp = self.ground_stamp();
         if let Some((last, samples)) = &*self.march_heights.borrow() { if *last == stamp { return samples.clone(); } }
         // the ditches, earthworks and drawbridges (all `ground_stamp` looks at), kept with the samples so a missed sample need not walk every building
         let edits = self.buildings.iter().filter(|b| is_edit(b.kind) || b.kind == DRAWBRIDGE).cloned().collect();
-        let samples = Rc::new(GroundSamples(vec![Cell::new((u64::MAX, 0.0)); GROUND_SAMPLE_COUNT], edits));
+        let samples = Arc::new(GroundSamples((0..GROUND_SAMPLE_COUNT).map(|_| [AtomicU64::new(u64::MAX), AtomicU64::new(0)]).collect(), edits));
         *self.march_heights.borrow_mut() = Some((stamp, samples.clone()));
         samples
     }
@@ -528,10 +537,10 @@ impl World {
         h
     }
 
-    fn ov(&self) -> std::rc::Rc<Ov> {
+    pub(crate) fn ov(&self) -> Arc<Ov> {
         let h = self.overlay_stamp();
         if let Some((st, o)) = &*self.ov_cache.borrow() { if *st == h { return o.clone(); } }
-        let o = std::rc::Rc::new(self.overlays());
+        let o = Arc::new(self.overlays());
         *self.ov_cache.borrow_mut() = Some((h, o.clone()));
         o
     }
@@ -1766,6 +1775,12 @@ impl World {
 mod nav_slices {
     use super::*;
 
+    fn forget(seed: u64) {
+        NAV.with(|c| *c.borrow_mut() = None);
+        let mut shared = NAV_SHARED.lock().unwrap();
+        if shared.as_ref().is_some_and(|(s, _)| *s == seed) { *shared = None; }
+    }
+
     /// Building the grid a few rows at a time (so the page can breathe) must give exactly the grid built in one go, however it is cut.
     #[test]
     fn a_sliced_build_equals_the_blocking_build() {
@@ -1774,13 +1789,13 @@ mod nav_slices {
         while nav_build_step(seed, 211) < 1.0 { calls += 1; assert!(calls < 100); }
         assert!(calls >= 8, "it really was done in pieces ({calls})");
         let a = nav_static(seed);
-        NAV.with(|c| *c.borrow_mut() = None);
+        forget(seed);
         let b = nav_static(seed);
-        assert!(!Rc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &b));
         assert!(a.west.h == b.west.h && a.west.slope == b.west.slope && a.west.dens == b.west.dens && a.west.tun == b.west.tun && a.west.river == b.west.river);
         assert!(!a.east_built() && !b.east_built(), "the March's part waits until it is needed");
         // a different cut gives the same again
-        NAV.with(|c| *c.borrow_mut() = None);
+        forget(seed);
         while nav_build_step(seed, 977) < 1.0 {}
         let c = nav_static(seed);
         assert!(c.west.h == b.west.h && c.west.dens == b.west.dens);

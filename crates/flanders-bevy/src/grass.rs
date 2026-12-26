@@ -11,7 +11,7 @@ use bevy::{
     shader::ShaderRef,
 };
 use game_core::{World, footprint_of};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     atmosphere,
@@ -22,7 +22,7 @@ use crate::{
 
 const MASK_CELL: f32 = 16.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Mask {
     a: Vec2,
     b: Vec2,
@@ -37,14 +37,56 @@ impl Mask {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct Clearance {
     cells: BTreeMap<(i32, i32), Vec<Mask>>,
     /// Forest left standing inside land that was cleared as a whole: [x, z, radius].
     groves: Vec<[f32; 3]>,
 }
 
+/// The squares of the land in which something was cleared or grew again since; all of them when that cannot be told.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Cleared {
+    All,
+    Squares(BTreeSet<(i32, i32)>),
+}
+
+impl Default for Cleared {
+    fn default() -> Self {
+        Self::Squares(BTreeSet::new())
+    }
+}
+
+impl Cleared {
+    pub(crate) fn none(&self) -> bool {
+        matches!(self, Self::Squares(squares) if squares.is_empty())
+    }
+
+    pub(crate) fn add(&mut self, more: Self) {
+        match (&mut *self, more) {
+            (Self::Squares(squares), Self::Squares(more)) => squares.extend(more),
+            _ => *self = Self::All,
+        }
+    }
+
+    /// Whether any of it lies between these corners (map coordinates).
+    pub(crate) fn within(&self, low: Vec2, high: Vec2) -> bool {
+        let Self::Squares(squares) = self else { return true };
+        let (low, high) = (cell(low), cell(high));
+        (low.0..=high.0).any(|x| squares.range((x, low.1)..=(x, high.1)).next().is_some())
+    }
+}
+
 impl Clearance {
+    /// What is different from `old`.
+    pub(crate) fn since(&self, old: &Self) -> Cleared {
+        if self.groves != old.groves {
+            return Cleared::All;
+        }
+        let keys = self.cells.keys().chain(old.cells.keys());
+        Cleared::Squares(keys.filter(|key| self.cells.get(key) != old.cells.get(key)).copied().collect())
+    }
+
     pub(crate) fn new(world: &World) -> Self {
         let mut clearance = Self::of_neighbour(world, false);
         // The ground of the abbeys, ruins and camps that have been found.
@@ -690,4 +732,30 @@ fn update_trails(
         }
     }
     trails.positions = next;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_squares_where_something_was_built_count_as_changed() {
+        let mask = |x: f32, z: f32, radius| Mask { a: Vec2::new(x, z), b: Vec2::new(x, z), radius };
+        let village = |masks: &[Mask]| {
+            let mut clearance = Clearance::default();
+            masks.iter().for_each(|mask| clearance.add(*mask));
+            clearance
+        };
+        let old = village(&[mask(100.0, 100.0, 5.0), mask(-300.0, 40.0, 5.0)]);
+        assert!(village(&[mask(100.0, 100.0, 5.0), mask(-300.0, 40.0, 5.0)]).since(&old).none());
+        let new = village(&[mask(100.0, 100.0, 5.0), mask(500.0, 40.0, 5.0)]);
+        let mut changed = new.since(&old);
+        let near = |changed: &Cleared, x: f32, z: f32| changed.within(Vec2::new(x - 20.0, z - 20.0), Vec2::new(x + 20.0, z + 20.0));
+        assert!(near(&changed, 500.0, 40.0) && near(&changed, -300.0, 40.0), "what came and what went");
+        assert!(!near(&changed, 100.0, 100.0) && !near(&changed, 0.0, 0.0));
+        changed.add(Cleared::All);
+        assert!(near(&changed, 0.0, 0.0));
+        let grove = Clearance { groves: vec![[0.0, 0.0, 9.0]], ..village(&[mask(100.0, 100.0, 5.0)]) };
+        assert_eq!(grove.since(&old), Cleared::All);
+    }
 }

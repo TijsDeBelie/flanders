@@ -4,7 +4,10 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use bevy::prelude::*;
+use bevy::{
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
+};
 use game_core::{World, footprint_of};
 use serde_json::{Value, json};
 
@@ -104,6 +107,10 @@ pub struct Session {
     projectiles: Vec<f32>,
     navigation: Option<JoinHandle<game_core::PreparedNavigation>>,
     navigation_started: bool,
+    /// The paths to the neighbours as they are worked out for the village of this moment (`look_ahead`).
+    paths: Option<Task<game_core::Ahead>>,
+    /// Since which tick the village should be saved.
+    autosave: Option<u64>,
     /// Core events not yet shown; the first batch, from before the window opened, goes to the chronicle only.
     events: Vec<i32>,
     loaded_events: Vec<i32>,
@@ -188,6 +195,46 @@ impl Session {
             projectiles: Vec::new(),
             navigation: None,
             navigation_started: false,
+            paths: None,
+            autosave: None,
+        }
+    }
+
+    /// Every frame: when something was built, the paths to the neighbours are worked out again on another thread
+    /// (game-core's ahead.rs), before the village needs them. They took most of a second.
+    fn look_ahead(&mut self) {
+        if let Some(task) = &mut self.paths {
+            let Some(ahead) = block_on(poll_once(task)) else { return };
+            self.world.take_ahead(ahead);
+            self.paths = None;
+        }
+        if self.world.paths_due().is_some()
+            && let Some(pool) = AsyncComputeTaskPool::try_get()
+        {
+            let copy = self.world.clone();
+            self.paths = Some(pool.spawn(async move { copy.look_ahead() }));
+        }
+    }
+
+    /// Every frame: one of the neighbours plays the tick that the player's village has had already.
+    fn breathe(&mut self) {
+        let tick = self.world.tick();
+        if let Some(campaign) = &mut self.campaign {
+            let notes = &mut self.notes;
+            campaign.breathe(&mut self.world, &mut |text, tone| notes.push((text, tone, tick, false)));
+        }
+        let behind = self.campaign.as_ref().is_some_and(crate::campaign::Campaign::is_behind);
+        if self.autosave.is_some_and(|since| !behind || tick >= since + AUTOSAVE_TICKS / 2) {
+            self.save();
+        }
+    }
+
+    /// The neighbours are all as far as the player's village, as a save wants them.
+    fn catch_up(&mut self) {
+        let tick = self.world.tick();
+        if let Some(campaign) = self.campaign.as_mut().filter(|campaign| campaign.is_behind()) {
+            let notes = &mut self.notes;
+            campaign.catch_up(&mut self.world, &mut |text, tone| notes.push((text, tone, tick, false)));
         }
     }
 
@@ -198,6 +245,12 @@ impl Session {
         self.install_navigation();
         let previous_tick = self.world.tick();
         let previous_terrain = self.world.terrain_version();
+        // (whoever is nearly done is waited for: that is sooner than beginning again)
+        if self.world.paths_next_step()
+            && let Some(task) = self.paths.take()
+        {
+            self.world.take_ahead(block_on(task));
+        }
         self.kind.step(&mut self.world);
         if let Some(campaign) = &mut self.campaign {
             let tick = self.world.tick();
@@ -247,7 +300,7 @@ impl Session {
         close(mine, &mut self.world);
         // what flies in the other villages and before the royal city
         if let Some(campaign) = &mut self.campaign {
-            let rivals = campaign.rivals.iter_mut().map(|rival| (rival.tag, &mut rival.world));
+            let rivals = campaign.rivals.iter_mut().map(|rival| (rival.tag, &mut *rival.world));
             for (tag, world) in rivals.chain([(CROWN, &mut campaign.royal.world)]) {
                 let shots = world.take_shots();
                 let room = (crate::projectiles::CAPACITY * 7).saturating_sub(self.projectiles.len());
@@ -257,7 +310,12 @@ impl Session {
             }
         }
         if self.world.tick() > previous_tick && self.world.tick().is_multiple_of(AUTOSAVE_TICKS) {
-            self.save();
+            // (a save wants every neighbour to have had its turn: `breathe` waits for them)
+            if self.campaign.as_ref().is_some_and(crate::campaign::Campaign::is_behind) {
+                self.autosave.get_or_insert(self.world.tick());
+            } else {
+                self.save();
+            }
         }
     }
 
@@ -358,6 +416,7 @@ impl Session {
         world.take_terrain_box();
         world.take_events();
         self.world = world;
+        self.paths = None;
         self.projectiles.clear();
         self.revision += 1;
         if redraw_ground {
@@ -1161,6 +1220,7 @@ impl Session {
             warn!("Stopped recording native orders: the old village was brought back");
         }
         self.world = world;
+        self.paths = None;
         self.discovery.begin_again(&self.world, Some(&path));
         let _ = std::fs::remove_file(crate::discovery::path_beside(&path));
         let _ = std::fs::remove_file(&path);
@@ -3887,6 +3947,7 @@ impl Session {
     }
 
     fn save(&mut self) {
+        self.autosave = None;
         if let Some(journal) = &self.journal
             && let Err(error) = journal.sync()
         {
@@ -3894,6 +3955,7 @@ impl Session {
         }
         self.save_orders();
         if self.save.is_some() {
+            self.catch_up();
             self.saved_revision = Some(self.revision);
             if let Some(campaign) = &mut self.campaign {
                 campaign.saving(self.world.tick());
@@ -3956,13 +4018,13 @@ impl Session {
         );
         self.notes.push((
             format!(
-                "Two villages near you are run by the computer: {}. They grow, trade and raid like real players.",
+                "These villages are run by the computer: {}. They grow, trade and raid like real players, and now and then another lord settles in the land.",
                 campaign
                     .rivals
                     .iter()
                     .map(|r| r.name)
                     .collect::<Vec<_>>()
-                    .join(" and ")
+                    .join(", ")
             ),
             crate::news::Tone::Info,
             tick,
@@ -4053,6 +4115,7 @@ impl Drop for Session {
             && (self.saved_revision != Some(self.revision)
                 || self.save_status == Some(SaveStatus::Failed))
         {
+            self.catch_up();
             self.queued_save = Some(self.checkpoint());
         }
         if let Some(path) = self.save.as_deref()
@@ -4218,6 +4281,8 @@ fn poll_background_jobs(session: Option<NonSendMut<Session>>, mut news: ResMut<c
             recording.capture(&session.world, session.revision);
         }
         session.install_navigation();
+        session.look_ahead();
+        session.breathe();
         session.poll_save();
         if std::mem::take(&mut session.new_chronicle) {
             news.begin_again();
@@ -4606,7 +4671,7 @@ pub(crate) fn friend_colour(world: &World) -> u32 {
 pub(crate) const CROWN: i32 = game_core::CROWN;
 /// What the soldiers of the computer neighbours and of the Crown wear without a flag of their own
 /// (main.ts: the `Village`s it makes).
-const LIVERIES: [u32; 2] = [0xb03030, 0xb08030];
+const LIVERIES: [u32; 8] = [0xb03030, 0xb08030, 0x6a3d8a, 0x2f7a4a, 0x2f7d8c, 0x8a4a2a, 0x70707a, 0xa04070];
 const ROYAL: u32 = 0xd4af37;
 
 /// The colours of the two sides in a fight (army.ts `friend` and `foe`): the village's soldiers
@@ -4662,7 +4727,7 @@ pub(crate) fn land_reach(tag: i32, world: &World) -> f32 {
 impl Session {
     /// The villages besides the player's, and the royal city at the end, each with its tag.
     pub(crate) fn other_places(&self) -> Vec<(i32, &World)> {
-        let rivals = self.rivals().iter().map(|rival| (rival.tag, &rival.world));
+        let rivals = self.rivals().iter().map(|rival| (rival.tag, &*rival.world));
         rivals.chain(self.royal_city().map(|city| (CROWN, city))).collect()
     }
 

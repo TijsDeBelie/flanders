@@ -2,9 +2,10 @@
 
 use bevy::prelude::*;
 
-use crate::{camera::OnScreen as _, ui_fonts::UiFonts, villagers::Roster};
+use crate::{afloat::Afloat, camera::OnScreen as _, ui_fonts::UiFonts, villagers::Roster};
 
 #[derive(Component)]
+#[require(Afloat)]
 struct FollowLabel;
 
 pub(crate) struct FollowLabelPlugin;
@@ -15,7 +16,8 @@ impl Plugin for FollowLabelPlugin {
             PostUpdate,
             place
                 .after(bevy::transform::TransformSystems::Propagate)
-                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                .before(crate::afloat::drift),
         );
     }
 }
@@ -45,11 +47,11 @@ fn place(
     ui_scale: Res<UiScale>,
     camera: Option<Single<(&Camera, &GlobalTransform), With<Camera3d>>>,
     label: Single<
-        (&mut UiTransform, &mut Text, &mut Visibility, &ComputedNode),
+        (&mut Afloat, &mut Text, &mut Visibility),
         With<FollowLabel>,
     >,
 ) {
-    let (mut pose, mut text, mut visibility, computed) = label.into_inner();
+    let (mut place, mut text, mut visibility) = label.into_inner();
     let spot = camera
         .filter(|_| !close.active())
         .zip(roster.follow_view())
@@ -65,11 +67,6 @@ fn place(
     if text.0 != name {
         text.0 = name.into();
     }
-    // Moved as a picture, not laid out again: it goes along with every step.
-    let size = computed.size() * computed.inverse_scale_factor();
-    pose.set_if_neq(UiTransform::from_translation(Val2::px(
-        spot.x - size.x * 0.5,
-        spot.y - size.y,
-    )));
+    place.set_if_neq(Afloat::over(spot));
     visibility.set_if_neq(Visibility::Inherited);
 }

@@ -273,7 +273,7 @@ pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, deposits: bool,
     let others = session
         .rivals()
         .iter()
-        .map(|rival| (&rival.world, RIVAL))
+        .map(|rival| (&*rival.world, RIVAL))
         .chain(session.royal_city().map(|city| (city, CROWN)));
     for (village, colour) in others.chain([(world, HOME)]) {
         let at = origin(village);
@@ -292,7 +292,7 @@ pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, deposits: bool,
     for (village, colour) in session
         .rivals()
         .iter()
-        .map(|rival| (&rival.world, [255, 138, 122]))
+        .map(|rival| (&*rival.world, [255, 138, 122]))
         .chain([(world, [143, 184, 255])])
     {
         for army in village.det_flat().chunks_exact(17) {

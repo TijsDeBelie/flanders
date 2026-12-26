@@ -6,6 +6,10 @@ edition = "2021"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# For the balancing tool (examples/balance.rs): prices and strengths can be changed while it runs. Never in the game.
+tuning = []
+
 [dependencies]
 bincode = "1"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -13,3 +17,7 @@ wasm-bindgen = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 libm = { version = "0.2.16", default-features = false }
+
+[[example]]
+name = "balance"
+required-features = ["tuning"]
