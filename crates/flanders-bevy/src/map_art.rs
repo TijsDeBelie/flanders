@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use game_core::{FOG_CELL, FOG_NX, FOG_NY, World};
 
-use crate::session::Session;
+use crate::{session::Session, territories::Land};
 
 pub(crate) type Rgb = [u8; 3];
 
@@ -240,21 +240,29 @@ pub(crate) fn dim_unseen(data: &mut [u8], width: usize, corner: Vec2, scale: f32
     }
 }
 
+/// Whether the land at `at` (map coordinates) has been seen.
+pub(crate) fn is_explored(explored: &[u8], at: Vec2) -> bool {
+    let cell = ((at + Vec2::splat(FOG_NY as f32 * FOG_CELL * 0.5)) / FOG_CELL).floor().as_ivec2();
+    explored_at(explored, cell.x, cell.y)
+}
+
 fn explored_at(explored: &[u8], x: i32, y: i32) -> bool {
     (0..FOG_NX as i32).contains(&x)
         && (0..FOG_NY as i32).contains(&y)
         && explored[y as usize * FOG_NX as usize + x as usize] != 0
 }
 
+/// A lighter shade, to stand out on the same colour.
+pub(crate) fn light(colour: Rgb) -> Rgb {
+    colour.map(|c| 255 - (255 - c) / 2)
+}
+
 /// Everything that stands on the land and moves over it. `large`: the map fills the screen.
-pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, deposits: bool, large: bool) {
+pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, land: &Land, deposits: bool, large: bool) {
     let world = session.world();
     let explored = world.explored_flat();
-    let edge = Vec2::splat(FOG_NY as f32 * FOG_CELL * 0.5);
-    let seen = |at: Vec2| {
-        let cell = ((at + edge) / FOG_CELL).floor().as_ivec2();
-        if explored_at(&explored, cell.x, cell.y) { 1.0 } else { 0.4 }
-    };
+    let seen = |at: Vec2| if is_explored(&explored, at) { 1.0 } else { 0.4 };
+    let colour = |tag: i32, usual: Rgb| land.colour(tag).unwrap_or(usual);
     let size = if large { 1.7 } else { 1.5 };
     if deposits {
         for (at, colour) in crate::minimap::deposit_markers(&world.deposits_flat()) {
@@ -273,12 +281,15 @@ pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, deposits: bool,
     let others = session
         .rivals()
         .iter()
-        .map(|rival| (&*rival.world, RIVAL))
+        .map(|rival| (&*rival.world, colour(rival.tag, RIVAL)))
         .chain(session.royal_city().map(|city| (city, CROWN)));
-    for (village, colour) in others.chain([(world, HOME)]) {
+    for (village, colour) in others.chain([(world, colour(session.my_tag(), HOME))]) {
         let at = origin(village);
-        canvas.ring(at, village.build_radius() as f32, colour);
         canvas.village(village, colour, &seen);
+        // (how far the others' land reaches is tinted: territories.rs)
+        if at.x > FOG_NY as f32 * FOG_CELL * 0.5 {
+            canvas.ring(at, village.build_radius() as f32, colour);
+        }
         if large {
             continue;
         }
@@ -292,8 +303,8 @@ pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, deposits: bool,
     for (village, colour) in session
         .rivals()
         .iter()
-        .map(|rival| (&*rival.world, [255, 138, 122]))
-        .chain([(world, [143, 184, 255])])
+        .map(|rival| (&*rival.world, light(colour(rival.tag, RIVAL))))
+        .chain([(world, light(colour(session.my_tag(), HOME)))])
     {
         for army in village.det_flat().chunks_exact(17) {
             canvas.diamond(Vec2::new(army[1], army[2]), 3.2 * size, colour);

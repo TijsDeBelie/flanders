@@ -159,8 +159,7 @@ impl Campaign {
         if self.pace.growing.is_some() {
             return;
         }
-        let home = (player.origin_x(), player.origin_y());
-        let spots = self.spots(home, slot);
+        let spots = self.spots(player, slot);
         if spots.is_empty() {
             // (the land is full: perhaps later)
             if slot.is_none() {
@@ -193,12 +192,14 @@ impl Campaign {
         let home = (player.origin_x() as f32, player.origin_y() as f32);
         let hall = |&(x, z): &(i32, i32)| (x as f32, z as f32);
         let near: Vec<_> = spots.iter().map(|spot| self.neighbours_of(hall(spot), slot, Some(player))).collect();
+        let taken = self.shires_of_others(slot, Some(player));
         let job = std::thread::Builder::new().name("new village".into()).stack_size(8 << 20).spawn(move || {
             // (a place that no road leads to would be a village that nobody can visit)
             let way = |&(x, z): &(i32, i32)| World::new(seed, x, z).link_village(home.0, home.1) == 0;
             let at = spots.iter().position(way).unwrap_or(0);
             let mut world = World::new(seed, spots[at].0, spots[at].1);
             world.set_neighbours(near.into_iter().nth(at).unwrap_or_default());
+            world.set_shires_taken(taken);
             if build_time {
                 world.enable_build_time();
             }
@@ -268,8 +269,7 @@ impl Campaign {
             }
             // nothing came of it: they begin with an empty field, like everybody
             _ if still => {
-                let home = (player.origin_x(), player.origin_y());
-                let spots = self.spots(home, slot);
+                let spots = self.spots(player, slot);
                 self.begin_here(slot, &spots, player, now, say);
             }
             _ => {}
@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(head_start(900 * DAY, Grade::Stronghold), OLDEST);
         let (mut player, mut campaign) = start();
         play(&mut player, &mut campaign, 2 * DAY + 30);
-        let site = campaign.spots((player.origin_x(), player.origin_y()), None);
+        let site = campaign.spots(&player, None);
         let now = player.tick();
         campaign.set_out(None, site, 2 * DAY, &mut player, now, &mut |_, _| {});
         assert_eq!(campaign.rivals.len(), AI_COUNT, "it grows first");

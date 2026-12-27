@@ -1251,6 +1251,13 @@ impl World {
         self.det_march_mode(id, tx, ty, attack, home, false)
     }
 
+    /// How far it is for this army to (tx, ty) if it can walk all the way: without a boat, a new bridge or felling.
+    pub fn walk_length(&self, id: u32, tx: f32, ty: f32) -> Option<f32> {
+        let d = self.dets.iter().find(|d| d.id == id)?;
+        let path = self.order_path(&d.units, d.x, d.y, tx, ty, false, false).ok()?;
+        path.iter().all(|w| w.mode == 0).then(|| Self::route_length(d.x, d.y, &path))
+    }
+
     pub(crate) fn det_march_mode(&mut self, id: u32, tx: f32, ty: f32, attack: Option<(f32, f32)>, home: bool, cached_only: bool) -> i32 {
         let Some(ix) = self.det_index(id) else { return -1; };
         if self.dets[ix].ally != 0 { return -1; }   // guests are not ours to order about

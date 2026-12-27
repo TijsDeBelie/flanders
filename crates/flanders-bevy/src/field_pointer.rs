@@ -512,7 +512,9 @@ fn note(
     {
         Some(format!("The army of {}\n{seen}", session.name_of_tag(tag)))
     } else if let Some(Under::Place(place)) = under.shown() {
-        Some(place.tip(menu.army_selection().count()))
+        let armies = menu.army_selection().count();
+        let territory = session.as_ref().and_then(|session| crate::territories::tip(session, &place, armies));
+        Some(territory.unwrap_or_else(|| place.tip(armies)))
     } else if let (Some(Under::Building(key)), Some(session), 0) =
         (under.shown(), session.as_ref(), menu.army_selection().count())
     {

@@ -17,7 +17,7 @@ use crate::{
     wild_art::{self, Fate, Flag, Layer, PLACE_RADIUS},
 };
 
-pub(crate) const NAMES: [&str; 7] = [
+pub(crate) const NAMES: [&str; 8] = [
     "Abbey",
     "Ruined castle",
     "Bandit camp",
@@ -25,6 +25,7 @@ pub(crate) const NAMES: [&str; 7] = [
     "Plague Doctor's camp",
     "Abandoned mineshaft",
     "Manor site",
+    "Territory",
 ];
 
 /// How often the list of places is read again, in ticks of the simulation.
@@ -37,7 +38,8 @@ const SKINS: [u32; 5] = [0xe0b48f, 0xc99a74, 0xa87655, 0xe8c4a0, 0x8a5c3c];
 /// A wild place as the core tells it (`neutral_info`); `a`, `b` and `c` depend on the kind.
 /// Abbey: goodwill, days to the next healing, days it lies sacked. Camp: times it came back,
 /// days before outlaws may return, watched. Shaft: garrison, ore a day, the ore.
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// The marker of a territory (territories.rs) is one more kind: `a` is our garrison there.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(crate) struct Place {
     pub kind: u8,
     pub at: Vec2,
@@ -83,11 +85,11 @@ impl Place {
 
     /// The place whose centre is at `at` (map coordinates), if it is known.
     pub(crate) fn known(world: &World, at: Vec2) -> Option<Self> {
-        Self::read(&world.neutral_info(at.x, at.y, 3.0))
+        Self::read(&world.neutral_info(at.x, at.y, 3.0)).or_else(|| crate::territories::place(world, at, 1.0))
     }
 
     pub(crate) fn name(&self) -> &'static str {
-        NAMES[usize::from(self.kind.min(6))]
+        NAMES[usize::from(self.kind.min(7))]
     }
 
     pub(crate) fn strength_word(&self) -> &'static str {
@@ -101,6 +103,8 @@ impl Place {
 
     pub(crate) fn status(&self) -> String {
         match (self.kind, self.done) {
+            (7, true) if self.a > 0 => format!("Yours: {} soldiers hold it", self.a),
+            (7, true) => "Yours".into(),
             (6, _) => match self.a {
                 2 => "Tower House",
                 3 => "Knight's fee",
@@ -153,6 +157,7 @@ pub(crate) fn place_at(world: &World, at: Vec2) -> Option<Place> {
         })
         .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)))
         .and_then(|(_, centre)| Place::known(world, centre))
+        .or_else(|| crate::territories::place(world, at, crate::territories::RADIUS))
 }
 
 pub(crate) struct WildPlugin;

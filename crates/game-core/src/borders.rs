@@ -35,11 +35,21 @@ impl World {
     pub fn set_neighbours(&mut self, list: Vec<Neighbour>) { self.neighbours = list; }
     pub fn neighbours(&self) -> &[Neighbour] { &self.neighbours }
 
-    /// The neighbour whose land this is: it claims the ground, and its hall is nearer than ours.
+    /// The neighbour whose land this is: it claims the ground, and its hall is nearer than ours. Further from our hall than houses can stand without a road, whoever holds the territory
+    /// (shires.rs) has a say as well.
     pub fn held_by(&self, x: f32, y: f32) -> Option<i32> {
-        if self.neighbours.is_empty() { return None; }
         let ours = (x - self.ox as f32).powi(2) + (y - self.oy as f32).powi(2);
-        self.neighbours.iter().find(|n| (x - n.hall.0).powi(2) + (y - n.hall.1).powi(2) < ours && n.claims(x, y)).map(|n| n.tag)
+        let near = self.neighbours.iter().find(|n| (x - n.hall.0).powi(2) + (y - n.hall.1).powi(2) < ours && n.claims(x, y)).map(|n| n.tag);
+        if near.is_some() || self.shires_taken.is_empty() || ours <= TERRITORY_MAX * TERRITORY_MAX { return near; }
+        let j = shires::shires(self.seed).at(x, y)?;
+        self.shire_taken(j).filter(|_| !self.holds_shire(j)).map(|t| t.tag)
+    }
+
+    /// The land it lives on, as discs [x, y, radius]: the hall's circle first, then what is built beyond that, without the roads.
+    pub fn home_land(&self) -> Vec<[f32; 3]> {
+        let Some(hall) = self.buildings.first() else { return vec![] }; let wide = self.claim(hall);
+        let beyond = self.buildings.iter().skip(1).filter(|b| !matches!(b.kind, ROAD | BRIDGE)).map(|b| [b.x, b.y, self.claim(b)]);
+        std::iter::once([hall.x, hall.y, wide]).chain(beyond.filter(|c| c[2] > 0.0 && (c[0] - hall.x).hypot(c[1] - hall.y) + c[2] > wide)).collect()
     }
 
     /// Is this spot inside the village's land, and not on that of a neighbour?

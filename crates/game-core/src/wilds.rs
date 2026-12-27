@@ -261,8 +261,8 @@ impl World {
         while i + 1 < n { let end = (i + 59).min(n - 1); out.push(flat[i * 2..(end + 1) * 2].to_vec()); i = end; }
         out
     }
-    /// The soldiers holding the shafts: they eat like any soldier (see `appetite`).
-    pub(crate) fn garrisoned(&self) -> u32 { self.wilds.shafts.iter().map(|s| s.garrison.iter().sum::<u32>()).sum() }
+    /// The soldiers holding the shafts and the territories: they eat like any soldier (see `appetite`).
+    pub(crate) fn garrisoned(&self) -> u32 { self.wilds.shafts.iter().map(|s| s.garrison.iter().sum::<u32>()).sum::<u32>() + self.shire_guards() }
     pub(crate) fn shaft_attack_chance(near: f32, held: u32) -> f32 { SHAFT_ATTACK * (1.0 - near / OUTLAW_REACH).max(0.0) / (1.0 + held as f32 / 2.0) }
 
     /// An army at mineshaft `j` claims it: up to `GARRISON_MAX` of its soldiers stay (spearmen, then archers, then the rest; never engines). 5 on success, -5 too few soldiers, -3 already held.

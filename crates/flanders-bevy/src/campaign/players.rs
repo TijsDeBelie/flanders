@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use super::*;
+use super::{land::forget_old_claims, *};
 use crate::peers::{Ask, Deed, Hello, LEAD, Letter, Matter, PATIENCE, Peer, Units, sum};
 
 const ROOM_MAGIC: &[u8; 8] = b"FLROOM01";
@@ -38,6 +38,11 @@ pub(crate) struct Room {
     pub life: u64,
     pub asks: Vec<Ask>,
     asked: u32,
+    /// Since when our own village has looked lost, and whether its land went to whoever brought it down.
+    #[serde(default)]
+    pub(super) failing: Option<u64>,
+    #[serde(default)]
+    pub(super) beaten: bool,
 }
 
 /// What is saved of a room, before the villages themselves.
@@ -139,7 +144,7 @@ impl Rival {
         }
     }
 
-    fn peer_mut(&mut self) -> Option<&mut Peer> {
+    pub(super) fn peer_mut(&mut self) -> Option<&mut Peer> {
         match &mut self.lord {
             Lord::Player(them) => Some(&mut them.peer),
             Lord::Computer(_) => None,
@@ -158,8 +163,9 @@ impl Rival {
 
 impl Them {
     /// Our army stands before their walls.
-    pub(super) fn attack(&mut self, sent: &[u32], tech: u16) {
+    pub(super) fn attack(&mut self, sent: &[u32], tech: u16, now: u64) {
         let units = units(sent);
+        self.peer.struck = Some(now);
         self.peer.dispatch(units, Deed::Attack { units, tech, after: self.peer.mail.taken() });
     }
 
@@ -219,6 +225,7 @@ impl Campaign {
             founded: 0,
             graves: Vec::new(),
             pace: Default::default(),
+            won: Vec::new(),
         }
     }
 
@@ -297,6 +304,7 @@ impl Campaign {
         let Some(peer) = self.rivals[index].peer_mut().filter(|peer| peer.here) else { return };
         (peer.here, peer.running) = (false, false);
         peer.gone = Some(player.tick());
+        peer.hold_back();
         say(
             format!("{name} has left. Their village waits for them: nobody can trade with it or attack it meanwhile."),
             Tone::Info,
@@ -333,6 +341,11 @@ impl Campaign {
                 for _ in 0..goal.saturating_sub(world.tick()).min(2 * LEAD) {
                     world.step();
                     world.take_events();
+                }
+                let had = rival.world.shires_held().iter().map(|held| held.shire).collect();
+                if let Some(peer) = rival.peer_mut() {
+                    peer.had = had;
+                    forget_old_claims(&mut world, &peer.lost);
                 }
                 rival.world = world.into();
                 index
@@ -580,6 +593,10 @@ impl Campaign {
                     say(format!("{name} sends {} home.", villeins(n)), Tone::Good);
                 }
             }
+            Deed::Storm { shire, men } => self.stormed(player, index, shire, men, say),
+            Deed::Driven { shire, fallen, at } => self.took(player, index, shire, fallen, at, say),
+            Deed::Withstood { shire, need } => self.withstood(player, index, shire, need, say),
+            Deed::Beaten { shires, at } => self.inherits(player, index, &shires, at, say),
             Deed::Kept { n: 0 } => say(format!("Your runaway villeins are no longer in {name}."), Tone::Info),
             Deed::Kept { .. } => say(
                 format!("{name} keeps your runaway villeins and sends your bailiff home empty-handed."),
@@ -942,18 +959,18 @@ fn once<T: PartialEq>(what: T) -> impl FnMut(&T) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const SEED: u64 = 1337;
 
     /// One player's game.
-    struct Side {
-        id: &'static str,
+    pub(in crate::campaign) struct Side {
+        pub id: &'static str,
         name: &'static str,
-        world: World,
-        campaign: Campaign,
-        said: Vec<String>,
+        pub world: World,
+        pub campaign: Campaign,
+        pub said: Vec<String>,
     }
 
     impl Side {
@@ -972,7 +989,7 @@ mod tests {
             Self { id, name, world, campaign, said: Vec::new() }
         }
 
-        fn hello(&self) -> Hello {
+        pub fn hello(&self) -> Hello {
             Hello {
                 name: self.name.into(),
                 life: self.campaign.room().unwrap().life,
@@ -982,7 +999,7 @@ mod tests {
             }
         }
 
-        fn step(&mut self) {
+        pub fn step(&mut self) {
             self.world.step();
             self.world.take_events();
             self.campaign.step(&mut self.world, &mut |text, _| self.said.push(text));
@@ -1006,16 +1023,16 @@ mod tests {
             }
         }
 
-        fn heard(&self, what: &str) -> bool {
+        pub fn heard(&self, what: &str) -> bool {
             self.said.iter().any(|text| text.contains(what))
         }
 
-        fn tag(&self) -> i32 {
+        pub fn tag(&self) -> i32 {
             self.campaign.my_tag()
         }
 
         /// Saves the game and starts it again from that save.
-        fn restart(&mut self) {
+        pub fn restart(&mut self) {
             let tick = self.world.tick();
             self.campaign.saving(tick);
             let (world, rivals) = (self.world.snapshot(), self.campaign.snapshot(tick));
@@ -1026,13 +1043,13 @@ mod tests {
         }
     }
 
-    fn talk(a: &mut Side, b: &mut Side, village: bool) {
+    pub(in crate::campaign) fn talk(a: &mut Side, b: &mut Side, village: bool) {
         a.tell(b, village);
         b.tell(a, village);
     }
 
     /// Lets both play until `done`, or fails after `most` ticks.
-    fn play(a: &mut Side, b: &mut Side, most: u32, what: &str, mut done: impl FnMut(&mut Side, &mut Side) -> bool) {
+    pub(in crate::campaign) fn play(a: &mut Side, b: &mut Side, most: u32, what: &str, mut done: impl FnMut(&mut Side, &mut Side) -> bool) {
         for tick in 0..most {
             a.step();
             b.step();
@@ -1065,7 +1082,7 @@ mod tests {
     }
 
     /// Two who are at war; the army of the first stands ready.
-    fn at_war(knights: i32) -> (Side, Side, u32) {
+    pub(in crate::campaign) fn at_war(knights: i32) -> (Side, Side, u32) {
         let (mut a, mut b) = pair();
         for side in [&mut a, &mut b] {
             assert!(side.world.cheat(2, 2, knights) && side.world.cheat(2, 3, knights));

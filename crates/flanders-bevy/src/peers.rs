@@ -77,6 +77,14 @@ pub(crate) enum Deed {
     Demand { n: u32 },
     GaveBack { n: u32 },
     Kept { n: u32 },
+    /// So many soldiers of ours attack yours in a territory that you hold.
+    Storm { shire: u16, men: u32 },
+    /// Yours drove ours out of it, and so many of them fell. (`at`: when that was here.)
+    Driven { shire: u16, fallen: u32, at: u64 },
+    /// Ours still hold it: it takes `need` soldiers (0: it cannot be taken from us now).
+    Withstood { shire: u16, need: u32 },
+    /// You have brought our village down: these territories are yours.
+    Beaten { shires: Vec<u16>, at: u64 },
 }
 
 /// The deeds between us and one other player, in order and each of them once.
@@ -252,6 +260,22 @@ pub(crate) struct Peer {
     pub recall: bool,
     /// What is here of theirs belongs to nobody any more: their village is no more, or it gave them up.
     pub stray: bool,
+    /// Our armies that attack a territory of theirs, until they tell how that went.
+    #[serde(default)]
+    pub storms: Vec<Storm>,
+    /// The territories that they lost to us, and when on their calendar: a claim of theirs from before that is old news.
+    #[serde(default)]
+    pub lost: Vec<(u16, u64)>,
+    /// The territories that we lost to them, and when: they are taken for theirs until we can see it.
+    #[serde(default)]
+    pub ceded: Vec<(u16, u64)>,
+    /// When we last marched on their village. Only then can they say that we brought it down, and once for every time:
+    /// nobody is given land with a revolt in it that they did not fight for.
+    #[serde(default)]
+    pub struck: Option<u64>,
+    /// The territories that they held on the copy before this one: what they lost may be gone from the newest.
+    #[serde(skip)]
+    pub had: Vec<u16>,
     /// Since when they have been away, on our calendar.
     pub gone: Option<u64>,
     #[serde(skip)]
@@ -273,6 +297,14 @@ pub(crate) struct Sent {
     pub aid: bool,
 }
 
+/// An army of ours that attacks a territory of another player.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub(crate) struct Storm {
+    deed: u32,
+    pub shire: u16,
+    pub army: u32,
+}
+
 pub(crate) fn sum<'a>(units: impl Iterator<Item = &'a Units>) -> Units {
     units.fold(Units::default(), |mut sum, units| {
         for (sum, n) in sum.iter_mut().zip(units) {
@@ -287,7 +319,8 @@ impl Peer {
     pub(crate) fn read(&mut self, letter: Letter) -> Vec<(u32, Deed)> {
         let old = self.mail.old;
         let shift = self.mail.meet(letter.taken);
-        for number in self.out.iter_mut().map(|sent| &mut sent.deed).chain([&mut self.settled]) {
+        let storms = self.storms.iter_mut().map(|storm| &mut storm.deed);
+        for number in self.out.iter_mut().map(|sent| &mut sent.deed).chain(storms).chain([&mut self.settled]) {
             if *number > old {
                 *number += shift;
             }
@@ -306,6 +339,24 @@ impl Peer {
     pub(crate) fn account(&mut self, deed: Deed) {
         self.settled = self.mail.next();
         self.mail.send(deed);
+    }
+
+    /// An army of ours attacks a territory of theirs.
+    pub(crate) fn storm(&mut self, shire: u16, army: u32, men: u32) {
+        self.storms.push(Storm { deed: self.mail.next(), shire, army });
+        self.mail.send(Deed::Storm { shire, men });
+    }
+
+    /// They told how our attack on that territory went. Returns the army, if we still wait for it.
+    pub(crate) fn storm_over(&mut self, shire: u16) -> Option<u32> {
+        let at = self.storms.iter().position(|storm| storm.shire == shire)?;
+        Some(self.storms.remove(at).army)
+    }
+
+    /// They left: an attack that they have not heard of yet does not wait for them.
+    pub(crate) fn hold_back(&mut self) {
+        let mail = &mut self.mail;
+        self.storms.retain(|storm| !mail.withdraw(storm.deed));
     }
 
     /// We offer them a treaty.

@@ -692,12 +692,17 @@ impl Ai {
             if want && w.stock[GD as usize] >= w.tithe_cost() + 80 { w.wild_act(1, i as u32); break; }
         }
         if w.tick >= self.next_road { self.next_road = w.tick + 2 * DAY; self.roads_to_shafts(w); }
+        for j in w.shires_to_yield(self.tag) { w.leave_shire(j, false); }
+        for j in w.shires_to_settle() { w.settle_shire(j); }   // (what the village has grown over: see shires.rs)
         // an expedition out: it goes in when it stands at the place, and then marches home
         if let Some((id, tx, ty, since)) = self.wild {
             let Some(d) = w.dets.iter().find(|d| d.id == id) else { self.wild = None; return };
             let (st, near) = (d.state, (d.x - tx).hypot(d.y - ty) < 14.0);
             if (st == S_IDLE || st == S_ARRIVED) && near {
-                let _ = w.visit_neutral(id);
+                match crate::shires::shires(w.seed).beside(tx, ty) {
+                    Some(j) => { if w.shire_refusal(j) == 0 { w.claim_shire(id, 0); } }
+                    None => { let _ = w.visit_neutral(id); }
+                }
                 if w.dets.iter().any(|d| d.id == id) { let _ = w.det_recall(id); }
                 self.wild = None; self.next_wild = w.tick + 2 * DAY;
             } else if st == S_BLOCKED || st == S_IDLE || w.tick > since + 12 * DAY {
@@ -734,6 +739,16 @@ impl Ai {
                 let mut u = [0u32; NK]; let mut left = wilds::GARRISON_MAX + 2;
                 for k in 0..4 { let n = w.army[k].min(left); u[k] = n; left -= n; }
                 if left == 0 { goal = Some((shafts[j].1, shafts[j].2, u)); }
+            }
+        }
+        // land: the nearest territory that nobody holds, while three times as many foot soldiers stay at home as keep watch out there
+        if goal.is_none() && day >= 6 && foot >= crate::shires::GARRISON * 4 + w.shire_guards() * 3 {
+            let map = crate::shires::shires(w.seed);
+            let free = map.list.iter().enumerate().filter(|(j, s)| near(s.x, s.y) < REACH_AI && w.shire_refusal(*j) == 0 && w.nearest_outlaws(s.x, s.y) > wilds::OUTLAW_REACH * 0.4);
+            if let Some((_, s)) = free.min_by(|a, b| near(a.1.x, a.1.y).total_cmp(&near(b.1.x, b.1.y))) {
+                let mut u = [0u32; NK]; let mut left = crate::shires::GARRISON + 2;
+                for k in 0..4 { let n = w.army[k].min(left); u[k] = n; left -= n; }
+                if left == 0 { goal = Some((s.x, s.y, u)); }
             }
         }
         if goal.is_none() && day >= [16u64, 13, 10][self.aggr as usize] {

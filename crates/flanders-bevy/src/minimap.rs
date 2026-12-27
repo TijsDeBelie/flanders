@@ -109,6 +109,9 @@ pub(crate) struct MapPixels {
     drawn: Vec<u8>,
     explored: Vec<u8>,
     revision: Option<(u64, bool)>,
+    /// Whose the land is, and in which territory every pixel lies.
+    held: crate::territories::Land,
+    cells: Vec<u8>,
     view: [Vec2; 4],
     waited: f32,
 }
@@ -159,6 +162,8 @@ fn layout(
         base,
         explored: Vec::new(),
         revision: None,
+        held: default(),
+        cells: Vec::new(),
         view: [Vec2::ZERO; 4],
         waited: 0.0,
     });
@@ -313,14 +318,27 @@ fn update_map(
     let corner = origin - Vec2::splat(RADIUS);
     if !same {
         let explored = session.world().explored_flat();
-        if pixels.explored != explored {
+        let held = crate::territories::Land::of(&session);
+        let grid = crate::territories::Grid { first: corner + Vec2::splat(0.5 / scale), width: SIDE, step: 1.0 / scale };
+        if pixels.cells.is_empty() {
+            pixels.cells = crate::territories::cells(session.world().map_seed(), grid, SIDE);
+            // (nobody owns the water)
+            for (cell, colour) in pixels.cells.iter_mut().zip(pixels.base.chunks_exact(4)) {
+                if colour[2] > colour[1].saturating_add(8) {
+                    *cell = crate::territories::NOBODY;
+                }
+            }
+        }
+        if pixels.explored != explored || pixels.held != held {
             pixels.land.copy_from_slice(&pixels.base);
+            held.tint(&mut pixels.land, &pixels.cells, grid);
+            pixels.held = held;
             crate::map_art::dim_unseen(&mut pixels.land, SIDE, corner, scale, &explored);
             pixels.explored = explored;
         }
         pixels.drawn.copy_from_slice(&pixels.land);
         let mut canvas = Canvas { data: &mut pixels.drawn, width: SIDE, corner, scale };
-        crate::map_art::draw_realm(&mut canvas, &session, layers.deposits, false);
+        crate::map_art::draw_realm(&mut canvas, &session, &pixels.held, layers.deposits, false);
         pixels.revision = Some(revision);
     }
     pixels.view = view;
