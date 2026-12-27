@@ -13,7 +13,7 @@
     "test": "node --test test/engine.test.mjs test/server.test.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^4.6.7"
   }
 }
