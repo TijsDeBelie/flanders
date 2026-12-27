@@ -27,7 +27,7 @@ pub(crate) struct CoarseTile(pub IVec2);
 #[derive(Clone)]
 pub(crate) struct Owner {
     pub world: World,
-    /// Whether all it touches is its own, whoever is nearer (the royal city).
+    /// Whether all it touches is its own, whoever is nearer (the great cities).
     pub alone: bool,
 }
 
@@ -303,8 +303,15 @@ impl<'a> Surveyor<'a> {
                 .world
                 .terrain_region(corner.x, corner.y, side, side, STEP);
             for (i, height) in own.into_iter().enumerate() {
-                if self.owns(index, point(i)) {
+                if !self.owns(index, point(i)) {
+                    continue;
+                }
+                // (two of the great cities may both reach into a cell: each brings what it changed)
+                if whose[i].is_none() || (height - natural[i]).abs() > 0.01 {
                     heights[i] = height;
+                }
+                let nearer = |other: usize| point(i).distance_squared(self.centres[index]) < point(i).distance_squared(self.centres[other]);
+                if whose[i].is_none_or(nearer) {
                     whose[i] = Some(index);
                 }
             }

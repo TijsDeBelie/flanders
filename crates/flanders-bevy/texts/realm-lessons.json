@@ -28,5 +28,11 @@
     "title": "The royal siege",
     "where": "Town Hall, under the Crown",
     "text": "The royal city is ready to attack when you are. Prepare an army first. A Duke claiming the Crown in multiplayer also needs vassals and must defeat loyalist counterattacks."
+  },
+  "harbour": {
+    "day": 6,
+    "title": "The Great Harbour",
+    "where": "Your market",
+    "text": "Ships carry your goods to ports that pay well for them, and bring gold or goods home. Storms and pirates take their share. Every voyage raises you in the guild."
   }
 }

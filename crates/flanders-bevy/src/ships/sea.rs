@@ -1,9 +1,9 @@
 //! The lanes over the open sea: from one place of call to the next, close along the coasts, and back again. Ships keep to the
-//! right, so that those that come do not meet those that go. A harbour on the coast is called at when it is in `CALLS`.
+//! right, so that those that come do not meet those that go. Each of them puts in at the Great Harbour once a round (port.rs).
 
 use bevy::prelude::*;
 
-use super::{Circuit, Voyage, hulls::Kind, coordinates, flood, shortest_path, straighten};
+use super::{Call, Circuit, Voyage, hulls::Kind, coordinates, flood, port, shortest_path, straighten};
 
 const CELL: f32 = 24.0;
 const SIDE: usize = 230;
@@ -21,6 +21,8 @@ const BEND: f32 = 90.0;
 const APART: f32 = 1000.0;
 /// (all equally fast: they sail behind each other)
 const SPEED: f32 = 4.5;
+/// How long a ship lies in the harbour, in seconds.
+const IN_PORT: f32 = 85.0;
 /// What sails there, in turn: most are cogs and fishermen, and a carrack is a sight.
 const FLEET: [Kind; 8] = [Kind::Cog, Kind::Carrack, Kind::Buss, Kind::Caravel, Kind::Cog, Kind::Galley, Kind::Buss, Kind::Cog];
 
@@ -61,15 +63,15 @@ impl Sea {
         (0..self.0.len()).filter(|&cell| self.0[cell]).min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
-    /// The way from call to call and back.
-    fn lane(&self, calls: &[Vec2]) -> Option<Circuit> {
+    /// The way from call to call and back, as one closed line.
+    fn lane(&self, calls: &[Vec2]) -> Option<Vec<Vec2>> {
         let stops: Vec<usize> = calls.iter().map(|&at| self.roads(at)).collect::<Option<_>>()?;
         let mut way = vec![*stops.first()?];
         for leg in stops.windows(2) {
             straighten(&shortest_path(leg[0], leg[1], &self.0, SIDE)?, &self.0, SIDE, &mut way);
         }
         way.dedup();
-        Circuit::new(there_and_back(&way.into_iter().map(place).collect::<Vec<_>>()))
+        Some(there_and_back(&way.into_iter().map(place).collect::<Vec<_>>()))
     }
 }
 
@@ -109,10 +111,22 @@ fn there_and_back(way: &[Vec2]) -> Vec<Vec2> {
 
 /// The ships of the open sea.
 pub(super) fn fleet(seed: u64) -> Vec<Voyage> {
-    let Some(route) = Sea::of(seed).lane(&CALLS) else { return Vec::new() };
+    let harbour = game_core::harbour(seed);
+    let roads = Vec2::from(harbour.at(port::ROADS.x, port::ROADS.y));
+    let mut calls = CALLS.to_vec();
+    calls.insert(if harbour.quay.1 < 0.0 { 1 } else { 4 }, roads);
+    let route = Sea::of(seed).lane(&calls).and_then(|line| {
+        let (line, quay) = port::put_in(seed, &line)?;
+        let berth = line[quay];
+        let mut route = Circuit::new(line)?;
+        let at = route.points.iter().position(|&p| p == berth)?;
+        route.call = Some(Call { at: route.legs[at], wait: IN_PORT * SPEED });
+        Some(route)
+    });
+    let Some(route) = route else { return Vec::new() };
     let route = std::sync::Arc::new(route);
-    let count = (route.length() / APART) as usize;
-    (0..count).map(|i| Voyage { route: route.clone(), offset: route.length() * i as f32 / count as f32, speed: SPEED, phase: i as f32 * 2.3, kind: Some(FLEET[i % FLEET.len()]) }).collect()
+    let count = (route.round() / APART) as usize;
+    (0..count).map(|i| Voyage { route: route.clone(), offset: route.round() * i as f32 / count as f32, speed: SPEED, phase: i as f32 * 2.3, kind: Some(FLEET[i % FLEET.len()]) }).collect()
 }
 
 #[cfg(test)]
@@ -128,10 +142,10 @@ mod tests {
                 assert!(fleet.iter().any(|ship| ship.kind == Some(kind)), "no {kind:?} in world {seed}");
             }
             let route = &fleet[0].route;
-            let steps = (route.length() / 12.0) as usize;
+            let steps = (route.round() / 12.0) as usize;
             let mut before: Option<Vec2> = None;
             for i in 0..steps {
-                let (at, heading) = route.pose(route.length() * i as f32 / steps as f32);
+                let (at, heading) = route.pose(route.round() * i as f32 / steps as f32);
                 assert!(heading.is_normalized());
                 for side in [Vec2::ZERO, heading.perp() * 8.0, heading.perp() * -8.0] {
                     let on = at + side;
@@ -142,7 +156,7 @@ mod tests {
                 before = Some(at);
             }
             for city in [Vec2::from(game_core::HOLY_ISLE), Vec2::new(1450.0, 0.0)] {
-                let near = (0..steps).map(|i| route.pose(route.length() * i as f32 / steps as f32).0.distance(city)).fold(f32::MAX, f32::min);
+                let near = (0..steps).map(|i| route.pose(route.round() * i as f32 / steps as f32).0.distance(city)).fold(f32::MAX, f32::min);
                 assert!(near < 750.0, "world {seed}: no nearer than {near} to {city}");
             }
         }

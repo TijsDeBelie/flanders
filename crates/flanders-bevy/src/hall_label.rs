@@ -12,8 +12,10 @@ use crate::{
 const HALL: u8 = 15;
 /// What stands in the place of the hall in the city of the Church.
 const CATHEDRAL: u8 = u8::MAX;
-/// The player, the neighbours (nine at most, in a room), the royal city and that of the Church.
-const TITLES: usize = 12;
+/// And at the Great Harbour.
+const SEAPORT: u8 = u8::MAX - 1;
+/// The player, the neighbours (nine at most, in a room), the royal city, that of the Church and the Great Harbour.
+const TITLES: usize = 13;
 /// How often the halls are looked up, in seconds.
 const LOOK: f64 = 0.5;
 
@@ -95,7 +97,9 @@ fn title(world: &game_core::World, name: String) -> Option<Title> {
         })
 }
 
+/// (The names are not translated where they are shown, as most are what somebody chose: only these are, here.)
 fn titles(session: &Session, prefs: &Prefs) -> Vec<Title> {
+    use crate::dutch::say;
     let mut titles: Vec<_> = title(session.world(), clean_name(&prefs.name)).into_iter().collect();
     titles.extend(
         session
@@ -103,9 +107,9 @@ fn titles(session: &Session, prefs: &Prefs) -> Vec<Title> {
             .iter()
             .filter_map(|rival| {
                 let name = if rival.is_ruin() {
-                    format!("Ruins of {}", rival.name)
+                    say("Ruins of {}").replace("{}", &rival.name)
                 } else if rival.is_away() {
-                    format!("{} (away)", rival.name)
+                    say("{} (away)").replace("{}", &rival.name)
                 } else {
                     rival.name.to_string()
                 };
@@ -115,9 +119,10 @@ fn titles(session: &Session, prefs: &Prefs) -> Vec<Title> {
     titles.extend(
         session
             .royal_city()
-            .and_then(|city| title(city, "the Royal City".into())),
+            .and_then(|city| title(city, say("the Royal City").into())),
     );
-    titles.extend(session.holy_city().and_then(|city| title(city, "the Holy City".into())).map(|title| Title { tier: CATHEDRAL, ..title }));
+    titles.extend(session.holy_city().and_then(|city| title(city, say("the Holy City").into())).map(|title| Title { tier: CATHEDRAL, ..title }));
+    titles.extend(session.harbour_city().and_then(|city| title(city, say("the Great Harbour").into())).map(|title| Title { tier: SEAPORT, ..title }));
     titles
 }
 
@@ -162,7 +167,11 @@ fn hall_label(
             for (_, mut text) in names.iter_mut().filter(|(label, _)| label.0 == index) {
                 text.set_if_neq(Text::new(hall.name.clone()));
             }
-            let grade = if hall.tier == CATHEDRAL { "CATHEDRAL".into() } else { crate::village_report::tier_name(HALL, hall.tier).to_uppercase() };
+            let grade = match hall.tier {
+                CATHEDRAL => "CATHEDRAL".into(),
+                SEAPORT => "SEAPORT".into(),
+                tier => crate::village_report::tier_name(HALL, tier).to_uppercase(),
+            };
             for (_, mut text) in tiers.iter_mut().filter(|(label, _)| label.0 == index) {
                 text.set_if_neq(Text::new(grade.clone()));
             }
@@ -177,7 +186,11 @@ fn hall_label(
             .and_then(|hall| {
                 let ground = scene.ground();
                 let local = hall.at - ground.origin();
-                let high = if hall.tier == CATHEDRAL { 62.0 } else { 7.0 + f32::from(hall.tier) * 3.5 };
+                let high = match hall.tier {
+                    CATHEDRAL => 62.0,
+                    SEAPORT => 34.0,
+                    tier => 7.0 + f32::from(tier) * 3.5,
+                };
                 let y = ground.height_afar(local).unwrap_or(0.0) + high;
                 camera.on_screen(transform, Vec3::new(local.x, y, local.y))
             })
@@ -202,5 +215,19 @@ mod tests {
         let title = title(&city, "the Royal City".into()).expect("the city has a hall");
         assert!(title.at.distance(Vec2::new(2300.0, 0.0)) < 60.0, "{title:?}");
         assert!(title.tier >= 2);
+    }
+
+    #[test]
+    fn the_places_have_a_dutch_name() {
+        for (english, dutch) in [
+            ("the Royal City", "de koninklijke stad"),
+            ("the Holy City", "de Heilige Stad"),
+            ("the Great Harbour", "de Grote Haven"),
+            // (the name is filled in afterwards, as it is not to be translated)
+            ("Ruins of {}", "Ruïnes van {}"),
+            ("{} (away)", "{} (weg)"),
+        ] {
+            assert_eq!(crate::dutch::of(english).as_deref(), Some(dutch));
+        }
     }
 }

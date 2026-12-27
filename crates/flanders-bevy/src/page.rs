@@ -97,6 +97,25 @@ pub(super) fn words(blocks: &[Block]) -> String {
     lines.join("\n")
 }
 
+/// Every text of a page by itself.
+#[cfg(test)]
+pub(super) fn texts(blocks: &[Block]) -> Vec<String> {
+    let each = |block: &Block| match block {
+        Block::Heading(over, text) => vec![(*over).into(), text.clone()],
+        Block::Text(text) | Block::Muted(text) | Block::Warning(text) | Block::Slip(text) => vec![text.clone()],
+        Block::Stats(cells) => cells.iter().flat_map(|(figure, what)| [figure.clone(), (*what).into()]).collect(),
+        Block::Choice(options) => options.iter().map(|(label, ..)| label.clone()).collect(),
+        Block::Switch { name, what, .. } => vec![name.clone(), what.clone()],
+        Block::Offer { name, what, label, .. } => vec![name.clone(), what.clone(), label.clone()],
+        Block::Point(name, what) => vec![name.clone(), what.clone()],
+        Block::Buttons(buttons) => buttons.iter().map(|(label, ..)| label.clone()).collect(),
+        Block::Progress { left, right, .. } => vec![left.clone(), right.clone()],
+        Block::Scale(_, name) => vec![(*name).into()],
+        Block::Card(title, inside) => std::iter::once((*title).to_string()).chain(texts(inside)).collect(),
+    };
+    blocks.iter().flat_map(each).collect()
+}
+
 /// Puts `page` in its container when it says something else than before.
 pub(super) fn refresh(
     commands: &mut Commands,

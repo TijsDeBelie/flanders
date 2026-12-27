@@ -262,8 +262,8 @@ impl BuildingArt {
             } else {
                 raw_kind
             };
-            if matches!(kind, 2 | 21 | 22 | 24 | 32 | 33 | 34 | 37 | 38) || (kind == 15 && world.is_holy_city()) {
-                continue; // (the hall of the holy city is the cathedral: cathedral.rs)
+            if matches!(kind, 2 | 21 | 22 | 24 | 32 | 33 | 34 | 37 | 38) || (kind == 15 && (world.is_holy_city() || world.is_harbour_city())) {
+                continue; // (the hall of the holy city is the cathedral, and that of the harbour its toll house: cathedral.rs, great_harbour.rs)
             }
             let [hp, max, burning] = health[3 * index..3 * index + 3] else {
                 unreachable!("the health array has three values per building");

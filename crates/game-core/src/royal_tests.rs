@@ -12,6 +12,13 @@ fn points(seed: u64, n: usize, x0: f32, x1: f32) -> Vec<(f32, f32)> {
 
 /// In the west the causeway to the Holy Isle comes ashore (holy_isle.rs has tests of its own).
 fn by_the_causeway(seed: u64, x: f32, y: f32) -> bool { x < 0.0 && terrain::royal_march::poly_dist(&terrain::isle(seed).road, x, y) < 41.0 }
+/// And on that coast lies the Great Harbour with its moles and the road to its gate (harbour_land.rs has tests of its own).
+fn by_the_harbour(seed: u64, x: f32, y: f32) -> bool {
+    if x > -800.0 { return false; }
+    let m = terrain::harbour(seed); let (e, n) = (x - m.quay.0, y - m.quay.1);
+    // (the feet of the moles and the salt meadows round the town reach far out under water)
+    (-275.0..275.0).contains(&e) && n.abs() < 330.0 || terrain::royal_march::poly_dist(&m.road, x, y) < 41.0
+}
 
 #[test]
 fn the_old_land_is_unchanged_bit_for_bit() {
@@ -25,14 +32,14 @@ fn the_old_land_is_unchanged_bit_for_bit() {
             if old.0.to_bits() == new.0.to_bits() && old.1.to_bits() == new.1.to_bits() { continue; }
             // only sea the land bridge rises out of, next to the bridge, ever changes; ground that was land never does
             assert!(old.0 < 1.0, "seed {seed}: ({x}, {y}) was land at {} and is now {}", old.0, new.0);
-            assert!(royal_march_dist(&m, x, y) < 160.0 || by_the_causeway(seed, x, y), "seed {seed}: ({x}, {y}) changed away from the land bridge");
+            assert!(royal_march_dist(&m, x, y) < 160.0 || by_the_causeway(seed, x, y) || by_the_harbour(seed, x, y), "seed {seed}: ({x}, {y}) changed away from the land bridge");
             assert!(new.0 >= old.0);
             changed += 1;
         }
         // west of the March's join every height is what it was (the whole old map is sampled on a grid)
         for j in 0..=96 { for i in 0..=96 {
             let (x, y) = (-1200.0 + i as f32 * 25.0 * 2200.0 / 2400.0, -1200.0 + j as f32 * 25.0);
-            if x >= 1000.0 || by_the_causeway(seed, x, y) { continue; }
+            if x >= 1000.0 || by_the_causeway(seed, x, y) || by_the_harbour(seed, x, y) { continue; }
             assert_eq!(terrain::base_height_s(seed, &s, x, y).to_bits(), terrain::old_land(seed, &s, x, y).0.to_bits());
         } }
         assert!(changed < 3000, "seed {seed}: {changed} points changed");

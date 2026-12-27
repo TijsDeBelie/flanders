@@ -269,6 +269,7 @@ pub(super) fn update_market(
                     }
                 });
         }
+        super::page::draw(sheet, &fonts, &[super::page::Block::Buttons(vec![("Trade over sea".into(), Some(Action::HarbourPage), super::page::Look::Plain)])]);
         sheet.spawn((
             Text::new(format!(
                 "Buy with gold at a markup. Basic goods restock at the turn of every day (next in \

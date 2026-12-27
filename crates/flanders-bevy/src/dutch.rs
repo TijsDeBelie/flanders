@@ -179,6 +179,12 @@ pub(crate) fn of(text: &str) -> Option<String> {
     })
 }
 
+/// Whether all of a text can be read in Dutch.
+#[cfg(test)]
+pub(crate) fn understands(text: &str) -> bool {
+    BOOK.phrase(text).1
+}
+
 /// Names every text that is not wholly in Dutch, for whoever adds the missing ones.
 static LISTING: LazyLock<bool> = LazyLock::new(|| std::env::var_os("FLANDERS_UNTRANSLATED").is_some());
 

@@ -36,6 +36,8 @@ mod page;
 mod crown_market;
 #[path = "church_page.rs"]
 mod church_page;
+#[path = "harbour_page.rs"]
+mod harbour_page;
 #[path = "crown_page.rs"]
 mod crown_page;
 #[path = "manor_page.rs"]
@@ -614,6 +616,8 @@ impl StartPanel {
             "parish",
             "preach",
             "holy-city",
+            "harbour",
+            "harbour-page",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -733,6 +737,12 @@ fn open_start_panel(
         menu.show(Pane::Realm, &mut session);
         return;
     }
+    if panel == 74 {
+        session.show_sea_trade();
+        menu.guide.choose(realm_guide::HARBOUR_CHAPTER);
+        menu.show(Pane::Realm, &mut session);
+        return;
+    }
     if panel == 69 {
         session.show_wrath();
         return;
@@ -823,9 +833,10 @@ fn open_start_panel(
         }
         return;
     }
-    if panel == 72 {
+    if matches!(panel, 72 | 73) {
         // (the flight itself, as from the Church's page)
-        if let (Some(city), Some(camera)) = (session.holy_city(), camera) {
+        let city = if panel == 72 { session.holy_city() } else { session.harbour_city() };
+        if let (Some(city), Some(camera)) = (city, camera) {
             crate::map_layers::visit_city(city, &scene, &mut camera.into_inner());
         }
         return;
@@ -1285,6 +1296,10 @@ enum Action {
     AimWrath(i32),
     /// The Church's page of the Realm.
     ChurchPage,
+    /// An order to do with the Great Harbour, a choice for the next voyage, and the page of both.
+    Harbour(crate::session::voyages::HarbourOrder),
+    Chart(harbour_page::Pick),
+    HarbourPage,
     FiefOrder(u8, u32),
     /// A cart to the king: `amount` of `good`, for `want` (gold, a good or the licence).
     CrownCart {
@@ -1308,6 +1323,7 @@ enum Action {
     /// Flies to the royal city.
     VisitCity,
     VisitHolyCity,
+    VisitHarbour,
     Pane(Pane),
     /// Fold a sheet of the Village pane (true: only open it, and show the pane).
     Section(ledger::Section, bool),
@@ -1468,6 +1484,7 @@ fn tip_of(action: &Action) -> Option<&'static str> {
         Action::FindRuin => "Look at the next ruin",
         Action::VisitCity => "Fly to the royal city",
         Action::VisitHolyCity => "Fly to the Holy City, on its isle in the west",
+        Action::VisitHarbour => "Fly to the Great Harbour, on the west coast",
         Action::NextBehind(_) => "Look at the next building that makes or uses it",
         Action::HideLedger => "Hide the panel (H)",
         Action::ShowLedger => "Show the panel (H)",
@@ -1507,6 +1524,10 @@ fn tip_of(action: &Action) -> Option<&'static str> {
             }
         }
         Action::ChurchPage => "Priests, blessings and what the Church asks for",
+        Action::HarbourPage => "Buy ships, and send goods to London, Venice and other ports",
+        Action::Harbour(crate::session::voyages::HarbourOrder::Repair(_)) => "A ship with a weak hull may sink in a storm",
+        Action::Harbour(crate::session::voyages::HarbourOrder::Sell(_)) => "She is gone for good",
+        Action::Chart(harbour_page::Pick::Quarters(_)) => "How much she takes along, if you have it",
         Action::Decree(realm_guide::Decree::Manumission) => {
             "Free tenants are 10% more productive and pay rent instead of service"
         }
@@ -2777,6 +2798,12 @@ fn input(
             Some(Action::BishopOrder(action)) => menu.guide.bishop(session, *action),
             Some(Action::Church(order)) => menu.guide.church(session, *order),
             Some(Action::AimWrath(tag)) => menu.guide.aim(*tag),
+            Some(Action::Harbour(order)) => menu.guide.harbour(session, *order),
+            Some(Action::Chart(pick)) => menu.guide.chart(session, *pick),
+            Some(Action::HarbourPage) => {
+                menu.guide.choose(realm_guide::HARBOUR_CHAPTER);
+                menu.show(Pane::Realm, session);
+            }
             Some(Action::ChurchPage) => {
                 menu.guide.choose(realm_guide::CHURCH_CHAPTER);
                 menu.show(Pane::Realm, session);
@@ -2810,9 +2837,12 @@ fn input(
                 menu.guide.answer_crown(session, *demand, *option)
             }
             Some(Action::RealmSetting) => menu.guide.toggle_setting(),
-            Some(Action::VisitCity | Action::VisitHolyCity) => {
-                let holy = matches!(action, Some(Action::VisitHolyCity));
-                let city = if holy { session.holy_city() } else { session.royal_city() };
+            Some(Action::VisitCity | Action::VisitHolyCity | Action::VisitHarbour) => {
+                let city = match action {
+                    Some(Action::VisitHolyCity) => session.holy_city(),
+                    Some(Action::VisitHarbour) => session.harbour_city(),
+                    _ => session.royal_city(),
+                };
                 if let (Some(city), Some(camera)) = (city, camera.as_mut()) {
                     crate::map_layers::visit_city(city, &scene, camera);
                 }

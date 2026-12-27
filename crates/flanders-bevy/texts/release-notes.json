@@ -32,7 +32,10 @@
       "The Holy Isle: a cathedral city on a rock in the sea, on the other side of the land from the royal city. Fly there from the Church's page.",
       "Ships sail the open sea, along the coasts and round the Holy Isle: cogs, herring busses, caravels, galleys from Venice and great carracks with three masts.",
       "Faith: chapels, priests and the territories where your priests have preached bring it in. It pays for rich harvests, healing and protection, or for lightning, fire from heaven and a plague on another village, also between players.",
-      "The Church asks for goods every few days, and a scale between heaven and hell shows how you rule. The blessed see miracles, the damned are struck by lightning."
+      "The Church asks for goods every few days, and a scale between heaven and hell shows how you rule. The blessed see miracles, the damned are struck by lightning.",
+      "The Great Harbour: a walled seaport on the west coast, with warehouses, a crane, a hall that boats sail into, two long moles and a lighthouse. Fly there from its page (Realm, Harbour).",
+      "Trade over sea: with a market you can buy ships and send your goods to London, Bergen, Venice and other ports. Prices change every few days, and storms and pirates take their share, unless you insure the cargo.",
+      "Your ships lie in the harbour, sail out when you send them and come back in. Foreign ships call there with goods for sale."
     ],
     "changed": [
       "Messages wait behind a bell instead of covering the picture. The goods at the top stand in groups, tell their names when you point at them, and turn red when one runs out.",

@@ -219,6 +219,7 @@ impl Campaign {
             marches: Vec::new(),
             royal: crate::royal_siege::RoyalSiege::new(seed, player, my_tag),
             holy: World::holy_city(seed),
+            harbour: World::harbour_city(seed),
             seed,
             world_name: world_name.into(),
             room: Some(Room { life: random(), ..Default::default() }),
