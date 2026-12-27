@@ -37,6 +37,8 @@ pub const DESERT_PER_COINS: i32 = 2;
 pub const DESERT_MAX_PCT: u32 = 10;
 /// Renown for each title: Baron, Count, Duke (below the first: Lord).
 pub const TITLES: [u32; 3] = [150, 350, 700];
+/// What each territory adds that the village holds beside its own, once its people are calm (shires.rs).
+pub const SHIRE_RENOWN: u32 = 10;
 pub const FOCUS_EVERY_DAYS: u64 = 12;
 pub const FOCUS_FIRST_DAY: u64 = 6;
 pub const FOCUS_DAYS: u64 = 8;
@@ -167,7 +169,7 @@ impl World {
         let lairs = list.iter().enumerate().filter(|(i, n)| n.0 == 3 && self.neutral_done.get(*i).copied().unwrap_or(false)).count() as u32;
         let shafts = self.wilds.shafts.iter().filter(|s| s.garrison.iter().sum::<u32>() > 0).count() as u32;
         let hall = self.buildings.first().map_or(0, |b| b.tier as u32);
-        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts + self.vassal_renown()
+        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + SHIRE_RENOWN * self.shires_in_peace() + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts + self.vassal_renown()
     }
     pub(crate) fn title_of(renown: u32) -> u8 { TITLES.iter().filter(|&&t| renown >= t).count() as u8 }
 

@@ -62,6 +62,10 @@ struct Facts {
     raids: u32,
     bosses: u32,
     secrets: u32,
+    /// Territories held, how many sorts of land are among them, and how many were won over after a revolt.
+    land: u32,
+    natures: u32,
+    calmed: u32,
 }
 
 impl Facts {
@@ -77,7 +81,13 @@ impl Facts {
         let lost = world.vitals();
         let at = |index: usize| lost.get(index).copied().unwrap_or(0);
         let people = world.population();
+        let map = game_core::shires::shires(world.map_seed());
+        let calm: Vec<_> = world.shires_held().iter().filter(|held| world.revolt(held.shire.into()).is_none()).collect();
+        let sorts = calm.iter().filter_map(|held| map.list.get(usize::from(held.shire))).fold(0u8, |sorts, of| sorts | 1 << of.nature);
         Self {
+            land: calm.len() as u32,
+            natures: sorts.count_ones(),
+            calmed: calm.iter().filter(|held| held.won).count() as u32,
             people,
             buildings: world.building_count(),
             hall: buildings.get(1).map_or(0, |tier| *tier as u32),
@@ -130,7 +140,7 @@ const fn feat(
     Feat { id, title, text, icon, need, have }
 }
 
-const FEATS: [Feat; 28] = [
+const FEATS: [Feat; 32] = [
     feat("first-house", "Hearth and home", "Build a house for your people.", 0, 1, |f| f.n(0)),
     feat("people-20", "Twenty souls", "Have 20 villagers.", 16, 20, |f| f.people),
     feat("people-50", "A market town", "Have 50 villagers.", 28, 50, |f| f.people),
@@ -162,6 +172,10 @@ const FEATS: [Feat; 28] = [
     feat("peace", "The land at peace", "Have every bandit camp and lair near your village cleared at one time.", 17, 1, |f| {
         u32::from(f.peace)
     }),
+    feat("land-1", "Beyond the fence", "Hold a territory beside your own.", 70, 1, |f| f.land),
+    feat("land-5", "Wide lands", "Hold five territories at one time.", 77, 5, |f| f.land),
+    feat("land-all", "A bit of everything", "Hold fields, woods, hills and waterside at one time.", 62, 4, |f| f.natures),
+    feat("revolt", "Won hearts", "Calm the people of a fallen lord.", 72, 1, |f| f.calmed),
     feat("crown", "The crown is yours", "Take the royal city and wear the crown.", 14, 1, |f| u32::from(f.king)),
     feat("secret-1", "Curious", "Find something that no guide tells you about.", 36, 1, |f| f.secrets),
     feat("secret-4", "Nosy", "Find four of the village's secrets.", 29, 4, |f| f.secrets),

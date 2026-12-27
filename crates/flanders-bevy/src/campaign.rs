@@ -141,6 +141,11 @@ pub fn raid_requests(request: &[i32]) -> Vec<[u32; 6]> {
         .collect()
 }
 
+/// The attacks on somebody's land that `Ai::step` asks for: the army that stands beside the stone, and the territory.
+pub(crate) fn land_requests(request: &[i32]) -> impl Iterator<Item = (u32, usize)> {
+    request.chunks_exact(7).filter(|r| r[0] == game_core::ai::REQ_LAND).map(|r| (r[1] as u32, r[2] as usize))
+}
+
 /// The first of these places that a road leads to from the player's village; the first of all when there is none.
 fn reached(player: &mut World, spots: &[(i32, i32)]) -> Option<(i32, i32)> {
     let way = |&&(x, z): &&(i32, i32)| player.link_exists(x as f32, z as f32) || player.link_village(x as f32, z as f32) == 0;
@@ -244,6 +249,8 @@ pub struct Campaign {
     pace: arrivals::Pace,
     /// The land of lords whom the player brought down, until the player's game takes it over (`conquests`).
     won: Vec<(&'static str, Vec<usize>)>,
+    /// The armies on their way to land of the player's, whom the player has heard of: village, army and territory.
+    seen_coming: Vec<(i32, u32, u16)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -457,6 +464,7 @@ impl Campaign {
             graves: Vec::new(),
             pace: Default::default(),
             won: Vec::new(),
+            seen_coming: Vec::new(),
         }
     }
 
@@ -642,7 +650,7 @@ impl Campaign {
     pub fn grow_to(&mut self, player: &World, tick: u64) {
         for index in 0..self.rivals.len() {
             while self.rivals[index].world.tick() + self.rivals[index].born < tick {
-                self.tick_ai(index, player, None);
+                self.tick_ai(index, player);
             }
         }
     }
@@ -655,6 +663,7 @@ impl Campaign {
         // (now and then he hears how far the others have come)
         let near = tick.is_multiple_of(20).then(|| self.neighbours_of(hall, Some(index), Some(player)));
         let taken = tick.is_multiple_of(20).then(|| self.shires_of_others(Some(index), Some(player)));
+        let enemies = tick.is_multiple_of(20).then(|| Vec::from_iter((may_march && self.standing(player, index).may_fight()).then_some(my_tag)));
         let rival = &mut self.rivals[index];
         let (x, z) = hall;
         let Lord::Computer(ai) = &mut rival.lord else {
@@ -665,6 +674,9 @@ impl Campaign {
         }
         if let Some(taken) = taken.filter(|taken| rival.world.shires_taken() != taken) {
             rival.world.set_shires_taken(taken);
+        }
+        if let Some(enemies) = enemies {
+            ai.hear_of_war(enemies);
         }
         if tick.is_multiple_of(60) {
             let home = (player.origin_x() as f32, player.origin_y() as f32);
@@ -687,34 +699,27 @@ impl Campaign {
         }
     }
 
-    fn tick_ai(
-        &mut self,
-        index: usize,
-        player: &World,
-        raids: Option<&mut Vec<(usize, [u32; 6])>>,
-    ) {
-        let request = if let Some(played) = self.rivals[index].world.played() {
+    /// One turn of a computer village, and what its lord asks for.
+    fn tick_ai(&mut self, index: usize, player: &World) -> Vec<i32> {
+        if let Some(played) = self.rivals[index].world.played() {
             let rival = &mut self.rivals[index];
             (rival.world, rival.lord) = (played.world.into(), Lord::Computer(played.ai));
             played.request
         } else {
             if !self.look_round(index, player) {
-                return;
+                return Vec::new();
             }
             let rival = &mut self.rivals[index];
             let Lord::Computer(ai) = &mut rival.lord else {
-                return;
+                return Vec::new();
             };
             rival.world.step();
             rival.world.take_events();
             // (nobody gives orders in a ruin)
             if rival.fallen.is_some() {
-                return;
+                return Vec::new();
             }
             ai.step(&mut rival.world)
-        };
-        if let Some(raids) = raids {
-            raids.extend(raid_requests(&request).into_iter().map(|u| (index, u)));
         }
     }
 
@@ -737,6 +742,7 @@ impl Campaign {
         if now.is_multiple_of(10) {
             self.homage(player, say);
             self.borders(player);
+            self.watch_the_borders(player, say);
         }
         if now.is_multiple_of(60) {
             self.place_runaways(player, say);
@@ -749,10 +755,12 @@ impl Campaign {
     /// The tick of one computer village, and what comes of it for the player.
     fn play(&mut self, index: usize, player: &mut World, say: Say) {
         let now = player.tick();
-        let mut raids = Vec::new();
-        self.tick_ai(index, player, Some(&mut raids));
+        let asked = self.tick_ai(index, player);
         self.deliveries(index, player, now, say);
-        for (_, units) in raids {
+        for (army, land) in land_requests(&asked) {
+            self.contest(index, player, army, land, say);
+        }
+        for units in raid_requests(&asked) {
             let tech = self.rivals[index].world.military_tech();
             let sent = now >= self.pace.quiet && self.raid(index, player, units, tech, say);
             if sent {

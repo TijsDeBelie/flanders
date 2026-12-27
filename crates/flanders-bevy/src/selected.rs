@@ -200,6 +200,8 @@ pub(super) struct Facts {
     notice: &'static str,
     /// The town hall's realm: `realm_flat`, and the focus in force (name, effect).
     realm: Option<(Vec<i32>, Option<(String, String)>)>,
+    /// The territories that it holds, at the town hall.
+    land: Option<Vec<super::territory_page::Holding>>,
     /// The rally point: which (0 barracks, 1 castle), where, and whether the player chose it.
     rally: Option<(u8, i32, i32, bool)>,
     /// The Library's studies.
@@ -530,6 +532,7 @@ fn gather(
         battle,
         refund: session.demolition_tip().unwrap_or_default(),
         notice: session.building_notice(),
+        land: (kind == TOWN_HALL).then(|| super::territory_page::holdings(world)),
         realm: (kind == TOWN_HALL).then(|| {
             let realm = world.realm_flat();
             let focus = realm
@@ -1194,6 +1197,9 @@ pub(super) fn update_details(
                     600 + 200 * u32::from(facts.tier)
                 ),
             );
+            if let Some(land) = &facts.land {
+                super::territory_page::list(body, &fonts, &icons, land);
+            }
             heading(body, &fonts, "Diplomacy");
             muted(body, "Envoys, treaties, trade and war are handled from the town hall.");
             button_row(body, |row| {
@@ -1566,7 +1572,7 @@ fn realm_page(
     paragraph(
         body,
         &format!(
-            "Renown {renown}{rise}. Renown comes from your people, your hall, camps and lairs cleared, mineshafts held and years survived. Bandits raid a titled village harder."
+            "Renown {renown}{rise}. Renown comes from your people, your hall, camps and lairs cleared, mineshafts and territories held, and years survived. Bandits raid a titled village harder."
         ),
     );
     let granted: Vec<usize> = realm.iter().skip(13).map(|&c| c.max(0) as usize).collect();

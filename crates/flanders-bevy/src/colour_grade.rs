@@ -1,7 +1,9 @@
 use bevy::{
+    anti_alias::{contrast_adaptive_sharpening::cas, fxaa::fxaa, smaa::smaa},
     asset::embedded_asset,
     core_pipeline::tonemapping::tonemapping,
     core_pipeline::{Core3dSystems, FullscreenShader, schedule::Core3d},
+    ecs::{schedule::ScheduleConfigs, system::ScheduleSystem},
     post_process::effect_stack::Vignette,
     prelude::*,
     render::{
@@ -107,15 +109,23 @@ impl Plugin for ColourGradePlugin {
         ))
         .add_systems(PostUpdate, shade_edges);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
-            render_app.add_systems(RenderStartup, prepare).add_systems(
-                Core3d,
-                // After bloom and depth of field, on the HDR image.
-                grade
-                    .after(tonemapping)
-                    .in_set(Core3dSystems::PostProcess),
-            );
+            render_app
+                .add_systems(RenderStartup, prepare)
+                .add_systems(Core3d, in_order());
         }
     }
+}
+
+/// After bloom and depth of field, on the HDR image, and before what smooths and sharpens the graded one. Each of these
+/// reads one of the camera's two pictures, writes the other and swaps them. Two at the same moment read and write the
+/// same picture, and then the graphics card ends the game.
+fn in_order() -> ScheduleConfigs<ScheduleSystem> {
+    grade
+        .after(tonemapping)
+        .before(fxaa)
+        .before(smaa)
+        .before(cas)
+        .in_set(Core3dSystems::PostProcess)
 }
 
 #[derive(Resource)]
@@ -251,4 +261,29 @@ fn grade(
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(context.command_encoder());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::schedule::{IntoSystemSet, NodeId};
+
+    #[test]
+    fn smoothing_and_sharpening_wait_for_the_colours() {
+        let mut schedule = Core3d::base_schedule();
+        schedule.add_systems(in_order());
+        let graph = schedule.graph();
+        let (grade, ..) = graph.systems.iter().next().unwrap();
+        for (name, step) in [
+            ("fxaa", fxaa.into_system_set().intern()),
+            ("smaa", smaa.into_system_set().intern()),
+            ("cas", cas.into_system_set().intern()),
+        ] {
+            let step = graph.system_sets.get_key(step).expect(name);
+            assert!(
+                graph.dependency().contains_edge(NodeId::System(grade), NodeId::Set(step)),
+                "{name} may swap the pictures while the colours are being graded"
+            );
+        }
+    }
 }

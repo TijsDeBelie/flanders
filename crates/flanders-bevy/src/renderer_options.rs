@@ -145,8 +145,12 @@ impl RendererOptions {
     }
 
     pub(crate) fn step_scale(&mut self, preset: Quality, delta: i8) {
-        self.make_custom(preset);
-        self.scale_percent = (i16::from(self.scale()) + 10 * i16::from(delta)).clamp(50, 100) as u8;
+        let scale = (i16::from(self.scale()) + 10 * i16::from(delta)).clamp(50, 100) as u8;
+        // At the end of the range nothing changes, so the preset stays as well.
+        if scale != self.scale() {
+            self.make_custom(preset);
+            self.scale_percent = scale;
+        }
     }
 }
 

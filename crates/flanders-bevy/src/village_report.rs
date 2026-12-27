@@ -85,13 +85,21 @@ pub(crate) fn winter_tip(numbers: &[i32], season: u8) -> String {
     if season == 3 {
         let warm = if at(5) == 1 {
             "The village is warm.".into()
+        } else if at(4) == 1 {
+            "\n!COLD for a day!".into()
         } else {
             format!("\n!COLD for {} days!", at(4))
         };
+        if at(14) == 1 {
+            return format!("Winter, the last day. {warm}\nFarms make {grain}% grain ({hay}% with haystacks).\n{wood}\nClick for details.");
+        }
         return format!(
             "Winter, {} days left. {warm}\nFarms make {grain}% grain ({hay}% with haystacks).\n{wood}\nClick for details.",
             at(14)
         );
+    }
+    if at(8) == 1 {
+        return format!("Winter comes tomorrow.\n{wood}\nFarms will make {grain}% grain then ({hay}% with haystacks).\nClick for details.");
     }
     format!(
         "{} days until winter.\n{wood}\nFarms will make {grain}% grain then ({hay}% with haystacks).\nClick for details.",
@@ -198,6 +206,8 @@ pub(crate) fn winter_lines(
                 "{wood} in store{}. {}",
                 if winter {
                     format!(" and {winter_left} winter days to go")
+                } else if to_winter == 1 {
+                    ", winter comes tomorrow and lasts 10 days".into()
                 } else {
                     format!(", winter is {to_winter} days away and lasts 10 days")
                 },
@@ -220,6 +230,8 @@ pub(crate) fn winter_lines(
                 },
                 if warm {
                     String::new()
+                } else if cold_days == 1 {
+                    format!(" It has been cold for a day: {chance}% chance today.")
                 } else {
                     format!(" It has been cold for {cold_days} days: {chance}% chance today.")
                 }
@@ -288,6 +300,8 @@ impl Totals {
                 "{} jobs have nobody to do them. Food and wood workplaces are staffed first.",
                 self.jobs - self.workers
             )
+        } else if self.idle == 1 {
+            "One worker has nothing to do: build more workplaces.".into()
         } else if self.idle > 0 {
             format!(
                 "{} workers have nothing to do: build more workplaces.",

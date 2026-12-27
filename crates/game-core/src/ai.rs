@@ -20,6 +20,8 @@ pub use focus::{Focus, FOCUSES};
 const PLAN_EVERY: u64 = 10;
 /// Request kinds handed back to the page by `Ai::step`: [REQ_RAID, spearmen, archers, swordsmen, knights, catapults, rams].
 pub const REQ_RAID: i32 = 1;
+/// [REQ_LAND, army, territory, 0, 0, 0, 0]: this army stands beside the stone of a territory that an enemy holds with soldiers, and attacks them.
+pub const REQ_LAND: i32 = 2;
 
 const WOODCUTTER_K: u8 = 4;
 const SAWMILL_KIND: u8 = 5;
@@ -64,6 +66,9 @@ pub struct Ai {
     roads_tried: Vec<u32>,
     /// What it chose to do with its turns (written after the rest: games saved before this had none).
     #[serde(skip)] mind: focus::Mind,
+    /// The villages whose land it may attack, as it was told a moment ago, and the army that has asked to.
+    #[serde(skip)] enemies: Vec<i32>,
+    #[serde(skip)] asked: u32,
 }
 
 /// Whether a building of this kind would stand where the wall is to come.
@@ -90,7 +95,7 @@ impl Ai {
         let aggr = rng.range(3);
         let aggr = match city(layout).grade { Grade::Open => aggr.min(1), Grade::Watched => aggr, _ => aggr.max(1) };   // (who cannot defend himself does not pick fights)
         let used = vec![0; plots(layout).len()];
-        Ai { rng, layout: layout % LAYOUTS, tag, aggr, used, next_build: 40, next_train: 0, next_up: 0, next_research: 0, next_envoy: 2 * DAY, next_offer: 6 * DAY, next_caravan: 6 * DAY, next_raid: 0, scan_cool: vec![], no_up: vec![], army: Army::Idle, target: None, their_force: 0, raids: 0, wild: None, next_wild: 4 * DAY, next_road: 0, roads_tried: vec![], mind: focus::Mind::default() }
+        Ai { rng, layout: layout % LAYOUTS, tag, aggr, used, next_build: 40, next_train: 0, next_up: 0, next_research: 0, next_envoy: 2 * DAY, next_offer: 6 * DAY, next_caravan: 6 * DAY, next_raid: 0, scan_cool: vec![], no_up: vec![], army: Army::Idle, target: None, their_force: 0, raids: 0, wild: None, next_wild: 4 * DAY, next_road: 0, roads_tried: vec![], enemies: vec![], asked: 0, mind: focus::Mind::default() }
     }
 
     pub fn layout_count() -> u32 { LAYOUTS }
@@ -138,7 +143,7 @@ impl Ai {
         self.free_plots(w);
         self.man_posts(w);
         self.diplomacy(w);
-        self.expedition(w);
+        self.expedition(w, &mut out);
         self.rule(w);
         // and the lord's own turn
         self.turn(w);
@@ -147,6 +152,25 @@ impl Ai {
 }
 
 impl Ai {
+    /// Tells it with whom it is at war now, so that it may take their land.
+    pub fn hear_of_war(&mut self, enemies: Vec<i32>) { self.enemies = enemies; }
+
+    /// Whether it can go out now to take land from an enemy.
+    fn wants_land(&self, w: &World) -> bool { !self.enemies.is_empty() && self.wild.is_none() && w.tick >= self.next_wild }
+
+    /// An enemy's territory within `reach` that `spare` soldiers can take, the nearest first, and how many to send. The bold go with just enough: whoever then sends help holds them off.
+    fn land_of_enemies(&self, w: &World, reach: f32, spare: u32) -> Option<(f32, f32, u32)> {
+        if self.enemies.is_empty() { return None; }
+        let (hx, hy) = (w.buildings[0].x, w.buildings[0].y);
+        let map = crate::shires::shires(w.seed); let more = [3, 1, 0][self.aggr as usize];
+        let theirs = w.shires_taken().iter().filter(|t| !t.lived && self.enemies.contains(&t.tag) && w.shire_refusal(t.shire as usize) == -8).filter_map(|t| {
+            let (s, need) = (map.list.get(t.shire as usize)?, t.storming().0);
+            let far = (s.x - hx).hypot(s.y - hy);
+            (far < reach && need + more <= spare).then_some((far, s.x, s.y, (need + more).max(crate::shires::GARRISON + 2)))
+        });
+        theirs.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, x, y, men)| (x, y, men))
+    }
+
     fn city(&self) -> &'static City { city(self.layout) }
     fn has(&self, gift: Gift) -> bool { self.city().gifts.contains(&gift) }
 
@@ -680,7 +704,7 @@ impl Ai {
     // ------------------------------------------------------------------------------------------------ wild places
     /// The computer uses the wild places as a player would (only through the same `World` calls): tithes to the abbeys it has met, small parties to meet the monks
     /// and loot the ruins, a garrison for a mineshaft, a band to clear a camp it is clearly strong enough for, and a road out to every shaft it holds.
-    fn expedition(&mut self, w: &mut World) {
+    fn expedition(&mut self, w: &mut World, out: &mut Vec<i32>) {
         w.wilds.fit(w.seed);
         // the monks: a tithe when their healing is due and someone is sick, or to keep their herbs coming
         let places = terrain::neutrals(w.seed);
@@ -700,6 +724,8 @@ impl Ai {
             let (st, near) = (d.state, (d.x - tx).hypot(d.y - ty) < 14.0);
             if (st == S_IDLE || st == S_ARRIVED) && near {
                 match crate::shires::shires(w.seed).beside(tx, ty) {
+                    // (whoever holds it is asked once; the answer has come when it looks again)
+                    Some(j) if w.shire_refusal(j) == -8 && self.asked != id => { self.asked = id; out.extend([REQ_LAND, id as i32, j as i32, 0, 0, 0, 0]); return; }
                     Some(j) => { if w.shire_refusal(j) == 0 { w.claim_shire(id, 0); } }
                     None => { let _ = w.visit_neutral(id); }
                 }
@@ -724,6 +750,7 @@ impl Ai {
         if foot <= stay { return false; }
         let spare = foot - stay;
         const REACH_AI: f32 = 420.0;
+        const REACH_WAR: f32 = 620.0;
         let near = |x: f32, y: f32| (x - hx).hypot(y - hy);
         // what to go for, cheapest first: monks to meet and ruins to loot (three spearmen), a shaft to hold (a garrison and two to walk home), a camp to clear (a strong band)
         let mut goal: Option<(f32, f32, [u32; NK])> = None;
@@ -739,6 +766,14 @@ impl Ai {
                 let mut u = [0u32; NK]; let mut left = wilds::GARRISON_MAX + 2;
                 for k in 0..4 { let n = w.army[k].min(left); u[k] = n; left -= n; }
                 if left == 0 { goal = Some((shafts[j].1, shafts[j].2, u)); }
+            }
+        }
+        // an enemy's land, when enough men can be spared to drive off whoever is seen there
+        if goal.is_none() && day >= 6 {
+            if let Some((x, y, men)) = self.land_of_enemies(w, REACH_WAR, spare) {
+                let mut u = [0u32; NK]; let mut left = men;
+                for k in [2, 0, 3, 1] { let n = w.army[k].min(left); u[k] = n; left -= n; }
+                if left == 0 && u[0] + u[1] + u[2] + u[3] > 0 { goal = Some((x, y, u)); self.next_wild = w.tick + [6, 4, 3][self.aggr as usize] * DAY; }
             }
         }
         // land: the nearest territory that nobody holds, while three times as many foot soldiers stay at home as keep watch out there

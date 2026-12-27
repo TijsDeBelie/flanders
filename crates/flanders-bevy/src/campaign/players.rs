@@ -226,6 +226,7 @@ impl Campaign {
             graves: Vec::new(),
             pace: Default::default(),
             won: Vec::new(),
+            seen_coming: Vec::new(),
         }
     }
 
@@ -756,6 +757,7 @@ impl Campaign {
         for number in late {
             self.answer(player, number, false, say);
         }
+        self.look_out(player, say);
     }
 
     /// An envoy, offer or bailiff of ours reached another player.

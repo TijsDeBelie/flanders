@@ -113,6 +113,7 @@ impl Place {
             .into(),
             (5, true) => format!("Yours: {} soldiers hold it", self.a),
             (5, false) => "Abandoned".into(),
+            (0, _) if self.c == 1 => "Sacked by outlaws (1 day)".into(),
             (0, _) if self.c > 0 => format!("Sacked by outlaws ({} days)", self.c),
             (0, true) => "Visited: the monks have helped you".into(),
             (0, false) => "The monks will help an army that comes to them".into(),
