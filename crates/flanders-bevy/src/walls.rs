@@ -777,7 +777,7 @@ impl Builder {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
         .with_inserted_indices(Indices::U32(self.indices));
-        let _ = mesh.generate_tangents();
+        crate::mesh_memory::add_tangents(&mut mesh);
         mesh
     }
 }
@@ -792,6 +792,38 @@ struct Run {
     /// Stretches of the outer parapet left open: a gun fires through them.
     ports: Vec<[f32; 2]>,
     id: usize,
+}
+
+/// See `WallDraw::inside`.
+fn inner_side(boundary: &[(Vec2, Vec2)], hall: Vec2, at: Vec2, normal: Vec2) -> f32 {
+    // the fewest walls that a look away from the wall crosses, but for one look through a gap
+    let depth = |side: f32| {
+        let away = normal * side;
+        let from = at + away * 0.3;
+        let mut walls = [0; 9];
+        for (turn, walls) in walls.iter_mut().enumerate() {
+            let ray = Vec2::from_angle((turn as f32 - 4.0) * 0.29 + 0.03).rotate(away);
+            *walls = boundary
+                .iter()
+                .filter(|(a, b)| {
+                    let edge = *b - *a;
+                    let delta = *a - from;
+                    let determinant = ray.perp_dot(edge);
+                    determinant.abs() > 0.00001
+                        && delta.perp_dot(edge) / determinant > 0.0
+                        && (0.0..1.0).contains(&(delta.perp_dot(ray) / determinant))
+                })
+                .count();
+        }
+        walls.sort_unstable();
+        walls[1]
+    };
+    match depth(1.0).cmp(&depth(-1.0)) {
+        Ordering::Greater => 1.0,
+        Ordering::Less => -1.0,
+        Ordering::Equal if (hall - at).dot(normal) < 0.0 => -1.0,
+        Ordering::Equal => 1.0,
+    }
 }
 
 struct WallDraw<'a> {
@@ -851,35 +883,7 @@ impl WallDraw<'_> {
     /// side with more walls between it and the open country, so it also holds for a ring within a
     /// ring; with no difference, the side of the hall (tools/assets/src/render/wallgraph.ts `insideSide`).
     fn inside(&self, at: Vec2, normal: Vec2) -> f32 {
-        // the fewest walls that a look away from the wall crosses, but for one look through a gap
-        let depth = |side: f32| {
-            let away = normal * side;
-            let from = at + away * 0.3;
-            let mut walls = [0; 9];
-            for (turn, walls) in walls.iter_mut().enumerate() {
-                let ray = Vec2::from_angle((turn as f32 - 4.0) * 0.29 + 0.03).rotate(away);
-                *walls = self
-                    .boundary
-                    .iter()
-                    .filter(|(a, b)| {
-                        let edge = *b - *a;
-                        let delta = *a - from;
-                        let determinant = ray.perp_dot(edge);
-                        determinant.abs() > 0.00001
-                            && delta.perp_dot(edge) / determinant > 0.0
-                            && (0.0..1.0).contains(&(delta.perp_dot(ray) / determinant))
-                    })
-                    .count();
-            }
-            walls.sort_unstable();
-            walls[1]
-        };
-        match depth(1.0).cmp(&depth(-1.0)) {
-            Ordering::Greater => 1.0,
-            Ordering::Less => -1.0,
-            Ordering::Equal if (self.hall() - at).dot(normal) < 0.0 => -1.0,
-            Ordering::Equal => 1.0,
-        }
+        inner_side(self.boundary, self.hall(), at, normal)
     }
 
     fn run(&mut self, run: Run) {
@@ -1710,13 +1714,26 @@ pub(crate) fn half_width_at(pieces: &[WallPiece], at: Vec2) -> f32 {
 pub(crate) struct Walkways {
     walls: Vec<game_core::WallSegment>,
     pieces: Vec<WallPiece>,
-    adjacent: Vec<Vec<usize>>,
+    /// How each piece runs, and on which side of that its stairs stand: 1 along the normal, -1 against it.
+    stairs: Vec<(Vec2, f32)>,
 }
 
 impl Walkways {
-    pub(crate) fn new(walls: Vec<game_core::WallSegment>, pieces: Vec<WallPiece>) -> Self {
-        let (_, adjacent) = link_wall_pieces(&pieces);
-        Self { walls, pieces, adjacent }
+    pub(crate) fn new(world: &World, walls: Vec<game_core::WallSegment>, pieces: Vec<WallPiece>) -> Self {
+        let (edges, adjacent) = link_wall_pieces(&pieces);
+        let boundary = boundary(&pieces, &edges);
+        let hall = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        let stair = |(i, &piece): (usize, &WallPiece)| {
+            let at = point(piece);
+            let axis = adjacent[i].first().map_or_else(
+                || Vec2::from_angle(-f32::from(piece.rot) * std::f32::consts::FRAC_PI_4),
+                |&other| (point(pieces[other]) - at).normalize_or_zero(),
+            );
+            let side = if piece.options & STAIR != 0 { inner_side(&boundary, hall, at + axis * 1.2, axis.perp()) } else { 1.0 };
+            (axis, side)
+        };
+        let stairs = pieces.iter().enumerate().map(stair).collect();
+        Self { walls, pieces, stairs }
     }
 
     /// The height of the wall walk or the stair at `point`, for somebody who stood at the height `previous`.
@@ -1727,7 +1744,7 @@ impl Walkways {
 
 fn walk_height(world: &World, ways: &Walkways, point: Vec2, previous: f32) -> Option<f32> {
     let terrain = |p: Vec2| world.height_at(p.x, p.y);
-    let Walkways { walls, pieces, adjacent } = ways;
+    let Walkways { walls, pieces, stairs } = ways;
     let run_near = |p: Vec2, reach: f32| {
         walls.iter().any(|wall| {
             let a = Vec2::new(wall.ax, wall.ay);
@@ -1749,19 +1766,17 @@ fn walk_height(world: &World, ways: &Walkways, point: Vec2, previous: f32) -> Op
             } else {
                 0.5
             };
-        let axis = adjacent[i].first().map_or_else(
-            || Vec2::from_angle(-f32::from(piece.rot) * std::f32::consts::FRAC_PI_4),
-            |&other| (self::point(pieces[other]) - at).normalize_or_zero(),
-        );
+        let (axis, side) = stairs[i];
         let offset = point - at;
         let along = offset.dot(axis);
-        let across = offset.dot(axis.perp());
+        let across = offset.dot(axis.perp()) * side;
         let mut height = if previous >= top - 0.42 && run_near(point, half - 0.16) {
             Some(top)
         } else {
             None
         };
-        let beside = across.abs() - half;
+        // (the stairs stand on the inner side only)
+        let beside = across - half;
         // At the head of the stairs a landing leads on to the wall walk.
         if piece.options & STAIR != 0
             && (-0.2..0.32).contains(&beside)

@@ -76,6 +76,11 @@ impl Routes {
         }
     }
 
+    /// Which village the ways are planned in: another number after something was built.
+    pub(crate) fn layout(&self) -> Option<u64> {
+        self.layout
+    }
+
     /// The way from `start` to `goal`; nothing while it is being planned: ask again in a later frame.
     pub(crate) fn get(&mut self, start: Vec2, goal: Vec2) -> Option<Way> {
         let walk = [start.x, start.y, goal.x, goal.y].map(f32::to_bits);

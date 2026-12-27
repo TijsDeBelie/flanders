@@ -68,6 +68,11 @@ pub struct Benchmark {
 }
 
 impl Benchmark {
+    /// How many frames have been timed.
+    pub(crate) fn taken(&self) -> usize {
+        self.samples.len()
+    }
+
     /// Has every sample been taken?
     pub(crate) fn finished(&self) -> bool {
         self.samples.len() >= self.frames

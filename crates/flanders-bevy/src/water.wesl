@@ -222,8 +222,17 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let coast = textureSample(ripples, ripple_sampler, coast_uv).g;
     let crest = textureSample(ripples, ripple_sampler, uv_a * 2.1).g;
     let shore_uv = (pos.xz - shore_grid.xy) / max(shore_grid.z, 1.0);
-    let in_grid = shore_grid.z > 0.0 && all(shore_uv >= vec2(0.0)) && all(shore_uv <= vec2(1.0));
-    let bank_distance = abs(textureSample(shore_distance, shore_sampler, shore_uv).r - 0.5) * 12.0;
+    // How far off the bank is: as it was measured round the village, and elsewhere from how fast the bed rises. Over the
+    // last stretch of what was measured the one becomes the other, or there would be a line across the water.
+    let across = dpdx(pos.xz);
+    let along = dpdy(pos.xz);
+    let rise = dpdx(depth) * vec2(along.y, -along.x) - dpdy(depth) * vec2(across.y, -across.x);
+    let slope_of_bed = length(rise) / max(abs(across.x * along.y - across.y * along.x), 1e-9);
+    let guessed = min(depth / max(slope_of_bed, 1e-3), 6.0);
+    let to_edge = min(shore_uv, vec2(1.0) - shore_uv) * shore_grid.z;
+    let known = select(0.0, smoothstep(0.0, 60.0, min(to_edge.x, to_edge.y)), shore_grid.z > 0.0);
+    let measured = abs(textureSample(shore_distance, shore_sampler, shore_uv).r - 0.5) * 12.0;
+    let bank_distance = mix(guessed, measured, known);
     if !sea {
         let bank = 1.0 - smoothstep(0.02, 0.22, depth + (coast - 0.5) * 0.12);
         color = mix(color, vec3(0.30, 0.34, 0.27), bank * 0.4);
@@ -239,7 +248,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     var alpha = mix(0.985, 0.42, shallow) * smoothstep(0.0, 0.1, depth + 0.05);
     if map_origin.w > 0.5 {
         let ripple = 0.045 * sin(time * 1.4 + world.x * 0.7 + world.y * 0.5);
-        let edge_distance = select(depth, bank_distance * 0.36, in_grid);
+        let edge_distance = bank_distance * 0.36;
         let edge = 1.0 - smoothstep(0.04, select(0.26, 0.5, sea), edge_distance + (coast - 0.5) * 0.24 + ripple);
         let flecks = smoothstep(0.78, 0.96, crest) * (1.0 - smoothstep(0.4, 2.2, depth)) * 0.35;
         let wake = select(0.0, wake_foam(pos.xz, time), map_origin.w >= 2.0);

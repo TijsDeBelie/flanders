@@ -58,7 +58,8 @@ const LARGE: f32 = 0.5;
 #[extract_app(RenderApp)]
 struct Close {
     camera: Option<Entity>,
-    shapes: Vec<(AssetId<Mesh>, Mat4)>,
+    /// (and which side of their faces is not drawn: what shows nothing there may not hide anything either)
+    shapes: Vec<(AssetId<Mesh>, Mat4, Option<Face>)>,
 }
 
 #[derive(ShaderType, Clone)]
@@ -166,7 +167,7 @@ fn find_close(
     }
     close.camera = Some(camera);
     let eye = eye.translation_vec3a();
-    let mut found: Vec<(f32, AssetId<Mesh>, Mat4)> = parts
+    let mut found: Vec<(f32, AssetId<Mesh>, Mat4, Option<Face>)> = parts
         .iter()
         .filter(|(visible, ..)| visible.get())
         .filter_map(|(_, mesh, material, place, bounds)| {
@@ -175,15 +176,14 @@ fn find_close(
                 radius: place.radius_vec3a(bounds.half_extents),
             };
             let large = sphere.radius / sphere.center.distance(eye).max(0.1);
-            (large > LARGE
-                && frustum.intersects_sphere(&sphere, false)
-                && materials.get(&material.0).is_some_and(|material| material.base.alpha_mode == AlphaMode::Opaque))
-            .then(|| (large, mesh.id(), place.to_matrix()))
+            let shown = large > LARGE && frustum.intersects_sphere(&sphere, false);
+            let base = &materials.get(&material.0).filter(|_| shown)?.base;
+            (base.alpha_mode == AlphaMode::Opaque).then(|| (large, mesh.id(), place.to_matrix(), base.cull_mode))
         })
         .collect();
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     found.truncate(CLOSE);
-    close.shapes.extend(found.into_iter().map(|(_, mesh, place)| (mesh, place)));
+    close.shapes.extend(found.into_iter().map(|(_, mesh, place, side)| (mesh, place, side)));
 }
 
 fn clip_space(area: Rect, size: Vec2) -> Vec4 {
@@ -198,7 +198,7 @@ struct Blocker {
     shader: Handle<Shader>,
     pipelines: HashMap<u32, CachedRenderPipelineId>,
     areas: UniformBuffer<[Vec4; AREAS]>,
-    solids: HashMap<(u32, MeshVertexBufferLayoutRef), Option<CachedRenderPipelineId>>,
+    solids: HashMap<(u32, Option<Face>, MeshVertexBufferLayoutRef), Option<CachedRenderPipelineId>>,
     solid_layout: BindGroupLayoutDescriptor,
     places: UniformBuffer<Places>,
     /// What is drawn this time: the pipeline, the shape and its place in `places`.
@@ -301,12 +301,12 @@ fn prepare_close(
         .unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
     let mut places = Places { clip_from_world, ..default() };
     let mut corners = 0;
-    for (at, (id, place)) in close.shapes.iter().enumerate() {
+    for (at, (id, place, side)) in close.shapes.iter().enumerate() {
         let Some(mesh) = meshes.get(*id) else { continue };
         if mesh.primitive_topology() != PrimitiveTopology::TriangleList || corners + mesh.vertex_count > CORNERS {
             continue;
         }
-        let pipeline = *blocker.solids.entry((msaa.samples(), mesh.layout.clone())).or_insert_with(|| {
+        let pipeline = *blocker.solids.entry((msaa.samples(), *side, mesh.layout.clone())).or_insert_with(|| {
             let buffer = mesh.layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0)]).ok()?;
             (buffer.attributes[0].format == VertexFormat::Float32x3).then(|| {
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
@@ -320,6 +320,7 @@ fn prepare_close(
                     },
                     // (a larger depth is nearer)
                     depth_stencil: Some(depth(CompareFunction::GreaterEqual)),
+                    primitive: PrimitiveState { cull_mode: *side, ..default() },
                     multisample: MultisampleState { count: msaa.samples(), ..default() },
                     ..default()
                 })

@@ -86,10 +86,10 @@ impl World {
         else if !(PAINT_MIN..=PAINT_MAX_HALF).contains(&hw) || !(PAINT_MIN..=PAINT_MAX_HALF).contains(&hh) || !(0..360).contains(&rot) { return Err(-24); }
         if !(-2000..=2000).contains(&dx) || !(-2000..=2000).contains(&dy) { return Err(-2); }
         let (x, y) = (self.ox.wrapping_add(dx) as f32, self.oy.wrapping_add(dy) as f32);
-        if !self.in_territory(x, y) { return Err(-2); }
+        if !self.is_ours(x, y) { return Err(-2); }
         let p = [x, y, hw as f32, hh as f32, if hh == 0 { 0.0 } else { rot as f32 }, kind as f32];
         // the whole stroke must lie in the village's own land, not only its middle (it would colour the ground over the border); wiping may reach out
-        if kind != PAINT_ERASE && !outline(&p).iter().all(|&(px, py)| self.in_territory(px, py)) { return Err(-2); }
+        if kind != PAINT_ERASE && !outline(&p).iter().all(|&(px, py)| self.is_ours(px, py)) { return Err(-2); }
         if self.paints.len() >= MAX_PAINTS && !self.paints.iter().any(|q| covers(&p, q)) { return Err(-30); }
         Ok(p)
     }

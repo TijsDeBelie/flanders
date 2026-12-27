@@ -127,7 +127,9 @@
 ; each {} woodsheds on houses save one log per burn	; elke {0} houtschuren aan huizen sparen één blok per stookbeurt
 ; your {} woodshed{} save{}	; je {0} {1?houtschuur|houtschuren} {2?sparen|spaart}
 A Builders' Yard will rebuild ruins and mend damaged buildings on its own while you have the materials.	Een bouwerserf herbouwt ruïnes en herstelt beschadigde gebouwen vanzelf, zolang je de bouwstoffen hebt.
+A castle wall can only be climbed by its stairs, not from the outside.	Een kasteelmuur beklim je alleen langs de trap, niet meer vanaf de buitenkant.
 A Hospital cures the sick; a Chapel holds a service every seventh day.	Een ziekenhuis geneest de zieken; een kapel houdt om de zeven dagen een dienst.
+A neighbour has built there	Daar heeft een buur gebouwd
 A Statute of Labourers: wages are held down and services enforced. The villeins seethe.	Een arbeidswet: de lonen blijven laag en de diensten worden afgedwongen. De horigen zijn razend.
 A bailiff is already on his way there.	Er is al een baljuw daarheen onderweg.
 A bailiff rides out to bring your runaway villeins back	Een baljuw rijdt uit om je weggelopen horigen terug te halen
@@ -745,6 +747,7 @@ Could not reach GitHub to check for updates.	Kon GitHub niet bereiken om naar up
 Could not reach GitHub to download the assets: {}	Kon GitHub niet bereiken om de beelden op te halen: {0}
 Could not read the backup ({}).	De reservekopie kon niet gelezen worden ({0}).
 Could not save the imported village ({}).	Het ingelezen dorp kon niet bewaard worden ({0}).
+Could not save the report: {}	De melding kon niet worden bewaard: {0}
 Could not send: {}	Kon niet sturen: {0}
 Could not undo: {}.	Kon niet ongedaan gemaakt worden: {0}.
 Could not write the replay ({}).	De opname kon niet weggeschreven worden ({0}).
@@ -1089,6 +1092,7 @@ Full screen	Volledig scherm
 Full stop (.)	Punt (.)
 Full-screen map	Kaart over het hele scherm
 Further protects all trained troops and siege crews.	Beschermt alle geoefende soldaten en belegeraars nog beter.
+Gone: white edges on roofs, a step in the river at the edge of the near land, and a castle flag that hung loose in the air.	Weg: witte randen op daken, een trede in de rivier aan de rand van het nabije land, en een kasteelvlag die los in de lucht hing.
 GPU-driven geometry for detailed buildings on Ultra.	Gedetailleerde gebouwen op Ultra, gestuurd door de grafische kaart.
 Gameplay	Spel
 Garden	Moestuin
@@ -1464,6 +1468,7 @@ Lord Roland	Heer Roland
 Lord Thibault	Heer Thibault
 Lord Wymund	Heer Wymund
 Lord of the manor	Heer van het landgoed
+Lords settle wherever the ground is good, well away from you and from each other, instead of in rows. In an older save the villages stay where they are.	Heren vestigen zich overal waar de grond goed is, ver van jou en van elkaar, in plaats van op rijen. In een oudere opgeslagen game blijven de dorpen waar ze zijn.
 Low	Laag
 Lower	Verlaag
 Lower Ground	Grond afgraven
@@ -1634,6 +1639,7 @@ No command windows open any more when the game checks its files.	Er gaan geen op
 No computer neighbours in this game (started with --no-rivals or replaying orders).	Geen buren van de computer in dit spel (gestart met --no-rivals of vanuit een opname).
 No crossing costs	Oversteken kost niets
 No dry ground round it to level to: the patch is in water	Geen droge grond eromheen om op gelijk te brengen: het stuk ligt in het water
+No dry way leads from {} of your homes to the town hall, so the people there stay near their door. Lay a bridge or a road.	Van {0} van je huizen loopt geen droge weg naar de dorpshal, dus de mensen daar blijven dicht bij hun deur. Leg een brug of een weg aan.
 No empty chair	Geen lege stoel
 No enemies and no castle: every kind of building in a row of its own, one per tier, to compare side by side.	Geen vijanden en geen kasteel: elke soort gebouw in een eigen rij, één per niveau, om te vergelijken.
 No field armies yet. Muster one below.	Nog geen legers te velde. Verzamel er hieronder een.
@@ -1674,6 +1680,7 @@ No workplaces yet.	Nog geen werkplaatsen.
 No: it is watched (an army, a watchtower, a toll post or a garrisoned mineshaft is near).	Nee: het wordt bewaakt (er is een leger, een wachttoren, een tolpost of een bezette mijnschacht in de buurt).
 Nobody answered, and no relay could be reached. Check your internet connection and firewall, and try again.	Niemand antwoordde, en er kon geen tussenstation bereikt worden. Kijk je internetverbinding en firewall na en probeer opnieuw.
 Nobody answered. Your friend must be in the room while you join: ask them to open it, to update their game, and to send a new invite.	Niemand antwoordde. Je vriend moet in de kamer zijn terwijl jij binnenkomt: vraag om ze te openen, het spel bij te werken en een nieuwe uitnodiging te sturen.
+Nobody builds on somebody else's land any more. Where two villages meet, the border runs halfway between their halls, and you see the border of your neighbour as well as your own.	Niemand bouwt nog op het land van een ander. Waar twee dorpen elkaar raken loopt de grens halverwege tussen hun dorpshallen, en je ziet ook de grens van je buur.
 Nobody by that name or workplace among {} villagers.	Niemand met die naam of werkplaats onder {0} dorpelingen.
 Nobody else is in the room yet.	Er is nog niemand anders in de kamer.
 Nobody else lives here yet. The villages of the other players in your room come here: invite them under Play together.	Hier woont nog niemand anders. De dorpen van de andere spelers in je kamer komen hier: nodig hen uit bij Samen spelen.
@@ -1739,6 +1746,7 @@ Old feelings and other dealings	Oude gevoelens en andere zaken
 Old yews, the churchyard's guardians. For the look of it.	Oude taxussen, de wachters van het kerkhof. Voor het mooi.
 Older	Ouder
 On	Aan
+On foot the grass has fine blades, and the camera that follows somebody comes closer when a wall or a tree stands in between.	Te voet heeft het gras fijne sprieten, en de camera die iemand volgt komt dichterbij als er een muur of een boom tussen staat.
 On High and Ultra, armour, leather and horses have their own colours instead of green and red.	Op Hoog en Ultra hebben harnassen, leer en paarden hun eigen kleur in plaats van groen en rood.
 On Sunday, says the baker. If you are good.	Zondag, zegt de bakker. Als je braaf bent.
 On day {}	Op dag {0}
@@ -2016,6 +2024,8 @@ Replay saved to {}	Opname bewaard in {0}
 Replay viewer opened.	Venster met opnames geopend.
 Replay · tick {} · frame {} of {}	Opname · tik {0} · beeld {1} van {2}
 Replays	Opnames
+Report a problem	Een probleem melden
+Report a problem… (F12)	Een probleem melden… (F12)
 Requires a Courthouse	Vereist een gerechtsgebouw
 Reset	Herstellen
 Reset keys	Toetsen herstellen
@@ -2093,6 +2103,7 @@ Runaways	Weglopers
 Running	Loopt
 Rustic	Landelijk
 SOIL {}% RICH · {}	GROND {0}% RIJK · {1}
+Something wrong? Report a problem (F12, or in the menu) puts your village, a picture and the log in one file that you can send. Nothing is sent by itself.	Gaat er iets mis? Een probleem melden (F12, of in het menu) zet je dorp, een beeld en het logboek in één bestand dat je kunt versturen. Er wordt niets vanzelf verstuurd.
 SOWN · HARVEST {}%	GEZAAID · OOGST {0}%
 Sacked by outlaws ({} days)	Geplunderd door vogelvrijen ({0} dagen)
 Sacked: they can take no tithe for {}.	Geplunderd: ze kunnen nog {0} geen tiende aannemen.
@@ -2379,6 +2390,8 @@ That is not a Flanders invite.	Dat is geen uitnodiging voor Flanders.
 That is not for sale.	Dat is niet te koop.
 That is too big to paint in one go.	Dat is te groot om in één keer te schilderen.
 That is what the river is for, my lord. Not the well.	Daar is de rivier voor, mijn heer. Niet de put.
+That land belongs to a neighbour	Dat land is van een buur
+That land belongs to {}	Dat land is van {0}
 That mineshaft is not yours.	Die mijnschacht is niet van jou.
 That road is too long for one go: lay it in stretches.	Die weg is te lang voor één keer: leg hem in stukken aan.
 That should do.	Dat zou genoeg moeten zijn.
@@ -2387,6 +2400,7 @@ That village could not be opened. {}	Dat dorp kon niet geopend worden. {0}
 That village is already open.	Dat dorp is al open.
 That water is too wide to cross.	Dat water is te breed om over te steken.
 That will not last the winter: cut more wood or buy firewood when winter begins.	Dat is niet genoeg voor de winter: hak meer hout of koop brandhout als de winter begint.
+The bell tells you when homes have no dry way to the town hall. The people there stroll near their door.	De bel meldt het als er van huizen geen droge weg naar de dorpshal loopt. De mensen daar wandelen dicht bij hun deur.
 The Bishop	De bisschop
 The Crown	De Kroon
 The Crown accepts your goods for a licence to crenellate.	De Kroon aanvaardt je goederen voor een vergunning om te versterken.
@@ -2404,8 +2418,10 @@ The Crown · Town Hall	De Kroon · Dorpshal
 The Crown's punitive army ({} men) reaches you in {} day(s). Pay {} grain, {} iron and {} gold to turn it back.	Het strafleger van de Kroon ({0} man) bereikt je over {1} dag(en). Betaal {2} graan, {3} ijzer en {4} goud om het te doen omkeren.
 The Crown's punitive army, {} men, marches on {}	Het strafleger van de Kroon, {0} man, trekt op tegen {1}
 The Crown's tribute	De schatting van de Kroon
+The game no longer slows down while somebody in the village is ill, or stops for a moment when another lord arrives.	Het spel wordt niet meer trager als iemand in het dorp ziek is, en hapert niet meer als er een heer bij komt.
 The Plague Doctor spreads sickness from here. Entering starts a battle: kill the doctor to end it.	De Pestdokter verspreidt hiervandaan ziekte. Ga je er binnen, dan begint een gevecht: dood de dokter om er een eind aan te maken.
 The Realm	Het rijk
+The report is saved as {} in {}. Send that file to whoever makes the game: it holds your village, this picture and the game's log. Nothing is sent by itself.	De melding is bewaard als {0} in {1}. Stuur dat bestand naar wie het spel maakt: je dorp, dit beeld en het logboek van het spel zitten erin. Er wordt niets vanzelf verstuurd.
 The Statute of Labourers is in force	De arbeidswet is van kracht
 The Stock page shows how long your meals will last, and what every good is made of. Farms give little in winter: look at food and firewood before it begins.	De pagina Voorraad toont hoe lang je maaltijden meegaan, en waar elk goed van gemaakt wordt. Boerderijen geven weinig in de winter: kijk voor hij begint naar voedsel en brandhout.
 The Village	Het dorp
@@ -3135,6 +3151,7 @@ Your people need grain: food first, then homes	Je mensen hebben graan nodig: eer
 Your realm	Je rijk
 Your renown is enough for {}, but the Crown does not think well enough of you yet (it wants 20).	Je faam volstaat voor {0}, maar de Kroon denkt nog niet goed genoeg over je (ze wil 20).
 Your renown is enough for {}: the Crown grants it when its opinion is 20 or more.	Je faam volstaat voor {0}: de Kroon verleent het als haar gunst 20 of meer is.
+Your report is being put together…	Je melding wordt samengesteld…
 Your room…	Je kamer…
 Your runaway villeins are no longer in {}.	Je weggelopen horigen zijn niet meer in {0}.
 Your service army marches to {}.	Je dienstleger trekt naar {0}.

@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use game_core::{World, ai::Ai, village_sites};
+use game_core::{World, ai::Ai, borders::Neighbour, spots::village_spots};
 
 use crate::news::Tone;
 
@@ -131,42 +131,6 @@ pub fn pick_layouts(world: &str, player: &str, layouts: u32, count: usize) -> Ve
     out
 }
 
-pub fn pick_sites(sites: &[(f32, f32)], mine: usize, count: usize) -> Vec<usize> {
-    const GAP: f32 = 150.0;
-    const FAR: f32 = 500.0;
-    let Some(&me) = sites.get(mine) else {
-        return Vec::new();
-    };
-    let distance = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
-    let mut order: Vec<(usize, f32)> = sites
-        .iter()
-        .enumerate()
-        .map(|(i, &s)| (i, distance(s, me)))
-        .filter(|&(i, d)| i != mine && d > 120.0)
-        .collect();
-    order.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-    // Sites at least `FAR` away come first; the sort is stable, as in the browser.
-    order.sort_by_key(|&(_, d)| d < FAR);
-    let mut out: Vec<usize> = Vec::new();
-    for &(i, _) in &order {
-        if out.len() >= count {
-            break;
-        }
-        if out.iter().all(|&o| distance(sites[o], sites[i]) >= GAP) {
-            out.push(i);
-        }
-    }
-    for &(i, _) in &order {
-        if out.len() >= count {
-            break;
-        }
-        if !out.contains(&i) {
-            out.push(i);
-        }
-    }
-    out
-}
-
 /// The soldiers of each raid request `Ai::step` hands back: `[1, six counts]` per request.
 pub fn raid_requests(request: &[i32]) -> Vec<[u32; 6]> {
     request
@@ -176,9 +140,16 @@ pub fn raid_requests(request: &[i32]) -> Vec<[u32; 6]> {
         .collect()
 }
 
+/// The first of these places that a road leads to from the player's village; the first of all when there is none.
+fn reached(player: &mut World, spots: &[(i32, i32)]) -> Option<(i32, i32)> {
+    let way = |&&(x, z): &&(i32, i32)| player.link_exists(x as f32, z as f32) || player.link_village(x as f32, z as f32) == 0;
+    spots.iter().find(way).or(spots.first()).copied()
+}
+
 /// The village sites of a world, nearest the centre first (as main.ts sorts them).
+#[cfg(test)]
 pub fn sorted_sites(seed: u64) -> Vec<(f32, f32)> {
-    let mut sites: Vec<(f32, f32)> = village_sites(seed)
+    let mut sites: Vec<(f32, f32)> = game_core::village_sites(seed)
         .chunks_exact(2)
         .map(|s| (s[0], s[1]))
         .collect();
@@ -438,20 +409,18 @@ impl Campaign {
         tag_of("native-local-player")
     }
 
-    /// Two computer neighbours for the player's village, grown to its tick.
+    /// Two computer neighbours for the player's village, at the very beginning.
+    #[cfg(test)]
     pub fn new(seed: u64, player: &mut World, world_name: &str, player_name: &str) -> Self {
-        let sites = sorted_sites(seed);
-        let me = (player.origin_x() as f32, player.origin_y() as f32);
-        let mine = sites
-            .iter()
-            .enumerate()
-            .min_by(|a, b| {
-                let d = |s: &(f32, f32)| (s.0 - me.0).hypot(s.1 - me.1);
-                d(a.1).total_cmp(&d(b.1))
-            })
-            .map_or(0, |(i, _)| i);
+        let mut campaign = Self::empty(seed, player, world_name, player_name);
+        campaign.first_lords(player);
+        campaign
+    }
+
+    /// The land round the player's village before anybody else lives there.
+    pub fn empty(seed: u64, player: &World, world_name: &str, player_name: &str) -> Self {
         let layouts = arrivals::city_order(world_name, player_name);
-        let mut campaign = Self {
+        Self {
             rivals: Vec::new(),
             my_tag: Self::local_tag(),
             frame: 0,
@@ -465,25 +434,53 @@ impl Campaign {
             founded: 0,
             graves: Vec::new(),
             pace: Default::default(),
-        };
-        for site in pick_sites(&sites, mine, AI_COUNT) {
-            let rival = campaign.found(site_origin(sites[site]), 0, player.build_time());
-            campaign.rivals.push(rival);
         }
-        campaign.link(player);
-        campaign
     }
 
-    /// The next computer village, on a site of its own.
-    fn found(&mut self, (x, z): (i32, i32), born: u64, build_time: bool) -> Rival {
+    /// The two lords who are there from the start.
+    pub fn first_lords(&mut self, player: &mut World) {
+        let home = (player.origin_x(), player.origin_y());
+        while self.rivals.len() < AI_COUNT {
+            let Some((x, z)) = reached(player, &self.spots(home, None)) else { break };
+            let mut world = World::new(self.seed, x, z);
+            if player.build_time() {
+                world.enable_build_time();
+            }
+            let rival = self.found(world, 0);
+            self.rivals.push(rival);
+        }
+        self.meet(player);
+    }
+
+    /// Roads and borders between the player and those who live round them.
+    pub fn meet(&mut self, player: &mut World) {
+        self.link(player);
+        self.borders(player);
+    }
+
+    /// Whoever has land near `hall`, apart from the village `but`: the player's too, unless it is asked for them.
+    fn neighbours_of(&self, hall: (f32, f32), but: Option<usize>, player: Option<&World>) -> Vec<Neighbour> {
+        let near = |world: &World| world.borders_on(hall);
+        let lords = self.rivals.iter().enumerate();
+        let lords = lords.filter(|&(at, rival)| Some(at) != but && !rival.is_ruin() && near(&rival.world));
+        let lords = lords.map(|(_, rival)| rival.world.as_neighbour(rival.tag));
+        lords.chain(player.filter(|&world| near(world)).map(|world| world.as_neighbour(self.my_tag))).collect()
+    }
+
+    /// Tells the player's village which land belongs to others.
+    fn borders(&self, player: &mut World) {
+        let near = self.neighbours_of((player.origin_x() as f32, player.origin_y() as f32), None, None);
+        if player.neighbours() != near {
+            player.set_neighbours(near);
+        }
+    }
+
+    /// The next computer village, which stands in `world`.
+    fn found(&mut self, world: World, born: u64) -> Rival {
         let number = self.founded;
         self.founded += 1;
         let key = ai_key(number);
         let (tag, layout) = (tag_of(&key), self.layout_of(number));
-        let mut world = World::new(self.seed, x, z);
-        if build_time {
-            world.enable_build_time();
-        }
         Rival {
             name: ai_name(&self.world_name, number),
             key,
@@ -553,34 +550,18 @@ impl Campaign {
         }
     }
 
-    /// The best site for a new village: never where one stands, nor where the last one there fell; ground
-    /// that nobody has held before comes first, then the oldest ruins; and as at the start of a game,
-    /// the nearest one that is a good way off.
-    fn free_site(&self, home: (i32, i32), leaving: Option<usize>) -> Option<(i32, i32)> {
-        const GAP: f32 = 150.0;
-        const FAR: f32 = 500.0;
-        let distance = |a: (i32, i32), b: (i32, i32)| ((a.0 - b.0) as f32).hypot((a.1 - b.1) as f32);
-        let origin = |rival: &Rival| (rival.world.origin_x(), rival.world.origin_y());
-        let left = leaving.and_then(|index| self.rivals.get(index)).map(origin);
-        let held: Vec<_> = self
-            .rivals
-            .iter()
-            .map(origin)
-            .chain([home])
-            .collect();
-        sorted_sites(self.seed)
+    /// Where the next lord could settle, the best places first (`game_core::spots`): well away from everybody, and
+    /// not where the one of the ruin `leaving` lived.
+    fn spots(&self, home: (i32, i32), leaving: Option<usize>) -> Vec<(i32, i32)> {
+        const LOOK_AT: usize = 4;
+        let place = |(x, z): (i32, i32)| (x as f32, z as f32);
+        let held: Vec<_> = self.rivals.iter().map(Rival::origin).collect();
+        let mut graves: Vec<_> = self.graves.iter().copied().map(place).collect();
+        graves.extend(leaving.and_then(|index| held.get(index)));
+        village_spots(self.seed, self.founded as u64, place(home), &held, &graves, LOOK_AT)
             .into_iter()
             .map(site_origin)
-            .filter(|&site| left.is_none_or(|left| distance(site, left) >= GAP) && held.iter().all(|&other| distance(site, other) >= GAP))
-            .min_by(|&a, &b| {
-                let rank = |site: (i32, i32)| {
-                    let grave = self.graves.iter().rposition(|&grave| distance(grave, site) < GAP);
-                    let away = distance(site, home);
-                    (grave.map_or(0, |at| at + 1), away < FAR, away)
-                };
-                let (a, b) = (rank(a), rank(b));
-                a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2))
-            })
+            .collect()
     }
 
     /// Why nothing can be sent to a village that is no more.
@@ -622,12 +603,18 @@ impl Campaign {
     fn look_round(&mut self, index: usize, player: &World) -> bool {
         let my_tag = self.my_tag;
         let may_march = self.may_march(index, player.tick());
+        let (tick, hall) = (self.rivals[index].world.tick(), self.rivals[index].origin());
+        // (now and then he hears how far the others have come)
+        let near = tick.is_multiple_of(20).then(|| self.neighbours_of(hall, Some(index), Some(player)));
         let rival = &mut self.rivals[index];
-        let (x, z) = rival.origin();
+        let (x, z) = hall;
         let Lord::Computer(ai) = &mut rival.lord else {
             return false;
         };
-        if rival.world.tick().is_multiple_of(60) {
+        if let Some(near) = near.filter(|near| rival.world.neighbours() != near) {
+            rival.world.set_neighbours(near);
+        }
+        if tick.is_multiple_of(60) {
             let home = (player.origin_x() as f32, player.origin_y() as f32);
             let road = ((home.0 - x).hypot(home.1 - z) * 1.15).min(2900.0);
             ai.set_target(home.0, home.1, player.build_radius() as f32, my_tag, road);
@@ -697,6 +684,7 @@ impl Campaign {
         self.attend(player, now, say);
         if now.is_multiple_of(10) {
             self.homage(player, say);
+            self.borders(player);
         }
         if now.is_multiple_of(60) {
             self.place_runaways(player, say);
@@ -2367,18 +2355,6 @@ mod tests {
             raid_requests(&[1, 4, 0, 2, 0, 0, 0, 0, 9, 9, 9, 9, 9, 9]),
             vec![[4, 0, 2, 0, 0, 0]]
         );
-    }
-
-    #[test]
-    fn sites_are_far_and_apart() {
-        let sites = [
-            (0.0, 0.0),
-            (130.0, 0.0),
-            (600.0, 0.0),
-            (650.0, 0.0),
-            (0.0, 700.0),
-        ];
-        assert_eq!(pick_sites(&sites, 0, 2), vec![2, 4]);
     }
 
     #[test]

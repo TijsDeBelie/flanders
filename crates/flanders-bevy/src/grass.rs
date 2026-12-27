@@ -431,8 +431,8 @@ pub(crate) fn draw_grass(
         ..trails.material(&motion)
     });
     let fine = matches!(quality, crate::graphics::Quality::High | crate::graphics::Quality::Ultra);
-    let blade = clump(fine).into_iter().map(|(at, shade)| (at, shade.extend(0.0))).collect::<Vec<_>>();
-    let mut pieces = |corners: &[(Vec3, Vec4)], first: usize, room: usize, count: usize| -> Vec<Entity> {
+    let blade = clump(fine).into_iter().map(|(at, shade, spine)| (at, shade.extend(0.0), spine)).collect::<Vec<_>>();
+    let mut pieces = |corners: &[(Vec3, Vec4, Vec2)], first: usize, room: usize, count: usize| -> Vec<Entity> {
         let mesh = meshes.add(tuft_mesh(corners));
         let pieces = (0..room.div_ceil(TUFTS)).map(|index| {
             let looks = (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::IDENTITY, seen(index, count));
@@ -570,7 +570,8 @@ fn tuft_list(mut tufts: Vec<(f32, Tuft)>, most: usize) -> (Vec<Tuft>, usize, usi
 
 /// `TUFTS` times the same corners. Each has the number of its tuft, and in its colour's last part what the colour is of:
 /// 0 the grass, 1 itself, 2 the petals.
-fn tuft_mesh(corners: &[(Vec3, Vec4)]) -> Mesh {
+/// The last of each corner is where the middle of its blade is, and how far off a blade is only drawn near by: see `grass.wesl`.
+fn tuft_mesh(corners: &[(Vec3, Vec4, Vec2)]) -> Mesh {
     let count = corners.len() * TUFTS;
     let all = || (0..TUFTS).flat_map(|tuft| corners.iter().map(move |corner| (tuft, corner)));
     let positions: Vec<[f32; 3]> = all().map(|(_, corner)| corner.0.to_array()).collect();
@@ -581,7 +582,7 @@ fn tuft_mesh(corners: &[(Vec3, Vec4)]) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; count])
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, numbers)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0_f32; 2]; count])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, all().map(|(_, corner)| corner.2.to_array()).collect::<Vec<_>>())
 }
 
 /// Colours of three parts in one number that a fraction holds exactly; never nought.
@@ -605,12 +606,12 @@ const BLOOMS: [Vec3; 6] = [
 ];
 
 /// Three flowers on their stems: shallow cups of six petals round a yellow heart.
-fn flower_heads() -> Vec<(Vec3, Vec4)> {
+fn flower_heads() -> Vec<(Vec3, Vec4, Vec2)> {
     // (what the colour is of: see `tuft_mesh`)
     let stem = Vec4::new(0.7, 0.7, 0.7, 0.0);
     let heart = Vec4::new(0.76, 0.48, 0.05, 1.0);
     const PETALS: usize = 6;
-    let mut parts = Vec::with_capacity(3 * (3 + PETALS * 3));
+    let mut parts: Vec<(Vec3, Vec4)> = Vec::with_capacity(3 * (3 + PETALS * 3));
     for (turn, away, height, size) in [(0.4, 0.13, 1.02, 0.085), (2.6, 0.24, 0.84, 0.075), (4.5, 0.2, 0.93, 0.07)] {
         let out = Vec3::new(f32::cos(turn), 0.0, f32::sin(turn));
         let side = out.cross(Vec3::Y);
@@ -633,7 +634,7 @@ fn flower_heads() -> Vec<(Vec3, Vec4)> {
             ]);
         }
     }
-    parts
+    parts.into_iter().map(|(at, colour)| (at, colour, Vec2::ZERO)).collect()
 }
 
 fn hash(x: i32, z: i32, salt: i32) -> f32 {
@@ -642,16 +643,24 @@ fn hash(x: i32, z: i32, salt: i32) -> f32 {
     (value - value.floor()) as f32
 }
 
-fn clump(curved: bool) -> Vec<(Vec3, Vec3)> {
+/// The blades of a tuft for a view from above, and how many more there are for who walks through them. A few broad blades
+/// are enough from afar; near by all of them are drawn, and thin (`grass.wesl`).
+const BLADES: usize = 9;
+const MORE_BLADES: usize = 7;
+
+/// The corners of a tuft: where they are, their shade, and the middle of their blade there. In that last part 10 stands for
+/// a blade that is always drawn and 30 for one that is only drawn near by.
+fn clump(curved: bool) -> Vec<(Vec3, Vec3, Vec2)> {
     let mut seed = 7u64;
     let mut random = || {
         seed = (seed * 16_807) % 2_147_483_647;
         seed as f32 / 2_147_483_647.0
     };
-    let mut blade = Vec::with_capacity(if curved { 81 } else { 27 });
-    for i in 0..9 {
+    let mut blade = Vec::with_capacity((BLADES + MORE_BLADES) * if curved { 9 } else { 3 });
+    for i in 0..BLADES + MORE_BLADES {
+        let more = i >= BLADES;
         let angle = i as f32 / 9.0 * std::f32::consts::TAU + random() * 0.6;
-        let r = 0.05 + random() * 0.12;
+        let r = if more { 0.12 + random() * 0.16 } else { 0.05 + random() * 0.12 };
         let w = 0.07 + random() * 0.05;
         let h = 0.55 + random() * 0.45;
         let lean = 0.12 + random() * 0.3;
@@ -659,16 +668,18 @@ fn clump(curved: bool) -> Vec<(Vec3, Vec3)> {
         let across = Vec3::new((angle + 1.57).cos(), 0.0, (angle + 1.57).sin());
         let centre = r * axis;
         let tip = 0.85 + random() * 0.2;
-        let left = (centre - w * across, Vec3::splat(0.45));
-        let right = (centre + w * across, Vec3::splat(0.45));
+        let spine = |at: Vec3| at.xz() + Vec2::X * if more { 30.0 } else { 10.0 };
+        let left = (centre - w * across, Vec3::splat(0.45), spine(centre));
+        let right = (centre + w * across, Vec3::splat(0.45), spine(centre));
         let apex = (
             centre + lean * axis + Vec3::Y * h,
             Vec3::new(1.06, 1.03, 0.84) * tip,
+            spine(centre + lean * axis),
         );
         if curved {
             let middle = centre + lean * 0.32 * axis + Vec3::Y * h * 0.58;
-            let mid_left = (middle - w * 0.62 * across, Vec3::splat(0.77));
-            let mid_right = (middle + w * 0.62 * across, Vec3::splat(0.82));
+            let mid_left = (middle - w * 0.62 * across, Vec3::splat(0.77), spine(middle));
+            let mid_right = (middle + w * 0.62 * across, Vec3::splat(0.82), spine(middle));
             blade.extend([
                 left, right, mid_left, mid_left, right, mid_right, mid_left, mid_right, apex,
             ]);

@@ -30,7 +30,7 @@ const LAYERS: [f32; 2] = [0.4, 1.5];
 const STEP: f32 = CELL * 6.0;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-struct MistMaterial {
+pub(crate) struct MistMaterial {
     /// The colour, and how thick the mist is.
     #[uniform(0)]
     colour: Vec4,

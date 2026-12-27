@@ -575,6 +575,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Q E, X, Home End", "Turn the camera"),
     ("Shift", "Move the camera faster (hold)"),
     ("F11", "Full screen"),
+    ("F12", "Report a problem"),
     ("Shift + F11", "Sound off or on"),
     ("Alt + [  ]", "Volume"),
     ("Ctrl + S", "Save now"),

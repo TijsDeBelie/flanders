@@ -7,6 +7,9 @@ use super::*;
 /// What a copy of a village worked out (see `World::look_ahead`).
 pub struct Ahead { of: u64, links: Vec<Vec<(f32, f32)>>, copy: World }
 
+/// The invisible path to a village that is still to come, as a copy worked it out (see `World::path_to`): for which village, before and after a ruin made room.
+pub struct FirstPath { from: u64, of: u64, to: (f32, f32), path: Vec<(f32, f32)>, copy: World }
+
 impl World {
     /// Which village the invisible paths were worked out for: all they depend on, and the paths there were.
     pub(crate) fn links_key(&self, stamp: u64) -> u64 {
@@ -48,8 +51,36 @@ impl World {
     pub fn take_ahead(&mut self, ahead: Ahead) {
         let Ahead { of, links, copy } = ahead;
         self.links_ahead = Some((of, links));
+        self.take_grids(copy);
+    }
+
+    fn take_grids(&mut self, copy: World) {
         self.net_base = copy.net_base; self.ov_cache = copy.ov_cache; self.mem_cache = copy.mem_cache;
         self.ground_cache = copy.ground_cache; self.height_cache = copy.height_cache; self.march_heights = copy.march_heights;
+    }
+
+    /// Works out the invisible path to a village that is still to come, perhaps in the place of the one at `gone`: for a copy, on another thread. None without a dry way.
+    pub fn path_to(mut self, gone: Option<(f32, f32)>, tx: f32, ty: f32) -> Option<FirstPath> {
+        let from = self.links_free_stamp();
+        if let Some((x, y)) = gone { self.unlink_village(x, y); }
+        let of = self.links_free_stamp();
+        if self.link_exists(tx, ty) || self.link_village(tx, ty) != 0 { return None; }
+        self.warm();
+        Some(FirstPath { from, of, to: (tx, ty), path: self.links.last()?.clone(), copy: self })
+    }
+
+    /// Whether the village still looks as it did for this path.
+    pub fn is_as_for(&mut self, first: &FirstPath) -> bool { self.links_free_stamp() == first.from }
+
+    /// `link_village` with the path that a copy worked out; false, and nothing done, when the village has changed since.
+    pub fn link_ahead(&mut self, first: FirstPath) -> bool {
+        let FirstPath { of, to, path, copy, .. } = first;
+        if self.links.len() >= 24 || self.link_exists(to.0, to.1) || self.links_free_stamp() != of { return false; }
+        self.links.push(path);
+        self.take_grids(copy);
+        self.link_stamp.set(of);
+        if !self.defer_roads { self.rebuild_roads(); }
+        true
     }
 }
 
@@ -86,6 +117,28 @@ mod tests {
         assert_eq!(ahead.paths_due(), None, "once is enough");
         for _ in 0..24 { plain.step(); ahead.step(); assert_eq!(plain.state_hash(), ahead.state_hash()); }
         assert!(plain.links == ahead.links && plain.roads == ahead.roads && ahead.links_ahead.is_none());
+    }
+
+    #[test]
+    fn the_first_path_worked_out_ahead_is_the_same_path() {
+        let mut plain = linked();
+        build(&mut plain);
+        let old = *plain.links[0].last().unwrap();
+        let to = terrain::sites(1337).into_iter().find(|&(x, y)| x.hypot(y) < 1100.0 && !plain.link_exists(x, y) && plain.clone().link_village(x, y) == 0).expect("another neighbour");
+        for gone in [None, Some(old)] {
+            let (mut now, mut ahead) = (plain.clone(), plain.clone());
+            let copy = ahead.clone();
+            let first = std::thread::spawn(move || copy.path_to(gone, to.0, to.1)).join().unwrap().expect("a dry way");
+            assert!(ahead.is_as_for(&first));
+            if let Some((x, y)) = gone { assert!(now.unlink_village(x, y) && ahead.unlink_village(x, y)); }
+            assert_eq!(now.link_village(to.0, to.1), 0);
+            assert!(ahead.link_ahead(first));
+            for _ in 0..24 { assert!(now.state_hash() == ahead.state_hash() && now.links == ahead.links && now.roads == ahead.roads); now.step(); ahead.step(); }
+        }
+        // (somebody built in the meantime)
+        let first = plain.clone().path_to(None, to.0, to.1).unwrap();
+        build(&mut plain);
+        assert!(!plain.is_as_for(&first) && !plain.link_ahead(first) && !plain.link_exists(to.0, to.1));
     }
 
     #[test]

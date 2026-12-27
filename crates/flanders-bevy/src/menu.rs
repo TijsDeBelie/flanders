@@ -23,6 +23,7 @@ enum MenuAction {
     Settings,
     Graphics,
     Sound,
+    Report,
     Title,
     Quit,
 }
@@ -128,6 +129,7 @@ fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
                         MenuAction::Settings,
                         MenuAction::Graphics,
                         MenuAction::Sound,
+                        MenuAction::Report,
                         MenuAction::Update,
                         MenuAction::AutoUpdate,
                         MenuAction::Title,
@@ -229,6 +231,7 @@ fn press(
     updates: Option<ResMut<crate::update::Updates>>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut achievements: ResMut<crate::achievements::Achievements>,
+    mut report: ResMut<crate::report::Report>,
 ) {
     let Some(action) = buttons
         .iter()
@@ -337,6 +340,10 @@ fn press(
                 sound.set_muted(muted);
             }
         }
+        MenuAction::Report => {
+            menu.open = false;
+            report.ask();
+        }
         MenuAction::Title => {
             match session.as_deref() {
                 Some(session) => crate::opening::leave_for_title(session, &mut exit),
@@ -423,6 +430,7 @@ fn update(
                     "on"
                 }
             ),
+            MenuAction::Report => "Report a problem… (F12)".into(),
             MenuAction::Title => "Save and go to the title".into(),
             MenuAction::Quit => "Save and quit".into(),
         };

@@ -16,7 +16,8 @@
       "Tools for the ground: level it, plant groves, and paint paths and fields, with the price before you click. Walls, fences, moats and rows of houses show themselves before you lay them.",
       "A drill yard, patrols, archers and crossbowmen at their posts, and trees, benches, lanterns and stalls beside the roads.",
       "Computer lords come in twenty kinds of city, from a few farms without walls to a castle with two rings of them. Some build faster, have thicker walls, more and better soldiers, full granaries or much gold.",
-      "Every five to ten days another computer lord settles in the land, up to eight. Who comes later has a village already."
+      "Every five to ten days another computer lord settles in the land, up to eight. Who comes later has a village already.",
+      "Something wrong? Report a problem (F12, or in the menu) puts your village, a picture and the log in one file that you can send. Nothing is sent by itself."
     ],
     "changed": [
       "Messages wait behind a bell instead of covering the picture. The goods at the top stand in groups, tell their names when you point at them, and turn red when one runs out.",
@@ -38,6 +39,10 @@
       "A building spot where nothing can stand shows stripes as well as red.",
       "A computer lord decides each turn what matters most: goods, defence, soldiers or attack. The neighbours page tells what they are busy with.",
       "Only one lord at a time marches on you, and then you have some days of quiet.",
+      "Lords settle wherever the ground is good, well away from you and from each other, instead of in rows. In an older save the villages stay where they are.",
+      "Nobody builds on somebody else's land any more. Where two villages meet, the border runs halfway between their halls, and you see the border of your neighbour as well as your own.",
+      "On foot the grass has fine blades, and the camera that follows somebody comes closer when a wall or a tree stands in between.",
+      "The bell tells you when homes have no dry way to the town hall. The people there stroll near their door.",
       "Spearmen, archers and the keep cost less, swordsmen and knights a little more."
     ],
     "fixed": [
@@ -51,7 +56,10 @@
       "No command windows open any more when the game checks its files.",
       "A damaged village from somebody else, or an old message sent again, can no longer disturb your game.",
       "The game could close by itself when a road or an army looked for a way. That no longer happens.",
-      "Farm animals stay where they are when something is built, instead of jumping to another spot."
+      "Farm animals stay where they are when something is built, instead of jumping to another spot.",
+      "A castle wall can only be climbed by its stairs, not from the outside.",
+      "The game no longer slows down while somebody in the village is ill, or stops for a moment when another lord arrives.",
+      "Gone: white edges on roofs, a step in the river at the edge of the near land, and a castle flag that hung loose in the air."
     ]
   },
   {

@@ -65,6 +65,45 @@ pub(crate) fn on_card(mesh: &Mesh) -> bool {
     mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD)
 }
 
+/// Adds the directions that a normal map needs. For meshes of flat faces with corners of their own: that is a sum for each
+/// triangle, where the engine's general way (which also joins corners again) takes a hundred times as long. The walls of
+/// the royal city took it so long that whoever flew there found no city.
+pub(crate) fn add_tangents(mesh: &mut Mesh) {
+    let (Some(VertexAttributeValues::Float32x3(at)), Some(VertexAttributeValues::Float32x3(normals)), Some(VertexAttributeValues::Float32x2(uv)), Some(indices)) = (
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+        mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+        mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+        mesh.indices(),
+    ) else {
+        return;
+    };
+    // (along the picture's width, and which way its height goes: up, while the rows of a picture count down)
+    let mut sums = vec![Vec4::ZERO; at.len()];
+    let corners: Vec<usize> = indices.iter().collect();
+    for face in corners.chunks_exact(3) {
+        let [a, b, c] = [face[0], face[1], face[2]];
+        let (first, second) = (Vec3::from(at[b]) - Vec3::from(at[a]), Vec3::from(at[c]) - Vec3::from(at[a]));
+        let (du, dv) = (Vec2::from(uv[b]) - Vec2::from(uv[a]), Vec2::from(uv[c]) - Vec2::from(uv[a]));
+        let turn = du.perp_dot(dv);
+        let along = (first * dv.y - second * du.y) * turn.signum();
+        if turn != 0.0 && along != Vec3::ZERO {
+            let part = along.normalize().extend(-turn.signum());
+            face.iter().for_each(|&corner| sums[corner] += part);
+        }
+    }
+    let tangents: Vec<[f32; 4]> = sums
+        .iter()
+        .zip(normals)
+        .map(|(sum, normal)| {
+            let normal = Vec3::from(*normal);
+            let along = (sum.truncate() - normal * normal.dot(sum.truncate())).try_normalize();
+            let along = along.unwrap_or_else(|| normal.try_normalize().map_or(Vec3::X, |normal| normal.any_orthonormal_vector()));
+            along.extend(if sum.w < 0.0 { -1.0 } else { 1.0 }).to_array()
+        })
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+}
+
 /// The same mesh in about half the memory: its directions in four bytes each, and its colours too. Only for what nobody
 /// reads again, and for materials that leave the corners to Bevy's own shader.
 pub(crate) fn compact(mut mesh: Mesh) -> Mesh {

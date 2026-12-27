@@ -97,7 +97,7 @@ impl World {
         if want.is_nan() || (want >= 0.0 && !(FLAT_MIN_H..=FLAT_MAX_H).contains(&want)) { return Err(-28); }
         if !(FLAT_MIN_R..=FLAT_MAX_R).contains(&r) { return Err(-24); }
         let (x, y) = (self.ox.wrapping_add(dx) as f32, self.oy.wrapping_add(dy) as f32);
-        if !self.in_territory(x, y) { return Err(-2); }
+        if !self.is_ours(x, y) { return Err(-2); }
         let rr = r as f32;
         let h = if want < 0.0 { match self.ring_height(x, y, rr) { Some(h) => h, None => return Err(-25) } } else { (want * 16.0).round() / 16.0 };
         for b in self.buildings.iter().filter(|b| !is_edit(b.kind) && b.kind != ROAD) {

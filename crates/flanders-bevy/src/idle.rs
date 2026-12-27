@@ -38,7 +38,7 @@ impl Plugin for IdlePlugin {
 
 /// Everything that `ui_layout_system` reads. The systems themselves remember when they last ran, so what changed in
 /// between is not lost on them.
-type LayoutInput = Or<(
+pub(crate) type LayoutInput = Or<(
     Or<(
         Changed<Node>,
         Changed<EmSize>,
