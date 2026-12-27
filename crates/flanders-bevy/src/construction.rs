@@ -612,6 +612,8 @@ impl StartPanel {
             "church",
             "wrath",
             "parish",
+            "preach",
+            "holy-city",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -804,6 +806,27 @@ fn open_start_panel(
                 let y = scene.ground().height(local).unwrap_or(scene.centre_height());
                 camera.into_inner().recenter(Vec3::new(local.x, y, local.y));
             }
+        }
+        return;
+    }
+    if panel == 71 {
+        // A priest at the stone of a territory, in the last part of his errand.
+        session.show_faith();
+        let abroad = session.priest_abroad();
+        if let Some((_, there)) = abroad {
+            session.let_pass(there);
+        }
+        if let (Some((stone, _)), Some(camera)) = (abroad, camera) {
+            let local = stone - scene.ground().origin();
+            let y = scene.ground().height_afar(local).unwrap_or(scene.centre_height());
+            camera.into_inner().recenter(Vec3::new(local.x, y, local.y));
+        }
+        return;
+    }
+    if panel == 72 {
+        // (the flight itself, as from the Church's page)
+        if let (Some(city), Some(camera)) = (session.holy_city(), camera) {
+            crate::map_layers::visit_city(city, &scene, &mut camera.into_inner());
         }
         return;
     }

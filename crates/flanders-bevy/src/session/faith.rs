@@ -284,6 +284,13 @@ impl Session {
         self.revision += 1;
     }
 
+    /// The stone a priest goes to, and in how many ticks he preaches there (for pictures).
+    pub(crate) fn priest_abroad(&self) -> Option<(Vec2, u32)> {
+        let mission = self.world.faith().missions.first()?;
+        let there = mission.from + (mission.until - mission.from) * 4 / 5;
+        Some((*crate::territories::stones(&self.world).get(usize::from(mission.shire))?, there.saturating_sub(self.world.tick()) as u32))
+    }
+
     /// Lightning, burning stones and a blessing over the village, one after the other for a while (for pictures).
     pub(crate) fn show_wrath(&mut self) {
         let flat = self.world.buildings_flat();
