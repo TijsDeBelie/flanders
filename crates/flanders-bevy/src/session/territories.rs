@@ -149,6 +149,24 @@ impl Session {
         }
     }
 
+    /// Sends so many new soldiers to the nearest territory that is free, or that somebody else holds (for rehearsals).
+    pub(crate) fn rehearse_land(&mut self, men: u32, theirs: bool) -> Result<String, String> {
+        let map = shires::shires(self.world.map_seed());
+        let hall = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+        let wanted = if theirs { -8 } else { 0 };
+        let at = |shire: &Shire| Vec2::new(shire.x, shire.y);
+        let found = map.list.iter().enumerate().filter(|(j, _)| self.world.shire_refusal(*j) == wanted);
+        let Some((j, shire)) = found.min_by(|a, b| at(a.1).distance(hall).total_cmp(&at(b.1).distance(hall))) else {
+            return Err("no such land".into());
+        };
+        self.world.reveal(shire.x, shire.y, 60.0);
+        let army = self.conjure_army(men.div_ceil(2));
+        self.may_claim(j, army)?;
+        self.select_place(at(shire));
+        self.send_to_selected_place(army);
+        Ok(format!("{} at {} {}", shire.name, shire.x, shire.y))
+    }
+
     /// The six nearest territories are the village's own, each in another state (for pictures).
     pub(crate) fn show_land(&mut self) {
         let map = shires::shires(self.world.map_seed());
@@ -391,7 +409,7 @@ mod tests {
             }
             session.notes.clear();
             let mut told: Vec<(u64, String)> = Vec::new();
-            for day in 0..45 {
+            for day in 0..32 {
                 if day == 8 {
                     let tags: Vec<i32> = session.rivals().iter().map(|rival| rival.tag).collect();
                     tags.into_iter().for_each(|tag| session.world.declare_war(tag));
@@ -412,7 +430,7 @@ mod tests {
                 told.iter().filter(|(_, text)| text.contains("men to take")).take(4).map(|(day, text)| format!("   {day}: {text}\n")).collect::<String>()
             )
         };
-        let games = [(1337, 4), (7, 4), (42, 8)].map(|(seed, guards)| std::thread::spawn(move || game(seed, guards)));
+        let games = [(1337, 4), (7, 0), (99, 2)].map(|(seed, guards)| std::thread::spawn(move || game(seed, guards)));
         for game in games {
             println!("{}", game.join().unwrap());
         }

@@ -9,7 +9,7 @@
 use game_core::{DAY, World, shires};
 
 use super::*;
-use crate::peers::Deed;
+use crate::peers::{Deed, Sighting};
 
 /// How long a territory that we lost counts as the victor's before we have seen that they hold it.
 const CEDED: u64 = DAY / 4;
@@ -18,6 +18,9 @@ const CEDED: u64 = DAY / 4;
 const REMEMBERED: u64 = 62 * DAY;
 /// How near to the marker we must see the soldiers who attack a garrison of ours: our copy is some seconds old.
 const NEAR: f32 = 60.0;
+/// For how long we look out for soldiers who are there, they say, and whom we do not see yet: word of their march comes
+/// late over a slow line, or when time goes fast.
+const LOOK_OUT: u64 = 100;
 
 /// The soldiers of a village who are in the field near a place.
 fn seen_near(world: &World, at: [f32; 2]) -> u32 {
@@ -168,12 +171,33 @@ impl Campaign {
 
     /// Another player's army attacks a territory of ours.
     pub(super) fn stormed(&mut self, player: &mut World, index: usize, shire: u16, men: u32, say: Say) {
+        self.meet_attack(player, index, Sighting { shire, men, until: player.tick() + LOOK_OUT }, say);
+    }
+
+    /// Looks again for the soldiers who attack a territory of ours, and whom we did not see yet.
+    pub(super) fn look_out(&mut self, player: &mut World, say: Say) {
+        for index in 0..self.rivals.len() {
+            let waiting = self.rivals[index].peer_mut().map(|peer| std::mem::take(&mut peer.sightings));
+            for sighting in waiting.into_iter().flatten() {
+                self.meet_attack(player, index, sighting, say);
+            }
+        }
+    }
+
+    fn meet_attack(&mut self, player: &mut World, index: usize, sighting: Sighting, say: Say) {
         let (name, now) = (self.rivals[index].name, player.tick());
+        let Sighting { shire, men: said, until } = sighting;
         let Some(land) = shires::shires(self.seed).list.get(usize::from(shire)).cloned() else { return };
         // (they say how many there are, and we see for ourselves)
-        let men = men.min(seen_near(&self.rivals[index].world, [land.x, land.y]));
+        let men = said.min(seen_near(&self.rivals[index].world, [land.x, land.y]));
         let (land, outcome) = (land.name, self.attacked(player, index, shire, men));
+        let more = outcome.is_err() && men < said && now < until && self.attacked(player, index, shire, said).is_ok();
         let Some(peer) = self.rivals[index].peer_mut() else { return };
+        if more && peer.here {
+            peer.sightings.retain(|other| other.shire != shire);
+            peer.sightings.push(sighting);
+            return;
+        }
         let fallen = match outcome {
             Ok(fallen) => fallen,
             Err(need) => {
@@ -372,7 +396,7 @@ mod tests {
         assert!(b.world.holds_shire(j) && men(&a.world, army) == before);
         // Nor does it help to say that there are more than Bob can see.
         a.campaign.rivals[0].peer_mut().unwrap().storm(j as u16, army, 5000);
-        play(&mut a, &mut b, 40, "the answer", |a, _| !a.campaign.is_storming(j));
+        play(&mut a, &mut b, 40 + LOOK_OUT as u32, "the answer", |a, _| !a.campaign.is_storming(j));
         assert!(b.world.holds_shire(j));
         // Peace was made while the order was on its way.
         assert!(b.world.treaty_set(ada, JK_PEACE as u8, 30));
@@ -386,6 +410,24 @@ mod tests {
         assert!(!a.campaign.is_storming(j) && !a.campaign.storm(&a.world, army, j, bob));
         talk(&mut a, &mut b, true);
         assert!(b.world.holds_shire(j) && !b.heard("driven your soldiers out"));
+    }
+
+    #[test]
+    fn an_attack_waits_until_the_other_game_sees_the_soldiers() {
+        let (mut a, mut b, army, j) = before_the_garrison(0);
+        let (bob, a_home) = (b.tag(), (a.world.origin_x(), a.world.origin_y()));
+        // Bob's view of Ada's village is an old one, without her army.
+        let blind = |b: &mut Side| b.campaign.rivals[0].world = World::new(b.world.map_seed(), a_home.0, a_home.1).into();
+        blind(&mut b);
+        assert!(a.campaign.storm(&a.world, army, j, bob));
+        talk(&mut a, &mut b, false);
+        // (it outlives his closing and opening the game)
+        b.restart();
+        blind(&mut b);
+        talk(&mut a, &mut b, false);
+        assert!(b.world.holds_shire(j) && a.campaign.is_storming(j) && !a.heard("cannot be taken"), "{:?}", a.said);
+        play(&mut a, &mut b, 40, "the fight", |a, _| a.world.holds_shire(j));
+        assert!(!b.world.holds_shire(j) && !a.campaign.is_storming(j));
     }
 
     #[test]

@@ -1846,6 +1846,8 @@ fn flow_sheet(
         .map(|days| {
             if days < 1.0 {
                 " · runs out within a day".to_string()
+            } else if days < 1.5 {
+                " · runs out in a day".to_string()
             } else {
                 format!(" · runs out in {} days", days.round())
             }

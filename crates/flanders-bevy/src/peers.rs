@@ -263,6 +263,9 @@ pub(crate) struct Peer {
     /// Our armies that attack a territory of theirs, until they tell how that went.
     #[serde(default)]
     pub storms: Vec<Storm>,
+    /// Attacks of theirs on a territory of ours whose soldiers we cannot all see yet: until when we look out for them.
+    #[serde(default)]
+    pub sightings: Vec<Sighting>,
     /// The territories that they lost to us, and when on their calendar: a claim of theirs from before that is old news.
     #[serde(default)]
     pub lost: Vec<(u16, u64)>,
@@ -303,6 +306,15 @@ pub(crate) struct Storm {
     deed: u32,
     pub shire: u16,
     pub army: u32,
+}
+
+/// An attack of theirs that waits until we see the soldiers.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub(crate) struct Sighting {
+    pub shire: u16,
+    /// How many there are, they say.
+    pub men: u32,
+    pub until: u64,
 }
 
 pub(crate) fn sum<'a>(units: impl Iterator<Item = &'a Units>) -> Units {

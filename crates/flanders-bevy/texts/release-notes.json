@@ -49,7 +49,8 @@
       "The bell tells you when homes have no dry way to the town hall. The people there stroll near their door.",
       "Spearmen, archers and the keep cost less, swordsmen and knights a little more.",
       "The page of a territory shows with a few marks and a bar how it goes there, in plain words.",
-      "Click a message about a territory behind the bell, or in the chronicle, and the camera flies there."
+      "Click a message about a territory behind the bell, or in the chronicle, and the camera flies there.",
+      "The border of your land is a line of dashes in your colour, as on a map. Before, it looked like a stream."
     ],
     "fixed": [
       "On foot you no longer get stuck: not on trees that were felled long ago, not inside a house or a gate, and not at a neighbour or in the royal city. Along a wall you slide on.",
@@ -67,7 +68,8 @@
       "The game no longer slows down while somebody in the village is ill, or stops for a moment when another lord arrives.",
       "Gone: white edges on roofs, a step in the river at the edge of the near land, and a castle flag that hung loose in the air.",
       "Changing the render scale on Medium could close the game. If your graphics card cannot draw a setting, the game now goes back to a safe one and plays on.",
-      "A market that is still being built no longer sells anything, also when another one stands."
+      "A market that is still being built no longer sells anything, also when another one stands.",
+      "Sending an army against the land of another player could fail for no reason over a slow line. It waits for the other game now."
     ]
   },
   {

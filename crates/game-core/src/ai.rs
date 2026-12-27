@@ -158,15 +158,15 @@ impl Ai {
     /// Whether it can go out now to take land from an enemy.
     fn wants_land(&self, w: &World) -> bool { !self.enemies.is_empty() && self.wild.is_none() && w.tick >= self.next_wild }
 
-    /// An enemy's territory within `reach` that `spare` soldiers can take, the nearest first, and how many to send.
+    /// An enemy's territory within `reach` that `spare` soldiers can take, the nearest first, and how many to send. The bold go with just enough: whoever then sends help holds them off.
     fn land_of_enemies(&self, w: &World, reach: f32, spare: u32) -> Option<(f32, f32, u32)> {
         if self.enemies.is_empty() { return None; }
         let (hx, hy) = (w.buildings[0].x, w.buildings[0].y);
-        let map = crate::shires::shires(w.seed);
+        let map = crate::shires::shires(w.seed); let more = [3, 1, 0][self.aggr as usize];
         let theirs = w.shires_taken().iter().filter(|t| !t.lived && self.enemies.contains(&t.tag) && w.shire_refusal(t.shire as usize) == -8).filter_map(|t| {
             let (s, need) = (map.list.get(t.shire as usize)?, t.storming().0);
             let far = (s.x - hx).hypot(s.y - hy);
-            (far < reach && need + 2 <= spare).then_some((far, s.x, s.y, (need + 2).max(crate::shires::GARRISON + 2)))
+            (far < reach && need + more <= spare).then_some((far, s.x, s.y, (need + more).max(crate::shires::GARRISON + 2)))
         });
         theirs.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, x, y, men)| (x, y, men))
     }

@@ -126,6 +126,9 @@
 : too weak	: te zwak
 ; each {} woodsheds on houses save one log per burn	; elke {0} houtschuren aan huizen sparen één blok per stookbeurt
 ; your {} woodshed{} save{}	; je {0} {1?houtschuur|houtschuren} {2?sparen|spaart}
+, winter comes tomorrow and lasts 10 days	, de winter begint morgen en duurt 10 dagen
+ It has been cold for a day: {}% chance today.	 Het is al een dag koud: vandaag {0}% kans.
+ · runs out in a day	 · op over een dag
 A bit of everything	Van alles wat
 A Builders' Yard will rebuild ruins and mend damaged buildings on its own while you have the materials.	Een bouwerserf herbouwt ruïnes en herstelt beschadigde gebouwen vanzelf, zolang je de bouwstoffen hebt.
 A castle wall can only be climbed by its stairs, not from the outside.	Een kasteelmuur beklim je alleen langs de trap, niet meer vanaf de buitenkant.
@@ -438,6 +441,7 @@ Available during harvest when no boon-work is active	Kan in de oogsttijd, als er
 Available once per court week	Kan één keer per zittingsweek
 Away: no trade or war until they are back.	Weg: geen handel of oorlog tot ze terug zijn.
 Awning	Luifel
+Bandits attack! One raider approaches.	Bandieten vallen aan! Er komt één plunderaar.
 BAWK.	BWAAK.
 Baa.	Bèè.
 Baa?	Bèè?
@@ -585,6 +589,7 @@ Changing the render scale on Medium could close the game. If your graphics card 
 Claim it	Opeisen
 Click a message about a territory behind the bell, or in the chronicle, and the camera flies there.	Klik achter de bel of in de kroniek op een bericht over een gebied, en de camera vliegt erheen.
 Click to travel · Right-click a settlement or a territory for its page	Klik om erheen te gaan · Klik met rechts op een nederzetting of gebied voor meer
+COLD for a day!	Al een dag KOU!
 COLD for {} days!	Al {0} dagen KOU!
 CONDITION · {} / {} HP	STAAT · {0} / {1} HP
 Call (above custom)	Afroepen (boven het gebruik)
@@ -1644,6 +1649,7 @@ My lord has a great deal of time today.	Mijn heer heeft vandaag veel tijd.
 My thatch had better hold.	Mijn rieten dak moet het maar houden.
 My wife says we should have another child. I say, ask the reeve.	Mijn vrouw wil nog een kind. Ik zeg: vraag het de baljuw.
 Native	Gewoon
+\n!COLD for a day!	\n!Al een dag KOU!
 Needs	Nodig
 Needs a Library	Vereist een bibliotheek
 Needs a trade pact and warm relations	Vraagt een handelspact en een warme band
@@ -1808,6 +1814,7 @@ One of the {} camps and lairs that trouble your village; {} of them cleared now.
 One of those is already on its way.	Er is er al zo een onderweg.
 One of your fields is wearing out, and its harvest shrinks. Click the farm and set it to Rotate, so that it rests in time.	Een van je akkers raakt uitgeput, en de oogst krimpt. Klik op de boerderij en zet ze op Afwisselen, zodat ze op tijd rust.
 One person is left	Er is nog één mens over
+One worker has nothing to do: build more workplaces.	Eén arbeider heeft niets te doen: bouw meer werkplaatsen.
 Online without a relay: only players on this network can join.	Online zonder tussenstation: alleen spelers op dit netwerk kunnen komen.
 Online: friends can join from anywhere.	Online: vrienden kunnen van overal komen.
 Only in a war	Alleen in een oorlog
@@ -1863,6 +1870,7 @@ Oven fee	Ovengeld
 Overlays	Extra's
 Patrol the border	Patrouilleer langs de grens
 Patrolling the border	Patrouilleert langs de grens
+Plague breaks out! One villager falls ill.	De pest breekt uit! Eén dorpeling wordt ziek.
 PRODUCTION CYCLE	PRODUCTIEBEURT
 Packed earth	Aangestampte aarde
 Packhorses make newly dispatched caravans travel twice as fast. One equipped stable supplies the village. A burning stable cannot supply horses.	Pakpaarden laten nieuwe karavanen dubbel zo snel reizen. Eén uitgeruste stal volstaat voor het dorp. Een brandende stal kan geen paarden leveren.
@@ -2153,9 +2161,11 @@ Rules for new villages	Regels voor nieuwe dorpen
 Runaways	Weglopers
 Running	Loopt
 Rustic	Landelijk
+Sacked by outlaws (1 day)	Geplunderd door vogelvrijen (1 dag)
 seen	gezien
 Send an army: {} foot soldiers stay to hold it.	Stuur een leger: {0} voetsoldaten blijven om het te bezetten.
 Send supplies	Stuur hulp
+Sending an army against the land of another player could fail for no reason over a slow line. It waits for the other game now.	Een leger op het land van een andere speler afsturen kon over een trage lijn zomaar mislukken. Het wacht nu op het andere spel.
 So many of yours fall; then {} foot soldiers stay to hold it.	Zoveel van jouw mannen sneuvelen; daarna blijven {0} voetsoldaten om het te bezetten.
 SOIL {}% RICH · {}	GROND {0}% RIJK · {1}
 soldiers stay	soldaten blijven
@@ -2470,6 +2480,7 @@ The army patrols the border, but with fewer than 8 soldiers nobody takes notice	
 The army patrols the border until it gets another order	Het leger patrouilleert langs de grens tot het een ander bevel krijgt
 The bell tells you when homes have no dry way to the town hall. The people there stroll near their door.	De bel meldt het als er van huizen geen droge weg naar de dorpshal loopt. De mensen daar wandelen dicht bij hun deur.
 The Bishop	De bisschop
+The border of your land is a line of dashes in your colour, as on a map. Before, it looked like a stream.	De grens van je land is een streepjeslijn in jouw kleur, zoals op een kaart. Eerst leek ze op een beek.
 The Crown	De Kroon
 The Crown accepts your goods for a licence to crenellate.	De Kroon aanvaardt je goederen voor een vergunning om te versterken.
 The Crown asks for its tribute this season. Send carts east before it falls due.	De Kroon vraagt haar schatting voor dit seizoen. Stuur karren naar het oosten voor de dag voorbij is.
@@ -2493,6 +2504,8 @@ The page of a territory shows with a few marks and a bar how it goes there, in p
 The people of {} are calm and loyal to you now. It brings {}.	De mensen van {0} zijn bedaard en trouw aan jou. Het brengt {1} op.
 The people of {} have driven your men out: the territory is lost.	De mensen van {0} hebben je mannen verjaagd: het gebied is verloren.
 The Plague Doctor spreads sickness from here. Entering starts a battle: kill the doctor to end it.	De Pestdokter verspreidt hiervandaan ziekte. Ga je er binnen, dan begint een gevecht: dood de dokter om er een eind aan te maken.
+The raiders pillaged the village: {} gold stolen.	De plunderaars roofden het dorp leeg: {0} goud gestolen.
+The raiders pillaged the village: {} gold stolen, one defender fell.	De plunderaars roofden het dorp leeg: {0} goud gestolen, één verdediger gesneuveld.
 The Realm	Het rijk
 The report is saved as {} in {}. Send that file to whoever makes the game: it holds your village, this picture and the game's log. Nothing is sent by itself.	De melding is bewaard als {0} in {1}. Stuur dat bestand naar wie het spel maakt: je dorp, dit beeld en het logboek van het spel zitten erin. Er wordt niets vanzelf verstuurd.
 The revolt grows in {}: the people lack {}. Days left before they drive you out: {}.	De opstand groeit in {0}: de mensen missen {1}. Dagen voor ze je verjagen: {2}.
@@ -3084,10 +3097,13 @@ Window	Venster
 Window boxes and pots full of flowers. Each box adds +1 happiness (up to +6 from flowers).	Vensterbakken en potten vol bloemen. Elke bak geeft +1 geluk (tot +6 door bloemen).
 Winter	Winter
 Winter comes in {} days. Farms will make only {}% grain and the village will burn {} firewood a day: stock up.	Over {0} dagen is het winter. Boerderijen maken dan maar {1}% graan en het dorp verbrandt {2} brandhout per dag: leg een voorraad aan.
+Winter comes tomorrow.	Morgen begint de winter.
+Winter comes tomorrow.\n{}\nFarms will make {}% grain then ({}% with haystacks).\nClick for details.	Morgen begint de winter.\n{0}\nBoerderijen maken dan {1}% graan ({2}% met hooibergen).\nKlik voor meer.
 Winter firewood	Brandhout voor de winter
 Winter starts tomorrow.	Morgen begint de winter.
 Winter starts tomorrow. Firewood for {}{}	Morgen begint de winter. Brandhout voor {0}{1}
 Winter supplies	Wintervoorraad
+Winter, the last day. {}\nFarms make {}% grain ({}% with haystacks).\n{}\nClick for details.	Winter, de laatste dag. {0}\nBoerderijen maken {1}% graan ({2}% met hooibergen).\n{3}\nKlik voor meer.
 Winter, {} days left. {}	Winter, nog {0} dagen. {1}
 Winter, {} days left. {}\nFarms make {}% grain ({}% with haystacks).\n{}\nClick for details.	Winter, nog {0} dagen. {1}\nBoerderijen maken {2}% graan ({3}% met hooibergen).\n{4}\nKlik voor meer.
 Wipe	Vegen
@@ -4080,3 +4096,7 @@ your vassal	je leenman
 {} sends {} men to take {}. Your {} soldiers there can hold it.	{0} stuurt {1} man om {2} te veroveren. Je {3} soldaten daar kunnen standhouden.
 {} old soldiers in {} take up their spears again, for you.	{0} oude soldaten in {1} nemen hun speer weer op, voor jou.
 +{} gold every day	+{0} goud per dag
+{} were driven off, and none of yours fell.	{0} zijn verjaagd, en niemand van je mannen sneuvelde.
+{} were driven off. One defender fell.	{0} zijn verjaagd. Er sneuvelde één verdediger.
+{} plundered the village, but every building still stands.	{0} hebben het dorp geplunderd, maar alle gebouwen staan er nog.
+{} plundered the village. One building was lost.	{0} hebben het dorp geplunderd. Eén gebouw is verloren.

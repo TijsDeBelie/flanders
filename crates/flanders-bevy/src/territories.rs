@@ -1,14 +1,16 @@
 //! Territories as they are seen (the rules are in game-core's shires.rs): every village has a colour of its own, the
-//! land it holds is tinted with it on the maps, and on the ground a band in that colour runs along its border. A
+//! land it holds is tinted with it on the maps, and on the ground dashes in that colour run along its border. A
 //! marker stone stands in the middle of every territory, with the banner of whoever holds it.
 
 use std::{collections::HashMap, sync::Arc};
 
 use bevy::{
     asset::RenderAssetUsages,
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 use game_core::{World, shires};
@@ -300,10 +302,10 @@ pub(crate) fn tip(session: &Session, place: &Place, armies: usize) -> Option<Str
     Some(format!("{} · {} · {whose} · click for details{more}", facts.name, NATURES[facts.nature]))
 }
 
-/// The bands along the borders, for a view from near, from further off and from high up: how wide they are.
-const WIDTHS: [f32; 3] = [0.9, 2.6, 7.0];
+/// The lines along the borders, from near to high up: how wide they are. On the screen they stay about as thin.
+const WIDTHS: [f32; 5] = [0.4, 0.9, 2.0, 4.2, 9.0];
 /// Up to which distance of the camera each of them is drawn.
-const UPTO: [f32; 3] = [120.0, 340.0, f32::MAX];
+const UPTO: [f32; 5] = [70.0, 150.0, 330.0, 700.0, f32::MAX];
 
 #[derive(Component)]
 struct Band(usize);
@@ -332,8 +334,30 @@ struct MarkerArt {
     stones: HashMap<Option<Rgb>, Handle<Mesh>>,
 }
 
-fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+/// The dashes of a border, as on a map: nobody takes them for a stream. The first row is for the line, the second for
+/// the tint beside it.
+fn dashes() -> Image {
+    const LONG: usize = 32;
+    let row = (0..LONG).map(|at| match at {
+        1..20 => 255,
+        0 | 20 => 150,
+        _ => 40,
+    });
+    let data = row.chain([255; LONG]).flat_map(|strength| [255, 255, 255, strength]).collect();
+    let size = Extent3d { width: LONG as u32, height: 2, depth_or_array_layers: 1 };
+    let mut image = Image::new(size, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: ImageAddressMode::Repeat, ..ImageSamplerDescriptor::linear() });
+    image
+}
+
+fn prepare(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
     let material = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(dashes())),
         perceptual_roughness: 1.0,
         reflectance: 0.0,
         alpha_mode: AlphaMode::Blend,
@@ -463,28 +487,42 @@ fn rounded(mut line: Vec<Vec2>) -> Vec<Vec2> {
     line
 }
 
-/// A band along closed lines (scene coordinates), laid on the ground: strong at the border, and fading into the land.
+/// How much of a line shows on ground of this height: all of it on land, less over a river, and nothing at sea.
+fn over_water(level: Option<f32>) -> f32 {
+    level.map_or(0.0, |level| 0.45 + level.clamp(0.0, 0.5) * 1.1 + (level + 1.5).clamp(-1.5, 0.0) * 0.3).max(0.0)
+}
+
+/// A line along closed borders (scene coordinates), laid on the ground, with a tint that fades into the land.
 fn ribbon(lines: &Outlines, width: f32, height: &dyn Fn(Vec2) -> Option<f32>) -> Mesh {
     // How far in, and how strong.
-    let across = [(0.0, 0.0), (width * 0.12, 0.9), (width, 0.9), (width * 1.15, 0.34), (width * 3.0 + 5.0, 0.0)];
-    let (mut positions, mut colours, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    let across = [(0.0, 0.0), (width * 0.2, 0.85), (width * 0.8, 0.85), (width * 1.1, 0.3), (width * 3.0 + 2.0, 0.12), (width * 6.0 + 6.0, 0.0)];
+    let (mut positions, mut colours, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for ([r, g, b], line) in lines {
         let n = line.len();
         let first = positions.len() as u32;
         let [r, g, b, _] = Color::srgb_u8(*r, *g, *b).to_linear().to_f32_array();
-        for (k, &at) in line.iter().enumerate() {
+        // (a whole number of dashes goes round, each about nine times as long as the line is wide)
+        let step = |k: usize| line[k].distance(line[(k + 1) % n]);
+        let round = (0..n).map(step).sum::<f32>().max(1.0);
+        let dash = (round / (width * 9.0)).round().max(1.0) / round;
+        let mut gone = 0.0;
+        for k in 0..=n {
+            let at = line[k % n];
+            let along = gone * dash;
+            gone += step(k % n);
+            let k = k % n;
             let inward = (line[(k + 1) % n] - line[(k + n - 1) % n]).normalize_or_zero().perp();
             for (far, strength) in across {
                 let at = at + inward * far;
                 let level = height(at);
                 positions.push([at.x, level.unwrap_or(0.0).max(0.0) + 0.16 + width * 0.05, at.y]);
-                // (nobody paints the sea)
-                colours.push([r, g, b, if level.is_some_and(|level| level > 0.2) { strength } else { 0.0 }]);
+                colours.push([r, g, b, strength * over_water(level)]);
+                uvs.push([along, if far < width { 0.25 } else { 0.75 }]);
             }
         }
         let row = across.len() as u32;
         for k in 0..n as u32 {
-            let next = (k + 1) % n as u32;
+            let next = k + 1;
             for band in 0..row - 1 {
                 let (a, b) = (first + k * row + band, first + next * row + band);
                 indices.extend([a, b, a + 1, a + 1, b, b + 1]);
@@ -493,12 +531,13 @@ fn ribbon(lines: &Outlines, width: f32, height: &dyn Fn(Vec2) -> Option<f32>) ->
     }
     let normals = vec![[0.0, 1.0, 0.0]; positions.len().max(3)];
     if positions.is_empty() {
-        (positions, colours, indices) = (vec![[0.0; 3]; 3], vec![[0.0; 4]; 3], vec![0, 1, 2]);
+        (positions, colours, uvs, indices) = (vec![[0.0; 3]; 3], vec![[0.0; 4]; 3], vec![[0.0; 2]; 3], vec![0, 1, 2]);
     }
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
         .with_inserted_indices(Indices::U32(indices))
 }
 
@@ -682,6 +721,22 @@ mod tests {
             let inward = (0..n).filter(|&k| (line[(k + 1) % n] - line[k]).perp().dot(middle - line[k]) > 0.0).count();
             assert!(inward * 20 > n * 19, "the band lies on the land it belongs to: {inward} of {n}");
         }
+    }
+
+    #[test]
+    fn dashes_close_round_the_land_and_cross_a_river_but_not_the_sea() {
+        let line: Vec<Vec2> = (0..60).map(|k| Vec2::from_angle(k as f32 / 60.0 * std::f32::consts::TAU) * 100.0).collect();
+        // Land to the north, a river in the middle, and the deep sea in the south.
+        let height = |at: Vec2| Some(if at.y < -20.0 { 4.0 } else if at.y < 20.0 { -0.3 } else { -6.0 });
+        let mesh = ribbon(&vec![([200, 0, 0], line)], 2.0, &height);
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!() };
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(colours)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { panic!() };
+        let (row, last) = (6, uvs.last().unwrap()[0]);
+        assert_eq!(uvs.len(), 61 * row);
+        assert!((last - last.round()).abs() < 1e-3 && (30.0..40.0).contains(&last), "{last} dashes");
+        let strength = |k: usize| colours[k * row + 1][3];
+        assert!(strength(45) > 0.8 && strength(15) == 0.0, "{} {}", strength(45), strength(15));
+        assert!((0.2..0.6).contains(&strength(0)), "{}", strength(0));
     }
 
     #[test]

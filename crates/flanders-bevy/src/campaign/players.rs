@@ -757,6 +757,7 @@ impl Campaign {
         for number in late {
             self.answer(player, number, false, say);
         }
+        self.look_out(player, say);
     }
 
     /// An envoy, offer or bailiff of ours reached another player.
