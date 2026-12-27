@@ -2253,6 +2253,7 @@ Spans a moat. Your armies cross it freely. Raise or lower it from its pane; it i
 Sparks take half as often within {}	Vonken slaan half zo vaak over binnen {0}
 Spearmen	Speerdragers
 Spearmen deal more damage to mounted enemies.	Speerdragers doen ruiters meer schade.
+Spearmen, archers and the keep cost less, swordsmen and knights a little more.	Speerdragers, boogschutters en de donjon kosten minder, zwaardvechters en ridders iets meer.
 Speed of your parties	Snelheid van je gezelschappen
 Spiked Logs	Puntige palen
 Spikes	Pinnen

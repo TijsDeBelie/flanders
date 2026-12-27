@@ -57,21 +57,27 @@ Strong cities and strongholds are harder on day 40 than the table above asks. Fo
 Eight lords against each other for 60 days, in eight lands with today's prices: an open village is sacked 3.4 times and 91% are still there at the end, a watched town 1.2 times (93%), and no strong city or
 stronghold falls. Of the soldiers 55% are spearmen, 16% archers, 13% swordsmen, 6% knights and 7% rams.
 
-### Prices it suggests
+### Prices it suggested, and which of them are in the game
 
-None of these is in the game.
+Rules revision 22 took over the soldiers and the keep.
+
+| | Before | Worth for its price | Now | Worth now |
+| --- | --- | --- | --- | --- |
+| Spearman | 4 wood, 1 tools | 0.37 (should be 0.54) | 1 wood, 1 tools | 0.48 |
+| Archer | 3 planks, 2 wood | 0.49 (0.54) | 2 planks, 2 wood | 0.56 |
+| Swordsman | 2 iron, 1 tools, 1 charcoal | 0.75 (0.62) | 3 iron, 1 tools, 1 charcoal | 0.62 |
+| Knight | 5 iron, 3 gold, 12 grain | 0.76 (0.64) | 5 iron, 3 gold, 13 grain | 0.73 |
+| Keep | 100 stone, 40 planks, 10 bricks | 0.25 times its price | 63 stone, 25 planks, 6 bricks | not measured again |
+
+The walls, gates and towers kept their prices. Dearer ones would hit a new village most, just when it needs them, and the tool only looks at fights.
 
 | | Now | Worth for its price | Suggested |
 | --- | --- | --- | --- |
-| Spearman | 4 wood, 1 tools | 0.37 (should be 0.54) | 1 wood, 1 tools |
-| Archer | 3 planks, 2 wood | 0.49 (0.54) | 2 planks, 2 wood |
-| Swordsman | 2 iron, 1 tools, 1 charcoal | 0.75 (0.62) | 3 iron, 1 tools, 1 charcoal |
-| Knight | 5 iron, 3 gold, 12 grain | 0.76 (0.64) | 5 iron, 3 gold, 13 grain |
 | Watchtower | 25 stone, 10 planks | 2.4 times its price | 38 stone, 15 planks |
 | Wall | 5 stone | 3.4 times | 8 stone |
 | Gate | 12 planks, 6 stone | as the wall | 18 planks, 9 stone |
-| Keep | 100 stone, 40 planks, 10 bricks | 0.25 times | 63 stone, 25 planks, 6 bricks |
 
-With these prices the same eight lands go much the same way: open villages keep a few more men and are sacked 2.6 times instead of 3.4. They matter most to the player.
+With the prices of revision 22 every grade of city falls within 5 points of how often it should, taken over both days and all three sizes of army (`lords`), so `MEN_PCT` stayed as it is; strong cities and strongholds are still too hard on day 40. The same eight lands go much the same way
+(`league`): an open village is sacked 2.9 times in 60 days instead of 3.4, a watched town 0.9 times instead of 1.2, and every lord is still there at the end.
 
 The tool raises the price of a building by half at most, and lowers it by 40% at most, in one go: change it, then measure again. The keep is measured only by whether it keeps the village from being sacked, not by what else it does.

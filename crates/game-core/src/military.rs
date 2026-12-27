@@ -35,10 +35,10 @@ pub static UNITS: [UnitDef; N_UNITS] = UNIT_TABLE;
 #[cfg(feature = "tuning")]
 pub static UNITS: std::sync::LazyLock<[UnitDef; N_UNITS]> = std::sync::LazyLock::new(|| { let mut t = UNIT_TABLE; for (i, u) in t.iter_mut().enumerate() { if let Some(cost) = crate::tuning::price(true, i) { u.cost = cost; } } t });
 const UNIT_TABLE: [UnitDef; N_UNITS] = [
-    UnitDef { name: "Spearman", hp: 70.0, dmg: 10.0, range: 2.6, speed: 3.2, cd: 1.2, armor: 1.0, cost: &[(W, 4), (TL, 1)], tier: 0, time: 12, desc: "Cheap line infantry. Holds the line against knights." },
-    UnitDef { name: "Archer", hp: 45.0, dmg: 8.0, range: crate::radii::ARCHER_RANGE, speed: 3.4, cd: 1.6, armor: 0.0, cost: &[(PL, 3), (W, 2)], tier: 0, time: 12, desc: "Keeps its distance. Research fire arrows to set thatched roofs alight." },
-    UnitDef { name: "Swordsman", hp: 115.0, dmg: 17.0, range: 2.4, speed: 3.0, cd: 1.0, armor: 3.0, cost: &[(IR, 2), (TL, 1), (CH, 1)], tier: 1, time: 18, desc: "Mail-clad heavy infantry." },
-    UnitDef { name: "Knight", hp: 170.0, dmg: 24.0, range: 2.8, speed: 7.0, cd: 1.2, armor: 4.0, cost: &[(IR, 5), (GD, 3), (GR, 12)], tier: 2, time: 30, desc: "Mounted shock cavalry. Devastating charge." },
+    UnitDef { name: "Spearman", hp: 70.0, dmg: 10.0, range: 2.6, speed: 3.2, cd: 1.2, armor: 1.0, cost: &[(W, 1), (TL, 1)], tier: 0, time: 12, desc: "Cheap line infantry. Holds the line against knights." },
+    UnitDef { name: "Archer", hp: 45.0, dmg: 8.0, range: crate::radii::ARCHER_RANGE, speed: 3.4, cd: 1.6, armor: 0.0, cost: &[(PL, 2), (W, 2)], tier: 0, time: 12, desc: "Keeps its distance. Research fire arrows to set thatched roofs alight." },
+    UnitDef { name: "Swordsman", hp: 115.0, dmg: 17.0, range: 2.4, speed: 3.0, cd: 1.0, armor: 3.0, cost: &[(IR, 3), (TL, 1), (CH, 1)], tier: 1, time: 18, desc: "Mail-clad heavy infantry." },
+    UnitDef { name: "Knight", hp: 170.0, dmg: 24.0, range: 2.8, speed: 7.0, cd: 1.2, armor: 4.0, cost: &[(IR, 5), (GD, 3), (GR, 13)], tier: 2, time: 30, desc: "Mounted shock cavalry. Devastating charge." },
     UnitDef { name: "Catapult", hp: 130.0, dmg: 55.0, range: 38.0, speed: 1.6, cd: 5.0, armor: 0.0, cost: &[(PL, 20), (IR, 4), (TL, 3)], tier: 3, time: 45, desc: "Siege engine. Smashes walls, digs craters and starts fires." },
     UnitDef { name: "Ram", hp: 160.0, dmg: 30.0, range: 3.0, speed: 2.4, cd: 2.5, armor: 2.0, cost: &[(W, 30), (IR, 3), (TL, 2)], tier: 2, time: 30, desc: "A roofed battering ram. Splinters gates and doors; weak against walls and useless against soldiers, so keep it guarded." },
     UnitDef { name: "Militia", hp: 40.0, dmg: 6.0, range: 2.2, speed: 3.0, cd: 1.4, armor: 0.0, cost: &[], tier: 0, time: 0, desc: "Villagers who grab pitchforks when the village is attacked." },
