@@ -44,6 +44,7 @@ mod door_motion;
 mod dutch;
 mod effects;
 mod ending;
+mod faith_signs;
 mod field;
 mod field_art;
 mod field_pointer;
@@ -92,6 +93,7 @@ mod pbr_textures;
 mod peer;
 mod peers;
 mod paint_map;
+mod parishes;
 mod pen;
 mod perf;
 mod photo;
@@ -1134,7 +1136,7 @@ fn run() -> Result<(), String> {
                 (foe_arrow::FoeArrowPlugin, wall_hover::WallHoverPlugin),
                 (remains::RemainsPlugin, gore::GorePlugin, tunnels::TunnelsPlugin, wear::WearPlugin),
                 field_pointer::FieldPointerPlugin,
-                (wild::WildPlugin, territories::TerritoriesPlugin),
+                (wild::WildPlugin, territories::TerritoriesPlugin, parishes::ParishPlugin, faith_signs::FaithSignsPlugin),
                 battle_view::BattleViewPlugin,
                 (terms::TermsPlugin, tooltip::TooltipPlugin),
             ),

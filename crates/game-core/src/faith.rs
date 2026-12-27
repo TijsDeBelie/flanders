@@ -472,6 +472,11 @@ impl World {
         };
         self.faith_add(faith); self.bishop_add(standing); self.judge(scale);
     }
+    /// For pictures: every missionary is there now, and the Church asks for something.
+    #[doc(hidden)]
+    pub fn faith_hurry(&mut self) { for m in &mut self.faith.missions { m.until = self.tick; } self.faith_step(); }
+    #[doc(hidden)]
+    pub fn faith_ask_now(&mut self) { self.faith.ask = None; self.faith.next_ask = 0; self.church_asks(self.tick / DAY); }
     /// For pictures and tests: so much faith and standing, and a place on the scale.
     #[doc(hidden)]
     pub fn faith_set(&mut self, faith: i32, standing: i32, scale: i32, priests: u32) {

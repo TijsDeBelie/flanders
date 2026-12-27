@@ -182,6 +182,9 @@ pub(crate) fn render(
                 for label in &labels {
                     put_label(map, label);
                 }
+                for tunnel in game_core::tunnels_flat(world.map_seed()).chunks_exact(4) {
+                    name_tunnel(map, Vec2::new(tunnel[0] + tunnel[2], tunnel[1] + tunnel[3]) * 0.5);
+                }
                 for pin in &pins {
                     let at = uv(pin.at);
                     map.spawn((
@@ -257,6 +260,18 @@ fn labels(world: &World, held: &Land, explored: &[u8], pins: &[Pin]) -> Vec<Labe
         shire: j,
     })
     .collect()
+}
+
+/// What the dashed line is.
+fn name_tunnel(map: &mut ChildSpawnerCommands, middle: Vec2) {
+    let at = uv(middle);
+    map.spawn((
+        Text::new("Tunnel"),
+        TextFont::from_font_size(11.0),
+        TextColor(Color::srgb_u8(255, 233, 168)),
+        TextShadow { offset: Vec2::splat(1.0), color: Color::srgba(0.0, 0.0, 0.0, 0.75) },
+        Node { position_type: PositionType::Absolute, left: Val::Percent(at.x * 100.0 + 0.9), top: Val::Percent(at.y * 100.0 - 1.2), ..default() },
+    ));
 }
 
 fn put_label(map: &mut ChildSpawnerCommands, label: &Label) {

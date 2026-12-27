@@ -18,6 +18,9 @@ const FILLED: Color = Color::srgb_u8(201, 160, 78);
 const COMING: Color = Color::srgb_u8(168, 192, 138);
 
 const HOUSE: usize = 0;
+const CHAPEL: usize = 17;
+const PREACHER: usize = HUD_ICONS;
+const SHRINE: usize = 85;
 const COIN: usize = BUILDING_ICONS + 8;
 const BREAD: usize = BUILDING_ICONS + 14;
 const SHIELD: usize = HUD_ICONS + 1;
@@ -42,12 +45,37 @@ pub(super) fn page(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Han
         None if place.done => ours(body, fonts, icons, of, place.a.max(0) as u32),
         None => {
             if !to_win(body, fonts, icons, of) {
-                return;
+                return in_faith(body, fonts, icons, of);
             }
         }
     }
     if of.revolt.is_some() || !place.done {
         armies(body, fonts, facts);
+    }
+    in_faith(body, fonts, icons, of);
+}
+
+/// How far its people have been brought to the faith, and the next step.
+fn in_faith(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Handle<Image>, of: &Facts) {
+    let Some(faith) = &of.faith else { return };
+    let pays = [0, 1, 2, 4][usize::from(faith.level.min(3))];
+    headline(body, fonts, "Faith", &if pays > 0 { format!("+{pays} every day") } else { String::new() }, GOOD);
+    let steps = [(PREACHER, "Preached", "A priest has told its people about the faith: 1 faith a day."), (SHRINE, "Shrine", "People pray at a shrine: 2 faith a day."), (CHAPEL, "Church", "A church of its own: 4 faith a day.")];
+    let steps = steps.iter().zip(1u8..).map(|(&(icon, name, tip), step)| Mark {
+        icon,
+        figure: name.into(),
+        state: if faith.level >= step { "done" } else if faith.going.is_some() && faith.level + 1 == step { "on his way" } else { "not yet" }.into(),
+        good: (faith.level >= step).then_some(true),
+        tip: tip.into(),
+    });
+    marks(body, icons, steps.collect());
+    if let Some((_, left)) = faith.going {
+        return muted(body, &format!("A priest is on his way: {}.", days(left as u32)));
+    }
+    if faith.level < 3 {
+        let (words, may) = &faith.next;
+        button_row(body, |row| act(row, "Send a priest", may.then_some(Action::Place(PlaceOrder::Preach(faith.land))), false));
+        muted(body, words);
     }
 }
 

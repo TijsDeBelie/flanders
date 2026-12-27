@@ -102,6 +102,8 @@ pub struct Session {
     replay_only: bool,
     /// The shots of the last tick, wherever they were fired.
     loosed: Vec<f32>,
+    /// What came down from heaven and was not drawn yet.
+    signs: Vec<faith::Sign>,
     /// How each fight that ended lately stood at its end, with the village's tag and the tick.
     ended: Vec<(i32, u64, Vec<f32>)>,
     projectiles: Vec<f32>,
@@ -146,6 +148,7 @@ pub struct Session {
 /// The number of the crown's letter among the questions (`Session::question`).
 const CROWN_LETTER: u32 = u32::MAX;
 
+pub(crate) mod faith;
 mod patrol;
 mod territories;
 pub(crate) use territories::pays;
@@ -206,6 +209,7 @@ impl Session {
             replay_recording: None,
             replay_only: false,
             loosed: Vec::new(),
+            signs: Vec::new(),
             ended: Vec::new(),
             projectiles: Vec::new(),
             navigation: None,
@@ -302,6 +306,7 @@ impl Session {
         self.revision += 1;
         let mut events = self.world.take_events();
         self.hear_of_territories(&mut events);
+        self.hear_of_faith(&mut events);
         self.discovery.hear(&events);
         self.events.extend(events);
         if self.world.tick().is_multiple_of(crate::discovery::EVERY) {

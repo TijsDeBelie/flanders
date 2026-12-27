@@ -228,6 +228,7 @@ impl Campaign {
             pace: Default::default(),
             won: Vec::new(),
             seen_coming: Vec::new(),
+            signs: Vec::new(),
         }
     }
 
@@ -599,6 +600,8 @@ impl Campaign {
             Deed::Driven { shire, fallen, at } => self.took(player, index, shire, fallen, at, say),
             Deed::Withstood { shire, need } => self.withstood(player, index, shire, need, say),
             Deed::Beaten { shires, at } => self.inherits(player, index, &shires, at, say),
+            Deed::Wrath { power } => self.wrath_came(player, index, power),
+            Deed::Struck { power, how } => self.wrath_went(index, power, how, say),
             Deed::Kept { n: 0 } => say(format!("Your runaway villeins are no longer in {name}."), Tone::Info),
             Deed::Kept { .. } => say(
                 format!("{name} keeps your runaway villeins and sends your bailiff home empty-handed."),
@@ -1120,6 +1123,30 @@ pub(super) mod tests {
         assert!(b.world.stocks()[GOLD] < gold + 200, "Bob paid for it");
         assert!(a.campaign.rivals[0].peer().unwrap().owed.is_empty());
         assert!(a.said.iter().all(|text| !text.contains("came home")), "{:?}", a.said);
+    }
+
+    #[test]
+    fn wrath_on_another_player_strikes_there_and_both_hear_of_it() {
+        use game_core::{DAY, EV_FAITH, faith};
+        let (mut a, mut b) = pair();
+        let call = |a: &mut Side, b: &mut Side| {
+            a.said.clear();
+            a.campaign.strike(0, faith::P_LIGHTNING, &mut |_, _| panic!("nobody knows yet how it went"));
+            talk(a, b, false);
+            talk(a, b, false);
+            a.said.concat()
+        };
+        assert_eq!(call(&mut a, &mut b), "Heaven spared Bob.", "a young village");
+        while b.world.tick() < faith::YOUNG * DAY {
+            b.world.step();
+        }
+        b.world.take_events();
+        assert_eq!(call(&mut a, &mut b), "Lightning strikes the village of Bob.");
+        assert_eq!(b.world.struck_by(), a.tag());
+        let bolts = b.world.take_events().chunks(4).filter(|event| event[0] == EV_FAITH && event[1] == faith::FA_BOLT).count();
+        assert!(bolts > 0, "it struck something");
+        assert_eq!(call(&mut a, &mut b), "Heaven spared Bob.", "not twice in a row");
+        assert!(b.world.struck_by() == a.tag() && a.world.struck_by() == 0);
     }
 
     #[test]

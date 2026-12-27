@@ -34,6 +34,8 @@ mod market;
 mod page;
 #[path = "crown_market.rs"]
 mod crown_market;
+#[path = "church_page.rs"]
+mod church_page;
 #[path = "crown_page.rs"]
 mod crown_page;
 #[path = "manor_page.rs"]
@@ -607,6 +609,9 @@ impl StartPanel {
             "camp",
             "growth",
             "gameplay",
+            "church",
+            "wrath",
+            "parish",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -719,6 +724,17 @@ fn open_start_panel(
         session.choose_alike();
         return;
     }
+    if panel == 68 {
+        // A village with priests, a demand to meet and faith to spend.
+        session.show_faith();
+        menu.guide.choose(realm_guide::CHURCH_CHAPTER);
+        menu.show(Pane::Realm, &mut session);
+        return;
+    }
+    if panel == 69 {
+        session.show_wrath();
+        return;
+    }
     if panel == 40 {
         menu.guide.choose(realm_guide::CROWN_CHAPTER);
         menu.show(Pane::Realm, &mut session);
@@ -761,7 +777,7 @@ fn open_start_panel(
         }
         return;
     }
-    if matches!(panel, 39 | 60..=63) {
+    if matches!(panel, 39 | 60..=63 | 70) {
         // The first wild place that has been found, or the nearest marker of a territory, chosen as if it were clicked.
         let origin = scene.ground().origin();
         if panel == 60 {
@@ -772,6 +788,9 @@ fn open_start_panel(
         }
         if panel == 62 {
             session.show_a_war();
+        }
+        if panel == 70 {
+            session.show_faith();
         }
         let found = match &session.world().neutrals_flat()[..] {
             _ if panel >= 60 => crate::territories::nearest(session.world()),
@@ -1051,6 +1070,7 @@ impl Plugin for ConstructionPlugin {
                 selected::update_details.after(update_inspector),
                 crown_market::update,
                 realm_guide::update,
+                topbar::draw_faith,
                 page::draw_switches,
                 open_start_panel,
                 army_menu::update,
@@ -1237,6 +1257,11 @@ enum Action {
     /// Send a bailiff to this neighbour for the runaway villeins there.
     Bailiff(usize),
     BishopOrder(u8),
+    /// An order to do with the Church, and the neighbour (a tag) whom wrath is aimed at.
+    Church(crate::session::faith::ChurchOrder),
+    AimWrath(i32),
+    /// The Church's page of the Realm.
+    ChurchPage,
     FiefOrder(u8, u32),
     /// A cart to the king: `amount` of `good`, for `want` (gold, a good or the licence).
     CrownCart {
@@ -1259,6 +1284,7 @@ enum Action {
     Siege(SiegeOrder),
     /// Flies to the royal city.
     VisitCity,
+    VisitHolyCity,
     Pane(Pane),
     /// Fold a sheet of the Village pane (true: only open it, and show the pane).
     Section(ledger::Section, bool),
@@ -1418,6 +1444,7 @@ fn tip_of(action: &Action) -> Option<&'static str> {
         Action::ChooseAlike => "Select every building of this kind and tier",
         Action::FindRuin => "Look at the next ruin",
         Action::VisitCity => "Fly to the royal city",
+        Action::VisitHolyCity => "Fly to the Holy City, on its isle in the west",
         Action::NextBehind(_) => "Look at the next building that makes or uses it",
         Action::HideLedger => "Hide the panel (H)",
         Action::ShowLedger => "Show the panel (H)",
@@ -1445,6 +1472,18 @@ fn tip_of(action: &Action) -> Option<&'static str> {
             ArmyAction::Bridges => "On: armies may spend planks on a bridge that shortens their way across water. Off: they bridge only where no way over land or an existing bridge is left",
             _ => return None,
         },
+        Action::Church(order) => {
+            use crate::session::faith::ChurchOrder;
+            match order {
+                ChurchOrder::Ordain => "A priest brings 2 faith a day, or goes out to bring a territory to the faith",
+                ChurchOrder::Preach(_) => "A territory brings 1 faith a day once a priest has preached there, 2 with a shrine and 4 with a church",
+                ChurchOrder::Bring => "Bring it all and the Church thinks better of you, with more faith and a step nearer to heaven",
+                ChurchOrder::Refuse => "Costs faith and standing, but less than letting the days pass",
+                ChurchOrder::Bless(_) => return None,
+                ChurchOrder::Strike(..) => "It brings you nearer to hell, and they will know who did it",
+            }
+        }
+        Action::ChurchPage => "Priests, blessings and what the Church asks for",
         Action::Decree(realm_guide::Decree::Manumission) => {
             "Free tenants are 10% more productive and pay rent instead of service"
         }
@@ -1900,6 +1939,7 @@ fn layout(
                     for stock in [
                         StockStrip::Population,
                         StockStrip::Happiness,
+                        StockStrip::Faith,
                         StockStrip::Workforce,
                         StockStrip::Army,
                         StockStrip::Sick,
@@ -2712,6 +2752,12 @@ fn input(
             Some(Action::Decree(decree)) => menu.guide.decree(session, *decree),
             Some(Action::Bailiff(index)) => menu.guide.bailiff(session, *index),
             Some(Action::BishopOrder(action)) => menu.guide.bishop(session, *action),
+            Some(Action::Church(order)) => menu.guide.church(session, *order),
+            Some(Action::AimWrath(tag)) => menu.guide.aim(*tag),
+            Some(Action::ChurchPage) => {
+                menu.guide.choose(realm_guide::CHURCH_CHAPTER);
+                menu.show(Pane::Realm, session);
+            }
             Some(Action::FiefOrder(action, site)) => {
                 let from_page = menu.pane == Pane::Selected;
                 let said = menu.guide.fief(session, *action, *site).to_string();
@@ -2730,6 +2776,10 @@ fn input(
                 wild_page::PlaceOrder::Road => session.road_to_shaft(),
                 wild_page::PlaceOrder::Leave => session.leave_territory(),
                 wild_page::PlaceOrder::Supply => session.supply_territory(),
+                wild_page::PlaceOrder::Preach(j) => {
+                    let said = session.church_order(crate::session::faith::ChurchOrder::Preach(j));
+                    session.tell(said, crate::news::Tone::Info);
+                }
             },
             Some(Action::NextHolding) => menu.guide.next_holding(session.world()),
             Some(Action::SendTribute) => menu.guide.send_tribute(session),
@@ -2737,8 +2787,10 @@ fn input(
                 menu.guide.answer_crown(session, *demand, *option)
             }
             Some(Action::RealmSetting) => menu.guide.toggle_setting(),
-            Some(Action::VisitCity) => {
-                if let (Some(city), Some(camera)) = (session.royal_city(), camera.as_mut()) {
+            Some(Action::VisitCity | Action::VisitHolyCity) => {
+                let holy = matches!(action, Some(Action::VisitHolyCity));
+                let city = if holy { session.holy_city() } else { session.royal_city() };
+                if let (Some(city), Some(camera)) = (city, camera.as_mut()) {
                     crate::map_layers::visit_city(city, &scene, camera);
                 }
             }

@@ -13,15 +13,15 @@
   },
   "homage": {
     "day": 3,
-    "title": "Homage and kinship",
+    "title": "Homage and fiefs",
     "where": "Town Hall and Players",
-    "text": "Offer homage to a lord or invite a vassal. A bond brings service and protection. Marriage creates kinship, and a herald of defiance can end a bond before war."
+    "text": "Offer homage to a lord or invite a vassal: a bond brings service and protection. At a cleared camp you can build a Manor House or a Tower House, and grant a manor to a knight."
   },
   "fiefs": {
     "day": 4,
-    "title": "Fiefs and the Church",
-    "where": "Cleared camps and Town Hall",
-    "text": "Build a Manor House or Tower House at a cleared camp. Grant a manor to a knight for service. The bishop’s panel explains tithes, allegiance and the Sunday truce."
+    "title": "The Church",
+    "where": "Your chapel",
+    "text": "Chapels and priests bring faith. It pays for blessings, or for wrath on another village. The Church asks for goods every few days, and remembers what you do."
   },
   "siege": {
     "day": 5,

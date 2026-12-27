@@ -44,6 +44,8 @@ pub(crate) enum PlaceOrder {
     Leave,
     /// Food and gold for the people in revolt there, or no longer.
     Supply,
+    /// A priest goes there.
+    Preach(usize),
 }
 
 #[derive(Clone, PartialEq, Debug)]

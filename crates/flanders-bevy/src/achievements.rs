@@ -69,6 +69,12 @@ struct Facts {
     /// Whether this player has ever ridden a horse.
     rode: bool,
     tourneys: u32,
+    /// Territories with a church, demands of the Church that were met, and how often wrath was called down.
+    churches: u32,
+    kept: u32,
+    wrath: u32,
+    /// The part of the scale between hell (-2) and heaven (2).
+    grace: i32,
 }
 
 impl Facts {
@@ -114,6 +120,10 @@ impl Facts {
             secrets: tally.secrets.count_ones(),
             rode: tally.rode,
             tourneys: world.tourneys_held(),
+            churches: world.faith().parishes.iter().filter(|(_, level)| *level == game_core::faith::PARISH_TOP).count() as u32,
+            kept: world.faith().kept,
+            wrath: world.faith().called,
+            grace: game_core::faith::stage(world.faith().scale) as i32 - 2,
             kinds,
         }
     }
@@ -145,7 +155,7 @@ const fn feat(
     Feat { id, title, text, icon, need, have }
 }
 
-const FEATS: [Feat; 34] = [
+const FEATS: [Feat; 39] = [
     feat("first-house", "Hearth and home", "Build a house for your people.", 0, 1, |f| f.n(0)),
     feat("people-20", "Twenty souls", "Have 20 villagers.", 16, 20, |f| f.people),
     feat("people-50", "A market town", "Have 50 villagers.", 28, 50, |f| f.people),
@@ -183,6 +193,11 @@ const FEATS: [Feat; 34] = [
     feat("land-5", "Wide lands", "Hold five territories at one time.", 77, 5, |f| f.land),
     feat("land-all", "A bit of everything", "Hold fields, woods, hills and waterside at one time.", 62, 4, |f| f.natures),
     feat("revolt", "Won hearts", "Calm the people of a fallen lord.", 72, 1, |f| f.calmed),
+    feat("church-kept", "A faithful servant", "Bring the Church all it asks for, five times.", 17, 5, |f| f.kept),
+    feat("church-land", "A light in the land", "Have a church in three territories.", 17, 3, |f| f.churches),
+    feat("blessed", "Nearer to heaven", "Rule so well that your village is blessed.", 72, 1, |f| u32::from(f.grace == 2)),
+    feat("damned", "The road to hell", "Rule so badly that your village is damned.", 71, 1, |f| u32::from(f.grace == -2)),
+    feat("wrath", "Out of a clear sky", "Call down wrath on another village.", 22, 1, |f| f.wrath),
     feat("crown", "The crown is yours", "Take the royal city and wear the crown.", 14, 1, |f| u32::from(f.king)),
     feat("secret-1", "Curious", "Find something that no guide tells you about.", 36, 1, |f| f.secrets),
     feat("secret-4", "Nosy", "Find four of the village's secrets.", 29, 4, |f| f.secrets),

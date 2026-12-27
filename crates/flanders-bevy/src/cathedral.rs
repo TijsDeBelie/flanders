@@ -47,8 +47,9 @@ const PARTS: usize = 8;
 const PALE: [f32; 3] = [1.0, 0.985, 0.95];
 const TRIM: [f32; 3] = [1.12, 1.1, 1.05];
 const AGED: [f32; 3] = [0.80, 0.78, 0.74];
-/// The limestone of the cathedral is paler than that of the houses: it is to be seen from the other side of the sea.
-const WHITER: f32 = 1.3;
+/// The limestone of the cathedral is paler than that of the houses, and the blocks of its bastion a little: it is to be seen from the other side of the sea.
+const WHITER: f32 = 2.5;
+const PALER: f32 = 1.7;
 const PLAIN: [f32; 3] = [1.0; 3];
 
 #[derive(Default)]
@@ -120,7 +121,11 @@ impl Build {
         for (p, uv) in corners.iter().zip(uvs) {
             // (stone of five centuries: no two courses have quite the same shade, and it is darker towards its foot)
             let own = 0.955 + 0.055 * (p.x * 0.31 + p.y * 0.17).sin() * (p.z * 0.27 - p.y * 0.09).cos();
-            let foot = if of == Of::Stone { WHITER * (0.86 + 0.14 * (p.y / 9.0).clamp(0.0, 1.0)) } else { 1.0 };
+            let foot = match of {
+                Of::Stone => WHITER * (0.86 + 0.14 * (p.y / 9.0).clamp(0.0, 1.0)),
+                Of::Rough => PALER,
+                _ => 1.0,
+            };
             shape.positions.push(p.to_array());
             shape.normals.push(normal.to_array());
             shape.uvs.push(*uv);
@@ -358,7 +363,9 @@ impl Build {
         // (its underside is a quarter of a circle, more or less)
         let under = |t: f32| {
             let a = t * FRAC_PI_2;
-            Vec2::new(from.x + (to.x - from.x) * (1.0 - a.cos()), from.y - 2.6 + (to.y - from.y + 2.2) * a.sin())
+            let along = 1.0 - a.cos();
+            // (where the curve would come through the top it runs along under it)
+            Vec2::new(from.x + (to.x - from.x) * along, (from.y - 2.6 + (to.y - from.y + 2.2) * a.sin()).min(top(along).y - 0.55))
         };
         let p = |v: Vec2, x: f32| at.transform_point(Vec3::new(x, v.y, v.x));
         for k in 0..steps {
