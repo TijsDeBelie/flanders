@@ -64,7 +64,8 @@
       "Spearmen, archers and the keep cost less, swordsmen and knights a little more.",
       "The page of a territory shows with a few marks and a bar how it goes there, in plain words.",
       "Click a message about a territory behind the bell, or in the chronicle, and the camera flies there.",
-      "The border of your land is a line of dashes in your colour, as on a map. Before, it looked like a stream."
+      "The border of your land is a line of dashes in your colour, as on a map. Before, it looked like a stream.",
+      "Villagers and soldiers no longer look alike: they have their own faces, hair, beards and clothes, and you can tell a smith from a farmer. Soldiers wear padded coats, mail or plate, with the arms of their village on shield and coat. Low shows these people too."
     ],
     "fixed": [
       "On foot you no longer get stuck: not on trees that were felled long ago, not inside a house or a gate, and not at a neighbour or in the royal city. Along a wall you slide on.",
@@ -87,7 +88,8 @@
       "When the driver of the graphics card stops, the game opens again in the same village. Before, it ended.",
       "The game did not start on a computer without Microsoft's Visual C++ files (VCRUNTIME140.dll). It brings all it needs now.",
       "Ctrl+C in the terminal closed the game with a message about the graphics card, although nothing was wrong with it.",
-      "The game needs a lot less memory of the graphics card, most of all on Low. It picks graphics that suit your card at the first start, and when the memory runs out all the same it goes on with plainer ones."
+      "The game needs a lot less memory of the graphics card, most of all on Low. It picks graphics that suit your card at the first start, and when the memory runs out all the same it goes on with plainer ones.",
+      "Tools, swords and shields no longer go through the arms of who holds them, and hoes and spades point the right way."
     ]
   },
   {

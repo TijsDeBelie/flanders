@@ -278,6 +278,8 @@ fn visitors(
                 legs: 0x494237,
                 skin: [0xc4835c, 0xa97755][i],
                 hat: Some([hat::CAP, hat::HOOD][i]),
+                wear: [crate::wardrobe::Wear::Jerkin, crate::wardrobe::Wear::Cloak][i],
+                who: 77 + i as u8,
                 ..default()
             },
             scale: 1.0,

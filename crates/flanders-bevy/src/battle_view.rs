@@ -120,7 +120,10 @@ pub(crate) fn boss_size(kind: u8) -> (f32, f32) {
 
 /// A boss's figure (army.ts `drawBoss`), glowing red as his rage beats.
 pub(crate) fn boss_look(kind: u8, enraged: bool, t: f32) -> crate::figure::Look {
-    use crate::figure::{Look, hat, tool};
+    use crate::{
+        figure::{Look, hat, tool},
+        wardrobe::Wear,
+    };
     let look = match kind {
         1 => Look {
             body: 0x7a1f1f,
@@ -138,7 +141,10 @@ pub(crate) fn boss_look(kind: u8, enraged: bool, t: f32) -> crate::figure::Look 
             legs: 0x24242b,
             skin: 0xcfc6b0,
             hat: Some(hat::HOOD),
+            cap: 0x1d1c22,
             tool: tool::STAFF,
+            wear: Wear::Habit,
+            who: 9,
             ..default()
         },
         4 => Look {
@@ -157,13 +163,17 @@ pub(crate) fn boss_look(kind: u8, enraged: bool, t: f32) -> crate::figure::Look 
             legs: 0x4a3a2a,
             skin: 0x8a9a62,
             tool: tool::CLUB,
+            wear: Wear::Jerkin,
+            over: 0x4a3a28,
+            who: 6,
             ..default()
         },
     };
     if !enraged {
         return look;
     }
-    let heat = 0.25 + 0.12 * (t * 7.0).sin();
+    // (in a few steps: each colour needs a picture of its arms)
+    let heat = 0.25 + 0.04 * ((t * 7.0).sin() * 3.0).round();
     let channel = |shift: u32| {
         let (from, to) = (
             ((look.body >> shift) & 255) as f32,

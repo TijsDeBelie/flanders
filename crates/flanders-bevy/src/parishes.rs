@@ -10,6 +10,7 @@ use crate::{
     scene::{NativeBuildingLibrary, WorldScene},
     session::Session,
     territories,
+    wardrobe::{self, Wear},
 };
 
 pub(crate) struct ParishPlugin;
@@ -260,20 +261,14 @@ fn preach(
         // (he lifts his arms now and then)
         let priest = stone + Vec2::new(1.5, 0.9);
         let lifted = (clock * 0.35).sin() > 0.55;
-        let habit = Look { body: 0x2f2a27, legs: 0x2a2522, skin: 0xd2a07c, hat: Some(hat::HOOD), tool: if lifted { 0 } else { tool::STAFF }, dress: true, ..default() };
+        let habit = Look { body: 0x2f2a27, legs: 0x2a2522, skin: 0xd2a07c, hat: Some(hat::HOOD), cap: 0x26221f, tool: if lifted { 0 } else { tool::STAFF }, dress: true, wear: Wear::Habit, who: 71, ..default() };
         let front = Vec2::new(0.35, 1.0).normalize();
         stand(priest, priest + front, if lifted { Pose::Cheer } else { Pose::Idle }, clock, habit);
         for k in 0..6_u32 {
             let turn = (k as f32 - 2.5) * 0.36;
             let at = priest + Vec2::from_angle(turn).rotate(front) * (3.0 + (k * 7 % 3) as f32 * 0.55);
-            let look = Look {
-                body: [0x7a5b3a, 0x5d6b4a, 0x86452f, 0x4d6277, 0x8c7a3b, 0x6b4c5e][k as usize],
-                legs: 0x4a4033,
-                skin: [0xd9a987, 0xc4835c, 0xe0b595][k as usize % 3],
-                hat: [None, Some(hat::STRAW), Some(hat::CAP), None, Some(hat::HOOD), None][k as usize],
-                dress: k % 3 == 0,
-                ..default()
-            };
+            let who = 31 + k as u8 * 17;
+            let look = wardrobe::townsfolk(k % 3 == 0, k == 4, who, |question| (f32::from(who) * 0.137 + question * 0.291).fract());
             stand(at, priest, Pose::Idle, clock + k as f32 * 1.7, look);
         }
     }

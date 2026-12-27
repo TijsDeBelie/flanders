@@ -73,13 +73,9 @@ fn gallery(
         let at = place.at(Vec2::new((i % 6) as f32 * 2.7 - 6.7, if i < 6 { -1.2 } else { 2.6 })) - origin;
         let Some(y) = scene.ground().height(at) else { continue };
         let raider = i % 2 == 1;
-        let look = Look {
-            body: if raider { 0x7c2b24 } else { 0x2c5aa8 },
-            legs: 0x4a3a2c,
-            skin: [0xe0b48c, 0xc99a6e, 0xd8a67c][i % 3],
-            hat: (!raider).then_some(crate::figure::hat::HELM),
-            ..default()
-        };
+        let who = crate::wardrobe::someone(i as f32);
+        let look = if raider { crate::wardrobe::outlaw(2, who) } else { crate::wardrobe::soldier([0, 2, 1][i / 2 % 3], 0x2c5aa8, 0, who) };
+        let look = Look { tool: 0, shield: None, ..look };
         let yaw = i as f32 * 0.7;
         toll.felled.push(crate::fight::Felled { at: Vec3::new(at.x, y, at.y), yaw, size: 1.0, look, ago });
     }
@@ -147,6 +143,8 @@ fn dead_look(look: Look, turned: u8) -> Look {
         _ => (0x352d20, 0.95, 0.58),
     };
     Look {
+        // (it stays the same person)
+        who: look.whose(),
         skin: mix(look.skin, skin, much),
         body: mix(look.body, 0x3a3022, dirt),
         legs: mix(look.legs, 0x332a1e, dirt),
@@ -296,7 +294,8 @@ pub(crate) fn maim(
             Visibility::Inherited,
         ))
         .id();
-    let whole = person.spawn(commands, piece, actor.level, None);
+    let mut whole = person.spawn(commands, piece, actor.level);
+    person.dress(commands, &mut whole, &look);
     let mut above = Vec::new();
     let mut next = Some(up);
     while let Some(index) = next {
@@ -310,9 +309,10 @@ pub(crate) fn maim(
     let rest = Transform::from_rotation(bone.world_bind.rotation).with_scale(Vec3::splat(1000.0));
     commands.entity(whole.bones[index]).insert(rest);
     let seen: &[Fabric] = match cut {
-        "head" => &[Fabric::Skin, Fabric::Hair, Fabric::Eyes, Fabric::Sclera],
-        "shin-l" | "shin-r" => &[Fabric::Hose, Fabric::Leather],
-        _ => &[Fabric::Linen, Fabric::Skin, Fabric::Trim],
+        // (the eyes are with the belts and shoes)
+        "head" => &[Fabric::Skin, Fabric::Hair, Fabric::Leather],
+        "shin-l" | "shin-r" => &[Fabric::Hose, Fabric::Leather, Fabric::Plate],
+        _ => &[Fabric::Linen, Fabric::Skin, Fabric::Trim, Fabric::Plate],
     };
     for &(part, fabric) in &whole.parts {
         if !seen.contains(&fabric) {
@@ -745,6 +745,7 @@ fn lay_out(
             legs: 0x4a3f34,
             skin: [0xd9b896, 0xc89f78][i / 3 % 2],
             dress: woman,
+            who: crate::wardrobe::someone(i as f32 * 1.3),
             sores: true,
             ..default()
         };

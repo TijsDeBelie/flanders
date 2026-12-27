@@ -16,6 +16,7 @@ use bevy::{
 use crate::{
     building_textures::{Kind as Picture, mipmapped_at},
     figure::{Look, hat, tool},
+    wardrobe::Wear,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -594,7 +595,7 @@ impl Kind {
 
     /// Who stands where on its deck.
     pub(super) fn crew(self) -> Vec<(Vec3, Look)> {
-        let man = |x: f32, z: f32, y: f32, body: u32, hat: u8, tool: u8| (Vec3::new(x, y, z), Look { body, legs: 0x4a3c2c, skin: 0xd9a877, hat: Some(hat), tool, ..default() });
+        let man = |x: f32, z: f32, y: f32, body: u32, hat: u8, tool: u8| (Vec3::new(x, y, z), Look { body, legs: 0x4a3c2c, skin: 0xd9a877, hat: Some(hat), tool, who: crate::wardrobe::someone(x * 0.37 + z), wear: if tool == crate::figure::tool::SPEAR { Wear::Gambeson } else if (x * 7.0) as i32 % 2 == 0 { Wear::Jerkin } else { Wear::Plain }, ..default() });
         let hull = self.hull();
         let deck = |x: f32| hull.deck_at(x / (hull.long * 0.5)) + 0.02;
         let on = |x: f32, z: f32, body: u32, hat: u8, tool: u8| man(x, z, deck(x), body, hat, tool);
@@ -610,12 +611,12 @@ impl Kind {
                 on(3.4, 1.0, 0x6f5a3a, hat::CAP, tool::BASKET),
                 on(-1.6, -1.1, 0x35507e, hat::STRAW, 0),
                 on(-3.2, 1.0, 0x8a7a4a, hat::CAP, 0),
-                on(-7.4, 0.0, 0x7a3b2c, hat::HOOD, 0),
+                on(-5.0, -1.0, 0x7a3b2c, hat::HOOD, 0),
             ],
             Kind::Caravel => vec![on(5.4, -0.8, 0x35507e, hat::CAP, 0), on(0.0, 1.5, 0x8a7a4a, hat::STRAW, 0), man(-7.6, 0.6, 3.3, 0x9c2f26, hat::CAP, 0), man(-9.0, -0.6, 3.3, 0x4c5a3a, hat::CAP, 0)],
             Kind::Galley => {
                 let rowers = (0..18).flat_map(|k| [-1.0f32, 1.0].map(|side| on(11.0 - k as f32 * 1.2, side * 1.75, [0x9a8058, 0x7a5b3a, 0x86452f][k % 3], hat::CAP, 0)));
-                rowers.chain([on(14.6, 0.0, 0x9c2f26, hat::CAP, 0), on(-14.8, 0.0, 0x9c2f26, hat::KETTLE, tool::SPEAR)]).collect()
+                rowers.chain([man(14.6, 0.8, 2.7, 0x9c2f26, hat::CAP, 0), man(-14.8, 0.9, 2.7, 0x9c2f26, hat::KETTLE, tool::SPEAR)]).collect()
             }
             Kind::Carrack => vec![
                 on(9.0, 2.2, 0x35507e, hat::CAP, 0),

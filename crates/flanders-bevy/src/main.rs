@@ -137,6 +137,7 @@ mod selection_box;
 mod session;
 mod simclock;
 mod wall_hover;
+mod wardrobe;
 mod wall_wear;
 mod window_size;
 mod settings;

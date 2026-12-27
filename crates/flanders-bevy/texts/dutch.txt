@@ -3322,6 +3322,7 @@ Too little of your village is left in {}: the territory is nobody's again.	Er is
 Too wide for a footbridge: bridges of better tiers span more	Te breed voor een voetbrug: bruggen van een beter niveau reiken verder
 Tools	Gereedschap
 Tools for the ground: level it, plant groves, and paint paths and fields, with the price before you click. Walls, fences, moats and rows of houses show themselves before you lay them.	Gereedschap voor de grond: maak die vlak, plant bosjes, en schilder paden en velden, met de prijs voor je klikt. Muren, hekken, grachten en rijen huizen zie je al voor je ze neerzet.
+Tools, swords and shields no longer go through the arms of who holds them, and hoes and spades point the right way.	Gereedschap, zwaarden en schilden gaan niet meer door de armen van wie ze vasthoudt, en hakken en spaden wijzen de goede kant op.
 Top and bottom	Boven en onder
 Tournament	Toernooi
 Tower	Toren
@@ -3439,6 +3440,7 @@ Village {}	Dorp {0}
 Villagers	Dorpelingen
 Villagers and housing	Dorpelingen en huizen
 Villagers and housing\n{} children, {} adults (they do the work), {} elders, about {} couples.\nYear {}. The grain harvest is now {}% of usual.{}\nClick to find and follow villagers.	Dorpelingen en huizen\n{0} kinderen, {1} volwassenen (zij doen het werk), {2} ouderen, ongeveer {3} koppels.\nJaar {4}. De graanoogst is nu {5}% van het gewone.{6}\nKlik om dorpelingen te zoeken en te volgen.
+Villagers and soldiers no longer look alike: they have their own faces, hair, beards and clothes, and you can tell a smith from a farmer. Soldiers wear padded coats, mail or plate, with the arms of their village on shield and coat. Low shows these people too.	Dorpelingen en soldaten lijken niet meer op elkaar: ze hebben hun eigen gezicht, haar, baard en kleren, en je ziet wie smid is en wie boer. Soldaten dragen een gevoerde jas, een maliënkolder of een harnas, met het wapen van hun dorp op hun schild en jas. Ook op Laag zie je deze mensen.
 Villagers are sheltering indoors.	De dorpelingen schuilen binnen.
 Villagers eating	Dorpelingen die eten
 Villagers put out the fire with water from the well.	Dorpelingen hebben de brand geblust met water uit de put.
