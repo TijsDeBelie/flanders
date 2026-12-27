@@ -188,9 +188,19 @@ impl Texts {
         }
         let who = if tag == 0 { "The bandits" } else { "The invaders" };
         lines.push(if won {
-            (format!("{who} were driven off. {dead} defenders fell."), Good, false)
+            let text = match dead {
+                ..=0 => format!("{who} were driven off, and none of yours fell."),
+                1 => format!("{who} were driven off. One defender fell."),
+                _ => format!("{who} were driven off. {dead} defenders fell."),
+            };
+            (text, Good, false)
         } else {
-            (format!("{who} plundered the village. {lost} buildings were lost."), Bad, false)
+            let text = match lost {
+                ..=0 => format!("{who} plundered the village, but every building still stands."),
+                1 => format!("{who} plundered the village. One building was lost."),
+                _ => format!("{who} plundered the village. {lost} buildings were lost."),
+            };
+            (text, Bad, false)
         });
         if tag != 0 && !won {
             lines.push(("Your village was sacked!".into(), Bad, true));
@@ -211,9 +221,14 @@ impl Texts {
         let s = |n: i64| if n == 1 { "" } else { "s" };
         match kind {
             0 => (format!("A bountiful harvest! +{a} grain."), Good),
+            1 if a == 1 => ("Plague breaks out! One villager falls ill.".into(), Bad),
             1 => (format!("Plague breaks out! {a} villagers fall ill."), Bad),
             2 => (
-                format!("The raiders pillaged the village: {a} gold stolen, {b} defenders fell."),
+                match b {
+                    ..=0 => format!("The raiders pillaged the village: {a} gold stolen."),
+                    1 => format!("The raiders pillaged the village: {a} gold stolen, one defender fell."),
+                    _ => format!("The raiders pillaged the village: {a} gold stolen, {b} defenders fell."),
+                },
                 Bad,
             ),
             3 => ("The attackers were beaten back!".into(), Good),
@@ -249,6 +264,8 @@ impl Texts {
                 if a != 0 {
                     if b != 0 {
                         "An army marches on your village!".into()
+                    } else if a == 1 {
+                        "Bandits attack! One raider approaches.".into()
                     } else {
                         format!("Bandits attack! {a} raiders approach.")
                     }

@@ -149,6 +149,60 @@ impl Session {
         }
     }
 
+    /// Sends so many new soldiers to the nearest territory that is free, or that somebody else holds (for rehearsals).
+    pub(crate) fn rehearse_land(&mut self, men: u32, theirs: bool) -> Result<String, String> {
+        let map = shires::shires(self.world.map_seed());
+        let hall = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+        let wanted = if theirs { -8 } else { 0 };
+        let at = |shire: &Shire| Vec2::new(shire.x, shire.y);
+        let found = map.list.iter().enumerate().filter(|(j, _)| self.world.shire_refusal(*j) == wanted);
+        let Some((j, shire)) = found.min_by(|a, b| at(a.1).distance(hall).total_cmp(&at(b.1).distance(hall))) else {
+            return Err("no such land".into());
+        };
+        self.world.reveal(shire.x, shire.y, 60.0);
+        let army = self.conjure_army(men.div_ceil(2));
+        self.may_claim(j, army)?;
+        self.select_place(at(shire));
+        self.send_to_selected_place(army);
+        Ok(format!("{} at {} {}", shire.name, shire.x, shire.y))
+    }
+
+    /// The six nearest territories are the village's own, each in another state (for pictures).
+    pub(crate) fn show_land(&mut self) {
+        let map = shires::shires(self.world.map_seed());
+        let hall = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+        let mut near: Vec<usize> = (0..map.list.len()).collect();
+        near.sort_by(|a, b| {
+            let far = |j: usize| Vec2::new(map.list[j].x, map.list[j].y).distance(hall);
+            far(*a).total_cmp(&far(*b))
+        });
+        let near: Vec<usize> = near.into_iter().filter(|&j| self.world.conquer_shire(j) == 0).take(6).collect();
+        for &j in near.iter().skip(1) {
+            self.world.calm_shire(j, j % 3 * 4);
+        }
+        for &j in &near {
+            self.tell_of_find(j, &map.list[j].name);
+        }
+        if let [first, second, ..] = near[..] {
+            let text = |j: usize, men: u32, there: u32| format!("Count Diederik sends {men} men to take {}. You have {there} soldiers there; it takes 9.", map.list[j].name);
+            self.report(text(first, 20, 4), Tone::Bad);
+            self.report(format!("Count Diederik attacked {}, but your soldiers stand firm.", map.list[second].name), Tone::Good);
+        }
+        self.hear_of_land();
+    }
+
+    /// The nearest territory that has been seen is the first neighbour's, who is at war with us (for pictures).
+    pub(crate) fn show_a_war(&mut self) {
+        let near = territories::nearest(&self.world).and_then(|at| territories::place(&self.world, at, 1.0));
+        let rival = self.campaign.as_mut().and_then(|campaign| campaign.rivals.first_mut());
+        if let Some((place, rival)) = near.zip(rival) {
+            rival.world.conquer_shire(place.index as usize);
+            self.world.declare_war(rival.tag);
+            self.world.lose_shire(place.index as usize);
+            self.hear_of_land();
+        }
+    }
+
     /// Tells the village anew what the others hold.
     fn hear_of_land(&mut self) {
         if let Some(campaign) = &self.campaign {
@@ -209,6 +263,21 @@ impl Session {
         self.revision += 1;
     }
 
+    /// What the first to claim this land found there.
+    fn tell_of_find(&mut self, j: usize, name: &str) {
+        let text = match shires::find(self.world.map_seed(), j) {
+            shires::Find::Coins(n) => format!("Your men dug up a chest beside the stone of {name}: {n} gold."),
+            shires::Find::Goods(good, n) => {
+                let good = crate::campaign::RESOURCE_NAMES.get(usize::from(good)).copied().unwrap_or("goods");
+                format!("Your men found a forgotten store in {name}: {n} {good}.")
+            }
+            shires::Find::Soldiers(n) => format!("{n} old soldiers in {name} take up their spears again, for you."),
+            shires::Find::Map => format!("An old map was hidden in {name}. You know the land around it now."),
+            shires::Find::Nothing => return,
+        };
+        self.report(text, Tone::Good);
+    }
+
     /// Takes what happened to territories out of the village's events, and tells it with their names.
     pub(super) fn hear_of_territories(&mut self, events: &mut Vec<i32>) {
         let mut others = Vec::with_capacity(events.len());
@@ -219,6 +288,10 @@ impl Session {
                 continue;
             }
             let name = self.shire(event[2] as usize).map(|shire| shire.name).unwrap_or_default();
+            if event[1] == shires::SHIRE_FOUND {
+                self.tell_of_find(event[2] as usize, &name);
+                continue;
+            }
             if event[1] > shires::SHIRE_RESTLESS {
                 restless[(event[1] - shires::SHIRE_RESTLESS) as usize & 7].push(name);
                 continue;
@@ -263,6 +336,104 @@ mod tests {
         let j = free.min_by(|a, b| at(*a).distance(hall).total_cmp(&at(*b).distance(hall))).expect("a free territory");
         world.reveal(at(j).x, at(j).y, 60.0);
         (j, at(j))
+    }
+
+    #[test]
+    fn a_lord_at_war_comes_for_land_that_too_few_soldiers_hold() {
+        let mut world = World::new(1337, 0, 0);
+        assert!(world.cheat(3, 0, 0) && world.cheat(2, 0, 30));
+        let mut campaign = Campaign::new(1337, &mut world, "seed-1337", "player");
+        campaign.rivals.truncate(1);
+        let rival = &mut campaign.rivals[0];
+        assert!(rival.world.cheat(3, 0, 0) && rival.world.cheat(2, 0, 40));
+        let (tag, (j, stone)) = (rival.tag, nearest_free(&mut rival.world));
+        world.declare_war(tag);
+        world.conquer_shire(j);
+        let mut session = Session::new(world, None);
+        session.campaign = Some(campaign);
+        // An army of ours waits a little way off.
+        let army = session.world.det_form(&[30, 0, 0, 0, 0, 0]);
+        let aside = [(45.0, 0.0), (-45.0, 0.0), (0.0, 45.0), (0.0, -45.0)].map(|(x, y)| stone + Vec2::new(x, y));
+        let to = aside.into_iter().find(|at| session.world.det_march(army, at.x, at.y, false, 0.0, 0.0) == 0).expect("a way there");
+        let from = |session: &Session, at: Vec2| {
+            let field = session.world.det_flat();
+            field.chunks_exact(17).find(|row| row[0] as u32 == army).map_or(f32::MAX, |row| Vec2::new(row[1], row[2]).distance(at))
+        };
+        for _ in 0..4000 {
+            if from(&session, to) < 6.0 {
+                break;
+            }
+            session.world.step();
+        }
+        assert!(from(&session, to) < 6.0, "{}", from(&session, to));
+        let heard = |session: &Session, what: &str| session.notes.iter().any(|note| note.0.contains(what));
+        let until = |session: &mut Session, what: &str| {
+            for tick in 0..16 * game_core::DAY {
+                if heard(session, what) {
+                    println!("{what}: after {tick} ticks: {}", session.notes.iter().find(|note| note.0.contains(what)).unwrap().0);
+                    return;
+                }
+                // (only the war is of interest: nobody goes hungry, and the people there stay as they are)
+                session.world.cheat(3, 0, 0);
+                session.step();
+            }
+            panic!("never: {what}\n{:?}", session.notes);
+        };
+        // They set out, we are told, and our army steps in.
+        until(&mut session, "men to take");
+        assert!(session.world.holds_shire(j));
+        assert_eq!(session.world.det_march(army, stone.x + 5.0, stone.y, false, 0.0, 0.0), 0);
+        until(&mut session, "your soldiers stand firm");
+        assert!(session.world.holds_shire(j));
+        // Another time nobody is there.
+        assert_eq!(session.world.det_march(army, to.x, to.y, false, 0.0, 0.0), 0);
+        session.notes.clear();
+        until(&mut session, "has driven your soldiers out of");
+        assert!(!session.world.holds_shire(j) && session.campaign.as_ref().unwrap().rivals[0].world.holds_shire(j));
+        assert_eq!(session.world.shire_taken(j).map(|taken| taken.tag), Some(tag));
+    }
+
+    /// How often lords come for the player's land in a long war (a measurement: `cargo test long_war -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "a measurement"]
+    fn a_long_war_over_land() {
+        let game = |seed: u64, guards: usize| {
+            let mut world = World::new(seed, 0, 0);
+            assert!(world.cheat(3, 0, 0) && world.cheat(2, 0, 40));
+            let campaign = Campaign::new(seed, &mut world, &format!("seed-{seed}"), "player");
+            let mut session = Session::new(world, None);
+            session.campaign = Some(campaign);
+            session.show_land();
+            for held in session.world.shires_held().to_vec() {
+                session.world.calm_shire(held.shire.into(), guards);
+            }
+            session.notes.clear();
+            let mut told: Vec<(u64, String)> = Vec::new();
+            for day in 0..32 {
+                if day == 8 {
+                    let tags: Vec<i32> = session.rivals().iter().map(|rival| rival.tag).collect();
+                    tags.into_iter().for_each(|tag| session.world.declare_war(tag));
+                }
+                for _ in 0..game_core::DAY {
+                    session.world.cheat(3, 0, 0);
+                    session.step();
+                }
+                told.extend(session.notes.drain(..).map(|note| (note.2 / game_core::DAY + 1, note.0)));
+            }
+            let count = |what: &str| told.iter().filter(|(_, text)| text.contains(what)).count();
+            let held = |world: &World| world.shires_held().len();
+            let theirs: Vec<_> = session.rivals().iter().map(|rival| (rival.name, held(&rival.world), rival.world.army().iter().sum::<u32>())).collect();
+            let days: Vec<u64> = told.iter().filter(|(_, text)| text.contains("men to take")).map(|(day, _)| *day).collect();
+            format!(
+                "seed {seed}, {guards} guards: {} on the way (days {days:?}), {} held off, {} lost; {} of 6 left; lords {theirs:?}\n{}",
+                count("men to take"), count("stand firm"), count("driven your soldiers"), held(&session.world),
+                told.iter().filter(|(_, text)| text.contains("men to take")).take(4).map(|(day, text)| format!("   {day}: {text}\n")).collect::<String>()
+            )
+        };
+        let games = [(1337, 4), (7, 0), (99, 2)].map(|(seed, guards)| std::thread::spawn(move || game(seed, guards)));
+        for game in games {
+            println!("{}", game.join().unwrap());
+        }
     }
 
     #[test]

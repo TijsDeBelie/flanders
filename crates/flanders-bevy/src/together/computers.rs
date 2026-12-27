@@ -257,6 +257,11 @@ impl Lord {
         // (it never asks for a raid: its armies march like those of a player, see `counsel`)
         self.ai.observe(1_000_000);
         let asked = self.ai.step(&mut self.world);
+        for (army, land) in crate::campaign::land_requests(&asked) {
+            if let Some(held) = self.world.shire_taken(land).filter(|held| self.may_fight(held.tag)) {
+                self.campaign.storm(&self.world, army, land, held.tag);
+            }
+        }
         for units in crate::campaign::raid_requests(&asked) {
             self.ai.refused(&mut self.world, &units);
         }
@@ -283,9 +288,17 @@ impl Lord {
         enemy.or_else(|| there.get(turn % there.len().max(1)).copied())
     }
 
+    /// Whether its soldiers may take land from this village now.
+    fn may_fight(&self, tag: i32) -> bool {
+        let rivals = &self.campaign.rivals;
+        rivals.iter().position(|rival| rival.tag == tag && !rival.is_away()).is_some_and(|i| self.campaign.standing(&self.world, i).may_fight())
+    }
+
     /// War and peace.
     fn counsel(&mut self) {
         self.call_home();
+        let enemies = self.campaign.rivals.iter().map(|rival| rival.tag).filter(|&tag| self.may_fight(tag)).collect();
+        self.ai.hear_of_war(enemies);
         let Some(index) = self.focus() else { return };
         let rival = &self.campaign.rivals[index];
         let (tag, (x, z)) = (rival.tag, rival.origin());
@@ -341,7 +354,7 @@ impl Lord {
             .det_flat()
             .chunks_exact(17)
             .zip(self.world.det_ally_flat())
-            .filter(|(army, ally)| *ally == 0 && army[8] == 0.0 && (army[1] - x).hypot(army[2] - z) > far)
+            .filter(|(army, ally)| *ally == 0 && army[8] == 0.0 && !self.campaign.attacks_land(army[0] as u32) && (army[1] - x).hypot(army[2] - z) > far)
             .map(|(army, _)| army[0] as u32)
             .collect();
         for army in halted {

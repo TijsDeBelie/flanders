@@ -4,6 +4,7 @@
 
 use bevy::{
     prelude::*,
+    text::{Underline, UnderlineColor},
     ui::{FocusPolicy, Val2},
 };
 
@@ -11,6 +12,7 @@ use super::{Action, ConstructionMenu, CoversWorld, INK, PAPER, PAPER_EDGE, PAPER
 use crate::{
     afloat::Turned,
     audio::{Sfx, Sound},
+    dutch::Verbatim,
     news::{Entry, News, Tone},
     session::Session,
     terms::{Said, said},
@@ -92,7 +94,7 @@ pub(super) struct BellPlugin;
 
 impl Plugin for BellPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Bell>().add_systems(Update, (press, offer, ring, sheet).chain());
+        app.init_resource::<Bell>().add_systems(Update, (press, offer, ring, sheet, lead).chain());
     }
 }
 
@@ -357,6 +359,37 @@ fn offer(
     }
 }
 
+/// A line that is about a territory: a click on it shows that land.
+#[derive(Component)]
+pub(crate) struct Leads(pub(crate) usize);
+
+impl Leads {
+    /// What a line needs beside its text to lead somewhere.
+    pub(crate) fn to(land: usize) -> impl Bundle {
+        (Leads(land), Interaction::None, FocusPolicy::Pass, CoversWorld, crate::audio::ClickSound, BackgroundColor(Color::NONE))
+    }
+}
+
+/// Flies to the land that a line is about.
+fn lead(
+    mut lines: Query<(&Leads, &Interaction, &mut BackgroundColor), Changed<Interaction>>,
+    session: Option<NonSendMut<Session>>,
+    scene: Res<crate::scene::WorldScene>,
+    camera: Option<Single<&mut crate::camera::Orbit>>,
+) {
+    let (Some(mut session), Some(mut camera)) = (session, camera) else { return };
+    for (leads, interaction, mut ground) in &mut lines {
+        let lit = *interaction != Interaction::None;
+        ground.set_if_neq(BackgroundColor(if lit { Color::srgba_u8(160, 120, 60, 40) } else { Color::NONE }));
+        if *interaction == Interaction::Pressed
+            && session.choose_territory(leads.0)
+            && let Some(at) = session.selected_place().map(|place| place.at)
+        {
+            camera.visit(at - scene.ground().origin(), crate::map_layers::NEIGHBOUR_VIEW, scene.ground());
+        }
+    }
+}
+
 /// Writes tidings down, newest first, under the day they happened on: bad news in red ink, as a
 /// scribe would, and what happened several times in a row only once.
 pub(super) fn write<'a>(
@@ -364,6 +397,7 @@ pub(super) fn write<'a>(
     fonts: &UiFonts,
     entries: impl Iterator<Item = &'a Entry>,
     lines: usize,
+    seed: Option<u64>,
 ) {
     for (day, entry, times) in gathered(entries, lines) {
         if let Some(day) = day {
@@ -374,12 +408,20 @@ pub(super) fn write<'a>(
                 Node { margin: UiRect::top(Val::Px(4.0)), flex_shrink: 0.0, ..default() },
             ));
         }
-        list.spawn((
-            Text::new(crate::news::counted(&entry.text, times)),
-            TextFont::from_font_size(14.0),
-            TextColor(if entry.tone == Tone::Bad { WINE } else { PAPER_INK }),
-            Node { flex_shrink: 0.0, ..default() },
-        ));
+        let ink = if entry.tone == Tone::Bad { WINE } else { PAPER_INK };
+        let (told, look) = (crate::news::counted(&entry.text, times), (TextFont::from_font_size(14.0), TextColor(ink)));
+        let place = Node { flex_shrink: 0.0, ..default() };
+        let Some((land, name)) = seed.and_then(|seed| crate::territories::named_in(seed, &entry.text)) else {
+            list.spawn((Text::new(told), look, place));
+            continue;
+        };
+        // (a sentence can only be translated whole, so that is done before the name is taken out of it)
+        let told = crate::dutch::say(&told);
+        let (before, after) = told.split_once(&name).unwrap_or((&told, ""));
+        list.spawn((Text::new(before), Verbatim, look.clone(), place, Leads::to(land))).with_children(|line| {
+            line.spawn((TextSpan::new(name), Verbatim, look.clone(), Underline, UnderlineColor(ink.with_alpha(0.5))));
+            line.spawn((TextSpan::new(after), Verbatim, look));
+        });
     }
 }
 
@@ -513,9 +555,10 @@ fn sheet(
     session: Option<NonSend<Session>>,
     mut sheet: Query<&mut Node, With<Sheet>>,
     list: Query<Entity, With<Tidings>>,
-    mut written: Local<Option<(u64, usize, usize)>>,
+    mut written: Local<Option<(u64, usize, usize, bool)>>,
 ) {
-    let village = session.is_some_and(|session| session.is_village() && !session.is_replay());
+    let village = session.as_ref().is_some_and(|session| session.is_village() && !session.is_replay());
+    let seed = session.map(|session| session.world().map_seed());
     let open = bell.open && village;
     for mut node in &mut sheet {
         let display = if open { Display::Flex } else { Display::None };
@@ -525,7 +568,7 @@ fn sheet(
         }
     }
     let lines = if bell.questions() > 0 { LINES_UNDER_A_LETTER } else { LINES };
-    let state = (news.revision(), news.chronicle.len(), lines);
+    let state = (news.revision(), news.chronicle.len(), lines, crate::dutch::on());
     if !open || *written == Some(state) {
         return;
     }
@@ -539,7 +582,7 @@ fn sheet(
                     TextColor(SOFT_INK),
                 ));
             }
-            write(list, &fonts, news.chronicle.iter(), lines);
+            write(list, &fonts, news.chronicle.iter(), lines, seed);
         });
     }
 }

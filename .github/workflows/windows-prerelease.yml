@@ -125,7 +125,9 @@ jobs:
 
           From rc.8 on a tester build also updates itself: it downloads a newer version while you play and installs it at the next start. Older builds cannot do that: install this one by hand. `flanders-windows-x86_64.tar.gz` is what those updates download.
 
-          New since rc.11: what you buy for a building shows on it, such as a second chimney, flower boxes or banners. Computer lords come in twenty kinds of city, from a few farms without walls to a castle with two rings of them, and some have thicker walls, better soldiers or full granaries. Each turn they choose what matters most: goods, defence, soldiers or attack. Every five to ten days another one settles in the land, up to eight. Villages in the distance are drawn in a few large pieces, so that many neighbours do not slow the game down.
+          New since rc.14: the land is divided into territories, each with a name, a colour and something it brings in every day. Claim them with an army, build your way into them, or win them in a war, from each other too in a room. Lords come for your land as well. Bring one down and all their land is yours, but its people revolt until you have calmed them. Whoever claims a territory first may find something there, and armies can patrol your border.
+
+          Mended in this build: changing the render scale on Medium could close the game, a market sold goods while it was still being built, and an attack on the land of another player could fail for no reason.
 
           Playing together: everybody in a room starts with a new village on the same land. You can visit each other, trade, make treaties, go to war, help an ally and talk (Enter). One of you opens a room on the start screen and sends the invite; the others join with it while the first is there. Everybody needs this version.
 

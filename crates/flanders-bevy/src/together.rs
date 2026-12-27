@@ -905,6 +905,7 @@ fn rehearse(
     mut together: ResMut<Together>,
     mut prefs: ResMut<crate::settings::Prefs>,
     mut tree: ResMut<crate::construction::growth_tree::GrowthTree>,
+    news: Res<crate::news::News>,
 ) {
     use crate::{campaign::Errand, construction::tutorial::Progress as Guide};
     if what.0.starts_with("key ") || what.0.starts_with("click ") {
@@ -953,6 +954,7 @@ fn rehearse(
             let army = session.conjure_army(number(0).max(1) as u32);
             session.march_on_neighbour(&[army], 0, word == "help")
         }
+        "claim" | "storm" => session.rehearse_land(number(0).max(1) as u32, word == "storm"),
         "recall" => session.part_with_guests(0, true),
         "retreat" => {
             session.retreat_abroad();
@@ -992,7 +994,10 @@ fn rehearse(
             together.close();
             Ok(String::new())
         }
-        "report" => Ok(String::new()),
+        "report" => {
+            let told = news.chronicle.iter().take(number(0) as usize);
+            Ok(told.map(|entry| format!("[{}] {}", entry.day, entry.text)).collect::<Vec<_>>().join(" "))
+        }
         _ => Err("an unknown word".into()),
     };
     let world = session.world();
@@ -1002,8 +1007,10 @@ fn rehearse(
         .map(|n| format!("{} here={:?} {} buildings, {:?}", n.name, n.player, n.buildings, n.standing))
         .collect();
     info!(
-        "REHEARSAL {:?} -> {result:?} | day {} tick {} pace {} | knows {} | stocks {:?} people {} happy {} | gold {} | army {:?} away {:?} field {} | battle {} by {} | at ({}, {}) | {} in the room | {others:?}",
+        "REHEARSAL {:?} -> {result:?} | land {:?} others' {:?} | day {} tick {} pace {} | knows {} | stocks {:?} people {} happy {} | gold {} | army {:?} away {:?} field {} | battle {} by {} | at ({}, {}) | {} in the room | {others:?}",
         what.0,
+        world.shires_held().iter().map(|held| (held.shire, held.men())).collect::<Vec<_>>(),
+        world.shires_taken().iter().map(|taken| (taken.shire, taken.men)).collect::<Vec<_>>(),
         world.tick() / game_core::DAY + 1,
         world.tick(),
         together.pace,

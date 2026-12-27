@@ -19,7 +19,9 @@
       "Every five to ten days another computer lord settles in the land, up to eight. Who comes later has a village already.",
       "The land is divided into some eighty territories, each with a name, a boundary stone and something it brings in every day. You see everybody's land in their own colour on the maps and on the ground. Send an army to claim more, build your way into it, or win it in a war.",
       "Bring a computer lord down and all their land is yours, but its people revolt. With food, gold and soldiers they calm down day by day; without, they drive you out. Between players it is the same in a war, but the land around a hall stays with its village. Armies can also patrol your border, and outlaws keep away from land they pass.",
-      "Something wrong? Report a problem (F12, or in the menu) puts your village, a picture and the log in one file that you can send. Nothing is sent by itself."
+      "Something wrong? Report a problem (F12, or in the menu) puts your village, a picture and the log in one file that you can send. Nothing is sent by itself.",
+      "In a war, lords come for your land too. You hear of it when their army sets out, with how many soldiers it takes to hold the territory.",
+      "Whoever claims a territory first looks round: there may be coins, goods, soldiers or an old map. Calm land counts for your title, and the town hall lists all of it."
     ],
     "changed": [
       "Messages wait behind a bell instead of covering the picture. The goods at the top stand in groups, tell their names when you point at them, and turn red when one runs out.",
@@ -45,7 +47,10 @@
       "Nobody builds on somebody else's land any more. Where two villages meet, the border runs halfway between their halls, and you see the border of your neighbour as well as your own.",
       "On foot the grass has fine blades, and the camera that follows somebody comes closer when a wall or a tree stands in between.",
       "The bell tells you when homes have no dry way to the town hall. The people there stroll near their door.",
-      "Spearmen, archers and the keep cost less, swordsmen and knights a little more."
+      "Spearmen, archers and the keep cost less, swordsmen and knights a little more.",
+      "The page of a territory shows with a few marks and a bar how it goes there, in plain words.",
+      "Click a message about a territory behind the bell, or in the chronicle, and the camera flies there.",
+      "The border of your land is a line of dashes in your colour, as on a map. Before, it looked like a stream."
     ],
     "fixed": [
       "On foot you no longer get stuck: not on trees that were felled long ago, not inside a house or a gate, and not at a neighbour or in the royal city. Along a wall you slide on.",
@@ -61,7 +66,10 @@
       "Farm animals stay where they are when something is built, instead of jumping to another spot.",
       "A castle wall can only be climbed by its stairs, not from the outside.",
       "The game no longer slows down while somebody in the village is ill, or stops for a moment when another lord arrives.",
-      "Gone: white edges on roofs, a step in the river at the edge of the near land, and a castle flag that hung loose in the air."
+      "Gone: white edges on roofs, a step in the river at the edge of the near land, and a castle flag that hung loose in the air.",
+      "Changing the render scale on Medium could close the game. If your graphics card cannot draw a setting, the game now goes back to a safe one and plays on.",
+      "A market that is still being built no longer sells anything, also when another one stands.",
+      "Sending an army against the land of another player could fail for no reason over a slow line. It waits for the other game now."
     ]
   },
   {

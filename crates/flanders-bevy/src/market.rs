@@ -95,6 +95,12 @@ fn price_text(price: i32) -> String {
     }
 }
 
+/// Whether a market is chosen that stands: nobody sells on a building site, also not while another market is open.
+fn at_a_market(session: &Session) -> bool {
+    let chosen = session.selected().filter(|key| key.kind == MARKET).and_then(|_| session.inspect_building());
+    chosen.is_some_and(|(index, _)| session.world().buildings_flat()[index as usize * 10] as u8 == MARKET)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update_market(
     mut commands: Commands,
@@ -128,7 +134,7 @@ pub(super) fn update_market(
     }
     let open = menu.shown
         && menu.pane == ledger::Pane::Selected
-        && session.selected().is_some_and(|key| key.kind == MARKET)
+        && at_a_market(&session)
         && has_market;
     if !open {
         if node.display != Display::None {
@@ -376,6 +382,39 @@ pub(super) fn market_clicks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nobody_sells_on_a_building_site() {
+        let mut world = game_core::World::new(1337, 0, 0);
+        world.enable_build_time();
+        let build = |world: &mut game_core::World| {
+            world.cheat(3, 0, 0);
+            let spots = [(22, 0), (-22, 0), (0, 22), (0, -22), (30, 30), (-30, -30)];
+            assert!(spots.iter().any(|&(x, y)| world.place(MARKET, x, y, 0) >= 0));
+            world.buildings_flat().len() as u32 / 10 - 1
+        };
+        let look = |world: &game_core::World| Session::new(game_core::world_restore(&world.snapshot()).unwrap(), None);
+        let first = build(&mut world);
+        let mut session = look(&world);
+        session.select_first(MARKET).expect("the site can be chosen");
+        assert!(session.selected().is_some_and(|key| key.kind == MARKET) && !at_a_market(&session));
+        assert!(world.market_goods().is_empty() && world.buy(0, 1) == -1);
+        for _ in 0..20 * game_core::DAY {
+            if world.buildings_flat()[first as usize * 10] as u8 == MARKET {
+                break;
+            }
+            world.cheat(3, 0, 0);
+            world.step();
+        }
+        // A second one is being built: it has no stalls yet, and "Visit market" goes to the first.
+        let second = build(&mut world);
+        let mut session = look(&world);
+        assert!(!world.market_goods().is_empty());
+        session.select_index(second);
+        assert!(session.selected().is_some_and(|key| key.kind == MARKET) && !at_a_market(&session));
+        session.select_first(MARKET);
+        assert!(at_a_market(&session) && session.inspect_building().map(|(index, _)| index) == Some(first));
+    }
 
     #[test]
     fn stalls_price_and_limit_as_the_browser() {

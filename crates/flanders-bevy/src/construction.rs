@@ -44,6 +44,8 @@ mod topbar;
 mod selected;
 #[path = "wild_page.rs"]
 mod wild_page;
+#[path = "territory_page.rs"]
+mod territory_page;
 pub(crate) use selected::GarrisonOrder;
 pub(crate) use selected::option_block;
 #[path = "tutorial.rs"]
@@ -599,6 +601,9 @@ impl StartPanel {
             "report",
             "territory",
             "revolt",
+            "war",
+            "free",
+            "land",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -651,6 +656,13 @@ fn open_start_panel(
         if let Some(question) = session.demolition_question() {
             confirm.ask(question);
         }
+        return;
+    }
+    if panel == 64 {
+        // The town hall of a village that holds land, and the tidings about it.
+        session.show_land();
+        session.preview_building(15);
+        bell.open();
         return;
     }
     if panel >= 100 {
@@ -743,7 +755,7 @@ fn open_start_panel(
         }
         return;
     }
-    if matches!(panel, 39 | 60 | 61) {
+    if matches!(panel, 39 | 60..=63) {
         // The first wild place that has been found, or the nearest marker of a territory, chosen as if it were clicked.
         let origin = scene.ground().origin();
         if panel == 60 {
@@ -751,6 +763,9 @@ fn open_start_panel(
         }
         if panel == 61 {
             session.show_a_revolt();
+        }
+        if panel == 62 {
+            session.show_a_war();
         }
         let found = match &session.world().neutrals_flat()[..] {
             _ if panel >= 60 => crate::territories::nearest(session.world()),

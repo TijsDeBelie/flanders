@@ -2855,13 +2855,14 @@ impl Session {
     }
 
     pub(crate) fn select_first(&mut self, kind: u8) -> Option<Vec2> {
-        let key = self
-            .world
-            .buildings_flat()
+        let buildings = self.world.buildings_flat();
+        // (one that stands goes before one that is still being built)
+        let (key, _) = buildings
             .chunks_exact(10)
             .enumerate()
-            .map(|(index, building)| BuildingKey::at_index(&self.world, index, building))
-            .find(|key| key.kind == kind)?;
+            .map(|(index, building)| (BuildingKey::at_index(&self.world, index, building), building[0] as u8 == game_core::SITE))
+            .filter(|(key, _)| key.kind == kind)
+            .min_by_key(|(_, site)| *site)?;
         self.selected = Some(key);
         self.ruin = None;
         self.place = None;
