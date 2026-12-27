@@ -1255,6 +1255,7 @@ Heir: {}\n	Erfgenaam: {0}\n
 Held	In bezit
 Held by {}, whose people live there	Van {0}, wiens mensen er wonen
 Held by {} with {}	Van {0}, met {1}
+Held by {} without soldiers	Van {0}, zonder soldaten
 Help	Hulp
 Help and the glossary (F1)	Hulp en het woordenboek (F1)
 Help them	Hen helpen
@@ -2473,6 +2474,7 @@ The Realm	Het rijk
 The report is saved as {} in {}. Send that file to whoever makes the game: it holds your village, this picture and the game's log. Nothing is sent by itself.	De melding is bewaard als {0} in {1}. Stuur dat bestand naar wie het spel maakt: je dorp, dit beeld en het logboek van het spel zitten erin. Er wordt niets vanzelf verstuurd.
 The revolt grows in {}: the people lack {}. Days left before they drive you out: {}.	De opstand groeit in {0}: de mensen missen {1}. Dagen voor ze je verjagen: {2}.
 The soldiers come home from {}. It stays yours: your people live there.	De soldaten komen naar huis uit {0}. Het blijft van jou: je mensen wonen er.
+The soldiers of {} are driven off, but none of yours stayed in {}: it is nobody's.	De soldaten van {0} zijn verdreven, maar in {1} bleef niemand van jou achter: het is van niemand.
 The soldiers of {} are driven off. {}	De soldaten van {0} zijn verdreven. {1}
 The soldiers of {} hold {}: it takes at least {} men to drive them off.	De soldaten van {0} bezetten {1}: er zijn minstens {2} man nodig om ze te verdrijven.
 The Statute of Labourers is in force	De arbeidswet is van kracht
@@ -3106,6 +3108,7 @@ You already hold this mineshaft	Deze mijnschacht is al van jou
 You are a long way from your town hall. The small map shows the land round your village: click it to look there. Its buttons show the border, the deposits and the whole country.	Je bent ver van je dorpshal. De kleine kaart toont het land rond je dorp: klik erop om daar te kijken. De knoppen tonen de grens, de aders en het hele land.
 You are already married into that house.	Je bent al door een huwelijk met dat huis verbonden.
 You are at war: an army of at least {} men drives the soldiers off, and {} of yours fall.	Jullie zijn in oorlog: een leger van minstens {0} man verdrijft de soldaten, en {1} van de jouwe sneuvelen.
+You are at war, and nobody holds it: an army of at least {} men takes it.	Jullie zijn in oorlog en niemand bewaakt het: een leger van minstens {0} man neemt het in.
 You are at war with {}.	Je bent in oorlog met {0}.
 You are five hundred years early, and rather close to Waterloo.	Je bent vijfhonderd jaar te vroeg, en nogal dicht bij Waterloo.
 You are no longer allied with {}. Your army halts outside the village.	Je hebt geen bondgenootschap meer met {0}. Je leger houdt halt buiten het dorp.
@@ -3226,7 +3229,9 @@ Your service army marches to {}.	Je dienstleger trekt naar {0}.
 Your settlement	Je nederzetting
 Your siege of the royal city has failed. The king is furious: his punitive army marches on you.	Je beleg van de koninklijke stad is mislukt. De koning is woedend: zijn strafleger trekt tegen je op.
 Your soldiers	Je soldaten
+Your soldiers are fighting for {} already.	Je soldaten vechten al om {0}.
 Your soldiers at {} are fighting: they can leave when it is over.	Je soldaten bij {0} zijn aan het vechten: ze kunnen weg als het voorbij is.
+Your soldiers attack those of {} in {}.	Je soldaten vallen die van {0} aan in {1}.
 Your soldiers begin their service with {}.	Je soldaten beginnen hun dienst bij {0}.
 Your soldiers leave {} and come home.	Je soldaten verlaten {0} en komen naar huis.
 Your soldiers stand with the defenders of {}.	Je soldaten staan naast de verdedigers van {0}.
@@ -4027,7 +4032,6 @@ your vassal	je leenman
 {} gold and {} {} a day	{0} goud en {1} {2} per dag
 {} is yours already.	{0} is al van jou.
 {} is somebody's home: it cannot be claimed.	In {0} woont al iemand: het kan niet worden opgeëist.
-{} holds {}, and players do not take land from each other.	{0} bezit {1}, en spelers nemen elkaar geen land af.
 {} holds {}. Only in a war can it be taken.	{0} bezit {1}. Alleen in een oorlog kan het worden veroverd.
 {} is yours: {} soldiers stay to hold it. It brings {}.	{0} is van jou: {1} soldaten blijven er om het te bezetten. Het brengt {2} op.
 {} was in {} before us. The territory is theirs.	{0} was eerder in {1} dan wij. Het gebied is van hen.
@@ -4041,3 +4045,9 @@ your vassal	je leenman
 {} is given up: its people are free again.	{0} is opgegeven: de mensen zijn weer vrij.
 {} meals a day	{0} maaltijden per dag
 {} gold a day	{0} goud per dag
+{} holds {} and is away: nobody can take it meanwhile.	{0} bezit {1} en is weg: intussen kan niemand het afnemen.
+{} is away: nobody can take it meanwhile.	{0} is weg: intussen kan niemand het afnemen.
+{} attacked {}, but your soldiers stand firm.	{0} viel {1} aan, maar je soldaten houden stand.
+{} has driven your soldiers out of {}: the territory is lost.	{0} heeft je soldaten uit {1} verdreven: het gebied is verloren.
+{} cannot be taken from {} now.	{0} kan nu niet van {1} worden afgenomen.
+{} has brought your village down and takes your land: {}. Only the land around your hall is still yours.	{0} heeft je dorp verslagen en neemt je land in: {1}. Alleen het land rond je dorpshal is nog van jou.

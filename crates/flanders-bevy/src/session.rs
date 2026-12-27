@@ -144,6 +144,7 @@ const CROWN_LETTER: u32 = u32::MAX;
 
 mod patrol;
 mod territories;
+pub(crate) use territories::pays;
 
 impl Session {
     pub fn new(mut world: World, save: Option<PathBuf>) -> Self {
@@ -267,6 +268,10 @@ impl Session {
                 notes.push((text, tone, tick, false))
             });
             self.take_conquests();
+            if tick.is_multiple_of(60) {
+                let fallen = crate::ending::has_fallen(&self.world);
+                self.in_room(|room, village, say| room.fall(village, fallen, say));
+            }
         }
         let terrain_changes = self.world.terrain_version().wrapping_sub(previous_terrain);
         if terrain_changes != 0 {

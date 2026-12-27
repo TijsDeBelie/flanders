@@ -19,6 +19,7 @@ use game_core::{World, ai::Ai, borders::Neighbour, spots::village_spots};
 use crate::news::Tone;
 
 mod arrivals;
+pub(crate) mod land;
 mod players;
 mod turns;
 
@@ -198,7 +199,14 @@ impl Rival {
 
 /// Whether this one has marched on a village of late (it remembers that for sixty days).
 fn attacked_by(world: &World, tag: i32) -> bool {
-    world.opinion_flat(tag).chunks_exact(3).any(|feeling| feeling[0] == i32::from(game_core::OP_ATTACKED))
+    grudge(world, tag).is_some()
+}
+
+/// For how many days a village still remembers that this one marched on it.
+fn grudge(world: &World, tag: i32) -> Option<i32> {
+    let feelings = world.opinion_flat(tag);
+    let mut attacks = feelings.chunks_exact(3).filter(|feeling| feeling[0] == i32::from(game_core::OP_ATTACKED));
+    attacks.next().map(|feeling| feeling[2])
 }
 
 /// Whether nothing will come of a computer village any more.
@@ -305,6 +313,13 @@ pub struct Standing {
     pub peace: bool,
     pub alliance: bool,
     pub at_war: bool,
+}
+
+impl Standing {
+    /// At war without a treaty that keeps the soldiers at home: they may take land from each other.
+    pub fn may_fight(&self) -> bool {
+        self.at_war && !self.peace && !self.alliance
+    }
 }
 
 /// One line of the Neighbours panel.
@@ -488,7 +503,9 @@ impl Campaign {
         if player.neighbours() != near {
             player.set_neighbours(near);
         }
-        player.set_shires_taken(self.shires_of_others(None, None));
+        let mut taken = self.shires_of_others(None, None);
+        taken.extend(self.ceded(player.tick()));
+        player.set_shires_taken(taken);
     }
 
     /// The next computer village, which stands in `world`.
@@ -549,8 +566,8 @@ impl Campaign {
             }
             rival.fallen = Some(now);
             let (tag, name) = (rival.tag, rival.name);
-            // Whoever attacked them of late has brought them down. (In a room players take no land from anybody.)
-            if self.room.is_none() && attacked_by(&rival.world, mine) {
+            // Whoever attacked them of late has brought them down.
+            if attacked_by(&rival.world, mine) {
                 let land = rival.world.shires_for_others(tag).iter().map(|taken| usize::from(taken.shire)).collect();
                 self.won.push((name, land));
             }
@@ -1753,7 +1770,7 @@ impl Campaign {
             let angle = (home.1 - z).atan2(home.0 - x);
             let tech = player.military_tech();
             if let Lord::Player(them) = &mut rival.lord {
-                them.attack(&sent, tech);
+                them.attack(&sent, tech, player.tick());
                 say(format!("Your army stands before {}'s village and attacks!", rival.name), Tone::Good);
                 continue;
             }

@@ -269,6 +269,7 @@ impl Lord {
         }
         if now.is_multiple_of(60) {
             self.mourn();
+            self.let_go();
         }
     }
 
@@ -348,9 +349,20 @@ impl Lord {
         }
     }
 
+    /// It has no soldiers to spare for land that it won but that does not want it.
+    fn let_go(&mut self) {
+        let unruly: Vec<usize> =
+            self.world.shires_held().iter().filter(|held| held.unrest > 0).map(|held| held.shire.into()).collect();
+        for j in unruly {
+            self.world.leave_shire(j, false);
+        }
+    }
+
     /// A village that is as good as gone is given up, and after some days the lord begins again.
     fn mourn(&mut self) {
-        if !hopeless(&self.world) {
+        let lost = hopeless(&self.world);
+        self.campaign.fall(&mut self.world, lost, &mut |_, _| {});
+        if !lost {
             self.failing = None;
             return;
         }

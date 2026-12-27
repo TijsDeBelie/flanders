@@ -182,10 +182,13 @@ pub(crate) fn read(block: &[u8]) -> Option<(Vec<Held>, bool)> {
     Some((held.into_iter().map(|(j, garrison, since)| Held::new(j as usize, garrison, since)).collect(), timed))
 }
 
-/// A territory that another village holds: `men` are its garrison, 0 where it lives there itself; `since` is 0 for the one its hall stands in.
+/// A territory that another village holds: `men` are its garrison, `armies` how many of its soldiers in the field stand beside the marker, and
+/// `lived` says that its people hold it by living there. `since` is 0 for the one its hall stands in.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Taken { pub shire: u16, pub tag: i32, pub men: u32, pub since: u64 }
+pub struct Taken { pub shire: u16, pub tag: i32, pub men: u32, pub armies: u32, pub since: u64, pub lived: bool }
 impl Taken {
+    /// How many men it takes to drive off everybody who stands there, and how many of those fall.
+    pub fn storming(&self) -> (u32, u32) { (storming(self.men.saturating_add(self.armies).min(100_000)).0, storming(self.men).1) }
     /// Who keeps a territory that two villages took at the same time: the one whose hall stands there, then the one that was first.
     fn before(&self, other: &Taken) -> bool { (self.since, self.tag) < (other.since, other.tag) }
 }
@@ -210,8 +213,15 @@ impl World {
     pub fn holds_shire(&self, j: usize) -> bool { self.shires_held.iter().any(|h| h.shire as usize == j) || self.home_shire() == Some(j) }
     /// What this village holds, as the others have to respect it.
     pub fn shires_for_others(&self, tag: i32) -> Vec<Taken> {
-        let home = self.home_shire().map(|j| Taken { shire: j as u16, tag, men: 0, since: 0 });
-        home.into_iter().chain(self.shires_held.iter().map(|h| Taken { shire: h.shire, tag, men: h.men(), since: h.since.max(1) })).collect()
+        let map = shires(self.seed);
+        let home = self.home_shire().map(|j| Taken { shire: j as u16, tag, men: 0, armies: 0, since: 0, lived: true });
+        let armies = |j: u16| self.dets.iter().filter(|d| d.ally == 0 && map.beside(d.x, d.y) == Some(j as usize)).fold(0u32, |sum, d| d.units.iter().fold(sum, |sum, n| sum.saturating_add(*n)));
+        home.into_iter().chain(self.shires_held.iter().map(|h| Taken { shire: h.shire, tag, men: h.men(), armies: armies(h.shire), since: h.since.max(1), lived: h.men() == 0 && !h.won })).collect()
+    }
+    /// The territory beside whose marker an army of this village stands, free to claim it.
+    pub fn stands_at(&self, army: u32) -> Option<usize> {
+        let d = self.dets.iter().find(|d| d.id == army && d.ally == 0 && d.state != march::S_FIGHT)?;
+        shires(self.seed).beside(d.x, d.y)
     }
     /// Tells the village what others hold.
     pub fn set_shires_taken(&mut self, list: Vec<Taken>) { self.shires_taken = list; }
@@ -219,14 +229,14 @@ impl World {
     pub fn shire_taken(&self, j: usize) -> Option<Taken> { self.shires_taken.iter().filter(|t| t.shire as usize == j).min_by_key(|t| (t.since, t.tag)).copied() }
     /// What this village, whose tag is `tag`, holds although it is somebody else's: word of their claim came after ours.
     pub fn shires_to_yield(&self, tag: i32) -> Vec<usize> {
-        self.shires_held.iter().map(|h| Taken { shire: h.shire, tag, men: 0, since: h.since.max(1) })
+        self.shires_held.iter().map(|h| Taken { shire: h.shire, tag, men: 0, armies: 0, since: h.since.max(1), lived: false })
             .filter(|ours| self.shires_taken.iter().any(|t| t.shire == ours.shire && t.before(ours))).map(|t| t.shire as usize).collect()
     }
 
-    /// Whether this village may claim a territory: 0 it may, -3 it has it, -8 another holds it with soldiers, -9 it is on another's land.
+    /// Whether this village may claim a territory: 0 it may, -3 it has it, -8 another holds it and can lose it, -9 it is on another's land.
     pub fn shire_refusal(&self, j: usize) -> i32 {
         if self.holds_shire(j) { return -3; }
-        if let Some(t) = self.shire_taken(j) { return if t.men > 0 { -8 } else { -9 }; }
+        if let Some(t) = self.shire_taken(j) { return if t.lived { -9 } else { -8 }; }
         let map = shires(self.seed);
         let Some(s) = map.list.get(j) else { return -2 };
         if self.held_by(s.x, s.y).is_some() { -9 } else { 0 }
@@ -412,7 +422,7 @@ mod tests {
             let mut house = w.buildings[0].clone(); house.kind = HOUSE; house.x = s.x + 9.0 * k as f32; house.y = s.y; w.buildings.push(house);
         }
         assert!(w.shires_to_settle().contains(&at));
-        w.set_shires_taken(vec![Taken { shire: at as u16, tag: 7, men: 3, since: 9 }]);
+        w.set_shires_taken(vec![Taken { shire: at as u16, tag: 7, men: 3, armies: 0, since: 9, lived: false }]);
         assert!(!w.shires_to_settle().contains(&at) && w.shire_refusal(at) == -8);
         w.set_shires_taken(vec![]);
         assert_eq!((w.settle_shire(at), w.settle_shire(at)), (0, -3));
@@ -435,15 +445,29 @@ mod tests {
         let mut w = rich(); let map = shires(w.seed);
         let (j, s) = map.list.iter().enumerate().find(|(_, s)| s.x.hypot(s.y) > TERRITORY_MAX + 60.0).unwrap();
         assert_eq!(w.held_by(s.x, s.y), None);
-        w.set_shires_taken(vec![Taken { shire: j as u16, tag: 7, men: 4, since: 1 }, Taken { shire: w.home_shire().unwrap() as u16, tag: 7, men: 4, since: 1 }]);
+        w.set_shires_taken(vec![Taken { shire: j as u16, tag: 7, men: 4, armies: 0, since: 1, lived: false }, Taken { shire: w.home_shire().unwrap() as u16, tag: 7, men: 4, armies: 0, since: 1, lived: false }]);
         assert_eq!((w.held_by(s.x, s.y), w.can_place(HOUSE, s.x as i32, s.y as i32)), (Some(7), -41));
         assert_eq!(w.held_by(20.0, 0.0), None, "nobody has a say in what is built round the hall");
     }
 
     #[test]
+    fn what_others_hold_can_be_taken_unless_they_live_there() {
+        let mut w = rich(); let (id, j) = army_at_a_marker(&mut w, 10);
+        assert_eq!((w.stands_at(id), w.stands_at(id + 1)), (Some(j), None));
+        w.claim_shire(id, 0); let told = w.shires_for_others(5);
+        assert!(told[0].lived && !told[1].lived, "the hall's own territory is safe");
+        assert_eq!((told[1].men, told[1].armies, told[1].storming()), (4, 6, (22, 2)), "whoever stands beside the marker helps to hold it");
+        w.shires_held[0].garrison = [0; NK]; assert!(w.shires_for_others(5)[1].lived);
+        w.lose_shire(j); w.dets.clear(); w.conquer_shire(j); let told = w.shires_for_others(5);
+        assert!(!told[1].lived && told[1].storming() == (2, 0), "a conquered one without soldiers is anybody's");
+        let mut w = rich(); w.set_shires_taken(told);
+        assert_eq!(w.shire_refusal(j), if w.home_shire() == Some(j) { -3 } else { -8 });
+    }
+
+    #[test]
     fn of_two_who_took_a_territory_the_first_keeps_it() {
         let mut w = rich(); w.tick = 500; let (id, j) = army_at_a_marker(&mut w, 6); w.claim_shire(id, 0);
-        let mut yields = |since: u64, tag: i32| { w.set_shires_taken(vec![Taken { shire: j as u16, tag, men: 4, since }]); !w.shires_to_yield(5).is_empty() };
+        let mut yields = |since: u64, tag: i32| { w.set_shires_taken(vec![Taken { shire: j as u16, tag, men: 4, armies: 0, since, lived: false }]); !w.shires_to_yield(5).is_empty() };
         assert!(yields(0, 9) && yields(499, 9) && yields(500, 4) && !yields(500, 6) && !yields(501, 4));
         let other = w.shires_for_others(5); assert_eq!((other.len(), other[0].since, other[1].since, other[1].men), (2, 0, 500, 4));
     }

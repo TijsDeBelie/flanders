@@ -4,7 +4,7 @@
 //! to the player here too, with its people in revolt.
 
 use bevy::math::Vec2;
-use game_core::shires::{self, GOLD, REVOLT_MOST, Shire, SETTLED, storming};
+use game_core::shires::{self, GOLD, REVOLT_MOST, Shire, SETTLED};
 use serde_json::json;
 
 use super::Session;
@@ -34,11 +34,15 @@ impl Session {
         self.army_units(army).map_or(0, |units| units.iter().sum())
     }
 
-    /// Whether the soldiers who hold a territory for this village may be driven off: in a war, and not in a room.
+    /// Whether the soldiers who hold a territory for this village may be driven off: in a war.
     pub(crate) fn may_take_land_of(&self, tag: i32) -> bool {
         let rival = self.rivals().iter().position(|rival| rival.tag == tag);
-        let campaign = self.campaign.as_ref().filter(|_| self.room().is_none());
-        campaign.zip(rival).is_some_and(|(campaign, index)| campaign.standing(&self.world, index).at_war)
+        self.campaign.as_ref().zip(rival).is_some_and(|(campaign, index)| campaign.standing(&self.world, index).may_fight())
+    }
+
+    /// Whether this is a player who is not in the room now: nobody touches their land meanwhile.
+    pub(crate) fn is_away(&self, tag: i32) -> bool {
+        self.rivals().iter().any(|rival| rival.tag == tag && rival.is_away())
     }
 
     /// Whether this army may claim a territory now.
@@ -52,13 +56,16 @@ impl Session {
             };
         };
         let who = self.name_of_tag(taken.tag);
-        if self.room().is_some() {
-            return Err(format!("{who} holds {name}, and players do not take land from each other."));
+        if self.is_away(taken.tag) {
+            return Err(format!("{who} holds {name} and is away: nobody can take it meanwhile."));
         }
         if !self.may_take_land_of(taken.tag) {
             return Err(format!("{who} holds {name}. Only in a war can it be taken."));
         }
-        let (need, fallen) = storming(taken.men);
+        if self.campaign.as_ref().is_some_and(|campaign| campaign.is_storming(j)) {
+            return Err(format!("Your soldiers are fighting for {name} already."));
+        }
+        let (need, fallen) = taken.storming();
         if self.men_of(army) < need {
             return Err(format!("The soldiers of {who} hold {name}: it takes at least {need} men to drive them off."));
         }
@@ -73,6 +80,13 @@ impl Session {
         };
         let Some(shire) = self.shire(j) else { return };
         let before = self.world.shire_taken(j);
+        // (another player's game says how it ends: see campaign/land.rs)
+        if let Some(theirs) = before.filter(|_| self.room().is_some()) {
+            if self.in_room(|room, village, _| room.storm(village, army, j, theirs.tag)) == Some(true) {
+                self.report(format!("Your soldiers attack those of {} in {}.", self.name_of_tag(theirs.tag), shire.name), Tone::Info);
+            }
+            return;
+        }
         match self.world.claim_shire(army, fallen) {
             0 => {
                 self.record(json!({"op":"shire","kind":1,"idx":army,"x":fallen}));
@@ -111,7 +125,7 @@ impl Session {
             }
             if !names.is_empty() {
                 let names = names.join(", ");
-                self.report(format!("You have brought {lord} down, and the land is yours: {names}. Its people are in revolt: they want food, gold and soldiers every day until they are calm."), Tone::Good);
+                self.report(crate::campaign::land::conquered(lord, &names), Tone::Good);
                 self.revision += 1;
             }
         }
@@ -299,8 +313,11 @@ mod tests {
         session.hear_of_land();
         assert!(session.may_claim(k, army).unwrap_err().contains("Only in a war"));
 
-        // In a war enough soldiers drive them off.
+        // In a war enough soldiers drive them off, but not while there is a treaty.
         session.world.declare_war(tag);
+        assert!(session.world.treaty_set(tag, 1, 30));
+        assert!(session.may_claim(k, army).unwrap_err().contains("Only in a war"));
+        session.world.treaty_end(tag, 1);
         assert_eq!(session.may_claim(k, army), Ok(2));
         assert_eq!(session.world.det_march(army, there.x, there.y, false, 0.0, 0.0), 0);
         for _ in 0..1500 {
@@ -373,6 +390,84 @@ mod tests {
         }
         assert!(!session.world.holds_shire(beaten), "without food, gold and soldiers it is lost");
         assert!(session.notes.iter().any(|note| note.0.contains("have driven your men out")), "{:?}", session.notes);
+    }
+
+    /// What the game of one player tells the other's: that it is there, its village and its letters.
+    fn tell(from: &mut Session, to: &mut Session, names: [&'static str; 2]) {
+        let hello = crate::peers::Hello {
+            name: names[0].into(),
+            life: from.room().unwrap().room().unwrap().life,
+            tick: from.world.tick(),
+            running: true,
+            ..Default::default()
+        };
+        let village = game_core::world_restore(&from.world.snapshot()).unwrap();
+        let letters = from.in_room(|room, _, _| room.letters(true)).unwrap();
+        to.in_room(|room, world, say| {
+            room.greeted(world, names[0], &hello, say);
+            room.village_came(world, names[0], &hello, village, say).unwrap();
+            for (whom, letter) in letters {
+                assert_eq!(whom, names[1]);
+                room.letter_came(world, names[0], letter, say);
+            }
+        });
+    }
+
+    #[test]
+    fn an_army_that_is_sent_to_the_land_of_another_player_takes_it() {
+        const NAMES: [&str; 2] = ["ada", "bob"];
+        let home = (0, 0);
+        let other = crate::peers::seat(&crate::lobby::sites(1337), &[home]).unwrap();
+        let mut both = [home, other].map(|site| {
+            let mut session = Session::new(World::new(1337, site.0, site.1), None);
+            assert!(session.world.cheat(3, 0, 0) && session.world.cheat(2, 0, 40));
+            session
+        });
+        for (session, me) in both.iter_mut().zip(NAMES) {
+            session.enter_room("1337-aa", me);
+        }
+        let [a, b] = &mut both;
+        let play = |a: &mut Session, b: &mut Session, most: u32, done: &dyn Fn(&Session, &Session) -> bool| {
+            (0..most).any(|tick| {
+                a.step();
+                b.step();
+                if tick % 10 == 0 {
+                    tell(a, b, NAMES);
+                    tell(b, a, [NAMES[1], NAMES[0]]);
+                }
+                done(a, b)
+            })
+        };
+        assert!(play(a, b, 40, &|a, b| a.rivals().len() == 1 && b.rivals().len() == 1));
+
+        // Bob claims a territory near Ada's.
+        let (j, at) = nearest_free(&mut a.world);
+        b.world.reveal(at.x, at.y, 60.0);
+        let theirs = b.world.det_form(&[4, 0, 0, 0, 0, 0]);
+        b.select_place(at);
+        b.send_to_selected_place(theirs);
+        assert!(play(a, b, 3000, &|a, b| b.world.holds_shire(j) && a.world.shire_taken(j).is_some()), "{:?}", b.notes);
+        let army = a.world.det_form(&[20, 0, 0, 0, 0, 0]);
+        assert!(a.may_claim(j, army).unwrap_err().contains("Only in a war"));
+
+        // In a war Ada's army takes it from him.
+        let (ada, bob) = (a.my_tag(), b.my_tag());
+        a.world.declare_war(bob);
+        b.world.declare_war(ada);
+        a.select_place(at);
+        a.send_to_selected_place(army);
+        assert!(play(a, b, 2000, &|a, _| a.world.holds_shire(j)), "{:?}", a.notes);
+        assert!(!b.world.holds_shire(j));
+        assert_eq!(a.men_of(army), 20 - 2 - 4);
+        let told = |session: &Session, what: &str| session.notes.iter().any(|note| note.0.contains(what));
+        assert!(told(a, "Your soldiers attack those of bob") && told(a, "The soldiers of bob are driven off"), "{:?}", a.notes);
+        assert!(told(b, "ada has driven your soldiers out of"), "{:?}", b.notes);
+        assert!(!play(a, b, 300, &|a, b| !a.world.holds_shire(j) || b.world.holds_shire(j)), "it stays hers");
+        assert!(territories::place(&a.world, at, 1.0).is_some_and(|place| place.done && place.a == 4));
+
+        // Whoever is away is left alone.
+        a.in_room(|room, world, say| room.left(world, NAMES[1], say));
+        assert!(a.is_away(bob) && !a.is_away(ada));
     }
 
     #[test]

@@ -238,9 +238,11 @@ pub(crate) struct Facts {
     pub name: String,
     pub nature: usize,
     pub good: (usize, i32),
-    /// Who else holds it, and with how many soldiers.
-    pub holder: Option<(String, u32)>,
+    /// Who else holds it, and how.
+    pub holder: Option<(String, shires::Taken)>,
     pub at_war: bool,
+    /// They are a player who is not in the room now.
+    pub away: bool,
     pub built: usize,
     /// It was a fallen lord's, and how its people take it.
     pub won: bool,
@@ -259,7 +261,8 @@ pub(crate) fn facts(session: &Session, place: &Place) -> Option<Facts> {
         nature: usize::from(shire.nature),
         good: (usize::from(good), amount),
         at_war: taken.is_some_and(|taken| session.may_take_land_of(taken.tag)),
-        holder: taken.map(|taken| (session.name_of_tag(taken.tag), taken.men)),
+        away: taken.is_some_and(|taken| session.is_away(taken.tag)),
+        holder: taken.map(|taken| (session.name_of_tag(taken.tag), taken)),
         built: world.built_in_shire(j),
         won: world.shires_held().iter().any(|held| usize::from(held.shire) == j && held.won),
         revolt: world.revolt(j),

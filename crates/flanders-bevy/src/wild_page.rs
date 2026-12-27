@@ -7,7 +7,7 @@ use super::{
     Action, BAD_INK, RESOURCES,
     selected::{act, button_row, cost_row, eyebrow_line, heading, muted, paragraph, stat_row},
 };
-use game_core::shires::{GOLD as PAY, REVOLT_GOLD, REVOLT_MEALS, REVOLT_MOST, Revolt, SETTLED, WATCHMEN, storming};
+use game_core::shires::{GOLD as PAY, REVOLT_GOLD, REVOLT_MEALS, REVOLT_MOST, Revolt, SETTLED, WATCHMEN};
 
 use crate::{
     session::Session,
@@ -190,8 +190,9 @@ fn territory(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Handle<Im
         _ if of.revolt.is_some() => "Yours, but its people are in revolt".into(),
         _ if of.won => "Yours: its people are loyal to you".into(),
         _ if place.done => "Yours: your people live there".into(),
-        Some((who, 0)) => format!("Held by {who}, whose people live there"),
-        Some((who, garrison)) => format!("Held by {who} with {}", men((*garrison).into())),
+        Some((who, how)) if how.lived => format!("Held by {who}, whose people live there"),
+        Some((who, how)) if how.men == 0 => format!("Held by {who} without soldiers"),
+        Some((who, how)) => format!("Held by {who} with {}", men(how.men.into())),
         None => "Nobody's".into(),
     };
     muted(body, &whose);
@@ -222,10 +223,15 @@ fn territory(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Handle<Im
     }
     heading(body, fonts, "Claiming it");
     match &of.holder {
-        Some((_, 0)) => return muted(body, "It cannot be claimed while somebody lives there."),
-        Some((_, garrison)) if of.at_war => {
-            let (need, fallen) = storming(*garrison);
-            paragraph(body, &format!("You are at war: an army of at least {need} men drives the soldiers off, and {fallen} of yours fall."));
+        Some((_, how)) if how.lived => return muted(body, "It cannot be claimed while somebody lives there."),
+        Some((who, _)) if of.away => return muted(body, &format!("{who} is away: nobody can take it meanwhile.")),
+        Some((_, how)) if of.at_war => {
+            let (need, fallen) = how.storming();
+            paragraph(body, &if how.men == 0 {
+                format!("You are at war, and nobody holds it: an army of at least {need} men takes it.")
+            } else {
+                format!("You are at war: an army of at least {need} men drives the soldiers off, and {fallen} of yours fall.")
+            });
         }
         Some(_) => return muted(body, "Only in a war can it be taken from them."),
         None => {
