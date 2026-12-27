@@ -2,7 +2,7 @@
 //! little of it in words as possible; what a mark means is in the note beside the pointer.
 
 use bevy::prelude::*;
-use game_core::shires::{GARRISON, GOLD as PAY, REVOLT_GOLD, REVOLT_MEALS, REVOLT_MOST, Revolt, SETTLED, WATCHMEN};
+use game_core::shires::{GARRISON, GOLD as PAY, REVOLT_GOLD, REVOLT_MEALS, REVOLT_MOST, Revolt, SETTLED, WATCHMEN, shires};
 
 use super::{
     Action, BUILDING_ICONS, HUD_ICONS, PAPER_2, PAPER_EDGE, PAPER_INK, icon_node,
@@ -49,6 +49,61 @@ pub(super) fn page(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Han
     if of.revolt.is_some() || !place.done {
         armies(body, fonts, facts);
     }
+}
+
+/// One of the territories that the village holds, for the list of them.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct Holding {
+    land: usize,
+    name: String,
+    good: (usize, i32),
+    men: u32,
+    revolt: Option<(String, bool)>,
+}
+
+/// The territories that the village holds beside its own, those in revolt first.
+pub(super) fn holdings(world: &game_core::World) -> Vec<Holding> {
+    let map = shires(world.map_seed());
+    let held = world.shires_held().iter().filter_map(|held| {
+        let land = usize::from(held.shire);
+        let shire = map.list.get(land)?;
+        let (good, amount) = shire.good();
+        let revolt = world.revolt(land).map(|revolt| outlook(&revolt));
+        Some(Holding { land, name: shire.name.clone(), good: (good.into(), amount), men: held.men(), revolt })
+    });
+    let mut held: Vec<Holding> = held.collect();
+    held.sort_by_key(|of| of.revolt.is_none());
+    held
+}
+
+/// What the village holds: a line for each territory, which leads to it.
+pub(super) fn list(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Handle<Image>, held: &[Holding]) {
+    let calm = held.iter().filter(|of| of.revolt.is_none()).count() as i32;
+    headline(body, fonts, "Your land", &if calm > 0 { format!("+{} gold every day", calm * PAY) } else { String::new() }, GOOD);
+    if held.is_empty() {
+        return muted(body, "No territories yet. Send an army to a boundary stone to claim one.");
+    }
+    body.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, ..default() }).with_children(|lines| {
+        for of in held {
+            let line = Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(7.0),
+                padding: UiRect::axes(Val::Px(4.0), Val::Px(4.0)),
+                border: UiRect::bottom(Val::Px(1.0)),
+                ..default()
+            };
+            lines.spawn((line, BorderColor::all(PAPER_EDGE), super::bell::Leads::to(of.land))).with_children(|line| {
+                line.spawn(icon_node(icons, BUILDING_ICONS + of.good.0, 20.0));
+                line.spawn((Text::new(of.name.clone()), TextFont::from_font_size(15.0), TextColor(PAPER_INK), Node { flex_grow: 1.0, ..default() }));
+                let (word, ink) = match &of.revolt {
+                    Some((word, well)) => (word.clone(), if *well { GOOD } else { BAD }),
+                    None if of.men > 0 => (format!("{} soldiers", of.men), INK_SOFT),
+                    None => ("Loyal".to_string(), INK_SOFT),
+                };
+                line.spawn((Text::new(word), TextFont::from_font_size(13.5), TextColor(ink)));
+            });
+        }
+    });
 }
 
 /// Whose it is, with their colour as it is on the maps and along the borders.

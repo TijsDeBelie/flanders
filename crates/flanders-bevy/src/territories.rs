@@ -45,6 +45,13 @@ const COLOURS: [Rgb; 10] = [
 /// Colours closer to each other than this look alike.
 const ALIKE: f32 = 80.0;
 
+/// The territory that a text names: the longest name in it.
+pub(crate) fn named_in(seed: u64, text: &str) -> Option<(usize, String)> {
+    let map = shires::shires(seed);
+    let named = map.list.iter().enumerate().filter(|(_, shire)| !shire.name.is_empty() && text.contains(&shire.name));
+    named.max_by_key(|(_, shire)| shire.name.len()).map(|(j, shire)| (j, shire.name.clone()))
+}
+
 pub(crate) struct TerritoriesPlugin;
 
 impl Plugin for TerritoriesPlugin {
@@ -619,6 +626,14 @@ fn markers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_leads_to_the_land_it_names() {
+        for (j, shire) in shires::shires(1337).list.iter().enumerate() {
+            assert_eq!(named_in(1337, &format!("{} is given up.", shire.name)), Some((j, shire.name.clone())));
+        }
+        assert_eq!(named_in(1337, "The caravan of Bob arrives."), None);
+    }
 
     #[test]
     fn nobodys_colour_looks_like_anothers() {

@@ -35,6 +35,7 @@ impl Plugin for RenderScalePlugin {
                 Core3d,
                 upscale
                     .after(Core3dSystems::MainPass)
+                    .before(Core3dSystems::EarlyPostProcess)
                     .before(Core3dSystems::PostProcess),
             );
     }

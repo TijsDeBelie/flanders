@@ -62,6 +62,7 @@ impl Ai {
         // the road
         let mut road = if day < 4 { 0 } else { 14 + 10 * self.aggr as i32 };
         if self.may_raid(w).is_some() { road += 35; }
+        if self.wants_land(w) { road += 20; }
         match grade { Grade::Open => { goods += 8; guard -= 12; } Grade::Watched => {} _ => { guard += 8; men += 5; } }
         match self.aggr { 0 => { goods += 5; road -= 8; } 2 => { men += 5; road += 6; } _ => {} }
         [goods, guard, men, road]
@@ -110,7 +111,7 @@ impl Ai {
             Offence => {
                 if self.may_raid(w).is_some() { list.push((80, Act::Raid)); }
                 list.push((60, Act::Engine));
-                list.push((50, Act::Explore));
+                list.push((if self.wants_land(w) { 85 } else { 50 }, Act::Explore));
             }
         }
         list.sort_by_key(|&(score, _)| std::cmp::Reverse(score));

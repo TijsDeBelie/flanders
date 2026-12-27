@@ -126,9 +126,11 @@
 : too weak	: te zwak
 ; each {} woodsheds on houses save one log per burn	; elke {0} houtschuren aan huizen sparen één blok per stookbeurt
 ; your {} woodshed{} save{}	; je {0} {1?houtschuur|houtschuren} {2?sparen|spaart}
+A bit of everything	Van alles wat
 A Builders' Yard will rebuild ruins and mend damaged buildings on its own while you have the materials.	Een bouwerserf herbouwt ruïnes en herstelt beschadigde gebouwen vanzelf, zolang je de bouwstoffen hebt.
 A castle wall can only be climbed by its stairs, not from the outside.	Een kasteelmuur beklim je alleen langs de trap, niet meer vanaf de buitenkant.
 A Hospital cures the sick; a Chapel holds a service every seventh day.	Een ziekenhuis geneest de zieken; een kapel houdt om de zeven dagen een dienst.
+A market that is still being built no longer sells anything, also when another one stands.	Een markt die nog in aanbouw is, verkoopt niets meer, ook niet als er al een andere staat.
 A neighbour has built there	Daar heeft een buur gebouwd
 A Statute of Labourers: wages are held down and services enforced. The villeins seethe.	Een arbeidswet: de lonen blijven laag en de diensten worden afgedwongen. De horigen zijn razend.
 A bailiff is already on his way there.	Er is al een baljuw daarheen onderweg.
@@ -306,6 +308,7 @@ A {} of {} {} sets out for {}.	Een {0} met {1} {2} vertrekt naar {3}.
 An army needs at least 2 foot soldiers to hold a territory.	Een leger heeft minstens 2 voetsoldaten nodig om een gebied te bezetten.
 An army of at least {} men drives them off.	Een leger van minstens {0} man verjaagt hen.
 An army of {} or more, there or passing on patrol, every two days.	Een leger van {0} of meer, dat er staat of langskomt op patrouille, om de twee dagen.
+An old map was hidden in {}. You know the land around it now.	In {0} lag een oude kaart verborgen. Je kent nu het land eromheen.
 ARMY {} · HERE	LEGER {0} · HIER
 ARMY {} · {} AWAY	LEGER {0} · {1} VER
 Abandon (the garrison comes home)	Verlaten (de bezetting komt naar huis)
@@ -483,6 +486,7 @@ Bell turret	Klokkentorentje
 Benches	Banken
 Better buildings need planks. Build a Sawmill: it saws wood into planks.	Betere gebouwen hebben planken nodig. Bouw een Zagerij: die zaagt hout tot planken.
 Better feed and shoeing: every horse in the village is 30% faster: caravans, envoys, treaty riders, heralds, wedding carriages and knights.	Beter voer en beslag: elk paard in het dorp is 30% sneller: karavanen, gezanten, verdragsruiters, herauten, bruidskoetsen en ridders.
+Beyond the fence	Voorbij de omheining
 Beyond your borders	Buiten je grenzen
 Big raid	Grote plundertocht
 Blacksmith	Smederij
@@ -576,7 +580,10 @@ By road	Over de weg
 Call the soldiers home	Roep de soldaten naar huis
 Calm	Rustig
 Calm in {}	Rustig over {0}
+Calm the people of a fallen lord.	Breng de mensen van een gevallen heer tot rust.
+Changing the render scale on Medium could close the game. If your graphics card cannot draw a setting, the game now goes back to a safe one and plays on.	De resolutie van het beeld veranderen op Gemiddeld kon het spel afsluiten. Kan je grafische kaart een instelling niet tekenen, dan gaat het spel nu terug naar een veilige en speelt het verder.
 Claim it	Opeisen
+Click a message about a territory behind the bell, or in the chronicle, and the camera flies there.	Klik achter de bel of in de kroniek op een bericht over een gebied, en de camera vliegt erheen.
 Click to travel · Right-click a settlement or a territory for its page	Klik om erheen te gaan · Klik met rechts op een nederzetting of gebied voor meer
 COLD for {} days!	Al {0} dagen KOU!
 CONDITION · {} / {} HP	STAAT · {0} / {1} HP
@@ -945,6 +952,7 @@ Export	Maken
 Export a backup	Een reservekopie maken
 Extinguish all fires	Alle branden blussen
 Fields	Velden
+Flanders had to stop because the graphics card could not go on. Your village is saved.	Flanders moest stoppen omdat de grafische kaart niet verder kon. Je dorp is opgeslagen.
 food and gold	voedsel en goud
 food and soldiers	voedsel en soldaten
 Food for the people, from your stores every day.	Eten voor de mensen, elke dag uit je voorraad.
@@ -1285,6 +1293,9 @@ His favour	Zijn gunst
 His protection, for your service	Zijn bescherming, voor jouw dienst
 Hoard	Schat
 Hoarding	Hordijs
+Hold a territory beside your own.	Bezit een gebied naast dat van je dorp.
+Hold fields, woods, hills and waterside at one time.	Bezit velden, bossen, heuvels en waterkant tegelijk.
+Hold five territories at one time.	Bezit vijf gebieden tegelijk.
 Hold (H)	Standhouden (H)
 Hold (L)	Standhouden (L)
 Hold companies or flank	Compagnieën laten standhouden, of omtrekken
@@ -1338,6 +1349,7 @@ Import	Inlezen
 Import a backup	Een reservekopie inlezen
 Import history	Geschiedenis inlezen
 Importing and checking the backup…	De reservekopie wordt ingelezen en gecontroleerd…
+In a war, lords come for your land too. You hear of it when their army sets out, with how many soldiers it takes to hold the territory.	In een oorlog hebben heren het ook op jouw land gemunt. Je hoort het zodra hun leger vertrekt, met hoeveel soldaten er nodig zijn om het gebied te houden.
 In force	Van kracht
 In revolt	In opstand
 In store now · {} grain · {} wood. Set a reserve to zero to turn off its limit.	Nu in voorraad · {0} graan · {1} hout. Zet een reserve op nul om geen grens te hebben.
@@ -1510,6 +1522,7 @@ Lowered for an army	Neergelaten voor een leger
 Lowered for the army	Neergelaten voor het leger
 Lowering the drawbridge for the army	De ophaalbrug gaat neer voor het leger
 Lowers the 3D resolution during slower frames and restores it when performance recovers.	Verlaagt de resolutie als het beeld traag wordt en herstelt ze als het weer vlot gaat.
+Loyal	Trouw
 Lumber Yard	Houthandel
 Lush grass	Mals gras
 Lych gate	Kerkhofpoort
@@ -1697,6 +1710,7 @@ No route to the other army.	Geen weg naar het andere leger.
 No route to the royal city.	Geen weg naar de koninklijke stad.
 No soldiers in the field.	Geen soldaten te velde.
 No such word.	Dat woord is er niet.
+No territories yet. Send an army to a boundary stone to claim one.	Nog geen gebieden. Stuur een leger naar een grenssteen om er een te veroveren.
 No tribute remains to dispatch	Er is geen schatting meer te sturen
 No upgrades were possible. Check the supplies and whether a battle is active.	Er kon niets verbeterd worden. Kijk naar de voorraden en of er een gevecht bezig is.
 No usable deposit nearby. Check the deposit or build beside another vein.	Geen bruikbare ader in de buurt. Bekijk de ader of bouw naast een andere.
@@ -2051,7 +2065,7 @@ Release notes	Nieuw in dit spel
 Relic shrine	Reliekschrijn
 Remove {} from every road	{0} van elke weg weghalen
 Render scale	Resolutie van het beeld
-Renown {}{}. Renown comes from your people, your hall, camps and lairs cleared, mineshafts held and years survived. Bandits raid a titled village harder.	Faam {0}{1}. Faam komt van je mensen, je dorpshal, opgeruimde kampen en holen, bezette mijnschachten en overleefde jaren. Bandieten plunderen een dorp met een titel harder.
+Renown {}{}. Renown comes from your people, your hall, camps and lairs cleared, mineshafts and territories held, and years survived. Bandits raid a titled village harder.	Faam {0}{1}. Faam komt van je mensen, je dorpshal, opgeruimde kampen en holen, bezette mijnschachten en gebieden, en overleefde jaren. Bandieten plunderen een dorp met een titel harder.
 Renowned	Befaamd
 Repair	Herstellen
 Repair unavailable	Herstellen niet mogelijk
@@ -2473,7 +2487,9 @@ The Crown's punitive army ({} men) reaches you in {} day(s). Pay {} grain, {} ir
 The Crown's punitive army, {} men, marches on {}	Het strafleger van de Kroon, {0} man, trekt op tegen {1}
 The Crown's tribute	De schatting van de Kroon
 The game no longer slows down while somebody in the village is ill, or stops for a moment when another lord arrives.	Het spel wordt niet meer trager als iemand in het dorp ziek is, en hapert niet meer als er een heer bij komt.
+The graphics card could not draw with these settings. Safe ones are set now.	De grafische kaart kon met deze instellingen niet tekenen. Er gelden nu veilige instellingen.
 The land is divided into some eighty territories, each with a name, a boundary stone and something it brings in every day. You see everybody's land in their own colour on the maps and on the ground. Send an army to claim more, build your way into it, or win it in a war.	Het land is verdeeld in zo'n tachtig gebieden, elk met een naam, een grenssteen en iets dat het elke dag opbrengt. Je ziet ieders land in een eigen kleur op de kaarten en op de grond. Stuur een leger om er meer op te eisen, bouw ernaartoe, of verover het in een oorlog.
+The page of a territory shows with a few marks and a bar how it goes there, in plain words.	De pagina van een gebied toont met een paar tekens en een balk hoe het er gaat, in gewone woorden.
 The people of {} are calm and loyal to you now. It brings {}.	De mensen van {0} zijn bedaard en trouw aan jou. Het brengt {1} op.
 The people of {} have driven your men out: the territory is lost.	De mensen van {0} hebben je mannen verjaagd: het gebied is verloren.
 The Plague Doctor spreads sickness from here. Entering starts a battle: kill the doctor to end it.	De Pestdokter verspreidt hiervandaan ziekte. Ga je er binnen, dan begint een gevecht: dood de dokter om er een eind aan te maken.
@@ -2983,6 +2999,8 @@ Visit market	Naar de markt
 Visited: the monks have helped you	Bezocht: de monniken hebben je geholpen
 Walks round your land until it gets another order. Outlaws leave land alone where 8 soldiers or more pass, and people in revolt see them	Loopt rond je land tot het een ander bevel krijgt. Vogelvrijen laten land met rust waar 8 soldaten of meer langskomen, en opstandige mensen zien ze
 Waterside	Waterkant
+Whoever claims a territory first looks round: there may be coins, goods, soldiers or an old map. Calm land counts for your title, and the town hall lists all of it.	Wie een gebied als eerste verovert, kijkt er rond: misschien liggen er munten of goederen, zijn er soldaten of is er een oude kaart. Rustig land telt mee voor je titel, en het stadhuis toont alles op een rij.
+Wide lands	Weids land
 WILD PLACE	WILDE PLEK
 WILD PLACE · {}	WILDE PLEK · {0}
 Wait for the backup operation to finish.	Wacht tot de reservekopie klaar is.
@@ -3080,6 +3098,7 @@ Withdraw invitation	Uitnodiging intrekken
 Withdraw offer	Aanbod intrekken
 Without a defiance in force it is felony: your honour falls by 25.	Zonder uitdaging van kracht is het felonie: je eer zakt met 25.
 Without defiance: 25 honour lost, and others think less of you	Zonder uitdaging: 25 eer kwijt, en anderen denken slechter over je
+Won hearts	Gewonnen harten
 Wood	Hout
 Wood and stone	Hout en steen
 Wood and stone, more for a larger patch	Hout en steen, meer voor een groter stuk
@@ -3210,10 +3229,13 @@ Your herald reached {} with your defiance: your treaties and marriage with them 
 Your herald reached {}: war is declared.	Je heraut bereikte {0}: de oorlog is verklaard.
 Your herald sets out for {}.	Je heraut vertrekt naar {0}.
 Your honour	Jouw eer
+Your land	Jouw land
 Your last siege: {} ({} assault(s) in all).	Je laatste beleg: {0} ({1} bestorming(en) in totaal).
 Your lord	Je leenheer
 Your lord calls for peace with a fellow vassal.	Je leenheer vraagt vrede met een andere leenman.
 Your lord summons {} soldiers for {} days.	Je leenheer roept {0} soldaten op voor {1} dagen.
+Your men dug up a chest beside the stone of {}: {} gold.	Je mannen groeven naast de steen van {0} een kist op: {1} goud.
+Your men found a forgotten store in {}: {} {}.	Je mannen vonden in {0} een vergeten voorraad: {1} {2}.
 Your model village is ready with {} buildings.	Je modeldorp staat klaar met {0} gebouwen.
 Your name	Je naam
 Your offer of an alliance reached {}.	Je aanbod van een bondgenootschap bereikte {0}.
@@ -4054,3 +4076,7 @@ your vassal	je leenman
 +{}	+{0}
 {} meals	{0} maaltijden
 {} gold	{0} goud
+{} sends {} men to take {}. You have {} soldiers there; it takes {}.	{0} stuurt {1} man om {2} te veroveren. Je hebt daar {3} soldaten; er zijn er {4} nodig.
+{} sends {} men to take {}. Your {} soldiers there can hold it.	{0} stuurt {1} man om {2} te veroveren. Je {3} soldaten daar kunnen standhouden.
+{} old soldiers in {} take up their spears again, for you.	{0} oude soldaten in {1} nemen hun speer weer op, voor jou.
++{} gold every day	+{0} goud per dag

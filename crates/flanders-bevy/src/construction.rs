@@ -603,6 +603,7 @@ impl StartPanel {
             "revolt",
             "war",
             "free",
+            "land",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -655,6 +656,13 @@ fn open_start_panel(
         if let Some(question) = session.demolition_question() {
             confirm.ask(question);
         }
+        return;
+    }
+    if panel == 64 {
+        // The town hall of a village that holds land, and the tidings about it.
+        session.show_land();
+        session.preview_building(15);
+        bell.open();
         return;
     }
     if panel >= 100 {

@@ -102,6 +102,7 @@ mod physics_ragdoll;
 mod projectiles;
 mod raid_alert;
 mod reach;
+mod refused_picture;
 mod rain;
 mod mist;
 mod map_art;
@@ -1015,7 +1016,7 @@ fn run() -> Result<(), String> {
     });
     // The game itself: with a title screen all of it waits for a village.
     app.add_plugins(simclock::SimClockPlugin)
-        .add_plugins(render_scale::RenderScalePlugin)
+        .add_plugins((render_scale::RenderScalePlugin, refused_picture::RefusedPicturePlugin))
         .add_plugins(landmarks::LandmarkPlugin)
         .add_plugins((
             ultra_render::UltraRenderPlugin,
@@ -1114,7 +1115,7 @@ fn run() -> Result<(), String> {
     }
     let result = app.run();
     if result.is_error() {
-        return Err("the native viewer exited with an error".into());
+        return Err(dutch::say("Flanders had to stop because the graphics card could not go on. Your village is saved.").into_owned());
     }
     if let Some(village) = opening::returns_to_title() {
         // The village was saved as the app closed.

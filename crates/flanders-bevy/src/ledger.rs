@@ -1070,10 +1070,11 @@ pub(super) fn update_panes(
         }
     }
     let Some(news) = news else { return };
-    if menu.pane != Pane::Village || seen.1 == Some(news.revision()) {
+    let state = news.revision() * 2 + u64::from(crate::dutch::on());
+    if menu.pane != Pane::Village || seen.1 == Some(state) {
         return;
     }
-    seen.1 = Some(news.revision());
+    seen.1 = Some(state);
     let Ok(list) = chronicle.single() else { return };
     commands.entity(list).despawn_children().with_children(|list| {
         if news.chronicle.is_empty() {
@@ -1083,7 +1084,7 @@ pub(super) fn update_panes(
                 TextColor(PAPER_INK),
             ));
         }
-        super::bell::write(list, &fonts, news.chronicle.iter(), 40);
+        super::bell::write(list, &fonts, news.chronicle.iter(), 40, Some(world.map_seed()));
     });
 }
 

@@ -226,6 +226,7 @@ impl Campaign {
             graves: Vec::new(),
             pace: Default::default(),
             won: Vec::new(),
+            seen_coming: Vec::new(),
         }
     }
 
