@@ -71,7 +71,8 @@ pub struct Happenings {
     last: u64,
 }
 
-pub fn is_happening(kind: u8) -> bool { (CH_STRANGERS..=CH_TOURNEY).contains(&kind) }
+/// (Those of the Church come after these: faith.rs.)
+pub fn is_happening(kind: u8) -> bool { (CH_STRANGERS..=faith::CH_PARDONER).contains(&kind) }
 
 impl Happenings {
     pub(crate) fn valid(&self, tick: u64) -> bool {
@@ -101,7 +102,7 @@ impl World {
     pub(crate) fn tourney_renown(&self) -> u32 { TOURNEY_RENOWN * self.happenings.held.min(TOURNEYS_COUNT) }
 
     /// Lifts the spirits (or lowers them) on top of what still lasts, within bounds.
-    fn cheer(&mut self, by: i32, days: u64) {
+    pub(crate) fn cheer(&mut self, by: i32, days: u64) {
         let now = if self.tick < self.mood_until { self.mood } else { 0 };
         self.mood = (now + by).clamp(-8, 12);
         self.mood_until = if now == 0 { 0 } else { self.mood_until }.max(self.tick + days * DAY);
@@ -121,6 +122,7 @@ impl World {
             CH_WATER => pop > 25,
             CH_FEAST => pop > 12 && self.season() == 2 && self.food() > 5 * pop as i32,
             CH_TOURNEY => self.tourney_refusal() == 0,
+            k if faith::is_faith_choice(k) => self.faith_event_could(k),
             _ => false,
         }
     }
@@ -130,8 +132,8 @@ impl World {
         if self.choice.is_some() || day < FROM_DAY || self.battle.is_some() || self.raid_warning_ticks > 0 { return; }
         if self.happenings.next == 0 { self.happenings.next = day + self.rng.range(3) as u64; }
         if day < self.happenings.next { return; }
-        let kinds: Vec<u8> = (CH_STRANGERS..=CH_TOURNEY).filter(|&k| {
-            let seen = self.happenings.seen[(k - CH_STRANGERS) as usize];
+        let kinds: Vec<u8> = (CH_STRANGERS..=faith::CH_PARDONER).filter(|&k| {
+            let seen = *self.seen_last(k);
             (seen == 0 || day + 1 >= seen + AGAIN) && self.could_happen(k)
         }).collect();
         if kinds.is_empty() { return; }
@@ -144,12 +146,15 @@ impl World {
             CH_FEAST => (self.population as i32 * 2).clamp(40, 300),
             _ => 0,
         };
-        self.happenings.seen[(kind - CH_STRANGERS) as usize] = day + 1;
+        *self.seen_last(kind) = day + 1;
         self.happenings.next = day + EVERY + self.rng.range(SPREAD) as u64;
         self.offer(kind);
     }
 
-    pub(crate) fn happening_options(kind: u8) -> u32 { match kind { CH_RELIC | CH_MASON | CH_FEAST | CH_TOURNEY => 2, _ => 3 } }
+    /// The day after this one last came.
+    fn seen_last(&mut self, kind: u8) -> &mut u64 { if faith::is_faith_choice(kind) { &mut self.faith.seen[(kind - faith::CH_PILGRIMS) as usize] } else { &mut self.happenings.seen[(kind - CH_STRANGERS) as usize] } }
+
+    pub(crate) fn happening_options(kind: u8) -> u32 { match kind { k if faith::is_faith_choice(k) => Self::faith_event_options(k), CH_RELIC | CH_MASON | CH_FEAST | CH_TOURNEY => 2, _ => 3 } }
     pub(crate) fn happening_cost(&self, kind: u8, opt: u8) -> Vec<i32> {
         let cost: &[(u8, i32)] = match (kind, opt) {
             (CH_STRANGERS, 0) => &[(GR, 45)],
@@ -165,7 +170,7 @@ impl World {
             (CH_WATER, 1) => &[(W, 40)],
             (CH_FEAST, 0) => return vec![GR as i32, self.happenings.about],
             (CH_TOURNEY, 0) => &TOURNEY_COST,
-            _ => &[],
+            _ => Self::faith_event_cost(kind, opt),
         };
         cost.iter().flat_map(|&(r, n)| [r as i32, n]).collect()
     }
@@ -194,12 +199,13 @@ impl World {
             (CH_WATER, 2) => self.sick = (self.sick + about as u32).min(self.population),
             (CH_FEAST, 0) => self.cheer(9, 8),
             (CH_TOURNEY, 0) => self.open_lists(),
+            _ if faith::is_faith_choice(kind) => self.faith_event_answer(kind, opt),
             _ => {}
         }
         self.happenings.about = 0;
     }
     /// Something is given to the village outside its daily work.
-    fn earn(&mut self, r: u8, n: i32) { let cap = self.storage_cap(); self.stock[r as usize] = Self::add_capped(self.stock[r as usize], n, cap); }
+    pub(crate) fn earn(&mut self, r: u8, n: i32) { let cap = self.storage_cap(); self.stock[r as usize] = Self::add_capped(self.stock[r as usize], n, cap); }
 
     /// Whether the lord may hold a tournament: 0 he may, -1 one is being held, -3 no stable, -4 a fight is on or coming, -5 too few knights at home, -20 too soon after the last.
     pub fn tourney_refusal(&self) -> i32 {
@@ -290,7 +296,7 @@ mod tests {
 
     #[test]
     fn every_answer_can_be_given_and_the_last_is_free() {
-        for kind in CH_STRANGERS..=CH_TOURNEY {
+        for kind in CH_STRANGERS..=faith::CH_PARDONER {
             for opt in 0..World::happening_options(kind) as u8 {
                 let mut w = village(); asked(&mut w, kind, 5);
                 assert_eq!(w.choose(opt), 0, "{kind} {opt}");
