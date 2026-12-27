@@ -175,6 +175,12 @@ enum Order {
         idx: Option<i32>,
         x: Option<i32>,
     },
+    /// The Great Harbour (game-core's `sea_act`): `idx` is the ship or her kind, `x` the voyage or how much.
+    Sea {
+        kind: u8,
+        idx: i32,
+        x: i32,
+    },
     Realm {
         kind: Option<u8>,
         idx: Option<i32>,
@@ -554,6 +560,9 @@ impl Order {
             }
             Self::Church { kind, idx, x } => {
                 world.faith_act(kind, idx.unwrap_or_default(), x.unwrap_or_default());
+            }
+            Self::Sea { kind, idx, x } => {
+                world.sea_act(kind, idx, x);
             }
             Self::Fief { kind, idx } => {
                 world.fief_act(kind, idx);
@@ -1050,6 +1059,7 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
         },
         Order::Bishop { kind } => *kind <= 6,
         Order::Church { kind, idx, .. } => (1..=6).contains(kind) && idx.is_none_or(|idx| (0..10_000).contains(&idx)),
+        Order::Sea { kind, idx, x } => (1..=6).contains(kind) && (0..1_000_000).contains(idx) && *x >= 0,
         Order::Fief { idx, kind } => index(*idx) && (1..=3).contains(kind),
         Order::Choose { kind } => matches!(kind, Some(0..=4)),
         Order::Battleorder {

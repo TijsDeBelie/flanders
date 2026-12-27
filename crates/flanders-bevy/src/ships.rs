@@ -8,6 +8,7 @@ use bevy::{gltf::Gltf, light::NotShadowCaster, prelude::*};
 
 use crate::{
     atmosphere::SceneMotion,
+    session::Session,
     camera::{Orbit, sample_benchmark},
     figure::{Crowd, Draw, FillCrowd, Look, Pose, hat, tool},
     scene::{ModelLibrary, PendingModels, WorldScene},
@@ -15,6 +16,7 @@ use crate::{
 };
 
 mod hulls;
+mod port;
 mod sea;
 
 use hulls::Kind;
@@ -32,27 +34,32 @@ impl Plugin for ShipPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (launch_ships, sail_ships, row).chain().before(sample_benchmark),
+            (launch_ships, sail_ships, lie_still, come_and_go, dress, row).chain().before(sample_benchmark),
         )
         .add_systems(Update, man_the_deck.in_set(FillCrowd).after(sail_ships));
     }
 }
 
 #[derive(Resource)]
-pub(crate) struct PendingShips(JoinHandle<(Vec<Voyage>, Option<Yard>)>);
+pub(crate) struct PendingShips(JoinHandle<Launch>);
+
+type Launch = (Vec<Voyage>, Vec<port::Berth>, Vec<port::Mooring>, Option<Yard>);
 
 /// The ships of the sea as they come from the yard: from near by and from afar, and what they are made of.
 pub(crate) struct Yard {
-    ships: Vec<(Kind, [hulls::Ship; 2])>,
+    /// For each kind: under sail from near by and from afar, and the same with the sails furled.
+    ships: Vec<(Kind, [hulls::Ship; 4])>,
     oar: Mesh,
+    boat: Mesh,
+    stocks: Mesh,
     planks: Image,
     sails: Image,
 }
 
 impl Yard {
     fn build() -> Option<Self> {
-        let ships = hulls::KINDS.into_iter().map(|kind| Some((kind, [hulls::build(kind, true)?, hulls::build(kind, false)?]))).collect::<Option<_>>()?;
-        Some(Self { ships, oar: hulls::oar()?, planks: hulls::planks(), sails: hulls::sails() })
+        let ships = hulls::KINDS.into_iter().map(|kind| Some((kind, [hulls::build(kind, true, false)?, hulls::build(kind, false, false)?, hulls::build(kind, true, true)?, hulls::build(kind, false, true)?]))).collect::<Option<_>>()?;
+        Some(Self { ships, oar: hulls::oar()?, boat: hulls::boat()?, stocks: hulls::stocks()?, planks: hulls::planks(), sails: hulls::sails() })
     }
 }
 
@@ -86,7 +93,7 @@ impl PendingShips {
             }
             let mut fleet = routes(&water, SIDE);
             fleet.extend(sea::fleet(seed));
-            (fleet, yard.join().ok().flatten())
+            (fleet, port::berths(seed), port::moorings(seed), yard.join().ok().flatten())
         }))
     }
 }
@@ -95,7 +102,18 @@ impl PendingShips {
 pub(crate) struct Circuit {
     points: Vec<Vec2>,
     legs: Vec<f32>,
+    call: Option<Call>,
 }
+
+/// Where on its round a ship lies still for a while, and for how long: both as a way at its usual speed.
+#[derive(Debug, Clone, Copy)]
+struct Call {
+    at: f32,
+    wait: f32,
+}
+
+/// Over this way a ship slows down before it lies still, and gets under way after.
+const EASE: f32 = 70.0;
 
 impl Circuit {
     pub(crate) fn new(mut points: Vec<Vec2>) -> Option<Self> {
@@ -104,15 +122,41 @@ impl Circuit {
         for pair in points.windows(2) {
             legs.push(legs.last().unwrap() + pair[0].distance(pair[1]));
         }
-        (legs.last().copied()? > 0.001).then_some(Self { points, legs })
+        (legs.last().copied()? > 0.001).then_some(Self { points, legs, call: None })
     }
 
     pub(crate) fn length(&self) -> f32 {
         self.legs.last().copied().unwrap_or_default()
     }
 
-    fn pose(&self, distance: f32) -> (Vec2, Vec2) {
-        self.sample(distance.rem_euclid(self.length()))
+    /// The whole round, with the time in port as if it had sailed on.
+    fn round(&self) -> f32 {
+        self.length() + self.call.map_or(0.0, |call| call.wait + 2.0 * EASE)
+    }
+
+    /// How far along its line a ship is that has been under way for `gone`, and whether it lies in port.
+    fn along(&self, gone: f32) -> (f32, bool) {
+        let gone = gone.rem_euclid(self.round());
+        let Some(call) = self.call else { return (gone, false) };
+        let slow = call.at - EASE;
+        let leaves = call.at + EASE + call.wait;
+        if gone < slow {
+            (gone, false)
+        } else if gone < call.at + EASE {
+            let left = 1.0 - (gone - slow) / (2.0 * EASE);
+            (call.at - EASE * left * left, left < 0.45)
+        } else if gone < leaves {
+            (call.at, true)
+        } else if gone < leaves + 2.0 * EASE {
+            let part = (gone - leaves) / (2.0 * EASE);
+            (call.at + EASE * part * part, part < 0.3)
+        } else {
+            (gone - call.wait - 2.0 * EASE, false)
+        }
+    }
+
+    fn pose(&self, gone: f32) -> (Vec2, Vec2) {
+        self.sample(self.along(gone).0)
     }
 
     pub(crate) fn sample(&self, distance: f32) -> (Vec2, Vec2) {
@@ -143,13 +187,20 @@ struct SailingShip {
     voyage: Voyage,
     heading: f32,
     last_time: f32,
+    /// In port its sails are furled.
+    in_port: bool,
 }
 
-/// One of the two forms of a ship of the sea: that for near by, or that for afar.
+/// One of the forms of a ship of the sea: for near by or for afar, under sail or with the sails furled.
 #[derive(Component)]
 struct Form {
     near: bool,
+    furled: bool,
 }
+
+/// Something of the harbour that does not move: the ship on the stocks.
+#[derive(Component)]
+struct Ashore;
 
 /// An oar, which side it goes to, and the place in the row (they do not all dip at once).
 #[derive(Component)]
@@ -184,7 +235,7 @@ fn launch_ships(
         let Some(pending) = world.remove_resource::<PendingShips>() else {
             return;
         };
-        let Ok((voyages, yard)) = pending.0.join() else {
+        let Ok((voyages, berths, moorings, yard)) = pending.0.join() else {
             warn!("Could not find routes for the ships");
             return;
         };
@@ -204,27 +255,69 @@ fn launch_ships(
                     voyage,
                     heading: 0.0,
                     last_time: -1.0,
+                    in_port: false,
                 },
             )).id();
             match (kind, &shapes) {
                 (None, _) => {
                     world.entity_mut(ship).insert(WorldAssetRoot(template.clone()));
                 }
-                (Some(kind), Some(shapes)) => shapes.fit_out(world, ship, kind),
+                (Some(kind), Some(shapes)) => shapes.fit_out(world, ship, kind, true),
                 (Some(_), None) => {
                     world.despawn(ship);
                 }
             }
         }
+        let Some(shapes) = shapes else { return };
+        for berth in berths {
+            let at = berth.at - origin;
+            let place = Transform::from_xyz(at.x, tide(0.0), at.y).with_rotation(Quat::from_rotation_y(berth.heading - std::f32::consts::FRAC_PI_2));
+            match berth.what {
+                port::What::Ship(kind) => {
+                    let ship = world.spawn((place, Visibility::default(), berth)).id();
+                    shapes.fit_out(world, ship, kind, false);
+                }
+                port::What::Boat => {
+                    world.spawn((place, Visibility::default(), berth, Mesh3d(shapes.boat.clone()), MeshMaterial3d(shapes.wood.clone())));
+                }
+                port::What::Stocks => {
+                    // (the slip goes up, away from the water, and she stands on blocks)
+                    let place = Transform { translation: Vec3::new(at.x, port::STOCKS.1, at.y), rotation: place.rotation * Quat::from_rotation_z(port::STOCKS.2), ..place };
+                    world.spawn((place, Visibility::default(), Ashore, Mesh3d(shapes.stocks.clone()), MeshMaterial3d(shapes.wood.clone())));
+                }
+            }
+        }
+        world.insert_resource(Harbour { moorings, shapes: Arc::new(shapes) });
     });
+}
+
+/// The places of ships that come and go, and what a ship is made of.
+#[derive(Resource)]
+struct Harbour {
+    moorings: Vec<port::Mooring>,
+    shapes: Arc<Shapes>,
+}
+
+/// A ship of the village, or the foreign one, in the harbour: which it is, its place, and whether it is on its way in or out (and since when).
+#[derive(Component, Debug)]
+struct Guest {
+    id: u32,
+    place: usize,
+    kind: Kind,
+    moves: Option<(bool, f32)>,
+    heading: Option<f32>,
+    /// When the voyage began that it comes home from.
+    from: Option<u64>,
 }
 
 type Parts = (Handle<Mesh>, Handle<Mesh>);
 
 /// What every ship of the sea is put together from.
 struct Shapes {
-    ships: Vec<(Kind, [Parts; 2])>,
+    ships: Vec<(Kind, [Parts; 4])>,
     oar: Handle<Mesh>,
+    boat: Handle<Mesh>,
+    stocks: Handle<Mesh>,
     wood: Handle<StandardMaterial>,
     cloth: Handle<StandardMaterial>,
 }
@@ -248,16 +341,21 @@ impl Shapes {
         let (wood, cloth) = (materials.add(material(planks, 0.82)), materials.add(canvas));
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let ships = yard.ships.into_iter().map(|(kind, forms)| (kind, forms.map(|ship| (meshes.add(ship.wood), meshes.add(ship.cloth))))).collect();
-        Self { ships, oar: meshes.add(yard.oar), wood, cloth }
+        Self { ships, oar: meshes.add(yard.oar), boat: meshes.add(yard.boat), stocks: meshes.add(yard.stocks), wood, cloth }
     }
 
-    fn fit_out(&self, world: &mut World, ship: Entity, kind: Kind) {
+    /// `sails`: whether it ever leaves the quay.
+    fn fit_out(&self, world: &mut World, ship: Entity, kind: Kind, sails: bool) {
         let Some((_, forms)) = self.ships.iter().find(|(of, _)| *of == kind) else { return };
-        for (near, (wood, cloth)) in [true, false].into_iter().zip(forms) {
-            let form = world.spawn((Form { near }, Transform::default(), Visibility::Hidden, ChildOf(ship))).id();
+        for (k, (wood, cloth)) in forms.iter().enumerate() {
+            let (near, furled) = (k % 2 == 0, k >= 2);
+            if !furled && !sails {
+                continue;
+            }
+            let form = world.spawn((Form { near, furled }, Transform::default(), Visibility::Hidden, ChildOf(ship))).id();
             world.spawn((Mesh3d(wood.clone()), MeshMaterial3d(self.wood.clone()), ChildOf(form)));
             world.spawn((Mesh3d(cloth.clone()), MeshMaterial3d(self.cloth.clone()), ChildOf(form)));
-            if near && kind == Kind::Galley {
+            if near && !furled && kind == Kind::Galley {
                 for (place, (at, side)) in hulls::oars().enumerate() {
                     let row = (place / 2) as f32 * 0.05;
                     world.spawn((Oar(side, row), Mesh3d(self.oar.clone()), MeshMaterial3d(self.wood.clone()), NotShadowCaster, stroke(at, side, 0.0), ChildOf(form)));
@@ -294,7 +392,6 @@ fn sail_ships(
     scene: Res<WorldScene>,
     camera: Option<Single<&GlobalTransform, With<Orbit>>>,
     mut ships: Query<(Entity, &mut SailingShip, &mut Transform, &mut Visibility)>,
-    mut forms: Query<(&Form, &ChildOf, &mut Visibility), Without<SailingShip>>,
     children: Query<&Children>,
     mut parts: Query<(&Name, &mut Transform), (Without<SailingShip>, Without<Mesh3d>)>,
 ) {
@@ -302,10 +399,6 @@ fn sail_ships(
     let origin = scene.ground().origin();
     let level = tide(time);
     let eye = camera.map(|camera| camera.translation().xz());
-    for (form, ship, mut visibility) in &mut forms {
-        let near = eye.is_some_and(|eye| ships.get(ship.parent()).is_ok_and(|(_, _, at, _)| at.translation.xz().distance(eye) < NEAR));
-        visibility.set_if_neq(if form.near == near { Visibility::Inherited } else { Visibility::Hidden });
-    }
     for (entity, mut ship, mut transform, mut visibility) in &mut ships {
         let elapsed = if ship.last_time < 0.0 {
             0.0
@@ -317,6 +410,7 @@ fn sail_ships(
             .voyage
             .route
             .pose(ship.voyage.offset + time * ship.voyage.speed);
+        ship.in_port = ship.voyage.route.along(ship.voyage.offset + time * ship.voyage.speed).1;
         let hidden = eye.is_some_and(|eye| eye.distance(point - origin) > SIGHT);
         visibility.set_if_neq(if hidden { Visibility::Hidden } else { Visibility::Inherited });
         if hidden {
@@ -358,6 +452,181 @@ fn sail_ships(
                 }
             }
         }
+    }
+}
+
+/// What lies at the quays and at anchor only goes up and down with the water.
+fn lie_still(
+    clock: Res<SceneMotion>,
+    camera: Option<Single<&GlobalTransform, With<Orbit>>>,
+    mut ships: Query<(&port::Berth, &mut Transform, &mut Visibility), Without<Ashore>>,
+    mut ashore: Query<(&Transform, &mut Visibility), With<Ashore>>,
+) {
+    let time = clock.elapsed_seconds();
+    let level = tide(time);
+    let eye = camera.map(|camera| camera.translation().xz());
+    let seen = |at: Vec3, sight: f32| eye.is_none_or(|eye| eye.distance(at.xz()) < sight);
+    for (berth, mut place, mut visibility) in &mut ships {
+        let sight = if matches!(berth.what, port::What::Boat) { NEAR } else { SIGHT };
+        let shown = seen(place.translation, sight);
+        visibility.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
+        if !shown {
+            continue;
+        }
+        let (sway, phase) = (berth.sway(), berth.phase);
+        place.translation.y = level + (time * 1.1 + phase).sin() * 0.05;
+        place.rotation = Quat::from_rotation_y(berth.heading - std::f32::consts::FRAC_PI_2)
+            * Quat::from_euler(EulerRot::XYZ, (time * 0.8 + phase).sin() * 0.012 * sway, 0.0, (time * 0.6 + phase).sin() * 0.008 * sway);
+    }
+    for (place, mut visibility) in &mut ashore {
+        visibility.set_if_neq(if seen(place.translation, SIGHT * 0.7) { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+/// The number of the first foreign ship; the village's own go by the numbers of their names.
+const FOREIGN_SHIPS: u32 = 1 << 20;
+/// How fast ships come in and leave.
+const PACE: f32 = 8.0;
+
+/// Which ships of the village lie in the harbour or come home, and which foreign one is there; with when the voyage of
+/// one at sea began and in how many ticks she is home.
+fn guests(session: &Session) -> Vec<(u32, Kind, Option<(u64, u64)>)> {
+    let world = session.world();
+    let own = world.sea().ships.iter().enumerate().filter(|(i, _)| world.sea_comes_home(*i)).filter_map(|(_, ship)| {
+        let away = ship.voyage.map(|voyage| (voyage.from, voyage.until.saturating_sub(world.tick())));
+        Some((u32::from(ship.name), Kind::of(ship.kind)?, away))
+    });
+    let foreign = world.visitor().and_then(|visitor| Some((FOREIGN_SHIPS + visitor.no as u32, Kind::of(visitor.kind)?, None)));
+    own.chain(foreign).collect()
+}
+
+/// The village's own ships and the foreign one: they lie in the harbour, sail out when they are sent, and are back at
+/// their place when their voyage is over.
+fn come_and_go(
+    mut commands: Commands,
+    (clock, ticks): (Res<SceneMotion>, Res<Time<Fixed>>),
+    scene: Res<WorldScene>,
+    session: Option<NonSend<Session>>,
+    harbour: Option<Res<Harbour>>,
+    camera: Option<Single<&GlobalTransform, With<Orbit>>>,
+    mut ships: Query<(Entity, &mut Guest, &mut Transform, &mut Visibility)>,
+    passing: Query<&SailingShip>,
+    (mut known, mut look_again): (Local<Option<Vec<u32>>>, Local<f32>),
+) {
+    let (Some(session), Some(harbour)) = (session, harbour) else { return };
+    let time = clock.elapsed_seconds();
+    let origin = scene.ground().origin();
+    let level = tide(time);
+    let eye = camera.map(|camera| camera.translation().xz());
+    let present = guests(&session);
+    // (nobody sets out while there would be another ship in the way: every other second is soon enough to look)
+    let looks = time >= *look_again || time + 2.0 < *look_again;
+    if looks {
+        *look_again = time + 2.0;
+    }
+    let under_way: Vec<(usize, Kind, bool, f32)> = ships.iter().filter_map(|(_, guest, ..)| guest.moves.map(|(inward, since)| (guest.place, guest.kind, inward, since))).collect();
+    let clear = |place: usize, kind: Kind, inward: bool| {
+        looks
+            && port::clear(&harbour.moorings[place], kind, inward, PACE, |t| {
+                let passing = passing.iter().map(|ship| &ship.voyage).filter_map(|voyage| {
+                    let (at, way) = voyage.route.pose(voyage.offset + (time + t) * voyage.speed);
+                    Some((voyage.kind?, at, way))
+                });
+                let others = under_way.iter().filter(|(other, ..)| *other != place).filter_map(|&(other, kind, inward, since)| {
+                    let (at, way) = harbour.moorings[other].pose(inward, (time + t - since).max(0.0) * PACE)?;
+                    Some((kind, at, way))
+                });
+                passing.chain(others).collect()
+            })
+    };
+    // (one at a time: whoever sets out now is not among those under way yet)
+    let mut sets_out = false;
+    let mut taken = [false; port::FOREIGN + 1];
+    let mut here = Vec::new();
+    for (entity, mut guest, mut transform, mut visibility) in &mut ships {
+        let mooring = &harbour.moorings[guest.place];
+        let stays = present.iter().any(|(id, _, away)| *id == guest.id && away.is_none_or(|(from, _)| guest.from == Some(from)));
+        if guest.moves.is_none() && !stays && !sets_out && clear(guest.place, guest.kind, false) {
+            sets_out = true;
+            guest.moves = Some((false, time));
+        }
+        let under_way = guest.moves.map(|(inward, since)| (inward, mooring.pose(inward, (time - since).max(0.0) * PACE)));
+        let (at, way) = match under_way {
+            Some((false, None)) => {
+                commands.entity(entity).despawn();
+                continue;
+            }
+            Some((_, Some(pose))) => pose,
+            _ => {
+                guest.moves = None;
+                mooring.place()
+            }
+        };
+        taken[guest.place] = true;
+        here.push(guest.id);
+        let wanted = way.x.atan2(way.y);
+        let turn = guest.heading.map_or(0.0, |heading| (wanted - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI);
+        let heading = guest.heading.map_or(wanted, |heading| heading + turn * 0.06);
+        guest.heading = Some(heading);
+        let at = at - origin;
+        let seen = eye.is_none_or(|eye| eye.distance(at) < SIGHT);
+        visibility.set_if_neq(if seen { Visibility::Inherited } else { Visibility::Hidden });
+        let (sway, phase) = (guest.kind.sway() * if guest.moves.is_some() { 1.0 } else { 0.4 }, guest.place as f32 * 2.3);
+        transform.translation = Vec3::new(at.x, level + (time * 1.1 + phase).sin() * 0.06, at.y);
+        transform.rotation = Quat::from_euler(
+            EulerRot::XYZ,
+            (time * 0.9 + phase).sin() * 0.025 * sway,
+            heading - std::f32::consts::FRAC_PI_2,
+            (time * 1.3 + phase).sin() * 0.035 * sway,
+        );
+    }
+    // (who was away comes in from the sea; who is new, or was there when the game was opened, lies there at once)
+    let own: Vec<u32> = session.world().sea().ships.iter().map(|ship| u32::from(ship.name)).collect();
+    for (id, kind, away) in present {
+        let foreign = id >= FOREIGN_SHIPS;
+        let place = if foreign { (!taken[port::FOREIGN]).then_some(port::FOREIGN) } else { (0..port::FOREIGN).find(|&place| !taken[place]) };
+        let Some(place) = place.filter(|_| !here.contains(&id)) else { continue };
+        let sails = harbour.moorings[place].way_in() / PACE;
+        let left = away.map(|(_, left)| left as f32 * ticks.timestep().as_secs_f32());
+        if left.is_some_and(|left| left > sails) {
+            continue;
+        }
+        taken[place] = true;
+        let moves = match (&*known, left) {
+            (None, left) => left.map(|left| (true, time - (sails - left))),
+            (Some(known), left) if left.is_some() || foreign || known.contains(&id) => {
+                if sets_out || !clear(place, kind, true) {
+                    continue;
+                }
+                sets_out = true;
+                Some((true, time))
+            }
+            _ => None,
+        };
+        let guest = Guest { id, place, kind, moves, heading: None, from: away.map(|(from, _)| from) };
+        let shapes = harbour.shapes.clone();
+        commands.queue(move |world: &mut World| {
+            let ship = world.spawn((guest, Transform::default(), Visibility::Hidden)).id();
+            shapes.fit_out(world, ship, kind, true);
+        });
+    }
+    if known.as_ref() != Some(&own) {
+        *known = Some(own);
+    }
+}
+
+/// Shows the form of each ship that fits how far it is, and whether it is under sail.
+fn dress(
+    camera: Option<Single<&GlobalTransform, With<Orbit>>>,
+    ships: Query<(&Transform, Option<&SailingShip>, Option<&Guest>)>,
+    mut forms: Query<(&Form, &ChildOf, &mut Visibility)>,
+) {
+    let eye = camera.map(|camera| camera.translation().xz());
+    for (form, ship, mut visibility) in &mut forms {
+        let Ok((at, sailing, guest)) = ships.get(ship.parent()) else { continue };
+        let near = eye.is_some_and(|eye| at.translation.xz().distance(eye) < NEAR);
+        let furled = sailing.is_none_or(|ship| ship.in_port) && guest.is_none_or(|guest| guest.moves.is_none());
+        visibility.set_if_neq(if form.near == near && form.furled == furled { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
 
@@ -420,6 +689,8 @@ fn man_the_deck(
     clock: Res<SceneMotion>,
     orbit: Option<Single<&Orbit>>,
     ships: Query<(&Transform, &SailingShip)>,
+    berths: Query<(&Transform, &port::Berth)>,
+    guests: Query<(&Transform, &Guest)>,
     mut crowd: ResMut<Crowd>,
 ) {
     // As far as other people are drawn (`crowdView` of main.ts).
@@ -433,6 +704,20 @@ fn man_the_deck(
                 Some(kind) => crowd.people.extend(hands(kind, at, clock.elapsed_seconds())),
                 None => crowd.people.extend(crew(at, clock.elapsed_seconds())),
             }
+        }
+    }
+    for (at, berth) in &berths {
+        if let port::What::Ship(kind) = berth.what
+            && at.translation.xz().distance(centre) < near
+        {
+            // (nobody rows in the harbour)
+            crowd.people.extend(hands(kind, at, clock.elapsed_seconds()).filter(|hand| hand.pose != Pose::Sit));
+        }
+    }
+    for (at, guest) in &guests {
+        if at.translation.xz().distance(centre) < near {
+            let rows = guest.moves.is_some();
+            crowd.people.extend(hands(guest.kind, at, clock.elapsed_seconds()).filter(|hand| rows || hand.pose != Pose::Sit));
         }
     }
 }

@@ -837,6 +837,7 @@ impl Ai {
         self.answer_crown(w);
         answer_happening(w);
         self.serve_church(w);
+        self.trade_at_sea(w);
         // the manor (manor.rs): a computer lord grants commutation after a plague and meets a revolt's demands (it never raises dues above custom)
         match w.choice_flat().first().map(|&k| k as u8) { Some(CH_COMMUTATION) | Some(CH_REVOLT) => { w.choose(0); } _ => {} }
         let left = w.realm.title as usize - w.realm.charters.len();
@@ -911,6 +912,31 @@ impl Ai {
         let threatened = w.raid_warning_ticks > 0 || w.battle_active();
         for (power, wanted) in [(P_HEALING, w.sick * 8 > w.population), (P_ZEAL, threatened), (P_WARD, w.struck_by() != 0 && w.faith().faith > 160), (P_HARVEST, food_stock(w) < w.population as i64 * 3 || w.faith().faith > 300)] {
             if wanted && w.power_refusal(power) == 0 { w.faith_act(5, power as i32, 0); }
+        }
+    }
+
+    /// Trade over sea (voyages.rs): with a full store the lord has a cog built or two, sends out what he has too much of, brings home what he is short of, and keeps his ships sound.
+    pub(crate) fn trade_at_sea(&mut self, w: &mut World) {
+        use crate::voyages::{HULLS, N_PORTS, PORTS, Plan, RANKS, S_COG};
+        if !w.sea().begun { return; }
+        let cap = w.storage_cap();
+        let spare = |w: &World, cost: &[(u8, i32)]| cost.iter().all(|&(r, n)| w.stock[r as usize] >= n * 3 / 2 + 60 + w.population as i32);
+        if w.sea().ships.len() < RANKS[w.sea().rank()].ships.min(2) && w.ship_refusal(S_COG) == 0 && spare(w, HULLS[S_COG as usize].cost) { w.sea_act(1, S_COG as i32, 0); }
+        for i in 0..w.sea().ships.len() {
+            let ship = w.sea().ships[i]; if ship.voyage.is_some() { continue; }
+            if ship.hull < 60 && spare(w, &w.refit_cost(i)) { w.sea_act(3, i as i32, 0); }
+            if w.sea().ships[i].hull < 40 { continue; }
+            // (only what fills more than half of the stores)
+            let mut best: Option<(i32, Plan)> = None;
+            for port in 0..N_PORTS as u8 { for (out, _) in PORTS[port as usize].wants {
+                let quarters = ((w.stock[out as usize] - cap / 2) * 4 / HULLS[ship.kind as usize].hold).min(4); if quarters < 2 { continue; }
+                let back = PORTS[port as usize].sells.iter().map(|s| s.0).find(|&r| w.stock[r as usize] < cap / 8).unwrap_or(GD);
+                let plan = Plan { port, out, back, quarters: quarters as u8, insured: true };
+                let Ok(q) = w.quote(i, plan) else { continue };
+                let gain = (q.coins + q.back * w.port_price(port, back, false).unwrap_or(0) / 100 - q.pay) * DAY as i32 / q.ticks as i32;
+                if best.is_none_or(|b| gain > b.0) { best = Some((gain, plan)); }
+            } }
+            if let Some((_, plan)) = best { w.sea_act(2, i as i32, plan.pack()); }
         }
     }
 

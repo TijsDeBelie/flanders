@@ -25,6 +25,16 @@
     "meaning": "Extra work a lord calls in summer or autumn. It improves harvest output and can raise grievances."
   },
   {
+    "term": "Caravel",
+    "aliases": "ship trade harbour",
+    "meaning": "A light, fast ship from Portugal that can also sail close to the wind."
+  },
+  {
+    "term": "Carrack",
+    "aliases": "ship trade harbour",
+    "meaning": "The largest ship of its time, with three masts and castles fore and aft."
+  },
+  {
     "term": "Castle-guard",
     "aliases": "garrison guest",
     "meaning": "Military service guarding a lord’s castle. A guest army under castle-guard terms musters near a standing tower when one is available."
@@ -33,6 +43,11 @@
     "term": "Charter",
     "aliases": "piety market title town",
     "meaning": "A privilege granted by a ruler. A higher title lets you grant more charters. A market charter lets your village shelter runaways as free tenants."
+  },
+  {
+    "term": "Cog",
+    "aliases": "ship trade harbour",
+    "meaning": "A broad ship with one mast that carries much for little money. Most of the trade of the northern seas went in cogs."
   },
   {
     "term": "Commutation",
@@ -110,6 +125,11 @@
     "meaning": "A villager who pays rent and is free to leave. A villein can become a free tenant through manumission."
   },
   {
+    "term": "Galley",
+    "aliases": "ship pirates harbour",
+    "meaning": "A long ship with sails and rowers, from Venice. With so many men on board it fears no pirates."
+  },
+  {
     "term": "Grievances",
     "aliases": "custom anger revolt dues",
     "meaning": "Resentment that builds when a lord demands more than local custom allows. High grievances can lead to flight or revolt."
@@ -120,6 +140,11 @@
     "meaning": "Another village’s soldiers stationed with you. They eat from your stores and can help defend you. Their owner still controls their service."
   },
   {
+    "term": "Guild",
+    "aliases": "harbour rank trade",
+    "meaning": "The merchants of the Great Harbour together. Your rank among them says how many ships you may have and how far they may go."
+  },
+  {
     "term": "Heaven and hell",
     "aliases": "scale damned blessed grace sin",
     "meaning": "A scale for how you rule. Alms, large rations and kept promises bring you nearer to heaven. Wrath, high taxes and long hours bring you nearer to hell."
@@ -128,6 +153,11 @@
     "term": "Heriot",
     "aliases": "death due best beast manor",
     "meaning": "What the lord takes when a villein dies: by old custom the best animal, in Flanders a coin."
+  },
+  {
+    "term": "Herring buss",
+    "aliases": "ship fish harbour",
+    "meaning": "A fishing ship that salts its herring on board, so it can stay at sea for weeks."
   },
   {
     "term": "Homage",

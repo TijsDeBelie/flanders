@@ -75,6 +75,10 @@ struct Facts {
     wrath: u32,
     /// The part of the scale between hell (-2) and heaven (2).
     grace: i32,
+    /// Voyages over sea, hunts for pirates that were won, and the rank in the guild of the harbour.
+    voyages: u32,
+    hunts: u32,
+    guild: u32,
 }
 
 impl Facts {
@@ -124,6 +128,9 @@ impl Facts {
             kept: world.faith().kept,
             wrath: world.faith().called,
             grace: game_core::faith::stage(world.faith().scale) as i32 - 2,
+            voyages: world.sea().sailed,
+            hunts: world.sea().hunts,
+            guild: world.sea().rank() as u32,
             kinds,
         }
     }
@@ -155,7 +162,7 @@ const fn feat(
     Feat { id, title, text, icon, need, have }
 }
 
-const FEATS: [Feat; 39] = [
+const FEATS: [Feat; 43] = [
     feat("first-house", "Hearth and home", "Build a house for your people.", 0, 1, |f| f.n(0)),
     feat("people-20", "Twenty souls", "Have 20 villagers.", 16, 20, |f| f.people),
     feat("people-50", "A market town", "Have 50 villagers.", 28, 50, |f| f.people),
@@ -198,6 +205,10 @@ const FEATS: [Feat; 39] = [
     feat("blessed", "Nearer to heaven", "Rule so well that your village is blessed.", 72, 1, |f| u32::from(f.grace == 2)),
     feat("damned", "The road to hell", "Rule so badly that your village is damned.", 71, 1, |f| u32::from(f.grace == -2)),
     feat("wrath", "Out of a clear sky", "Call down wrath on another village.", 22, 1, |f| f.wrath),
+    feat("voyage-1", "Ship ahoy", "Send a ship over sea.", 35, 1, |f| f.voyages),
+    feat("voyage-25", "Salt in the hair", "Have your ships make 25 voyages.", 35, 25, |f| f.voyages),
+    feat("pirates", "Pirate hunter", "Beat the pirates three times with a galley.", 35, 3, |f| f.hunts),
+    feat("guild", "Alderman", "Reach the highest rank in the guild of the harbour.", 35, 3, |f| f.guild),
     feat("crown", "The crown is yours", "Take the royal city and wear the crown.", 14, 1, |f| u32::from(f.king)),
     feat("secret-1", "Curious", "Find something that no guide tells you about.", 36, 1, |f| f.secrets),
     feat("secret-4", "Nosy", "Find four of the village's secrets.", 29, 4, |f| f.secrets),

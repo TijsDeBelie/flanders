@@ -60,6 +60,7 @@ mod garrison;
 mod gpu_effects;
 mod graphics;
 mod grass;
+mod great_harbour;
 mod hall_label;
 mod idle;
 mod ground_material;
@@ -73,6 +74,7 @@ mod lands_people;
 mod lobby;
 mod map_layers;
 mod march_file;
+mod masonry;
 mod menu;
 mod minimap;
 mod mirror;
@@ -1054,7 +1056,7 @@ fn run() -> Result<(), String> {
     // The game itself: with a title screen all of it waits for a village.
     app.add_plugins(simclock::SimClockPlugin)
         .add_plugins((render_scale::RenderScalePlugin, refused_picture::RefusedPicturePlugin))
-        .add_plugins((landmarks::LandmarkPlugin, cathedral::CathedralPlugin))
+        .add_plugins((landmarks::LandmarkPlugin, cathedral::CathedralPlugin, great_harbour::GreatHarbourPlugin))
         .add_plugins((
             ultra_render::UltraRenderPlugin,
             picture_format::PictureFormatPlugin,
@@ -1151,13 +1153,13 @@ fn run() -> Result<(), String> {
     if let Some(present) = present {
         opening::hold(&mut app, &present);
     }
-    let result = app.run();
-    if result.is_error() {
+    let end = app.run();
+    if let Some(words) = refused_picture::last_words(&end) {
         if let Some(village) = refused_picture::left_off() {
             // (saved as the app closed)
             return save_library::spawn_again(&village);
         }
-        return Err(dutch::say("Flanders had to stop because the graphics card could not go on. Your village is saved.").into_owned());
+        return Err(dutch::say(words).into_owned());
     }
     if let Some(village) = opening::returns_to_title() {
         // The village was saved as the app closed.

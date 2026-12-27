@@ -72,6 +72,25 @@ pub(crate) fn left_off() -> Option<PathBuf> {
     GAVE_UP.load(Ordering::Relaxed).then(village).flatten()
 }
 
+/// What to say about how the game ended; nothing when somebody ended it.
+pub(crate) fn last_words(end: &AppExit) -> Option<&'static str> {
+    words(end, GAVE_UP.load(Ordering::Relaxed))
+}
+
+/// How Bevy ends a game when somebody presses Ctrl+C in the terminal it was started from.
+const CTRL_C: u8 = 130;
+
+fn words(end: &AppExit, gave_up: bool) -> Option<&'static str> {
+    match end {
+        AppExit::Success => None,
+        AppExit::Error(_) if gave_up => {
+            Some("Flanders had to stop because the graphics card could not go on. Your village is saved.")
+        }
+        AppExit::Error(code) if code.get() == CTRL_C => None,
+        AppExit::Error(_) => Some("Flanders had to stop because something went wrong. Your village is saved."),
+    }
+}
+
 /// Without a graphics card some of the drawing fails before Bevy hears of it, and ends the game on the spot. Then it
 /// starts again from the last save. False when it does not.
 pub(crate) fn starts_again(panic: &std::panic::PanicHookInfo) -> bool {
@@ -188,6 +207,17 @@ mod tests {
         assert_eq!(left_off(), None, "nothing went wrong");
         assert!(draws(r"C:\cargo\registry\src\wgpu-30.0.2\src\util\device.rs"));
         assert!(!draws("crates/flanders-bevy/src/session.rs"));
+    }
+
+    #[test]
+    fn only_a_card_that_gave_up_gets_the_blame() {
+        assert_eq!(words(&AppExit::Success, false), None);
+        assert_eq!(words(&AppExit::from_code(CTRL_C), false), None, "whoever pressed it knows why");
+        let [card, other] = [true, false].map(|gave_up| words(&AppExit::error(), gave_up).expect("something to say"));
+        assert!(card.contains("graphics card") && !other.contains("graphics card"));
+        for text in [card, other] {
+            assert!(crate::dutch::of(text).is_some_and(|dutch| dutch.contains("Je dorp is opgeslagen")), "{text}");
+        }
     }
 
     #[test]

@@ -160,11 +160,17 @@ impl Hull {
 struct Build {
     /// With ropes, battlements and all planks, for near by.
     fine: bool,
+    /// The sails are rolled up on their yards, as in a harbour.
+    furled: bool,
     wood: Shape,
     cloth: Shape,
 }
 
 impl Build {
+    fn new(fine: bool, furled: bool) -> Self {
+        Self { fine, furled, wood: Shape::default(), cloth: Shape::default() }
+    }
+
     fn wall(&mut self, corners: [Vec3; 4], tint: Vec3) {
         let normal = (corners[2] - corners[0]).cross(corners[3] - corners[1]);
         let (long, tall) = (corners[0].distance(corners[1]), corners[1].distance(corners[2]));
@@ -468,8 +474,42 @@ impl Build {
         }
     }
 
+    /// A sail rolled up along its yard, and tied to it here and there.
+    fn rolled(&mut self, from: Vec3, to: Vec3, thick: f32, picture: usize) {
+        let along = (to - from).normalize_or(Vec3::Z);
+        let side = along.cross(Vec3::Y).normalize_or(Vec3::X);
+        let down = side.cross(along).normalize_or(Vec3::Y);
+        let down = if down.y > 0.0 { -down } else { down };
+        let ties = (from.distance(to) / 1.6).round().max(2.0);
+        let point = move |a: f32, b: f32| {
+            // (thinner to its ends, and drawn in where the ties are)
+            let r = thick * (0.45 + 0.55 * (a * PI).sin().max(0.0).powf(0.4)) * (0.72 + 0.28 * (a * ties * PI).sin().abs());
+            let turn = b * TAU;
+            from.lerp(to, a) + down * (thick * 0.75 + turn.cos() * r) + side * (turn.sin() * r * 0.85)
+        };
+        let step = if self.fine { 10 } else { 4 };
+        self.sheet(step, point, |a, b| cell(picture, Vec2::new(a, 0.04 + b * 0.1)));
+        if self.fine {
+            // (`sheet` has as many steps both ways: a long yard wants more along it)
+            for k in 0..=ties as usize {
+                let at = from.lerp(to, (k as f32 / ties).clamp(0.02, 0.98)) + down * thick * 0.7;
+                self.spar(at - along * 0.06, at + along * 0.06, (thick * 0.86, thick * 0.86), ROPE);
+            }
+        }
+    }
+
     /// A square sail that the wind fills from behind, on its yard.
     fn square(&mut self, yard: Vec3, (top, foot): (f32, f32), drop: f32, picture: usize) {
+        if self.furled {
+            let half = Vec3::Z * (top * 0.5 + 0.5);
+            self.spar(yard - half, yard, (0.07, 0.17), SPAR);
+            self.spar(yard, yard + half, (0.17, 0.07), SPAR);
+            self.rolled(yard - half * 0.94, yard + half * 0.94, 0.16 + drop * 0.014, picture);
+            for side in [-1.0f32, 1.0] {
+                self.rope(yard + half * side, Vec3::new(yard.x - 0.1, yard.y + drop * 0.12 + 0.6, 0.0));
+            }
+            return;
+        }
         let belly = drop * 0.2;
         let front = yard + Vec3::X * 0.35;
         let point = move |a: f32, b: f32| {
@@ -492,6 +532,13 @@ impl Build {
 
     /// A lateen sail: three-cornered, on a long yard that leans from low before the mast (`from`) to high behind it (`to`).
     fn lateen(&mut self, from: Vec3, to: Vec3, clew: Vec3, picture: usize) {
+        if self.furled {
+            let middle = from.lerp(to, 0.45);
+            self.spar(from, middle, (0.08, 0.17), SPAR);
+            self.spar(middle, to, (0.17, 0.05), SPAR);
+            self.rolled(from.lerp(to, 0.04), from.lerp(to, 0.94), 0.14 + from.distance(to) * 0.007, picture);
+            return;
+        }
         let belly = from.distance(to) * 0.1;
         let point = move |a: f32, b: f32| {
             let full = (a.clamp(0.0, 1.0) * PI).sin() * (b.clamp(0.0, 1.0) * PI * 0.8 + 0.3).sin();
@@ -525,6 +572,8 @@ const COG: Hull = Hull { long: 23.3, keel: 0.67, beam: 7.6, deep: 2.25, waist: 2
 const BUSS: Hull = Hull { long: 20.0, keel: 0.76, beam: 5.4, deep: 1.9, waist: 1.7, rise: [1.9, 1.3], full: [4.4, 3.4], strakes: 10, lap: 0.055, deck: 0.85 };
 const CARAVEL: Hull = Hull { long: 21.0, keel: 0.7, beam: 6.4, deep: 1.9, waist: 1.9, rise: [1.1, 1.5], full: [8.0, 2.8], strakes: 11, lap: 0.0, deck: 1.05 };
 const GALLEY: Hull = Hull { long: 37.0, keel: 0.88, beam: 6.0, deep: 1.4, waist: 1.75, rise: [1.9, 0.9], full: [3.6, 2.5], strakes: 8, lap: 0.0, deck: 1.15 };
+/// What men row from ship to shore.
+const BOAT: Hull = Hull { long: 6.6, keel: 0.7, beam: 2.1, deep: 0.5, waist: 0.6, rise: [0.4, 0.5], full: [3.4, 2.6], strakes: 4, lap: 0.03, deck: 0.1 };
 const CARRACK: Hull = Hull { long: 51.0, keel: 0.62, beam: 12.0, deep: 4.6, waist: 3.5, rise: [2.3, 2.9], full: [9.0, 4.0], strakes: 18, lap: 0.0, deck: 2.3 };
 
 impl Kind {
@@ -592,7 +641,7 @@ pub(super) fn oars() -> impl Iterator<Item = (Vec3, f32)> {
 
 /// One oar, from where it turns, to starboard.
 pub(super) fn oar() -> Option<Mesh> {
-    let mut b = Build { fine: false, wood: Shape::default(), cloth: Shape::default() };
+    let mut b = Build::new(false, false);
     b.oar(Vec3::ZERO, 1.0);
     b.wood.mesh()
 }
@@ -603,9 +652,9 @@ pub(super) struct Ship {
     pub cloth: Mesh,
 }
 
-/// `fine`: with ropes and battlements and every plank, for near by.
-pub(super) fn build(kind: Kind, fine: bool) -> Option<Ship> {
-    let mut b = Build { fine, wood: Shape::default(), cloth: Shape::default() };
+/// `fine`: with ropes and battlements and every plank, for near by. `furled`: as it lies in a harbour.
+pub(super) fn build(kind: Kind, fine: bool, furled: bool) -> Option<Ship> {
+    let mut b = Build::new(fine, furled);
     let hull = kind.hull();
     match kind {
         Kind::Cog => {
@@ -701,7 +750,7 @@ pub(super) fn build(kind: Kind, fine: bool) -> Option<Ship> {
             b.lateen(Vec3::new(-4.6, 4.6, 0.0), Vec3::new(-14.8, 14.6, 0.0), Vec3::new(-14.4, 6.0, 0.8), VENICE);
             b.rope(Vec3::new(3.4, 16.0, 0.0), Vec3::new(17.6, 3.2, 0.0));
             b.streamer(Vec3::new(3.4, 17.2, 0.0), 6.0, VENICE);
-            if !fine {
+            if !fine && !furled {
                 for (at, side) in oars() {
                     b.oar(at, side);
                 }
@@ -728,9 +777,8 @@ pub(super) fn build(kind: Kind, fine: bool) -> Option<Ship> {
             b.house(&[(15.2, 3.9), (20.4, 3.4), (25.4, 1.0)], (6.7, 8.7), 1.1, true, (OAK, GOLD));
             b.block(Vec3::new(-6.6, 2.2, -2.0), Vec3::new(-2.6, 2.75, 2.0), hex(DARK));
             // (her boat stands on deck)
-            let boat = Hull { long: 6.6, keel: 0.7, beam: 2.1, deep: 0.5, waist: 0.6, rise: [0.4, 0.5], full: [3.4, 2.6], strakes: 4, lap: 0.03, deck: 0.1 };
-            let mut small = Build { fine, wood: Shape::default(), cloth: Shape::default() };
-            small.hull(&boat, |_| OAK);
+            let mut small = Build::new(fine, false);
+            small.hull(&BOAT, |_| OAK);
             let first = b.wood.positions.len() as u32;
             b.wood.positions.extend(small.wood.positions.into_iter().map(|[x, y, z]| [x + 7.0, y + 3.0, z]));
             b.wood.normals.extend(small.wood.normals);
@@ -754,6 +802,95 @@ pub(super) fn build(kind: Kind, fine: bool) -> Option<Ship> {
         }
     }
     Some(Ship { wood: b.wood.mesh()?, cloth: b.cloth.mesh()? })
+}
+
+/// A small open boat with its benches, and its oars laid in.
+pub(super) fn boat() -> Option<Mesh> {
+    let mut b = Build::new(true, false);
+    b.hull(&BOAT, |u| if u < 0.7 { TAR } else { OAK });
+    for x in [-1.5, 0.0, 1.5] {
+        b.block(Vec3::new(x - 0.14, 0.34, -0.84), Vec3::new(x + 0.14, 0.4, 0.84), hex(OAK));
+    }
+    for side in [-1.0f32, 1.0] {
+        b.spar(Vec3::new(-2.2, 0.44, side * 0.3), Vec3::new(1.5, 0.46, side * 0.42), (0.04, 0.035), SPAR);
+        b.sweep(&[Vec3::new(1.5, 0.46, side * 0.42), Vec3::new(2.5, 0.5, side * 0.44)], 0.18, 0.04, Some(Vec3::Z), hex(SPAR));
+    }
+    b.wood.mesh()
+}
+
+/// A carrack on the stocks: the keel with its posts, the ribs, and the planks as far as the shipwrights have come.
+pub(super) fn stocks() -> Option<Mesh> {
+    let hull = &CARRACK;
+    let mut b = Build::new(true, false);
+    let (from, to) = (hull.at(-1.0, 0.0), hull.at(1.0, 0.0));
+    b.sweep(&[from - Vec3::Y * 0.2, to - Vec3::Y * 0.2], 0.5, 0.6, Some(Vec3::Z), hex(DARK));
+    for (t, thick) in [(-1.0f32, 0.42), (1.0, 0.42)] {
+        let post: Vec<Vec3> = (0..=8).map(|k| {
+            let u = k as f32 / 8.0;
+            hull.at(t, u) * Vec3::new(1.0, 1.0, 0.0) + Vec3::X * t * 0.12
+        }).collect();
+        b.sweep(&post, thick, 0.5, Some(Vec3::Z), hex(OAK));
+    }
+    const RIBS: usize = 30;
+    for k in 0..=RIBS {
+        let t = -0.94 + 1.88 * k as f32 / RIBS as f32;
+        // (at the bow the last ones are not up yet)
+        let high = if k + 5 > RIBS { 0.55 } else { 1.0 };
+        for side in [-1.0f32, 1.0] {
+            let line: Vec<Vec3> = (0..=9).map(|j| (hull.at(t, high * j as f32 / 9.0) - hull.outward(t, high * j as f32 / 9.0) * 0.16) * Vec3::new(1.0, 1.0, side)).collect();
+            b.sweep(&line, 0.3, 0.3, Some(Vec3::X), hex(if k % 3 == 0 { DECK } else { OAK }));
+        }
+        if k % 2 == 0 && high == 1.0 {
+            let y = hull.deck_at(t);
+            let half = hull.at(t, hull.level(t, y)).z - 0.1;
+            let x = hull.at(t, hull.level(t, y)).x;
+            b.sweep(&[Vec3::new(x, y, -half), Vec3::new(x, y, half)], 0.28, 0.3, Some(Vec3::X), hex(OAK));
+        }
+    }
+    for side in [-1.0f32, 1.0] {
+        for j in 0..hull.strakes {
+            let (low, high) = (j as f32 / hull.strakes as f32, (j + 1) as f32 / hull.strakes as f32);
+            // (from the keel up, and further at the stern)
+            let end = 0.93 - (high - 0.32).max(0.0) * 3.4 - ((j * 5 + usize::from(side > 0.0) * 3) % 4) as f32 * 0.07;
+            const STEPS: usize = 18;
+            let at = |i: usize| -0.985 + (end + 0.985) * i as f32 / STEPS as f32;
+            let tint = hex(OAK) * (0.94 + 0.18 * ((j * 7 + 3) % 5) as f32 / 5.0);
+            for i in 0..if end > -0.6 { STEPS } else { 0 } {
+                let ends = [(at(i), low), (at(i + 1), low), (at(i + 1), high), (at(i), high)];
+                let turned = |v: Vec3| Vec3::new(v.x, v.y, v.z * side);
+                let corners = ends.map(|(t, u)| turned(hull.at(t, u)));
+                let v = (j % 4) as f32 / PLANKS;
+                let uvs = [(0, 0.25), (1, 0.25), (2, 0.0), (3, 0.0)].map(|(k, up): (usize, f32)| Vec2::new(corners[k].x / PLANK_LONG + j as f32 * 0.37, v + up));
+                b.wood.quad(corners, ends.map(|(t, u)| turned(hull.outward(t, u))), uvs, tint);
+            }
+        }
+        // (a few long ribbands hold the ribs where there are no planks yet)
+        for u in [0.66, 0.84, 0.98] {
+            let line: Vec<Vec3> = (0..=14).map(|i| {
+                let t = -0.92 + 1.5 * i as f32 / 14.0;
+                (hull.at(t, u) + hull.outward(t, u) * 0.06) * Vec3::new(1.0, 1.0, side)
+            }).collect();
+            b.sweep(&line, 0.12, 0.26, None, hex(DECK));
+        }
+    }
+    b.wood.mesh()
+}
+
+impl Kind {
+    /// The kind of ship with this number in the rules (voyages.rs).
+    pub(super) fn of(hull: u8) -> Option<Self> {
+        [Self::Buss, Self::Cog, Self::Caravel, Self::Galley, Self::Carrack].get(usize::from(hull)).copied()
+    }
+}
+
+/// How far its bow and stern are from its middle.
+pub(super) fn half_long(kind: Kind) -> f32 {
+    kind.hull().long * 0.5
+}
+
+/// How far the side of a ship is from its middle.
+pub(super) fn half_beam(kind: Kind) -> f32 {
+    if kind == Kind::Galley { THOLES.y + 0.14 } else { kind.hull().beam * 0.5 }
 }
 
 /// A number from 0 to 1 that is always the same for the same two.
@@ -864,7 +1001,7 @@ mod tests {
         for kind in KINDS {
             let hull = kind.hull();
             let sizes = [true, false].map(|fine| {
-                let ship = build(kind, fine).unwrap();
+                let ship = build(kind, fine, false).unwrap();
                 let wood = points(&ship.wood);
                 for mesh in [&ship.wood, &ship.cloth] {
                     let all = points(mesh);
