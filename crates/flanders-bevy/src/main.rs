@@ -20,6 +20,7 @@ mod building_surfaces;
 mod building_textures;
 mod building_work;
 mod camera;
+mod camp_art;
 mod camp_layout;
 mod campaign;
 mod castle_editor;
@@ -215,6 +216,7 @@ struct Options {
     live: bool,
     update_assets: bool,
     walk: bool,
+    ride: Option<close_camera::Ride>,
     skip_start_screen: bool,
     trace_replay: bool,
     quality: Option<graphics::Quality>,
@@ -294,6 +296,11 @@ impl Options {
                 "--live" => options.live = true,
                 "--update-assets" => options.update_assets = true,
                 "--walk" => options.walk = true,
+                "--ride" => {
+                    let way = args.next().and_then(|way| close_camera::Ride::parse(&way));
+                    options.ride = Some(way.ok_or("--ride needs still, go, behind or beside")?);
+                    options.walk = true;
+                }
                 "--skip-start-screen" => options.skip_start_screen = true,
                 "--trace-replay" => options.trace_replay = true,
                 "--graphics" => {
@@ -949,6 +956,7 @@ fn run() -> Result<(), String> {
         .insert_resource(close_camera::StartWalking {
             on: options.walk,
             offset: options.benchmark_focus.unwrap_or_default(),
+            ride: options.ride,
         })
         .insert_resource(options.panel.unwrap_or_default())
         .insert_resource(ghost::GhostPreview(options.ghost))

@@ -604,12 +604,16 @@ impl StartPanel {
             "war",
             "free",
             "land",
+            "camp",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
         Some(Self(Some(index as u8)))
     }
 }
+
+/// An army in its camp.
+const CAMP_PANEL: u8 = 65;
 
 fn open_start_panel(
     mut commands: Commands,
@@ -779,6 +783,18 @@ fn open_start_panel(
                 let y = scene.ground().height(local).unwrap_or(scene.centre_height());
                 camera.into_inner().recenter(Vec3::new(local.x, y, local.y));
             }
+        }
+        return;
+    }
+    if panel == CAMP_PANEL {
+        let origin = scene.ground().origin();
+        if let Some((at, camera)) = session.preview_camp().zip(camera) {
+            let local = at - origin;
+            let y = scene.ground().height_afar(local).unwrap_or(scene.centre_height());
+            let (at, mut camera) = (Vec3::new(local.x, y, local.y), camera.into_inner());
+            camera.recenter(at);
+            // (there at once: what is drawn first there still has to be made ready before a picture)
+            camera.set_view_centre(at);
         }
         return;
     }

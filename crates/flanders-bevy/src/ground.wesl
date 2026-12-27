@@ -252,7 +252,10 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     if wear_grid.w > 0.5 && all(trail > vec2(0.0)) && all(trail < vec2(1.0)) {
         let trodden = textureSampleLevel(wear, wear_sampler, trail, 0.0).r;
         let worn = smoothstep(0.12, 0.75, trodden + (middle.r - 0.5) * 0.25);
-        color = mix(color, vec3(0.30, 0.22, 0.13) * (0.85 + 0.3 * middle.g), grass * worn * 0.85);
+        // (dark, damp earth where nobody ever stops treading)
+        let churned = smoothstep(0.50, 0.86, trodden + (middle.g - 0.5) * 0.4);
+        let earth = mix(vec3(0.30, 0.22, 0.13), vec3(0.165, 0.108, 0.062), churned);
+        color = mix(color, earth * (0.85 + 0.3 * middle.g), grass * worn * 0.85);
         grass *= 1.0 - worn * 0.9;
     }
     // Flowers seen from further off than the grass is drawn: a white, yellow or pink dot in many of

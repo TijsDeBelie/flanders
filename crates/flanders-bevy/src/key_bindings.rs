@@ -14,7 +14,7 @@ pub(crate) const BINDINGS: &[(KeyCode, &str)] = &[
     (KeyCode::PageDown, "Tilt down"),
     (KeyCode::Equal, "Zoom in"),
     (KeyCode::Minus, "Zoom out"),
-    (KeyCode::KeyR, "Rotate building"),
+    (KeyCode::KeyR, "Rotate building, or ride"),
     (KeyCode::Slash, "Find a building"),
     (KeyCode::KeyB, "Build panel or recall army"),
     (KeyCode::KeyG, "Realm panel or halt army"),

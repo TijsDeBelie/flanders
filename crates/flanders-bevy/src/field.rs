@@ -20,11 +20,13 @@ use bevy::{
 use game_core::{World, footprint_of};
 
 use crate::{
+    atmosphere::SceneMotion,
     camera::Orbit,
+    camp_art::{TENT_BACK, TENT_FRONT, TENT_HALF, TENT_HIGH},
     camp_layout::{Camp, Place},
     construction::ConstructionMenu,
     field_art::{
-        Banner, CLOTH_AT, CampView, FieldArt, Marks, OverlayMaterial, Pitched, Stage, launch_boat,
+        Banner, CLOTH_AT, CampFire, CampView, FieldArt, Marks, OverlayMaterial, Pitched, Stage, launch_boat,
         selection_ring,
     },
     figure::{Crowd, Draw, FillCrowd, Look, Pose, hat, tool},
@@ -47,7 +49,9 @@ const HORSE_COATS: [u32; 6] = [0x896044, 0x4a3426, 0x2e2622, 0xa89478, 0x6b4a30,
 /// clearest site there may be before none is pitched (each tent among trees, on a slope or in
 /// water costs 3; a camp in an ordinary wood comes to 20 to 40).
 const CAMP_SEARCH_RINGS: usize = 3;
-const CAMP_MAX_COST: f32 = 40.0;
+const CAMP_MAX_COST: f32 = 46.0;
+/// The most soldiers of one camp who sit by its fires; the others are in their tents.
+const MAX_SEATED: usize = 9;
 /// The most dots on one route, and the space between them.
 const MAX_DOTS: usize = 160;
 const DOT_GAP: f32 = 1.7;
@@ -58,6 +62,7 @@ impl Plugin for FieldPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<OverlayMaterial>::default())
             .init_resource::<FieldView>()
+            .init_resource::<Camps>()
             .add_systems(Startup, prepare)
             .add_systems(
                 Update,
@@ -71,8 +76,9 @@ fn prepare(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut overlays: ResMut<Assets<OverlayMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
-    let art = FieldArt::new(&mut meshes, &mut materials, &mut overlays);
+    let art = FieldArt::new(&mut meshes, &mut materials, &mut overlays, &mut images);
     commands.insert_resource(art);
 }
 
@@ -109,6 +115,8 @@ struct Member {
     afloat: bool,
     boat: Option<Entity>,
     guard: bool,
+    /// Sits by a fire of the camp.
+    seated: bool,
     on_post: bool,
     arrived: bool,
 }
@@ -217,6 +225,15 @@ pub(crate) struct FieldView {
     /// Scene coordinates are map coordinates less this.
     origin: Vec2,
     pub(crate) preview: Option<Preview>,
+}
+
+/// What the camps that stand now do to the land round them.
+#[derive(Resource, Default)]
+pub(crate) struct Camps {
+    pub fires: Vec<CampFire>,
+    /// How they are laid out, and a number that goes up when that changes.
+    pub grounds: Vec<Camp>,
+    pub version: u32,
 }
 
 fn whole(value: f32) -> usize {
@@ -425,6 +442,7 @@ fn muster(army: &mut Army, id: u32, units: [usize; 6], stage: &mut Stage) {
                         afloat: false,
                         boat: None,
                         guard: false,
+                        seated: false,
                         on_post: false,
                         arrived: false,
                     }
@@ -783,13 +801,16 @@ fn advance(
     mut field: ResMut<FieldView>,
     mut crowd: ResMut<Crowd>,
     mut stage: Stage,
+    (climate, mut camps): (Res<SceneMotion>, ResMut<Camps>),
 ) {
     let (Some(session), Some(mut art)) = (session, art) else {
+        camps.fires.clear();
         return;
     };
     let world = session.world();
     let colour = friend_colour(world);
     art.paint(colour, &mut materials);
+    art.light_tents(climate.night(), &mut materials);
     let field = &mut *field;
     let dt = clock.delta_secs().clamp(0.0, 0.2);
     field.t += dt;
@@ -812,10 +833,10 @@ fn advance(
         t,
         dt,
     };
-    let mut yards: Vec<Yard> = Vec::new();
+    let mut left = Left::default();
     field
         .own
-        .advance(world, colour, &moment, &art, &mut yards, &mut crowd, &mut stage);
+        .advance(world, colour, &moment, &art, &mut left, &mut crowd, &mut stage);
     for (tag, world) in session.other_places() {
         if let Some((host, art)) = field.others.get_mut(&tag) {
             for army in host.armies.values_mut() {
@@ -823,8 +844,17 @@ fn advance(
             }
             let colour = session.livery(tag).unwrap_or(0xb03030);
             art.paint(colour, &mut materials);
-            host.advance(world, colour, &moment, art, &mut yards, &mut crowd, &mut stage);
+            host.advance(world, colour, &moment, art, &mut left, &mut crowd, &mut stage);
         }
+    }
+    camps.fires = left.fires;
+    let laid = || {
+        let hosts = std::iter::once(&field.own).chain(field.others.values().map(|(host, _)| host));
+        hosts.flat_map(|host| host.armies.values()).filter(|army| !army.away).filter_map(|army| army.layout.as_ref())
+    };
+    if !laid().eq(&camps.grounds) {
+        camps.grounds = laid().cloned().collect();
+        camps.version += 1;
     }
     let ground = |at: Vec2| {
         let height = drawn_walk_ground(scene.ground(), world, &field.own.bridges, at);
@@ -877,6 +907,13 @@ struct Moment<'a> {
     dt: f32,
 }
 
+/// What the armies leave behind as they are drawn: the ground their camps take, and what burns there.
+#[derive(Default)]
+struct Left {
+    yards: Vec<Yard>,
+    fires: Vec<CampFire>,
+}
+
 impl Host {
     /// Moves the armies on and draws them.
     #[allow(clippy::too_many_arguments)]
@@ -886,7 +923,7 @@ impl Host {
         colour: u32,
         moment: &Moment,
         art: &FieldArt,
-        yards: &mut Vec<Yard>,
+        Left { yards, fires }: &mut Left,
         crowd: &mut Crowd,
         stage: &mut Stage,
     ) {
@@ -1018,7 +1055,7 @@ impl Host {
                 0
             };
             army.horses.clear();
-            let mut watch = 0;
+            let (mut watch, mut seats) = (0, 0);
             if let Some(layout) = &army.layout {
                 watch = up(layout.guards).min(layout.guards);
                 let camp = army
@@ -1036,7 +1073,11 @@ impl Host {
                     },
                     t,
                     ground,
+                    fires,
                 );
+                if share >= 0.5 {
+                    seats = up(layout.seats.len().min(MAX_SEATED));
+                }
                 yards.push((layout.middle, layout.radius));
                 let coats = HORSE_COATS.iter().copied().cycle();
                 army.horses
@@ -1054,7 +1095,7 @@ impl Host {
                         .flatten()
                 })
                 .collect();
-            let mut posted = 0;
+            let (mut posted, mut seated) = (0, 0);
             for (i, (member, slot)) in army.members.iter_mut().zip(slots).enumerate() {
                 // The first foot soldiers there stand watch: they patrol inside the fence. The
                 // others are in their tents; a rider's horse stands at the trough.
@@ -1068,7 +1109,21 @@ impl Host {
                         camp.patrol_at(t * PATROL_SPEED + start)
                     });
                 member.guard = post.is_some();
-                member.on_post &= member.guard;
+                // The next ones sit by the fires.
+                let seat = army
+                    .layout
+                    .as_ref()
+                    .filter(|_| !member.guard && member.arrived && member.kind != 3 && seated < seats)
+                    .map(|camp| {
+                        seated += 1;
+                        camp.seats[seated - 1]
+                    });
+                if member.seated != seat.is_some() {
+                    member.seated = seat.is_some();
+                    member.on_post = false;
+                }
+                let post = post.or(seat);
+                member.on_post &= post.is_some();
                 let mut spot = slot;
                 if let Some(post) = post {
                     let way = post.at - member.at;
@@ -1277,6 +1332,14 @@ fn figure(
         look.tool = tool::SPEAR;
         look.shield = Some((0, colour));
     }
+    let sits = member.seated && member.on_post && !walking;
+    if sits {
+        look.tool = 0;
+        look.shield = None;
+        if index.is_multiple_of(3) {
+            look.hat = None;
+        }
+    }
     if felling {
         look.tool = tool::AXE;
         look.shield = None;
@@ -1290,7 +1353,7 @@ fn figure(
     Draw {
         at: ground(member.at),
         yaw: member.yaw,
-        pose: if member.afloat {
+        pose: if member.afloat || sits {
             Pose::Sit
         } else if felling {
             Pose::Work
@@ -1414,12 +1477,13 @@ fn route(
 /// The boxes round what is drawn of an army (tools/assets/src/render/armypick.ts): the lowest and the
 /// highest corner.
 mod bounds {
+    use super::{TENT_BACK, TENT_FRONT, TENT_HALF, TENT_HIGH};
     use bevy::prelude::Vec3;
     pub const FOOT: [Vec3; 2] = [Vec3::new(-0.48, -0.08, -0.4), Vec3::new(0.48, 1.95, 0.4)];
     pub const MOUNTED: [Vec3; 2] = [Vec3::new(-0.65, -0.08, -0.95), Vec3::new(0.65, 2.75, 1.35)];
     pub const ENGINE: [Vec3; 2] = [Vec3::new(-1.03, -0.08, -1.8), Vec3::new(1.03, 2.35, 2.25)];
     pub const POLE: [Vec3; 2] = [Vec3::new(-0.2, -0.08, -0.2), Vec3::new(0.2, 4.6, 0.2)];
-    pub const TENT: [Vec3; 2] = [Vec3::new(-1.5, -0.08, -1.5), Vec3::new(1.5, 2.2, 1.5)];
+    pub const TENT: [Vec3; 2] = [Vec3::new(-TENT_HALF, -0.08, -TENT_BACK), Vec3::new(TENT_HALF, TENT_HIGH, TENT_FRONT)];
     pub const TROUGH: [Vec3; 2] = [Vec3::new(-2.2, -0.08, -0.5), Vec3::new(2.2, 0.8, 0.5)];
     pub const HORSE: [Vec3; 2] = [Vec3::new(-0.45, -0.08, -1.0), Vec3::new(0.45, 1.9, 1.0)];
     pub const FLAG: [Vec3; 2] = [Vec3::new(-1.0, -0.65, -0.1), Vec3::new(1.0, 0.65, 0.1)];
