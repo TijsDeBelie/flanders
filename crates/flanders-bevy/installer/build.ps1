@@ -55,6 +55,12 @@ $stage = Join-Path $work 'Flanders'
 foreach ($file in 'Flanders.exe', 'flanders-bevy.exe', 'assets\flanders-models.glb') {
     if (-not (Test-Path (Join-Path $stage $file))) { throw "The package has no $file" }
 }
+# Windows does not have Microsoft's C++ runtime by itself, so the programs may not need it (.cargo/config.toml).
+# (A file that a program needs is named in it with a zero after the name. The release notes name it as well.)
+foreach ($file in 'Flanders.exe', 'flanders-bevy.exe') {
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $stage $file)))
+    if ($text -match '(?i)(vcruntime|msvcp)\d+\w*\.dll\0') { throw "$file does not start without $($Matches[0].TrimEnd([char]0))" }
+}
 
 # The wizard's pictures: the game's icon and name on the menu's dark brown.
 Add-Type -AssemblyName System.Drawing

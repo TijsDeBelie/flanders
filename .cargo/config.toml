@@ -1,0 +1,4 @@
+# The Windows programs carry Microsoft's C runtime with them. Without this they need VCRUNTIME140.dll, which is not
+# part of Windows: on a computer where no other program brought it along, the game does not start.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

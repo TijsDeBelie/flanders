@@ -84,7 +84,9 @@
       "Changing the render scale on Medium could close the game. If your graphics card cannot draw a setting, the game now goes back to a safe one and plays on.",
       "A market that is still being built no longer sells anything, also when another one stands.",
       "Sending an army against the land of another player could fail for no reason over a slow line. It waits for the other game now.",
-      "When the driver of the graphics card stops, the game opens again in the same village. Before, it ended."
+      "When the driver of the graphics card stops, the game opens again in the same village. Before, it ended.",
+      "The game did not start on a computer without Microsoft's Visual C++ files (VCRUNTIME140.dll). It brings all it needs now.",
+      "Ctrl+C in the terminal closed the game with a message about the graphics card, although nothing was wrong with it."
     ]
   },
   {
