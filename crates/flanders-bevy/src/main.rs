@@ -1151,13 +1151,13 @@ fn run() -> Result<(), String> {
     if let Some(present) = present {
         opening::hold(&mut app, &present);
     }
-    let result = app.run();
-    if result.is_error() {
+    let end = app.run();
+    if let Some(words) = refused_picture::last_words(&end) {
         if let Some(village) = refused_picture::left_off() {
             // (saved as the app closed)
             return save_library::spawn_again(&village);
         }
-        return Err(dutch::say("Flanders had to stop because the graphics card could not go on. Your village is saved.").into_owned());
+        return Err(dutch::say(words).into_owned());
     }
     if let Some(village) = opening::returns_to_title() {
         // The village was saved as the app closed.

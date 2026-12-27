@@ -1165,6 +1165,7 @@ Fishing Wharf	Vissteiger
 Fixed	Hersteld
 Flagstone Road	Flagstenen weg
 Flagstones: the finest road there is.	Flagstenen: de fijnste weg die er is.
+Flanders had to stop because something went wrong. Your village is saved.	Flanders moest stoppen omdat er iets misging. Je dorp is opgeslagen.
 Flanders is yours, and you will have to hold it	Vlaanderen is van jou, en je zult het moeten houden
 Flanders {} is downloaded: it is installed when you restart the game (Esc menu).	Flanders {0} is opgehaald: het wordt geïnstalleerd als je het spel opnieuw start (Esc-menu).
 Flanders {} is here. It is installed when the game starts again.	Flanders {0} is er. Het wordt geïnstalleerd als het spel opnieuw start.
