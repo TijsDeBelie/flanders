@@ -1105,6 +1105,9 @@ pub(super) fn update_details(
                 "Its upgrades are the village's horses: each counts once, however many stables you build. Loading a caravan takes 60 seconds."
             };
             muted(body, text);
+            if !facts.burning {
+                muted(body, "You can ride a horse too: walk through the village and whistle for one.");
+            }
             stat_row(body, &facts.travel);
         }
         if let Some([out, most, caravans, room]) = facts.parties {

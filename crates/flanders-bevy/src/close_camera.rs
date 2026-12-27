@@ -17,6 +17,9 @@ use crate::{
     ui_fonts::UiFonts,
     villagers::{Roster, Village},
 };
+use riding::Heard;
+
+mod riding;
 
 pub(crate) struct CloseCameraPlugin;
 
@@ -31,7 +34,8 @@ impl Plugin for CloseCameraPlugin {
                     .before(crate::construction::ConstructionInput),
             )
             // (after the villagers have walked: where the one who is followed stands now)
-            .add_systems(Update, (travel, show_bar).chain().after(crate::villagers::walk));
+            .add_systems(Update, (travel, show_bar).chain().after(crate::villagers::walk))
+            .add_systems(Update, riding::draw.in_set(crate::figure::FillCrowd).after(travel));
     }
 }
 
@@ -71,6 +75,7 @@ pub(crate) struct CloseCamera {
     back: f32,
     old_lens: Option<(f32, f32)>,
     previous_cursor: Option<(CursorGrabMode, bool)>,
+    riding: riding::Riding,
     /// Started with `--walk`: the view also updates in a window that has no focus (captures).
     unattended: bool,
 }
@@ -81,6 +86,29 @@ pub(crate) struct CloseCamera {
 pub(crate) struct StartWalking {
     pub on: bool,
     pub offset: Vec2,
+    pub ride: Option<Ride>,
+}
+
+/// `--ride still|go|behind|beside`: on horseback at once, standing, going straight on, that seen from behind, or standing
+/// and seen from the side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ride {
+    Still,
+    Go,
+    Behind,
+    Beside,
+}
+
+impl Ride {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "still" => Some(Self::Still),
+            "go" => Some(Self::Go),
+            "behind" => Some(Self::Behind),
+            "beside" => Some(Self::Beside),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn strategy_controls(
@@ -101,6 +129,7 @@ impl CloseCamera {
         let whom = match self.subject {
             Some(Subject::Villager) => ", a villager",
             Some(Subject::Soldier(_)) => ", a soldier",
+            None if self.riding.on => ", on horseback",
             None => "",
         };
         let at = self.floor.xz() + origin;
@@ -178,6 +207,7 @@ fn mode(
         offset = start_walking.offset;
         close.view = View::Walk;
         close.unattended = true;
+        close.riding.staged = start_walking.ride;
     }
     let ends = photo.on || gallery.is_some() || windows.open() || keys.just_pressed(KeyCode::Escape);
     if ends {
@@ -185,7 +215,12 @@ fn mode(
         close.view = View::Strategy;
     } else if keys.just_pressed(KeyCode::KeyF) && (was_active || !windows.help.captures_input()) {
         let shifted = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        let rides = close.rides().is_some();
+        if rides && shifted {
+            close.riding.outside = !close.riding.outside;
+        }
         let wanted = match (close.view, shifted) {
+            (View::Walk, true) if rides => View::Walk,
             (View::Strategy, false) => View::Walk,
             (View::Strategy | View::Walk | View::Eyes, true) => View::Behind,
             (View::Behind, true) => View::Eyes,
@@ -222,6 +257,9 @@ fn mode(
     } else if was_active && keys.just_pressed(KeyCode::Space) && !session.is_replay() {
         let running = session.is_running();
         session.set_running(!running);
+    }
+    if close.view != View::Walk {
+        close.riding.leave();
     }
     if close.active() == was_active {
         return;
@@ -298,6 +336,9 @@ const WALL_ROOM: f32 = 0.3;
 const GATE_ROOM: f32 = 0.05;
 const HOUSE_ROOM: f32 = 0.26;
 const TREE_ROOM: f32 = 0.6;
+/// On horseback one needs more, but the horse wades.
+const HORSE_ROOM: [f32; 4] = [0.75, 0.3, 0.7, 1.0];
+const FORD: f32 = 0.45;
 /// How far round the walker the villages are looked at.
 const NEAR: f32 = 60.0;
 /// Which ways are tried when the straight one is barred, so that one slides along a wall instead of standing still at it.
@@ -364,6 +405,8 @@ struct Ways<'a> {
     bridges: Vec<f32>,
     forest: Option<&'a Forest>,
     obstacles: &'a Obstacles,
+    /// It is about a horse, not somebody on foot.
+    riding: bool,
 }
 
 impl<'a> Ways<'a> {
@@ -375,7 +418,7 @@ impl<'a> Ways<'a> {
     ) -> Self {
         obstacles.look(&near, ground.origin());
         let bridges = near.iter().flat_map(|(_, world)| crate::scene::spans(world)).collect();
-        Self { ground, near, bridges, forest, obstacles }
+        Self { ground, near, bridges, forest, obstacles, riding: false }
     }
 
     /// The height at which somebody stands at `to` who comes from `from`; nothing when something is in the way.
@@ -388,7 +431,10 @@ impl<'a> Ways<'a> {
         }
         let ground = crate::scene::drawn_walk_ground(self.ground, world, &self.bridges, point);
         let blocked = self.obstacles;
-        let walkway = blocked.walkways.height(world, point, from.y);
+        let walkway = blocked.walkways.height(world, point, from.y).filter(|_| !self.riding);
+        let [wall_room, gate_room, house_room, tree_room] =
+            if self.riding { HORSE_ROOM } else { [WALL_ROOM, GATE_ROOM, HOUSE_ROOM, TREE_ROOM] };
+        let dry = if self.riding { -FORD } else { 0.20 };
         let y = walkway.unwrap_or(ground);
         // A bridge's deck stands higher above its banks than an ordinary step.
         let bridge = |at: Vec2| crate::scene::on_bridge(&self.bridges, at);
@@ -400,11 +446,11 @@ impl<'a> Ways<'a> {
             .fold(0.0, f32::max);
         let walls = if walkway.is_some() { &blocked.cores } else { &blocked.walls };
         let free = y < from.y + step
-            && y >= water + 0.20
-            && !(y - ground < 1.60 && walls.block(to, WALL_ROOM))
-            && !blocked.gates.block(to, GATE_ROOM)
-            && !blocked.houses.block(to, HOUSE_ROOM)
-            && self.forest.is_none_or(|forest| forest.trees_near(to, TREE_ROOM).is_empty());
+            && y >= water + dry
+            && !(y - ground < 1.60 && walls.block(to, wall_room))
+            && !blocked.gates.block(to, gate_room)
+            && !blocked.houses.block(to, house_room)
+            && self.forest.is_none_or(|forest| forest.trees_near(to, tree_room).is_empty());
         free.then_some(y)
     }
 
@@ -493,6 +539,7 @@ fn travel(
     mut close: ResMut<CloseCamera>,
     mut camera: Single<(&mut Orbit, &mut Transform), With<Camera3d>>,
     mut obstacles: Local<Obstacles>,
+    mut sound: Option<ResMut<crate::audio::Sound>>,
 ) {
     let Some(session) = session else {
         return;
@@ -500,11 +547,12 @@ fn travel(
     if !close.active() {
         return;
     }
+    let close = &mut *close;
     let world = session.world();
     let ground = scene.ground();
     let origin = ground.origin();
     let near = session.places_near(close.floor.xz() + origin, NEAR);
-    let ways = Ways::new(ground, near, forest.as_deref(), &mut obstacles);
+    let mut ways = Ways::new(ground, near, forest.as_deref(), &mut obstacles);
     // Roomy, so that the first view is not pressed against a hall or a palisade. (The land far off may still be on its
     // way: then this waits for it.)
     if close.arriving
@@ -537,7 +585,9 @@ fn travel(
                     .filter(|s| s[6] != 0.0)
                     .map(|s| {
                         let p = Vec2::new(s[2], s[3]);
-                        let y = crate::scene::walk_ground(world, bridges, p) + s[9];
+                        // (a knight sits higher)
+                        let seat = if s[1] == 3.0 { crate::figure::SEAT } else { 0.0 };
+                        let y = crate::scene::walk_ground(world, bridges, p) + s[9] + seat;
                         (
                             Vec3::new(p.x - origin.x, y, p.y - origin.y),
                             std::f32::consts::FRAC_PI_2 - s[8],
@@ -596,11 +646,39 @@ fn travel(
         (i32::from(keys.pressed(KeyCode::KeyW)) - i32::from(keys.pressed(KeyCode::KeyS))) as f32;
     let across =
         (i32::from(keys.pressed(KeyCode::KeyD)) - i32::from(keys.pressed(KeyCode::KeyA))) as f32;
-    let speed = if keys.pressed(KeyCode::ShiftLeft) {
-        5.3
-    } else {
-        2.8
-    };
+    let fast = keys.pressed(KeyCode::ShiftLeft);
+    close.riding.look(&mut ways, dt);
+    let along = if close.riding.goes_on(&mut ways, close.floor, close.arriving) { 1.0 } else { along };
+    if keys.just_pressed(KeyCode::KeyR) {
+        let heard = close.riding.mount(&mut ways, &mut close.floor, forward);
+        let sfx = match heard {
+            Heard::Nothing => None,
+            Heard::Whistle => Some(crate::audio::Sfx::Whistle),
+            Heard::Snort => Some(crate::audio::Sfx::Snort),
+            Heard::Note(note) => {
+                close.note = Some((note, NOTE));
+                None
+            }
+        };
+        if let Some((sound, sfx)) = sound.as_mut().zip(sfx) {
+            sound.play(sfx);
+        }
+    }
+    close.riding.come(&mut ways, close.floor, forward, dt);
+    if close.riding.on {
+        let wish = (forward * along.max(0.0) + forward.perp() * across).normalize_or_zero();
+        close.riding.ride(&mut ways, wish, along < 0.0 && wish == Vec2::ZERO, fast, dt);
+        let Some(horse) = close.riding.horse else { return };
+        close.floor = horse.at;
+        camera.0.set_view_centre(horse.at);
+        let next = riding::view(close, &horse, &ways);
+        // (the ground goes up and down in small steps)
+        let eased = camera.1.translation.lerp(next.translation, 1.0 - (-18.0 * dt).exp());
+        camera.1.translation = if close.riding.outside { eased } else { next.translation.with_y(eased.y) };
+        camera.1.rotation = next.rotation;
+        return;
+    }
+    let speed = if fast { 5.3 } else { 2.8 };
     let wish = (forward * along + forward.perp() * across).normalize_or_zero();
     let mut location = close.floor;
     if wish != Vec2::ZERO {
@@ -656,6 +734,24 @@ fn show_bar(
                 "Through the eyes of {who}   ·   Mouse look   ·   Shift+{0} from behind   ·   {0} exit",
                 label(KeyCode::KeyF)
             ),
+            _ if close.riding.on => {
+                let keys = [crate::key_bindings::movement_label(&prefs.key_bindings, ""), label(KeyCode::KeyR), label(KeyCode::KeyF)];
+                let [ways, ride, view] = keys;
+                if close.riding.outside {
+                    format!("Ride   ·   {ways} move   ·   Shift gallop   ·   {ride} get off   ·   Shift+{view} through your own eyes   ·   {view} exit")
+                } else {
+                    format!("Ride   ·   {ways} move   ·   Shift gallop   ·   {ride} get off   ·   Shift+{view} see yourself   ·   {view} exit")
+                }
+            }
+            _ if close.riding.horse.is_some() => {
+                let keys = [crate::key_bindings::movement_label(&prefs.key_bindings, ""), label(KeyCode::KeyR), label(KeyCode::KeyF)];
+                let [ways, ride, view] = keys;
+                if close.riding.near(close.floor.xz()) {
+                    format!("Walk   ·   {ways} move   ·   {ride} get on your horse   ·   Shift+{view} follow somebody near   ·   {view} exit")
+                } else {
+                    format!("Walk   ·   {ways} move   ·   {ride} whistle for your horse   ·   Shift+{view} follow somebody near   ·   {view} exit")
+                }
+            }
             _ => format!(
                 "Walk   ·   {} move   ·   Mouse look   ·   Shift+{1} follow somebody near   ·   {1} exit",
                 crate::key_bindings::movement_label(&prefs.key_bindings, ""),
@@ -706,7 +802,7 @@ mod tests {
     use super::*;
 
     /// A village with a wall, a shut gate in it and houses, on level ground.
-    fn village() -> (World, Ground) {
+    pub(super) fn village() -> (World, Ground) {
         let mut world = World::new(1337, 0, 0);
         world.flatten(60, 5.0);
         let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);

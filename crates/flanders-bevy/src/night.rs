@@ -19,6 +19,7 @@ const MARKET: u8 = 28;
 
 use crate::{
     atmosphere::{SceneMotion, smooth},
+    field_art::CampFire,
     graphics::{PhysicalSky, Quality},
     scene::{Graphics, WorldScene},
     session::Session,
@@ -60,6 +61,8 @@ struct Flame {
     power: f32,
     range: f32,
     window: bool,
+    /// It has a flame of its own already: only its light is missing.
+    seen: bool,
 }
 
 fn prepare(
@@ -139,10 +142,10 @@ struct PoolsDrawn {
 /// What a warm light makes of ground in moonlight: so many times its red, green and blue.
 const LAMPLIGHT: Vec3 = Vec3::new(6.6, 3.2, 1.7);
 
-fn pools_of(rows: &[f32], origin: Vec2, lanterns: impl Iterator<Item = Vec3>) -> Vec<Pool> {
-    let mut pools: Vec<Pool> = lanterns
-        .map(|at| Pool { at: at.xz(), size: Vec2::splat(4.2), toward: Vec2::Y, strength: 0.8 })
-        .collect();
+fn pools_of(rows: &[f32], origin: Vec2, lanterns: impl Iterator<Item = Vec3>, fires: &[CampFire]) -> Vec<Pool> {
+    let round = |at: Vec3, reach, strength| Pool { at: at.xz(), size: Vec2::splat(reach), toward: Vec2::Y, strength };
+    let mut pools: Vec<Pool> = lanterns.map(|at| round(at, 4.2, 0.8)).collect();
+    pools.extend(fires.iter().map(|fire| if fire.torch { round(fire.at, 4.0, 0.6) } else { round(fire.at, 6.8, 1.0) }));
     for b in rows.chunks_exact(10) {
         let (kind, tier) = (b[0] as u8, b[1]);
         let occupied = b[8] + b[9] > 0.0;
@@ -221,7 +224,7 @@ fn pools(
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     climate: Res<SceneMotion>,
-    roadside: Res<crate::roadside::Roadside>,
+    (roadside, camps): (Res<crate::roadside::Roadside>, Res<crate::field::Camps>),
     time: Res<Time<Real>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -265,7 +268,7 @@ fn pools(
     }
     drawn.looks_again = time.elapsed_secs() + 2.0;
     let ground = scene.ground();
-    let sources = pools_of(&world.buildings_flat(), ground.origin(), roadside.all_lanterns().copied());
+    let sources = pools_of(&world.buildings_flat(), ground.origin(), roadside.all_lanterns().copied(), &camps.fires);
     if drawn.ground == ground_version && drawn.sources == sources {
         return;
     }
@@ -295,6 +298,7 @@ fn scan_lamps(
     session: &Session,
     scene: &WorldScene,
     lanterns: &crate::roadside::Roadside,
+    fires: &[CampFire],
     eye: Vec3,
 ) -> Vec<Flame> {
     let ground = scene.ground();
@@ -308,8 +312,16 @@ fn scan_lamps(
             power: 900.0,
             range: 11.0,
             window: true,
+            seen: true,
         })
         .collect();
+    sources.extend(fires.iter().filter(|fire| eye.distance_squared(fire.at) < LAMPS_SEEN.powi(2)).map(|fire| Flame {
+        at: fire.at + Vec3::Y * if fire.torch { 0.2 } else { 0.35 },
+        power: if fire.torch { 800.0 } else { 1700.0 },
+        range: if fire.torch { 9.0 } else { 14.0 },
+        window: false,
+        seen: true,
+    }));
     let near = |of: fn(&game_core::World) -> Vec<f32>| {
         session.rows_near(eye.xz() + origin, LAMPS_SEEN, of)
     };
@@ -342,6 +354,7 @@ fn scan_lamps(
                 power: lumens,
                 range,
                 window: kind == HOUSE,
+                seen: kind == HOUSE,
             });
         }
     }
@@ -365,6 +378,7 @@ fn scan_lamps(
                 power: 1250.0,
                 range: 13.0,
                 window: false,
+                seen: false,
             });
         }
         if camps.len() == 4 {
@@ -389,7 +403,7 @@ fn lamps(
     graphics: Res<Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
     time: Res<crate::simclock::SimClock>,
-    roadside: Res<crate::roadside::Roadside>,
+    (roadside, camps): (Res<crate::roadside::Roadside>, Res<crate::field::Camps>),
     eye: Option<Single<&GlobalTransform, With<Camera3d>>>,
     mut lamps: Query<(
         Entity,
@@ -417,7 +431,7 @@ fn lamps(
     let now = time.elapsed_secs();
     if count > 0 && night > 0.025 && (now > *scan || quality.is_changed()) {
         *scan = now + 0.45;
-        *sources = scan_lamps(&session, &scene, &roadside, eye.translation());
+        *sources = scan_lamps(&session, &scene, &roadside, &camps.fires, eye.translation());
     }
     for (entity, lamp, mut light, mut transform, mut shown, texture, lit) in &mut lamps {
         let source = sources
@@ -431,9 +445,9 @@ fn lamps(
             light.shadow_maps_enabled = preset == Quality::Ultra && lamp.0 < 3;
             transform.translation = source.at;
             shown.set_if_neq(Visibility::Inherited);
-            if source.window && lit {
+            if source.seen && lit {
                 commands.entity(entity).remove::<Mesh3d>();
-            } else if !source.window && !lit {
+            } else if !source.seen && !lit {
                 commands.entity(entity).insert(Mesh3d(art.orb.clone()));
             }
             if preset == Quality::Ultra {
@@ -663,8 +677,8 @@ mod tests {
     #[test]
     fn a_house_lights_the_street_only_while_somebody_is_home() {
         let house = |people: f32| [0.0, 1.0, 20.0, 30.0, 0.0, 0.0, 0.0, 1.0, people, 0.0];
-        assert!(pools_of(&house(0.0), Vec2::ZERO, std::iter::empty()).is_empty());
-        let lit = pools_of(&house(3.0), Vec2::ZERO, std::iter::empty());
+        assert!(pools_of(&house(0.0), Vec2::ZERO, std::iter::empty(), &[]).is_empty());
+        let lit = pools_of(&house(3.0), Vec2::ZERO, std::iter::empty(), &[]);
         assert_eq!(lit.len(), 3);
         assert!(lit[0].at.y > 30.0, "the brightest one lies before the front door");
         assert!(lit[1..].iter().all(|side| side.strength < lit[0].strength));

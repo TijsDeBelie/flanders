@@ -258,6 +258,9 @@ pub(crate) enum Sfx {
     Step,
     StepSnow,
     StepWet,
+    Hoof,
+    Whistle,
+    Snort,
 }
 
 const VARIANTS: usize = 5;
@@ -464,6 +467,29 @@ fn render(sfx: Sfx, seed: u64) -> AudioSource {
             s.tone(78.0 * w, 0.11, Wave::Sine, 0.2, 0.0, Some(48.0));
             let grit = 900.0 + s.rand() * 500.0;
             s.burst(0.07, grit, 0.9, 0.05, 0.0, Filter::Band);
+        }
+        Sfx::Hoof => {
+            // a hoof on firm ground: hollow, with a thud under it
+            let w = 1.0 + seed as f32 * 0.06;
+            s.tone(205.0 * w, 0.05, Wave::Triangle, 0.13, 0.0, Some(120.0));
+            s.tone(66.0 * w, 0.12, Wave::Sine, 0.2, 0.0, Some(42.0));
+            let clop = 1050.0 + s.rand() * 450.0;
+            s.burst(0.045, clop, 1.6, 0.08, 0.0, Filter::Band);
+        }
+        Sfx::Whistle => {
+            // up, and then up and down: on two fingers
+            s.tone(1450.0, 0.17, Wave::Sine, 0.1, 0.0, Some(2150.0));
+            s.tone(1650.0, 0.16, Wave::Sine, 0.11, 0.24, Some(2500.0));
+            s.tone(2500.0, 0.24, Wave::Sine, 0.1, 0.4, Some(1550.0));
+            s.burst(0.5, 2600.0, 2.0, 0.012, 0.05, Filter::Band);
+        }
+        Sfx::Snort => {
+            // a horse blows through its nose: air that flutters
+            for i in 0..7 {
+                let at = i as f32 * 0.055;
+                s.burst(0.06, 620.0 - i as f32 * 40.0, 0.8, 0.13 * (1.0 - i as f32 * 0.11), at, Filter::Band);
+            }
+            s.burst(0.4, 1900.0, 0.7, 0.03, 0.0, Filter::Band);
         }
         Sfx::StepSnow => {
             // snow squeaks and crunches: longer, higher, grainier
@@ -800,6 +826,9 @@ fn setup(mut commands: Commands, start: Res<StartMuted>) {
         Sfx::Step,
         Sfx::StepSnow,
         Sfx::StepWet,
+        Sfx::Hoof,
+        Sfx::Whistle,
+        Sfx::Snort,
     ];
     let (sender, receiver) = std::sync::mpsc::channel();
     commands.insert_resource(Making(std::sync::Mutex::new(receiver)));
@@ -819,6 +848,7 @@ fn setup(mut commands: Commands, start: Res<StartMuted>) {
                     | Sfx::Step
                     | Sfx::StepSnow
                     | Sfx::StepWet
+                    | Sfx::Hoof
             ) {
                 VARIANTS
             } else {
@@ -948,10 +978,11 @@ fn footsteps(
     close: Res<crate::close_camera::CloseCamera>,
     camera: Option<Single<&Transform, With<Camera3d>>>,
     sound: Option<ResMut<Sound>>,
-    mut state: Local<(Option<Vec2>, f32)>,
+    mut state: Local<(Option<Vec2>, f32, usize)>,
 ) {
     let (Some(mut sound), Some(camera)) = (sound, camera) else { return };
-    let here = Vec2::new(camera.translation.x, camera.translation.z);
+    let horse = close.rides();
+    let here = horse.map_or(camera.translation, |horse| horse.at).xz();
     let previous = state.0.replace(here);
     if !close.active() {
         state.1 = 0.0;
@@ -965,23 +996,35 @@ fn footsteps(
         return;
     }
     state.1 += moved;
-    if state.1 < STRIDE {
+    let stride = stride(horse.map(|horse| horse.speed), state.2);
+    if state.1 < stride {
         return;
     }
-    state.1 -= STRIDE;
+    state.1 = (state.1 - stride).min(stride);
+    state.2 += 1;
     let tick = session.map_or(0, |session| session.world().tick());
     let sfx = if crate::atmosphere::snow(tick) > 0.4 {
         Sfx::StepSnow
     } else if crate::atmosphere::rain(tick) > 0.5 {
         Sfx::StepWet
+    } else if horse.is_some() {
+        Sfx::Hoof
     } else {
         Sfx::Step
     };
     sound.play(sfx);
 }
 
-/// Metres between footsteps.
-const STRIDE: f32 = 0.8;
+/// Metres from one footstep to the next, or from one hoofbeat to the next on a horse at this speed.
+fn stride(horse: Option<f32>, beat: usize) -> f32 {
+    match horse {
+        None => 0.8,
+        Some(speed) if speed < 2.6 => 0.5,
+        Some(speed) if speed < 8.0 => 1.25,
+        // a gallop has three beats and then all four hooves are off the ground
+        Some(_) => [0.95, 0.95, 2.7][beat % 3],
+    }
+}
 
 /// Whether the time of day passed `hour` between two frames (it wraps at 1).
 fn crossed(previous: f32, now: f32, hour: f32) -> bool {
@@ -1334,6 +1377,9 @@ mod tests {
             Sfx::Step,
             Sfx::StepSnow,
             Sfx::StepWet,
+            Sfx::Hoof,
+            Sfx::Whistle,
+            Sfx::Snort,
         ] {
             let source = render(sfx, 2);
             let bytes = &source.bytes;

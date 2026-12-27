@@ -469,6 +469,7 @@ fn sources(
     mut output: ResMut<WeatherSources>,
     mut effects: ResMut<crate::effects::Effects>,
     time: Res<Time<Real>>,
+    camps: Res<crate::field::Camps>,
     mut works: Local<Works>,
 ) {
     let (Some(session), Some(camera)) = (session, camera) else {
@@ -590,6 +591,10 @@ fn sources(
         } else {
             add(Kind::Spray, at, 32.0, wind * 0.20);
         }
+    }
+    for fire in camps.fires.iter().filter(|fire| !fire.torch) {
+        add(Kind::Smoke, fire.at + Vec3::Y * 0.7, 2.6, wind * 0.6);
+        add(Kind::Embers, fire.at + Vec3::Y * 0.3, 5.0, wind * 0.4);
     }
     for (transform, shown) in &chimneys {
         if shown.get() {

@@ -743,6 +743,22 @@ impl Rig {
     }
 }
 
+/// How much higher than on their feet somebody sits on a horse.
+pub(crate) const SEAT: f32 = 0.74;
+
+/// Where the soles of a rider are.
+#[cfg(test)]
+pub(crate) fn rider_feet(d: &Draw) -> [Vec3; 2] {
+    let rig = rig(d);
+    [0, 1].map(|side| (rig.root * rig.pelvis * rig.thigh[side] * rig.shin[side]).transform_point(Vec3::new(0.0, -0.40, 0.05)))
+}
+
+/// Where the horse of this figure is, for what lies on its back.
+pub(crate) fn horse_back(d: &Draw) -> Transform {
+    let rig = rig(d);
+    rig.root * rig.horse
+}
+
 fn rig(d: &Draw) -> Rig {
     use std::f32::consts::{FRAC_PI_2, PI};
     let (phase, speed) = (d.phase, d.speed);
@@ -753,7 +769,9 @@ fn rig(d: &Draw) -> Rig {
     } else {
         0.0
     };
-    let s = if walk { phase.sin() } else { 0.0 };
+    let mounted = d.look.mounted;
+    // (who rides sits still while the horse walks)
+    let s = if walk && !mounted { phase.sin() } else { 0.0 };
     let t = d.look.tool;
     let lean = if walk { 0.03 + 0.13 * fast } else { 0.0 }
         + if d.pose == Pose::Fight { 0.1 } else { 0.0 }
@@ -774,8 +792,7 @@ fn rig(d: &Draw) -> Rig {
     } else {
         0.0
     };
-    let mounted = d.look.mounted;
-    let lift = if mounted { 0.6 } else { 0.0 };
+    let lift = if mounted { SEAT } else { 0.0 };
 
     let root = Transform::from_translation(d.at + Vec3::Y * lift * d.scale)
         .with_rotation(Quat::from_rotation_y(d.yaw))
@@ -839,7 +856,7 @@ fn rig(d: &Draw) -> Rig {
 
     // legs: the thigh swings at the hip, the shin folds at the knee
     let legs = if mounted {
-        [(1.15, 1.25); 2]
+        [(1.0, 1.1); 2]
     } else if d.pose == Pose::Sit {
         [(1.5, 0.75); 2]
     } else if walk {
@@ -861,13 +878,16 @@ fn rig(d: &Draw) -> Rig {
         [(w, 0.04), (-w, 0.04 + positive((phase * 0.35).sin()) * 0.06)]
     };
     // a runner is off the ground between two steps
-    let hop = if walk && !mounted {
+    let hop = if mounted {
+        // up and down with the back of the horse, whatever the legs do
+        horse_bob + crate::clothes::sink(&legs, crate::clothes::THIGH, crate::clothes::SHIN)
+    } else if walk {
         phase.sin().abs() * 0.06 * ((speed - 2.4) / 2.4).clamp(0.0, 1.0)
     } else {
         0.0
     };
     let hip = if mounted {
-        0.8
+        0.8 + horse_bob
     } else {
         0.8 - crate::clothes::sink(&legs, 0.4, 0.4) + hop
     };
@@ -891,7 +911,7 @@ fn rig(d: &Draw) -> Rig {
     );
 
     let spread = if mounted {
-        0.25
+        0.5
     } else if d.pose == Pose::Fight {
         0.08
     } else {
@@ -1032,6 +1052,14 @@ fn rig(d: &Draw) -> Rig {
         None => (Quat::from_rotation_x(-ur), Quat::from_rotation_x(er)),
     };
     let mut left = (Quat::from_rotation_x(-ul), Quat::from_rotation_x(el));
+    if mounted && d.pose != Pose::Fight {
+        // the reins in the left hand, and in the right one too if nothing else is
+        let give = 0.03 * (phase * 2.0).sin();
+        left = grasp(0, Vec3::new(0.07, -0.04, 0.33 + give));
+        if t == 0 {
+            right = grasp(1, Vec3::new(-0.07, -0.04, 0.33 + give));
+        }
+    }
     if tool::carried(t) && d.pose != Pose::Fight {
         aim = Some(0.0);
         if t == tool::BUCKET {
@@ -1238,11 +1266,15 @@ fn pose(
             .as_ref()
             .map_or(0.0, |camera| camera.0.translation().distance(draw.at) * crate::camera::shrinking(camera.1));
         let mut wanted = art.person.as_ref().and_then(|person| {
-            if profile == Quality::Low || draw.look.mounted {
+            if profile == Quality::Low || draw.look.mounted && draw.look.riderless {
                 return None;
             }
             let last = figure.actor.as_ref().map(|actor| (actor.level, actor.distant));
             let (level, far) = detail(profile, distance, last);
+            // (from afar a rider is a few plain pieces)
+            if draw.look.mounted && level == 2 {
+                return None;
+            }
             Some((person, level, far && art.motion.is_some() && person.has_motion_mesh()))
         });
         let rig = rig(draw);
@@ -1941,6 +1973,26 @@ impl Geo {
         g
     }
 
+    /// A shape of these corners and triangles.
+    pub(crate) fn from_parts(
+        positions: Vec<[f32; 3]>,
+        normals: Vec<[f32; 3]>,
+        uvs: Vec<[f32; 2]>,
+        colours: Vec<[f32; 4]>,
+        indices: Vec<u32>,
+    ) -> Self {
+        Self { positions, normals, uvs, colours, indices }
+    }
+
+    /// The same in this colour, as light or dark as it was.
+    pub(crate) fn tinted(mut self, hex: u32) -> Self {
+        let tint = linear(hex);
+        for colour in &mut self.colours {
+            *colour = std::array::from_fn(|k| colour[k] * tint[k]);
+        }
+        self
+    }
+
     /// The same, its texture repeating this many times a metre.
     pub(crate) fn textured(mut self, repeat: f32) -> Self {
         for uv in &mut self.uvs {
@@ -1958,6 +2010,19 @@ impl Geo {
     /// copies of one part, as travellers.rs does).
     pub(crate) fn raw(&self) -> (&[[f32; 3]], &[[f32; 3]], &[[f32; 4]], &[u32]) {
         (&self.positions, &self.normals, &self.colours, &self.indices)
+    }
+
+    /// The mesh for something that is put together while the game runs: its directions for the normal map are worked
+    /// out the quick way.
+    pub(crate) fn quick_mesh(self) -> Mesh {
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colours)
+            .with_inserted_indices(Indices::U32(self.indices));
+        crate::mesh_memory::add_tangents(&mut mesh);
+        mesh
     }
 
     /// The mesh, with tangents for the normal maps.
@@ -2482,11 +2547,20 @@ mod tests {
         let hoof = (horse * rig.horse_legs[0].to_matrix()).transform_point3(Vec3::Y * -HORSE_HIP);
         assert!(hoof.y.abs() < 0.08, "hooves on the ground: {hoof}");
         let back = horse.transform_point3(Vec3::Y * horse_geo_top());
-        let seat = (rig.root.to_matrix() * rig.pelvis.to_matrix()).transform_point3(Vec3::ZERO);
-        assert!(
-            (seat.y - back.y).abs() < 0.35,
-            "sits on its back: {seat} {back}"
-        );
+        let body = rig.root.to_matrix() * rig.pelvis.to_matrix();
+        let seat = body.transform_point3(Vec3::ZERO);
+        assert!((0.0..0.35).contains(&(seat.y - back.y)), "sits on its back: {seat} {back}");
+        for (side, foot) in rider_feet(&d).into_iter().enumerate() {
+            let knee = (body * rig.thigh[side].to_matrix()).transform_point3(Vec3::Y * -0.4);
+            assert!(knee.x.abs() > 0.28 && foot.x.abs() > 0.34, "a leg on either side: {knee} {foot}");
+            assert!((0.7..1.1).contains(&foot.y), "{foot}");
+        }
+        // the rider goes up and down with the horse
+        let sits = |phase: f32| {
+            let rig = super::rig(&Draw { pose: Pose::Walk, phase, speed: 8.0, ..d });
+            (rig.root * rig.pelvis).translation.y - (rig.root * rig.horse).translation.y
+        };
+        assert!((sits(0.0) - sits(1.5)).abs() < 0.001);
     }
 
     fn horse_geo_top() -> f32 {

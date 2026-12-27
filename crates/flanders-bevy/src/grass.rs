@@ -109,6 +109,15 @@ impl Clearance {
         clearance
     }
 
+    /// The same with the yards of the camps that stand now, where the grass is trodden down.
+    pub(crate) fn with_camps(world: &World, camps: &crate::field::Camps) -> Self {
+        let mut clearance = Self::new(world);
+        for (a, b, radius) in camps.grounds.iter().filter_map(|camp| camp.yard()) {
+            clearance.add(Mask { a, b, radius });
+        }
+        clearance
+    }
+
     /// The houses and roads of any village; for trees also what it has felled or burnt.
     pub(crate) fn of_neighbour(world: &World, for_trees: bool) -> Self {
         let mut clearance = Self::default();
@@ -292,6 +301,8 @@ struct Growth {
     quality: crate::graphics::Quality,
     landscape: Option<(u32, u32, u32)>,
     gallery: Option<(Vec2, Vec2)>,
+    /// The camps that are trodden into it.
+    camps: u32,
     /// The painted ground it grows on, and whether the flowers are out.
     season: (u32, bool),
 }
@@ -349,10 +360,11 @@ pub(crate) fn draw_grass(
     mut visibility: Query<&mut Visibility>,
     motion: Res<atmosphere::SceneMotion>,
     trails: Res<GrassTrails>,
-    (gallery, others, paint): (
+    (gallery, others, paint, camps): (
         Option<Res<crate::landmarks::LandmarkShot>>,
         Res<crate::scene::lands::OtherClearings>,
         Res<crate::paint_map::PaintMap>,
+        Res<crate::field::Camps>,
     ),
 ) {
     if graphics.software {
@@ -384,6 +396,7 @@ pub(crate) fn draw_grass(
             (world.terrain_version(), world.building_count(), others.version)
         }),
         gallery: gallery.as_ref().map(|view| view.grass_patch()),
+        camps: camps.version,
         season: (paint.grown, blooming),
     };
     let patch = &mut *patch;
@@ -396,8 +409,8 @@ pub(crate) fn draw_grass(
         if !another_world && patch.growth == Some(growth) && patch.focus.is_some_and(near) {
             return;
         }
-        if patch.growth.is_none_or(|old| old.landscape != growth.landscape) {
-            patch.live_clearance = session.as_ref().map(|session| Clearance::new(session.world()));
+        if patch.growth.is_none_or(|old| (old.landscape, old.camps) != (growth.landscape, growth.camps)) {
+            patch.live_clearance = session.as_ref().map(|session| Clearance::with_camps(session.world(), &camps));
         }
         (patch.focus, patch.growth) = (Some(focus), Some(growth));
         let row = rows(focus + scene.ground().origin(), quality).0;

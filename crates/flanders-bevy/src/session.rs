@@ -3079,6 +3079,23 @@ impl Session {
         Some((army, Vec2::new(x, z)))
     }
 
+    /// A large army with riders and siege engines in its camp, for a picture. Returns where it stands on the map.
+    pub(crate) fn preview_camp(&mut self) -> Option<Vec2> {
+        let men = [14, 10, 8, 6, 2, 2];
+        for (kind, men) in men.into_iter().enumerate() {
+            self.test_cheat(2, kind as i32, men as i32);
+        }
+        let army = self.world.det_form(&men);
+        let hall = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
+        (0..24)
+            .map(|i| hall + Vec2::from_angle(i as f32 * std::f32::consts::TAU / 12.0) * (80.0 + i as f32 * 3.0))
+            .find(|to| self.world.det_march(army, to.x, to.y, false, 0.0, 0.0) == 0)?;
+        self.let_pass(400);
+        self.revision += 1;
+        let armies = self.world.det_flat();
+        armies.chunks_exact(17).find(|row| row[0] as u32 == army).map(|row| Vec2::new(row[1], row[2]))
+    }
+
     pub(crate) fn let_pass(&mut self, ticks: u32) {
         for _ in 0..ticks {
             self.step();

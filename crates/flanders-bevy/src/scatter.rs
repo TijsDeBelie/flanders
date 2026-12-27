@@ -68,7 +68,7 @@ struct Patch {
     entities: Vec<Entity>,
     anchor: Option<Vec3>,
     quality: Option<Quality>,
-    revision: Option<(u32, u32)>,
+    revision: Option<(u32, u32, u32)>,
     loaded: bool,
     /// The houses and roads as they were at `revision`.
     clearance: Option<Clearance>,
@@ -84,7 +84,7 @@ fn scatter(
     (server, directory): (Res<AssetServer>, Res<AssetDirectory>),
     forest: Option<Res<Forest>>,
     scene: Res<WorldScene>,
-    session: Option<NonSend<Session>>,
+    (session, camps): (Option<NonSend<Session>>, Res<crate::field::Camps>),
     water: Option<Res<WaterTiles>>,
     mut patch: Local<Patch>,
 ) {
@@ -96,7 +96,7 @@ fn scatter(
     let eye = camera.translation;
     let revision = session.as_ref().map(|session| {
         let world = session.world();
-        (world.terrain_version(), world.building_count())
+        (world.terrain_version(), world.building_count(), camps.version)
     });
     if quality.enhanced() && artwork.near.is_none() {
         artwork.near = Some(MODELS.map(|kind| {
@@ -121,7 +121,7 @@ fn scatter(
     }
     patch.quality = Some(quality);
     if patch.revision != revision || patch.clearance.is_none() {
-        patch.clearance = session.as_ref().map(|session| Clearance::new(session.world()));
+        patch.clearance = session.as_ref().map(|session| Clearance::with_camps(session.world(), &camps));
     }
     patch.revision = revision;
     patch.anchor = Some(eye);

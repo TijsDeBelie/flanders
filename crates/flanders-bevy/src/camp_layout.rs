@@ -26,6 +26,31 @@ pub(crate) enum Store {
     Wagon,
     Bench,
     Tower,
+    Sacks,
+    Awning,
+    Cart,
+    Logs,
+    Screen,
+    Torch,
+}
+
+#[cfg(test)]
+impl Store {
+    pub(crate) const ALL: [Self; 13] = [
+        Self::Barrel,
+        Self::Crate,
+        Self::SpearRack,
+        Self::Hay,
+        Self::Wagon,
+        Self::Bench,
+        Self::Tower,
+        Self::Sacks,
+        Self::Awning,
+        Self::Cart,
+        Self::Logs,
+        Self::Screen,
+        Self::Torch,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +79,8 @@ pub(crate) struct Camp {
     /// The commander's big pavilion at the back.
     pub commander: Option<Place>,
     pub stores: Vec<(Place, Store)>,
+    /// Where soldiers sit by the fires, the first of each fire first.
+    pub seats: Vec<Place>,
     pub horses: Vec<Place>,
     pub engines: Vec<Place>,
     /// The path the guards walk, a closed loop just inside the fence, and its length.
@@ -65,11 +92,11 @@ pub(crate) struct Camp {
 /// Tents round one fire.
 const CLUSTER: usize = 3;
 /// How far a tent stands from its fire.
-const TENT_RING: f32 = 2.3;
+const TENT_RING: f32 = 2.75;
 /// The distance between the fires.
-const FIRE_GAP: Vec2 = Vec2::new(8.2, 7.6);
+const FIRE_GAP: Vec2 = Vec2::new(9.6, 9.0);
 /// A cluster reaches this far from its fire.
-const BLOB: f32 = 4.0;
+const BLOB: f32 = 4.8;
 /// The fence stands this far outside the tents.
 const MARGIN: f32 = 2.2;
 /// The depth of the horse yard.
@@ -238,6 +265,7 @@ impl Camp {
             trough,
             commander: None,
             stores: Vec::new(),
+            seats: Vec::new(),
             horses: horse_places,
             engines: engine_places,
             patrol: Vec::new(),
@@ -260,31 +288,46 @@ impl Camp {
         camp.gate = Some([-1.0, 1.0].map(|side| place(front, across + side * (GATE + 0.3), yaw)));
         let behind = -(hx + 4.2);
         camp.commander = Some(place(behind, 0.0, face(1.0, 0.0)));
+        // an awning at either side of it, and the stores under them
         for (du, v, store, turn) in [
-            (0.3, -3.9, Store::Barrel, 0.0),
-            (-0.7, -4.6, Store::Barrel, 1.0),
-            (0.8, -4.7, Store::Barrel, 2.0),
-            (0.2, 3.9, Store::Crate, 0.3),
-            (-0.5, 4.7, Store::Crate, 0.9),
-            (0.9, 4.5, Store::Crate, 0.1),
+            (-1.2, -3.95, Store::Awning, 0.0),
+            (-1.9, -4.8, Store::Barrel, 0.0),
+            (-1.1, -4.95, Store::Barrel, 1.0),
+            (-1.85, -4.0, Store::Barrel, 2.0),
+            (-1.3, -3.2, Store::Sacks, 0.4),
+            (-1.2, 3.95, Store::Awning, 0.0),
+            (-1.75, 3.2, Store::Crate, 0.1),
+            (-0.8, 3.15, Store::Crate, 0.4),
+            (-1.4, 4.4, Store::Sacks, 1.9),
+            (-0.6, 5.0, Store::Barrel, 0.5),
+            (2.7, -1.5, Store::Torch, 0.0),
+            (2.7, 1.5, Store::Torch, 0.0),
         ] {
             camp.stores.push((place(behind + du, v, yaw + turn), store));
         }
         camp.stores.push((
-            place(front - 2.6, across + GATE + 1.6, face(1.0, 0.0)),
+            place(front - 1.95, across + GATE + 1.6, face(1.0, 0.0)),
             Store::SpearRack,
         ));
-        // logs to sit on round each fire
-        for (k, fire) in camp.fires.iter().enumerate() {
-            for turn in [PI / 3.0, PI * 4.0 / 3.0] {
+        camp.stores.push((
+            place(front - 1.95, across - GATE - 2.0, face(1.0, 0.0)),
+            Store::Logs,
+        ));
+        for v in [left + 0.7, right - 0.7] {
+            camp.stores.push((place(-back + 0.6, v, yaw), Store::Torch));
+        }
+        // logs to sit on round each fire, between its tents
+        for (turn, aside) in [(PI / 3.0, -0.34), (PI, 0.32), (PI / 3.0, 0.36)] {
+            for (k, fire) in camp.fires.iter().enumerate() {
                 let a = 0.4 + k as f32 * 0.9 + turn;
-                camp.stores.push((
-                    Place {
-                        at: fire.at + at(a.cos() * 1.2, a.sin() * 1.2) - centre,
-                        yaw: face(a.cos(), a.sin()),
-                    },
-                    Store::Bench,
-                ));
+                let bench = |far: f32, aside: f32| {
+                    fire.at + at(a.cos() * far - a.sin() * aside, a.sin() * far + a.cos() * aside) - centre
+                };
+                if aside < 0.35 {
+                    let log = Place { at: bench(1.5, 0.0), yaw: face(a.cos(), a.sin()) };
+                    camp.stores.push((log, Store::Bench));
+                }
+                camp.seats.push(Place { at: bench(1.47, aside), yaw: face(-a.cos(), -a.sin()) });
             }
         }
         if trough.is_some() {
@@ -298,11 +341,58 @@ impl Camp {
             place(-back - 3.6, across - 2.5, face(1.0, 0.3)),
             Store::Wagon,
         ));
+        camp.stores.push((
+            place(-back - 3.2, across + 3.6, face(1.0, -0.4)),
+            Store::Cart,
+        ));
+        // screens to shoot from behind, on either side of the way out
+        if engines > 0 || troops >= 20 {
+            for side in [-1.0, 1.0] {
+                camp.stores.push((
+                    place(front + 2.4, across + side * (GATE + 2.4), face(1.0, side * 0.15)),
+                    Store::Screen,
+                ));
+            }
+        }
         // a watch tower at each front corner
         for v in [left, right] {
             camp.stores.push((place(front + 0.6, v, yaw), Store::Tower));
         }
         Some(camp)
+    }
+
+    #[cfg(test)]
+    fn patrol_path(&self) -> impl Iterator<Item = Vec2> {
+        (0..(self.patrol_length * 2.0) as usize).map(|half| self.patrol_at(half as f32 * 0.5).at)
+    }
+
+    /// How much the soldiers have trodden the ground at a place, from 0 to 1: all inside the fence, and where they go in
+    /// and out.
+    pub(crate) fn trodden(&self, at: Vec2) -> f32 {
+        let [a, b, _, d] = self.patrol[..] else { return 0.0 };
+        let within = |from: Vec2, to: Vec2| {
+            let side = to - from;
+            let along = (at - from).dot(side) / side.length();
+            (along + 0.4).min(side.length() + 0.4 - along)
+        };
+        let yard = within(a, b).min(within(a, d));
+        let gate = self.gate.map_or(f32::MAX, |[one, other]| {
+            let ahead = Vec2::new(self.yaw.sin(), self.yaw.cos());
+            let to = at - one.at.midpoint(other.at);
+            (to - ahead * to.dot(ahead).clamp(0.0, 5.0)).length()
+        });
+        (yard / 2.0 + 0.5).max((3.0 - gate) / 2.0).clamp(0.0, 1.0)
+    }
+
+    /// The middle of the fenced yard as a thick line, for the grass: its two ends and how far it reaches from them.
+    pub(crate) fn yard(&self) -> Option<(Vec2, Vec2, f32)> {
+        let [a, b, _, d] = self.patrol[..] else { return None };
+        let (across, along) = (b - a, d - a);
+        let middle = a + (across + along) * 0.5;
+        let (long, short) = if across.length() > along.length() { (across, along) } else { (along, across) };
+        let radius = short.length() * 0.5 + 0.5;
+        let half = long * (0.5 - (radius - 1.0) / long.length()).max(0.0);
+        Some((middle - half, middle + half, radius))
     }
 
     /// Where a guard is `walked` metres along the patrol, and which way they are walking.
@@ -364,7 +454,9 @@ impl Camp {
         for (place, store) in &self.stores {
             let radius = match store {
                 Store::Wagon => 2.0,
-                Store::Tower => 1.4,
+                Store::Awning => 1.9,
+                Store::Tower | Store::Cart | Store::Logs => 1.4,
+                Store::Torch => 0.3,
                 _ => 0.8,
             };
             hit(place.at, radius, 1.0);
@@ -422,6 +514,43 @@ mod tests {
         // The fence is built from the gate outward.
         let first = camp.stakes[0].at.distance(gate);
         assert!(first < camp.stakes.last().unwrap().at.distance(gate));
+    }
+
+    #[test]
+    fn who_sits_by_the_fire_looks_into_it() {
+        let camp = camp(80, 8, 5);
+        assert_eq!(camp.seats.len(), camp.fires.len() * 3);
+        for (k, seat) in camp.seats.iter().enumerate() {
+            let fire = camp.fires[k % camp.fires.len()].at;
+            let way = Vec2::new(seat.yaw.sin(), seat.yaw.cos());
+            assert!((fire - seat.at).normalize().dot(way) > 0.9, "seat {k}");
+            assert!((1.3..1.7).contains(&seat.at.distance(fire)));
+        }
+    }
+
+    #[test]
+    fn tents_and_stores_keep_out_of_each_others_way() {
+        use crate::camp_art::{TENT_BACK, TENT_FRONT, TENT_HALF};
+        for troops in [4, 12, 30, 80] {
+            let camp = camp(troops, 4, 3);
+            let inside = |tent: &Place, at: Vec2, room: f32| {
+                let to = Vec2::from_angle(tent.yaw).rotate(at - tent.at);
+                to.x.abs() < TENT_HALF + room && to.y < TENT_FRONT + room && to.y > -TENT_BACK - room
+            };
+            for (i, tent) in camp.tents.iter().enumerate() {
+                for (place, store) in &camp.stores {
+                    assert!(!inside(tent, place.at, 0.1), "{troops}: {store:?} in tent {i}");
+                }
+                for (j, other) in camp.tents.iter().enumerate().filter(|(j, _)| *j != i) {
+                    let ahead = Vec2::new(other.yaw.sin(), other.yaw.cos());
+                    for (x, z) in [(-1.0, TENT_FRONT), (1.0, TENT_FRONT), (-1.0, -TENT_BACK), (1.0, -TENT_BACK), (0.0, 0.0)] {
+                        let at = other.at + ahead * z + ahead.perp() * x * TENT_HALF;
+                        assert!(!inside(tent, at, 0.0), "{troops}: tent {j} in tent {i}");
+                    }
+                }
+                assert!(camp.patrol_path().all(|at| !inside(tent, at, 0.2)), "{troops}: the guards walk through tent {i}");
+            }
+        }
     }
 
     #[test]

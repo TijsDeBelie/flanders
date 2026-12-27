@@ -12,7 +12,7 @@ use bevy::{
 };
 
 use crate::{
-    ground_material::GroundMaterial, scene::WorldScene, session::Session, simclock::SimClock,
+    camp_layout::Camp, field::Camps, ground_material::GroundMaterial, scene::WorldScene, session::Session, simclock::SimClock,
     villagers::Village,
 };
 
@@ -57,6 +57,25 @@ impl Wear {
         }
     }
 
+    /// Soldiers have their camp here: they tread down all of its ground.
+    fn camp(&mut self, camp: &Camp, dt: f32) {
+        let last = SIDE as f32 - 1.0;
+        let cell = |at: Vec2| ((at - self.corner) / CELL).floor().clamp(Vec2::ZERO, Vec2::splat(last)).as_uvec2();
+        let (low, high) = (cell(camp.middle - camp.radius), cell(camp.middle + camp.radius));
+        if low.cmpge(high).any() {
+            return;
+        }
+        for y in low.y..=high.y {
+            for x in low.x..=high.x {
+                let at = self.corner + (UVec2::new(x, y).as_vec2() + 0.5) * CELL;
+                // (some spots more than others)
+                let most = camp.trodden(at) * (0.72 + 0.28 * ((x * 7 + y * 13) % 5) as f32 / 4.0);
+                let worn = &mut self.worn[y as usize * SIDE + x as usize];
+                *worn = worn.max((*worn + 0.2 * dt).min(most));
+            }
+        }
+    }
+
     /// Lets the wear fade; about once a second, while there is any, the map for the shader.
     fn update(&mut self, dt: f32) -> Option<Vec<u8>> {
         self.since += dt;
@@ -80,6 +99,7 @@ fn tread(
     village: Option<Res<Village>>,
     scene: Res<WorldScene>,
     clock: Res<SimClock>,
+    camps: Res<Camps>,
     mut images: ResMut<Assets<Image>>,
     mut grounds: ResMut<Assets<GroundMaterial>>,
     mut wear: Local<Option<Wear>>,
@@ -117,6 +137,9 @@ fn tread(
     for at in village.walkers() {
         wear.tread(at, dt);
     }
+    for camp in &camps.grounds {
+        wear.camp(camp, dt);
+    }
     if let Some(bytes) = wear.update(dt)
         && let Some(mut image) = images.get_mut(&wear.image)
     {
@@ -127,6 +150,26 @@ fn tread(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_camp_treads_down_its_yard_and_no_more() {
+        let mut wear = Wear::new(Vec2::ZERO, Handle::default());
+        let camp = Camp::lay(Vec2::new(40.0, -25.0), 0.6, 40, 4, 0).unwrap();
+        for _ in 0..200 {
+            wear.camp(&camp, 0.05);
+        }
+        let worn = |at: Vec2| {
+            let cell = ((at - wear.corner) / CELL).floor();
+            wear.worn[cell.y as usize * SIDE + cell.x as usize]
+        };
+        assert!(worn(camp.middle) > 0.6);
+        assert!(camp.tents.iter().all(|tent| worn(tent.at) > 0.4));
+        assert_eq!(worn(camp.middle + Vec2::splat(camp.radius)), 0.0);
+        // one that lies outside the map leaves it alone
+        let before = wear.worn.clone();
+        wear.camp(&Camp::lay(Vec2::new(4000.0, 0.0), 0.0, 40, 0, 0).unwrap(), 1.0);
+        assert_eq!(before, wear.worn);
+    }
 
     #[test]
     fn a_busy_way_wears_in_and_grows_back() {

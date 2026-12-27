@@ -1800,6 +1800,7 @@ Old yews, the churchyard's guardians. For the look of it.	Oude taxussen, de wach
 Older	Ouder
 On	Aan
 On foot the grass has fine blades, and the camera that follows somebody comes closer when a wall or a tree stands in between.	Te voet heeft het gras fijne sprieten, en de camera die iemand volgt komt dichterbij als er een muur of een boom tussen staat.
+On foot: whistle for your horse, get on or off	Te voet: fluit je paard, stap op of af
 On High and Ultra, armour, leather and horses have their own colours instead of green and red.	Op Hoog en Ultra hebben harnassen, leer en paarden hun eigen kleur in plaats van groen en rood.
 On Sunday, says the baker. If you are good.	Zondag, zegt de bakker. Als je braaf bent.
 On day {}	Op dag {0}
@@ -2107,6 +2108,8 @@ Returning home	Keert terug naar huis
 Returns {} to your stock.	Geeft {0} terug aan je voorraad.
 Reward	Beloning
 Rich merchants: much gold to take, or to be bought off with.	Rijke kooplieden: veel goud om te roven, of om aanvallers mee af te kopen.
+Ride   ·   {} move   ·   Shift gallop   ·   {} get off   ·   Shift+{} see yourself   ·   {} exit	Paardrijden   ·   {0} bewegen   ·   Shift galop   ·   {1} afstappen   ·   Shift+{2} jezelf zien   ·   {3} stoppen
+Ride   ·   {} move   ·   Shift gallop   ·   {} get off   ·   Shift+{} through your own eyes   ·   {} exit	Paardrijden   ·   {0} bewegen   ·   Shift galop   ·   {1} afstappen   ·   Shift+{2} door je eigen ogen   ·   {3} stoppen
 Riders	Ruiters
 Riders, foot and engines each march at their own pace	Ruiters, voetvolk en tuigen trekken elk op hun eigen tempo
 Right	Rechts
@@ -2139,7 +2142,7 @@ Rooms for the old and poor beside the church. Houses two more villagers.	Kamers 
 Rose clay	Rozenklei
 Rose window	Roosvenster
 Rotate	Afwisselen
-Rotate building	Gebouw draaien
+Rotate building, or ride	Gebouw draaien, of paardrijden
 Rotate the building (widen a road)	Het gebouw draaien (een weg breder maken)
 Round turrets: at the corners of a small keep, halfway along the walls of a great one. Two more villagers take up arms when raiders come (up to 8).	Ronde torentjes: op de hoeken van een kleine burcht, halverwege de muren van een grote. Nog twee dorpelingen grijpen naar de wapens als er plunderaars komen (tot 8).
 Route blocked: it will try again, or give it another order	Weg versperd: het probeert het opnieuw, of geef een ander bevel
@@ -2513,6 +2516,7 @@ The soldiers come home from {}. It stays yours: your people live there.	De solda
 The soldiers of {} are driven off, but none of yours stayed in {}: it is nobody's.	De soldaten van {0} zijn verdreven, maar in {1} bleef niemand van jou achter: het is van niemand.
 The soldiers of {} are driven off. {}	De soldaten van {0} zijn verdreven. {1}
 The soldiers of {} hold {}: it takes at least {} men to drive them off.	De soldaten van {0} bezetten {1}: er zijn minstens {2} man nodig om ze te verdrijven.
+The stable is burning. Put out the fire first.	De stal staat in brand. Blus eerst het vuur.
 The Statute of Labourers is in force	De arbeidswet is van kracht
 The Stock page shows how long your meals will last, and what every good is made of. Farms give little in winter: look at food and firewood before it begins.	De pagina Voorraad toont hoe lang je maaltijden meegaan, en waar elk goed van gemaakt wordt. Boerderijen geven weinig in de winter: kijk voor hij begint naar voedsel en brandhout.
 The Village	Het dorp
@@ -3010,6 +3014,8 @@ Villeins	Horigen
 Villeins freed	Horigen vrijgelaten
 Visit market	Naar de markt
 Visited: the monks have helped you	Bezocht: de monniken hebben je geholpen
+Walk   ·   {} move   ·   {} get on your horse   ·   Shift+{} follow somebody near   ·   {} exit	Wandelen   ·   {0} bewegen   ·   {1} op je paard stappen   ·   Shift+{2} iemand dichtbij volgen   ·   {3} stoppen
+Walk   ·   {} move   ·   {} whistle for your horse   ·   Shift+{} follow somebody near   ·   {} exit	Wandelen   ·   {0} bewegen   ·   {1} je paard fluiten   ·   Shift+{2} iemand dichtbij volgen   ·   {3} stoppen
 Walks round your land until it gets another order. Outlaws leave land alone where 8 soldiers or more pass, and people in revolt see them	Loopt rond je land tot het een ander bevel krijgt. Vogelvrijen laten land met rust waar 8 soldaten of meer langskomen, en opstandige mensen zien ze
 Waterside	Waterkant
 Whoever claims a territory first looks round: there may be coins, goods, soldiers or an old map. Calm land counts for your title, and the town hall lists all of it.	Wie een gebied als eerste verovert, kijkt er rond: misschien liggen er munten of goederen, zijn er soldaten of is er een oude kaart. Rustig land telt mee voor je titel, en het stadhuis toont alles op een rij.
@@ -3165,6 +3171,7 @@ You asked for {} workers by hand but only {} are available: every building you s
 You besieged the royal city	Je belegerde de koninklijke stad
 You bought the licence to crenellate: stone walls, towers and a keep are lawful.	Je kocht de vergunning om te versterken: stenen muren, torens en een donjon zijn nu wettig.
 You can build something new: {}.	Je kunt iets nieuws bouwen: {0}.
+You can ride a horse too: walk through the village and whistle for one.	Je kunt ook zelf paardrijden: loop door het dorp en fluit er een.
 You cannot march while your own village is under attack.	Je kunt niet uittrekken terwijl je eigen dorp aangevallen wordt.
 You cannot muster a service army during a battle.	Tijdens een gevecht kun je geen dienstleger verzamelen.
 You cannot pay for that.	Dat kun je niet betalen.
@@ -3193,6 +3200,7 @@ You left the room. Your village goes on by itself, and you can go back in.	Je he
 You lowered the villeins' burden below the custom of the manor: they call you a good lord.	Je verlichtte de lasten van de horigen tot onder het gebruik van de heerlijkheid: ze noemen je een goede heer.
 You may grant {} charter{}:	Je mag nog {0} {1?charter|charters} verlenen:
 You met the rebels' demands: they lay down their arms and go home. Nobody was hurt.	Je ging in op de eisen van de opstandelingen: ze leggen hun wapens neer en gaan naar huis. Niemand raakte gewond.
+You need a stable to ride. Build one first.	Je hebt een stal nodig om te rijden. Bouw er eerst een.
 You need tools to build it	Je hebt gereedschap nodig om ze te bouwen
 You need {} more gold in the stores.	Je hebt {0} goud te weinig in voorraad.
 You paid the Crown its due and a fine ({} coin): the punitive army turns back.	Je betaalde de Kroon haar deel en een boete ({0} munten): het strafleger keert om.
@@ -3245,6 +3253,7 @@ Your herald reached {} with your defiance: your treaties and marriage with them 
 Your herald reached {}: war is declared.	Je heraut bereikte {0}: de oorlog is verklaard.
 Your herald sets out for {}.	Je heraut vertrekt naar {0}.
 Your honour	Jouw eer
+Your horse cannot get here.	Je paard kan hier niet komen.
 Your land	Jouw land
 Your last siege: {} ({} assault(s) in all).	Je laatste beleg: {0} ({1} bestorming(en) in totaal).
 Your lord	Je leenheer

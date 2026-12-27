@@ -570,6 +570,7 @@ const KEYS: &[(&str, &str)] = &[
         "Shift + F",
         "Follow the nearest villager or soldier, then look through their eyes",
     ),
+    ("R", "On foot: whistle for your horse, get on or off"),
     ("F9", "Photo and flyover tools"),
     ("F10", "Graphics quality"),
     ("Q E, X, Home End", "Turn the camera"),
