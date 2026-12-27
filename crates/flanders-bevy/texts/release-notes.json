@@ -21,7 +21,14 @@
       "Bring a computer lord down and all their land is yours, but its people revolt. With food, gold and soldiers they calm down day by day; without, they drive you out. Between players it is the same in a war, but the land around a hall stays with its village. Armies can also patrol your border, and outlaws keep away from land they pass.",
       "Something wrong? Report a problem (F12, or in the menu) puts your village, a picture and the log in one file that you can send. Nothing is sent by itself.",
       "In a war, lords come for your land too. You hear of it when their army sets out, with how many soldiers it takes to hold the territory.",
-      "Whoever claims a territory first looks round: there may be coins, goods, soldiers or an old map. Calm land counts for your title, and the town hall lists all of it."
+      "Whoever claims a territory first looks round: there may be coins, goods, soldiers or an old map. Calm land counts for your title, and the town hall lists all of it.",
+      "Ride a horse: with a stable, walk about with F and press R. Your horse comes, and R gets you on and off. Shift gallops, and Shift+F shows you on your horse.",
+      "Hold a tournament at your stable, or say yes when the knights ask for one. They joust for a day, the village comes to watch, and a champion of your own brings gold and fame.",
+      "Every four to seven days something happens in the village that asks for your decision: strangers at the gate, a master mason, a ship to put money in, and more.",
+      "The bell names who falls ill, who dies and of what, and the chronicle names who joins the army. The list of villagers shows who is ill.",
+      "A blood and gore mode, off unless you want it (Settings, Blood and gore): wounds, bodies that rot with flies and crows until only bones are left, and sick people who look it. It changes only what you see.",
+      "Dogs and cats live with some of the houses and farms. A dog walks along with whoever comes by, you too.",
+      "The village page shows how your village grew, day by day: people, soldiers, food, gold and deaths."
     ],
     "changed": [
       "Messages wait behind a bell instead of covering the picture. The goods at the top stand in groups, tell their names when you point at them, and turn red when one runs out.",
@@ -69,7 +76,8 @@
       "Gone: white edges on roofs, a step in the river at the edge of the near land, and a castle flag that hung loose in the air.",
       "Changing the render scale on Medium could close the game. If your graphics card cannot draw a setting, the game now goes back to a safe one and plays on.",
       "A market that is still being built no longer sells anything, also when another one stands.",
-      "Sending an army against the land of another player could fail for no reason over a slow line. It waits for the other game now."
+      "Sending an army against the land of another player could fail for no reason over a slow line. It waits for the other game now.",
+      "When the driver of the graphics card stops, the game opens again in the same village. Before, it ended."
     ]
   },
   {

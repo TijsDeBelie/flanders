@@ -79,6 +79,9 @@ pub(crate) mod tool {
     pub const SACK: u8 = 14;
     pub const LOG: u8 = 15;
     pub const BASKET: u8 = 16;
+    pub const LANCE: u8 = 17;
+    /// What is left of one.
+    pub const STUMP: u8 = 18;
 
     pub fn carried(tool: u8) -> bool {
         matches!(tool, BUCKET | SACK | LOG | BASKET)
@@ -107,6 +110,12 @@ pub(crate) enum Pose {
     Fight,
     /// Seated, as the soldiers in a boat.
     Sit,
+    /// Riding with a lance: upright, or level for the charge (`Draw::swing`, from 0 to 1).
+    Joust,
+    /// Both arms in the air.
+    Cheer,
+    /// Flat on the back, the feet at the place itself: the very ill and the dead.
+    Lie,
 }
 
 /// One person to show this frame, in scene coordinates.
@@ -120,7 +129,7 @@ pub(crate) struct Draw {
     pub speed: f32,
     pub look: Look,
     pub scale: f32,
-    /// 0..1 of a swing still to come (a blow struck, a bucket thrown), or none.
+    /// 0..1 of a swing still to come (a blow struck, a bucket thrown), or none. How level a lance is held.
     pub swing: Option<f32>,
 }
 
@@ -144,7 +153,24 @@ pub(crate) struct Look {
     pub riderless: bool,
     /// The horse's coat, or 0 for the usual bay.
     pub coat: u32,
+    /// Blood on the clothes: none, spattered or soaked (only in the blood and gore mode, as what follows).
+    pub blood: u8,
+    /// Stoops and coughs.
+    pub ill: bool,
+    /// Sores on the skin.
+    pub sores: bool,
+    /// Dead for a while.
+    pub rot: bool,
 }
+
+/// How hard somebody who is ill coughs now, from 0 to 1; `phase` is that of the idle figure.
+pub(crate) fn coughing(phase: f32) -> f32 {
+    let since = phase.rem_euclid(COUGH_EVERY);
+    if since < 1.1 { (since * 2.7 * std::f32::consts::PI).sin().abs() * (1.0 - since / 1.6) } else { 0.0 }
+}
+
+/// Seconds from one fit of coughing to the next.
+pub(crate) const COUGH_EVERY: f32 = 6.5;
 
 /// The people to draw this frame, filled by whoever moves them (villagers.rs and the soldiers
 /// in session.rs).
@@ -195,13 +221,29 @@ pub(crate) enum Surface {
     Wool,
     Leather,
     Iron,
+    /// With this on it; whether there is iron under it.
+    Stained(Stain, bool),
+}
+
+/// What has got onto the clothes or the skin (the blood and gore mode).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Stain {
+    Spattered,
+    Soaked,
+    Sores,
+    Rot,
 }
 
 impl Surface {
+    /// Iron, whatever is on it.
+    fn metal(self) -> bool {
+        matches!(self, Surface::Iron | Surface::Stained(_, true))
+    }
+
     /// Its photo set (High and Ultra), in the order of `PHOTO_SETS`.
     fn photo(self) -> Option<usize> {
         match self {
-            Surface::Plain => None,
+            Surface::Plain | Surface::Stained(..) => None,
             Surface::Linen => Some(0),
             Surface::Wool => Some(1),
             Surface::Leather => Some(2),
@@ -212,6 +254,7 @@ impl Surface {
     fn repeats(self) -> f32 {
         match self {
             Surface::Plain => 1.0,
+            Surface::Stained(..) => 1.3,
             Surface::Linen => 2.2,
             Surface::Wool => 1.6,
             Surface::Leather => 1.2,
@@ -484,6 +527,10 @@ fn texture_figures(
     };
     let using = parts.using.clone();
     for (&(hex, surface), handle) in &parts.materials {
+        // (the same on every preset)
+        if matches!(surface, Surface::Stained(..)) {
+            continue;
+        }
         if let Some(mut m) = materials.get_mut(handle) {
             *m = material(hex, surface, &using);
         }
@@ -516,30 +563,153 @@ impl Parts {
     pub(crate) fn dress_body(
         &mut self,
         commands: &mut Commands,
-        materials: &mut Assets<StandardMaterial>,
-        actor: &Actor,
+        paints: &mut Paints,
+        pieces: &[(Entity, Fabric)],
         look: &Look,
     ) {
-        for &(entity, fabric) in &actor.parts {
+        for &(entity, fabric) in pieces {
             let (tint, surface) = skin_tint(fabric, look);
             commands
                 .entity(entity)
-                .insert(MeshMaterial3d(self.material(materials, tint, surface)));
+                .insert(MeshMaterial3d(self.material(paints, tint, surface)));
         }
     }
 
     fn material(
         &mut self,
-        materials: &mut Assets<StandardMaterial>,
+        paints: &mut Paints,
         hex: u32,
         surface: Surface,
     ) -> Handle<StandardMaterial> {
         let using = &self.using;
         self.materials
             .entry((hex, surface))
-            .or_insert_with(|| materials.add(material(hex, surface, using)))
+            .or_insert_with(|| {
+                let made = match surface {
+                    Surface::Stained(stain, iron) => StandardMaterial {
+                        base_color_texture: Some(paints.images.add(stained(hex, stain))),
+                        perceptual_roughness: if stain == Stain::Soaked { 0.5 } else { 0.72 },
+                        metallic: if iron { 0.5 } else { 0.0 },
+                        reflectance: 0.4,
+                        uv_transform: Affine2::from_scale(Vec2::splat(surface.repeats())),
+                        ..default()
+                    },
+                    _ => material(hex, surface, using),
+                };
+                paints.materials.add(made)
+            })
             .clone()
     }
+}
+
+/// Where the materials of the figures are kept.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Paints<'w> {
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    images: ResMut<'w, Assets<Image>>,
+}
+
+/// Between two colours.
+pub(crate) fn mix(from: u32, to: u32, share: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |colour, shift| {
+        let (a, b) = (((from >> shift) & 255) as f32, ((to >> shift) & 255) as f32);
+        colour | (((a + (b - a) * share).round() as u32) << shift)
+    })
+}
+
+/// Cloth, iron or skin of this colour with blood, sores or rot on it: a tile of about a metre that repeats.
+fn stained(hex: u32, stain: Stain) -> Image {
+    const SIZE: usize = 128;
+    let mut seed = hex.wrapping_mul(0x9e37_79b1) ^ 0x5bd1_e995 ^ stain as u32;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed & 0xffff) as f32 / 65535.0
+    };
+    // Large patches that run into the cloth: how much of it they cover, and how soft their edge is.
+    let (cover, soft) = match stain {
+        Stain::Spattered => (0.20, 0.16),
+        Stain::Soaked => (0.62, 0.30),
+        Stain::Sores => (0.0, 0.1),
+        Stain::Rot => (0.60, 0.40),
+    };
+    let grids: [(usize, Vec<f32>); 3] = [3, 7, 17].map(|cells| (cells, (0..cells * cells).map(|_| random()).collect()));
+    let cloud = |at: Vec2| {
+        let smooth = |v: f32| v * v * (3.0 - 2.0 * v);
+        grids.iter().zip([0.56, 0.29, 0.15]).fold(0.0, |sum, ((cells, values), share)| {
+            let p = at / SIZE as f32 * *cells as f32;
+            let (cell, part) = (p.floor(), p - p.floor());
+            let value = |x: f32, y: f32| values[(cell.y + y) as usize % cells * cells + (cell.x + x) as usize % cells];
+            let (u, v) = (smooth(part.x), smooth(part.y));
+            let top = value(0.0, 0.0) * (1.0 - u) + value(1.0, 0.0) * u;
+            let low = value(0.0, 1.0) * (1.0 - u) + value(1.0, 1.0) * u;
+            sum + share * (top * (1.0 - v) + low * v)
+        })
+    };
+    let mut clouds: Vec<f32> = (0..SIZE * SIZE).map(|i| cloud(Vec2::new((i % SIZE) as f32, (i / SIZE) as f32))).collect();
+    let mut sorted = clouds.clone();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let spread = sorted[0] - sorted[sorted.len() - 1];
+    let limit = if cover > 0.0 { sorted[(cover * sorted.len() as f32) as usize] } else { f32::MAX };
+    for cloud in &mut clouds {
+        *cloud = ((*cloud - limit) / (spread * soft)).clamp(0.0, 1.0);
+    }
+    // Drops: how many, and how large in pixels at least and at most.
+    let kinds: &[(usize, f32, f32)] = match stain {
+        Stain::Spattered => &[(3, 3.5, 7.0), (46, 0.8, 2.6)],
+        Stain::Soaked => &[(34, 1.0, 3.6)],
+        Stain::Sores => &[(34, 2.2, 4.6)],
+        Stain::Rot => &[(26, 1.5, 4.0)],
+    };
+    let mut blots = Vec::new();
+    for &(count, least, most) in kinds {
+        for _ in 0..count {
+            let at = Vec2::new(random(), random()) * SIZE as f32;
+            blots.push((at, least + (most - least) * random().powi(2), random() * 6.3));
+        }
+    }
+    let half = SIZE as f32 / 2.0;
+    let wrap = |v: f32| (v + half).rem_euclid(SIZE as f32) - half;
+    let (inside, edge) = match stain {
+        Stain::Spattered => (0x5c0a06, 0x4a110b),
+        Stain::Soaked => (0x420704, 0x5a0d08),
+        Stain::Sores => (0x3a1016, 0x9a3a34),
+        Stain::Rot => (0x2c2a1c, 0x4c5230),
+    };
+    let data: Vec<u8> = (0..SIZE * SIZE)
+        .flat_map(|i| {
+            let at = Vec2::new((i % SIZE) as f32, (i / SIZE) as f32);
+            // how deep in a blot, from 0 at its rim
+            let deep = blots.iter().fold(0.0_f32, |deep, &(middle, size, turn)| {
+                let off = Vec2::new(wrap(at.x - middle.x), wrap(at.y - middle.y));
+                let way = off.y.atan2(off.x);
+                let ragged = 1.0 + 0.22 * (way * 3.0 + turn).sin() + 0.13 * (way * 7.0 - turn).sin();
+                deep.max(1.0 - off.length() / (size * ragged))
+            });
+            let thread = 0.93 + 0.07 * (((i * 7919) % 101) as f32 / 101.0);
+            let patch = clouds[i];
+            let soaked = if patch > 0.0 { mix(hex, mix(edge, inside, patch), 0.35 + 0.6 * patch) } else { hex };
+            let colour = if deep <= 0.0 {
+                soaked
+            } else {
+                mix(soaked, mix(edge, inside, (deep * 2.2).min(1.0)), (0.55 + deep * 3.0).min(0.96))
+            };
+            let part = |shift: u32| (((colour >> shift) & 255) as f32 * thread) as u8;
+            [part(16), part(8), part(0), 255]
+        })
+        .collect();
+    let mut image = Image::new(
+        Extent3d { width: SIZE as u32, height: SIZE as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    mipmapped_at(&mut image, Kind::Colour, SIZE as u32);
+    repeating(&mut image);
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    image
 }
 
 fn rgb(hex: u32) -> Color {
@@ -762,7 +932,8 @@ pub(crate) fn horse_back(d: &Draw) -> Transform {
 fn rig(d: &Draw) -> Rig {
     use std::f32::consts::{FRAC_PI_2, PI};
     let (phase, speed) = (d.phase, d.speed);
-    let walk = d.pose == Pose::Walk;
+    let walk = matches!(d.pose, Pose::Walk | Pose::Joust);
+    let level = if d.pose == Pose::Joust { d.swing.unwrap_or(0.0) } else { 0.0 };
     let fast = (speed / 4.0).clamp(0.0, 1.3);
     let stride = if walk {
         (0.26 + 0.17 * speed).clamp(0.3, 1.0)
@@ -773,8 +944,9 @@ fn rig(d: &Draw) -> Rig {
     // (who rides sits still while the horse walks)
     let s = if walk && !mounted { phase.sin() } else { 0.0 };
     let t = d.look.tool;
+    let cough = if d.look.ill && d.pose == Pose::Idle { coughing(phase) } else { 0.0 };
     let lean = if walk { 0.03 + 0.13 * fast } else { 0.0 }
-        + if d.pose == Pose::Fight { 0.1 } else { 0.0 }
+        + if d.pose == Pose::Fight { 0.1 } else { 0.10 * level }
         + if d.pose == Pose::Work {
             // over the ground, over a bench, or upright
             let bow = match t {
@@ -783,6 +955,11 @@ fn rig(d: &Draw) -> Rig {
                 _ => 0.24,
             };
             bow + 0.06 * (phase * 6.0).sin()
+        } else {
+            0.0
+        }
+        + if d.look.ill && !d.look.mounted && matches!(d.pose, Pose::Idle | Pose::Walk) {
+            0.24 + 0.22 * cough
         } else {
             0.0
         };
@@ -794,8 +971,9 @@ fn rig(d: &Draw) -> Rig {
     };
     let lift = if mounted { SEAT } else { 0.0 };
 
-    let root = Transform::from_translation(d.at + Vec3::Y * lift * d.scale)
-        .with_rotation(Quat::from_rotation_y(d.yaw))
+    let lies = d.pose == Pose::Lie;
+    let root = Transform::from_translation(d.at + Vec3::Y * if lies { 0.16 } else { lift } * d.scale)
+        .with_rotation(Quat::from_rotation_y(d.yaw) * Quat::from_rotation_x(if lies { -FRAC_PI_2 } else { 0.0 }))
         .with_scale(Vec3::splat(d.scale));
     // the horse under a rider: it bobs and pitches with its gait
     let (gallop, trot) = (speed > 5.0, speed > 2.2);
@@ -859,6 +1037,8 @@ fn rig(d: &Draw) -> Rig {
         [(1.0, 1.1); 2]
     } else if d.pose == Pose::Sit {
         [(1.5, 0.75); 2]
+    } else if lies {
+        [(0.06, 0.10), (0.02, 0.03)]
     } else if walk {
         // half a step forward and half a step back (the gait takes such steps, `villagers.rs`)
         let reach = ((0.55 + 0.13 * speed) * 0.5 / 0.93).min(0.72).asin();
@@ -883,6 +1063,8 @@ fn rig(d: &Draw) -> Rig {
         horse_bob + crate::clothes::sink(&legs, crate::clothes::THIGH, crate::clothes::SHIN)
     } else if walk {
         phase.sin().abs() * 0.06 * ((speed - 2.4) / 2.4).clamp(0.0, 1.0)
+    } else if d.pose == Pose::Cheer {
+        positive((phase * 8.0).sin()) * 0.07
     } else {
         0.0
     };
@@ -899,10 +1081,14 @@ fn rig(d: &Draw) -> Rig {
         0.0,
         if d.pose == Pose::Fight {
             -0.08
+        } else if d.look.ill {
+            0.10 + 0.25 * cough
         } else {
             -lean * 0.5
         },
-        if d.pose == Pose::Idle {
+        if lies {
+            0.35
+        } else if d.pose == Pose::Idle && !d.look.ill {
             0.45 * (phase * 0.5).sin()
         } else {
             -twist * 0.8
@@ -1014,7 +1200,23 @@ fn rig(d: &Draw) -> Rig {
             er = -0.85;
             el = -0.85;
         }
+        Pose::Cheer => {
+            ur = 2.55 + 0.30 * (phase * 9.0).sin();
+            ul = 2.55 + 0.30 * (phase * 9.0 + 1.3).sin();
+            er = -0.35;
+            el = -0.35;
+        }
+        Pose::Joust => {
+            // the hand at the hip, and the lance under the arm
+            ur = 0.25 - 0.55 * level;
+            er = -0.9 - 0.45 * level;
+            aim = Some(0.10 + 1.42 * level);
+            both = None;
+        }
         Pose::Walk => {}
+        Pose::Lie => {
+            (ur, ul, er, el) = (0.05, 0.12, -0.25, -0.45);
+        }
     }
     if long && !matches!(d.pose, Pose::Fight | Pose::Work) {
         ur = 0.25;
@@ -1072,8 +1274,14 @@ fn rig(d: &Draw) -> Rig {
             beside = Some(Vec3::X * 0.32);
         }
     }
+    if d.look.ill && d.pose == Pose::Idle && t == 0 && !mounted {
+        // a hand before the mouth while coughing, else on the belly
+        let at = Vec3::new(-0.10, 0.10, 0.24).lerp(Vec3::new(-0.03, 0.52, 0.22), (cough * 3.0).min(1.0));
+        right = grasp(1, at);
+    }
     // (the back leans too)
-    let aside = both.map_or(0.0, |both| both.1);
+    // (a lance points over the neck of the horse, at who comes along on the left)
+    let aside = both.map_or(0.20 * level, |both| both.1);
     let points = Quat::from_euler(EulerRot::YXZ, aside, aim.unwrap_or(0.0) - lean, 0.0);
     let wrist = match aim {
         Some(_) => (right.0 * right.1).inverse() * points,
@@ -1213,7 +1421,7 @@ fn pose(
     mut commands: Commands,
     crowd: Res<Crowd>,
     parts: Option<ResMut<Parts>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut paints: Paints,
     mut figures: Query<&mut Figure>,
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
@@ -1365,7 +1573,7 @@ fn pose(
                 &figure,
                 &draw.look,
                 &mut parts,
-                &mut materials,
+                &mut paints,
                 &mut looks,
                 &mut visibility,
             );
@@ -1386,7 +1594,7 @@ fn pose(
             {
                 for &(piece, fabric) in &actor.parts {
                     let (colour, surface) = skin_tint(fabric, &draw.look);
-                    let material = parts.material(&mut materials, colour, surface);
+                    let material = parts.material(&mut paints, colour, surface);
                     commands.entity(piece).insert(MeshMaterial3d(material));
                 }
             }
@@ -1402,7 +1610,7 @@ fn pose(
                         Fabric::Skin => 0x997662,
                         Fabric::Leather | Fabric::Hair | Fabric::Eyes | Fabric::Sclera => DARK,
                     };
-                    let material = parts.material(&mut materials, tint, Surface::Leather);
+                    let material = parts.material(&mut paints, tint, Surface::Leather);
                     commands.entity(piece).insert(MeshMaterial3d(material));
                 }
             }
@@ -1416,7 +1624,7 @@ fn pose(
                         .as_ref()
                         .and_then(|person| person.tabard_anchor(actor))
                     {
-                        let linen = parts.material(&mut materials, draw.look.body, Surface::Linen);
+                        let linen = parts.material(&mut paints, draw.look.body, Surface::Linen);
                         let tabard = commands
                             .spawn((
                                 Mesh3d(parts.tabard.clone()),
@@ -1435,7 +1643,7 @@ fn pose(
                     actor.tabard = None;
                 }
                 (true, Some(tabard)) if appearance_changed => {
-                    let linen = parts.material(&mut materials, draw.look.body, Surface::Linen);
+                    let linen = parts.material(&mut paints, draw.look.body, Surface::Linen);
                     commands.entity(tabard).insert(MeshMaterial3d(linen));
                 }
                 _ => {}
@@ -1450,7 +1658,7 @@ fn pose(
                 actor.motion_clip = Some(clip);
                 for &(piece, fabric) in &actor.parts {
                     let (colour, surface) = skin_tint(fabric, &draw.look);
-                    let metal = surface == Surface::Iron;
+                    let (colour, metal) = (from_afar(colour, surface), surface.metal());
                     let material = motion_cache
                         .entry((clip, colour, metal))
                         .or_insert_with(|| {
@@ -1493,7 +1701,7 @@ fn pose(
             });
         }
         if carrying_bucket && appearance_changed {
-            let water = parts.material(&mut materials, 0xffffff, Surface::Plain);
+            let water = parts.material(&mut paints, 0xffffff, Surface::Plain);
             commands
                 .entity(figure.bucket_water)
                 .insert(MeshMaterial3d(water));
@@ -1548,7 +1756,32 @@ fn pose(
     }
 }
 
+/// The colour of somebody far away, where stains are too small to see.
+fn from_afar(colour: u32, surface: Surface) -> u32 {
+    match surface {
+        Surface::Stained(Stain::Spattered, _) => mix(colour, 0x5a0c0a, 0.2),
+        Surface::Stained(Stain::Soaked, _) => mix(colour, 0x5a0c0a, 0.5),
+        Surface::Stained(Stain::Sores, _) => mix(colour, 0x7a4038, 0.12),
+        Surface::Stained(Stain::Rot, _) => mix(colour, 0x35331f, 0.4),
+        _ => colour,
+    }
+}
+
+/// The colour of a part of somebody, and what it is made of with what is on it.
 fn skin_tint(fabric: Fabric, look: &Look) -> (u32, Surface) {
+    let (colour, surface) = clean_tint(fabric, look);
+    let stain = match fabric {
+        Fabric::Eyes | Fabric::Sclera | Fabric::Hair | Fabric::Leather => None,
+        _ if look.rot && fabric == Fabric::Skin => Some(Stain::Rot),
+        Fabric::Linen | Fabric::Trim if look.blood > 1 => Some(Stain::Soaked),
+        _ if look.blood > 1 || look.blood > 0 && fabric != Fabric::Hose => Some(Stain::Spattered),
+        Fabric::Skin if look.sores => Some(Stain::Sores),
+        _ => None,
+    };
+    (colour, stain.map_or(surface, |stain| Surface::Stained(stain, surface == Surface::Iron)))
+}
+
+fn clean_tint(fabric: Fabric, look: &Look) -> (u32, Surface) {
     match fabric {
         Fabric::Linen => (
             look.body,
@@ -1608,6 +1841,8 @@ fn fit_feet(
         if *visibility != Visibility::Hidden
             && let Some(actor) = &figure.actor
             && actor.level < 2
+            // (not of who lies down)
+            && transform.up().y > 0.7
         {
             actor.fit_feet(*transform, &mut transforms, scene.ground());
         }
@@ -1618,29 +1853,25 @@ fn dress_figure(
     figure: &Figure,
     look: &Look,
     parts: &mut Parts,
-    materials: &mut Assets<StandardMaterial>,
+    paints: &mut Paints,
     meshes: &mut Query<(&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
     visibility: &mut Query<&mut Visibility>,
 ) {
-    let clothes = if look.armor {
-        Surface::Iron
-    } else {
-        Surface::Linen
-    };
-    let body = parts.material(materials, look.body, clothes);
-    let skirt = parts.material(materials, look.body, Surface::Linen);
-    let legs = parts.material(materials, look.legs, Surface::Wool);
-    let skin = parts.material(materials, look.skin, Surface::Plain);
+    let [body, legs, skin] = [Fabric::Linen, Fabric::Hose, Fabric::Skin].map(|fabric| {
+        let (colour, surface) = skin_tint(fabric, look);
+        parts.material(paints, colour, surface)
+    });
+    let skirt = if look.blood > 0 { body.clone() } else { parts.material(paints, look.body, Surface::Linen) };
     let hat = look.hat.map(|h| {
         let surface = HAT_SURFACES[usize::from(h).min(HAT_SURFACES.len() - 1)];
-        parts.material(materials, 0xffffff, surface)
+        parts.material(paints, 0xffffff, surface)
     });
-    let wood = parts.material(materials, 0xffffff, Surface::Plain);
+    let wood = parts.material(paints, 0xffffff, Surface::Plain);
     let shield = look
         .shield
-        .map(|(_, colour)| parts.material(materials, colour, Surface::Leather));
+        .map(|(_, colour)| parts.material(paints, colour, Surface::Leather));
     let coat = parts.material(
-        materials,
+        paints,
         if look.coat == 0 {
             HORSE_COAT
         } else {
@@ -2387,6 +2618,18 @@ fn hats() -> Vec<Geo> {
     ]
 }
 
+/// A tilting lance up to so far before the hand.
+fn lance(reach: f32) -> Geo {
+    let stripe = 0.31;
+    let thick = |y: f32| 0.046 - 0.006 * y;
+    let mut all = Geo::taper(Vec3::Y * -0.75, Vec3::Y * -0.08, 0.036, 0.040, WOOD).with(Geo::cylinder(0.035, 0.15, 0.17, 10, IRON).moved(Vec3::Y * 0.17));
+    for k in 0..(reach / stripe).ceil() as usize {
+        let (from, to) = (k as f32 * stripe - 0.08, ((k + 1) as f32 * stripe).min(reach + 0.02) - 0.08);
+        all = all.with(Geo::taper(Vec3::Y * from, Vec3::Y * to, thick(from), thick(to), if k % 2 == 0 { 0xb23a2e } else { 0xe6dcc4 }));
+    }
+    all
+}
+
 fn tools() -> Vec<Geo> {
     let shaft = |r: f32, h: f32, y: f32| Geo::cylinder(r, r, h, 6, WOOD).moved(Vec3::Y * y);
     let b = |w, h, d, hex, x, y, z| Geo::boxed(Vec3::new(w, h, d), hex, Vec3::new(x, y, z));
@@ -2475,6 +2718,10 @@ fn tools() -> Vec<Geo> {
             .with(b(0.34, 0.026, 0.027, WOOD, 0.16, 0.105, 0.02))
             .with(b(0.026, 0.11, 0.027, WOOD, 0.31, 0.054, 0.02))
             .with(b(0.026, 0.11, 0.027, WOOD, 0.01, 0.054, 0.02)),
+        // 17 lance: striped, with a guard before the hand and a blunt crown for a tip
+        lance(3.1).with(Geo::cylinder(0.05, 0.03, 0.09, 8, IRON).moved(Vec3::Y * 3.14)),
+        // 18 what is left of it
+        lance(0.95).with(Geo::cone(0.05, 0.30, 5, 0xd2b283).moved(Vec3::new(0.012, 1.06, 0.0))).with(Geo::cone(0.03, 0.42, 4, 0xc49f6c).moved(Vec3::new(-0.02, 1.10, 0.01))),
     ]
 }
 

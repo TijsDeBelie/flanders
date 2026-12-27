@@ -312,7 +312,8 @@ impl Texts {
                     "You decided: {}",
                     self.choice(a)
                         .and_then(|c| c.options.get(b as usize))
-                        .map_or("", String::as_str)
+                        // (what comes along says between brackets what it costs)
+                        .map_or("", |option| if a < 11 { option } else { option.split(" (").next().unwrap_or_default() })
                 ),
                 Info,
             ),
@@ -343,6 +344,7 @@ impl Texts {
                 _ => ("The village's focus has run its course.".into(), Info),
             },
             31 => crown(a, b, res),
+            35 => happened(a, b),
             32 => manor(a, b),
             33 => (format!("The builders finished work on the {}.", crate::village_report::tier_name(a as u8, 0)), Good),
             22 => (
@@ -481,6 +483,27 @@ impl Texts {
         usize::try_from(index)
             .ok()
             .and_then(|i| self.decisions.choices.get(i))
+    }
+}
+
+/// What came of something that came along (`game_core::happenings`).
+fn happened(a: i64, b: i64) -> (String, Tone) {
+    use Tone::*;
+    use game_core::happenings as hap;
+    match a as i32 {
+        hap::HAP_RELIC_TRUE => ("The priest kneels: the relic is real. People come from far to see it.".into(), Good),
+        hap::HAP_RELIC_FALSE => ("The relic is a chicken bone. The whole village laughs, and the seller is gone.".into(), Bad),
+        hap::HAP_SHIP_BACK => (format!("The ship is back from England. Your share is {b} coins."), Good),
+        hap::HAP_SHIP_LOST => (format!("The ship went down in a storm, and your {b} coins with it."), Bad),
+        hap::HAP_THIEF_AGAIN => (format!("The thief you pardoned came back and left with {b} grain."), Bad),
+        hap::HAP_TOURNEY => (format!("The heralds ride out: a tournament! {b} of your knights take part."), Good),
+        hap::HAP_TOURNEY_OURS => (format!("One of your own knights wins the tournament! The guests leave {b} coins behind."), Good),
+        hap::HAP_TOURNEY_GUEST => {
+            let who = crate::tourney::GUESTS.get((b & 0xff) as usize).map_or("A guest", |(name, _)| *name);
+            (format!("{who} wins the tournament. The guests leave {} coins behind.", b >> 8), Info)
+        }
+        hap::HAP_TOURNEY_BROKEN => ("Raiders! The tournament is broken off.".into(), Bad),
+        _ => ("Something happened in the village.".into(), Info),
     }
 }
 
@@ -885,6 +908,12 @@ impl News {
         } else {
             self.grave += u64::from(tone == Tone::Bad);
         }
+    }
+
+    /// Adds a line about the villagers, for behind the bell. A quiet one is only written in the chronicle.
+    pub(crate) fn tell(&mut self, text: String, tone: Tone, tick: u64, quiet: bool) {
+        self.grave += u64::from(tone == Tone::Bad && !quiet);
+        self.push(text, tone, tick, !quiet);
     }
 
     /// Shows a passing notice without writing it in the chronicle (the answer to a toggle).

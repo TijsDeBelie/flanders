@@ -575,17 +575,22 @@ impl Effects {
         if self.blood.len() < 80 {
             self.blood.push(at);
         }
-        if self.gpu(Kind::Blood, at, if killed { 14 } else { 6 }, Vec3::ZERO) {
+        self.bleed(at, if killed { 14 } else { 6 }, Vec3::ZERO);
+    }
+
+    /// Drops of blood that fly off this way.
+    pub(crate) fn bleed(&mut self, at: Vec3, drops: u32, way: Vec3) {
+        if self.gpu(Kind::Blood, at, drops, way) {
             return;
         }
-        for i in 0..self.count(if killed { 14 } else { 6 }) {
+        for i in 0..self.count(drops as usize) {
             let (a, s) = (
                 self.random() * std::f32::consts::TAU,
                 0.6 + self.random() * 1.6,
             );
-            let v = Vec3::new(a.cos() * s, 0.8 + self.random() * 1.6, a.sin() * s);
+            let v = way + Vec3::new(a.cos() * s, 0.8 + self.random() * 1.6, a.sin() * s);
             let life = 0.5 + self.random() * 0.4;
-            let colour = if i % 3 == 0 {
+            let colour = if i % 3 == 0 && way == Vec3::ZERO {
                 [0.5, 0.4, 0.3]
             } else {
                 [0.6, 0.08, 0.06]
@@ -931,9 +936,27 @@ fn wounds(
     mut toll: ResMut<crate::fight::Toll>,
     mut effects: ResMut<Effects>,
     mut ember: Local<f32>,
+    prefs: Res<crate::settings::Prefs>,
+    mut fallen: ResMut<crate::remains::Fallen>,
+    mut sound: Option<ResMut<crate::audio::Sound>>,
 ) {
     for (at, died) in toll.struck.drain(..) {
         effects.hit(at, died);
+        if !prefs.gore {
+            continue;
+        }
+        // twice more, each its own way, and what falls on the ground
+        for k in 0..if died { 3 } else { 1 } {
+            let a = effects.random() * std::f32::consts::TAU;
+            let way = Vec3::new(a.cos(), 0.9, a.sin()) * (0.8 + effects.random() * 1.2);
+            effects.bleed(at + Vec3::Y * 0.12 * k as f32, if died { 26 } else { 16 }, way);
+            let far = 0.3 + effects.random() * if died { 1.3 } else { 0.8 };
+            let size = 0.35 + effects.random() * if died { 0.75 } else { 0.4 };
+            fallen.splash(at - Vec3::Y * 1.1 + Vec3::new(a.cos(), 0.0, a.sin()) * far, size, a, time.elapsed_secs());
+        }
+        if died && let Some(sound) = &mut sound {
+            sound.play_at(crate::audio::Sfx::Gash, at);
+        }
     }
     *ember -= time.delta_secs();
     if *ember <= 0.0 {

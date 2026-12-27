@@ -120,6 +120,15 @@ pub(crate) fn strategy_controls(
 }
 
 impl CloseCamera {
+    /// Where the player stands, while walking about.
+    pub(crate) fn feet(&self) -> Option<Vec3> {
+        self.active().then_some(self.floor)
+    }
+
+    pub(crate) fn on_horseback(&self) -> bool {
+        self.active() && self.riding.on
+    }
+
     pub(crate) fn active(&self) -> bool {
         self.view != View::Strategy
     }
@@ -356,9 +365,18 @@ struct Obstacles {
     cores: Barriers,
     /// The player's own walls can be climbed.
     walkways: crate::walls::Walkways,
+    /// The barrier and the fences of a tournament.
+    lists: Vec<[Vec2; 2]>,
 }
 
 impl Obstacles {
+    fn add_lists(&mut self, fences: &[[Vec2; 2]]) {
+        if self.lists != fences {
+            self.lists = fences.to_vec();
+            self.of.clear();
+        }
+    }
+
     fn look(&mut self, near: &[(i32, &World)], origin: Vec2) {
         let of: Vec<_> = near
             .iter()
@@ -367,7 +385,10 @@ impl Obstacles {
         if self.of == of {
             return;
         }
-        *self = Self { of, ..default() };
+        *self = Self { of, lists: std::mem::take(&mut self.lists), ..default() };
+        for [from, to] in &self.lists {
+            self.walls.wall(*from, *to, 0.15);
+        }
         for (place, (_, world)) in near.iter().enumerate() {
             self.houses.add_houses(world, origin);
             let (walls, doors) = world.wall_geometry();
@@ -538,7 +559,7 @@ fn travel(
     mut roster: ResMut<Roster>,
     mut close: ResMut<CloseCamera>,
     mut camera: Single<(&mut Orbit, &mut Transform), With<Camera3d>>,
-    mut obstacles: Local<Obstacles>,
+    (mut obstacles, lists): (Local<Obstacles>, Res<crate::tourney::Lists>),
     mut sound: Option<ResMut<crate::audio::Sound>>,
 ) {
     let Some(session) = session else {
@@ -552,6 +573,7 @@ fn travel(
     let ground = scene.ground();
     let origin = ground.origin();
     let near = session.places_near(close.floor.xz() + origin, NEAR);
+    obstacles.add_lists(&lists.fences);
     let mut ways = Ways::new(ground, near, forest.as_deref(), &mut obstacles);
     // Roomy, so that the first view is not pressed against a hall or a palisade. (The land far off may still be on its
     // way: then this waits for it.)

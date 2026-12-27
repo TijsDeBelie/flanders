@@ -75,7 +75,7 @@ pub(crate) struct CampFire {
 }
 
 /// A piece of a camp as meshes: undyed cloth, dyed cloth, wood, what has colours of its own, and the inside of a tent.
-type Shape = [Option<Handle<Mesh>>; 5];
+pub(crate) type Shape = [Option<Handle<Mesh>>; 5];
 
 fn shape(meshes: &mut Assets<Mesh>, build: impl FnOnce(&mut Piece)) -> Shape {
     let mut piece = Piece::default();
@@ -391,6 +391,22 @@ impl FieldArt {
         }
     }
 
+    pub(crate) fn plain(&self) -> &Handle<StandardMaterial> {
+        &self.plain
+    }
+
+    /// A tent as its meshes and what they are made of.
+    pub(crate) fn tent(&self) -> impl Iterator<Item = (&Handle<Mesh>, &Handle<StandardMaterial>)> {
+        let materials = [&self.canvas, &self.cloth[3], &self.plain, &self.plain, &self.inside];
+        self.pavilion.iter().zip(materials).filter_map(|(mesh, material)| Some((mesh.as_ref()?, material)))
+    }
+
+    /// Canvas of this colour.
+    pub(crate) fn dyed(&self, colour: Color, materials: &mut Assets<StandardMaterial>) -> Handle<StandardMaterial> {
+        let canvas = materials.get(&self.canvas).cloned().unwrap_or_default();
+        materials.add(StandardMaterial { base_color: colour, ..canvas })
+    }
+
     /// The same art with cloth of its own, for another village's colours.
     pub(crate) fn redyed(&self, materials: &mut Assets<StandardMaterial>) -> Self {
         let own = |cloth: &Handle<StandardMaterial>| {
@@ -563,7 +579,7 @@ impl Stage<'_, '_> {
         }
     }
 
-    fn part(
+    pub(crate) fn part(
         &mut self,
         parent: Option<Entity>,
         mesh: &Handle<Mesh>,
@@ -582,12 +598,26 @@ impl Stage<'_, '_> {
         part.id()
     }
 
+    /// Makes a piece of its own.
+    pub(crate) fn make(&mut self, build: impl FnOnce(&mut Piece)) -> Shape {
+        shape(&mut self.meshes, build)
+    }
+
+    /// A pavilion with this cloth between its canvas.
+    pub(crate) fn pavilion(&mut self, art: &FieldArt, dyed: &Handle<StandardMaterial>, at: Transform) -> Entity {
+        self.shape_with(None, &art.pavilion, art, dyed, at)
+    }
+
     /// A piece of a camp: its wood is that of the houses.
-    fn shape(&mut self, parent: Option<Entity>, shape: &Shape, art: &FieldArt, at: Transform) -> Entity {
+    pub(crate) fn shape(&mut self, parent: Option<Entity>, shape: &Shape, art: &FieldArt, at: Transform) -> Entity {
+        self.shape_with(parent, shape, art, &art.cloth[3], at)
+    }
+
+    fn shape_with(&mut self, parent: Option<Entity>, shape: &Shape, art: &FieldArt, dyed: &Handle<StandardMaterial>, at: Transform) -> Entity {
         let root = self.group(parent, at);
         let alone = shape.iter().flatten().count() == 1;
         let wood = self.palette.as_ref().and_then(|palette| Some(palette.masonry.as_ref()?[0].clone()));
-        let materials = [&art.canvas, &art.cloth[3], &art.plain, &art.plain, &art.inside];
+        let materials = [&art.canvas, dyed, &art.plain, &art.plain, &art.inside];
         for (kind, (mesh, material)) in shape.iter().zip(materials).enumerate() {
             let Some(mesh) = mesh else { continue };
             let mut piece = if alone {

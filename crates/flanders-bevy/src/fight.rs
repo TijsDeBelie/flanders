@@ -17,7 +17,7 @@ use crate::{
     battle_view::{BossMark, Marks, boss_look, boss_size},
     building_surfaces::BuildingMaterial,
     field_art::Stage,
-    figure::{Crowd, Draw, FillCrowd, Geo, Look, Pose},
+    figure::{Crowd, Draw, FillCrowd, Geo, Look, Pose, mix},
     joinery::{FRAME, Joinery, SAWN},
     scene::{ModelLibrary, ScenePalette, WorldScene},
     session::{Session, SideColours, soldier_look},
@@ -81,6 +81,8 @@ pub(crate) struct Felled {
     pub yaw: f32,
     pub size: f32,
     pub look: Look,
+    /// Seconds since they fell (0, but for the bodies that `--gore` stages).
+    pub ago: f32,
 }
 
 /// The soldiers who stand well above the ground, on a wall or a tower: where on the map, and how
@@ -150,13 +152,6 @@ fn spread(tick: f32) -> f32 {
 
 fn scatter(seed: f32) -> f32 {
     ((seed * 12.9898).sin() * 43_758.547).rem_euclid(1.0)
-}
-
-fn mix(from: u32, to: u32, share: f32) -> u32 {
-    [16, 8, 0].into_iter().fold(0, |colour, shift| {
-        let (a, b) = (((from >> shift) & 255) as f32, ((to >> shift) & 255) as f32);
-        colour | (((a + (b - a) * share).round() as u32) << shift)
-    })
 }
 
 fn ranged(kind: u8) -> bool {
@@ -321,14 +316,18 @@ impl Man {
         self.boss.is_none() && matches!(self.kind, CATAPULT | RAM)
     }
 
-    fn look(&self, colours: SideColours, now: f32) -> Look {
-        let look = match self.boss {
+    /// `gore` shows the blood of the wounded on their clothes.
+    fn look(&self, colours: SideColours, now: f32, gore: bool) -> Look {
+        let mut look = match self.boss {
             Some((kind, _, enraged, _)) => boss_look(kind, enraged, now),
             None => soldier_look(self.side, self.kind, self.seed, colours),
         };
         if self.hurt > 0.0 {
             // (one shade of it, or every man struck would need new materials frame after frame)
             return Look { body: mix(look.body, 0xff3a2a, 0.5), ..look };
+        }
+        if gore {
+            look.blood = u8::from(self.share < 0.86) + u8::from(self.share < 0.45);
         }
         look
     }
@@ -538,6 +537,8 @@ pub(crate) struct Props<'a, 'w, 's> {
     pub marks: &'a mut Marks,
     pub toll: &'a mut Toll,
     pub high: &'a mut High,
+    /// The blood and gore mode.
+    pub gore: bool,
 }
 
 /// One fight, followed from tick to tick.
@@ -687,7 +688,8 @@ impl Fight {
                         at: man.at,
                         yaw: man.yaw,
                         size: man.boss.map_or(1.0, |boss| boss_size(boss.0).0),
-                        look: man.look(colours, beat.now),
+                        look: man.look(colours, beat.now, props.gore),
+                        ago: 0.0,
                     });
                 }
                 for piece in man.pieces() {
@@ -725,7 +727,7 @@ impl Fight {
             } else if man.share < 0.999 {
                 props.marks.wounded.push((man.at, man.side == 1, man.share));
             }
-            let figure = man.figure(man.look(colours, beat.now), beat.now);
+            let figure = man.figure(man.look(colours, beat.now, props.gore), beat.now);
             out.push(figure);
             if man.men > 1 && !afloat && man.to.wall < 0.3 && far < SHOULDER * SHOULDER {
                 // his comrade, half a pace behind and to the side and a beat out of step
@@ -839,6 +841,7 @@ pub(crate) fn draw_own(
     mut stage: Stage,
     mut crowd: ResMut<Crowd>,
     (mut marks, mut toll, mut high): (ResMut<Marks>, ResMut<Toll>, ResMut<High>),
+    prefs: Res<crate::settings::Prefs>,
 ) {
     marks.boss = None;
     marks.wounded.clear();
@@ -864,6 +867,7 @@ pub(crate) fn draw_own(
             marks: &mut marks,
             toll: &mut toll,
             high: &mut high,
+            gore: prefs.gore,
         },
         &mut crowd.people,
     );

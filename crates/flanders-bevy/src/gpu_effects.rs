@@ -191,8 +191,8 @@ const STYLES: [Style; 12] = [
     },
     Style {
         kind: Kind::Blood,
-        slots: 8,
-        capacity: 96,
+        slots: 12,
+        capacity: 128,
         life: 0.62,
         size: 0.055,
         growth: 0.040,

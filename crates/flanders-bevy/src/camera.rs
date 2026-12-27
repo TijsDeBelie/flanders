@@ -608,16 +608,10 @@ pub(crate) fn sample_benchmark(
             *transform = next;
         }
     }
-    if benchmark.warmup > 0 {
-        benchmark.warmup -= 1;
-        return;
-    }
-    if benchmark.samples.is_empty() {
-        println!("benchmark_ready_ms={:.0}", time.elapsed_secs_f64() * 1000.0);
-    }
-    benchmark.samples.push(time.delta_secs_f64() * 1000.0);
+    // (from the start: what comes into view only when the measuring begins is not ready to be drawn yet)
     if !benchmark.still && gallery.is_none() && !on_foot {
-        let progress = benchmark.samples.len() as f32 / benchmark.frames as f32;
+        let measured = if benchmark.warmup > 0 { 0 } else { benchmark.samples.len() + 1 };
+        let progress = measured as f32 / benchmark.frames as f32;
         let start = *benchmark.start_yaw.get_or_insert(orbit.yaw);
         orbit.yaw = start + progress * 0.6;
         orbit.goal.yaw = orbit.yaw;
@@ -628,6 +622,14 @@ pub(crate) fn sample_benchmark(
         }
         *transform = orbit.transform(scene.ground());
     }
+    if benchmark.warmup > 0 {
+        benchmark.warmup -= 1;
+        return;
+    }
+    if benchmark.samples.is_empty() {
+        println!("benchmark_ready_ms={:.0}", time.elapsed_secs_f64() * 1000.0);
+    }
+    benchmark.samples.push(time.delta_secs_f64() * 1000.0);
     if benchmark.samples.len() == benchmark.frames {
         benchmark.samples.sort_by(f64::total_cmp);
         let percentile =

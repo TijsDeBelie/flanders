@@ -194,10 +194,13 @@ pub(super) fn update(
         1 => "1 day to decide".into(),
         days => format!("{days} days to decide"),
     };
+    // (how many strangers, how much grain)
+    let about = world.choice_about().to_string();
+    let counted = |text: &str| text.replace("{n}", &about);
     for (part, mut text) in &mut text {
         text.text = match part {
             DecisionText::Title => definition.title.clone(),
-            DecisionText::Body => format!("{}\n{due}", definition.story),
+            DecisionText::Body => format!("{}\n{due}", counted(&definition.story)),
         };
         if matches!(part, DecisionText::Body) && !decision.notice.is_empty() {
             text.text.push('\n');
@@ -231,7 +234,7 @@ pub(super) fn update(
                 (index == offered.len()).then(|| "None of them".to_owned())
             }
         } else {
-            definition.options.get(index).cloned()
+            definition.options.get(index).map(|option| counted(option))
         };
         option_node.display = if let Some(label) = label {
             if let Some(mut text) = children

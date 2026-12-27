@@ -152,6 +152,8 @@ fn animal_lines(species: usize) -> [&'static str; 3] {
         wildlife::SHEEP => ["Baa.", "Baa?", "(It has lost its place and starts again.) Baa."],
         wildlife::COW => ["Moo.", "Mooo.", "(She would like to be milked, not questioned.)"],
         wildlife::CHICKEN => ["Tok.", "Tok tok.", "TOK."],
+        wildlife::DOG => ["Woof.", "Woof! Woof!", "(It has decided that you are the best lord there is.)"],
+        wildlife::CAT => ["Meow.", "(It looks straight through you.)", "(It was here before you.)"],
         _ => ["Oink.", "Oink oink.", "(It has rolled in something, and is proud of it.)"],
     }
 }

@@ -605,6 +605,8 @@ impl StartPanel {
             "free",
             "land",
             "camp",
+            "growth",
+            "gameplay",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -958,6 +960,10 @@ fn open_start_panel(
         settings.show();
         return;
     }
+    if panel == 67 {
+        settings.show_gameplay();
+        return;
+    }
     let action = match panel {
         0 => Action::Pane(Pane::Build),
         1 => Action::Pane(Pane::Realm),
@@ -976,6 +982,10 @@ fn open_start_panel(
         41 => {
             menu.army.apply(&mut session, army_menu::ArmyAction::Select);
             Action::Pane(Pane::Military)
+        }
+        66 => {
+            menu.open_section(ledger::Section::Growth);
+            Action::Pane(Pane::Village)
         }
         37 => {
             menu.open_section(ledger::Section::Upgrades);

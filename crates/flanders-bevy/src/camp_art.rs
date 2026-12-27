@@ -128,7 +128,7 @@ impl Piece {
     }
 
     /// A round pole between two points.
-    fn pole(&mut self, at: Transform, [from, to]: [Vec3; 2], [foot, tip]: [f32; 2], tint: [f32; 3]) {
+    pub(crate) fn pole(&mut self, at: Transform, [from, to]: [Vec3; 2], [foot, tip]: [f32; 2], tint: [f32; 3]) {
         let way = to - from;
         let place = Transform::from_translation(from.midpoint(to)).with_rotation(Quat::from_rotation_arc(Vec3::Y, way.normalize_or(Vec3::Y)));
         let sides = if foot > 0.06 { 8 } else { 5 };
@@ -139,7 +139,7 @@ impl Piece {
         self.wood.board(at * Transform::from_translation(middle), size, tint);
     }
 
-    fn add_plain(&mut self, at: Transform, geo: Geo) {
+    pub(crate) fn add_plain(&mut self, at: Transform, geo: Geo) {
         self.plain = std::mem::take(&mut self.plain).with(geo.turned(at.rotation).moved(at.translation));
     }
 

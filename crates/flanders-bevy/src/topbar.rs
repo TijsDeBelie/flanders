@@ -702,7 +702,7 @@ pub(super) fn pill(
         Tip::default(),
     ));
     if let Some(action) = action {
-        pill.insert((action, crate::audio::ClickSound));
+        pill.insert((action, crate::audio::ClickSound, super::page::Quiet));
     }
     pill.with_children(|pill| {
         pill.spawn(Node {

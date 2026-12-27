@@ -13,7 +13,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use game_core::{World, doors::door_info, footprint_of};
 
 use crate::{
-    figure::{Crowd, Draw, Geo, Look, Pose, hat, tool},
+    figure::{Crowd, Draw, Geo, Look, Pose, hat, mix, tool},
     scene::WorldScene,
     session::{Session, TICKS_PER_SECOND},
 };
@@ -29,11 +29,11 @@ const BUILDERS: u8 = 20;
 const PASTURE: u8 = 45;
 const PIGSTY: u8 = 46;
 
-const SKIN: [u32; 5] = [0xe8c4a0, 0xd9a877, 0xc68e63, 0xf0d2b4, 0xb98055];
-const PLAIN: [u32; 9] = [
+pub(crate) const SKIN: [u32; 5] = [0xe8c4a0, 0xd9a877, 0xc68e63, 0xf0d2b4, 0xb98055];
+pub(crate) const PLAIN: [u32; 9] = [
     0x8c3b2f, 0x3b5f8c, 0x5f7a3b, 0x8c7a3b, 0x6b4a7a, 0x7a5a3b, 0x4a6b6b, 0xb08a4a, 0x7a3b4a,
 ];
-const DRESS: [u32; 6] = [0x9a4a5a, 0x4a6a9a, 0x6a8a4a, 0xa88a4a, 0x7a5a8a, 0xb0706a];
+pub(crate) const DRESS: [u32; 6] = [0x9a4a5a, 0x4a6a9a, 0x6a8a4a, 0xa88a4a, 0x7a5a8a, 0xb0706a];
 const LEGS: u32 = 0x4a3a2a;
 
 /// The look of the workers of a kind of building: hat, tool and the colours they wear.
@@ -284,7 +284,8 @@ struct People {
     agents: Vec<Agent>,
     places: Vec<Place>,
     layout: Vec<f32>,
-    roster: Vec<(usize, usize)>,
+    /// Who lives here (`Register`), their home and their work, for each of the agents.
+    roster: Vec<(u32, usize, usize)>,
     terrain: u32,
     staff: Vec<(usize, usize)>,
     stores: Vec<usize>,
@@ -297,18 +298,19 @@ struct People {
     /// Damaged buildings, ruins and roads being paved, for the builders: where and how far out.
     jobs: Vec<(Vec2, f32)>,
     routes: crate::villager_routes::Routes,
+    /// Those who look ill, and whether with sores (only in the blood and gore mode).
+    ill: (std::collections::HashSet<u32>, bool),
     /// The homes from which no dry way leads to the hall, in the village as it was then.
     cut_off: (Option<u64>, std::collections::HashSet<usize>),
     roads: HashMap<(i32, i32), Vec<[f32; 5]>>,
     bridges: Vec<f32>,
     clock: f32,
     synced: f32,
-    next_id: u32,
 }
 
 impl People {
     /// Takes the village's buildings, residents and workers; rebuilds the walkers when they change.
-    fn sync(&mut self, world: &World) {
+    fn sync(&mut self, world: &World, living: &[u32]) {
         let buildings = world.buildings_flat();
         let terrain = world.terrain_version();
         let layout_changed = terrain != self.terrain
@@ -318,6 +320,18 @@ impl People {
                 .zip(self.layout.chunks_exact(STRIDE))
                 .any(|(a, b)| a[..5] != b[..5]);
         if layout_changed {
+            // (a building has another number when one before it is gone)
+            let old: Vec<Vec2> = self.places.iter().map(|place| place.at).collect();
+            let new: HashMap<[u32; 2], usize> =
+                buildings.chunks_exact(STRIDE).enumerate().map(|(i, b)| ([b[2].to_bits(), b[3].to_bits()], i)).collect();
+            let moved = |i: usize| {
+                let at = old.get(i)?;
+                new.get(&[at.x.to_bits(), at.y.to_bits()]).copied()
+            };
+            for agent in &mut self.agents {
+                agent.home = moved(agent.home).unwrap_or(usize::MAX);
+                agent.work = moved(agent.work).unwrap_or(usize::MAX);
+            }
             self.terrain = terrain;
             self.bridges = crate::scene::spans(world);
             self.places = buildings
@@ -386,33 +400,36 @@ impl People {
                 self.staff.push((i, staff));
             }
         }
-        let total = MAX.min(world.population() as usize).min(homes.len());
+        let living = &living[..MAX.min(living.len()).min(homes.len())];
+        let same = |a: &Agent, id: &u32| a.id == *id;
+        if self.agents.len() > living.len() || !self.agents.iter().zip(living).all(|(a, id)| same(a, id)) {
+            let still: std::collections::HashSet<u32> = living.iter().copied().collect();
+            self.agents.retain(|agent| still.contains(&agent.id));
+            // (they come in one order; if not, this is another village)
+            if !self.agents.iter().zip(living).all(|(a, id)| same(a, id)) {
+                self.agents.clear();
+            }
+        }
+        let agents = &self.agents;
+        let of = |place: fn(&Agent) -> usize| -> Vec<Option<usize>> { (0..living.len()).map(|i| agents.get(i).map(place)).collect() };
         let kinds: Vec<u8> = self
             .layout
             .chunks_exact(STRIDE)
             .map(|b| b[0] as u8)
             .collect();
-        let works = crate::villager_names::workplaces(&works, &kinds, total);
-        let roster: Vec<(usize, usize)> = (0..total)
-            .map(|i| (homes[(i * 7) % homes.len()], works[i]))
-            .collect();
+        // (the hall is no work)
+        let now = of(|agent| agent.work).into_iter().map(|work| work.filter(|&work| kinds.get(work).is_some_and(|&kind| kind != TOWN_HALL)));
+        let works = crate::villager_names::workplaces(&works, &kinds, &now.collect::<Vec<_>>(), |i| young(living[i]));
+        let homes = crate::villager_names::homes(&homes, &of(|agent| agent.home));
+        let roster: Vec<(u32, usize, usize)> = living.iter().zip(homes).zip(works).map(|((&id, home), work)| (id, home, work)).collect();
         if !layout_changed && roster == self.roster {
             return;
         }
         self.roster = roster;
-        self.agents.truncate(self.roster.len());
-        for (i, &(home, work)) in self.roster.iter().enumerate() {
+        for (i, &(id, home, work)) in self.roster.iter().enumerate() {
             if i == self.agents.len() {
-                let seed = i as f32 * 1.7 + 3.0;
+                let seed = seed_of(id);
                 let start = arrival_spot(world, &self.places, home, seed, &self.agents);
-                let named = crate::villager_names::NAMED.len() as u32;
-                self.next_id = self.next_id.max(named);
-                let id = if (i as u32) < named {
-                    i as u32
-                } else {
-                    self.next_id += 1;
-                    self.next_id - 1
-                };
                 let hall = self.layout.get(2..4).unwrap_or(&[0.0, 0.0]);
                 self.agents.push(Agent {
                     id,
@@ -935,6 +952,24 @@ impl People {
                 Pose::Idle
             };
             let mut look = a.look;
+            // (never the children)
+            let ill = a.scale > 0.85 && self.ill.0.contains(&a.id);
+            let mut pose = pose;
+            let mut yaw = a.yaw + if walking { 0.0 } else { (t * 0.9 + a.seed).sin() * 0.35 };
+            if ill {
+                look.skin = mix(look.skin, 0xa9ad7c, 0.55);
+                (look.ill, look.sores) = (true, self.ill.1);
+                let at_rest = !walking && a.duty == Duty::None && !a.going_to_work;
+                if at_rest && hash(a.id as f32 * 0.37, 8.1) < 0.4 {
+                    // too weak to stand: on the ground, away from the house
+                    pose = Pose::Lie;
+                    look.tool = 0;
+                    if let Some(place) = self.places.get(a.home) {
+                        let to = place.at - a.at;
+                        yaw = to.x.atan2(to.y);
+                    }
+                }
+            }
             if matches!(a.duty, Duty::Fire(_)) {
                 look.tool = tool::BUCKET;
             } else if walking
@@ -948,12 +983,7 @@ impl People {
             }
             out.push(Draw {
                 at: (a.at - origin).extend(ground(a.at)).xzy(),
-                yaw: a.yaw
-                    + if walking {
-                        0.0
-                    } else {
-                        (t * 0.9 + a.seed).sin() * 0.35
-                    },
+                yaw,
                 pose,
                 phase: if walking { a.gait } else { t + a.seed },
                 speed: if walking { a.pace } else { 0.0 },
@@ -1118,6 +1148,16 @@ fn arrival_spot(
 
 /// The look of a villager from where they work (the unemployed are townsfolk: men, women and
 /// children going about their day), and their own walking pace.
+/// What the looks and the ways of a villager are drawn from.
+fn seed_of(id: u32) -> f32 {
+    id as f32 * 1.7 + 3.0
+}
+
+/// Whether this villager is a child, unless they have work.
+pub(crate) fn young(id: u32) -> bool {
+    hash(seed_of(id), 8.0) < 0.18
+}
+
 fn dress(a: &mut Agent, kind: u8) {
     let seed = a.seed;
     let r = |k: f32| hash(seed, k);
@@ -1137,7 +1177,7 @@ fn dress(a: &mut Agent, kind: u8) {
         a.scale = 1.0 + (r(9.0) - 0.5) * 0.1;
     } else {
         let woman = r(7.0) < 0.5;
-        let child = r(8.0) < 0.18;
+        let child = young(a.id);
         let hat = if woman {
             (r(4.0) < 0.5).then_some(hat::COIF)
         } else if r(4.0) < 0.4 {
@@ -1178,13 +1218,13 @@ pub(crate) struct Village(People);
 
 impl People {
     /// Twice a second: who lives here, what burns and what there is to mend. Whether it was time.
-    fn look_again(&mut self, world: &World, dt: f32) -> bool {
+    fn look_again(&mut self, world: &World, living: &[u32], dt: f32) -> bool {
         self.synced -= dt;
         if self.synced > 0.0 {
             return false;
         }
         self.synced = 0.5;
-        self.sync(world);
+        self.sync(world, living);
         self.fires = world
             .fires_flat()
             .chunks_exact(4)
@@ -1207,7 +1247,8 @@ impl Village {
         out: &mut Vec<Draw>,
     ) {
         let people = &mut self.0;
-        people.look_again(world, dt);
+        let living: Vec<u32> = (0..world.population().min(MAX as u32)).collect();
+        people.look_again(world, &living, dt);
         if world.battle_active() {
             return;
         }
@@ -1286,6 +1327,8 @@ pub(crate) struct RosterRow {
     /// The workplace's kind (15, the hall, for those without one).
     pub(crate) kind: u8,
     pub(crate) job: Option<&'static str>,
+    pub(crate) child: bool,
+    pub(crate) ill: bool,
 }
 
 /// The villagers by name, and the one the camera follows (main.ts `followVillager`).
@@ -1332,6 +1375,7 @@ pub(crate) fn walk(
         ResMut<crate::wildlife::Wildlife>,
         ResMut<crate::projectiles::Volley>,
     ),
+    (prefs, staged): (Res<crate::settings::Prefs>, Option<Res<crate::gore::Staged>>),
 ) {
     let Some(session) = session else { return };
     let Some(mut village) = village else {
@@ -1341,7 +1385,14 @@ pub(crate) fn walk(
     let world = session.world();
     let people = &mut village.0;
     let dt = time.delta_secs();
-    if people.look_again(world, dt) {
+    let register = session.register();
+    if people.look_again(world, register.living(), dt) {
+        let staged = staged.is_some();
+        let ill = |id: u32| register.is_ill(id) || staged && hash(id as f32 * 0.73, 3.3) < 0.5;
+        let span = world.plague_span();
+        let plague = span[0] > 0 && u64::from(span[0]) <= world.tick() && world.plague_active();
+        let looks = people.agents.iter().map(|agent| agent.id).filter(|&id| prefs.gore && ill(id)).collect();
+        people.ill = (looks, plague || staged);
         let rows: Vec<RosterRow> = people
             .agents
             .iter()
@@ -1352,6 +1403,8 @@ pub(crate) fn walk(
                     name: a.name.clone(),
                     kind,
                     job: crate::villager_names::job(a.id, kind),
+                    child: a.scale < 0.8,
+                    ill: register.is_ill(a.id),
                 }
             })
             .collect();
@@ -1715,7 +1768,8 @@ mod tests {
         let mut world = World::new(1337, 0, 0);
         world.flatten(18, 5.0);
         let mut people = People::default();
-        people.sync(&world);
+        let living: Vec<u32> = (0..world.population()).collect();
+        people.sync(&world, &living);
 
         assert!(people.agents.len() > 1);
         for (index, resident) in people.agents.iter().enumerate() {
@@ -1725,8 +1779,19 @@ mod tests {
             }
         }
         let before: Vec<_> = people.agents.iter().map(|resident| resident.at).collect();
-        people.sync(&world);
-        assert!(people.agents.iter().map(|resident| resident.at).eq(before));
+        people.sync(&world, &living);
+        assert!(people.agents.iter().map(|resident| resident.at).eq(before.iter().copied()));
+
+        // somebody dies and somebody else comes: the others stay who and where they are
+        let mut after = living.clone();
+        after.remove(7);
+        after.push(40);
+        people.sync(&world, &after);
+        assert!(people.agents.iter().map(|resident| resident.id).eq(after.iter().copied()));
+        assert_eq!(people.agents[7].at, before[8]);
+        // another village
+        people.sync(&world, &[3, 2, 1]);
+        assert!(people.agents.iter().map(|resident| resident.id).eq([3, 2, 1]));
     }
 
     #[test]

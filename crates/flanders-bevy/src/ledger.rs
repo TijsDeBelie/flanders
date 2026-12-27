@@ -137,9 +137,11 @@ pub(crate) enum Section {
     Flag = 5,
     /// Everything that can go up a tier, and what the stores can pay for now (Village pane).
     Upgrades = 6,
+    /// How the village grew, day by day (Village pane).
+    Growth = 7,
 }
 /// How many sheets there are.
-pub(super) const SECTIONS: usize = 7;
+pub(super) const SECTIONS: usize = 8;
 #[derive(Component)]
 pub(super) struct SectionBody(Section);
 #[derive(Component)]
@@ -591,6 +593,7 @@ pub(super) fn layout(
             sheet(pane, fonts, Section::Work, "Workers");
             sheet(pane, fonts, Section::Winter, "Winter");
             sheet(pane, fonts, Section::Villagers, "Villagers");
+            sheet(pane, fonts, Section::Growth, "How the village grew");
             sheet(pane, fonts, Section::Flag, "Your flag");
             card(pane, fonts, "While you are away", |body| {
                 choice(
@@ -1410,6 +1413,7 @@ pub(super) fn update_sheets(
                                     .map_or_else(|| "Village resident".into(), |d| d.name.clone())
                             }
                         });
+                        let work = if row.ill { format!("{work} · ill") } else { work };
                         (row.id, row.name.clone(), work)
                     })
                     .collect();
@@ -1428,6 +1432,18 @@ pub(super) fn update_sheets(
                             &search,
                         );
                     });
+            }
+            Section::Growth => {
+                let days = session.register().days();
+                let signature = format!("{}{:?}", days.len(), days.last());
+                if *slot == signature {
+                    continue;
+                }
+                *slot = signature;
+                commands
+                    .entity(entity)
+                    .despawn_children()
+                    .with_children(|sheet| crate::growth::sheet(sheet, &fonts, days));
             }
             Section::Flag => {
                 let flag = session.flag();

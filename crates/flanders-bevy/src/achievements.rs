@@ -66,6 +66,9 @@ struct Facts {
     land: u32,
     natures: u32,
     calmed: u32,
+    /// Whether this player has ever ridden a horse.
+    rode: bool,
+    tourneys: u32,
 }
 
 impl Facts {
@@ -109,6 +112,8 @@ impl Facts {
             raids: tally.raids,
             bosses: tally.bosses,
             secrets: tally.secrets.count_ones(),
+            rode: tally.rode,
+            tourneys: world.tourneys_held(),
             kinds,
         }
     }
@@ -140,7 +145,7 @@ const fn feat(
     Feat { id, title, text, icon, need, have }
 }
 
-const FEATS: [Feat; 32] = [
+const FEATS: [Feat; 34] = [
     feat("first-house", "Hearth and home", "Build a house for your people.", 0, 1, |f| f.n(0)),
     feat("people-20", "Twenty souls", "Have 20 villagers.", 16, 20, |f| f.people),
     feat("people-50", "A market town", "Have 50 villagers.", 28, 50, |f| f.people),
@@ -159,6 +164,8 @@ const FEATS: [Feat; 32] = [
     feat("content-90", "Merry folk", "Have 20 villagers who are 90% happy.", 31, 90, |f| f.content),
     feat("gold-500", "A full chest", "Have 500 gold at once.", 60, 500, |f| f.gold),
     feat("pact", "Good neighbours", "Make a pact or a marriage with another village.", 49, 1, |f| f.pacts),
+    feat("ride", "In the saddle", "Ride a horse from your stable.", 47, 1, |f| u32::from(f.rode)),
+    feat("tourney", "The roar of the crowd", "Hold a tournament.", 27, 1, |f| f.tourneys),
     feat("company", "Good company", "Meet another player in a room.", 37, 1, |f| f.company),
     feat("outlast", "Outlast a rival", "See the village of a computer lord fall while yours stands.", 40, 1, |f| {
         f.neighbours_fallen
@@ -201,6 +208,7 @@ struct Tally {
     bosses: u32,
     /// One bit for each of the `jests.rs` that was found.
     secrets: u32,
+    rode: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
@@ -331,6 +339,7 @@ fn watch(
     session: Option<NonSendMut<Session>>,
     together: Option<Res<crate::together::Together>>,
     jests: Res<crate::jests::Jests>,
+    close: Option<Res<crate::close_camera::CloseCamera>>,
     time: Res<Time<Real>>,
     mut achievements: ResMut<Achievements>,
     mut next: Local<f64>,
@@ -348,6 +357,9 @@ fn watch(
     let mut changed = achievements.battles(session.world());
     let secrets = achievements.book.tally.secrets | jests.found();
     changed |= std::mem::replace(&mut achievements.book.tally.secrets, secrets) != secrets;
+    if close.is_some_and(|close| close.on_horseback()) {
+        changed |= !std::mem::replace(&mut achievements.book.tally.rode, true);
+    }
     let company = together.map_or(0, |together| together.company());
     let facts = Facts::of(&session, achievements.book.tally, company);
     achievements.have = FEATS.iter().map(|feat| (feat.have)(&facts)).collect();

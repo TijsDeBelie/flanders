@@ -285,7 +285,12 @@ impl Book {
                         (dutch, part.is_empty())
                     })
                     .collect();
-                let made = shape.fill(&filled);
+                let mut made = shape.fill(&filled);
+                // (the farmer's trade stands before the name in Dutch, and then begins the sentence)
+                if core.ends_with('.') && core.starts_with(char::is_uppercase) && made.starts_with(char::is_lowercase) {
+                    let first = made.remove(0);
+                    made.insert_str(0, &first.to_uppercase().collect::<String>());
+                }
                 let made = if whole { made } else { around(made) };
                 if all {
                     return (made, true);
@@ -499,6 +504,18 @@ mod tests {
             ("中文字", "中文字"),
             ("مرحبا!", "مرحبا!"),
             ("中文 is here.", "中文 is er."),
+            (
+                "Jan Peeters the miller, Griet Maes the baker and 3 others have fallen ill.",
+                "Molenaar Jan Peeters, bakker Griet Maes en 3 anderen zijn ziek geworden.",
+            ),
+            (
+                "Plague breaks out! Jan Peeters and Griet Maes the stable hand have fallen ill.",
+                "De pest breekt uit! Jan Peeters en stalknecht Griet Maes zijn ziek geworden.",
+            ),
+            ("Famine! Jan Peeters the miller has starved to death.", "Hongersnood! Molenaar Jan Peeters is van de honger gestorven."),
+            ("RealCBro the builder and 1 other have joined the army.", "Bouwer RealCBro en 1 ander zijn bij het leger gegaan."),
+            ("No firewood! A villager has frozen to death.", "Geen brandhout! Een dorpeling is doodgevroren."),
+            ("Bakery · ill", "Bakkerij · ziek"),
             ("28 guards defend your towers and hall for free. Soldiers eat grain.", "28 wachters verdedigen je torens en je hal voor niets. Soldaten eten graan."),
         ] {
             assert_eq!(dutch(english), expected, "{english:?}");

@@ -133,6 +133,10 @@ pub struct Session {
     zone_pick: Option<BuildingKey>,
     /// Which buildings, goods and pages the village has come to know.
     discovery: crate::discovery::Discovery,
+    /// Who lives in it.
+    register: crate::register::Register,
+    /// The tick and the revision when the register looked last.
+    registered: Option<(u64, u64)>,
     /// The player wants no help from the crown until this tick.
     no_help_until: u64,
     /// Another village stands here now, so the chronicle starts on an empty page.
@@ -154,6 +158,8 @@ impl Session {
         let (visits, join_ups) = (read_visits(&orders, &world), read_join_ups(&orders, &world));
         Self {
             discovery: crate::discovery::Discovery::new(&world, save.as_deref()),
+            register: crate::register::Register::new(&world, save.as_deref()),
+            registered: None,
             no_help_until: 0,
             new_chronicle: false,
             events: Vec::new(),
@@ -336,6 +342,25 @@ impl Session {
                 self.save();
             }
         }
+    }
+
+    pub(crate) fn register(&self) -> &crate::register::Register {
+        &self.register
+    }
+
+    /// What there is to tell of the villagers by name, now that so much has changed. The events that a line with a name
+    /// says better are taken out.
+    fn hear_of_people(&mut self, roster: &[crate::villagers::RosterRow]) -> Vec<crate::register::Line> {
+        let now = Some((self.world.tick(), self.revision));
+        if std::mem::replace(&mut self.registered, now) == now {
+            return Vec::new();
+        }
+        // (a replay, or a battle of its own: as many people as there are, but nothing to tell)
+        if !self.is_village() || self.replay_only {
+            self.register.count(&self.world);
+            return Vec::new();
+        }
+        self.register.follow(&self.world, roster, &mut self.events)
     }
 
     pub(crate) fn discovery(&self) -> &crate::discovery::Discovery {
@@ -1211,12 +1236,14 @@ impl Session {
                 format!("The old village could not be kept ({error}), so nothing was changed.")
             })?;
             self.discovery.copy_beside(&path);
+            self.register.copy_beside(&path);
         }
         if self.journal.take().is_some() {
             warn!("Stopped recording native orders: the village started again");
         }
         self.world.restart();
         self.discovery.begin_again(&self.world, None);
+        self.register.begin_again(&self.world, None);
         self.no_help_until = 0;
         // (the end of the old village had stopped the time)
         self.running = true;
@@ -1248,7 +1275,9 @@ impl Session {
         self.world = world;
         self.paths = None;
         self.discovery.begin_again(&self.world, Some(&path));
+        self.register.begin_again(&self.world, Some(&path));
         let _ = std::fs::remove_file(crate::discovery::path_beside(&path));
+        let _ = std::fs::remove_file(crate::register::path_beside(&path));
         let _ = std::fs::remove_file(&path);
         self.after_replacing_village();
         self.notes.push((
@@ -1304,6 +1333,7 @@ impl Session {
             crate::storage::previous_checkpoint(&path),
             crate::campaign::rivals_path(&path),
             crate::discovery::path_beside(&path),
+            crate::register::path_beside(&path),
         ] {
             if file.exists() {
                 std::fs::rename(&file, archive(&file))
@@ -1316,6 +1346,7 @@ impl Session {
     /// Where a village founded on the title screen is kept from now on.
     pub(crate) fn keep_at(&mut self, path: PathBuf) {
         self.discovery.keep_at(&path);
+        self.register.keep_at(&path);
         self.save = Some(path);
     }
 
@@ -3610,6 +3641,7 @@ impl Session {
             }
         } else {
             let why = match code {
+                _ if act == 10 => tourney_refused(code),
                 -2 => "Rise to a higher title to grant another charter.",
                 -3 => "Build a Courthouse: the manor court frees villeins.",
                 -4 => "The manor court frees villeins once a week.",
@@ -3617,6 +3649,18 @@ impl Session {
                 _ => "That cannot be decreed.",
             };
             self.tell(why.to_string(), Tone::Bad);
+        }
+    }
+
+    /// Why no tournament can be held now (none: it can).
+    pub(crate) fn tourney_blocked(&self) -> Option<&'static str> {
+        match self.world.tourney_refusal() {
+            0 => {
+                let stocks = self.world.stocks();
+                let poor = game_core::happenings::TOURNEY_COST.iter().any(|&(good, much)| stocks[usize::from(good)] < much);
+                poor.then(|| tourney_refused(-6))
+            }
+            code => Some(tourney_refused(code)),
         }
     }
 
@@ -4059,6 +4103,7 @@ impl Session {
         if self.save.is_some() {
             self.catch_up();
             self.saved_revision = Some(self.revision);
+            self.register.save();
             if let Some(campaign) = &mut self.campaign {
                 campaign.saving(self.world.tick());
             }
@@ -4223,6 +4268,7 @@ impl Drop for Session {
                 || self.save_status == Some(SaveStatus::Failed))
         {
             self.catch_up();
+            self.register.save();
             self.queued_save = Some(self.checkpoint());
         }
         if let Some(path) = self.save.as_deref()
@@ -4383,7 +4429,11 @@ impl Plugin for SessionPlugin {
     }
 }
 
-fn poll_background_jobs(session: Option<NonSendMut<Session>>, mut news: ResMut<crate::news::News>) {
+fn poll_background_jobs(
+    session: Option<NonSendMut<Session>>,
+    roster: Option<Res<crate::villagers::Roster>>,
+    mut news: ResMut<crate::news::News>,
+) {
     if let Some(mut session) = session {
         let session = &mut *session;
         if let Some(recording) = &mut session.replay_recording {
@@ -4400,9 +4450,13 @@ fn poll_background_jobs(session: Option<NonSendMut<Session>>, mut news: ResMut<c
             let loaded = std::mem::take(&mut session.loaded_events);
             news.record_events(&loaded, false);
         }
+        let people = session.hear_of_people(roster.as_ref().map_or(&[], |roster| &roster.rows));
         if !session.events.is_empty() {
             let events = std::mem::take(&mut session.events);
             news.record_events(&events, true);
+        }
+        for line in people {
+            news.tell(line.text, line.tone, session.world.tick(), line.quiet);
         }
         let (bought, tick) = (session.world.last_report_bought(), session.world.tick());
         news.record_battle(&session.world.last_report(), bought, tick);
@@ -5598,6 +5652,19 @@ fn army_position(world: &World, id: u32) -> Option<Vec2> {
         .chunks_exact(17)
         .find(|army| army[0] as u32 == id)
         .map(|army| Vec2::new(army[1], army[2]))
+}
+
+/// Why a tournament cannot be held (game-core's `hold_tourney`).
+const fn tourney_refused(code: i32) -> &'static str {
+    match code {
+        -1 => "A tournament is being held.",
+        -3 => "A tournament needs a stable that is not on fire.",
+        -4 => "There is no tournament while there is fighting.",
+        -5 => "A tournament needs two knights at home.",
+        -6 => "A tournament costs 100 gold and 80 grain.",
+        -20 => "The knights still have bruises from the last tournament.",
+        _ => "There can be no tournament now.",
+    }
 }
 
 /// The charters a titled lord may grant (data.ts `CHARTERS`): name and effect.

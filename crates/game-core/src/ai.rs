@@ -300,7 +300,7 @@ impl Ai {
         false
     }
 
-    fn force(w: &World) -> u32 {
+    pub(crate) fn force(w: &World) -> u32 {
         let home: u32 = w.army.iter().sum::<u32>() + w.queue.iter().sum::<u32>();
         let away: u32 = w.away.iter().sum::<u32>();
         let field: u32 = w.dets.iter().map(|d| d.units.iter().sum::<u32>()).sum();
@@ -835,6 +835,7 @@ impl Ai {
             w.choose(pick.unwrap_or(offer.len()) as u8);
         }
         self.answer_crown(w);
+        answer_happening(w);
         // the manor (manor.rs): a computer lord grants commutation after a plague and meets a revolt's demands (it never raises dues above custom)
         match w.choice_flat().first().map(|&k| k as u8) { Some(CH_COMMUTATION) | Some(CH_REVOLT) => { w.choose(0); } _ => {} }
         let left = w.realm.title as usize - w.realm.charters.len();
@@ -887,4 +888,14 @@ impl Ai {
             Army::Idle => {}
         }
     }
+}
+
+/// What comes along (happenings.rs), as a careful lord answers it: the first answer when there is plenty of what it costs, else the first of the others that he can spare. He holds a tournament
+/// when it is asked for and his chest is full.
+fn answer_happening(w: &mut World) {
+    let Some(kind) = w.choice_flat().first().map(|&k| k as u8).filter(|&k| crate::happenings::is_happening(k)) else { return };
+    let spare = |cost: &[i32]| cost.chunks_exact(2).all(|c| w.stock[c[0] as usize] >= c[1] * 2 + if c[0] == GD as i32 { 60 } else { w.population as i32 * 2 });
+    let careful = if kind == crate::CH_RATS { 1 } else { w.choice_flat()[1] as u8 - 1 };
+    let pick = (0..careful).find(|&opt| { let cost = w.choice_cost(opt); !cost.is_empty() && spare(&cost) }).unwrap_or(careful);
+    w.choose(pick);
 }
