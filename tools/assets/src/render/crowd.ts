@@ -425,7 +425,8 @@ export function buildStandard(): THREE.Group {
   return g;
 }
 
-const BEAM = 0x815b36, STRAP = 0x51545a, ROPE = 0x9f8753, HIDE = 0x7d6545;
+// Oak that has stood in the rain: beams, the lighter wood of planks and braces, and the pale ends where it was sawn.
+const BEAM = 0x5a4532, PLANK = 0x6d5740, CUT = 0x9a7f5c, STRAP = 0x3f4146, ROPE = 0x8c7a58, HIDE = 0x54402f;
 const siegeMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86 });
 const between = (a: [number, number, number], b: [number, number, number], width: number, color: number) => {
   const start = new THREE.Vector3(...a), end = new THREE.Vector3(...b), dir = end.clone().sub(start);
@@ -433,18 +434,34 @@ const between = (a: [number, number, number], b: [number, number, number], width
   g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
   return g.translate(...start.lerp(end, 0.5).toArray());
 };
+/** Gives every piece of an engine its own tone, and darkens it towards the ground, where the mud is. */
+const worn = (parts: THREE.BufferGeometry[]) => merge(parts.map((part, i) => {
+  if (!part.attributes.normal) part.computeVertexNormals();
+  const tone = 0.86 + 0.26 * ((i * 0.618034) % 1), at = part.attributes.position, colour = part.attributes.color;
+  for (let v = 0; v < at.count; v++) {
+    const low = Math.min(1, Math.max(0, at.getY(v) / 0.8)), k = tone * (0.72 + 0.28 * low);
+    colour.setXYZ(v, colour.getX(v) * k, colour.getY(v) * k, colour.getZ(v) * k);
+  }
+  return part;
+}));
+/** A rope wound a few times round a beam that runs along z (or, turned, along x). */
+const lashing = (size: number, x: number, y: number, z: number, along: 'x' | 'z' = 'z') => [-1, 1].map(k => {
+  const turn = tint(new THREE.TorusGeometry(size, 0.03, 3, 9), ROPE);
+  if (along === 'x') turn.rotateY(Math.PI / 2);
+  return along === 'x' ? T(turn, x + k * 0.03, y, z) : T(turn, x, y, z + k * 0.03);
+});
 const across = (r: number, length: number, color: number, x: number, y: number, z: number, segments = 12) => T(cyl(r, r, length, color, 0, 0, 0, segments).rotateZ(Math.PI / 2), x, y, z);
 
 /** Both wheels on one axle rotate about the same local x axis and use one mesh. */
 function wheelset(radius: number): THREE.BufferGeometry {
-  const out = [across(0.08, 1.72, DARK, 0, 0, 0, 8)];
+  const out = [across(0.085, 1.78, BEAM, 0, 0, 0, 10)];
   for (const side of [-1, 1]) {
-    const x = side * 0.82;
-    out.push(T(tint(new THREE.TorusGeometry(radius - 0.05, 0.06, 5, 14).rotateY(Math.PI / 2), STRAP), x, 0, 0), across(0.12, 0.23, DARK, x, 0, 0, 10));
-    for (let k = 0; k < 6; k++) {
-      const a = k * Math.PI / 3;
-      out.push(between([x, 0, 0], [x, Math.cos(a) * (radius - 0.07), Math.sin(a) * (radius - 0.07)], 0.09, BEAM));
-    }
+    const x = side * 0.82, inner = radius - 0.05;
+    // a disc of thick planks, held by two battens, with an iron tyre round it
+    out.push(across(inner, 0.13, PLANK, x, 0, 0, 16), T(tint(new THREE.TorusGeometry(inner, 0.055, 4, 16).rotateY(Math.PI / 2), STRAP), x, 0, 0));
+    for (const y of [-0.17, 0.17]) out.push(box(0.05, 0.10, inner * 1.62, BEAM, x + side * 0.08, y, 0));
+    for (const y of [-0.06, 0.06]) out.push(box(0.012, 0.012, inner * 1.9, 0x241b13, x + side * 0.066, y, 0));
+    out.push(across(0.13, 0.26, BEAM, x, 0, 0, 10), across(0.137, 0.05, STRAP, x + side * 0.10, 0, 0, 10), across(0.045, 0.34, STRAP, x + side * 0.03, 0, 0, 6));
   }
   return merge(out);
 }
@@ -477,24 +494,33 @@ export function buildRam(): THREE.Group {
     const parts: THREE.BufferGeometry[] = [];
     for (const side of [-1, 1]) {
       const x = side * 0.63;
-      parts.push(box(0.22, 0.24, 3.36, BEAM, x, 0.63, 0), box(0.15, 0.16, 3.32, WOOD, x, 1.86, 0));
-      for (const z of [-1.36, 0, 1.36]) parts.push(box(0.16, 1.29, 0.17, WOOD, x, 1.24, z));
-      for (const z of [-1, 1]) parts.push(between([x, 0.76, 0], [x, 1.82, z * 1.28], 0.12, BEAM));
-      for (let z = -1.45; z <= 1.46; z += 0.29) {
-        parts.push(T(box(0.98, 0.07, 0.31, HIDE + (Math.round((z + 1.45) * 3.45) % 2) * 0x090702).rotateZ(-side * 0.43), side * 0.42, 2.04, z));
+      parts.push(box(0.27, 0.29, 3.42, BEAM, x, 0.64, 0), box(0.20, 0.20, 3.38, BEAM, x, 1.86, 0));
+      for (const z of [-1.36, 0, 1.36]) {
+        parts.push(box(0.21, 1.29, 0.22, BEAM, x, 1.24, z), box(0.29, 0.10, 0.25, STRAP, x, 0.80, z));
+        parts.push(...lashing(0.17, x, 1.86, z + (z > 0 ? -0.2 : 0.2)));
       }
-      parts.push(T(box(0.98, 0.10, 0.15, WOOD).rotateZ(-side * 0.43), side * 0.42, 2.00, 1.58));
+      for (const z of [-1, 1]) parts.push(between([x, 0.76, 0], [x, 1.82, z * 1.28], 0.15, PLANK));
+      for (const z of [-1.72, 1.72]) parts.push(box(0.25, 0.27, 0.02, CUT, x, 0.64, z));
+      // planks under raw hides, that do not burn; the hides hang over the edge
+      for (let i = 0; i < 11; i++) {
+        const z = -1.45 + i * 0.29, hang = 0.06 * ((i * 0.618) % 1);
+        parts.push(T(box(0.98, 0.07, 0.27, PLANK).rotateZ(-side * 0.43), side * 0.42, 2.04, z));
+        if (i % 2 === 0) parts.push(T(box(0.92 + hang, 0.045, 0.60, HIDE + (i % 4) * 0x040302).rotateZ(-side * 0.43), side * (0.46 + hang * 0.4), 2.075 - hang * 0.2, z + 0.1));
+      }
+      parts.push(T(box(1.02, 0.14, 0.17, BEAM).rotateZ(-side * 0.43), side * 0.42, 2.00, 1.6), T(box(1.02, 0.14, 0.17, BEAM).rotateZ(-side * 0.43), side * 0.42, 2.00, -1.6));
     }
-    parts.push(box(0.15, 0.14, 3.36, WOOD, 0, 2.25, 0));
-    for (const z of [-1.36, 0, 1.36]) parts.push(box(1.48, 0.17, 0.17, WOOD, 0, 1.82, z));
-    ramFrame = merge(parts);
-    const log = [cyl(0.19, 0.22, 3.5, BEAM, 0, 0, 0, 10).rotateX(Math.PI / 2)];
+    parts.push(cyl(0.11, 0.12, 3.5, BEAM, 0, 0, 0, 10).rotateX(Math.PI / 2).translate(0, 2.27, 0));
+    for (const z of [-1.36, 0, 1.36]) parts.push(box(1.56, 0.20, 0.21, BEAM, 0, 1.82, z));
+    for (const z of [-1.5, 1.5]) parts.push(box(1.3, 0.18, 0.2, BEAM, 0, 0.62, z));
+    ramFrame = worn(parts);
+    const log = [cyl(0.20, 0.24, 3.5, BEAM, 0, 0, 0, 14).rotateX(Math.PI / 2), cyl(0.235, 0.235, 0.02, CUT, 0, 0, 0, 14).rotateX(Math.PI / 2).translate(0, 0, -1.755)];
+    for (const z of [-1.3, 0, 1.45]) log.push(T(cyl(0.245, 0.245, 0.08, STRAP, 0, 0, 0, 14).rotateX(Math.PI / 2), 0, 0, z));
     for (const z of [-0.82, 0.82]) {
-      log.push(T(cyl(0.23, 0.23, 0.10, DARK).rotateX(Math.PI / 2), 0, 0, z));
-      for (const x of [-0.13, 0.13]) log.push(between([x, 0.05, z], [x, 0.63, z * 0.85], 0.038, ROPE));
+      log.push(...lashing(0.235, 0, 0, z));
+      for (const x of [-0.15, 0.15]) log.push(between([x, 0.05, z], [x, 0.63, z * 0.85], 0.045, ROPE));
     }
     ramLog = merge(log);
-    ramHead = merge([cyl(0.20, 0.26, 0.29, STRAP).rotateX(Math.PI / 2), T(cone(0.20, 0.32, IRON).rotateX(Math.PI / 2), 0, 0, 0.29)]);
+    ramHead = merge([cyl(0.21, 0.28, 0.32, STRAP, 0, 0, 0, 12).rotateX(Math.PI / 2), T(cone(0.21, 0.34, 0x6d7178, 0, 0, 0, 10).rotateX(Math.PI / 2), 0, 0, 0.32)]);
   }
   const g = new THREE.Group(), log = new THREE.Group();
   log.position.y = 1.19;
@@ -514,15 +540,28 @@ export function buildCatapult(): THREE.Group {
     const parts: THREE.BufferGeometry[] = [];
     for (const side of [-1, 1]) {
       const x = side * 0.59;
-      parts.push(box(0.23, 0.24, 3.13, BEAM, x, 0.63, 0));
-      parts.push(between([x, 0.69, -0.98], [x, 1.84, 0.45], 0.17, WOOD), between([x, 0.69, 1.18], [x, 1.84, 0.45], 0.18, WOOD));
-      parts.push(across(0.19, 0.11, STRAP, side * 0.72, 1.69, 0.45), across(0.14, 0.075, ROPE, side * 0.54, 0.92, -0.98));
-      parts.push(between([side * 0.69, 0.92, -1], [side * 0.7, 1.25, -1.2], 0.082, DARK));
+      parts.push(box(0.29, 0.31, 3.24, BEAM, x, 0.64, 0));
+      for (const z of [-1.63, 1.63]) parts.push(box(0.27, 0.29, 0.02, CUT, x, 0.64, z));
+      parts.push(between([x, 0.72, -1.05], [x, 1.86, 0.40], 0.21, BEAM), between([x, 0.72, 1.28], [x, 1.86, 0.50], 0.22, BEAM));
+      parts.push(between([x, 0.72, 0.45], [x, 1.70, 0.45], 0.19, PLANK), box(0.25, 0.30, 0.42, BEAM, x, 1.75, 0.45));
+      parts.push(across(0.20, 0.12, STRAP, side * 0.75, 1.69, 0.45, 14), across(0.15, 0.16, ROPE, side * 0.40, 1.69, 0.45, 12), across(0.14, 0.085, ROPE, side * 0.54, 0.92, -0.98));
+      parts.push(...lashing(0.20, x, 0.64, -0.55), ...lashing(0.20, x, 0.64, 0.75));
+      for (const z of [-1.3, 1.36]) parts.push(box(0.33, 0.35, 0.09, STRAP, x, 0.64, z));
+      // the bars of the winch
+      for (const turn of [0, Math.PI / 2]) {
+        const y = Math.cos(turn + 0.5) * 0.36, z = Math.sin(turn + 0.5) * 0.36;
+        parts.push(between([side * 0.79, 0.92 - y, -0.98 - z], [side * 0.79, 0.92 + y, -0.98 + z], 0.055, PLANK));
+      }
     }
-    parts.push(box(1.44, 0.18, 0.24, BEAM, 0, 0.67, -1.3), box(1.45, 0.18, 0.24, BEAM, 0, 0.67, 1.36), across(0.12, 1.49, DARK, 0, 1.69, 0.45), across(0.10, 1.42, ROPE, 0, 0.92, -0.98));
-    catapultFrame = merge(parts);
-    catapultArm = merge([box(0.19, 0.20, 2.85, BEAM, 0, 0, -0.93), box(0.23, 0.24, 0.21, STRAP, 0, 0, -0.08), box(0.22, 0.21, 0.10, STRAP, 0, 0, -1.72), cyl(0.34, 0.26, 0.14, DARK, 0, 0.08, -2.30, 10), T(tint(new THREE.TorusGeometry(0.28, 0.035, 4, 12).rotateX(-Math.PI / 2), STRAP), 0, 0.15, -2.3)]);
-    catapultStone = tint(new THREE.IcosahedronGeometry(0.28, 1), 0x969187);
+    parts.push(box(1.48, 0.22, 0.27, BEAM, 0, 0.68, -1.3), box(1.50, 0.22, 0.27, BEAM, 0, 0.68, 1.36), box(1.2, 0.14, 0.24, PLANK, 0, 0.60, 0.1));
+    parts.push(across(0.12, 1.55, STRAP, 0, 1.69, 0.45), across(0.10, 1.58, BEAM, 0, 0.92, -0.98), ...lashing(0.115, 0, 0.92, -0.98, 'x'));
+    catapultFrame = worn(parts);
+    // the arm is a whole tree, thick at the axle, with a scoop of iron
+    const arm = [T(cyl(0.085, 0.15, 2.45, BEAM, 0, 0, 0, 10).rotateX(-Math.PI / 2), 0, 0, -0.92), T(cyl(0.15, 0.15, 0.62, BEAM, 0, 0, 0, 10).rotateX(Math.PI / 2), 0, 0, 0.24)];
+    arm.push(box(0.34, 0.34, 0.28, STRAP, 0, 0, 0), ...lashing(0.155, 0, 0, -0.35), ...lashing(0.125, 0, 0, -1.15), ...lashing(0.105, 0, 0, -1.75));
+    arm.push(cyl(0.34, 0.26, 0.14, STRAP, 0, 0.08, -2.30, 14), T(tint(new THREE.TorusGeometry(0.31, 0.035, 5, 16).rotateX(-Math.PI / 2), 0x5b5e65), 0, 0.15, -2.3));
+    catapultArm = merge(arm);
+    catapultStone = tint(new THREE.IcosahedronGeometry(0.28, 1), 0x858078);
   }
   const g = new THREE.Group(), arm = new THREE.Group();
   arm.position.set(0, 1.69, 0.45); g.add(siegeMesh(catapultFrame), arm);
