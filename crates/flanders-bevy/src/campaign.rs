@@ -236,6 +236,8 @@ pub struct Campaign {
     marches: Vec<NeighbourMarch>,
     /// The royal city, besieged from the player's village.
     pub royal: crate::royal_siege::RoyalSiege,
+    /// The city of the Church on its isle: nothing ever changes there.
+    pub holy: World,
     seed: u64,
     world_name: String,
     /// What a room with other players needs; a game alone has none.
@@ -456,6 +458,7 @@ impl Campaign {
             report_seq: Some(player.last_report().first().copied().unwrap_or(-1)),
             marches: Vec::new(),
             royal: crate::royal_siege::RoyalSiege::new(seed, player, Self::local_tag()),
+            holy: World::holy_city(seed),
             seed,
             world_name: world_name.into(),
             room: None,

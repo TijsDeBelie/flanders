@@ -62,6 +62,7 @@ pub struct Ground {
     other_pads: Vec<[f32; 3]>,
     /// How far east of the player's hall there is ground, once the royal city stands there.
     east: Option<f32>,
+    west: Option<f32>,
 }
 
 /// The heights of the coarse ground around the detailed part.
@@ -152,6 +153,7 @@ impl Ground {
             others: Vec::new(),
             other_pads: Vec::new(),
             east: None,
+            west: None,
         }
     }
 
@@ -389,7 +391,7 @@ impl Ground {
     /// Takes over what the villages round this one have made of their land; the samples of the
     /// fine ground that changed, and those that are higher or lower than they were.
     fn take_land(&mut self, land: &mut land::LandChanges) -> [Option<(UVec2, UVec2)>; 2] {
-        if let Some(horizon) = land.horizon.as_ref() {
+        for horizon in &land.horizons {
             self.continue_on(horizon);
         }
         self.fine.extend(land.take_cells());
@@ -875,6 +877,7 @@ mod tests {
             others: Vec::new(),
             other_pads: Vec::new(),
             east: None,
+            west: None,
         };
         let samples = |mesh: Mesh| {
             let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -913,6 +916,7 @@ mod tests {
             others: Vec::new(),
             other_pads: Vec::new(),
             east: None,
+            west: None,
         };
         let inner = patch(STEP, Vec2::ZERO, 4.0);
         let outer = patch(
@@ -1107,13 +1111,14 @@ pub(crate) fn refresh_foundations(
                 (first.min(low), last.max(high), true)
             }));
         }
-        if let Some(horizon) = land.horizon.take()
-            && let Some(material) = grounds.iter().next()
-        {
-            ground.east = Some(
-                horizon.corner.x + (GRID - 1) as f32 * DISTANT_STEP * 0.5 - ground.origin.x
-                    + land::PAST_CITY,
-            );
+        for horizon in std::mem::take(&mut land.horizons) {
+            let Some(material) = grounds.iter().next() else { break };
+            let city = horizon.corner.x + (GRID - 1) as f32 * DISTANT_STEP * 0.5;
+            if city > 0.0 {
+                ground.east = Some(city - ground.origin.x + land::PAST_CITY);
+            } else {
+                ground.west = Some(city - ground.origin.x - land::PAST_CITY);
+            }
             horizon.spawn_beyond(&mut commands, &mut meshes, &material.0, &water.material, ground.corner);
         }
         if let Some(beside) = land.channels.take() {

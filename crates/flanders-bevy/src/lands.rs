@@ -73,12 +73,13 @@ impl OtherClearings {
 
 #[derive(Resource, Default)]
 pub(crate) struct Lands {
-    /// The neighbours share the land between them; the royal city has its own.
-    groups: [Group; 2],
+    /// The neighbours share the land between them; the royal city and that of the Church have their own.
+    groups: [Group; 3],
 }
 
 const NEIGHBOURS: usize = 0;
 const CITY: usize = 1;
+const HOLY: usize = 2;
 
 #[derive(Default)]
 struct Group {
@@ -164,10 +165,10 @@ struct PreparedPlace {
 
 /// The worlds of a group, in the order of its places.
 fn worlds(session: &Session, group: usize) -> Vec<&World> {
-    if group == NEIGHBOURS {
-        session.rivals().iter().map(|rival| &*rival.world).collect()
-    } else {
-        session.royal_city().into_iter().collect()
+    match group {
+        CITY => session.royal_city().into_iter().collect(),
+        HOLY => session.holy_city().into_iter().collect(),
+        _ => session.rivals().iter().map(|rival| &*rival.world).collect(),
     }
 }
 
@@ -275,7 +276,7 @@ fn survey(
         for (place, _) in group.places.iter_mut().zip(&changed).filter(|(_, changed)| **changed) {
             place.surveyed = now;
         }
-        let copy = |world: &&World| Owner { world: (*world).clone(), alone: index == CITY };
+        let copy = |world: &&World| Owner { world: (*world).clone(), alone: index != NEIGHBOURS };
         let owners: Vec<_> = worlds.iter().map(copy).collect();
         let ground = scene.ground().sketch();
         let drawn: Vec<IVec2> = group.cells.keys().map(|&(x, z)| IVec2::new(x, z)).collect();
@@ -330,7 +331,7 @@ fn raise(
                 changes.centres = std::mem::take(&mut next.land.centres);
             }
             if let Some(horizon) = next.horizon.take() {
-                changes.horizon = Some(horizon);
+                changes.horizons.push(horizon);
             }
             for (place, made) in next.places.iter().enumerate() {
                 let Some(made) = made else { continue };

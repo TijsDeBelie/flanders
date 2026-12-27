@@ -126,10 +126,19 @@ pub fn land_with_march(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> (f32,
 #[path = "royal_march.rs"]
 pub(crate) mod royal_march;
 pub use royal_march::{march, ROYAL_CITY};
+#[path = "holy_isle.rs"]
+pub(crate) mod holy_isle;
+pub use holy_isle::{isle, HOLY_ISLE, X_MIN};
 
 /// The land with the Royal March: the old land (`land_sample`, the edge of the old map sinking into the sea) wherever the March does not rise above it. The March only
 /// ever raises ground that the old land left under the sea (below height 1), so nothing that was land changes, and nothing west of `royal_march::JOIN` is even looked at.
 pub(crate) fn land_ext<const SURFACE: bool>(seed: u64, sites: &[(f32, f32)], x: f32, y: f32) -> (f32, f32) {
+    if x < holy_isle::JOIN {
+        let old = if x < -HALF { (-9.0, 0.0) } else { land_sample::<SURFACE>(seed, sites, x, y, true) };
+        let Some(isle) = holy_isle::sample(seed, x, y) else { return old };
+        if isle <= old.0 || old.0 >= 1.0 { return old; }
+        return (old.0 + (isle - old.0) * (1.0 - smoothstep(0.0, 1.0, old.0)), if SURFACE && old.0 > 0.0 { old.1 } else { 0.0 });
+    }
     if x < royal_march::JOIN { return land_sample::<SURFACE>(seed, sites, x, y, true); }
     let old = if x > HALF { (-9.0, 0.0) } else { land_sample::<SURFACE>(seed, sites, x, y, true) };   // (east of the old edge the old land is the sea floor, exactly)
     let Some((hm, sm)) = royal_march::sample(seed, x, y) else { return old };
@@ -485,7 +494,7 @@ fn tree_of_cell(seed: u64, s: &[(f32, f32)], cx: i32, cy: i32) -> Option<[f32; 5
         let hy = base_height_s(seed, s, x, y + 1.0) - base_height_s(seed, s, x, y - 1.0);
         (hx * hx + hy * hy).sqrt() * 0.5
     };
-    let d = tree_density(seed, x, y, h, sl, s);
+    let d = tree_density(seed, x, y, h, sl, s) * holy_isle::trees(seed, x, y);
     if h01(seed ^ 0xA3, cx, cy) > d * 0.9 { return None; }
     if h < RIVER_LEVEL && h < river_surface_at(seed, s, x, y) { return None; }
     let pick = h01(seed ^ 0xA4, cx, cy);

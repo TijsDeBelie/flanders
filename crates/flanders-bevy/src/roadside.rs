@@ -59,7 +59,7 @@ pub(crate) struct Roadside {
     pub lanterns: Vec<Vec3>,
     /// The lanterns of the neighbours and of the royal city (lands.rs), and the trees along
     /// their roads.
-    pub elsewhere: [(Vec<Vec3>, Vec<Vec2>); 2],
+    pub elsewhere: [(Vec<Vec3>, Vec<Vec2>); 3],
     /// Goes up whenever the trees change.
     pub planted: u32,
 }

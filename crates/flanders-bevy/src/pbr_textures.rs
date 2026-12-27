@@ -389,6 +389,8 @@ pub(crate) struct PhotoSets {
     loading: Vec<usize>,
     /// Painted base-colour texture → set index, once the model library is known.
     painted: HashMap<AssetId<Image>, usize>,
+    /// For each painted texture, by its name, a material that shows it and nothing else.
+    plain: HashMap<String, Handle<bevy::gltf::GltfMaterial>>,
     /// Processed sets by (set, edge length).
     ready: HashMap<(usize, u32), [Handle<Image>; 3]>,
     building_jobs: Vec<(usize, u32, Task<Option<[Image; 3]>>)>,
@@ -415,6 +417,11 @@ impl PhotoSets {
     /// Has the model library told its textures' names yet?
     pub(crate) fn names_known(&self) -> bool {
         !self.painted.is_empty()
+    }
+
+    /// A material of the buildings with this painted texture (`limestone`, `slate`), for what is built in code.
+    pub(crate) fn source(&self, name: &str) -> Option<Handle<bevy::gltf::GltfMaterial>> {
+        self.plain.get(name).cloned()
     }
 
     /// Is this the material of the clay roof tiles, painted or photographed?
@@ -623,7 +630,7 @@ fn find_painted(
             asset,
             &directory.0.join(path),
             &materials,
-            &mut sets.painted,
+            &mut sets,
         );
     }
 }
@@ -632,7 +639,7 @@ fn name_painted(
     gltf: &Gltf,
     path: &Path,
     materials: &Assets<bevy::gltf::GltfMaterial>,
-    painted: &mut HashMap<AssetId<Image>, usize>,
+    sets: &mut PhotoSets,
 ) {
     let names = match texture_names(path) {
         Ok(names) => names,
@@ -642,10 +649,10 @@ fn name_painted(
         }
     };
     for handle in &gltf.materials {
-        let Some(texture) = materials
-            .get(handle)
-            .and_then(|material| material.base_color_texture.as_ref())
-        else {
+        let Some(material) = materials.get(handle) else {
+            continue;
+        };
+        let Some(texture) = &material.base_color_texture else {
             continue;
         };
         let Some(index) = texture
@@ -655,11 +662,14 @@ fn name_painted(
         else {
             continue;
         };
-        if let Some(set) = names
-            .get(index)
-            .and_then(|name| SETS.iter().position(|spec| spec.name == name))
-        {
-            painted.insert(texture.id(), set);
+        let Some(name) = names.get(index) else {
+            continue;
+        };
+        if let Some(set) = SETS.iter().position(|spec| spec.name == name) {
+            sets.painted.insert(texture.id(), set);
+        }
+        if material.base_color.to_linear().to_vec3().min_element() > 0.99 {
+            sets.plain.entry(name.clone()).or_insert_with(|| handle.clone());
         }
     }
 }

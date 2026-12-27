@@ -47,10 +47,10 @@ fn castle_layout_valid(layout: &[i32]) -> bool {
     matches!(*layout, [1, 0..=359, 4..=12, 4..=12, 2..=3, 2..=3, -12..=12, -46..=-34, 0..=7])
 }
 
-const WALL_OPTS: u16 = (1 << 1) | (1 << 2) | (1 << RAMPART_BIT) | (1 << WALL_CROSSBOW_BIT) | (1 << WALL_GUN_BIT);   // banners, hoarding, rampart, crossbows, guns
+pub(crate) const WALL_OPTS: u16 = (1 << 1) | (1 << 2) | (1 << RAMPART_BIT) | (1 << WALL_CROSSBOW_BIT) | (1 << WALL_GUN_BIT);   // banners, hoarding, rampart, crossbows, guns
 const CURTAIN_OPTS: u16 = (1 << 1) | (1 << 2) | (1 << RAMPART_BIT);   // the lower outer curtain: banners, hoarding, rampart
-const TOWER_OPTS: u16 = 1 | (1 << 1) | (1 << TOWER_CROSSBOW_BIT) | (1 << TOWER_GUN_BIT);   // banner, hoarding, crossbows, guns
-const GATE_OPTS: u16 = 1 | (1 << 2) | (1 << 3);   // banners, spikes, guard hut
+pub(crate) const TOWER_OPTS: u16 = 1 | (1 << 1) | (1 << TOWER_CROSSBOW_BIT) | (1 << TOWER_GUN_BIT);   // banner, hoarding, crossbows, guns
+pub(crate) const GATE_OPTS: u16 = 1 | (1 << 2) | (1 << 3);   // banners, spikes, guard hut
 const KEEP_OPTS: u16 = 1 | (1 << 1) | (1 << 2) | (1 << 3);   // banner, hoarding, turrets, beacon
 
 /// The turn (0..7) whose door faces the direction (dx, dy).
@@ -60,14 +60,14 @@ const TERRACES: [(f32, bool); 5] = [(127.0, false), (141.0, true), (160.0, false
 const LANES: [(f32, f32); 2] = [(150.5, 3.4), (182.5, 3.4)];
 const YARDS: [(f32, f32); 2] = [(134.0, 3.0), (166.8, 3.0)];
 /// Which designs a house has (a second chimney, flower boxes, a woodshed ...: `catalog::options`), so that neighbours differ.
-const HOUSE_LOOKS: [u16; 7] = [0b0101_0011, 0b0100_0001, 0b0000_0010, 0b0010_0001, 0b0100_0010, 0b0001_1001, 0b0000_0100];
+pub(crate) const HOUSE_LOOKS: [u16; 7] = [0b0101_0011, 0b0100_0001, 0b0000_0010, 0b0010_0001, 0b0100_0010, 0b0001_1001, 0b0000_0100];
 /// Where the walls across the land bridge stand, as a share of the way from the old land to the neck: one well out on the bridge, one where it nears the neck (both where it is narrow, about 90 wide: past 0.9 it opens out into the March).
 const BRIDGE_LINES: [f32; 2] = [0.40, 0.85];
 /// The pieces of a wall across the land bridge stand this far apart (the gate's flanking towers two pieces out), and it runs at most this far each way.
 const BARRIER_STEP: f32 = 7.0;
 const BARRIER_MAX: f32 = 220.0;
 const BARRIER_TOWER_EVERY: usize = 5;
-fn facing(dx: f32, dy: f32) -> u8 { ((((atan2(dx, dy) / FRAC_PI_4).round() as i32) % 8 + 8) % 8) as u8 }
+pub(crate) fn facing(dx: f32, dy: f32) -> u8 { ((((atan2(dx, dy) / FRAC_PI_4).round() as i32) % 8 + 8) % 8) as u8 }
 
 impl World {
     /// Put up a finished building of the royal city: no checks and no cost (the Crown laid it out); its tier, design options and hit points as given.
@@ -99,7 +99,7 @@ impl World {
         [g.0, g.1, -ux, -uy]
     }
 
-    fn royal_put(&mut self, kind: u8, x: f32, y: f32, rot: u8, tier: u8, opts: u16) -> usize {
+    pub(crate) fn royal_put(&mut self, kind: u8, x: f32, y: f32, rot: u8, tier: u8, opts: u16) -> usize {
         let i = self.place_checked(kind, x, y, rot, None, -1) as usize;
         let b = &mut self.buildings[i]; b.tier = tier.min(max_tier(kind)); b.opts = opts; b.hp = battle::max_hp(kind, b.tier);
         i
@@ -112,7 +112,7 @@ impl World {
     }
 
     /// A road through the points (resampled so no stretch is longer than a road may be), its pieces joined one to the next; pieces in the water are left out.
-    fn royal_road(&mut self, pts: &[(f32, f32)], tier: u8) {
+    pub(crate) fn royal_road(&mut self, pts: &[(f32, f32)], tier: u8) {
         let mut prev: Option<(f32, f32)> = None;
         for w in pts.windows(2) {
             let (a, b) = (w[0], w[1]); let l = hypot(b.0 - a.0, b.1 - a.1); let n = (l / 7.5).ceil().max(1.0) as i32;

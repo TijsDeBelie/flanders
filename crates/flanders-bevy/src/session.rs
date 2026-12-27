@@ -769,6 +769,10 @@ impl Session {
         self.campaign.as_ref().map(|campaign| &campaign.royal.world)
     }
 
+    pub(crate) fn holy_city(&self) -> Option<&World> {
+        self.campaign.as_ref().map(|campaign| &campaign.holy)
+    }
+
     /// This player's tag among the villages (treaties and journeys name villages by it).
     pub(crate) fn my_tag(&self) -> i32 {
         self.campaign.as_ref().map_or_else(crate::campaign::Campaign::local_tag, crate::campaign::Campaign::my_tag)
@@ -4832,10 +4836,12 @@ pub(crate) fn friend_colour(world: &World) -> u32 {
 
 /// The Crown's tag among the villages.
 pub(crate) const CROWN: i32 = game_core::CROWN;
+pub(crate) const CHURCH: i32 = -3;
 /// What the soldiers of the computer neighbours and of the Crown wear without a flag of their own
 /// (main.ts: the `Village`s it makes).
 const LIVERIES: [u32; 8] = [0xb03030, 0xb08030, 0x6a3d8a, 0x2f7a4a, 0x2f7d8c, 0x8a4a2a, 0x70707a, 0xa04070];
 const ROYAL: u32 = 0xd4af37;
+const PAPAL: u32 = 0xf2ead0;
 
 /// The colours of the two sides in a fight (army.ts `friend` and `foe`): the village's soldiers
 /// wear its flag's main colour; raiders are bandits in brown, a neighbour's soldiers its colour.
@@ -4884,14 +4890,19 @@ fn a_stroke_tells_what_was_laid_and_why_not_all() {
 
 /// How far from its hall a village may have built.
 pub(crate) fn land_reach(tag: i32, world: &World) -> f32 {
-    if tag == CROWN { 270.0 } else { (world.build_radius() as f32).max(120.0) }
+    match tag {
+        CROWN => 270.0,
+        CHURCH => 145.0,
+        _ => (world.build_radius() as f32).max(120.0),
+    }
 }
 
 impl Session {
-    /// The villages besides the player's, and the royal city at the end, each with its tag.
+    /// The villages besides the player's, and at the end the royal city and that of the Church, each with its tag.
     pub(crate) fn other_places(&self) -> Vec<(i32, &World)> {
         let rivals = self.rivals().iter().map(|rival| (rival.tag, &*rival.world));
-        rivals.chain(self.royal_city().map(|city| (CROWN, city))).collect()
+        let cities = [(CROWN, self.royal_city()), (CHURCH, self.holy_city())];
+        rivals.chain(cities.into_iter().filter_map(|(tag, city)| Some((tag, city?)))).collect()
     }
 
     /// Why something cannot be built here (`refusal`), with the name of whoever holds the land.
@@ -4936,6 +4947,9 @@ impl Session {
         }
         if tag == CROWN {
             return Some(self.royal_city().and_then(own).unwrap_or(ROYAL));
+        }
+        if tag == CHURCH {
+            return Some(PAPAL);
         }
         let n = self.rivals().iter().position(|rival| rival.tag == tag)?;
         Some(own(&self.rivals()[n].world).unwrap_or(LIVERIES[n % LIVERIES.len()]))

@@ -13,6 +13,7 @@ pub(crate) type Rgb = [u8; 3];
 pub(crate) const HOME: Rgb = [95, 143, 224];
 pub(crate) const RIVAL: Rgb = [224, 95, 95];
 pub(crate) const CROWN: Rgb = [232, 195, 74];
+pub(crate) const CHURCH: Rgb = [236, 230, 246];
 const RAIDERS: Rgb = [255, 45, 26];
 const DARK: Rgb = [14, 11, 8];
 const PALE: Rgb = [255, 233, 168];
@@ -247,7 +248,8 @@ pub(crate) fn is_explored(explored: &[u8], at: Vec2) -> bool {
 }
 
 fn explored_at(explored: &[u8], x: i32, y: i32) -> bool {
-    (0..FOG_NX as i32).contains(&x)
+    // (everybody knows the Holy Isle: its spire is seen from all the coast)
+    x < 0 && (0..FOG_NY as i32).contains(&y) || (0..FOG_NX as i32).contains(&x)
         && (0..FOG_NY as i32).contains(&y)
         && explored[y as usize * FOG_NX as usize + x as usize] != 0
 }
@@ -282,12 +284,13 @@ pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, land: &Land, de
         .rivals()
         .iter()
         .map(|rival| (&*rival.world, colour(rival.tag, RIVAL)))
-        .chain(session.royal_city().map(|city| (city, CROWN)));
+        .chain(session.royal_city().map(|city| (city, CROWN)))
+        .chain(session.holy_city().map(|city| (city, CHURCH)));
     for (village, colour) in others.chain([(world, colour(session.my_tag(), HOME))]) {
         let at = origin(village);
         canvas.village(village, colour, &seen);
         // (how far the others' land reaches is tinted: territories.rs)
-        if at.x > FOG_NY as f32 * FOG_CELL * 0.5 {
+        if at.x.abs() > FOG_NY as f32 * FOG_CELL * 0.5 {
             canvas.ring(at, village.build_radius() as f32, colour);
         }
         if large {

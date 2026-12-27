@@ -84,6 +84,8 @@ pub use flatten::{FLAT_MAX_H, FLAT_MAX_R, FLAT_MIN_H, FLAT_MIN_R};
 mod realm;
 mod feudal;
 mod crown;
+pub use terrain::{HOLY_ISLE, X_MIN};
+mod holy_city;
 mod royal;
 mod siege_crown;
 mod manor;

@@ -24,6 +24,7 @@ mod camp_art;
 mod camp_layout;
 mod campaign;
 mod castle_editor;
+mod cathedral;
 mod character_art;
 mod chat;
 mod close_camera;
@@ -1051,7 +1052,7 @@ fn run() -> Result<(), String> {
     // The game itself: with a title screen all of it waits for a village.
     app.add_plugins(simclock::SimClockPlugin)
         .add_plugins((render_scale::RenderScalePlugin, refused_picture::RefusedPicturePlugin))
-        .add_plugins(landmarks::LandmarkPlugin)
+        .add_plugins((landmarks::LandmarkPlugin, cathedral::CathedralPlugin))
         .add_plugins((
             ultra_render::UltraRenderPlugin,
             picture_format::PictureFormatPlugin,

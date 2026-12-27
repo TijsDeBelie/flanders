@@ -218,6 +218,7 @@ impl Campaign {
             report_seq: Some(player.last_report().first().copied().unwrap_or(-1)),
             marches: Vec::new(),
             royal: crate::royal_siege::RoyalSiege::new(seed, player, my_tag),
+            holy: World::holy_city(seed),
             seed,
             world_name: world_name.into(),
             room: Some(Room { life: random(), ..Default::default() }),

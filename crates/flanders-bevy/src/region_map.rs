@@ -21,17 +21,20 @@ use crate::{
     territories::{self, Grid, Land},
 };
 
-const WIDTH: usize = FOG_NX as usize * 10;
+/// How far the map goes on to the west of the land that armies walk: to the edge of the sea round the Holy Isle.
+const WEST: usize = ((-1200.0 - game_core::X_MIN) / FOG_CELL) as usize;
+const WIDTH: usize = (FOG_NX as usize + WEST) * 10;
 const HEIGHT: usize = FOG_NY as usize * 10;
 const CELL: f32 = FOG_CELL / 10.0;
-const CORNER: Vec2 = Vec2::splat(-FOG_CELL * FOG_NY as f32 * 0.5);
+const CORNER: Vec2 = Vec2::new(-FOG_CELL * (FOG_NY as f32 * 0.5 + WEST as f32), -FOG_CELL * FOG_NY as f32 * 0.5);
 const EXTENT: Vec2 = Vec2::new(WIDTH as f32 * CELL, HEIGHT as f32 * CELL);
-const GRID: Grid = Grid { first: Vec2::splat(-FOG_CELL * FOG_NY as f32 * 0.5 + CELL * 0.5), width: WIDTH, step: CELL };
+const GRID: Grid = Grid { first: Vec2::new(CORNER.x + CELL * 0.5, CORNER.y + CELL * 0.5), width: WIDTH, step: CELL };
 pub(crate) const ASPECT: f32 = WIDTH as f32 / HEIGHT as f32;
 
 const HOME: [u8; 3] = [142, 187, 253];
 const RIVAL: [u8; 3] = [248, 145, 127];
 const CROWN: [u8; 3] = [241, 202, 102];
+const CHURCH: [u8; 3] = [236, 230, 246];
 
 #[derive(Component)]
 pub(crate) struct RegionSurface;
@@ -41,6 +44,7 @@ pub(crate) enum Destination {
     Home,
     Neighbour(usize),
     Crown,
+    Church,
     Territory(usize),
 }
 
@@ -156,6 +160,9 @@ pub(crate) fn render(
     }));
     if let Some(royal) = session.royal_city() {
         villages.push((royal, "Royal city", Destination::Crown, CROWN));
+    }
+    if let Some(holy) = session.holy_city() {
+        villages.push((holy, "Holy Isle", Destination::Church, CHURCH));
     }
     let pins: Vec<_> = villages
         .iter()
@@ -316,9 +323,9 @@ mod tests {
 
     #[test]
     fn regional_coordinates_cover_the_core_fog_grid() {
-        assert_eq!(world_position(Vec2::ZERO), Vec2::new(-1200.0, -1200.0));
+        assert_eq!(world_position(Vec2::ZERO), Vec2::new(-2160.0, -1200.0));
         assert_eq!(world_position(Vec2::ONE), Vec2::new(3000.0, 1200.0));
-        let at = Vec2::new(2460.0, -630.0);
+        let at = Vec2::new(-1760.0, -630.0);
         assert!(world_position(uv(at)).distance(at) < 0.001);
     }
 }
