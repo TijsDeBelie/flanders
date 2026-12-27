@@ -149,6 +149,18 @@ impl Session {
         }
     }
 
+    /// The nearest territory that has been seen is the first neighbour's, who is at war with us (for pictures).
+    pub(crate) fn show_a_war(&mut self) {
+        let near = territories::nearest(&self.world).and_then(|at| territories::place(&self.world, at, 1.0));
+        let rival = self.campaign.as_mut().and_then(|campaign| campaign.rivals.first_mut());
+        if let Some((place, rival)) = near.zip(rival) {
+            rival.world.conquer_shire(place.index as usize);
+            self.world.declare_war(rival.tag);
+            self.world.lose_shire(place.index as usize);
+            self.hear_of_land();
+        }
+    }
+
     /// Tells the village anew what the others hold.
     fn hear_of_land(&mut self) {
         if let Some(campaign) = &self.campaign {

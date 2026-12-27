@@ -90,6 +90,9 @@ impl Plugin for DutchPlugin {
     }
 }
 
+/// `--dutch`: in Dutch for this run, whatever the settings say.
+pub(crate) static THIS_RUN: AtomicBool = AtomicBool::new(false);
+
 fn choose(
     prefs: Option<Res<Prefs>>,
     mut reading: ResMut<Reading>,
@@ -97,7 +100,7 @@ fn choose(
     mut spans: Query<&mut TextSpan>,
     mut said: Query<&mut crate::terms::Said>,
 ) {
-    let dutch = prefs.is_some_and(|prefs| prefs.language == Language::Dutch);
+    let dutch = THIS_RUN.load(Ordering::Relaxed) || prefs.is_some_and(|prefs| prefs.language == Language::Dutch);
     if reading.0 == dutch {
         return;
     }

@@ -307,6 +307,7 @@ impl Options {
                 "--no-camera-smoothing" => options.no_camera_smoothing = true,
                 "--no-rivals" => options.no_rivals = true,
                 "--mute" => options.mute = true,
+                "--dutch" => dutch::THIS_RUN.store(true, std::sync::atomic::Ordering::Relaxed),
                 "--title-script" => {
                     let steps = args.next().ok_or("--title-script needs steps")?;
                     options.title_script = Some(title::Script::parse(&steps)?);

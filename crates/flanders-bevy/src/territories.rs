@@ -71,11 +71,9 @@ impl Land {
         let world = session.world();
         let mine = session.my_tag();
         let mut held = world.shires_for_others(mine);
-        let mut wanted = vec![(mine, session.livery(mine))];
         let mut lived = vec![world.home_land()];
         for rival in session.rivals().iter().filter(|rival| !rival.is_ruin()) {
             held.extend(rival.world.shires_for_others(rival.tag));
-            wanted.push((rival.tag, session.livery(rival.tag)));
             lived.push(rival.world.home_land());
         }
         // (of two who both took it, the first)
@@ -87,7 +85,7 @@ impl Land {
                 *holder = Some(taken.tag);
             }
         }
-        Self { holders, homes, lived, colours: told_apart(&wanted) }
+        Self { holders, homes, lived, colours: colours(session) }
     }
 
     pub(crate) fn colour(&self, tag: i32) -> Option<Rgb> {
@@ -170,6 +168,13 @@ impl Land {
     }
 }
 
+/// The colour of every village, the player's first.
+fn colours(session: &Session) -> Vec<(i32, Rgb)> {
+    let others = session.rivals().iter().filter(|rival| !rival.is_ruin()).map(|rival| rival.tag);
+    let wanted: Vec<_> = std::iter::once(session.my_tag()).chain(others).map(|tag| (tag, session.livery(tag))).collect();
+    told_apart(&wanted)
+}
+
 /// Everybody's own colour where it can be told from those before it, and another where it cannot.
 fn told_apart(wanted: &[(i32, Option<u32>)]) -> Vec<(i32, Rgb)> {
     let apart = |a: Rgb, b: Rgb| a.iter().zip(b).map(|(a, b)| (f32::from(*a) - f32::from(b)).powi(2)).sum::<f32>().sqrt();
@@ -238,6 +243,8 @@ pub(crate) struct Facts {
     pub name: String,
     pub nature: usize,
     pub good: (usize, i32),
+    /// The colour of whoever holds it, as it is on the maps.
+    pub colour: Option<Rgb>,
     /// Who else holds it, and how.
     pub holder: Option<(String, shires::Taken)>,
     pub at_war: bool,
@@ -261,6 +268,10 @@ pub(crate) fn facts(session: &Session, place: &Place) -> Option<Facts> {
         nature: usize::from(shire.nature),
         good: (usize::from(good), amount),
         at_war: taken.is_some_and(|taken| session.may_take_land_of(taken.tag)),
+        colour: Some(taken.map_or(session.my_tag(), |taken| taken.tag))
+            .filter(|_| place.done || taken.is_some())
+            .and_then(|tag| colours(session).into_iter().find(|(of, _)| *of == tag))
+            .map(|(_, colour)| colour),
         away: taken.is_some_and(|taken| session.is_away(taken.tag)),
         holder: taken.map(|taken| (session.name_of_tag(taken.tag), taken)),
         built: world.built_in_shire(j),
