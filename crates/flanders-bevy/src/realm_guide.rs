@@ -14,6 +14,7 @@ const CHAPTERS: [&str; 5] = ["manor", "crown", "homage", "fiefs", "siege"];
 const TABS: [&str; 5] = ["Manor", "Crown", "Homage", "Church", "Siege"];
 pub(super) const MANOR_CHAPTER: usize = 0;
 pub(super) const CROWN_CHAPTER: usize = 1;
+pub(super) const CHURCH_CHAPTER: usize = 3;
 pub(super) const SIEGE_CHAPTER: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -70,6 +71,8 @@ pub(super) struct Guide {
     notice: String,
     march_armed: bool,
     holding: usize,
+    /// The neighbour whom wrath is aimed at (a tag).
+    aim: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -147,6 +150,7 @@ impl Guide {
             notice: String::new(),
             march_armed: false,
             holding: 0,
+            aim: 0,
         }
     }
 
@@ -204,7 +208,9 @@ impl Guide {
     }
 
     pub(super) fn bishop(&mut self, session: &mut Session, action: u8) {
-        if self.unlocked(3, session.world().tick()) {
+        // (whom the soldiers serve first stands on the page of the homage)
+        let chapter = if action >= 5 { 2 } else { CHURCH_CHAPTER };
+        if self.unlocked(chapter, session.world().tick()) || session.world().faith().begun {
             self.notice = session.bishop_act(action).into();
         }
     }
@@ -220,7 +226,17 @@ impl Guide {
     }
 
     pub(super) fn fiefs_open(&self, session: &Session) -> bool {
-        self.unlocked(3, session.world().tick())
+        self.unlocked(2, session.world().tick())
+    }
+
+    /// An order to do with the Church. (Its page is open as soon as there is a priest.)
+    pub(super) fn church(&mut self, session: &mut Session, order: crate::session::faith::ChurchOrder) {
+        self.notice = session.church_order(order);
+    }
+
+    pub(super) fn aim(&mut self, tag: i32) {
+        self.aim = tag;
+        self.notice.clear();
     }
 
     /// Builds or grants a holding; what came of it.
@@ -377,8 +393,8 @@ fn court(world: &game_core::World, roster: &crate::villagers::Roster) -> String 
     out
 }
 
-/// The bishop, and the holdings on cleared camps.
-fn church(session: &Session, guide: &Guide) -> Vec<Block> {
+/// The bishop, who speaks for the Church in this land.
+fn bishop(session: &Session) -> Vec<Block> {
     let world = session.world();
     let bishop = world.bishop_flat();
     let truce = bishop[1] != 0;
@@ -386,10 +402,6 @@ fn church(session: &Session, guide: &Guide) -> Vec<Block> {
     if bishop[2] != 0 {
         out.push(Block::Warning("Excommunicated: chapels give no happiness.".into()));
     }
-    out.push(Block::Stats(vec![
-        (bishop[0].to_string(), "The bishop's opinion"),
-        (if truce { "Observed" } else { "Not observed" }.into(), "Truce of God"),
-    ]));
     let mut orders = vec![Block::Switch {
         name: "Truce of God".into(),
         what: "No war on Sundays. Starting one then costs 20 opinion and 5 honour.".into(),
@@ -409,15 +421,6 @@ fn church(session: &Session, guide: &Guide) -> Vec<Block> {
         orders.push(Block::offer("Penance", "He takes you back into the Church", "300 gold", Some(Action::BishopOrder(2)), Look::Plain));
     }
     out.push(Block::Card("The bishop", orders));
-    let crown_first = world.crown_precedence();
-    out.push(Block::Card(
-        "Whom your soldiers serve first",
-        vec![Block::Choice(vec![
-            ("Your own lord".into(), Action::BishopOrder(5), !crown_first),
-            ("The Crown".into(), Action::BishopOrder(6), crown_first),
-        ])],
-    ));
-    out.push(Block::Card("Fiefs", fiefs(world, guide.holding)));
     out
 }
 
@@ -488,7 +491,7 @@ fn demand(world: &game_core::World) -> Option<Block> {
     Some(Block::Card(title, card))
 }
 
-fn homage(session: &Session, roster: &crate::villagers::Roster) -> Vec<Block> {
+fn homage(session: &Session, roster: &crate::villagers::Roster, holding: usize) -> Vec<Block> {
     let world = session.world();
     let lord = if world.liege_tag() == -1 {
         "The Crown"
@@ -512,6 +515,15 @@ fn homage(session: &Session, roster: &crate::villagers::Roster) -> Vec<Block> {
         Some(Action::Pane(super::Pane::Embassy)),
         Look::Plain,
     ));
+    let crown_first = world.crown_precedence();
+    out.push(Block::Card(
+        "Whom your soldiers serve first",
+        vec![Block::Choice(vec![
+            ("Your own lord".into(), Action::BishopOrder(5), !crown_first),
+            ("The Crown".into(), Action::BishopOrder(6), crown_first),
+        ])],
+    ));
+    out.push(Block::Card("Fiefs", fiefs(world, holding)));
     out
 }
 
@@ -549,7 +561,8 @@ fn chapter(guide: &Guide, session: &Session, roster: &crate::villagers::Roster) 
         .map(|(chapter, name)| ((*name).to_string(), Action::Lesson(chapter), chapter == guide.chapter))
         .collect();
     let mut out = vec![Block::Choice(tabs), Block::Heading("Your realm", lesson.title.clone())];
-    if !guide.unlocked(guide.chapter, world.tick()) {
+    let early = guide.chapter == CHURCH_CHAPTER && world.faith().begun;
+    if !early && !guide.unlocked(guide.chapter, world.tick()) {
         out.push(Block::Text(format!("This chapter opens on day {}. What it will be about:", lesson.day)));
         out.push(Block::Muted(lesson.text.replace('\u{2019}', "'")));
         return out;
@@ -561,9 +574,9 @@ fn chapter(guide: &Guide, session: &Session, roster: &crate::villagers::Roster) 
     out.extend(match guide.chapter {
         MANOR_CHAPTER => super::manor_page::page(session),
         CROWN_CHAPTER => demand(world).into_iter().chain(super::crown_page::page(world)).collect(),
-        2 => homage(session, roster),
+        2 => homage(session, roster, guide.holding),
         SIEGE_CHAPTER => siege(session),
-        _ => church(session, guide),
+        _ => super::church_page::page(session, guide.aim).into_iter().chain(bishop(session)).collect(),
     });
     out
 }
@@ -601,7 +614,7 @@ mod tests {
     }
 }
 
-type ViewState = (u64, usize, usize, bool, bool, String, usize);
+type ViewState = (u64, usize, (usize, i32), bool, bool, String, usize);
 
 pub(super) fn update(
     mut commands: Commands,
@@ -623,7 +636,7 @@ pub(super) fn update(
     let state = (
         session.revision(),
         guide.chapter,
-        guide.holding,
+        (guide.holding, guide.aim),
         open,
         all,
         guide.notice.clone(),

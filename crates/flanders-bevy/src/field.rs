@@ -66,7 +66,7 @@ impl Plugin for FieldPlugin {
             .add_systems(Startup, prepare)
             .add_systems(
                 Update,
-                (sync, advance.in_set(FillCrowd), find_axles, route).chain(),
+                (rehearse, (sync, advance.in_set(FillCrowd), find_axles, route).chain()),
             );
     }
 }
@@ -80,6 +80,41 @@ fn prepare(
 ) {
     let art = FieldArt::new(&mut meshes, &mut materials, &mut overlays, &mut images);
     commands.insert_resource(art);
+}
+
+/// A tent of no size.
+#[derive(Component)]
+struct Rehearsal;
+
+/// Has the shaders for cloth made while the game loads and after another graphics quality is chosen, as `paint_map` does for
+/// the ground: the tents of the first camp or tournament would come half a second after their shadows.
+fn rehearse(
+    mut commands: Commands,
+    quality: Res<crate::graphics::Quality>,
+    art: Option<Res<FieldArt>>,
+    old: Query<Entity, With<Rehearsal>>,
+    mut left: Local<u32>,
+) {
+    if *left > 0 {
+        *left -= 1;
+        if *left == 0 {
+            for entity in &old {
+                commands.entity(entity).despawn();
+            }
+        }
+    }
+    let Some(art) = art.filter(|art| quality.is_changed() || art.is_added()) else { return };
+    *left = 600;
+    for (mesh, material) in art.tent() {
+        commands.spawn((
+            Rehearsal,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_xyz(0.0, -80.0, 0.0).with_scale(Vec3::splat(1.0e-3)),
+            NoFrustumCulling,
+            NotShadowCaster,
+        ));
+    }
 }
 
 /// How far along its track a group's first soldier is shown: it glides from one tick of the
@@ -234,6 +269,8 @@ pub(crate) struct Camps {
     /// How they are laid out, and a number that goes up when that changes.
     pub grounds: Vec<Camp>,
     pub version: u32,
+    /// The lists of a tournament.
+    pub lists: Option<Camp>,
 }
 
 fn whole(value: f32) -> usize {
@@ -852,8 +889,8 @@ fn advance(
         let hosts = std::iter::once(&field.own).chain(field.others.values().map(|(host, _)| host));
         hosts.flat_map(|host| host.armies.values()).filter(|army| !army.away).filter_map(|army| army.layout.as_ref())
     };
-    if !laid().eq(&camps.grounds) {
-        camps.grounds = laid().cloned().collect();
+    if !laid().chain(&camps.lists).eq(&camps.grounds) {
+        camps.grounds = laid().chain(&camps.lists).cloned().collect();
         camps.version += 1;
     }
     let ground = |at: Vec2| {

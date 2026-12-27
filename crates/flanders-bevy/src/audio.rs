@@ -261,6 +261,14 @@ pub(crate) enum Sfx {
     Hoof,
     Whistle,
     Snort,
+    /// Trumpets before a course of a tournament, a lance that breaks, and people who cheer.
+    Fanfare,
+    Lance,
+    Cheer,
+    /// The blood and gore mode: a blade in flesh, somebody who coughs and a crow.
+    Gash,
+    Cough,
+    Caw,
 }
 
 const VARIANTS: usize = 5;
@@ -482,6 +490,76 @@ fn render(sfx: Sfx, seed: u64) -> AudioSource {
             s.tone(1650.0, 0.16, Wave::Sine, 0.11, 0.24, Some(2500.0));
             s.tone(2500.0, 0.24, Wave::Sine, 0.1, 0.4, Some(1550.0));
             s.burst(0.5, 2600.0, 2.0, 0.012, 0.05, Filter::Band);
+        }
+        Sfx::Fanfare => {
+            for (f, at, long) in [(392.0, 0.0, 0.13), (392.0, 0.16, 0.10), (392.0, 0.29, 0.10), (523.25, 0.42, 0.24), (392.0, 0.70, 0.12), (523.25, 0.85, 0.12), (659.25, 1.0, 0.75)] {
+                s.tone(f, long + 0.08, Wave::Saw, 0.055, at, None);
+                s.tone(f * 1.004, long + 0.08, Wave::Triangle, 0.06, at, None);
+                s.tone(f * 0.75, long + 0.06, Wave::Saw, 0.018, at, None);
+            }
+        }
+        Sfx::Lance => {
+            s.burst(0.05, 1700.0, 1.2, 0.5, 0.0, Filter::Band);
+            s.burst(0.16, 420.0, 1.0, 0.45, 0.005, Filter::Band);
+            s.tone(120.0, 0.16, Wave::Sine, 0.25, 0.0, Some(60.0));
+            for _ in 0..6 {
+                let (f, at) = (1500.0 + s.rand() * 1800.0, 0.05 + s.rand() * 0.3);
+                s.burst(0.03, f, 3.0, 0.10, at, Filter::Band);
+            }
+        }
+        Sfx::Cheer => {
+            // many voices that swell and die down
+            for _ in 0..26 {
+                let low = s.rand() < 0.6;
+                let pitch = if low { 150.0 + s.rand() * 90.0 } else { 270.0 + s.rand() * 150.0 };
+                let (at, long) = (s.rand() * 0.5, 0.5 + s.rand() * 0.9);
+                let mut voice = Synth::new(long + 0.05, seed ^ (pitch * 100.0) as u64);
+                voice.tone(pitch, long, Wave::Saw, 0.030, 0.0, Some(pitch * (0.86 + s.rand() * 0.4)));
+                let mut mouth = Biquad::new(Filter::Band, 650.0 + s.rand() * 700.0, 2.2);
+                let from = (at * RATE as f32) as usize;
+                for (i, v) in voice.samples.iter().enumerate() {
+                    if let Some(out) = s.samples.get_mut(from + i) {
+                        *out += mouth.run(*v) * 1.5;
+                    }
+                }
+            }
+            s.burst(1.5, 1100.0, 0.5, 0.05, 0.05, Filter::Band);
+        }
+        Sfx::Gash => {
+            // a dull chop, and something wet after it
+            let (low, high) = (95.0 + s.rand() * 30.0, 900.0 + s.rand() * 500.0);
+            s.tone(low, 0.12, Wave::Sine, 0.22, 0.0, Some(45.0));
+            s.burst(0.07, high, 1.2, 0.30, 0.0, Filter::Band);
+            for i in 0..5 {
+                let (f, at) = (380.0 + s.rand() * 520.0, 0.05 + i as f32 * 0.035 + s.rand() * 0.02);
+                s.burst(0.05, f, 4.0, 0.16, at, Filter::Band);
+            }
+        }
+        Sfx::Cough => {
+            let pitch = 105.0 + s.rand() * 70.0;
+            for i in 0..2 + usize::from(s.rand() < 0.5) {
+                let at = i as f32 * (0.30 + s.rand() * 0.06);
+                let throat = 700.0 + s.rand() * 300.0;
+                s.burst(0.16, throat, 0.9, 0.26, at, Filter::Band);
+                s.burst(0.10, 1900.0, 0.8, 0.08, at, Filter::Band);
+                s.tone(pitch, 0.13, Wave::Saw, 0.030, at, Some(pitch * 0.7));
+            }
+        }
+        Sfx::Caw => {
+            let pitch = 430.0 + s.rand() * 120.0;
+            for i in 0..2 + usize::from(s.rand() < 0.4) {
+                let at = i as f32 * (0.34 + s.rand() * 0.08);
+                let mut voice = Synth::new(0.3, seed ^ (pitch * 10.0) as u64 ^ i as u64);
+                voice.tone(pitch, 0.24, Wave::Saw, 0.10, 0.0, Some(pitch * 0.78));
+                voice.tone(pitch * 1.06, 0.22, Wave::Square, 0.05, 0.0, Some(pitch * 0.8));
+                let mut beak = Biquad::new(Filter::Band, 1500.0 + s.rand() * 300.0, 1.6);
+                let from = (at * RATE as f32) as usize;
+                for (i, v) in voice.samples.iter().enumerate() {
+                    if let Some(out) = s.samples.get_mut(from + i) {
+                        *out += beak.run(*v);
+                    }
+                }
+            }
         }
         Sfx::Snort => {
             // a horse blows through its nose: air that flutters
@@ -829,6 +907,12 @@ fn setup(mut commands: Commands, start: Res<StartMuted>) {
         Sfx::Hoof,
         Sfx::Whistle,
         Sfx::Snort,
+        Sfx::Fanfare,
+        Sfx::Lance,
+        Sfx::Cheer,
+        Sfx::Gash,
+        Sfx::Cough,
+        Sfx::Caw,
     ];
     let (sender, receiver) = std::sync::mpsc::channel();
     commands.insert_resource(Making(std::sync::Mutex::new(receiver)));
@@ -849,6 +933,11 @@ fn setup(mut commands: Commands, start: Res<StartMuted>) {
                     | Sfx::StepSnow
                     | Sfx::StepWet
                     | Sfx::Hoof
+                    | Sfx::Lance
+                    | Sfx::Cheer
+                    | Sfx::Gash
+                    | Sfx::Cough
+                    | Sfx::Caw
             ) {
                 VARIANTS
             } else {

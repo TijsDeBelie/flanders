@@ -733,7 +733,7 @@ fn roster(parent: &mut ChildSpawnerCommands, title: &str, rows: &[RosterRow]) {
                     })
                     .with_children(|line| {
                         let stars = if row.veterans > 0 {
-                            format!(" ★{}", row.veterans)
+                            format!(" · {} veteran{}", row.veterans, if row.veterans == 1 { "" } else { "s" })
                         } else {
                             String::new()
                         };

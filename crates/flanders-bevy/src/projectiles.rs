@@ -82,12 +82,30 @@ fn prepare(
         arrows: meshes.add(Cuboid::new(0.08, 0.08, 1.3)),
         bolts: meshes.add(Cuboid::new(0.12, 0.12, 0.65)),
         flakes: meshes.add(Cuboid::new(0.20, 0.13, 0.16)),
-        stones: meshes.add(Sphere::new(0.32).mesh().ico(0).expect("stone mesh")),
+        stones: meshes.add(stone_ball()),
         timber,
         iron,
         stone,
         flame,
     });
+}
+
+/// How large the stone of a catapult is.
+const STONE: f32 = 0.25;
+
+/// A ball hewn out of rock: round, but with the flat marks of the chisel.
+fn stone_ball() -> Mesh {
+    let mut mesh = Sphere::new(STONE).mesh().ico(2).expect("stone mesh");
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
+        for at in positions {
+            let p = Vec3::from(*at);
+            let dent = (p.x * 24.0 + 1.0).sin() * (p.y * 29.0).sin() + (p.z * 27.0 + p.x * 11.0).sin() * 0.7;
+            *at = (p * (0.97 + 0.045 * dent)).to_array();
+        }
+    }
+    mesh.duplicate_vertices();
+    mesh.compute_flat_normals();
+    mesh
 }
 
 /// Arrows shot outside a battle (a hunter at game), from and to in scene coordinates.
@@ -260,7 +278,7 @@ fn animate(
                     Transform::from_translation(flight.b),
                     Debris::new(now, 3.5, 14.0),
                     dynamic(
-                        Collider::sphere(0.32),
+                        Collider::sphere(STONE),
                         roll * 4.0 + Vec3::Y * 2.4,
                         Vec3::Y.cross(roll) * 7.0,
                         0.36,

@@ -768,11 +768,17 @@ mod tests {
             assert!((0..3).all(|kind| !world.has_treaty(other, kind)));
             world.rel_add(other, -45 - world.relation(other));
         }
-        assert!(both[0].0.world.cheat(2, 2, 60) && both[0].0.world.cheat(2, 0, 60));
         let mut defied = false;
-        let fought = live(&mut both, 12 * DAY, |both| {
-            defied |= both[0].0.world.war_lawful_now(bob);
-            both[1].0.world.battle_active() && both[1].0.world.battle_tag() == ada
+        let fought = (0..12).any(|_| {
+            // (it may lose its army elsewhere before the war can begin: then it gets another)
+            let world = &mut both[0].0.world;
+            if !world.battle_active() && world.army().iter().sum::<u32>() < 100 {
+                assert!(world.cheat(2, 2, 60) && world.cheat(2, 0, 60));
+            }
+            live(&mut both, DAY, |both| {
+                defied |= both[0].0.world.war_lawful_now(bob);
+                both[1].0.world.battle_active() && both[1].0.world.battle_tag() == ada
+            })
         });
         let (lord, _) = &both[0];
         let how = || {

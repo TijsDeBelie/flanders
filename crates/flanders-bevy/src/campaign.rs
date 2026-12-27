@@ -22,6 +22,7 @@ mod arrivals;
 pub(crate) mod land;
 mod players;
 mod turns;
+pub(crate) mod wrath;
 
 pub use arrivals::{MOST_LORDS, focus_words, gift_words, grade_words};
 pub(crate) use players::Lord;
@@ -236,6 +237,8 @@ pub struct Campaign {
     marches: Vec<NeighbourMarch>,
     /// The royal city, besieged from the player's village.
     pub royal: crate::royal_siege::RoyalSiege,
+    /// The city of the Church on its isle: nothing ever changes there.
+    pub holy: World,
     seed: u64,
     world_name: String,
     /// What a room with other players needs; a game alone has none.
@@ -251,6 +254,8 @@ pub struct Campaign {
     won: Vec<(&'static str, Vec<usize>)>,
     /// The armies on their way to land of the player's, whom the player has heard of: village, army and territory.
     seen_coming: Vec<(i32, u32, u16)>,
+    /// What came down from heaven on the neighbours, until the session has seen it.
+    pub(crate) signs: Vec<crate::session::faith::Sign>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -456,6 +461,7 @@ impl Campaign {
             report_seq: Some(player.last_report().first().copied().unwrap_or(-1)),
             marches: Vec::new(),
             royal: crate::royal_siege::RoyalSiege::new(seed, player, Self::local_tag()),
+            holy: World::holy_city(seed),
             seed,
             world_name: world_name.into(),
             room: None,
@@ -465,6 +471,7 @@ impl Campaign {
             pace: Default::default(),
             won: Vec::new(),
             seen_coming: Vec::new(),
+            signs: Vec::new(),
         }
     }
 
@@ -771,6 +778,7 @@ impl Campaign {
                 ai.refused(&mut rival.world, &units);
             }
         }
+        self.wrath_of_lords(index, player, say);
         self.away_report(index, player, say);
     }
 

@@ -24,6 +24,7 @@ mod camp_art;
 mod camp_layout;
 mod campaign;
 mod castle_editor;
+mod cathedral;
 mod character_art;
 mod chat;
 mod close_camera;
@@ -43,6 +44,7 @@ mod door_motion;
 mod dutch;
 mod effects;
 mod ending;
+mod faith_signs;
 mod field;
 mod field_art;
 mod field_pointer;
@@ -91,6 +93,7 @@ mod pbr_textures;
 mod peer;
 mod peers;
 mod paint_map;
+mod parishes;
 mod pen;
 mod perf;
 mod photo;
@@ -109,6 +112,8 @@ mod mist;
 mod map_art;
 mod render_scale;
 mod release_notes;
+mod growth;
+mod register;
 mod remains;
 mod replay_viewer;
 mod report;
@@ -149,6 +154,8 @@ mod texture_compression;
 mod title;
 mod together;
 mod tooltip;
+mod tourney;
+mod gore;
 mod travellers;
 mod ui_fonts;
 mod tunnels;
@@ -217,6 +224,11 @@ struct Options {
     update_assets: bool,
     walk: bool,
     ride: Option<close_camera::Ride>,
+    tourney: bool,
+    /// Started again after the graphics card gave up.
+    came_back: bool,
+    /// Stages a plague and unburied dead in the blood and gore mode, for pictures.
+    gore: bool,
     skip_start_screen: bool,
     trace_replay: bool,
     quality: Option<graphics::Quality>,
@@ -301,6 +313,9 @@ impl Options {
                     options.ride = Some(way.ok_or("--ride needs still, go, behind or beside")?);
                     options.walk = true;
                 }
+                "--tourney" => options.tourney = true,
+                "--came-back" => options.came_back = true,
+                "--gore" => options.gore = true,
                 "--skip-start-screen" => options.skip_start_screen = true,
                 "--trace-replay" => options.trace_replay = true,
                 "--graphics" => {
@@ -384,6 +399,10 @@ impl Options {
                             .ok_or("--pitch needs an angle from 2 to 83 degrees")?
                             .to_radians(),
                     );
+                }
+                "--hour" => {
+                    let hour = args.next().and_then(|hour| hour.parse::<f32>().ok()).filter(|hour| (0.0..24.0).contains(hour));
+                    atmosphere::set_photo_phase(Some(hour.ok_or("--hour needs an hour of the day, 0 to 24")? / 24.0));
                 }
                 "--advance" => {
                     let ticks = args.next().ok_or("--advance needs a tick count")?;
@@ -834,6 +853,9 @@ fn load_view(options: &mut Options, assets: &Path, start: Instant) -> Result<Opt
         if options.play {
             session.save_on_close();
         }
+        if options.came_back {
+            session.tell("The graphics card had stopped for a moment. Your village goes on from its last save.".into(), news::Tone::Info);
+        }
         if !options.no_rivals && options.record_orders.is_none() {
             session.start_campaign();
         }
@@ -904,6 +926,7 @@ fn run() -> Result<(), String> {
     let start = Instant::now();
     let assets = asset_directory()?;
     let mut options = options;
+    refused_picture::begin(options.came_back);
     // A game started to play opens on the title screen, or on the loading screen if its village was chosen already;
     // only then is a village loaded (opening.rs). A view, a capture or a replay has its world from the start.
     let launch = options.launch(&assets, start);
@@ -938,6 +961,12 @@ fn run() -> Result<(), String> {
     }
     let titled = launch.is_some();
     app.insert_resource(launch.map(opening::Opening::new).unwrap_or_default());
+    if options.tourney {
+        app.insert_resource(tourney::Staged);
+    }
+    if options.gore {
+        app.insert_resource(gore::Staged);
+    }
     if let Some(script) = options.title_script.take() {
         app.insert_resource(script);
     }
@@ -1025,7 +1054,7 @@ fn run() -> Result<(), String> {
     // The game itself: with a title screen all of it waits for a village.
     app.add_plugins(simclock::SimClockPlugin)
         .add_plugins((render_scale::RenderScalePlugin, refused_picture::RefusedPicturePlugin))
-        .add_plugins(landmarks::LandmarkPlugin)
+        .add_plugins((landmarks::LandmarkPlugin, cathedral::CathedralPlugin))
         .add_plugins((
             ultra_render::UltraRenderPlugin,
             picture_format::PictureFormatPlugin,
@@ -1100,13 +1129,14 @@ fn run() -> Result<(), String> {
                 companies::CompaniesPlugin,
                 selection_box::SelectionBoxPlugin,
                 field::FieldPlugin,
+                tourney::TourneyPlugin,
                 garrison::GarrisonPlugin,
                 roadside::RoadsidePlugin,
                 (scene::lands::LandsPlugin, fight::FightPlugin, lands_people::LandsPeoplePlugin),
                 (foe_arrow::FoeArrowPlugin, wall_hover::WallHoverPlugin),
-                (remains::RemainsPlugin, tunnels::TunnelsPlugin, wear::WearPlugin),
+                (remains::RemainsPlugin, gore::GorePlugin, tunnels::TunnelsPlugin, wear::WearPlugin),
                 field_pointer::FieldPointerPlugin,
-                (wild::WildPlugin, territories::TerritoriesPlugin),
+                (wild::WildPlugin, territories::TerritoriesPlugin, parishes::ParishPlugin, faith_signs::FaithSignsPlugin),
                 battle_view::BattleViewPlugin,
                 (terms::TermsPlugin, tooltip::TooltipPlugin),
             ),
@@ -1123,6 +1153,10 @@ fn run() -> Result<(), String> {
     }
     let result = app.run();
     if result.is_error() {
+        if let Some(village) = refused_picture::left_off() {
+            // (saved as the app closed)
+            return save_library::spawn_again(&village);
+        }
         return Err(dutch::say("Flanders had to stop because the graphics card could not go on. Your village is saved.").into_owned());
     }
     if let Some(village) = opening::returns_to_title() {
@@ -1145,13 +1179,18 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     let log = desktop::settle_output();
     #[cfg(windows)]
-    if let Some(log) = log.clone() {
-        let print = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |panic| {
-            print(panic);
+    let shown = log.clone();
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        print(panic);
+        if refused_picture::starts_again(panic) {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(log) = &shown {
             desktop::show_error(&format!("Flanders closed unexpectedly.\n\nLog: {}", log.display()));
-        }));
-    }
+        }
+    }));
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -1202,6 +1241,7 @@ mod start_tests {
         check("arrow to raiders", foe_arrow::FoeArrowPlugin);
         check("wall brush", wall_hover::WallHoverPlugin);
         check("remains", remains::RemainsPlugin);
+        check("gore", gore::GorePlugin);
         check("tunnels", tunnels::TunnelsPlugin);
         check("worn paths", wear::WearPlugin);
         check("battles", battle_view::BattleViewPlugin);

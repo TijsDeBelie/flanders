@@ -79,7 +79,7 @@ fn live(
     mut stage: Stage,
     mut crowd: ResMut<Crowd>,
     (mut marks, mut toll, mut high): (ResMut<Marks>, ResMut<Toll>, ResMut<High>),
-    (mut volley, mut frame): (ResMut<Volley>, Local<u32>),
+    (mut volley, mut frame, prefs): (ResMut<Volley>, Local<u32>, Res<crate::settings::Prefs>),
 ) {
     let (Some(session), Some(camera), Some(art)) = (session, camera, art) else {
         return;
@@ -157,6 +157,7 @@ fn live(
                 marks: &mut marks,
                 toll: &mut toll,
                 high: &mut high,
+                gore: prefs.gore,
             },
             people,
         );

@@ -10,8 +10,10 @@ use crate::{
 };
 
 const HALL: u8 = 15;
-/// The player, the neighbours (nine at most, in a room) and the royal city.
-const TITLES: usize = 11;
+/// What stands in the place of the hall in the city of the Church.
+const CATHEDRAL: u8 = u8::MAX;
+/// The player, the neighbours (nine at most, in a room), the royal city and that of the Church.
+const TITLES: usize = 12;
 /// How often the halls are looked up, in seconds.
 const LOOK: f64 = 0.5;
 
@@ -115,6 +117,7 @@ fn titles(session: &Session, prefs: &Prefs) -> Vec<Title> {
             .royal_city()
             .and_then(|city| title(city, "the Royal City".into())),
     );
+    titles.extend(session.holy_city().and_then(|city| title(city, "the Holy City".into())).map(|title| Title { tier: CATHEDRAL, ..title }));
     titles
 }
 
@@ -159,7 +162,7 @@ fn hall_label(
             for (_, mut text) in names.iter_mut().filter(|(label, _)| label.0 == index) {
                 text.set_if_neq(Text::new(hall.name.clone()));
             }
-            let grade = crate::village_report::tier_name(HALL, hall.tier).to_uppercase();
+            let grade = if hall.tier == CATHEDRAL { "CATHEDRAL".into() } else { crate::village_report::tier_name(HALL, hall.tier).to_uppercase() };
             for (_, mut text) in tiers.iter_mut().filter(|(label, _)| label.0 == index) {
                 text.set_if_neq(Text::new(grade.clone()));
             }
@@ -174,7 +177,8 @@ fn hall_label(
             .and_then(|hall| {
                 let ground = scene.ground();
                 let local = hall.at - ground.origin();
-                let y = ground.height_afar(local).unwrap_or(0.0) + 7.0 + f32::from(hall.tier) * 3.5;
+                let high = if hall.tier == CATHEDRAL { 62.0 } else { 7.0 + f32::from(hall.tier) * 3.5 };
+                let y = ground.height_afar(local).unwrap_or(0.0) + high;
                 camera.on_screen(transform, Vec3::new(local.x, y, local.y))
             })
             .map(|screen| screen / ui_scale.0);

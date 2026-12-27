@@ -83,6 +83,8 @@ pub(crate) struct Prefs {
     pub(crate) smoke: bool,
     pub(crate) figures: bool,
     pub(crate) googly_eyes: bool,
+    /// Blood, torn limbs, rotting bodies and people who look ill (gore.rs).
+    pub(crate) gore: bool,
     /// Blurs the near and the far, as in a photo of a model village.
     pub(crate) miniature: bool,
     pub camera_speed: f32,
@@ -118,6 +120,7 @@ impl Default for Prefs {
             smoke: true,
             figures: true,
             googly_eyes: false,
+            gore: false,
             miniature: false,
             camera_speed: 1.0,
             mute_in_background: true,
@@ -147,6 +150,7 @@ enum Sight {
     Figures,
     GooglyEyes,
     Miniature,
+    Gore,
 }
 
 impl Prefs {
@@ -156,6 +160,7 @@ impl Prefs {
             Sight::Smoke => &mut self.smoke,
             Sight::Figures => &mut self.figures,
             Sight::GooglyEyes => &mut self.googly_eyes,
+            Sight::Gore => &mut self.gore,
             Sight::Miniature => &mut self.miniature,
         }
     }
@@ -166,6 +171,7 @@ impl Prefs {
             Sight::Smoke => self.smoke,
             Sight::Figures => self.figures,
             Sight::GooglyEyes => self.googly_eyes,
+            Sight::Gore => self.gore,
             Sight::Miniature => self.miniature,
         }
     }
@@ -363,6 +369,11 @@ impl SettingsScreen {
 
     pub(crate) fn show_notes(&mut self) {
         self.tab = Tab::About;
+        self.show();
+    }
+
+    pub(crate) fn show_gameplay(&mut self) {
+        self.tab = Tab::Gameplay;
         self.show();
     }
 
@@ -705,6 +716,7 @@ fn layout(
                             (Sight::Trees, "Trees", "Forests. Without them the land is bare but much faster."),
                             (Sight::Smoke, "Fire, smoke and dust", "Particle effects."),
                             (Sight::Figures, "People, soldiers and animals", "The moving figures. Turning them off does not change the game, only what you see."),
+                            (Sight::Gore, "Blood and gore", "Blood, torn limbs, rotting bodies and villagers who look ill. Only what you see changes."),
                             (Sight::Miniature, "Miniature blur", "Blurs the near and the far, as in a photo of a model village."),
                             (Sight::GooglyEyes, "Googly Eyes", "Give animals oversized eyes that seem to look in two directions at once."),
                         ] {

@@ -60,7 +60,7 @@ pub(crate) struct Fire {
     pub after: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Camp {
     pub centre: Vec2,
     pub yaw: f32,
@@ -120,6 +120,11 @@ fn guards_for(troops: usize) -> usize {
 }
 
 impl Camp {
+    /// Only trodden ground between these corners: the lists of a tournament.
+    pub(crate) fn trampled(corners: [Vec2; 4]) -> Self {
+        Self { patrol: corners.to_vec(), ..default() }
+    }
+
     /// `troops` soldiers and riders, `horses` of them shown at the trough (at most 6) and
     /// `engines` siege engines; the camp stands at `centre` and faces `yaw` (towards
     /// (sin yaw, cos yaw)).

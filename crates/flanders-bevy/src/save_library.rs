@@ -332,12 +332,22 @@ pub(crate) fn new_slot() -> Result<PathBuf, String> {
 
 /// Opens a village in a new copy of the game, straight into play: it was chosen already, so no start screen.
 pub(crate) fn spawn_campaign(path: &Path) -> Result<(), String> {
+    spawn(path, &[])
+}
+
+/// The same, after the graphics card gave up in that village.
+pub(crate) fn spawn_again(path: &Path) -> Result<(), String> {
+    spawn(path, &["--came-back"])
+}
+
+fn spawn(path: &Path, more: &[&str]) -> Result<(), String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     std::process::Command::new(executable)
         .arg("--play")
         .arg("--save")
         .arg(path)
         .arg("--skip-start-screen")
+        .args(more)
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Could not open the village ({error})."))

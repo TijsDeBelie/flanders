@@ -351,6 +351,7 @@ fn update_map(
     data.copy_from_slice(&pixels.drawn);
     let mut canvas = Canvas { data, width: SIDE, corner, scale };
     crate::map_art::draw_view(&mut canvas, &view.map(|at| at + origin), false);
+    crate::map_art::draw_away(&mut canvas, orbit.centre().xz() + origin);
 }
 
 fn point_for_pixel(column: usize, row: usize) -> Vec2 {

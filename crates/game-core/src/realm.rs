@@ -169,7 +169,7 @@ impl World {
         let lairs = list.iter().enumerate().filter(|(i, n)| n.0 == 3 && self.neutral_done.get(*i).copied().unwrap_or(false)).count() as u32;
         let shafts = self.wilds.shafts.iter().filter(|s| s.garrison.iter().sum::<u32>() > 0).count() as u32;
         let hall = self.buildings.first().map_or(0, |b| b.tier as u32);
-        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + SHIRE_RENOWN * self.shires_in_peace() + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts + self.vassal_renown()
+        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + SHIRE_RENOWN * self.shires_in_peace() + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts + self.tourney_renown() + self.vassal_renown()
     }
     pub(crate) fn title_of(renown: u32) -> u8 { TITLES.iter().filter(|&&t| renown >= t).count() as u8 }
 
@@ -238,6 +238,7 @@ impl World {
     /// 5 grant charter `value` (0 market, 1 mining, 2 military, 3 farming, 4 piety; one per title above Lord, each once). 0 done, -1 no such order or value, -2 no charter left to grant.
     /// The manor (manor.rs): 6 the demesne (0..3 steps of 25%), 7 the dues levied (a mask: 1 merchet, 2 heriot, 4 mill fee, 8 oven fee), 8 call the boon-work (1; -4 out of the
     /// harvest seasons or while one runs), 9 manumission (0; -3 no Courthouse, -4 once a court week, -5 no villeins).
+    /// 10 (0): hold a tournament (happenings.rs; -6 too poor, or why not: see `tourney_refusal`).
     pub fn realm_act(&mut self, action: u8, value: i32) -> i32 {
         match (action, value) {
             (1, 0..=2) => { self.realm.tax = value as u8; 0 }
@@ -250,6 +251,7 @@ impl World {
                 self.realm.charters.push(v as u8); 0
             }
             (6..=9, v) => self.manor_act(action, v),
+            (10, 0) => self.hold_tourney(),
             _ => -1,
         }
     }

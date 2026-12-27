@@ -85,6 +85,11 @@
     "meaning": "A penalty from the bishop for treacherous war against kin or an ecclesiastical vassal when his opinion is low. Chapels stop giving happiness, and other villages think less of you. Penance lifts it."
   },
   {
+    "term": "Faith",
+    "aliases": "religion priests chapel powers",
+    "meaning": "What chapels, priests and converted territories bring in every day. It pays for blessings and for wrath."
+  },
+  {
     "term": "Fealty",
     "aliases": "oath loyalty allegiance",
     "meaning": "The oath of loyalty a vassal gives to a lord. Keeping feudal obligations can improve honour and opinion."
@@ -113,6 +118,11 @@
     "term": "Guest army",
     "aliases": "summons protection host ally",
     "meaning": "Another village’s soldiers stationed with you. They eat from your stores and can help defend you. Their owner still controls their service."
+  },
+  {
+    "term": "Heaven and hell",
+    "aliases": "scale damned blessed grace sin",
+    "meaning": "A scale for how you rule. Alms, large rations and kept promises bring you nearer to heaven. Wrath, high taxes and long hours bring you nearer to hell."
   },
   {
     "term": "Heriot",
@@ -170,9 +180,19 @@
     "meaning": "A fee that a villein owes the lord for a daughter’s marriage. In Flanders it is a coin when a villein’s child is born."
   },
   {
+    "term": "Missionary",
+    "aliases": "priest preach territory faith",
+    "meaning": "A priest who goes to a territory: first he preaches, then he builds a shrine, then a church."
+  },
+  {
     "term": "Opinion",
     "aliases": "relations diplomacy goodwill",
     "meaning": "How one village regards another. Open its diplomacy card to see what raises or lowers it. Honour is your broader reputation."
+  },
+  {
+    "term": "Pardoner",
+    "aliases": "indulgence forgiveness",
+    "meaning": "A man who sells letters of forgiveness. The Church lives well of it."
   },
   {
     "term": "Penance",
@@ -183,6 +203,11 @@
     "term": "Reeve",
     "aliases": "steward foreman manor",
     "meaning": "A villager who sees to it that the work on the lord’s land gets done, and speaks for the others to the lord."
+  },
+  {
+    "term": "Relic",
+    "aliases": "saint bone pilgrims",
+    "meaning": "What is left of a saint, or so they say. It draws pilgrims."
   },
   {
     "term": "Relief",

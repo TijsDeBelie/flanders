@@ -93,6 +93,9 @@ pub(crate) struct Homage {
     pub(crate) loyalist_round: u8,
 }
 
+/// How far the bishop's opinion goes up by itself.
+const BISHOP_CONTENT: i32 = 40;
+
 fn village(tag: i32) -> bool {
     tag > 0
 }
@@ -334,7 +337,9 @@ impl World {
             .filter(|b| b.kind == CHAPEL && b.hp > 0.0)
             .count() as i32;
         if kept > 0 || self.realm.has(realm::CH_PIETY) {
-            self.bishop_add(kept.min(3) + i32::from(self.realm.has(realm::CH_PIETY)));
+            // (chapels alone win his favour up to a point: beyond it he looks at what the village does for the Church, faith.rs)
+            let most = BISHOP_CONTENT - self.homage.bishop;
+            self.bishop_add((kept.min(3) + i32::from(self.realm.has(realm::CH_PIETY))).min(most.max(0)));
         }
     }
     pub(crate) fn bishop_add(&mut self, delta: i32) {
@@ -342,6 +347,7 @@ impl World {
     }
     pub(crate) fn church_war(&mut self, tag: i32, lawful: bool) {
         self.sunday_hostilities();
+        if !lawful { self.judge(-8); }
         if !lawful && (self.feudal_kin(tag) || self.homage.bishop_vassals.contains(&tag)) {
             self.bishop_add(-40);
             if self.homage.bishop < -60 {
@@ -353,6 +359,7 @@ impl World {
         let day = self.tick / DAY;
         if self.homage.truce && day % 7 == 6 && day != self.homage.truce_broken {
             self.homage.truce_broken = day;
+            self.judge(-6);
             self.bishop_add(-20);
             self.honour = (self.honour - 5).max(0);
         }
@@ -1274,6 +1281,10 @@ impl World {
             .iter()
             .filter(|b| b.lord && b.terms & 16384 == 0)
             .all(|b| b.consent)
+    }
+    #[cfg(test)]
+    pub(crate) fn homage_excommunicate(&mut self) {
+        self.homage.excommunicated = true;
     }
     pub fn feudal_excommunicated(&self) -> bool {
         self.homage.excommunicated

@@ -2,10 +2,17 @@
 //!
 //! Bevy ends the game at the first drawing error. One in passing leaves out one picture and is over. When they keep
 //! coming it is mostly a setting that this card cannot draw, and as settings are kept, the game would end again at
-//! every start: so it goes back to safe ones. Only when these do not help either, or the card itself is gone, is there
-//! nothing left but to stop.
+//! every start: so it goes back to safe ones. Only when these do not help either, or the card itself is gone (its driver
+//! stopped, or was replaced), is there nothing left but to stop: then the game starts again in the same village.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use bevy::{
     app::AppExit,
@@ -25,6 +32,7 @@ pub(crate) struct RefusedPicturePlugin;
 impl Plugin for RefusedPicturePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Refused>()
+            .add_systems(Update, remember)
             .insert_resource(RenderErrorHandler(|error, game, _| {
                 if matches!(error.ty, ErrorType::Validation)
                     && game.get_resource_or_init::<Refused>().bearable(Instant::now())
@@ -32,10 +40,63 @@ impl Plugin for RefusedPicturePlugin {
                     return RenderErrorPolicy::Ignore;
                 }
                 error!("The game stops: {:?} error while drawing", error.ty);
+                GAVE_UP.store(true, Ordering::Relaxed);
                 game.write_message(AppExit::error());
                 RenderErrorPolicy::StopRendering
             }))
             .add_systems(Update, back_to_safe_settings.run_if(|refused: Res<Refused>| refused.pictures > FEW));
+    }
+}
+
+/// Whether this game was started because the graphics card gave up, and when.
+static BEGUN: OnceLock<(bool, Instant)> = OnceLock::new();
+/// Where the village that is played now is kept.
+static VILLAGE: Mutex<Option<PathBuf>> = Mutex::new(None);
+static GAVE_UP: AtomicBool = AtomicBool::new(false);
+
+/// How long the game must have gone well before it may start again a second time.
+const GOOD: Duration = Duration::from_secs(600);
+
+pub(crate) fn begin(came_back: bool) {
+    let _ = BEGUN.set((came_back, Instant::now()));
+}
+
+/// The village to start again in. None when the card gave up shortly before too: it would only go on like that.
+fn village() -> Option<PathBuf> {
+    let (came_back, begun) = *BEGUN.get()?;
+    may_go_on(came_back, begun.elapsed()).then(|| VILLAGE.lock().ok()?.clone()).flatten()
+}
+
+/// The same, once the game has closed, if the graphics card was the reason.
+pub(crate) fn left_off() -> Option<PathBuf> {
+    GAVE_UP.load(Ordering::Relaxed).then(village).flatten()
+}
+
+/// Without a graphics card some of the drawing fails before Bevy hears of it, and ends the game on the spot. Then it
+/// starts again from the last save. False when it does not.
+pub(crate) fn starts_again(panic: &std::panic::PanicHookInfo) -> bool {
+    // (more than one thread may fail: the others wait here until the first has done it)
+    static AGAIN: OnceLock<bool> = OnceLock::new();
+    panic.location().is_some_and(|at| draws(at.file()))
+        && *AGAIN.get_or_init(|| village().is_some_and(|village| crate::save_library::spawn_again(&village).is_ok()))
+}
+
+/// Whether this source file belongs to what talks to the graphics card.
+fn draws(file: &str) -> bool {
+    ["wgpu", "bevy_render"].iter().any(|part| file.contains(part))
+}
+
+fn may_go_on(came_back: bool, played: Duration) -> bool {
+    !came_back || played > GOOD
+}
+
+fn remember(session: Option<NonSend<Session>>, mut last: Local<Option<PathBuf>>) {
+    let now = session.as_ref().filter(|session| session.is_campaign()).and_then(|session| session.checkpoint_path());
+    if last.as_deref() != now {
+        *last = now.map(Path::to_path_buf);
+        if let Ok(mut village) = VILLAGE.lock() {
+            village.clone_from(&last);
+        }
     }
 }
 
@@ -117,6 +178,16 @@ mod tests {
         // Nothing left to try: at once.
         let mut refused = Refused { hopeless: true, last: Some(start), ..default() };
         assert!(!refused.bearable(at(1)));
+    }
+
+    #[test]
+    fn a_card_that_gives_up_again_and_again_ends_the_game() {
+        assert!(may_go_on(false, Duration::from_secs(5)), "the first time, however soon");
+        assert!(!may_go_on(true, Duration::from_secs(30)));
+        assert!(may_go_on(true, Duration::from_secs(3600)));
+        assert_eq!(left_off(), None, "nothing went wrong");
+        assert!(draws(r"C:\cargo\registry\src\wgpu-30.0.2\src\util\device.rs"));
+        assert!(!draws("crates/flanders-bevy/src/session.rs"));
     }
 
     #[test]

@@ -82,6 +82,8 @@ struct Unit {
     name: String,
     cost: Vec<(usize, i32)>,
     time: u32,
+    /// The barracks it needs.
+    tier: i32,
 }
 
 pub(super) struct ArmyMenu {
@@ -350,6 +352,12 @@ pub(super) struct ArmyField;
 pub(super) struct UnitCount(u8);
 #[derive(Component)]
 pub(super) struct UnitQueue(u8);
+/// A button of the training list: "Train", there with the right barracks, or "−1", there while one is in training.
+#[derive(Component)]
+pub(super) struct UnitButton {
+    unit: u8,
+    train: bool,
+}
 /// Under a troop count: veterans, in training, away.
 #[derive(Component)]
 pub(super) struct UnitExtra(u8);
@@ -592,8 +600,8 @@ fn training(body: &mut ChildSpawnerCommands, army: &ArmyMenu, icons: &Handle<Ima
                     Node { display: Display::None, ..default() },
                 ));
             });
-            small(row, "−1", Some(Action::Army(ArmyAction::Cancel(unit.id))), Look::Plain, ());
-            small(row, "Train", Some(Action::Army(ArmyAction::Train(unit.id))), Look::Plain, ());
+            small(row, "−1", Some(Action::Army(ArmyAction::Cancel(unit.id))), Look::Plain, UnitButton { unit: unit.id, train: false });
+            small(row, "Train", Some(Action::Army(ArmyAction::Train(unit.id))), Look::Plain, UnitButton { unit: unit.id, train: true });
         });
     }
 }
@@ -700,6 +708,7 @@ pub(super) fn update(
         (&UnitQueue, &mut Text, &mut Node),
         (Without<ArmyStatus>, Without<ArmyField>, Without<UnitCount>, Without<ArmyPanel>),
     >,
+    mut buttons: Query<(&UnitButton, &mut Node), (Without<UnitQueue>, Without<ArmyPanel>)>,
     mut previous: Local<Option<ViewState>>,
 ) {
     let (Some(session), Some(mut panel)) = (session, panel) else {
@@ -732,22 +741,26 @@ pub(super) fn update(
             text.0 = value;
         }
     }
+    let best = world.buildings_flat().chunks_exact(10).filter(|b| b[0] as u8 == 19).map(|b| b[1] as i32).max();
+    let barracks = best.is_some();
+    let able = |unit: u8| army.units.iter().any(|kind| kind.id == unit && best.is_some_and(|best| best >= kind.tier));
+    let waiting = |unit: u8| queued.get(usize::from(unit)).copied().unwrap_or(0);
     for (queue, mut text, mut node) in &mut queues {
-        let waiting = queued.get(usize::from(queue.0)).copied().unwrap_or(0);
-        node.display = if waiting > 0 { Display::Flex } else { Display::None };
-        let value = if waiting > 0 {
-            format!("{waiting} in training")
-        } else {
-            String::new()
+        let value = match waiting(queue.0) {
+            0 if !barracks => "Needs a barracks".into(),
+            0 if !able(queue.0) => "Needs a better barracks".into(),
+            0 => String::new(),
+            waiting => format!("{waiting} in training"),
         };
+        node.display = if value.is_empty() { Display::None } else { Display::Flex };
         if text.0 != value {
             text.0 = value;
         }
     }
-    let barracks = world
-        .buildings_flat()
-        .chunks_exact(10)
-        .any(|b| b[0] as u8 == 19);
+    for (button, mut node) in &mut buttons {
+        let there = if button.train { able(button.unit) } else { waiting(button.unit) > 0 };
+        node.display = if there { Display::Flex } else { Display::None };
+    }
     let guards = world.guards();
     let mut line = format!("{guards} guards defend your towers and hall for free.");
     if !barracks {
@@ -835,10 +848,11 @@ pub(super) fn update_details(
         let k = extra.0;
         let mut parts = Vec::new();
         if at(&vets, k) > 0 {
-            parts.push(format!("★{}", at(&vets, k)));
+            let vets = at(&vets, k);
+            parts.push(format!("{vets} veteran{}", if vets == 1 { "" } else { "s" }));
         }
         if at(&queued, k) > 0 {
-            parts.push(format!("+{}", at(&queued, k)));
+            parts.push(format!("{} in training", at(&queued, k)));
         }
         if at(&away, k) > 0 {
             parts.push(format!("{} away", at(&away, k)));

@@ -420,7 +420,8 @@ fn distant_figure(pose: Pose, tool: u8, phase: f32, speed: f32) -> Draw {
 /// The movement a distant figure is drawn in.
 pub(crate) fn distant_clip(draw: &Draw) -> u8 {
     match draw.pose {
-        Pose::Idle => 0,
+        Pose::Idle | Pose::Lie => 0,
+        Pose::Joust => 8,
         Pose::Sit => 8,
         Pose::Walk if tool::carried(draw.look.tool) => 3,
         Pose::Walk if draw.speed > 3.0 => 2,
@@ -428,7 +429,7 @@ pub(crate) fn distant_clip(draw: &Draw) -> u8 {
         Pose::Work if matches!(draw.look.tool, tool::HOE | tool::FORK) => 7,
         Pose::Work => 4,
         Pose::Fight if matches!(draw.look.tool, tool::BOW | tool::CROSSBOW) => 6,
-        Pose::Fight => 5,
+        Pose::Fight | Pose::Cheer => 5,
     }
 }
 

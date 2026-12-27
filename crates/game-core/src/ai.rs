@@ -300,7 +300,7 @@ impl Ai {
         false
     }
 
-    fn force(w: &World) -> u32 {
+    pub(crate) fn force(w: &World) -> u32 {
         let home: u32 = w.army.iter().sum::<u32>() + w.queue.iter().sum::<u32>();
         let away: u32 = w.away.iter().sum::<u32>();
         let field: u32 = w.dets.iter().map(|d| d.units.iter().sum::<u32>()).sum();
@@ -835,6 +835,8 @@ impl Ai {
             w.choose(pick.unwrap_or(offer.len()) as u8);
         }
         self.answer_crown(w);
+        answer_happening(w);
+        self.serve_church(w);
         // the manor (manor.rs): a computer lord grants commutation after a plague and meets a revolt's demands (it never raises dues above custom)
         match w.choice_flat().first().map(|&k| k as u8) { Some(CH_COMMUTATION) | Some(CH_REVOLT) => { w.choose(0); } _ => {} }
         let left = w.realm.title as usize - w.realm.charters.len();
@@ -887,4 +889,46 @@ impl Ai {
             Army::Idle => {}
         }
     }
+}
+
+impl Ai {
+    /// The Church (faith.rs): the lord brings what it asks when he can spare it, ordains priests and sends them to his own land first, and asks for blessings when he needs them.
+    fn serve_church(&mut self, w: &mut World) {
+        if !w.faith().begun { return; }
+        if let Some(a) = w.faith().ask {
+            let (has, late) = (w.stock[a.res as usize], a.until.saturating_sub(w.tick) <= DAY);
+            if has >= a.left() * 2 || late && has >= a.left() + a.left() / 4 { w.faith_act(3, 0, 0); }
+        }
+        let spare = |w: &World, cost: &[(u8, i32)]| cost.iter().all(|&(r, n)| w.stock[r as usize] >= n * 2 + if r == GD { 60 } else { 60 + w.population as i32 });
+        if w.priest_refusal() == 0 && spare(w, &crate::faith::PRIEST_COST) { w.faith_act(1, 0, 0); }
+        if w.faith().missions.len() < w.faith().priests as usize {
+            let map = crate::shires::shires(w.seed); let (ox, oy) = (w.ox as f32, w.oy as f32);
+            let far = |j: usize| ((map.list[j].x - ox).hypot(map.list[j].y - oy) + if w.holds_shire(j) { 0.0 } else { 700.0 } + 500.0 * w.parish(j) as f32) as i32;
+            let next = (0..map.list.len()).filter(|&j| far(j) < 1900 && w.mission_refusal(j) == 0 && spare(w, w.mission_cost(j))).min_by_key(|&j| (far(j), j));
+            if let Some(j) = next { w.faith_act(2, j as i32, 0); }
+        }
+        use crate::faith::{P_HARVEST, P_HEALING, P_WARD, P_ZEAL};
+        let threatened = w.raid_warning_ticks > 0 || w.battle_active();
+        for (power, wanted) in [(P_HEALING, w.sick * 8 > w.population), (P_ZEAL, threatened), (P_WARD, w.struck_by() != 0 && w.faith().faith > 160), (P_HARVEST, food_stock(w) < w.population as i64 * 3 || w.faith().faith > 300)] {
+            if wanted && w.power_refusal(power) == 0 { w.faith_act(5, power as i32, 0); }
+        }
+    }
+
+    /// The wrath that this lord calls down on a village he is at war with or cannot stand (`feels`: what he thinks of it): a peaceful one hardly ever does, and none of them before the third week.
+    pub fn wants_wrath(&mut self, w: &World, feels: i32, at_war: bool) -> Option<u8> {
+        if w.tick < 20 * DAY || w.tick % DAY != 0 || !(at_war || feels <= [-70, -50, -35][self.aggr.min(2) as usize]) { return None; }
+        let power = [crate::faith::P_PLAGUE, crate::faith::P_FIRE, crate::faith::P_LIGHTNING].into_iter().find(|&p| w.power_refusal(p) == 0)?;
+        // (not every day that he could, and he does not like to be damned for it)
+        (w.faith().scale > -40 && self.rng.range([14, 8, 5][self.aggr.min(2) as usize]) == 0).then_some(power)
+    }
+}
+
+/// What comes along (happenings.rs), as a careful lord answers it: the first answer when there is plenty of what it costs, else the first of the others that he can spare. He holds a tournament
+/// when it is asked for and his chest is full.
+fn answer_happening(w: &mut World) {
+    let Some(kind) = w.choice_flat().first().map(|&k| k as u8).filter(|&k| crate::happenings::is_happening(k)) else { return };
+    let spare = |cost: &[i32]| cost.chunks_exact(2).all(|c| w.stock[c[0] as usize] >= c[1] * 2 + if c[0] == GD as i32 { 60 } else { w.population as i32 * 2 });
+    let careful = if kind == crate::CH_RATS { 1 } else { w.choice_flat()[1] as u8 - 1 };
+    let pick = (0..careful).find(|&opt| { let cost = w.choice_cost(opt); !cost.is_empty() && spare(&cost) }).unwrap_or(careful);
+    w.choose(pick);
 }

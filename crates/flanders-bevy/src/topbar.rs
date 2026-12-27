@@ -27,6 +27,8 @@ const BREAD: usize = 14;
 const MAX_RINGS: usize = 96;
 /// The people who are ill are counted from this building on, or when somebody is.
 const INFIRMARY: u8 = 39;
+/// The chapel among the pictures of the buildings.
+const CHAPEL: usize = 17;
 /// Rings stay this long after a click on a number.
 const RINGS_LAST: f32 = 6.0;
 
@@ -62,6 +64,8 @@ pub(super) enum StockStrip {
     Population,
     Army,
     Happiness,
+    /// Faith, over a small bar from hell to heaven.
+    Faith,
     Sick,
     Workforce,
 }
@@ -468,6 +472,7 @@ fn note(world: &game_core::World, definitions: &[Definition], strip: StockStrip)
         ),
         StockStrip::Sick => "Sick villagers\nVillagers sick with plague. A hospital cures them.".into(),
         StockStrip::Happiness => "Happiness\nGardens, parks, chapels, markets and courts lift it; hunger, plague and overcrowding lower it. Happy villages grow faster and pay more tax.".into(),
+        StockStrip::Faith => faith_note(world),
         StockStrip::Workforce => "Workforce\nHow many of the jobs have a worker. Click for the work overview, where you can assign villagers.".into(),
     }
 }
@@ -668,6 +673,7 @@ pub(super) fn pill(
         StockStrip::Army => (HUD_ICONS + 1, "Army", None),
         StockStrip::Sick => (HUD_ICONS + 2, "Sick villagers", None),
         StockStrip::Happiness => (HUD_ICONS + 3, "Happiness", None),
+        StockStrip::Faith => (CHAPEL, "Faith", Some(Action::ChurchPage)),
         StockStrip::Workforce => (
             BUILDING_ICONS + 11,
             "Workforce: share of the jobs filled",
@@ -702,7 +708,7 @@ pub(super) fn pill(
         Tip::default(),
     ));
     if let Some(action) = action {
-        pill.insert((action, crate::audio::ClickSound));
+        pill.insert((action, crate::audio::ClickSound, super::page::Quiet));
     }
     pill.with_children(|pill| {
         pill.spawn(Node {
@@ -735,7 +741,27 @@ pub(super) fn pill(
             ));
         }
         });
-        if let Some(name) = name {
+        // (the scale stands where the others have their name: the chapel says what it is)
+        if strip == StockStrip::Faith {
+            pill.spawn((
+                Node { width: Val::Px(46.0), height: Val::Px(5.0), margin: UiRect::vertical(Val::Px(4.0)), border_radius: BorderRadius::all(Val::Px(2.0)), ..default() },
+                super::page::heaven_and_hell(),
+                children![(
+                    ScaleMark,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(50.0),
+                        top: Val::Px(-2.0),
+                        width: Val::Px(3.0),
+                        height: Val::Px(9.0),
+                        margin: UiRect::left(Val::Px(-1.5)),
+                        border_radius: BorderRadius::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BackgroundColor(INK),
+                )],
+            ));
+        } else if let Some(name) = name {
             pill.spawn((
                 Text::new(name),
                 TextFont::from_font_size(11.0),
@@ -744,6 +770,43 @@ pub(super) fn pill(
             ));
         }
     });
+}
+
+/// Where the village is between hell and heaven, on the bar under its faith.
+#[derive(Component)]
+pub(super) struct ScaleMark;
+
+pub(super) fn draw_faith(session: Option<NonSend<Session>>, mut marks: Query<&mut Node, With<ScaleMark>>) {
+    let Some(session) = session else { return };
+    let left = Val::Percent(super::page::along(session.world().faith().scale));
+    for mut node in &mut marks {
+        if node.left != left {
+            node.left = left;
+        }
+    }
+}
+
+/// What the faith is made of, and where the village stands between heaven and hell.
+fn faith_note(world: &game_core::World) -> String {
+    let [chapels, priests, lands, devotion, percent, all] = world.faith_income();
+    let scale = world.faith().scale;
+    let stage = crate::session::faith::STAGE_NAMES[game_core::faith::stage(scale)];
+    let mut lines = vec!["Faith".to_string(), format!("+{all}/day")];
+    for (what, much) in [("Chapels", chapels), ("Priests at home", priests), ("Territories", lands), ("Devotion", devotion)] {
+        if much > 0 {
+            lines.push(format!("-{what} +{much}"));
+        }
+    }
+    if percent != 100 {
+        lines.push(format!("Of this, {percent}% counts."));
+    }
+    lines.push(format!("{stage} ({scale})"));
+    lines.push(super::church_page::stage_words(scale).into());
+    if let Some(ask) = world.faith().ask {
+        let name = RESOURCES.get(usize::from(ask.res)).copied().unwrap_or("Goods").to_lowercase();
+        lines.push(format!("!The Church still asks for {} {name}", ask.left()));
+    }
+    lines.join("\n")
 }
 
 /// How a store is doing, for its place in the bar.
@@ -785,11 +848,13 @@ pub(super) fn update(
     >,
     mut groups: Query<(&Group, &mut Node), Without<Explains>>,
     mut revision: Local<Option<u64>>,
-    mut opened: Local<Option<u64>>,
+    mut opened: Local<Option<(u64, bool)>>,
 ) {
     let Some(session) = session else { return };
     let discovery = session.discovery();
-    if opened.replace(discovery.revision()) != Some(discovery.revision()) || session.world().sick() > 0 {
+    // (faith is not discovered: it begins)
+    let now = (discovery.revision(), session.world().faith().begun);
+    if opened.replace(now) != Some(now) || session.world().sick() > 0 {
         let known_store = |store: usize| store == FOOD || discovery.knows_good(store);
         for (Group(index), mut node) in &mut groups {
             let known = STORES[*index].iter().any(|&store| known_store(store));
@@ -804,6 +869,7 @@ pub(super) fn update(
             let known = match strip {
                 StockStrip::Resource(store) => known_store(*store),
                 StockStrip::Army => discovery.knows_page(super::Pane::Military),
+                StockStrip::Faith => session.world().faith().begun,
                 StockStrip::Sick => discovery.knows(INFIRMARY) || session.world().sick() > 0,
                 _ => true,
             };
@@ -862,6 +928,7 @@ pub(super) fn update(
                 INK,
             ),
             StockStrip::Happiness => (world.happiness().to_string(), INK),
+            StockStrip::Faith => (world.faith().faith.to_string(), INK),
             StockStrip::Sick => (world.sick().to_string(), INK),
             StockStrip::Workforce if world.jobs() > 0 => (format!("{}%", world.efficiency()), INK),
             StockStrip::Workforce => ("–".into(), INK),

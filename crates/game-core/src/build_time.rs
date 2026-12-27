@@ -52,7 +52,7 @@ impl World {
     }
 
     /// Oldest sites receive the village's shared builders first.
-    fn pending_work(&self) -> Vec<usize> {
+    pub(crate) fn pending_work(&self) -> Vec<usize> {
         let mut sites: Vec<_> = self
             .buildings
             .iter()
@@ -129,13 +129,14 @@ impl World {
             return;
         }
         let mut complete = Vec::new();
+        let pace = if self.mason_here() { 2 } else { 1 };   // (a master mason shows them how: happenings.rs)
         for (index, site) in self
             .buildings
             .iter_mut()
             .enumerate()
             .filter(|(_, b)| b.kind == SITE)
         {
-            site.progress = site.progress.saturating_add(site.staff);
+            site.progress = site.progress.saturating_add(site.staff * pace);
             if site.progress >= work_for(DEFS[site.mode as usize].cost) {
                 complete.push(index);
             }
@@ -159,7 +160,7 @@ impl World {
         }
         let mut finished_upgrades = Vec::new();
         self.build_time.upgrades.retain_mut(|upgrade| {
-            upgrade.done = upgrade.done.saturating_add(upgrade.workers);
+            upgrade.done = upgrade.done.saturating_add(upgrade.workers * pace);
             let b = &self.buildings[upgrade.building];
             let finished = upgrade.done >= work_for(&upgrade_cost_for(b.kind, b.tier + 1));
             if finished {

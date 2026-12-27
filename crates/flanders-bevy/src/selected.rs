@@ -223,11 +223,33 @@ pub(super) struct Facts {
     parties: Option<[u32; 4]>,
     /// The cities with a hall at the embassy.
     halls: Vec<String>,
+    /// The tournament, at the stable.
+    tourney: Option<Tournament>,
     /// The barracks' lord: none yet, or (name, `hero_flat`).
     hero: Option<Option<(String, Vec<u32>)>>,
 }
 
 type MaterialCost = Vec<(usize, i32, bool)>;
+
+#[derive(PartialEq, Clone, Debug)]
+enum Tournament {
+    /// It is being held, there.
+    Held(Option<Vec2>),
+    Ready,
+    /// So many days until the next.
+    Rest(u64),
+    Refused(&'static str),
+}
+
+fn tournament(session: &Session, lists: &crate::tourney::Lists, origin: Vec2) -> Tournament {
+    let world = session.world();
+    match session.tourney_blocked() {
+        _ if world.tourney().is_some() => Tournament::Held(lists.middle().map(|at| at - origin)),
+        None => Tournament::Ready,
+        Some(_) if world.tourney_refusal() == -20 => Tournament::Rest(world.tourney_wait()),
+        Some(why) => Tournament::Refused(why),
+    }
+}
 
 /// Why a workplace stands still, and what can be done about it (main.ts
 /// `productionProblemsHtml`).
@@ -578,6 +600,7 @@ fn gather(
             .then(|| world.party_limits().try_into().ok())
             .flatten(),
         halls: if kind == EMBASSY { session.neighbour_names() } else { Vec::new() },
+        tourney: None,
         hero: (kind == BARRACKS).then(|| {
             let hero = world.hero_flat();
             (hero.len() >= 4).then(|| (world.hero_name(), hero))
@@ -616,6 +639,7 @@ pub(super) fn update_details(
     mut group_seen: Local<Option<GroupFacts>>,
     mut place_seen: Local<Option<wild_page::PlaceFacts>>,
     mut pictures: crate::building_pictures::Pictures,
+    (lists, scene): (Res<crate::tourney::Lists>, Res<crate::scene::WorldScene>),
 ) {
     let (Some(session), Some(atlas), Some(details)) = (session, atlas, details) else {
         return;
@@ -734,6 +758,9 @@ pub(super) fn update_details(
             run.len(),
             run.iter().any(|piece| piece.kind != 21 && piece.tier < 2),
         ));
+    }
+    if facts.kind == STABLE && !facts.burning && facts.construction.is_none() {
+        facts.tourney = Some(tournament(&session, &lists, scene.ground().origin()));
     }
     if facts.kind == LIBRARY {
         facts.library = Some(menu.army.library_rows(session.world()));
@@ -1109,6 +1136,9 @@ pub(super) fn update_details(
                 muted(body, "You can ride a horse too: walk through the village and whistle for one.");
             }
             stat_row(body, &facts.travel);
+            if let Some(tourney) = &facts.tourney {
+                tournament_part(body, &fonts, tourney);
+            }
         }
         if let Some([out, most, caravans, room]) = facts.parties {
             embassy(body, &fonts, facts, [out, most, caravans, room]);
@@ -1423,6 +1453,24 @@ fn problem_rows(body: &mut ChildSpawnerCommands, fonts: &UiFonts, facts: &Facts)
                 }
             }
         });
+    }
+}
+
+fn tournament_part(body: &mut ChildSpawnerCommands, fonts: &UiFonts, tourney: &Tournament) {
+    heading(body, fonts, "Tournament");
+    if let Tournament::Held(at) = tourney {
+        button_row(body, |row| act(row, "Watch the tournament", at.map(Action::LookAt), true));
+        muted(body, "Knights are riding against each other today.");
+        return;
+    }
+    button_row(body, |row| {
+        act(row, "Hold a tournament", (*tourney == Tournament::Ready).then_some(Action::Realm(10, 0)), true);
+    });
+    match tourney {
+        Tournament::Rest(..=1) => muted(body, "The next one can be held tomorrow."),
+        Tournament::Rest(days) => muted(body, &format!("The next one can be held in {days} days.")),
+        Tournament::Refused(why) => muted(body, why),
+        _ => muted(body, "A day of jousting for 100 gold and 80 grain. The village is happier, neighbours think better of you, and your name grows."),
     }
 }
 
