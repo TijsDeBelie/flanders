@@ -263,6 +263,32 @@ pub(crate) struct Facts {
     /// It was a fallen lord's, and how its people take it.
     pub won: bool,
     pub revolt: Option<shires::Revolt>,
+    pub faith: Option<Preached>,
+}
+
+/// How far a territory has been brought to the faith.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Preached {
+    pub land: usize,
+    /// 0 nobody has been there, 1 a priest has preached, 2 a shrine, 3 a church.
+    pub level: u8,
+    /// A priest is on his way: how far he is, and the days left.
+    pub going: Option<(f32, u64)>,
+    /// What the next step costs or why it cannot be, and whether it can.
+    pub next: (String, bool),
+}
+
+fn preached(world: &World, j: usize) -> Option<Preached> {
+    let faith = world.faith();
+    // (the village's own land has the chapel itself)
+    if !faith.begun || world.home_shire() == Some(j) {
+        return None;
+    }
+    let going = faith.missions.iter().find(|mission| usize::from(mission.shire) == j).map(|mission| {
+        let part = world.tick().saturating_sub(mission.from) as f32 / (mission.until - mission.from).max(1) as f32;
+        (part.min(1.0), mission.until.saturating_sub(world.tick()).div_ceil(game_core::DAY))
+    });
+    Some(Preached { land: j, level: world.parish(j), going, next: crate::session::faith::mission_words(world, j) })
 }
 
 pub(crate) fn facts(session: &Session, place: &Place) -> Option<Facts> {
@@ -286,6 +312,7 @@ pub(crate) fn facts(session: &Session, place: &Place) -> Option<Facts> {
         built: world.built_in_shire(j),
         won: world.shires_held().iter().any(|held| usize::from(held.shire) == j && held.won),
         revolt: world.revolt(j),
+        faith: preached(world, j),
     })
 }
 
@@ -610,6 +637,19 @@ fn stone(banner: Option<Rgb>) -> Geo {
 }
 
 /// Puts up the markers of the territories that have been seen, each with its holder's banner.
+/// Every building of every village that stands on the map, with how far it reaches.
+pub(crate) fn built(session: &Session) -> Vec<(Vec2, f32)> {
+    let villages = session.rivals().iter().map(|rival| &*rival.world).chain([session.world()]);
+    villages
+        .flat_map(|village| village.buildings_flat().chunks_exact(10).map(|b| (Vec2::new(b[2], b[3]), game_core::footprint_of(b[0] as u8, b[1] as u8))).collect::<Vec<_>>())
+        .collect()
+}
+
+/// A boundary stone that somebody built over is not there any more.
+pub(crate) fn built_over(built: &[(Vec2, f32)], stone: Vec2) -> bool {
+    built.iter().any(|(on, radius)| on.distance(stone) < radius + 1.2)
+}
+
 fn markers(
     mut commands: Commands,
     scene: Res<WorldScene>,
@@ -632,18 +672,14 @@ fn markers(
     shown.2 = now;
     let map = shires::shires(world.map_seed());
     let explored = world.explored_flat();
-    // (none where a building stands)
-    let villages = session.rivals().iter().map(|rival| &*rival.world).chain([world]);
-    let built: Vec<(Vec2, f32)> = villages
-        .flat_map(|village| village.buildings_flat().chunks_exact(10).map(|b| (Vec2::new(b[2], b[3]), game_core::footprint_of(b[0] as u8, b[1] as u8))).collect::<Vec<_>>())
-        .collect();
+    let built = built(&session);
     let wanted: Vec<(usize, Option<Rgb>)> = map
         .list
         .iter()
         .enumerate()
         .filter(|(j, shire)| {
             let at = Vec2::new(shire.x, shire.y);
-            crate::map_art::is_explored(&explored, at) && !borders.land.is_home(*j) && !built.iter().any(|(on, radius)| on.distance(at) < radius + 1.2)
+            crate::map_art::is_explored(&explored, at) && !borders.land.is_home(*j) && !built_over(&built, at)
         })
         .map(|(j, _)| (j, borders.land.holder(j).and_then(|tag| borders.land.colour(tag))))
         .collect();

@@ -28,7 +28,11 @@
       "The bell names who falls ill, who dies and of what, and the chronicle names who joins the army. The list of villagers shows who is ill.",
       "A blood and gore mode, off unless you want it (Settings, Blood and gore): wounds, bodies that rot with flies and crows until only bones are left, and sick people who look it. It changes only what you see.",
       "Dogs and cats live with some of the houses and farms. A dog walks along with whoever comes by, you too.",
-      "The village page shows how your village grew, day by day: people, soldiers, food, gold and deaths."
+      "The village page shows how your village grew, day by day: people, soldiers, food, gold and deaths.",
+      "The Holy Isle: a cathedral city on a rock in the sea, on the other side of the land from the royal city. Fly there from the Church's page.",
+      "Ships sail the open sea, along the coasts and round the Holy Isle: cogs, herring busses, caravels, galleys from Venice and great carracks with three masts.",
+      "Faith: chapels, priests and the territories where your priests have preached bring it in. It pays for rich harvests, healing and protection, or for lightning, fire from heaven and a plague on another village, also between players.",
+      "The Church asks for goods every few days, and a scale between heaven and hell shows how you rule. The blessed see miracles, the damned are struck by lightning."
     ],
     "changed": [
       "Messages wait behind a bell instead of covering the picture. The goods at the top stand in groups, tell their names when you point at them, and turn red when one runs out.",

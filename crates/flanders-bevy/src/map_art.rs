@@ -13,6 +13,7 @@ pub(crate) type Rgb = [u8; 3];
 pub(crate) const HOME: Rgb = [95, 143, 224];
 pub(crate) const RIVAL: Rgb = [224, 95, 95];
 pub(crate) const CROWN: Rgb = [232, 195, 74];
+pub(crate) const CHURCH: Rgb = [236, 230, 246];
 const RAIDERS: Rgb = [255, 45, 26];
 const DARK: Rgb = [14, 11, 8];
 const PALE: Rgb = [255, 233, 168];
@@ -227,13 +228,23 @@ pub(crate) fn join_rivers(heights: &mut [f32], width: usize) {
 pub(crate) fn dim_unseen(data: &mut [u8], width: usize, corner: Vec2, scale: f32, explored: &[u8]) {
     let edge = Vec2::splat(FOG_NY as f32 * FOG_CELL * 0.5);
     let cell = |at: f32| (at / FOG_CELL).floor() as i32;
+    let isle = Vec2::from(game_core::HOLY_ISLE);
     for (row, line) in data.chunks_exact_mut(width * 4).enumerate() {
         let y = cell(corner.y + (row as f32 + 0.5) / scale + edge.y);
         for (column, rgba) in line.chunks_exact_mut(4).enumerate() {
             let x = cell(corner.x + (column as f32 + 0.5) / scale + edge.x);
-            if !explored_at(explored, x, y) {
+            // (west of the old map only the isle is known, and the sea round it: the light fades there)
+            let dim = if x < 0 {
+                let at = corner + Vec2::new(column as f32 + 0.5, row as f32 + 0.5) / scale;
+                (158.0 * ((at.distance(isle) - 230.0) / 230.0).clamp(0.0, 1.0)) as u16
+            } else if explored_at(explored, x, y) {
+                0
+            } else {
+                158
+            };
+            if dim > 0 {
                 for (channel, fog) in rgba[..3].iter_mut().zip([8u16, 10, 14]) {
-                    *channel = ((u16::from(*channel) * 97 + fog * 158) / 255) as u8;
+                    *channel = ((u16::from(*channel) * (255 - dim) + fog * dim) / 255) as u8;
                 }
             }
         }
@@ -247,7 +258,8 @@ pub(crate) fn is_explored(explored: &[u8], at: Vec2) -> bool {
 }
 
 fn explored_at(explored: &[u8], x: i32, y: i32) -> bool {
-    (0..FOG_NX as i32).contains(&x)
+    // (everybody knows the Holy Isle: its spire is seen from all the coast)
+    x < 0 && (0..FOG_NY as i32).contains(&y) || (0..FOG_NX as i32).contains(&x)
         && (0..FOG_NY as i32).contains(&y)
         && explored[y as usize * FOG_NX as usize + x as usize] != 0
 }
@@ -282,12 +294,13 @@ pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, land: &Land, de
         .rivals()
         .iter()
         .map(|rival| (&*rival.world, colour(rival.tag, RIVAL)))
-        .chain(session.royal_city().map(|city| (city, CROWN)));
+        .chain(session.royal_city().map(|city| (city, CROWN)))
+        .chain(session.holy_city().map(|city| (city, CHURCH)));
     for (village, colour) in others.chain([(world, colour(session.my_tag(), HOME))]) {
         let at = origin(village);
         canvas.village(village, colour, &seen);
         // (how far the others' land reaches is tinted: territories.rs)
-        if at.x > FOG_NY as f32 * FOG_CELL * 0.5 {
+        if at.x.abs() > FOG_NY as f32 * FOG_CELL * 0.5 {
             canvas.ring(at, village.build_radius() as f32, colour);
         }
         if large {
@@ -317,6 +330,23 @@ pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, land: &Land, de
         let at = foes.clamp(canvas.corner + rim, canvas.corner + reach - rim);
         canvas.diamond(at, 3.8 * size, RAIDERS);
     }
+}
+
+/// Where the camera is while it looks at a place outside the map: an arrow at the rim, on that side.
+pub(crate) fn draw_away(canvas: &mut Canvas, at: Vec2) {
+    let (size, at) = (canvas.size(), canvas.pixel(at));
+    if at.cmpge(Vec2::ZERO).all() && at.cmple(size).all() {
+        return;
+    }
+    let tip = at.clamp(Vec2::splat(16.0), size - 16.0);
+    let way = (at - tip).normalize_or(Vec2::X);
+    let arrow = |p: Vec2| {
+        let (along, aside) = (p.dot(way), p.perp_dot(way).abs());
+        // (its point is ahead, and its back is hollow)
+        (along * 0.5 + aside * 0.87 - 6.0).max(-along - 6.0 + aside * 0.45)
+    };
+    canvas.fill(tip, 16.0, DARK, 0.85, |p| arrow(p) - 2.2);
+    canvas.fill(tip, 14.0, [255, 255, 255], 1.0, arrow);
 }
 
 /// What the camera sees, as its outline on the land.

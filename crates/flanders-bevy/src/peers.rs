@@ -85,6 +85,10 @@ pub(crate) enum Deed {
     Withstood { shire: u16, need: u32 },
     /// You have brought our village down: these territories are yours.
     Beaten { shires: Vec<u16>, at: u64 },
+    /// We call down wrath from heaven on your village (a power of game-core's faith.rs).
+    Wrath { power: u8 },
+    /// How yours went here: 0 it struck, 1 holy protection turned it away, below 0 heaven spared us.
+    Struck { power: u8, how: i32 },
 }
 
 /// The deeds between us and one other player, in order and each of them once.

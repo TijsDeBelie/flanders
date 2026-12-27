@@ -24,6 +24,7 @@ mod camp_art;
 mod camp_layout;
 mod campaign;
 mod castle_editor;
+mod cathedral;
 mod character_art;
 mod chat;
 mod close_camera;
@@ -43,6 +44,7 @@ mod door_motion;
 mod dutch;
 mod effects;
 mod ending;
+mod faith_signs;
 mod field;
 mod field_art;
 mod field_pointer;
@@ -91,6 +93,7 @@ mod pbr_textures;
 mod peer;
 mod peers;
 mod paint_map;
+mod parishes;
 mod pen;
 mod perf;
 mod photo;
@@ -1051,7 +1054,7 @@ fn run() -> Result<(), String> {
     // The game itself: with a title screen all of it waits for a village.
     app.add_plugins(simclock::SimClockPlugin)
         .add_plugins((render_scale::RenderScalePlugin, refused_picture::RefusedPicturePlugin))
-        .add_plugins(landmarks::LandmarkPlugin)
+        .add_plugins((landmarks::LandmarkPlugin, cathedral::CathedralPlugin))
         .add_plugins((
             ultra_render::UltraRenderPlugin,
             picture_format::PictureFormatPlugin,
@@ -1133,7 +1136,7 @@ fn run() -> Result<(), String> {
                 (foe_arrow::FoeArrowPlugin, wall_hover::WallHoverPlugin),
                 (remains::RemainsPlugin, gore::GorePlugin, tunnels::TunnelsPlugin, wear::WearPlugin),
                 field_pointer::FieldPointerPlugin,
-                (wild::WildPlugin, territories::TerritoriesPlugin),
+                (wild::WildPlugin, territories::TerritoriesPlugin, parishes::ParishPlugin, faith_signs::FaithSignsPlugin),
                 battle_view::BattleViewPlugin,
                 (terms::TermsPlugin, tooltip::TooltipPlugin),
             ),

@@ -118,7 +118,7 @@ pub(crate) struct LandChanges {
     pub pads: Vec<[f32; 3]>,
     pub centres: Vec<Vec2>,
     cells: Vec<(IVec2, Arc<Fine>)>,
-    pub horizon: Option<Box<Ground>>,
+    pub horizons: Vec<Box<Ground>>,
 }
 
 impl LandChanges {
@@ -515,6 +515,7 @@ impl Ground {
             others: Vec::new(),
             other_pads: Vec::new(),
             east: self.east,
+            west: self.west,
         }
     }
 
@@ -603,11 +604,11 @@ impl Ground {
     /// Keeps the camera's focus over ground that is drawn.
     pub(crate) fn keep_in_view(&self, centre: Vec3) -> Vec3 {
         let mut kept = centre;
-        let east = self.east.unwrap_or(REACH);
-        kept.x = kept.x.clamp(-REACH, east.max(REACH));
+        let (west, east) = (self.west.unwrap_or(-REACH), self.east.unwrap_or(REACH));
+        kept.x = kept.x.clamp(west.min(-REACH), east.max(REACH));
         kept.z = kept.z.clamp(-REACH, REACH);
-        if kept.x > REACH {
-            // the March is as wide as the old land
+        if kept.x.abs() > REACH {
+            // the March is as wide as the old land, and so is the sea round the Holy Isle
             kept.z = kept.z.clamp(-MARCH - self.origin.y, MARCH - self.origin.y);
         }
         kept
@@ -616,7 +617,7 @@ impl Ground {
 
 /// Half the depth of the land from north to south.
 const MARCH: f32 = 1150.0;
-/// How far past the royal city the view may go.
+/// How far past the royal city and the Holy Isle the view may go.
 pub(super) const PAST_CITY: f32 = 640.0;
 
 /// The cells the coarse ground round the player covers: from, and up to but without.

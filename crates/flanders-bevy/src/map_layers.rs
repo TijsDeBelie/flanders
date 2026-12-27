@@ -575,6 +575,10 @@ fn travel(
                 Some(city) => visit_city(city, &scene, &mut orbit),
                 None => return,
             },
+            Destination::Church => match session.holy_city() {
+                Some(city) => visit_city(city, &scene, &mut orbit),
+                None => return,
+            },
             Destination::Territory(shire) => {
                 session.choose_territory(shire);
                 if let Some(at) = session.selected_place().map(|place| place.at) {

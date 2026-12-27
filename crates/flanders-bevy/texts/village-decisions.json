@@ -173,6 +173,57 @@
         "Hold a tournament (100 coins, 80 grain; it lasts a day)",
         "Not this year"
       ]
+    },
+    {
+      "title": "Pilgrims",
+      "story": "Forty pilgrims on their way to the Holy Isle ask for a roof and a meal.",
+      "options": [
+        "Feed them (50 grain; more faith)",
+        "Let them pay toll (+25 coins; the Church hears of it)",
+        "There is no room"
+      ]
+    },
+    {
+      "title": "A heretic",
+      "story": "A stranger on the square says that nobody needs priests. More people listen every day.",
+      "options": [
+        "Hand him over to the Church (more faith; people are shocked)",
+        "Let your priest debate with him (20 coins)",
+        "Let him speak (people like it; the Church does not)"
+      ]
+    },
+    {
+      "title": "The weeping statue",
+      "story": "The statue of Our Lady in the chapel weeps, says the sexton. People already kneel in the street.",
+      "options": [
+        "Proclaim a miracle (much faith, or shame if it is not true)",
+        "Have the bishop look at it first"
+      ]
+    },
+    {
+      "title": "A procession",
+      "story": "The priest wants to carry the relics round the fields, with banners, singing and a meal for all.",
+      "options": [
+        "Hold it (30 coins, 40 grain; faith and spirits rise)",
+        "Not this year"
+      ]
+    },
+    {
+      "title": "Beggars at the gate",
+      "story": "The harvest failed in the next valley. Hungry people stand at your gate.",
+      "options": [
+        "Give plenty (60 grain; a step nearer to heaven)",
+        "Give a little (20 grain)",
+        "Send them away (a step nearer to hell)"
+      ]
+    },
+    {
+      "title": "The pardoner",
+      "story": "A man with a sealed letter sells forgiveness for every sin, also for yours.",
+      "options": [
+        "Buy it (60 coins; a big step nearer to heaven)",
+        "Throw him out (the bishop gets a share, and will hear of it)"
+      ]
     }
   ],
   "foci": [

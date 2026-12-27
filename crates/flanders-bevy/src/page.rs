@@ -44,6 +44,10 @@ pub(super) enum Block {
     /// A name and what there is to say about it.
     Point(String, String),
     Buttons(Vec<(String, Option<Action>, Look)>),
+    /// How far something is, with a word at either end of the line above.
+    Progress { part: f32, left: String, right: String },
+    /// The scale from hell (-100) to heaven (100), and what its place on it is called.
+    Scale(i32, &'static str),
     Card(&'static str, Vec<Block>),
 }
 
@@ -82,6 +86,8 @@ pub(super) fn words(blocks: &[Block]) -> String {
             }
             Block::Point(name, what) => lines.push(format!("{name}: {what}")),
             Block::Buttons(buttons) => lines.extend(buttons.iter().map(|(label, ..)| format!("[{label}]"))),
+            Block::Progress { left, right, .. } => lines.push(format!("{left} / {right}")),
+            Block::Scale(at, name) => lines.push(format!("{name} {at}")),
             Block::Card(title, inside) => {
                 lines.push(format!("# {title}"));
                 lines.push(words(inside));
@@ -151,6 +157,8 @@ pub(super) fn draw(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, blocks: &
                     }
                 });
             }
+            Block::Progress { part, left, right } => progress(parent, *part, left, right),
+            Block::Scale(at, name) => scale(parent, fonts, *at, name),
             Block::Card(title, inside) => card(parent, fonts, title, |card| draw(card, fonts, inside)),
         }
     }
@@ -389,6 +397,73 @@ pub(super) fn draw_switches(mut switches: Query<(&Switch, &mut Node, &mut Backgr
         node.justify_content = if switch.0 { JustifyContent::End } else { JustifyContent::Start };
         ground.0 = if switch.0 { GOLD } else { super::PAPER_2 };
     }
+}
+
+/// A bar that fills from the left, under what it is about and how long it still takes.
+fn progress(parent: &mut ChildSpawnerCommands, part: f32, left: &str, right: &str) {
+    parent.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), flex_shrink: 0.0, ..default() }).with_children(|column| {
+        column.spawn(Node { justify_content: JustifyContent::SpaceBetween, column_gap: Val::Px(8.0), ..default() }).with_children(|line| {
+            line.spawn(said(left, TextFont::from_font_size(15.0), PAPER_INK));
+            line.spawn(said(right, TextFont::from_font_size(13.5), INK_SOFT));
+        });
+        column.spawn((
+            Node { height: Val::Px(9.0), border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::all(Val::Px(3.0)), overflow: Overflow::clip(), ..default() },
+            BackgroundColor(super::PAPER_2),
+            BorderColor::all(EDGE),
+            children![(Node { width: Val::Percent(part.clamp(0.0, 1.0) * 100.0), ..default() }, BackgroundColor(GOLD))],
+        ));
+    });
+}
+
+/// From the fires of hell over plain parchment to the light of heaven.
+pub(super) fn heaven_and_hell() -> bevy::ui::BackgroundGradient {
+    let stops = [(0.0, [104, 20, 18]), (22.0, [178, 72, 44]), (40.0, [226, 208, 166]), (60.0, [226, 214, 176]), (80.0, [158, 192, 214]), (100.0, [246, 226, 150])];
+    let stops = stops.map(|(at, [r, g, b])| bevy::ui::ColorStop::percent(Color::srgb_u8(r, g, b), at));
+    bevy::ui::BackgroundGradient(vec![bevy::ui::LinearGradient::to_right(stops.to_vec()).into()])
+}
+
+/// How far along the bar a place on the scale is, in percent.
+pub(super) fn along(scale: i32) -> f32 {
+    (scale.clamp(-100, 100) + 100) as f32 / 2.0
+}
+
+fn scale(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, at: i32, name: &str) {
+    parent
+        .spawn((
+            Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), flex_shrink: 0.0, ..default() },
+            Interaction::None,
+            crate::tooltip::Tip::new("Heaven and hell\nGood deeds bring you nearer to heaven: alms, low taxes, large rations, what the Church asks for. Wrath, high taxes, long hours and broken promises bring you nearer to hell."),
+        ))
+        .with_children(|column| {
+            column.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::End, ..default() }).with_children(|line| {
+                line.spawn((Text::new("Hell"), TextFont::from_font_size(13.5), TextColor(BAD_INK)));
+                line.spawn((Text::new(name), TextFont::from_font_size(17.0).with_font(fonts.display.clone()), TextColor(PAPER_INK)));
+                line.spawn((Text::new("Heaven"), TextFont::from_font_size(13.5), TextColor(Color::srgb_u8(58, 96, 128))));
+            });
+            column
+                .spawn((
+                    Node { height: Val::Px(16.0), border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::all(Val::Px(4.0)), ..default() },
+                    heaven_and_hell(),
+                    BorderColor::all(PAPER_INK),
+                ))
+                .with_children(|bar| {
+                    bar.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Percent(along(at)),
+                            top: Val::Px(-4.0),
+                            width: Val::Px(8.0),
+                            height: Val::Px(22.0),
+                            margin: UiRect::left(Val::Px(-4.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(3.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb_u8(249, 241, 219)),
+                        BorderColor::all(PAPER_INK),
+                    ));
+                });
+        });
 }
 
 /// A thin line between the rows of a card.

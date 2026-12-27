@@ -195,6 +195,8 @@ struct Shape {
     between: Vec<String>,
     dutch: Vec<Part>,
     letters: usize,
+    /// Somebody's trade ("{} the baker"): it belongs to one name, not to a row of them.
+    of_one: bool,
 }
 
 enum Part {
@@ -235,7 +237,8 @@ impl Book {
                 parts.push(Part::Words(words));
             }
             let letters = between.iter().flat_map(|text| text.chars()).filter(|c| c.is_alphabetic()).count();
-            book.shapes.push(Shape { between, dutch: parts, letters });
+            let of_one = between.len() == 2 && between[0].is_empty() && between[1].starts_with(" the ");
+            book.shapes.push(Shape { between, dutch: parts, letters, of_one });
         }
         book.shapes.sort_by_key(|shape| std::cmp::Reverse(shape.letters));
         book
@@ -275,6 +278,18 @@ impl Book {
             let mut half = None;
             for shape in &self.shapes {
                 let Some(filled) = shape.fits(text).or_else(|| shape.fits(core)) else { continue };
+                // (a row of names is taken apart first: the trade behind it belongs to the last of them)
+                if shape.of_one && let Some((mark, dutch)) = [(", ", ", "), (" and ", " en ")].into_iter().find(|(mark, _)| filled[0].contains(mark)) {
+                    let (one, others) = core.split_once(mark).unwrap_or((core, ""));
+                    let ((one, known), (others, all)) = (self.part(one, depth + 1, looked_up), self.part(others, depth + 1, looked_up));
+                    if known && all {
+                        return (around(format!("{one}{dutch}{others}")), true);
+                    }
+                    continue;
+                }
+                if shape.letters == 0 && core.contains(", ") && !shape.between.iter().any(|text| text.contains(',')) {
+                    continue;
+                }
                 let whole = shape.between.iter().map(String::len).sum::<usize>() + filled.iter().map(|f| f.len()).sum::<usize>() == text.len();
                 let mut all = true;
                 let filled: Vec<(String, bool)> = filled
@@ -409,14 +424,23 @@ impl Shape {
 
     /// With what fills it in Dutch, and whether that was empty in English.
     fn fill(&self, filled: &[(String, bool)]) -> String {
-        self.dutch
-            .iter()
-            .map(|part| match part {
-                Part::Words(words) => words.as_str(),
-                Part::Filled(at) => filled.get(*at).map_or("", |(text, _)| text),
-                Part::Ending(at, one, more) => if filled.get(*at).is_none_or(|(_, empty)| *empty) { one } else { more },
-            })
-            .collect()
+        let mut made = String::new();
+        for part in &self.dutch {
+            match part {
+                Part::Words(words) => made += words,
+                Part::Filled(at) => {
+                    let text = filled.get(*at).map_or("", |(text, _)| text);
+                    let mut letters = text.chars();
+                    // (what stands behind a stop begins a sentence)
+                    match letters.next() {
+                        Some(first) if [". ", "! ", "? "].iter().any(|stop| made.ends_with(stop)) => made.extend(first.to_uppercase().chain(letters)),
+                        _ => made += text,
+                    }
+                }
+                Part::Ending(at, one, more) => made += if filled.get(*at).is_none_or(|(_, empty)| *empty) { one } else { more },
+            }
+        }
+        made
     }
 }
 
@@ -513,6 +537,7 @@ mod tests {
                 "De pest breekt uit! Jan Peeters en stalknecht Griet Maes zijn ziek geworden.",
             ),
             ("Famine! Jan Peeters the miller has starved to death.", "Hongersnood! Molenaar Jan Peeters is van de honger gestorven."),
+            ("Jan Peeters the miller, Griet Maes and 2 others have fallen ill.", "Molenaar Jan Peeters, Griet Maes en 2 anderen zijn ziek geworden."),
             ("RealCBro the builder and 1 other have joined the army.", "Bouwer RealCBro en 1 ander zijn bij het leger gegaan."),
             ("No firewood! A villager has frozen to death.", "Geen brandhout! Een dorpeling is doodgevroren."),
             ("Bakery · ill", "Bakkerij · ziek"),

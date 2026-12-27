@@ -51,8 +51,11 @@ const FORMS: &[(&str, &[&str])] = &[
     ("Manor court", &["manor court"]),
     ("Manumission", &["manumission"]),
     ("Merchet", &["merchet"]),
+    ("Missionary", &["missionary", "missionaries"]),
+    ("Pardoner", &["pardoner"]),
     ("Penance", &["penance"]),
     ("Reeve", &["reeve"]),
+    ("Relic", &["relic", "relics"]),
     ("Renown", &["renown"]),
     ("Royal progress", &["royal progress"]),
     ("Scutage", &["scutage"]),
@@ -314,7 +317,7 @@ mod tests {
     #[test]
     fn every_form_belongs_to_an_entry_and_the_rest_is_left_out_on_purpose() {
         // (words that everybody knows, or that also mean something else)
-        const PLAIN: [&str; 6] = ["Aid", "Bishop", "Crown", "Opinion", "Relief", "Royal March"];
+        const PLAIN: [&str; 8] = ["Aid", "Bishop", "Crown", "Faith", "Heaven and hell", "Opinion", "Relief", "Royal March"];
         for (term, _) in FORMS {
             assert!(ENTRIES.iter().any(|entry| entry.term == *term), "{term} is not in the dictionary");
         }

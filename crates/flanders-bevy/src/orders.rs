@@ -169,6 +169,12 @@ enum Order {
         kind: u8,
         idx: u32,
     },
+    /// The Church (game-core's `faith_act`): `idx` is the territory or the power, `x` whoever is struck or strikes.
+    Church {
+        kind: u8,
+        idx: Option<i32>,
+        x: Option<i32>,
+    },
     Realm {
         kind: Option<u8>,
         idx: Option<i32>,
@@ -545,6 +551,9 @@ impl Order {
             }
             Self::Bishop { kind } => {
                 world.bishop_act(kind);
+            }
+            Self::Church { kind, idx, x } => {
+                world.faith_act(kind, idx.unwrap_or_default(), x.unwrap_or_default());
             }
             Self::Fief { kind, idx } => {
                 world.fief_act(kind, idx);
@@ -1040,6 +1049,7 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
             _ => false,
         },
         Order::Bishop { kind } => *kind <= 6,
+        Order::Church { kind, idx, .. } => (1..=6).contains(kind) && idx.is_none_or(|idx| (0..10_000).contains(&idx)),
         Order::Fief { idx, kind } => index(*idx) && (1..=3).contains(kind),
         Order::Choose { kind } => matches!(kind, Some(0..=4)),
         Order::Battleorder {
