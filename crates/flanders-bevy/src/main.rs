@@ -34,6 +34,7 @@ mod companies;
 mod confirm;
 mod construction;
 mod costs;
+mod card_memory;
 mod covered;
 mod crops;
 mod deposits;
@@ -210,6 +211,8 @@ struct Options {
     advance: u32,
     benchmark_frames: Option<usize>,
     costs: bool,
+    /// Tell what the graphics card's memory is used for.
+    memory: bool,
     profile_gpu: bool,
     /// The size of the window in logical pixels.
     window: Option<(u32, u32)>,
@@ -229,6 +232,8 @@ struct Options {
     tourney: bool,
     /// Started again after the graphics card gave up.
     came_back: bool,
+    /// The game was started again with plainer graphics, as the graphics card had no memory left.
+    less_memory: bool,
     /// Stages a plague and unburied dead in the blood and gore mode, for pictures.
     gore: bool,
     skip_start_screen: bool,
@@ -317,6 +322,7 @@ impl Options {
                 }
                 "--tourney" => options.tourney = true,
                 "--came-back" => options.came_back = true,
+                "--less-memory" => options.less_memory = true,
                 "--gore" => options.gore = true,
                 "--skip-start-screen" => options.skip_start_screen = true,
                 "--trace-replay" => options.trace_replay = true,
@@ -430,6 +436,7 @@ impl Options {
                     );
                 }
                 "--costs" => options.costs = true,
+                "--memory" => options.memory = true,
                 "--warmup" => {
                     let frames = args.next().ok_or("--warmup needs a frame count")?;
                     options.benchmark_warmup = Some(
@@ -855,7 +862,9 @@ fn load_view(options: &mut Options, assets: &Path, start: Instant) -> Result<Opt
         if options.play {
             session.save_on_close();
         }
-        if options.came_back {
+        if options.less_memory {
+            session.tell(refused_picture::PLAINER_WORDS.into(), news::Tone::Info);
+        } else if options.came_back {
             session.tell("The graphics card had stopped for a moment. Your village goes on from its last save.".into(), news::Tone::Info);
         }
         if !options.no_rivals && options.record_orders.is_none() {
@@ -915,7 +924,7 @@ fn run() -> Result<(), String> {
              flanders-bevy --watch-replay PATH\n\
              flanders-bevy --test-hall\n\
              flanders-bevy --convert-browser-replay PATH [--backup-key KEY]\n\
-             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --profile-gpu, --costs, --window WIDTH HEIGHT, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --pointer X Y, --stroke SHAPE X Y, --skip-start-screen, --title-script STEPS, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|upgrades|group|place|crown|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
+             Options: --layout JSON, --reference ASSET.glb, --write-snapshot PATH, --advance TICKS, --orders PATH, --record-orders PATH, --benchmark FRAMES, --profile-gpu, --costs, --memory, --window WIDTH HEIGHT, --warmup FRAMES, --capture PNG, --software, --full-building-detail, --placeholder-art, --update-assets, --walk, --graphics low|medium|high|ultra, --no-camera-smoothing, --zoom DISTANCE, --yaw DEGREES, --pitch DEGREES, --no-rivals, --mute, --ghost KIND, --pointer X Y, --stroke SHAPE X Y, --skip-start-screen, --title-script STEPS, --panel build|realm|army|neighbours|village|stock|settings|winter|workers|map|reach|deposits|flow|reserves|demolish|search|market|ruin|people|figures|showcase|fire|animals|road|photo|villagers|battle|flag|menu|together|upgrades|group|place|crown|courtyard|shaded-lane|ruined-arch|ruin-basin|select:KIND, --room, --join INVITE, --inspect, --trace-replay, --live, --save PATH\n\
              Fixed benchmark shots: --still [--focus-offset X Z] [--run]\n\
              flanders-bevy --edit-castle PATH\n\
              Peer replay: --create-peer-key KEY_FILE, --peer-key KEY_FILE\n\
@@ -972,11 +981,15 @@ fn run() -> Result<(), String> {
     if let Some(script) = options.title_script.take() {
         app.insert_resource(script);
     }
+    let chosen = options.quality.or_else(graphics::load);
+    if chosen.is_none() {
+        app.insert_resource(card_memory::NotChosen);
+    }
     app.insert_resource(scene::Graphics {
             software: options.software,
             full_building_detail: options.full_building_detail,
         })
-        .insert_resource(options.quality.unwrap_or_else(graphics::load))
+        .insert_resource(chosen.unwrap_or_default())
         .insert_resource(camera::CameraSmoothing(!options.no_camera_smoothing))
         .insert_resource(camera::StartZoom {
             distance: options.zoom,
@@ -1031,7 +1044,7 @@ fn run() -> Result<(), String> {
                 // The sound device is opened beside the start of the game, not before it (sound_device.rs).
                 .disable::<bevy::audio::AudioPlugin>(),
         )
-        .add_plugins((window_size::WindowSizePlugin, sound_device::SoundDevicePlugin))
+        .add_plugins((window_size::WindowSizePlugin, sound_device::SoundDevicePlugin, card_memory::CardMemoryPlugin { report: options.memory }))
         .add_systems(Update, window_brand::apply_icon)
         .add_plugins(renderer_options::RendererOptionsPlugin {
             force_preset: options.quality.is_some(),
@@ -1158,6 +1171,9 @@ fn run() -> Result<(), String> {
         if let Some(village) = refused_picture::left_off() {
             // (saved as the app closed)
             return save_library::spawn_again(&village);
+        }
+        if refused_picture::plainer() {
+            return save_library::spawn_title(None);
         }
         return Err(dutch::say(words).into_owned());
     }

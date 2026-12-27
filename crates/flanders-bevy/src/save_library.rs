@@ -337,7 +337,8 @@ pub(crate) fn spawn_campaign(path: &Path) -> Result<(), String> {
 
 /// The same, after the graphics card gave up in that village.
 pub(crate) fn spawn_again(path: &Path) -> Result<(), String> {
-    spawn(path, &["--came-back"])
+    let plainer = crate::refused_picture::plainer();
+    spawn(path, if plainer { &["--came-back", "--less-memory"] } else { &["--came-back"] })
 }
 
 fn spawn(path: &Path, more: &[&str]) -> Result<(), String> {

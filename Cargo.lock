@@ -3288,6 +3288,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 name = "flanders-bevy"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "avian3d",
  "base64 0.23.1",
  "bevy",
@@ -3312,6 +3313,7 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "uuid",
+ "wgpu",
  "wgpu-types",
  "winit",
 ]
@@ -8103,12 +8105,16 @@ dependencies = [
  "cfg_aliases",
  "document-features",
  "hashbrown 0.17.2",
+ "js-sys",
  "log",
  "portable-atomic",
  "profiling",
  "raw-window-handle",
  "smallvec",
  "static_assertions",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "wgpu-core",
  "wgpu-hal",
  "wgpu-types",

@@ -2990,6 +2990,7 @@ The garrison eats from your stores like every soldier; if the food runs out, one
 The garrison leaves the mineshaft and marches home to the barracks.	De bezetting verlaat de mijnschacht en trekt terug naar de kazerne.
 The gate held against the raid.	De poort hield stand.
 The gate is open	De poort is open
+The graphics card had no memory left. The graphics are plainer now, and your village goes on from its last save.	De grafische kaart had geen geheugen meer over. De beelden zijn nu eenvoudiger, en je dorp gaat verder vanaf de laatste keer dat het bewaard is.
 The graphics card had stopped for a moment. Your village goes on from its last save.	De grafische kaart was even gestopt. Je dorp gaat verder vanaf de laatste keer dat het bewaard is.
 The ground cannot be levelled now.	De grond kan nu niet vlakgemaakt worden.
 The ground is levelled.	De grond is vlakgemaakt.
@@ -3272,6 +3273,7 @@ This clears every building except the town hall and lines up every kind of build
 This clears every building except the town hall and replaces the village with a concentric castle and its surrounding settlement.	Dit haalt alle gebouwen weg behalve de dorpshal en vervangt het dorp door een kasteel met muurringen en de nederzetting eromheen.
 This decision is no longer available	Deze beslissing kan niet meer genomen worden
 This field is resting to restore its soil. Choose Always sow to resume immediately.	Deze akker rust om de grond te herstellen. Kies Altijd zaaien om meteen te hervatten.
+This graphics card has too little memory for Flanders, even with the plainest graphics. Your village is saved.	Deze grafische kaart heeft te weinig geheugen voor Flanders, zelfs met de eenvoudigste beelden. Je dorp is opgeslagen.
 This house needs more village services	Dit huis heeft meer voorzieningen in het dorp nodig
 This option is unavailable	Deze keuze is niet beschikbaar
 This place has already been used	Deze plek is al gebruikt
