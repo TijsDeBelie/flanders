@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 FONTS = HERE / "../fonts"
 OUT = HERE / "../src/title"
 rng = np.random.default_rng(1302)
+NAME = "Belfry"
 
 
 def blur(a, r):
@@ -165,8 +166,8 @@ def title():
 
     # The letter itself.
     big = ImageFont.truetype(str(FONTS / "im-fell-english-sc-regular.ttf"), int(322 * S))
-    left, top, right, bottom = big.getbbox("F")
-    letter = layer(lambda d: d.text((x0 + side * 0.515 - (left + right) / 2, y0 + side * 0.505 - (top + bottom) / 2), "F", font=big, fill=255))
+    left, top, right, bottom = big.getbbox(NAME[0])
+    letter = layer(lambda d: d.text((x0 + side * 0.515 - (left + right) / 2, y0 + side * 0.505 - (top + bottom) / 2), NAME[0], font=big, fill=255))
     over(canvas, np.array([0.05, 0.022, 0.008]), (blur(letter, 3.0 * S) * 2.6).clip(0, 1) * box(18 * S))
     over(canvas, gilt(letter, 6 * S, dark, (0.97, 0.76, 0.35), shine), letter)
 
@@ -176,7 +177,7 @@ def title():
     d = ImageDraw.Draw(word)
     x = x1 + 16 * S
     base = y1 - 42 * S
-    for ch in "landers":
+    for ch in NAME[1:]:
         d.text((x, base), ch, font=font, fill=255, anchor="ls")
         x += font.getlength(ch) + 3 * S
     word = np.asarray(word, float) / 255

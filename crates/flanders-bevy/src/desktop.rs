@@ -21,11 +21,11 @@ pub fn new_log() -> Result<(PathBuf, fs::File), String> {
         .join("Flanders")
         .join("Logs");
     fs::create_dir_all(&logs)
-        .map_err(|error| format!("Could not create the Flanders log folder.\n\n{error}"))?;
+        .map_err(|error| format!("Could not create the Belfry log folder.\n\n{error}"))?;
     prune(&logs);
     let path = logs.join(format!("flanders-{}.log", std::process::id()));
     let log = fs::File::create(&path)
-        .map_err(|error| format!("Could not open the Flanders log.\n\n{error}"))?;
+        .map_err(|error| format!("Could not open the Belfry log.\n\n{error}"))?;
     Ok((path, log))
 }
 
@@ -46,7 +46,7 @@ fn prune(logs: &Path) {
 
 pub fn show_error(message: &str) {
     let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
-    let title: Vec<u16> = "Flanders".encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "Belfry".encode_utf16().chain([0]).collect();
     #[link(name = "user32")]
     unsafe extern "system" {
         fn MessageBoxW(window: Handle, text: *const u16, caption: *const u16, style: u32) -> i32;

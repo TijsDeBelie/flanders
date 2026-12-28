@@ -42,21 +42,26 @@ try {
   checkModelLibrary(await readFile(models));
   const directory = await mkdtemp(join(dirname(output), '.flanders-package-'));
   try {
+    // (the folder that every version of the updater looks for)
     const payload = join(directory, 'Flanders');
     await mkdir(join(payload, 'assets'), { recursive: true });
     await mkdir(join(payload, 'licenses'));
     await Promise.all([
       stageFile(binary, join(payload, name)),
       stageFile(models, join(payload, 'assets', 'flanders-models.glb')),
-      writeFile(join(payload, 'Start Flanders.txt'), [
-        'Extract the whole Flanders folder before starting the game.',
-        `Run ${launcher ? 'Flanders.exe' : name} to open your local village.`,
+      writeFile(join(payload, 'Start Belfry.txt'), [
+        'Extract the whole folder before starting the game.',
+        `Run ${launcher ? 'Belfry.exe' : name} to open your local village.`,
         'The assets folder must stay beside the executable.',
         'Press F1 in the game to open the glossary.',
         '',
       ].join('\n')),
     ]);
-    if (launcher) await stageFile(launcher, join(payload, 'Flanders.exe'));
+    if (launcher) {
+      await stageFile(launcher, join(payload, 'Belfry.exe'));
+      // Its name before the game was called Belfry: the shortcuts of an older copy open that one.
+      await stageFile(launcher, join(payload, 'Flanders.exe'));
+    }
     const nativeKit = join(dirname(resolve(models)), 'flanders-buildings.glb');
     if (await stat(nativeKit).then(entry => entry.isFile(), () => false)) {
       checkNativeBuildings(await readFile(nativeKit));

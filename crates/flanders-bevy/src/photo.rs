@@ -540,7 +540,7 @@ fn picture_path() -> Option<PathBuf> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    Some(folder.join(format!("flanders-{stamp}.png")))
+    Some(folder.join(format!("belfry-{stamp}.png")))
 }
 
 fn shoot(

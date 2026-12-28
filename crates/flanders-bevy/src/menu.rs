@@ -116,7 +116,8 @@ fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
                 ))
                 .with_children(|panel| {
                     panel.spawn((
-                        Text::new("Flanders"),
+                        crate::dutch::Verbatim,
+                        Text::new(crate::window_brand::TITLE),
                         TextFont::from_font_size(28.0).with_font(fonts.display.clone()),
                         TextColor(INK),
                     ));

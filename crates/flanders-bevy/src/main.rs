@@ -1240,7 +1240,7 @@ fn main() -> ExitCode {
         }
         #[cfg(windows)]
         if let Some(log) = &shown {
-            desktop::show_error(&format!("Flanders closed unexpectedly.\n\nLog: {}", log.display()));
+            desktop::show_error(&format!("Belfry closed unexpectedly.\n\nLog: {}", log.display()));
         }
     }));
     match run() {

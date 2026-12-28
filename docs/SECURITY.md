@@ -1,6 +1,6 @@
 # Security notes
 
-Flanders has no server. What there is to protect is the computer it runs on, the players' villages, and the honesty of a game between friends. This page says who could attack what, what stops them, and what does not. It describes the native game (`crates/flanders-bevy`); the browser game was retired in December 2026, and its notes are in the history of this file.
+Belfry has no server. What there is to protect is the computer it runs on, the players' villages, and the honesty of a game between friends. This page says who could attack what, what stops them, and what does not. It describes the native game (`crates/flanders-bevy`); the browser game was retired in December 2026, and its notes are in the history of this file.
 
 ## Who can attack what
 

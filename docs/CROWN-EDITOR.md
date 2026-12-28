@@ -8,6 +8,6 @@ Open the editor with `cargo run -p flanders-bevy --release -- --edit-castle roya
 
 1. Save `royal_castle_layout.json` in the editor.
 2. Replace [the layout file](../crates/game-core/src/royal_castle_layout.json) in the repository with it and commit.
-3. Release Flanders as usual. The next build generates new royal cities from that file. Keep the same build across multiplayer clients. The layout participates in the rules fingerprint, so clients with different published layouts are detected as different builds.
+3. Release the game as usual. The next build generates new royal cities from that file. Keep the same build across multiplayer clients. The layout participates in the rules fingerprint, so clients with different published layouts are detected as different builds.
 
 The editor works on a separate preview. Changes in a local draft do not affect your active game or another player's game. Publishing a changed layout makes existing version-bound royal siege checkpoints ineligible for restore. Publish between sieges if you want to preserve campaign progress in active games.

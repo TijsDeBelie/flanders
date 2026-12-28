@@ -136,7 +136,7 @@ fn open(
         // The others are there already: a place for this village has to be found first.
         (Village::New, StartRoom::Join(code)) => {
             let invite = crate::net::Invite::decode(code)?;
-            let seed = crate::together::seed_of(&invite.world).ok_or("That is not a Flanders invite.")?;
+            let seed = crate::together::seed_of(&invite.world).ok_or("That is not a Belfry invite.")?;
             let name = crate::together::player_name(&crate::settings::Prefs::load().name);
             let found =
                 lobby::enter(lobby::link(), &crate::net::own_id(), &name, invite, seed, lobby::PATIENCE, doing)?;
@@ -237,7 +237,7 @@ impl Opening {
                 }
             }
             None if room != StartRoom::None => {
-                (chosen, notice) = (false, Some("That is not a Flanders invite.".into()));
+                (chosen, notice) = (false, Some("That is not a Belfry invite.".into()));
             }
             // A village of a room goes back into it, also when it starts again on the same ground.
             None => room = save_library::room_of(&launch.save).map_or(StartRoom::None, StartRoom::Again),

@@ -1,6 +1,6 @@
-# Flanders native viewer
+# Belfry, the native game
 
-Flanders reads `game-core` directly and opens a native desktop window. Launching with no arguments or with `--play` opens the local village and resumes its checkpoint from the platform's user data directory. It checkpoints on a clean window close. Use `--play --save PATH` for another local village file. The reference modes can generate the Royal City, show a fixed siege fixture, or open a Rust world snapshot.
+The game reads `game-core` directly and opens a native desktop window. Launching with no arguments or with `--play` opens the local village and resumes its checkpoint from the platform's user data directory. It checkpoints on a clean window close. Use `--play --save PATH` for another local village file. The reference modes can generate the Royal City, show a fixed siege fixture, or open a Rust world snapshot.
 
 Build with Rust 1.97.1 or later. A graphical run needs a desktop window server and a graphics driver supported by Bevy. The initial Linux feature uses X11, including XWayland. Building on Linux also needs the ALSA development headers (`libasound2-dev` on Debian and Ubuntu) for sound.
 
@@ -153,11 +153,11 @@ Build a portable archive from those two files with the packaging script. It incl
 node tools/release/bevy-package.mjs target/release/flanders-bevy target/release/assets/flanders-models.glb flanders-linux.tar.gz
 ```
 
-For Windows, pass the Windows executable ending in `.exe`; the launcher `flanders.exe` must sit beside it (`cargo build -p flanders-bevy` builds both). Extract the entire `Flanders` folder before starting the game, then open `Flanders.exe`: it starts the game without a command window and keeps its output in `%LOCALAPPDATA%\Flanders\Logs`.
+For Windows, pass the Windows executable ending in `.exe`; the launcher `flanders.exe` must sit beside it (`cargo build -p flanders-bevy` builds both). Extract the entire folder before starting the game, then open `Belfry.exe`: it starts the game without a command window and keeps its output in `%LOCALAPPDATA%\Flanders\Logs`.
 
 ### Windows installer
 
-`Flanders-Setup-x64.exe` installs for the current user (no administrator rights), adds Start menu and optional desktop shortcuts, and can be removed from Windows' app list. Saves and settings are kept. Build it with Inno Setup 6 (`winget install JRSoftware.InnoSetup`); the release workflows do the same:
+`Belfry-Setup-x64.exe` installs for the current user (no administrator rights), adds Start menu and optional desktop shortcuts, and can be removed from Windows' app list. Saves and settings are kept. Build it with Inno Setup 6 (`winget install JRSoftware.InnoSetup`); the release workflows do the same:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File crates/flanders-bevy/installer/build.ps1

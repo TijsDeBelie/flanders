@@ -509,7 +509,7 @@ fn control(parent: &mut ChildSpawnerCommands, choice: Choice, label: &str) {
     ));
 }
 
-fn heading(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, title: &str) {
+fn heading<'a>(parent: &'a mut ChildSpawnerCommands, fonts: &UiFonts, title: &str) -> EntityCommands<'a> {
     parent.spawn((
         Text::new(title),
         TextFont::from_font_size(17.0).with_font(fonts.display.clone()),
@@ -519,7 +519,7 @@ fn heading(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, title: &str) {
             flex_shrink: 0.0,
             ..default()
         },
-    ));
+    ))
 }
 
 fn muted(parent: &mut ChildSpawnerCommands, text: &str) {
@@ -807,7 +807,7 @@ fn layout(
                         row(body, &fonts, "Open a village", "The current village is saved when you switch.", &[(Choice::OpenSavedVillage, "Open selected village"), (Choice::NewSaveSlot, "Found another village")]);
                         heading(body, &fonts, "Backups");
                         row(body, &fonts, "Export a backup", "Save a file with your village and its computer neighbours.", &[(Choice::ExportBackup, "Export")]);
-                        row(body, &fonts, "Import a backup", "Choose Import, then drop a Flanders backup file or snapshot into this window.", &[(Choice::ImportBackup, "Import")]);
+                        row(body, &fonts, "Import a backup", "Choose Import, then drop a Belfry backup file or snapshot into this window.", &[(Choice::ImportBackup, "Import")]);
                         heading(body, &fonts, "Replays");
                         row(body, &fonts, "Record this village", "Records the village from this point as you play. Stop recording to save it.", &[(Choice::ToggleReplayRecording, "")]);
                         row(body, &fonts, "Watch the latest replay", "Opens a separate viewer with a timeline and playback controls.", &[(Choice::WatchLatestReplay, "Watch replay")]);
@@ -839,7 +839,7 @@ fn layout(
                         row(body, &fonts, "Fire", "Sets the building selected on the map alight.", &[(Choice::BurnSelected, "Burn selected building")]);
                     });
                     sheet.spawn(section(Tab::About)).with_children(|body| {
-                        heading(body, &fonts, "Flanders");
+                        heading(body, &fonts, crate::window_brand::TITLE).insert(crate::dutch::Verbatim);
                         muted(body, &format!("Version {}. Built with Bevy, with game rules in Rust.", crate::update::version()));
                         muted(body, "Settings are kept on this computer beside the save.");
                         row(body, &fonts, "Release notes", "What is new, changed and fixed in each version of the game.", &[(Choice::Notes(-1), "Newer"), (Choice::Notes(1), "Older")]);
@@ -996,7 +996,7 @@ fn press(
                     let (kind, label) = if matches!(choice.0, Choice::ImportBrowserReplay) {
                         (crate::save_library::ImportKind::BrowserReplay, "Drop a browser backup into this window to convert its history.")
                     } else {
-                        (crate::save_library::ImportKind::Village, "Drop your Flanders backup file into this window.")
+                        (crate::save_library::ImportKind::Village, "Drop your Belfry backup file into this window.")
                     };
                     saves.waiting_for_file = Some(kind);
                     screen.notice = label.into();

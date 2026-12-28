@@ -5307,7 +5307,7 @@ fn update_title(
         (None, None) => String::new(),
     };
     window.title = format!(
-        "Flanders · {playback} · Tick {} · Space play/pause · N step{save}{build}",
+        "Belfry · {playback} · Tick {} · Space play/pause · N step{save}{build}",
         state.tick
     );
     *previous = Some(state);

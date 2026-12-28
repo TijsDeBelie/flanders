@@ -118,7 +118,7 @@ pub(crate) fn left_off() -> Option<PathBuf> {
 /// What to say about how the game ended; nothing when somebody ended it.
 pub(crate) fn last_words(end: &AppExit) -> Option<&'static str> {
     if TOO_SMALL.load(Ordering::Relaxed) {
-        return Some("This graphics card has too little memory for Flanders, even with the plainest graphics. Your village is saved.");
+        return Some("This graphics card has too little memory for Belfry, even with the plainest graphics. Your village is saved.");
     }
     words(end, GAVE_UP.load(Ordering::Relaxed))
 }
@@ -130,10 +130,10 @@ fn words(end: &AppExit, gave_up: bool) -> Option<&'static str> {
     match end {
         AppExit::Success => None,
         AppExit::Error(_) if gave_up => {
-            Some("Flanders had to stop because the graphics card could not go on. Your village is saved.")
+            Some("Belfry had to stop because the graphics card could not go on. Your village is saved.")
         }
         AppExit::Error(code) if code.get() == CTRL_C => None,
-        AppExit::Error(_) => Some("Flanders had to stop because something went wrong. Your village is saved."),
+        AppExit::Error(_) => Some("Belfry had to stop because something went wrong. Your village is saved."),
     }
 }
 
@@ -296,7 +296,7 @@ mod tests {
             }
             assert!(starts <= 4);
         }
-        for text in [PLAINER_WORDS, "This graphics card has too little memory for Flanders, even with the plainest graphics. Your village is saved."] {
+        for text in [PLAINER_WORDS, "This graphics card has too little memory for Belfry, even with the plainest graphics. Your village is saved."] {
             assert!(crate::dutch::of(text).is_some(), "{text}");
         }
     }
