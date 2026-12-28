@@ -51,6 +51,7 @@ mod faith_signs;
 mod field;
 mod field_art;
 mod field_pointer;
+mod film;
 mod fight;
 mod figure;
 mod foe_arrow;
@@ -231,6 +232,8 @@ struct Options {
     benchmark_still: bool,
     benchmark_focus: Option<Vec2>,
     capture: Option<PathBuf>,
+    /// Where to write a piece of film, and the path of the camera (film.rs).
+    film: Option<(PathBuf, String)>,
     siege: bool,
     software: bool,
     full_building_detail: bool,
@@ -492,6 +495,11 @@ impl Options {
                     }
                     options.capture = Some(path);
                 }
+                "--film" => {
+                    let out = args.next().ok_or("--film needs a file to write to")?;
+                    let path = args.next().ok_or("--film needs a path for the camera, or - on foot")?;
+                    options.film = Some((out.into(), path));
+                }
                 "--still" => options.benchmark_still = true,
                 "--focus-offset" => {
                     let mut coordinate = || {
@@ -600,9 +608,10 @@ impl Options {
         if options.benchmark_frames.is_none()
             && (options.capture.is_some()
                 || options.benchmark_warmup.is_some()
+                || options.film.is_some()
                 || options.benchmark_still)
         {
-            return Err("--capture, --warmup and --still need --benchmark".into());
+            return Err("--capture, --warmup, --film and --still need --benchmark".into());
         }
         if options.costs {
             let frames = options.benchmark_frames.as_mut().ok_or("--costs needs --benchmark")?;
@@ -993,8 +1002,13 @@ fn run() -> Result<(), String> {
     app.set_error_handler(bevy::ecs::error::warn);
     ultra_render::prepare_app(&mut app);
     if let Some(frames) = options.benchmark_frames {
+        let mut after = 0;
+        if let Some((out, path)) = options.film.take() {
+            app.insert_resource(film::Film::new(out, &path, frames)?).add_plugins(film::FilmPlugin);
+            after = film::TAIL;
+        }
         app.insert_resource(camera::Benchmark::new(
-            frames,
+            frames + after,
             options.benchmark_warmup.unwrap_or(60),
             options.capture.take(),
             options.benchmark_still,
