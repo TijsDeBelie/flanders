@@ -1144,6 +1144,17 @@ fn press(
             }
             Choice::CheckUpdates => {
                 if let Some(updates) = updates.as_mut() {
+                    if matches!(updates.status, crate::update::Status::Ready(_)) {
+                        match crate::menu::restart_to_update(session.as_deref_mut()) {
+                            Ok(()) => {
+                                exit.write(AppExit::Success);
+                            }
+                            Err(why) => screen.notice = why,
+                        }
+                        return;
+                    }
+                    // Say why the last check failed, or why this copy cannot update.
+                    screen.notice = updates.status.detail().unwrap_or_default().into();
                     updates.check();
                 }
             }

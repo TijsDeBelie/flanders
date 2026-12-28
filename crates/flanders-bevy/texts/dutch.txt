@@ -281,7 +281,6 @@ A neighbour has defied you: treaties and marriage with them are ended.	Een buur 
 A neighbour who defied you has declared war.	Een buur die je uitgedaagd had, heeft de oorlog verklaard.
 A new priest is ordained.	Er is een nieuwe priester gewijd.
 A new village	Een nieuw dorp
-A new village can be founded from your own saved game.	Een nieuw dorp stichten kan vanuit je eigen bewaarde spel.
 A new village has a bed for everybody. The goals fit what your village has already done.	Een nieuw dorp heeft voor iedereen een bed. De doelen passen bij wat je dorp al gedaan heeft.
 A new way to win: a free city. Buy the king's letter, or ring the bell and beat the army that he sends. Computer lords and other players can do it too.	Een nieuwe manier om te winnen: een vrije stad. Koop de brief van de koning, of luid de klok en versla het leger dat hij stuurt. Computerheren en andere spelers kunnen het ook.
 A new {} finished training.	Een nieuwe {0} is opgeleid.
@@ -405,7 +404,6 @@ Achievement	Prestatie
 Achievement: 	Prestatie: 
 Achievements	Prestaties
 Achievements, and a page for the end of a game: the crown, a land at peace, or a fallen village. Some things you have to find yourself.	Prestaties, en een pagina voor het einde van een spel: de kroon, een land in vrede, of een gevallen dorp. Sommige dingen moet je zelf ontdekken.
-Achievements…	Prestaties…
 Add {} to every road ({} / {})	{0} langs elke weg zetten ({1} / {2})
 Adjust reserves	Reserves aanpassen
 Adjust resolution automatically	Resolutie vanzelf aanpassen
@@ -520,7 +518,6 @@ Auto	Automatisch
 Auto ({})	Automatisch ({0})
 Auto-assign all	Alles automatisch
 Automatic	Automatisch
-Automatic updates: {}	Vanzelf bijwerken: {0}
 Automatic: the village shares its workers out, food and wood first.	Automatisch: het dorp verdeelt zijn arbeiders zelf, eerst voor voedsel en hout.
 Autumn	Herfst
 Available after the battle	Kan na het gevecht
@@ -1312,9 +1309,6 @@ Fortified	Versterkt
 Fortified Gatehouse	Versterkt poortgebouw
 Fortress	Vesting
 Forty pilgrims on their way to the Holy Isle ask for a roof and a meal.	Veertig pelgrims op weg naar het Heilige Eiland vragen een dak en een maaltijd.
-Found a new village	Een nieuw dorp stichten
-Found a new village (saved games only)	Een nieuw dorp stichten (alleen vanuit een bewaard spel)
-Found a new village: press again	Een nieuw dorp stichten: druk nogmaals
 Found another village	Nog een dorp stichten
 Found the village	Het dorp stichten
 Fountain	Fontein
@@ -1431,7 +1425,6 @@ Grant {}	{0} verlenen
 Granted to a vassal	Aan een leenman gegeven
 Graphics	Beeld
 Graphics quality	Beeldkwaliteit
-Graphics: {} (F10)	Beeld: {0} (F10)
 Grave plots	Graven
 Gravel	Grind
 Gravel Road	Grindweg
@@ -1878,6 +1871,7 @@ Made war on others without defiance	Voerde oorlog tegen anderen zonder uitdaging
 Made war on you without defiance	Voerde oorlog tegen jou zonder uitdaging
 Mail and iron plating	Maliën en ijzeren platen
 Main colour	Hoofdkleur
+Main menu	Hoofdmenu
 Make a pact or a marriage with another village.	Sluit een verdrag of een huwelijk met een ander dorp.
 Make a pact with a neighbour	Sluit een verdrag met een buur
 Make a rampart of {}	Van {0} een wal maken
@@ -2533,7 +2527,6 @@ Replay viewer opened.	Venster met opnames geopend.
 Replay · tick {} · frame {} of {}	Opname · tik {0} · beeld {1} van {2}
 Replays	Opnames
 Report a problem	Een probleem melden
-Report a problem… (F12)	Een probleem melden… (F12)
 Requires a Courthouse	Vereist een gerechtsgebouw
 Reset	Herstellen
 Reset keys	Toetsen herstellen
@@ -2547,7 +2540,6 @@ Restart to update to {}	Opnieuw starten voor {0}
 Restart village	Dorp opnieuw beginnen
 Restart village…	Dorp opnieuw beginnen…
 Resume	Verder
-Resume (Esc)	Verder (Esc)
 Resume village	Dorp verder laten gaan
 Resurface all roads as {}	Alle wegen verharden met {0}
 Resurface the stretch	Dit stuk opnieuw verharden
@@ -2649,8 +2641,6 @@ Same for all {}	Zelfde voor alle {0}
 Sand	Zand
 Save	Bewaren
 Save a file with your village and its computer neighbours.	Bewaar een bestand met je dorp en zijn buren van de computer.
-Save and go to the title	Bewaren en naar het startscherm
-Save and quit	Bewaren en stoppen
 Save now	Nu bewaren
 Save report	Verslag bewaren
 Save the grain for the winter	Het graan bewaren voor de winter
@@ -2727,7 +2717,6 @@ Set the golden dragon on your belfry.	Zet de gulden draak op je belfort.
 Sets the building selected on the map alight.	Steekt het gebouw dat op de kaart gekozen is in brand.
 Settings	Instellingen
 Settings are kept on this computer beside the save.	Instellingen worden op deze computer bewaard, naast je dorp.
-Settings…	Instellingen…
 Shadows	Schaduwen
 Shallow Mine	Ondiepe mijn
 Share what there is	Delen wat er is
@@ -2840,7 +2829,6 @@ Sound	Geluid
 Sound off (Shift+F11)	Geluid uit (Shift+F11)
 Sound off or on	Geluid uit of aan
 Sound {}% (Shift+F11 mutes, Alt+[ and Alt+] set the volume)	Geluid {0}% (Shift+F11 dempt, Alt+[ en Alt+] regelen het volume)
-Sound: {} (Shift+F11)	Geluid: {0} (Shift+F11)
 Sowing every season wears the soil down and the harvest shrinks (to half at worst). A fallow field makes no grain but recovers, twice as fast in winter. Rotate rests the field by itself when the soil is worn and sows it again when it is restored.{}	Elk seizoen zaaien put de grond uit en de oogst krimpt (tot de helft in het slechtste geval). Een braakliggende akker geeft geen graan maar herstelt, in de winter dubbel zo snel. Afwisselen laat de akker vanzelf rusten als de grond op is, en zaait weer als hij hersteld is.{0}
 Space	Spatie
 Spans a moat, river or narrow water. Click near the water: it snaps to the banks, finds the shortest way over and puts supports in the middle where the span needs them. Costs more planks the longer it is. Starts as a wooden footbridge; upgrade it to timber, stone and a great stone bridge, which span wider.	Overspant een gracht, rivier of smal water. Klik bij het water: ze klikt vast aan de oevers, vindt de kortste weg erover en krijgt pijlers in het midden waar dat nodig is. Hoe langer, hoe meer planken. Begint als houten voetbrug; verbeter haar tot een balkenbrug, een stenen en een grote stenen brug, die verder reiken.
@@ -3269,6 +3257,7 @@ The manor court frees villeins once a week.	Het hof van de heer laat één keer 
 The manor court sat: {} coin in fines, and a grievance was settled.	Het hof van de heer zetelde: {0} munten aan boetes, en één klacht is bijgelegd.
 The manor court sits {}: it fines a coin for every four people and settles a grievance.{}	Het hof van de heer zetelt {0}: het int een munt per vier mensen en legt één klacht bij.{1}
 The manor · Town Hall and Courthouse	De heerlijkheid · Dorpshal en gerechtsgebouw
+The menu behind Esc is short: go on, settings, achievements, or leave. Your village is saved by itself. Saves, sound, pictures and updates are in the settings, and you begin a new village from the main menu.	Het menu achter Esc is kort: verder spelen, instellingen, prestaties of weggaan. Je dorp wordt vanzelf bewaard. Bewaren, geluid, beeld en bijwerken staan bij de instellingen, en een nieuw dorp begin je vanuit het hoofdmenu.
 The merchants of the Great Harbour together. Your rank among them says how many ships you may have and how far they may go.	De kooplieden van de Grote Haven samen. Je rang bij hen bepaalt hoeveel schepen je mag hebben en hoe ver die mogen varen.
 The miller has found holes in the sacks. {} grain is at risk.	De molenaar heeft gaten in de zakken gevonden. {0} graan loopt gevaar.
 The mineshaft is yours: a garrison stays to hold it and ore comes home every day.	De mijnschacht is van jou: een bezetting blijft er waken en elke dag komt er erts naar huis.
@@ -3405,7 +3394,6 @@ The update signature is damaged.	De handtekening van de update is beschadigd.
 The village could not be opened.	Het dorp kon niet geopend worden.
 The village has only {} workers for the {} you asked for by hand, so every building you set got fewer.	Het dorp heeft maar {0} arbeiders voor de {1} die je zelf gevraagd hebt, dus elk gebouw dat je instelde kreeg er minder.
 The village is also saved as you play and when you quit (Ctrl+S).	Het dorp wordt ook bewaard terwijl je speelt en als je stopt (Ctrl+S).
-The village is archived, but the game could not restart ({}). Start it again to found a new village.	Het dorp is bewaard, maar het spel kon niet opnieuw starten ({0}). Start het zelf om een nieuw dorp te stichten.
 The village is warm.	Het dorp is warm.
 The village lacks what it needs	Het dorp mist wat ervoor nodig is
 The village needs firewood for winter.	Het dorp heeft brandhout nodig voor de winter.
@@ -4047,7 +4035,7 @@ Your reeve proposes where to put the village's effort for the next eight days. E
 Your renown is enough for {}, but the Crown does not think well enough of you yet (it wants 20).	Je faam volstaat voor {0}, maar de Kroon denkt nog niet goed genoeg over je (ze wil 20).
 Your renown is enough for {}: the Crown grants it when its opinion is 20 or more.	Je faam volstaat voor {0}: de Kroon verleent het als haar gunst 20 of meer is.
 Your report is being put together…	Je melding wordt samengesteld…
-Your room…	Je kamer…
+Your room	Je kamer
 Your runaway villeins are no longer in {}.	Je weggelopen horigen zijn niet meer in {0}.
 Your service army marches to {}.	Je dienstleger trekt naar {0}.
 Your settlement	Je nederzetting
@@ -4078,7 +4066,6 @@ Your tribute is paid in full and on time. The king is pleased.	Je schatting is v
 Your tribute is {} day{} overdue: the Crown's favour falls more each day.	Je schatting is {0} {1?dag|dagen} te laat: de gunst van de Kroon daalt elke dag verder.
 Your troops	Je soldaten
 Your village	Je dorp
-Your village and its neighbours are kept as an archive beside the save. Press again to found a new village.	Je dorp en zijn buren blijven bewaard naast je spel. Druk nogmaals om een nieuw dorp te stichten.
 Your village has fallen	Je dorp is gevallen
 Your village has fallen: too few people are left to keep it.	Je dorp is gevallen: er zijn te weinig mensen over om het in stand te houden.
 Your village has grown into {}: the territory is yours. It brings {}.	Je dorp is tot in {0} gegroeid: het gebied is van jou. Het brengt {1} op.
@@ -4425,6 +4412,7 @@ Your stores are full.	Je voorraadschuren zijn vol.
 Your thief was caught in {}. They know who paid for it.	Je dief is betrapt bij {0}. Ze weten wie ervoor betaald heeft.
 Your town is not ready for it yet.	Je stad is er nog niet klaar voor.
 Your village is a free city	Je dorp is een vrije stad
+Your village is saved when you leave.	Je dorp wordt bewaard als je weggaat.
 a day of rest	een rustdag
 a freedom: {}	een vrijheid: {0}
 a strike costs twice as much, and soldiers cannot end it	een staking kost dubbel zoveel, en soldaten kunnen ze niet breken
