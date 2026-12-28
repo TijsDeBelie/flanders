@@ -85,6 +85,8 @@ pub const EMBASSY: u8 = 49;
 pub const FIRE_STATION: u8 = 50;
 pub const LIBRARY: u8 = 51;
 pub const SITE: u8 = 52;
+/// (After the site: its number is in every saved village.)
+pub const PRISON: u8 = 53;
 
 /// Highest upgrade tier of a building: simple fences, drawbridges and moats do not upgrade.
 pub fn max_tier(kind: u8) -> u8 { match kind { FENCE | DRAWBRIDGE | MOAT | RIVER | RAISE | LOWER | PLAZA | STABLE | SITE => 0, PASTURE | PIGSTY => 2, _ => 3 } }   // (a road has its four surfaces: dirt, gravel, cobbles, flagstones)
@@ -93,11 +95,11 @@ pub fn max_tier(kind: u8) -> u8 { match kind { FENCE | DRAWBRIDGE | MOAT | RIVER
 pub fn is_edit(kind: u8) -> bool { matches!(kind, MOAT | RIVER | RAISE | LOWER) }
 
 #[cfg(not(feature = "tuning"))]
-pub static DEFS: [Def; 53] = DEF_TABLE;
+pub static DEFS: [Def; 54] = DEF_TABLE;
 /// (The balancing tool tries other prices: see tuning.rs. The game never does.)
 #[cfg(feature = "tuning")]
-pub static DEFS: std::sync::LazyLock<[Def; 53]> = std::sync::LazyLock::new(|| { let mut t = DEF_TABLE; for (i, d) in t.iter_mut().enumerate() { if let Some(cost) = crate::tuning::price(false, i) { d.cost = cost; } } t });
-const DEF_TABLE: [Def; 53] = [
+pub static DEFS: std::sync::LazyLock<[Def; 54]> = std::sync::LazyLock::new(|| { let mut t = DEF_TABLE; for (i, d) in t.iter_mut().enumerate() { if let Some(cost) = crate::tuning::price(false, i) { d.cost = cost; } } t });
+const DEF_TABLE: [Def; 54] = [
     Def { name: "House", cat: 0, r: 3.2, weight: 1, cost: &[(W, 12)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 5, max_slope: 0.35, pad: true, desc: "Homes for your villagers: 5, then 12, 20 and 30 at each better tier." },
     Def { name: "Farm", cat: 1, r: 6.5, weight: 2, cost: &[(W, 25)], jobs: 2, inputs: &[], outputs: &[(GR, 10)], cycle: 8, req: 0, req_arg: 0, housing: 0, max_slope: 0.22, pad: true, desc: "Grows grain to feed the village. Needs flat ground." },
     Def { name: "Wall", cat: 4, r: 2.4, weight: 1, cost: &[(ST, 5)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 2.4, pad: true, desc: "A wall segment. Rotate with R and chain them into a curtain wall." },
@@ -151,6 +153,7 @@ const DEF_TABLE: [Def; 53] = [
     Def { name: "Fire Station", cat: 5, r: 3.8, weight: 2, cost: &[(PL, 20), (ST, 15), (W, 10)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "A staffed fire brigade with its own water cart and ladders. Within its reach it fights any fire with or without a well, douses burning buildings faster and wets down the neighbours so sparks rarely take. Two stations in reach work together, and a staffed station beats back forest fires in its reach. A better station has more firefighters and reaches farther." },
     Def { name: "Library", cat: 5, r: 4.4, weight: 3, cost: &[(ST, 40), (PL, 30), (GD, 20)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "Scholars and scribes: every study of the village is made here, the armoury's and the library's own. A better library opens deeper studies (crop rotation, masonry, longbows, ballistics...)." },
     Def { name: "Construction site", cat: u8::MAX, r: 0.0, weight: 0, cost: &[], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.0, pad: true, desc: "The village's builders are working here." },
+    Def { name: "Prison", cat: 5, r: 4.6, weight: 3, cost: &[(ST, 45), (PL, 20), (GD, 15)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "Guards, cells, a pillory and a gallows. With guards in it there is less crime, and thieves are caught more often: you decide what becomes of them. Room for 3 prisoners at each tier." },
 ];
 
 /// Resources needed to upgrade to `new_tier` (1..=3).

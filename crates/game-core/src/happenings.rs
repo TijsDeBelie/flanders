@@ -71,8 +71,8 @@ pub struct Happenings {
     last: u64,
 }
 
-/// (Those of the Church come after these: faith.rs.)
-pub fn is_happening(kind: u8) -> bool { (CH_STRANGERS..=faith::CH_PARDONER).contains(&kind) }
+/// (Those of the Church come after these, and then those of the thieves: faith.rs, crime.rs.)
+pub fn is_happening(kind: u8) -> bool { (CH_STRANGERS..=crime::CH_MOB).contains(&kind) }
 
 impl Happenings {
     pub(crate) fn valid(&self, tick: u64) -> bool {
@@ -123,6 +123,7 @@ impl World {
             CH_FEAST => pop > 12 && self.season() == 2 && self.food() > 5 * pop as i32,
             CH_TOURNEY => self.tourney_refusal() == 0,
             k if faith::is_faith_choice(k) => self.faith_event_could(k),
+            k if crime::is_crime_choice(k) => self.crime_event_could(k),
             _ => false,
         }
     }
@@ -132,7 +133,7 @@ impl World {
         if self.choice.is_some() || day < FROM_DAY || self.battle.is_some() || self.raid_warning_ticks > 0 { return; }
         if self.happenings.next == 0 { self.happenings.next = day + self.rng.range(3) as u64; }
         if day < self.happenings.next { return; }
-        let kinds: Vec<u8> = (CH_STRANGERS..=faith::CH_PARDONER).filter(|&k| {
+        let kinds: Vec<u8> = (CH_STRANGERS..=crime::CH_MOB).filter(|&k| {
             let seen = *self.seen_last(k);
             (seen == 0 || day + 1 >= seen + AGAIN) && self.could_happen(k)
         }).collect();
@@ -144,6 +145,7 @@ impl World {
             CH_RATS => (self.stock[GR as usize] / 4).min(300),
             CH_WATER => (3 + luck % 5).min(self.population as i32 / 4),
             CH_FEAST => (self.population as i32 * 2).clamp(40, 300),
+            k if crime::is_crime_choice(k) => self.crime_event_about(k),
             _ => 0,
         };
         *self.seen_last(kind) = day + 1;
@@ -152,9 +154,9 @@ impl World {
     }
 
     /// The day after this one last came.
-    fn seen_last(&mut self, kind: u8) -> &mut u64 { if faith::is_faith_choice(kind) { &mut self.faith.seen[(kind - faith::CH_PILGRIMS) as usize] } else { &mut self.happenings.seen[(kind - CH_STRANGERS) as usize] } }
+    fn seen_last(&mut self, kind: u8) -> &mut u64 { if crime::is_crime_choice(kind) { &mut self.crime.seen[(kind - crime::CH_CLOAK) as usize] } else if faith::is_faith_choice(kind) { &mut self.faith.seen[(kind - faith::CH_PILGRIMS) as usize] } else { &mut self.happenings.seen[(kind - CH_STRANGERS) as usize] } }
 
-    pub(crate) fn happening_options(kind: u8) -> u32 { match kind { k if faith::is_faith_choice(k) => Self::faith_event_options(k), CH_RELIC | CH_MASON | CH_FEAST | CH_TOURNEY => 2, _ => 3 } }
+    pub(crate) fn happening_options(kind: u8) -> u32 { match kind { k if faith::is_faith_choice(k) => Self::faith_event_options(k), k if crime::is_crime_choice(k) => Self::crime_event_options(k), CH_RELIC | CH_MASON | CH_FEAST | CH_TOURNEY => 2, _ => 3 } }
     pub(crate) fn happening_cost(&self, kind: u8, opt: u8) -> Vec<i32> {
         let cost: &[(u8, i32)] = match (kind, opt) {
             (CH_STRANGERS, 0) => &[(GR, 45)],
@@ -170,6 +172,7 @@ impl World {
             (CH_WATER, 1) => &[(W, 40)],
             (CH_FEAST, 0) => return vec![GR as i32, self.happenings.about],
             (CH_TOURNEY, 0) => &TOURNEY_COST,
+            _ if crime::is_crime_choice(kind) => return self.crime_event_cost(kind, opt, self.happenings.about),
             _ => Self::faith_event_cost(kind, opt),
         };
         cost.iter().flat_map(|&(r, n)| [r as i32, n]).collect()
@@ -200,10 +203,13 @@ impl World {
             (CH_FEAST, 0) => self.cheer(9, 8),
             (CH_TOURNEY, 0) => self.open_lists(),
             _ if faith::is_faith_choice(kind) => self.faith_event_answer(kind, opt),
+            _ if crime::is_crime_choice(kind) => self.crime_event_answer(kind, opt),
             _ => {}
         }
         self.happenings.about = 0;
     }
+    #[cfg(test)]
+    pub(crate) fn happenings_about(&mut self, about: i32) { self.happenings.about = about; }
     /// Something is given to the village outside its daily work.
     pub(crate) fn earn(&mut self, r: u8, n: i32) { let cap = self.storage_cap(); self.stock[r as usize] = Self::add_capped(self.stock[r as usize], n, cap); }
 
@@ -296,7 +302,7 @@ mod tests {
 
     #[test]
     fn every_answer_can_be_given_and_the_last_is_free() {
-        for kind in CH_STRANGERS..=faith::CH_PARDONER {
+        for kind in CH_STRANGERS..=crime::CH_MOB {
             for opt in 0..World::happening_options(kind) as u8 {
                 let mut w = village(); asked(&mut w, kind, 5);
                 assert_eq!(w.choose(opt), 0, "{kind} {opt}");

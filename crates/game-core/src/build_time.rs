@@ -16,7 +16,7 @@ pub(crate) struct UpgradeWork {
 }
 
 pub(crate) fn takes_time(kind: u8) -> bool {
-    kind < SITE
+    kind != SITE
         && !matches!(
             kind,
             ROAD | BRIDGE | DRAWBRIDGE | WALL | FENCE | GATE | PLAZA
@@ -33,7 +33,7 @@ pub(crate) fn work_for(cost: &[Amount]) -> u32 {
 
 impl Building {
     pub(crate) fn size_kind(&self) -> u8 {
-        if self.kind == SITE && self.mode < SITE {
+        if self.kind == SITE && self.mode != SITE {
             self.mode
         } else {
             self.kind
