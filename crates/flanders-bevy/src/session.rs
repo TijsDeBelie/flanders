@@ -154,6 +154,7 @@ mod patrol;
 mod territories;
 pub(crate) mod town;
 pub(crate) mod fair;
+pub(crate) mod mercenaries;
 pub(crate) mod voyages;
 pub(crate) use territories::pays;
 
@@ -315,6 +316,7 @@ impl Session {
         self.hear_of_crime(&mut events);
         self.hear_of_town(&mut events);
         self.hear_of_the_fair(&mut events);
+        self.hear_of_the_captains(&mut events);
         self.discovery.hear(&events);
         self.events.extend(events);
         if self.world.tick().is_multiple_of(crate::discovery::EVERY) {
@@ -793,6 +795,11 @@ impl Session {
     /// The den of the thieves' guild.
     pub(crate) fn thieves_den(&self) -> Option<&World> {
         self.campaign.as_ref().map(|campaign| &campaign.den)
+    }
+
+    /// The fortress of the free companies.
+    pub(crate) fn fortress(&self) -> Option<&World> {
+        self.campaign.as_ref().map(|campaign| &campaign.fort)
     }
 
     /// This player's tag among the villages (treaties and journeys name villages by it).
@@ -4828,6 +4835,7 @@ pub(crate) const CROWN: i32 = game_core::CROWN;
 pub(crate) const CHURCH: i32 = -3;
 pub(crate) const HARBOUR: i32 = -4;
 pub(crate) const DEN: i32 = game_core::GUILD;
+pub(crate) const FORT: i32 = -6;
 /// What the soldiers of the computer neighbours and of the Crown wear without a flag of their own
 /// (main.ts: the `Village`s it makes).
 const LIVERIES: [u32; 8] = [0xb03030, 0xb08030, 0x6a3d8a, 0x2f7a4a, 0x2f7d8c, 0x8a4a2a, 0x70707a, 0xa04070];
@@ -4835,6 +4843,7 @@ const ROYAL: u32 = 0xd4af37;
 const PAPAL: u32 = 0xf2ead0;
 const GUILD: u32 = 0x1f6f78;
 const THIEVES: u32 = 0x4a1c20;
+const COMPANIES: u32 = 0x7a1f1a;
 
 /// The colours of the two sides in a fight (army.ts `friend` and `foe`): the village's soldiers
 /// wear its flag's main colour; raiders are bandits in brown, a neighbour's soldiers its colour.
@@ -4890,15 +4899,16 @@ pub(crate) fn land_reach(tag: i32, world: &World) -> f32 {
         CHURCH => 145.0,
         HARBOUR => 345.0, // (its moles)
         DEN => 62.0,
+        FORT => 128.0,
         _ => (world.build_radius() as f32).max(120.0),
     }
 }
 
 impl Session {
-    /// The villages besides the player's, and at the end the royal city, that of the Church, the Great Harbour and the thieves' den, each with its tag.
+    /// The villages besides the player's, and at the end the royal city, that of the Church, the Great Harbour, the thieves' den and the mercenaries' fortress, each with its tag.
     pub(crate) fn other_places(&self) -> Vec<(i32, &World)> {
         let rivals = self.rivals().iter().map(|rival| (rival.tag, &*rival.world));
-        let cities = [(CROWN, self.royal_city()), (CHURCH, self.holy_city()), (HARBOUR, self.harbour_city()), (DEN, self.thieves_den())];
+        let cities = [(CROWN, self.royal_city()), (CHURCH, self.holy_city()), (HARBOUR, self.harbour_city()), (DEN, self.thieves_den()), (FORT, self.fortress())];
         rivals.chain(cities.into_iter().filter_map(|(tag, city)| Some((tag, city?)))).collect()
     }
 
@@ -4953,6 +4963,9 @@ impl Session {
         }
         if tag == DEN {
             return Some(THIEVES);
+        }
+        if tag == FORT {
+            return Some(COMPANIES);
         }
         let n = self.rivals().iter().position(|rival| rival.tag == tag)?;
         Some(own(&self.rivals()[n].world).unwrap_or(LIVERIES[n % LIVERIES.len()]))

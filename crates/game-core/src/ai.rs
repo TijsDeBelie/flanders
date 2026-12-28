@@ -848,7 +848,7 @@ impl Ai {
         self.serve_church(w);
         self.keep_the_peace(w);
         self.trade_at_sea(w);
-        self.run_town(w); self.visit_fair(w);
+        self.run_town(w); self.visit_fair(w); self.keep_captains(w);
         // the manor (manor.rs): a computer lord grants commutation after a plague and meets a revolt's demands (it never raises dues above custom)
         match w.choice_flat().first().map(|&k| k as u8) { Some(CH_COMMUTATION) | Some(CH_REVOLT) => { w.choose(0); } _ => {} }
         let left = w.realm.title as usize - w.realm.charters.len();
@@ -974,6 +974,29 @@ impl Ai {
         }
         if w.fair().shot.is_none() { w.fair_act(3, -1, 0); }
         for contest in [crate::fair::C_WRESTLE, crate::fair::C_JOUST] { if w.stock[GD as usize] > 120 && w.bout_refusal(contest) == 0 { let own = self.rng.range(3) as i32; w.fair_act(4, contest as i32, own); } }
+    }
+    /// The captains of the free companies (mercenaries.rs): a lord keeps the one he has as long as he can pay him, sends him away before he cannot, and now and then hires one, also from under
+    /// another lord.
+    pub(crate) fn keep_captains(&mut self, w: &mut World) {
+        use crate::mercenaries::{BOAR, CAPTAINS, FERRAN, GENOA, GRIET, ME, NOBODY, WHITE};
+        if !w.captains_open() { return; }
+        let gold = w.stock[GD as usize];
+        let mut serves = false;
+        for k in 0..CAPTAINS {
+            let post = w.mercs().posts[k];
+            if post.lord != ME { serves |= post.bidder == ME; continue; }
+            if gold < post.wage * 5 / 2 { w.captain_act(2, k as i32, 0); continue; }
+            serves = true;
+            if post.bidder != NOBODY { let least = w.captain_least(k); if w.captain_purse(k) >= least { w.captain_act(1, k as i32, least); } }
+        }
+        // (one is enough for him, and he does not look for one every day)
+        if serves || w.tick % DAY >= PLAN_EVERY || w.tick < [22, 16, 12][self.aggr.min(2) as usize] * DAY || w.battle.is_some() || self.rng.range(3) != 0 { return; }
+        let likes: [usize; CAPTAINS] = match self.aggr { 2 => [BOAR, GRIET, FERRAN, WHITE, GENOA], 1 => [GENOA, FERRAN, WHITE, BOAR, GRIET], _ => [WHITE, GENOA, FERRAN, BOAR, GRIET] };
+        let from = self.rng.range(2) as usize; let bold = self.rng.range(3) == 0;
+        for k in likes.into_iter().skip(from) {
+            let least = w.captain_least(k);
+            if (w.mercs().posts[k].lord == NOBODY || bold) && w.captain_purse(k) >= least && w.captain_act(1, k as i32, least) == 0 { return; }
+        }
     }
     /// He bids on what is on the block, as far as his purse goes. (Only a lord whose game shares its fair with others does so: see the native game's together/computers.rs. The lords round a player
     /// bid at the player's fair instead.)

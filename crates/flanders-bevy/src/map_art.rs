@@ -16,6 +16,7 @@ pub(crate) const CROWN: Rgb = [232, 195, 74];
 pub(crate) const CHURCH: Rgb = [236, 230, 246];
 pub(crate) const HARBOUR: Rgb = [104, 200, 196];
 pub(crate) const THIEVES: Rgb = [196, 120, 150];
+pub(crate) const COMPANIES: Rgb = [214, 108, 62];
 const FAIR: Rgb = [246, 176, 96];
 const RAIDERS: Rgb = [255, 45, 26];
 const DARK: Rgb = [14, 11, 8];
@@ -308,7 +309,8 @@ pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, land: &Land, de
         .chain(session.royal_city().map(|city| (city, CROWN)))
         .chain(session.holy_city().map(|city| (city, CHURCH)))
         .chain(session.harbour_city().map(|city| (city, HARBOUR)))
-        .chain(session.thieves_den().map(|den| (den, THIEVES)));
+        .chain(session.thieves_den().map(|den| (den, THIEVES)))
+        .chain(session.fortress().map(|fort| (fort, COMPANIES)));
     for (village, colour) in others.chain([(world, colour(session.my_tag(), HOME))]) {
         let at = origin(village);
         canvas.village(village, colour, &seen);

@@ -16,8 +16,11 @@ const CATHEDRAL: u8 = u8::MAX;
 const SEAPORT: u8 = u8::MAX - 1;
 /// And at the den of the thieves.
 const TOWER: u8 = u8::MAX - 2;
-/// The player, the neighbours (nine at most, in a room), the royal city, that of the Church, the Great Harbour and the thieves' den.
-const TITLES: usize = 14;
+/// And in the mercenaries' fortress.
+const FORTRESS: u8 = u8::MAX - 3;
+/// The player, the neighbours (nine at most, in a room), the royal city, that of the Church, the Great Harbour, the thieves' den and the
+/// mercenaries' fortress.
+const TITLES: usize = 15;
 /// How often the halls are looked up, in seconds.
 const LOOK: f64 = 0.5;
 
@@ -126,6 +129,7 @@ fn titles(session: &Session, prefs: &Prefs) -> Vec<Title> {
     titles.extend(session.holy_city().and_then(|city| title(city, say("the Holy City").into())).map(|title| Title { tier: CATHEDRAL, ..title }));
     titles.extend(session.harbour_city().and_then(|city| title(city, say("the Great Harbour").into())).map(|title| Title { tier: SEAPORT, ..title }));
     titles.extend(session.thieves_den().and_then(|den| title(den, say("the Thieves' Den").into())).map(|title| Title { tier: TOWER, ..title }));
+    titles.extend(session.fortress().and_then(|fort| title(fort, say("the Free Companies").into())).map(|title| Title { tier: FORTRESS, ..title }));
     titles
 }
 
@@ -174,6 +178,7 @@ fn hall_label(
                 CATHEDRAL => "CATHEDRAL".into(),
                 SEAPORT => "SEAPORT".into(),
                 TOWER => "HIDEOUT".into(),
+                FORTRESS => "FORTRESS".into(),
                 tier => crate::village_report::tier_name(HALL, tier).to_uppercase(),
             };
             for (_, mut text) in tiers.iter_mut().filter(|(label, _)| label.0 == index) {
@@ -194,6 +199,7 @@ fn hall_label(
                     CATHEDRAL => 62.0,
                     SEAPORT => 34.0,
                     TOWER => 36.0,
+                    FORTRESS => 46.0,
                     tier => 7.0 + f32::from(tier) * 3.5,
                 };
                 let y = ground.height_afar(local).unwrap_or(0.0) + high;

@@ -1590,6 +1590,7 @@ impl World {
     fn finish_battle(&mut self) {
         self.last_battle_frame = self.battle_units_flat();
         let Some(b) = self.battle.take() else { return };
+        let before = self.soldiers_near();
         // field armies that fought come out of it with the soldiers who survived
         for d in self.dets.iter_mut().filter(|d| d.state == march::S_FIGHT) {
             d.units = Self::det_soldiers(&b, d.id); d.state = march::S_IDLE; d.defend = false;
@@ -1615,6 +1616,7 @@ impl World {
         let mut fell = [0u32; NK];
         for u in b.units.iter().filter(|u| u.side == 0 && u.from_army && !u.alive && (u.kind as usize) < NK) { fell[u.kind as usize] += 1; }
         for k in 0..NK { self.army[k] = self.army[k].saturating_sub(fell[k]); }
+        { let now = self.soldiers_near(); self.captains_fell(&std::array::from_fn(|k| before[k].saturating_sub(now[k])), &before); }   // (the captains' men among them: mercenaries.rs)
         self.promote_veterans(&b, won);
         // archers who fell in a tower, and crossbowmen who fell on a wall, are gone from its garrison
         let posted = |t: &Building, u: &Unit| u.side == 0 && !u.from_army && (u.hx - t.x).abs() < 0.01 && (u.hy - t.y).abs() < 0.01
@@ -1893,7 +1895,7 @@ impl World {
         let m = kinds.len() as u32;
         for (n, &k) in kinds.iter().enumerate() {
             let share = effort / m + if ((n as u64 + self.tick) % u64::from(m)) < u64::from(effort % m) { 1 } else { 0 };
-            self.train_acc[k] += share;
+            self.train_acc[k] += self.captains_drill(k, share);
             while self.queue[k] > 0 && self.train_acc[k] >= UNITS[k].time {
                 self.train_acc[k] -= UNITS[k].time;
                 self.queue[k] -= 1; self.army[k] += 1;

@@ -192,6 +192,12 @@ enum Order {
         kind: u8,
         idx: i32,
     },
+    /// The captains of the free companies (game-core's `captain_act`): `idx` is the captain, `x` how much a day.
+    Captain {
+        kind: u8,
+        idx: i32,
+        x: i32,
+    },
     /// The Great Fair (game-core's `fair_act`): `idx` is the lot, the stall or the contest, `x` the price, how much or the move.
     Fair {
         kind: u8,
@@ -586,6 +592,9 @@ impl Order {
             }
             Self::Town { kind, idx } => {
                 world.town_act(kind, idx);
+            }
+            Self::Captain { kind, idx, x } => {
+                world.captain_act(kind, idx, x);
             }
             Self::Fair { kind, idx, x } => {
                 world.fair_act(kind, idx, x);

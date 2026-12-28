@@ -190,7 +190,7 @@ impl Build {
     }
 
     /// Battlements round a tower with many sides.
-    fn round_crown(&mut self, of: Of, at: Vec3, radius: f32, sides: usize, turn: f32, tint: [f32; 3]) {
+    pub(crate) fn round_crown(&mut self, of: Of, at: Vec3, radius: f32, sides: usize, turn: f32, tint: [f32; 3]) {
         let half = radius * (PI / sides as f32).tan();
         for k in 0..sides {
             let a = turn + TAU * (k as f32 + 0.5) / sides as f32;

@@ -125,6 +125,7 @@
 150 gold, 60 stone	150 goud, 60 steen
 2.2 above the ground	2.2 boven de grond
 2.2 below the ground	2.2 onder de grond
+25 more renown. His men behave: nobody is less happy.	25 aanzien erbij. Zijn mannen gedragen zich: niemand is minder gelukkig.
 300 gold	300 goud
 3000 coin, 2000 grain, 600 iron, 800 stone and 200 tools, by cart	3000 munten, 2000 graan, 600 ijzer, 800 steen en 200 gereedschap, per kar
 40 more devotion at once. It stays: 1 more happiness.	Meteen 40 meer vroomheid. Ze blijft bij je: 1 meer geluk.
@@ -140,6 +141,7 @@
 30 gold for you; crime hardly notices	30 goud voor jou; de misdaad merkt er weinig van
 A bit of everything	Van alles wat
 A Builders' Yard will rebuild ruins and mend damaged buildings on its own while you have the materials.	Een bouwerserf herbouwt ruïnes en herstelt beschadigde gebouwen vanzelf, zolang je de bouwstoffen hebt.
+A band of soldiers that fought for whoever paid. Without a war or without their wages they lived off the land they were in.	Een bende soldaten die vocht voor wie betaalde. Zonder oorlog of zonder loon leefden ze van het land waar ze waren.
 A broad ship with one mast that carries much for little money. Most of the trade of the northern seas went in cogs.	Een breed schip met één mast dat veel draagt voor weinig geld. De meeste handel op de noordelijke zeeën ging met koggen.
 A cabinet of wonders	Een kabinet vol wonderen
 A castle wall can only be climbed by its stairs, not from the outside.	Een kasteelmuur beklim je alleen langs de trap, niet meer vanaf de buitenkant.
@@ -440,6 +442,7 @@ All chapters from the start	Alle hoofdstukken vanaf het begin
 All figures are per day ({} ticks), taken over the last {} days of play. The steady rate leaves out your own orders and one-off events, so a raid or a new building does not make it jump.{}	Alle cijfers zijn per dag ({0} tikken), genomen over de laatste {1} dagen. Het vaste tempo telt je eigen bevelen en eenmalige voorvallen niet mee, zodat een plundertocht of een nieuw gebouw het niet doet springen.{2}
 All masters of one craft in a town together. A guild looked after its people, watched over their work, and stood in line with its own banner in a war.	Alle meesters van één ambacht in een stad samen. Een gilde zorgde voor zijn mensen, waakte over hun werk, en stond in een oorlog in de rij met zijn eigen vaandel.
 All quiet on the walls.	Alles rustig op de muren.
+All soldiers of {} have fallen. The captain goes back to the fortress.	Alle soldaten van {0} zijn gesneuveld. De kapitein keert terug naar de burcht.
 All trained troops and siege crews take less damage.	Alle geoefende soldaten en belegeraars lopen minder schade op.
 All troops	Alle soldaten
 All troops · {}	Alle soldaten · {0}
@@ -447,6 +450,8 @@ All words	Alle woorden
 All your priests are on their way.	Al je priesters zijn onderweg.
 Alliance	Bondgenootschap
 Alliance offered by {} to {}	Bondgenootschap aangeboden door {0} aan {1}
+Almogavars	Almogavaren
+Almogavars, men of the mountains	Almogavaren, mannen van de bergen
 Almost everything starts as wood. Build a Woodcutter next to a forest; the button below shows you a good place.	Bijna alles begint als hout. Bouw een Houthakker naast een bos; de knop hieronder toont je een goede plek.
 Almshouse	Godshuis
 Already in good condition	Al in goede staat
@@ -460,6 +465,7 @@ An army is already marching to answer this summons.	Er is al een leger op weg om
 An army marches on your village!	Er trekt een leger op tegen je dorp!
 An army needs a strength of {} to clear it.	Een leger heeft een sterkte van {0} nodig om het op te ruimen.
 An army needs at least 3 foot soldiers to leave a garrison at a mineshaft.	Een leger heeft minstens 3 voetsoldaten nodig om een bezetting achter te laten bij een mijnschacht.
+An early gun that shot balls of stone. The largest one of Ghent, Dulle Griet, weighs over twelve tons and still stands in the town.	Een vroeg kanon dat stenen kogels schoot. Het grootste van Gent, de Dulle Griet, weegt meer dan twaalf ton en staat er nog altijd.
 An envoy costs 20 gold.	Een gezant kost 20 goud.
 An envoy from {} brings gifts.	Een gezant van {0} brengt geschenken.
 An envoy went recently: wait a few days.	Er is onlangs een gezant gegaan: wacht een paar dagen.
@@ -620,6 +626,7 @@ Blurs the near and the far, as in a photo of a model village.	Maakt dichtbij en 
 Bodies lie unburied and sickness spreads: {} dead have no grave.	Er liggen doden onbegraven en er komt ziekte van: {0} doden hebben geen graf.
 Boil all the water	Al het water koken
 Boil all the water (40 wood)	Al het water koken (40 hout)
+Bombard	Bombarde
 Boon-work	Herendienst
 Boon-work called	Herendienst afgeroepen
 Border	Rand
@@ -631,6 +638,7 @@ Both villages must be your vassals and have an open dispute.	Beide dorpen moeten
 Both villages trade more	Beide dorpen handelen meer
 Bought {} {}.	{0} {1} gekocht.
 Bountiful harvests	Rijke oogsten
+Brabanters, feared from here to the Rhine	Brabanders, gevreesd van hier tot de Rijn
 Braced spears	Schrap gezette speren
 Braziers	Vuurkorven
 Bread	Brood
@@ -770,6 +778,8 @@ Cannot unpack the assets: {}	Kan de beelden niet uitpakken: {0}
 Cannot unpack the update: {}	Kan de update niet uitpakken: {0}
 Cannot write the asset pack: {}	Kan het pakket met beelden niet wegschrijven: {0}
 Cannot write the update: {}	Kan de update niet wegschrijven: {0}
+Captains	Kapiteins
+Captains for hire	Kapiteins te huur
 Caravan from {} to {}: {} {}	Karavaan van {0} naar {1}: {2} {3}
 Caravan horses	Karavaanpaarden
 Caravan lost: the raiders took the wagon. Drive them off to save the village.	Karavaan verloren: de plunderaars namen de wagen. Verjaag hen om het dorp te redden.
@@ -972,6 +982,7 @@ Crossbow battery	Kruisboogbatterij
 Crossbow emplacement	Kruisboogstelling
 Crossbowman	Kruisboogschutter
 Crossbowmen	Kruisboogschutters
+Crossbowmen from over the Alps	Kruisboogschutters van over de Alpen
 Crossbowmen shoot {}, through armour	Kruisboogschutters schieten tot {0}, dwars door harnassen
 Crossing by boat	Steekt over met een boot
 Crossroads	Kruispunt
@@ -1170,6 +1181,7 @@ Export	Maken
 Export a backup	Een reservekopie maken
 Extinguish all fires	Alle branden blussen
 F puts you on the ground where the mouse points, and the camera glides down to you and back up again.	F zet je neer waar de muis wijst, en de camera glijdt naar je toe en weer omhoog.
+FORTRESS	BURCHT
 Fair	Jaarmarkt
 Faith	Geloof
 Faith: chapels, priests and the territories where your priests have preached bring it in. It pays for rich harvests, healing and protection, or for lightning, fire from heaven and a plague on another village, also between players.	Geloof: kapellen, priesters en de gebieden waar je priesters hebben gepreekt brengen het op. Je betaalt er rijke oogsten, genezing en bescherming mee, of bliksem, vuur uit de hemel en de pest over een ander dorp, ook tussen spelers.
@@ -1213,6 +1225,7 @@ Felling trees	Velt bomen
 Fells trees. Must stand near a forest.	Velt bomen. Moet bij een bos staan.
 Fence	Heler
 Fenced yard	Omheind erf
+Ferran of Aragon	Ferran van Aragon
 Fetching Belfry {}: {}%	Belfry {0} wordt opgehaald: {1}%
 Fetching the game's art	De beelden van het spel ophalen
 Fetching the game's art stopped unexpectedly.	Het ophalen van de beelden is onverwacht gestopt.
@@ -1239,6 +1252,7 @@ Find eight of the village's secrets.	Vind acht geheimen van het dorp.
 Find four of the village's secrets.	Vind vier geheimen van het dorp.
 Find herders	Herders tonen
 Find objective	Doel zoeken
+Find out what a captain does who is not paid.	Ontdek wat een kapitein doet die geen loon krijgt.
 Find pig keepers	Varkenshoeders tonen
 Find something that no guide tells you about.	Vind iets waar geen gids je over vertelt.
 Find twelve secrets. One keeps to certain days.	Vind twaalf geheimen. Eén ervan houdt zich aan bepaalde dagen.
@@ -1280,6 +1294,7 @@ Fishery	Visserij
 Fishes for herring	Vist op haring
 Fishing Hut	Vissershut
 Fishing Wharf	Vissteiger
+Five captains live in a fortress in the hills. Whoever pays them has their soldiers, but anybody can offer more. A captain who is not paid takes what the soldiers can carry.	In een burcht in de heuvels wonen vijf kapiteins. Wie hen betaalt, heeft hun soldaten, maar iedereen mag meer bieden. Een kapitein die geen loon krijgt, neemt mee wat de soldaten kunnen dragen.
 Fixed	Hersteld
 Flagstone Road	Flagstenen weg
 Flagstones: the finest road there is.	Flagstenen: de fijnste weg die er is.
@@ -1292,6 +1307,7 @@ Fly to the Great Harbour, on the west coast	Vlieg naar de Grote Haven, aan de we
 Fly to the Holy City, on its isle in the west	Vlieg naar de Heilige Stad, op haar eiland in het westen
 Fly to the den of the thieves, in the woods at the edge of the land	Vlieg naar het hol van de dieven, in het bos aan de rand van het land
 Fly to the field where the fair is held	Vlieg naar het veld waar de jaarmarkt is
+Fly to the fortress of the free companies, in the hills	Vlieg naar de burcht van de vrije compagnieën, in de heuvels
 Fly to the royal city	Vlieg naar de koninklijke stad
 Focus	Aandacht
 Follow	Volgen
@@ -1337,7 +1353,9 @@ Fountain	Fontein
 Four lots come under the hammer at every fair: horses, a siege engine, a master mason, a relic, a lion in a cage and more. Merchants, computer lords and other players bid against you.	Op elke jaarmarkt komen vier kavels onder de hamer: paarden, een belegeringswerktuig, een meester-metselaar, een relikwie, een leeuw in een kooi en meer. Kooplui, computerheren en andere spelers bieden tegen je op.
 Frame rate limit	Grens op het aantal beelden
 Free	Gratis
+Free Companies	Vrije compagnieën
 Free city	Vrije stad
+Free company	Vrije compagnie
 Free tenants	Vrije pachters
 Free tenants are 10% more productive and pay rent instead of service	Vrije pachters werken 10% beter en betalen pacht in plaats van dienst
 Free tenants work better and pay rent instead of service.	Vrije pachters werken beter en betalen pacht in plaats van dienst.
@@ -1406,6 +1424,7 @@ Go to the Great Harbour	Naar de Grote Haven
 Go to the Holy City	Naar de Heilige Stad
 Go to the den	Naar het hol
 Go to the fairground	Naar het marktveld
+Go to the fortress	Naar de burcht
 Go to the royal city	Naar de koninklijke stad
 Go to the town hall	Naar de dorpshal
 Go to your town hall	Ga naar je dorpshal
@@ -1419,6 +1438,7 @@ Goes out	Gaat weg
 Going, going, gone	Eenmaal, andermaal, verkocht
 Gold	Goud
 Gold Mine	Goudmijn
+Gold a day	Goud per dag
 Gold in the chest	Goud in de kist
 Gold ore	Gouderts
 Gold vein	Goudader
@@ -1481,6 +1501,7 @@ Great Smokery	Groot rookhuis
 Great Warehouse	Groot pakhuis
 Green	Plantsoen
 Grid town	Rasterstad
+Griet of Ghent	Griet van Gent
 Grievances	Klachten
 Grip	Greep
 Grip beats trip, trip beats lift, lift beats grip. Two wins take the prize: {} gold.	Greep wint van haak, haak van worp, worp van greep. Wie twee keer wint, krijgt de prijs: {0} goud.
@@ -1504,6 +1525,7 @@ Guilds and freedoms	Gilden en vrijheden
 Guildsmen when the bell calls	Gildemannen als de klok roept
 Gun battery	Kanonbatterij
 Gun emplacement	Kanonstelling
+Gunners with their engines	Kanonniers met hun tuigen
 Guy of Troyes	Guy van Troyes
 HIDEOUT	SCHUILPLAATS
 Half as many guildsmen again	Anderhalf keer zoveel gildemannen
@@ -1587,6 +1609,9 @@ Highest bid: {} gold, by {}.	Hoogste bod: {0} goud, van {1}.
 Highest tier reached	Hoogste niveau bereikt
 Hills	Heuvels
 Hire	Inhuren
+Hire a captain (Realm, Captains) and his soldiers join your army. Each is good at something: more loot, faster training, faster marches. Computer lords and other players can offer him more, and so can you.	Huur een kapitein (Rijk, Kapiteins) en zijn soldaten sluiten zich bij je leger aan. Elk is ergens goed in: meer buit, snellere opleiding, snellere marsen. Computerheren en andere spelers kunnen hem meer bieden, en jij ook.
+Hire a captain away from another lord.	Huur een kapitein weg bij een andere heer.
+Hire a captain of the free companies.	Huur een kapitein van de vrije compagnieën.
 Hire a thief	Een dief inhuren
 Hire him	In dienst nemen
 Hire him (50 coins, 30 grain; you build twice as fast for 5 days)	In dienst nemen (50 munten, 30 graan; je bouwt 5 dagen lang dubbel zo snel)
@@ -1675,13 +1700,16 @@ Import history	Geschiedenis inlezen
 Importing and checking the backup…	De reservekopie wordt ingelezen en gecontroleerd…
 Impose a Statute of Labourers	Een arbeidswet opleggen
 Impose a Statute of Labourers (no wages; three grievances, and unhappy villeins for a season)	Een arbeidswet opleggen (geen hoger loon; drie grieven en een seizoen ontevreden horigen)
+In a fortress in the hills five captains look for work. Whoever pays them has their soldiers (Realm, Captains).	In een burcht in de heuvels zoeken vijf kapiteins werk. Wie hen betaalt, heeft hun soldaten (Rijk, Kapiteins).
 In a war, lords come for your land too. You hear of it when their army sets out, with how many soldiers it takes to hold the territory.	In een oorlog hebben heren het ook op jouw land gemunt. Je hoort het zodra hun leger vertrekt, met hoeveel soldaten er nodig zijn om het gebied te houden.
 In force	Van kracht
 In grace	In genade
 In grace ({})	In genade ({0})
 In revolt	In opstand
 In store now · {} grain · {} wood. Set a reserve to zero to turn off its limit.	Nu in voorraad · {0} graan · {1} hout. Zet een reserve op nul om geen grens te hebben.
+In the fortress. Asks {} gold a day.	In de burcht. Vraagt {0} goud per dag.
 In the saddle	In het zadel
+In your service, for {} gold a day.	In jouw dienst, voor {0} goud per dag.
 In {}	Over {0}
 Industry	Nijverheid
 Infantry	Voetvolk
@@ -1740,6 +1768,7 @@ Ivy climbing the round stone shaft, all round but over the door. It reddens in a
 Ivy up both faces of the stone. It reddens in autumn	Klimop op beide kanten van de steen. In de herfst wordt hij rood
 Jail	Cel
 Jakemes of Arras	Jakemes van Atrecht
+Jan the Boar	Jan het Everzwijn
 January	Januari
 Jobs	Banen
 Jobs filled	Banen bezet
@@ -1787,6 +1816,7 @@ Lair	Hol
 Lamp posts that light the road at night (needs cobbles or better). Purely for looks.	Lantaarnpalen die de weg 's nachts verlichten (vereist kasseien of beter). Alleen voor het mooi.
 Landed by fishing huts. Raw fish provides a meal per fish. Smoking makes it more filling.	Aangevoerd door vissershutten. Rauwe vis geeft één maaltijd per vis. Gerookt vult hij meer.
 Landing Stage	Aanlegsteiger
+Lanfranco of Genoa	Lanfranco van Genua
 Language	Taal
 Lanterns	Lantaarns
 Lanterns at both ends. +1 happiness (up to +10 from such pride).	Lantaarns aan beide uiteinden. +1 geluk (tot +10 door zulke trots).
@@ -1841,6 +1871,7 @@ Licence granted	Vergunning verleend
 Licence to crenellate	Vergunning om te versterken
 Lies square across the moat · click to build · Esc cancels	Ligt recht over de slotgracht · klik om te bouwen · Esc annuleert
 Lift	Worp
+Light foot soldiers from the mountains of Aragon, who marched fast, slept in the open and struck iron on stone before a fight.	Lichte voetsoldaten uit de bergen van Aragon, die snel marcheerden, buiten sliepen en voor een gevecht ijzer op steen sloegen.
 Lighting the hearths	De haarden aansteken
 Lightning	Bliksem
 Lightning strikes the village of {}.	De bliksem slaat in het dorp van {0} in.
@@ -2146,6 +2177,7 @@ Nobody rebuilt it after the fire. A watchtower sees raiders coming, archers in t
 Nobody steals from you yet. That changes from day {} on, once you have {} people.	Niemand steelt nog van je. Dat verandert vanaf dag {0}, zodra je {1} mensen hebt.
 Nobody works here until you say so	Hier werkt niemand tot jij het zegt
 Nobody works in any building of this kind	Niemand werkt in een gebouw van deze soort
+Not paid this morning. Without gold tomorrow the soldiers plunder your village.	Vanmorgen niet betaald. Is er morgen geen goud, dan plunderen de soldaten je dorp.
 Not today	Vandaag niet
 On Ultra the clouds no longer glare, least of all in the evening and at night.	Op Ultra zijn de wolken niet meer verblindend wit, zeker niet 's avonds en 's nachts.
 On foot you can go everywhere a person could: into yards, up steps and up the stair of the cathedral. Walls, fences, rocks, camps and roadside churches stop you, and no longer let you through.	Te voet kun je overal komen waar een mens kan komen: op erven, over treden en op de trap van de kathedraal. Muren, hekken, rotsen, kampen en kerkjes langs de weg houden je tegen en laten je niet meer door.
@@ -2177,6 +2209,7 @@ Not now (pay later from the Crown card at the town hall)	Nu niet (betaal later v
 Not observed	Niet nageleefd
 Not open yet	Nog niet open
 Not this year	Dit jaar niet
+Not while there is a fight.	Niet zolang er gevochten wordt.
 Not while there is fighting.	Niet zolang er gevochten wordt.
 Not working: {} children, {} elders, {} sick and {} adults who keep house. {}	Werken niet: {0} kinderen, {1} ouderen, {2} zieken en {3} volwassenen die voor het huis zorgen. {4}
 Nothing	Niets
@@ -2353,6 +2386,7 @@ Pay the raiders {} gold  ·  Greed {}	Betaal de plunderaars {0} goud  ·  Hebzuc
 Pay them	Betaal ze
 Pay them off	Afkopen
 Pay them off\nFor {} gold the raiders turn back. They will return sooner and stronger, and a victory's glory and loot are forgone.	Afkopen\nVoor {0} goud keren de plunderaars om. Ze komen sneller en sterker terug, en je loopt de roem en de buit van een overwinning mis.
+Pay your captains every morning. Whoever is not paid twice takes what the soldiers can carry, sets a house on fire and leaves.	Betaal je kapiteins elke ochtend. Wie twee keer geen loon krijgt, neemt mee wat de soldaten kunnen dragen, steekt een huis in brand en vertrekt.
 Pay {} gold	Betaal {0} goud
 Pay {} gold scutage (+1 honour)	{0} goud schildgeld betalen (+1 eer)
 Pay, and it goes home	Betaal, en het gaat naar huis
@@ -2370,6 +2404,7 @@ Pennants on the bridge posts. +1 happiness (up to +10 from such pride).	Wimpels 
 Pennants on the end posts. +1 happiness (up to +10 from such pride).	Wimpels op de eindpalen. +1 geluk (tot +10 door zulke trots).
 Pennants on the parapet. Defenders fight 1% harder (up to +15% in all).	Wimpels op de borstwering. Verdedigers vechten 1% harder (samen tot +15%).
 Pennants on the parapet: defenders fight 1% harder (up to +15% in all)	Wimpels op de borstwering: verdedigers vechten 1% harder (samen tot +15%)
+Penny wise	Zuinigheid bedriegt
 People	Mensen
 People and animals	Mensen en dieren
 People and armies pass freely.	Mensen en legers kunnen vrij door.
@@ -2544,6 +2579,7 @@ Realm	Rijk
 Realm (G), The royal siege: march on the royal city, ring by ring	Rijk (G), Het koninklijke beleg: trek op tegen de koninklijke stad, ring per ring
 Realm pane	Pagina Rijk
 Realm panel or halt army	Pagina Rijk, of leger laten halthouden
+Realm, Captains	Rijk, Kapiteins
 Realm, Fair	Rijk, Jaarmarkt
 Realm, Thieves	Rijk, Dieven
 Realm, Town	Rijk, Stad
@@ -2676,6 +2712,7 @@ Say no	Zeg nee
 Sells cheaply	Verkoopt goedkoop
 seen	gezien
 Send an army: {} foot soldiers stay to hold it.	Stuur een leger: {0} voetsoldaten blijven om het te bezetten.
+Send away	Wegsturen
 Send supplies	Stuur hulp
 Send the soldiers for forty days	De soldaten veertig dagen sturen
 Sending an army against the land of another player could fail for no reason over a slow line. It waits for the other game now.	Een leger op het land van een andere speler afsturen kon over een trage lijn zomaar mislukken. Het wacht nu op het andere spel.
@@ -2766,6 +2803,7 @@ Send them the invite. Press Enter to talk, and see the Neighbours page to visit,
 Send your ally's soldiers, who are guests in your village, home	Stuur de soldaten van je bondgenoot, die te gast zijn in je dorp, naar huis
 Sends builders to damaged buildings and ruins within 70 units, using your stores. Higher tiers work faster.	Stuurt bouwers naar beschadigde gebouwen en ruïnes binnen 70, op kosten van je voorraad. Hogere niveaus werken sneller.
 Serves	Dient
+Serves {}, for {} gold a day.	Dient {0}, voor {1} goud per dag.
 Set a fire	Brand stichten
 Set by hand	Zelf ingesteld
 Set by you; the rest of the workers are shared out by the village.	Door jou ingesteld; de rest van de arbeiders verdeelt het dorp.
@@ -2874,6 +2912,7 @@ Soldiers eat grain.	Soldaten eten graan.
 Soldiers eating	Soldaten die eten
 Soldiers fight 15% harder for 3 days. {}	Soldaten vechten 3 dagen lang 15% harder. {0}
 Soldiers leave the barracks and take the field.	Soldaten verlaten de kazerne en trekken te velde.
+Soldiers of fortune	Soldaten te huur
 Soldiers on parade no longer stand in rocks or houses.	Soldaten op het exercitieveld staan niet meer in rotsen of huizen.
 Soldiers' pay	Soldij
 Some are talking of leaving.	Er zijn er die over vertrekken praten.
@@ -3013,6 +3052,7 @@ Swordsmen deal more damage in melee.	Zwaardvechters doen van dichtbij meer schad
 Sworn enemies	Gezworen vijanden
 Take a crossbow and stand under the mast. You have five shots	Neem een kruisboog en ga onder de mast staan. Je hebt vijf schoten
 Take a lord into service	Een heer in dienst nemen
+Take back the offer	Het bod intrekken
 Take it	Aannemen
 Take one out of the queue and get its cost back	Haal er een uit de rij en krijg de prijs terug
 Take something along, or bring something back.	Neem iets mee, of breng iets terug.
@@ -3047,6 +3087,7 @@ That invite is for another map.	Die uitnodiging is voor een andere kaart.
 That is not a Belfry invite.	Dat is geen uitnodiging voor Belfry.
 That is not for sale.	Dat is niet te koop.
 That is too big to paint in one go.	Dat is te groot om in één keer te schilderen.
+That is too little.	Dat is te weinig.
 That is what the river is for, my lord. Not the well.	Daar is de rivier voor, mijn heer. Niet de put.
 That land belongs to a neighbour	Dat land is van een buur
 That land belongs to {}	Dat land is van {0}
@@ -3113,6 +3154,7 @@ The Great Harbour · Your market	De Grote Haven · Je markt
 The Great Harbour: a walled seaport on the west coast, with warehouses, a crane, a hall that boats sail into, two long moles and a lighthouse. Fly there from its page (Realm, Harbour).	De Grote Haven: een ommuurde zeehaven aan de westkust, met pakhuizen, een kraan, een hal waar boten in varen, twee lange havendammen en een vuurtoren. Vlieg erheen vanaf haar pagina (Rijk, Haven).
 The Holy City	De Heilige Stad
 The Holy Isle: a cathedral city on a rock in the sea, on the other side of the land from the royal city. Fly there from the Church's page.	Het Heilige Eiland: een kathedraalstad op een rots in zee, aan de andere kant van het land dan de koninklijke stad. Vlieg erheen vanaf de bladzijde van de Kerk.
+The White Company, in bright armour	De Witte Compagnie, in blinkend harnas
 The bell names who falls ill, who dies and of what, and the chronicle names who joins the army. The list of villagers shows who is ill.	De bel noemt wie ziek wordt, wie sterft en waaraan, en de kroniek noemt wie bij het leger gaat. In de lijst van dorpelingen zie je wie ziek is.
 The chest is full. A higher belfry holds more freedoms.	De kist is vol. In een hoger belfort passen meer vrijheden.
 The cloth town	De lakenstad
@@ -3202,6 +3244,7 @@ The buildings in the order of the Build pane	De gebouwen in de volgorde van de p
 The butchers of Bruges send their greetings, and a ham.	De beenhouwers van Brugge doen je de groeten, met een ham.
 The calendar: all {} days of this village start again from day 1.	De kalender: alle {0} dagen van dit dorp beginnen opnieuw vanaf dag 1.
 The camp was too strong: half your army fell. Try again with more men.	Het kamp was te sterk: de helft van je leger is gesneuveld. Probeer het opnieuw met meer mannen.
+The captains look for work from day {} on.	De kapiteins zoeken werk vanaf dag {0}.
 The cart sets out for the king.	De kar vertrekt naar de koning.
 The children are hungry. That is all I will say.	De kinderen hebben honger. Meer zeg ik niet.
 The church held a service. The tithe brought {} gold.	De kerk hield een dienst. De tiende bracht {0} goud op.
@@ -3242,6 +3285,8 @@ The first thieves are about. A prison with guards keeps them in check: see the p
 The food reserve is empty.	De voedselvoorraad is leeg.
 The forester plants round the hut again	De boswachter plant weer rond de hut
 The forester will plant there.	De boswachter gaat daar planten.
+The fortress of the free companies, on a hill: five towers, a keep, and walls that you can walk along all the way round. Five captains live there with their soldiers.	De burcht van de vrije compagnieën, op een heuvel: vijf torens, een donjon, en muren waar je helemaal rond kunt lopen. Er wonen vijf kapiteins met hun soldaten.
+The free companies	De vrije compagnieën
 The game could close by itself when a road or an army looked for a way. That no longer happens.	Het spel kon vanzelf afsluiten wanneer een weg of een leger een route zocht. Dat gebeurt niet meer.
 The game could not find its replay directory.	Het spel kon de map met opnames niet vinden.
 The game could not find its save directory.	Het spel kon de map met bewaarde dorpen niet vinden.
@@ -3292,6 +3337,7 @@ The heart of your settlement. Upgrade it into a manor, keep and castle.	Het hart
 The hens have asked for a lock on their door.	De kippen vragen om een slot op hun deur.
 The herald cannot be sent with those terms now.	De heraut kan nu niet met die voorwaarden gestuurd worden.
 The heralds ride out: a tournament! {} of your knights take part.	De herauten rijden uit: een toernooi! {0} van je ridders doen mee.
+The highest bidder	De hoogste bieder
 The holding cannot be changed. Check your supplies and whether a battle is active.	Het leengoed kan niet veranderd worden. Kijk naar je voorraden en of er een gevecht bezig is.
 The hospital's pennant. Defenders fight 1% harder (up to +15% in all).	De wimpel van het hospitaal. Verdedigers vechten 1% harder (samen tot +15%).
 The invaders	De indringers
@@ -3527,6 +3573,7 @@ Their goodwill moves to {}. Freedoms and low taxes please them; long hours and l
 Their herbs heal one sick villager a day.	Hun kruiden genezen één zieke dorpeling per dag.
 Their honour	Hun eer
 Their people live here: it cannot be taken.	Hun mensen wonen hier: het kan niet worden veroverd.
+Their soldiers	Hun soldaten
 Their soldiers here	Hun soldaten hier
 There are no neighbours in this game.	Er zijn geen buren in dit spel.
 There are no recorded replays yet.	Er zijn nog geen opnames.
@@ -3559,6 +3606,7 @@ There is nobody to send a thief to.	Er is niemand om een dief op af te sturen.
 There is not enough gold in the treasury	Er zit te weinig goud in de schatkist
 There is nothing to eat: a soldier in {} has walked off.	Er is niets te eten: een soldaat in {0} is weggelopen.
 There is one in the forest. It has asked not to be found.	Er zit er een in het bos. Hij vroeg om niet gevonden te worden.
+There was no gold for {} this morning. Tomorrow the soldiers take what they can carry.	Er was vanmorgen geen goud voor {0}. Morgen nemen de soldaten mee wat ze kunnen dragen.
 There was nothing worth stealing in {}.	Er viel niets te stelen bij {0}.
 These villages are run by the computer: {}. They grow, trade and raid like real players, and now and then another lord settles in the land.	Deze dorpen worden door de computer bestuurd: {0}. Ze groeien, handelen en plunderen als echte spelers, en af en toe vestigt zich nog een heer in het land.
 They do not like you enough for a trade pact yet. Send an envoy.	Ze mogen je nog niet genoeg voor een handelspact. Stuur een gezant.
@@ -3719,6 +3767,7 @@ Turrets	Torentjes
 Tutorial	Uitleg
 Twenty souls	Twintig zielen
 Twin hamlets	Tweelinggehucht
+Two captains are enough for one village.	Twee kapiteins zijn genoeg voor één dorp.
 Two knights ride home on them.	Twee ridders rijden erop naar huis.
 Two points of the road are too far apart	Twee punten van de weg liggen te ver uit elkaar
 Two warhorses	Twee strijdrossen
@@ -4009,6 +4058,7 @@ You defied the king first: it is war, not felony.	Je daagde de koning eerst uit:
 You defied them	Jij daagde hen uit
 You defied them: it costs no honour	Je daagde hen uit: het kost geen eer
 You did not bring what the Church asked for: −{} faith, and it thinks less of you.	Je bracht niet wat de Kerk vroeg: −{0} geloof, en je daalt in haar achting.
+You did not pay this captain once. That is not forgotten yet.	Je hebt deze kapitein ooit niet betaald. Dat is nog niet vergeten.
 You do not have that much to send.	Zoveel heb je niet om te sturen.
 You do not hold your land from the Crown.	Je hebt je land niet van de Kroon.
 You get {}% of what is stolen	Je krijgt {0}% van de buit
@@ -4034,6 +4084,7 @@ You have not enough of it.	Je hebt er niet genoeg van.
 You have one already.	Je hebt er al een.
 You have paid the guild already.	Je hebt het gilde al betaald.
 You have taken the crown! Your village rules the realm, and the royal city pays you its income.	Je hebt de kroon genomen! Je dorp regeert het rijk, en de koninklijke stad betaalt je haar inkomsten.
+You have this captain already.	Deze kapitein dient je al.
 You have what a manor costs. Click your town hall and upgrade it: that widens your border and opens new buildings. Keep the ground around it clear.	Je hebt wat een landhuis kost. Klik op je dorpshal en verbeter ze: dat verlegt je grens en opent nieuwe gebouwen. Houd de grond eromheen vrij.
 You have {} with {} for {} days.	Je hebt {0} met {1} voor {2} dagen.
 You hold the licence: build in stone as high as you like.	Je hebt de vergunning: bouw in steen zo hoog als je wilt.
@@ -4050,10 +4101,15 @@ You met the rebels' demands: they lay down their arms and go home. Nobody was hu
 You need a cloth hall first.	Je hebt eerst een lakenhal nodig.
 You need a knight at home for this.	Hiervoor moet er een ridder thuis zijn.
 You need a stable to ride. Build one first.	Je hebt een stal nodig om te rijden. Bouw er eerst een.
+You need gold for three days.	Je hebt goud nodig voor drie dagen.
 You need tools to build it	Je hebt gereedschap nodig om ze te bouwen
 You need {} gold to bid.	Je hebt {0} goud nodig om te bieden.
 You need {} gold to enter.	Je hebt {0} goud nodig om mee te doen.
+You need {} gold: enough for three days.	Je hebt {0} goud nodig: genoeg voor drie dagen.
 You need {} more gold in the stores.	Je hebt {0} goud te weinig in voorraad.
+You offer {} gold a day to {}. {} has half a day to go higher.	Je biedt {0} goud per dag aan {1}. {2} heeft een halve dag om meer te bieden.
+You offer {} gold a day. The answer comes in {}.	Je biedt {0} goud per dag. Het antwoord komt over {1}.
+You offer {} nothing any more.	Je biedt {0} niets meer.
 You paid the Crown its due and a fine ({} coin): the punitive army turns back.	Je betaalde de Kroon haar deel en een boete ({0} munten): het strafleger keert om.
 You paid them not long ago: they ask more, and will be back even sooner. Their greed fades each day.	Je betaalde hen nog niet lang geleden: ze vragen meer, en zijn nog sneller terug. Hun hebzucht zakt elke dag.
 You paid {} gold. The guild leaves you alone for {} days.	Je hebt {0} goud betaald. Het gilde laat je {1} dagen met rust.
@@ -4074,6 +4130,7 @@ You turned the Church away.	Je hebt de Kerk weggestuurd.
 Your ally	Je bondgenoot
 Your armies	Je legers
 Your armies are out of the village. Bring them home (or let them return) first.	Je legers zijn van huis. Haal ze eerst terug (of laat ze terugkeren).
+Your armies march a fifth faster.	Je legers marcheren een vijfde sneller.
 Your army attacks from the {}. You are the attacker.	Je leger valt aan uit het {0}. Jij bent de aanvaller.
 Your army attacks {}'s village and its defences!	Je leger valt het dorp van {0} en zijn verdediging aan!
 Your army enters the lair of {}.	Je leger gaat het hol binnen van {0}.
@@ -4096,6 +4153,7 @@ Your bid is the highest already.	Jouw bod is al het hoogste.
 Your builders are at work: {}%. You go on when it stands; the buttons at the top let the time go faster.	Je bouwers zijn bezig: {0}%. Je gaat verder als het er staat; met de knoppen bovenaan gaat de tijd sneller.
 Your builders have begun. These buttons stop the time or let it go faster; {} stops it too. You can choose and place buildings while the time stands still.	Je bouwers zijn begonnen. Met deze knoppen zet je de tijd stil of laat je hem sneller gaan; {0} zet hem ook stil. Je kunt gebouwen kiezen en neerzetten terwijl de tijd stilstaat.
 Your caravan found nobody there and came home with its goods.	Je karavaan vond er niemand en kwam met haar goederen terug.
+Your catapults and rams are built twice as fast.	Je katapulten en stormrammen zijn dubbel zo snel klaar.
 Your chapel	Je kapel
 Your chapel has its first priest. Faith grows from now on: see the Church's page (Realm tab).	Je kapel heeft haar eerste priester. Vanaf nu groeit je geloof: zie de bladzijde van de Kerk (tabblad Rijk).
 Your chapels are full: build or upgrade one.	Je kapellen zijn vol: bouw er een of verbeter er een.
@@ -4128,6 +4186,7 @@ Your men dug up a chest beside the stone of {}: {} gold.	Je mannen groeven naast
 Your men found a forgotten store in {}: {} {}.	Je mannen vonden in {0} een vergeten voorraad: {1} {2}.
 Your model village is ready with {} buildings.	Je modeldorp staat klaar met {0} gebouwen.
 Your name	Je naam
+Your offer is the highest already.	Jouw bod is al het hoogste.
 Your offer of an alliance reached {}.	Je aanbod van een bondgenootschap bereikte {0}.
 Your offer of peace reached {}.	Je vredesaanbod bereikte {0}.
 Your old village is back.	Je oude dorp is terug.
@@ -4138,6 +4197,7 @@ Your people live here. It needs no soldiers.	Je mensen wonen hier. Er zijn geen 
 Your people ({}), your soldiers{}, your armies and your lord.	Je mensen ({0}), je soldaten{1}, je legers en je heer.
 Your people need grain: food first, then homes	Je mensen hebben graan nodig: eerst eten, dan huizen
 Your prison	Je gevangenis
+Your raids bring home half as much loot again.	Je plundertochten leveren de helft meer buit op.
 Your realm	Je rijk
 Your reeve proposes where to put the village's effort for the next eight days. Each costs something to take up.	Je baljuw stelt voor waar het dorp zich de komende acht dagen op toelegt. Elke keuze kost iets.
 Your renown is enough for {}, but the Crown does not think well enough of you yet (it wants 20).	Je faam volstaat voor {0}, maar de Kroon denkt nog niet goed genoeg over je (ze wil 20).
@@ -4152,6 +4212,7 @@ Your siege of the royal city has failed. The king is furious: his punitive army 
 Your soldiers	Je soldaten
 Your soldiers are fighting for {} already.	Je soldaten vechten al om {0}.
 Your soldiers are needed at home.	Je soldaten zijn thuis nodig.
+Your soldiers are trained half as fast again.	Je soldaten zijn de helft sneller opgeleid.
 Your soldiers at {} are fighting: they can leave when it is over.	Je soldaten bij {0} zijn aan het vechten: ze kunnen weg als het voorbij is.
 Your soldiers attack those of {} in {}.	Je soldaten vallen die van {0} aan in {1}.
 Your soldiers begin their service with {}.	Je soldaten beginnen hun dienst bij {0}.
@@ -4388,6 +4449,7 @@ grain	graan
 grievance	klacht
 guest armies	gastlegers
 guest army	gastleger
+gun cannon dulle griet mad meg ghent	kanon geschut dulle griet gent
 hall	hal
 happiness +4	geluk +4
 happiness +8 and one sick villager is healed each day	geluk +8 en elke dag geneest één zieke
@@ -4543,6 +4605,8 @@ herring buss	haringbuis
 jailer	cipier
 jailers	cipiers
 lean aside	opzij leunen
+mercenaries aragon catalan mountains company	huurlingen aragon catalaans bergen compagnie
+mercenaries captain condottiere brabanters white company hire	huurlingen kapitein condottiere brabanders witte compagnie huren
 missionaries	missionarissen
 nobody wanted it	niemand wilde het
 on his way	onderweg
@@ -4638,6 +4702,7 @@ taxes bring in 25% more and the market sells close to cost	belastingen brengen 2
 the Crown	de Kroon
 the Crown deals with you no more (its opinion is -50 or worse)	de Kroon wil niets meer met je te maken hebben (haar oordeel is -50 of lager)
 the Crown does not want that good today	de Kroon wil dat goed vandaag niet
+the Free Companies	de Vrije Compagnieën
 the Great Harbour	de Grote Haven
 the Holy City	de Heilige Stad
 the Royal City	de koninklijke stad
@@ -4804,6 +4869,7 @@ your vassal	je leenman
 {} The village eats from whichever store holds the most meals. Bread and smoked food give half as many meals again as raw food.{}	{0} Het dorp eet uit de voorraad met de meeste maaltijden. Brood en gerookt eten geven de helft meer maaltijden dan rauw eten.{1}
 {} This cannot be undone.	{0} Dit kan niet ongedaan gemaakt worden.
 {} Your army halts outside.	{0} Je leger houdt halt buiten het dorp.
+{} a day	{0} per dag
 {} accepted your gift.	{0} heeft je geschenk aangenomen.
 {} accepts, but your people no longer want {} with them.	{0} aanvaardt, maar je mensen willen geen {1} meer met hen.
 {} accepts.	{0} aanvaardt.
@@ -4861,6 +4927,7 @@ your vassal	je leenman
 {} freedoms	{0} vrijheden
 {} from other manors found freedom here.	{0} van andere heerlijkheden vonden hier hun vrijheid.
 {} from the {}.	{0} uit het {1}.
+{} goes back to the fortress, with all soldiers of the company.	{0} keert terug naar de burcht, met alle soldaten van de compagnie.
 {} gold a day for {} at home and {} out (a coin a day for each soldier at home, two for each one out). When the chest cannot pay, a soldier deserts for every two coins owed (at most a tenth of the army a day).	{0} goud per dag voor {1} thuis en {2} onderweg (één munt per dag voor elke soldaat thuis, twee voor elke soldaat onderweg). Kan de kist niet betalen, dan deserteert er één soldaat per twee munten schuld (hoogstens een tiende van het leger per dag).
 {} gold and {} cloth. The Crown must like you ({} or more)	{0} goud en {1} laken. De Kroon moet je graag hebben ({2} of meer)
 {} gold each, {} left	{0} goud per stuk, nog {1}
@@ -4892,6 +4959,7 @@ your vassal	je leenman
 {} has fallen in battle.	{0} is gesneuveld.
 {} has fallen. You may take another lord into your service.	{0} is gesneuveld. Je kunt een andere heer in dienst nemen.
 {} has formally defied you: your bonds are ended.	{0} heeft je plechtig uitgedaagd: jullie banden zijn verbroken.
+{} has gone over to {} with the whole company.	{0} is met de hele compagnie overgelopen naar {1}.
 {} has grown into a level {} commander.	{0} is nu een aanvoerder van niveau {1}.
 {} has joined the army.	{0} is bij het leger gegaan.
 {} has left.	{0} is weg.
@@ -4927,6 +4995,8 @@ your vassal	je leenman
 {} is still a young village. The guild leaves it alone until day {}.	{0} is nog een jong dorp. Het gilde laat het met rust tot dag {1}.
 {} is thinking about it.	{0} denkt erover na.
 {} jobs have nobody to do them. Food and wood workplaces are staffed first.	Voor {0} banen is er niemand. Werkplaatsen voor voedsel en hout krijgen eerst arbeiders.
+{} joins you, for {} gold a day.	{0} komt bij je in dienst, voor {1} goud per dag.
+{} joins your army with {} soldiers, for {} gold a day.	{0} sluit zich met {1} soldaten aan bij je leger, voor {2} goud per dag.
 {} keeps the peace of the fair now. Wait until it is over.	{0} houdt zich nu aan de marktvrede. Wacht tot die voorbij is.
 {} keeps your runaway villeins and sends your bailiff home empty-handed.	{0} houdt je weggelopen horigen en stuurt je baljuw met lege handen terug.
 {} kept: {}	{0} achtergehouden: {1}
@@ -4961,6 +5031,9 @@ your vassal	je leenman
 {} offers peace.	{0} biedt vrede aan.
 {} offers {}	{0} biedt {1} aan
 {} offers {} for {} days. Agreed.	{0} biedt {1} aan voor {2} dagen. Akkoord.
+{} offers {} gold a day to {}. Go higher within half a day, or lose the company (Realm, Captains).	{0} biedt {1} goud per dag aan {2}. Bied binnen een halve dag meer, of je verliest de compagnie (Rijk, Kapiteins).
+{} offers {} gold a day.	{0} biedt {1} goud per dag.
+{} offers {} gold a day. Go higher within {}, or lose the company.	{0} biedt {1} goud per dag. Bied binnen {2} meer, of je verliest de compagnie.
 {} offers {}, but we do not trust them enough. Refused.	{0} biedt {1} aan, maar we vertrouwen hen niet genoeg. Geweigerd.
 {} offers {}, but your people do not trust them enough yet: it takes a trade pact and warm relations. Refused.	{0} biedt {1} aan, maar je mensen vertrouwen hen nog niet genoeg: dat vraagt een handelspact en een warme band. Geweigerd.
 {} or {}	{0} of {1}
@@ -4968,6 +5041,7 @@ your vassal	je leenman
 {} owed, {} overdue. The king's favour falls every day.	{0} verschuldigd, {1} te laat. De gunst van de koning daalt elke dag.
 {} paid {} gold for the goods.	{0} betaalde {1} goud voor de goederen.
 {} pays {} gold and walks free.	{0} betaalt {1} goud en is vrij.
+{} pays {} more than you offered.	{0} betaalt {1} meer dan jij geboden hebt.
 {} people	{0} mensen
 {} people ({} now)	{0} mensen (nu {1})
 {} people from a burnt village stand at the gate with what they could carry. They ask to stay.	{0} mensen uit een verbrand dorp staan aan de poort met wat ze konden dragen. Ze vragen of ze mogen blijven.
@@ -4997,6 +5071,8 @@ your vassal	je leenman
 {} sounds the retreat!	{0} blaast de aftocht!
 {} stands in the pillory for a day. The children throw cabbages.	{0} staat een dag aan de schandpaal. De kinderen gooien met kolen.
 {} started again with a new village. What you had agreed is over.	{0} begon opnieuw met een nieuw dorp. Wat jullie afgesproken hadden is voorbij.
+{} stays with you, for {} gold a day.	{0} blijft bij je, voor {1} goud per dag.
+{} stays, for {} gold a day.	{0} blijft, voor {1} goud per dag.
 {} takes command of your defence.	{0} neemt de leiding over je verdediging.
 {} the baker	bakker {0}
 {} the blacksmith	smid {0}
@@ -5049,6 +5125,9 @@ your vassal	je leenman
 {} wall pieces raised.	{0} stukken muur opgetrokken.
 {} was caught and waits in your prison for your verdict.	{0} is betrapt en wacht in je gevangenis op je oordeel.
 {} was cut off.	{0} werd afgebroken.
+{} was not paid, and the soldiers wanted to plunder. Your own drove them out in time.	{0} kreeg geen loon, en de soldaten wilden plunderen. Je eigen mannen hebben hen op tijd verjaagd.
+{} was not paid. The soldiers set a house on fire and left.	{0} kreeg geen loon. De soldaten staken een huis in brand en vertrokken.
+{} was not paid. The soldiers took {}, set a house on fire and left.	{0} kreeg geen loon. De soldaten namen {1} mee, staken een huis in brand en vertrokken.
 {} was struck a few days ago. Heaven leaves it alone for now.	{0} is een paar dagen geleden getroffen. De hemel laat het nu met rust.
 {} was under holy protection: your wrath was turned away.	{0} stond onder heilige bescherming: je toorn is afgeweerd.
 {} were driven off. {} defenders fell.	{0} zijn verjaagd. Er sneuvelden {1} verdedigers.

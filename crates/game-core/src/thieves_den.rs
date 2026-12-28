@@ -135,8 +135,8 @@ impl World {
     }
 
     /// Whether this is the den (its hall is the tower).
-    /// Its hall is no hall but something greater, which the game draws by itself: the cathedral, the harbour's toll house or the thieves' tower.
-    pub fn is_great_place(&self) -> bool { self.is_holy_city() || self.is_harbour_city() || self.is_thieves_den() }
+    /// Its hall is no hall but something greater, which the game draws by itself: the cathedral, the harbour's toll house, the thieves' tower or the keep of the free companies.
+    pub fn is_great_place(&self) -> bool { self.is_holy_city() || self.is_harbour_city() || self.is_thieves_den() || self.is_mercenary_fort() }
     pub fn is_thieves_den(&self) -> bool { let d = thieves_den(self.seed); (self.ox, self.oy) == (d.at.0 as i32, d.at.1 as i32) }
 }
 

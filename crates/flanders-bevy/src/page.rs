@@ -25,6 +25,20 @@ pub(super) struct Chosen;
 #[derive(Component)]
 pub(super) struct Quiet;
 
+/// The arms of this captain are painted here.
+#[derive(Component)]
+pub(super) struct Arms(usize);
+
+/// Paints the arms on a page that has just been laid out.
+pub(super) fn paint_arms(mut shown: Query<(&Arms, &mut ImageNode), Added<Arms>>, mut images: ResMut<Assets<Image>>, mut painted: Local<Vec<Handle<Image>>>) {
+    for (arms, mut node) in &mut shown {
+        if painted.is_empty() {
+            painted.extend((0..game_core::mercenaries::CAPTAINS).map(|captain| images.add(crate::mercenary_fort::arms::image(captain, 280, 200))));
+        }
+        node.image = painted[arms.0.min(painted.len() - 1)].clone();
+    }
+}
+
 /// One part of a page.
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Block {
@@ -48,6 +62,8 @@ pub(super) enum Block {
     Progress { part: f32, left: String, right: String },
     /// The scale from hell (-100) to heaven (100), and what its place on it is called.
     Scale(i32, &'static str),
+    /// The arms of a captain, whom they lead, and what is written under that.
+    Arms(usize, String, String),
     Card(&'static str, Vec<Block>),
 }
 
@@ -84,7 +100,7 @@ pub(super) fn words(blocks: &[Block]) -> String {
             Block::Offer { name, what, label, action, .. } => {
                 lines.push(format!("{name} ({what}) [{label}{}]", if action.is_some() { "" } else { ", not now" }))
             }
-            Block::Point(name, what) => lines.push(format!("{name}: {what}")),
+            Block::Point(name, what) | Block::Arms(_, name, what) => lines.push(format!("{name}: {what}")),
             Block::Buttons(buttons) => lines.extend(buttons.iter().map(|(label, ..)| format!("[{label}]"))),
             Block::Progress { left, right, .. } => lines.push(format!("{left} / {right}")),
             Block::Scale(at, name) => lines.push(format!("{name} {at}")),
@@ -107,7 +123,7 @@ pub(super) fn texts(blocks: &[Block]) -> Vec<String> {
         Block::Choice(options) => options.iter().map(|(label, ..)| label.clone()).collect(),
         Block::Switch { name, what, .. } => vec![name.clone(), what.clone()],
         Block::Offer { name, what, label, .. } => vec![name.clone(), what.clone(), label.clone()],
-        Block::Point(name, what) => vec![name.clone(), what.clone()],
+        Block::Point(name, what) | Block::Arms(_, name, what) => vec![name.clone(), what.clone()],
         Block::Buttons(buttons) => buttons.iter().map(|(label, ..)| label.clone()).collect(),
         Block::Progress { left, right, .. } => vec![left.clone(), right.clone()],
         Block::Scale(_, name) => vec![(*name).into()],
@@ -168,6 +184,17 @@ pub(super) fn draw(parent: &mut ChildSpawnerCommands, fonts: &UiFonts, blocks: &
                     rule(parent);
                 }
                 parent.spawn(Node { flex_shrink: 0.0, ..default() }).with_children(|row| words_of(row, name, what));
+            }
+            Block::Arms(captain, name, what) => {
+                parent.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(10.0), flex_shrink: 0.0, ..default() }).with_children(|row| {
+                    row.spawn((
+                        Arms(*captain),
+                        ImageNode::default(),
+                        Node { width: Val::Px(70.0), height: Val::Px(50.0), border: UiRect::all(Val::Px(1.0)), flex_shrink: 0.0, ..default() },
+                        BorderColor::all(PAPER_INK),
+                    ));
+                    words_of(row, name, what);
+                });
             }
             Block::Buttons(buttons) => {
                 parent.spawn(chips()).with_children(|row| {
