@@ -311,14 +311,17 @@ pub(super) fn small(
 
 /// One out of a few, side by side in a frame of their own; the chosen one is gold.
 pub(super) fn choice(parent: &mut ChildSpawnerCommands, options: &[(String, Action, bool)]) {
+    // (more than fit beside each other stand in rows of four)
+    let rows = options.len() > 6;
+    let flex_wrap = if rows { FlexWrap::Wrap } else { FlexWrap::NoWrap };
     parent
-        .spawn(Node { column_gap: Val::Px(3.0), flex_shrink: 0.0, ..default() })
+        .spawn(Node { flex_wrap, column_gap: Val::Px(3.0), row_gap: Val::Px(3.0), flex_shrink: 0.0, ..default() })
         .with_children(|row| {
             for &(ref label, action, chosen) in options {
                 let mut option = row.spawn((
                     Node {
                         flex_grow: 1.0,
-                        flex_basis: Val::ZERO,
+                        flex_basis: if rows { Val::Percent(23.0) } else { Val::ZERO },
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         padding: UiRect::axes(Val::Px(4.0), Val::Px(4.0)),

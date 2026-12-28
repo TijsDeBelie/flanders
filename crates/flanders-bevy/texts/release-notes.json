@@ -38,7 +38,11 @@
       "Your ships lie in the harbour, sail out when you send them and come back in. Foreign ships call there with goods for sale.",
       "Go aboard the ships in the harbour. Walk over the plank, or press R to take a boat to a ship at anchor. You can climb to the castles, look over the rail and sail along, also on your own ships (Realm, Harbour, Go aboard).",
       "On foot, on horseback and aboard you see your own body when you look down, and your own shadow.",
-      "Dead animals for catapults (Settings, World): sheep, pigs, calves and hens fly instead of stones. Only what you see changes."
+      "Dead animals for catapults (Settings, World): sheep, pigs, calves and hens fly instead of stones. Only what you see changes.",
+      "Thieves. From day 8 a village of 25 people or more has crime: it costs happiness, and at night goods disappear. Hunger, high tax, idle hands and a full chest make it worse; soldiers, watchtowers and a courthouse keep it down.",
+      "A prison, in four tiers from a lock-up to a dungeon. With guards in it there is less crime and thieves are caught more often. You decide what becomes of them: let go, a fine, the pillory, work, or the gallows.",
+      "The Guild of Thieves lives in a ruined castle at the edge of the map (Realm, Thieves). Pay it to leave you alone, hire it to rob another village, set a fire or poison a well, or raid its den with your soldiers. You can walk around there, and up the tower.",
+      "Computer lords and other players have thieves too, and can send them to you. A hired thief who is caught tells who sent him."
     ],
     "changed": [
       "Messages wait behind a bell instead of covering the picture. The goods at the top stand in groups, tell their names when you point at them, and turn red when one runs out.",
@@ -102,7 +106,9 @@
       "Nobody gets stuck on foot in a closed yard or inside a house any more.",
       "Soldiers on parade no longer stand in rocks or houses.",
       "On Ultra the clouds no longer glare, least of all in the evening and at night.",
-      "The night stays light enough when you change the graphics settings while the time stands still."
+      "The night stays light enough when you change the graphics settings while the time stands still.",
+      "On Low, the cathedral and the Great Harbour are there at once and no longer appear after twenty seconds.",
+      "When you choose a building right after the game has started, you see its shape and no longer only a box."
     ]
   },
   {

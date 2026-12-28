@@ -12,7 +12,10 @@ use bevy::{
 use crate::{
     atmosphere::SceneMotion,
     building_surfaces::{self, BuildingMaterial},
+    graphics::Quality,
     pbr_textures::PhotoSets,
+    renderer_options::{Group, RendererOptions},
+    scene::{Graphics, WorldScene},
 };
 
 /// How far a metre of wall goes over the picture of the stone.
@@ -135,7 +138,7 @@ impl Build {
         }
     }
 
-    /// A block; its underside is left out.
+    /// A block. Its underside is left out where nobody can look at it: near the ground, and from afar.
     pub(crate) fn block(&mut self, of: Of, at: Transform, low: Vec3, high: Vec3, tint: [f32; 3]) {
         let p = |x: f32, y: f32, z: f32| at.transform_point(Vec3::new(x, y, z));
         let (l, h) = (low, high);
@@ -145,6 +148,9 @@ impl Build {
         self.face(of, &[p(l.x, l.y, h.z), p(l.x, h.y, h.z), p(h.x, h.y, h.z), p(h.x, l.y, h.z)], turn * Vec3::Z, tint);
         self.face(of, &[p(l.x, l.y, l.z), p(l.x, h.y, l.z), p(h.x, h.y, l.z), p(h.x, l.y, l.z)], turn * Vec3::NEG_Z, tint);
         self.face(of, &[p(l.x, h.y, l.z), p(l.x, h.y, h.z), p(h.x, h.y, h.z), p(h.x, h.y, l.z)], turn * Vec3::Y, tint);
+        if self.fine && p(l.x, l.y, l.z).y > 0.6 {
+            self.face(of, &[p(l.x, l.y, l.z), p(l.x, l.y, h.z), p(h.x, l.y, h.z), p(h.x, l.y, l.z)], turn * Vec3::NEG_Y, tint);
+        }
     }
 
     /// A roof with two slopes along x, from eaves to ridge, with the stone gables under its ends (`gables`: at the low end, at the high end).
@@ -355,8 +361,75 @@ impl Build {
     }
 }
 
+/// The textures of the other buildings, for what is built in code.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Paint<'w> {
+    sets: Res<'w, PhotoSets>,
+    sources: Res<'w, Assets<bevy::gltf::GltfMaterial>>,
+    motion: Res<'w, SceneMotion>,
+    quality: Res<'w, Quality>,
+    graphics: Res<'w, Graphics>,
+    options: Res<'w, RendererOptions>,
+}
+
+impl Paint<'_> {
+    fn is_there(&self) -> bool {
+        self.sets.source("limestone").is_some()
+    }
+
+    /// Whether to wait a little longer before building, after so many seconds: a wall is not to change while somebody looks at it. On Low there are only the painted ones, without the stone.
+    pub(crate) fn is_awaited(&self, since: f32) -> bool {
+        let low = self.options.resolve(*self.quality, &self.graphics, Group::Textures) == Quality::Low;
+        self.sets.source(if low { "tile" } else { "limestone" }).is_none() && since < 20.0
+    }
+
+    /// The materials of the solid parts, in the order of [`Of`], each with what `repaint` has to know.
+    pub(crate) fn materials(&self, materials: &mut Assets<BuildingMaterial>, origin: Vec2) -> [(MeshMaterial3d<BuildingMaterial>, Course); SOLIDS] {
+        let painted = self.is_there();
+        let mut of = 0;
+        self::materials(&self.sets, &self.sources, materials, origin, &self.motion).map(|material| {
+            of += 1;
+            (MeshMaterial3d(material), Course { of: of - 1, painted })
+        })
+    }
+}
+
+/// A part of a great building: what it is made of (an [`Of`]), and whether it has its texture.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct Course {
+    of: usize,
+    painted: bool,
+}
+
+/// What was built in plain stone gets its textures when these come after all: somebody chose a higher quality.
+fn repaint(
+    paint: Paint,
+    scene: Option<Res<WorldScene>>,
+    mut materials: ResMut<Assets<BuildingMaterial>>,
+    mut parts: Query<(&mut Course, &mut MeshMaterial3d<BuildingMaterial>)>,
+) {
+    let Some(scene) = scene.filter(|_| paint.is_there()) else { return };
+    if parts.iter().all(|(course, _)| course.painted) {
+        return;
+    }
+    let solid = paint.materials(&mut materials, scene.ground().origin());
+    for (mut course, mut material) in &mut parts {
+        if !course.painted {
+            (*material, *course) = solid[course.of].clone();
+        }
+    }
+}
+
+pub(crate) struct MasonryPlugin;
+
+impl Plugin for MasonryPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, repaint);
+    }
+}
+
 /// The materials of the solid parts, in the order of [`Of`].
-pub(crate) fn materials(
+fn materials(
     sets: &PhotoSets,
     gltf_materials: &Assets<bevy::gltf::GltfMaterial>,
     materials: &mut Assets<BuildingMaterial>,

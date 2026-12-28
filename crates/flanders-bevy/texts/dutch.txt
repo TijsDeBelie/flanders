@@ -293,6 +293,7 @@ A priest is on his way: {} days.	Een priester is onderweg: {0} dagen.
 A priest is on his way: {}.	Een priester is onderweg: {0}.
 A priest sets out for {}.	Een priester vertrekt naar {0}.
 A priest who goes to a territory: first he preaches, then he builds a shrine, then a church.	Een priester die naar een gebied trekt: eerst preekt hij, dan bouwt hij een kapelletje, dan een kerk.
+A prison, in four tiers from a lock-up to a dungeon. With guards in it there is less crime and thieves are caught more often. You decide what becomes of them: let go, a fine, the pillory, work, or the gallows.	Een gevangenis, in vier niveaus van een cachot tot een kerker. Met bewakers erin is er minder misdaad en worden dieven vaker gepakt. Jij beslist wat er met hen gebeurt: laten gaan, een boete, de schandpaal, werken of de galg.
 A procession	Een processie
 A public scale and a clerk keep the trading honest. This market works 10% faster.	Een openbare weegschaal en een klerk houden de handel eerlijk. Deze markt werkt 10% sneller.
 A raid raises the drawbridge automatically. If you lower it yourself, it stays down until you raise it or another raid begins.	Bij een plundertocht gaat de ophaalbrug vanzelf omhoog. Laat je haar zelf neer, dan blijft ze neer tot je haar ophaalt of tot er weer een plundertocht begint.
@@ -865,6 +866,7 @@ Coming next	Hierna
 Commutation granted: the free tenants are paid higher wages	Afkoop toegestaan: de vrije pachters krijgen hoger loon
 Companies	Compagnieën
 Complete	Klaar
+Computer lords and other players have thieves too, and can send them to you. A hired thief who is caught tells who sent him.	Computerheren en andere spelers hebben ook met dieven te maken, en kunnen ze op jou afsturen. Een ingehuurde dief die gepakt wordt, vertelt wie hem stuurde.
 Computer lords come in twenty kinds of city, from a few farms without walls to a castle with two rings of them. Some build faster, have thicker walls, more and better soldiers, full granaries or much gold.	Heren van de computer bouwen twintig soorten steden, van een paar hoeven zonder muren tot een kasteel met twee ringen. Sommigen bouwen sneller, of hebben dikkere muren, meer en betere soldaten, volle graanschuren of veel goud.
 Computer lords join a room when you invite them. They run a village like any other player.	Computerheren komen in een kamer als je ze uitnodigt. Ze besturen een dorp zoals elke andere speler.
 Computer villages lay in food for the winter, repair what a raid broke, and rebuild when they were nearly lost.	Computerdorpen leggen eten aan voor de winter, herstellen wat een overval kapot maakte, en bouwen weer op als ze bijna verloren waren.
@@ -2108,6 +2110,7 @@ Old feelings and other dealings	Oude gevoelens en andere zaken
 Old yews, the churchyard's guardians. For the look of it.	Oude taxussen, de wachters van het kerkhof. Voor het mooi.
 Older	Ouder
 On	Aan
+On Low, the cathedral and the Great Harbour are there at once and no longer appear after twenty seconds.	Op Laag staan de kathedraal en de Grote Haven er meteen, en niet pas na twintig seconden.
 On foot the grass has fine blades, and the camera that follows somebody comes closer when a wall or a tree stands in between.	Te voet heeft het gras fijne sprieten, en de camera die iemand volgt komt dichterbij als er een muur of een boom tussen staat.
 On foot: whistle for your horse, get on or off	Te voet: fluit je paard, stap op of af
 On High and Ultra, armour, leather and horses have their own colours instead of green and red.	Op Hoog en Ultra hebben harnassen, leer en paarden hun eigen kleur in plaats van groen en rood.
@@ -2929,6 +2932,7 @@ The Church still asks for {} {}	De Kerk vraagt nog {0} {1}
 The Church thanks you: +{} faith.	De Kerk dankt je: +{0} geloof.
 The Church will remember that you turned it away.	De Kerk zal onthouden dat je haar wegstuurde.
 The Church · Your chapel	De Kerk · Je kapel
+The Guild of Thieves lives in a ruined castle at the edge of the map (Realm, Thieves). Pay it to leave you alone, hire it to rob another village, set a fire or poison a well, or raid its den with your soldiers. You can walk around there, and up the tower.	Het dievengilde woont in een vervallen kasteel aan de rand van de kaart (Rijk, Dieven). Betaal het om je met rust te laten, huur het in om een ander dorp te bestelen, brand te stichten of een put te vergiftigen, of val hun schuilplaats aan met je soldaten. Je kunt er rondlopen, en de toren op.
 The army finds no way along the border	Het leger vindt geen weg langs de grens
 The army marches to the boundary stone	Het leger marcheert naar de grenssteen
 The army marches to the boundary stone.	Het leger marcheert naar de grenssteen.
@@ -3383,6 +3387,7 @@ Thief is caught	Dief betrapt
 Thieves	Dieven
 Thieves stole {} {} in the night.	Dieven stalen vannacht {0} {1}.
 Thieves' den	Dievenhol
+Thieves. From day 8 a village of 25 people or more has crime: it costs happiness, and at night goods disappear. Hunger, high tax, idle hands and a full chest make it worse; soldiers, watchtowers and a courthouse keep it down.	Dieven. Vanaf dag 8 kent een dorp van 25 mensen of meer misdaad: dat kost geluk, en 's nachts verdwijnen er goederen. Honger, hoge belasting, mensen zonder werk en een volle schatkist maken het erger; soldaten, wachttorens en een gerechtsgebouw houden het laag.
 Things are hard, and nobody listens.	Het gaat slecht, en niemand luistert.
 Think of the winter	Denk aan de winter
 This action is unavailable	Dit kan nu niet
@@ -3663,6 +3668,7 @@ Wheat	Tarwe
 Wheat does not sow itself, you know.	Tarwe zaait zichzelf niet, weet je.
 Wheel	Wiel
 When the driver of the graphics card stops, the game opens again in the same village. Before, it ended.	Als het stuurprogramma van de grafische kaart stopt, opent het spel opnieuw in hetzelfde dorp. Vroeger was het dan afgelopen.
+When you choose a building right after the game has started, you see its shape and no longer only a box.	Als je meteen na het starten een gebouw kiest, zie je de vorm ervan en niet alleen een blok.
 When you have {}, or on day {}	Als je {0} hebt, of op dag {1}
 When you step away	Als je even weg bent
 Where does the {} go?	Waar vaart de {0} heen?

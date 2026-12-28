@@ -15,7 +15,6 @@ use crate::{
     building_surfaces::BuildingMaterial,
     great_harbour::{DEAL, OAK, WORN, chance, facing, halo, panes},
     masonry::{self, AGED, Build, Of, PALE, PLAIN},
-    pbr_textures::PhotoSets,
     scene::WorldScene,
     session::Session,
 };
@@ -101,11 +100,14 @@ fn hut(b: &mut Build, at: Transform, size: Vec3, own: usize, lit: bool) {
     let below = [(-half.x, -half.z), (half.x, -half.z), (half.x, half.z), (-half.x, half.z)].map(|(x, z)| at.transform_point(Vec3::new(x, 0.0, z)));
     b.face(Of::Wood, &below, Vec3::NEG_Y, OAK);
     // the roof leans a little, as everything here does
-    let lean = at * Transform::from_rotation(Quat::from_rotation_z((chance(own, 31) - 0.5) * 0.09));
+    let wall = Transform::from_xyz(0.0, size.y, 0.0);
+    let lean = at * wall * Transform::from_rotation(Quat::from_rotation_z((chance(own, 31) - 0.5) * 0.09)) * Transform::from_xyz(0.0, -size.y, 0.0);
     let ridge = size.y + size.z * (0.42 + 0.2 * chance(own, 32));
     b.slopes(if own.is_multiple_of(3) { Of::Tile } else { Of::Wood }, lean, (-half.x - 0.35, half.x + 0.35), half.z, (size.y, ridge));
     for (x, out) in [(-half.x, Vec3::NEG_X), (half.x, Vec3::X)] {
-        let gable = [Vec3::new(x, size.y, -half.z), Vec3::new(x, size.y, half.z), Vec3::new(x, ridge, 0.0)].map(|p| lean.transform_point(p));
+        // (it comes down over the wall, or there would be a gap where the roof leans up)
+        let gable = [(size.y - 0.25, -half.z), (size.y - 0.25, half.z), (size.y, half.z), (ridge, 0.0), (size.y, -half.z)];
+        let gable = gable.map(|(y, z)| lean.transform_point(Vec3::new(x, y, z) + out * 0.02));
         b.face(Of::Planks, &gable, at.rotation * out, tint);
     }
     if b.fine {
@@ -139,11 +141,12 @@ fn tower(b: &mut Build, round: Round) {
     let angle = |k: usize| k as f32 * TAU / SIDES as f32;
     for k in 0..SIDES {
         let (a0, a1, high) = (angle(k), angle(k + 1), ruin(k));
-        let own = 0.86 + 0.2 * chance(k, 22);
+        let own = 0.93 + 0.06 * chance(k, 22);
         let tint = AGED.map(|c| c * own);
-        b.drum(Of::Rough, Vec3::ZERO, (FOOT + 0.5, FOOT), (-1.5, 1.1), (1, round.gate + a0, round.gate + a1), tint);
-        b.drum(Of::Rough, Vec3::ZERO, (FOOT, girth(high)), (1.1, high), (1, round.gate + a0, round.gate + a1), tint);
-        let (outer, inner) = (girth(high), girth(high) - WALL);
+        b.drum(Of::Rough, Vec3::ZERO, (FOOT + 0.5, girth(1.1)), (-1.5, 1.1), (1, round.gate + a0, round.gate + a1), tint);
+        b.drum(Of::Rough, Vec3::ZERO, (girth(1.1), girth(high)), (1.1, high), (1, round.gate + a0, round.gate + a1), tint);
+        // (inside it is straight, whatever is left of a piece: else one looks out between two of them)
+        let (outer, inner) = (girth(high), TOP.0 - WALL);
         let p = |a: f32, far: f32, y: f32| round.at(a, far, y);
         b.face(Of::Rough, &[p(a0, outer, high), p(a1, outer, high), p(a1, inner, high), p(a0, inner, high)], Vec3::Y, PALE);
         b.face(Of::Rough, &[p(a0, inner, INSIDE), p(a1, inner, INSIDE), p(a1, inner, high), p(a0, inner, high)], -round.out((a0 + a1) * 0.5), DARK);
@@ -151,7 +154,7 @@ fn tower(b: &mut Build, round: Round) {
         let next = ruin((k + 1) % SIDES);
         let (low, top) = (high.min(next), high.max(next));
         let way = round.out(a1 + 0.1) - round.out(a1);
-        b.face(Of::Rough, &[p(a1, inner, low), p(a1, outer, low), p(a1, outer, top), p(a1, inner, top)], if high > next { way } else { -way }, tint);
+        b.face(Of::Rough, &[p(a1, inner, low), p(a1, girth(low), low), p(a1, girth(top), top), p(a1, inner, top)], if high > next { way } else { -way }, tint);
     }
     b.floor(Of::Planks, Vec3::Y * INSIDE, girth(INSIDE) - WALL + 0.1, 16, WORN);
     // the door at the foot, slits for bows, and a few windows where somebody lives
@@ -306,7 +309,7 @@ fn ring(b: &mut Build, round: Round) {
         if from_gate < 0.17 {
             continue;
         }
-        let own = 0.84 + 0.22 * chance(k, 41);
+        let own = 0.93 + 0.06 * chance(k, 41);
         let tint = AGED.map(|c| c * own);
         let at = round.on(a, DEN_RING, 0.0);
         if chance(k / 3, 42) < 0.26 && from_gate > 0.4 {
@@ -336,13 +339,21 @@ fn ring(b: &mut Build, round: Round) {
 fn gate(b: &mut Build, round: Round) {
     for (side, high) in [(-1.0f32, 8.2), (1.0, 6.1)] {
         let at = round.at(side * 0.135, DEN_RING, 0.0);
+        let left = |k: usize| high + 2.0 * (chance(k % 10, if side > 0.0 { 61 } else { 62 }) - 0.5);
+        let (outer, inner, floor) = (2.3, 1.55, high - 1.7);
         for k in 0..10 {
-            let (a0, a1) = (k as f32 * TAU / 10.0, (k + 1) as f32 * TAU / 10.0);
-            let own = high + 2.0 * (chance(k, if side > 0.0 { 61 } else { 62 }) - 0.5);
-            b.drum(Of::Rough, at, (2.45, 2.2), (-1.0, own), (1, a0, a1), AGED);
-            let p = |a: f32, r: f32| at + Vec3::new(a.cos() * r, own, a.sin() * r);
-            b.face(Of::Rough, &[p(a0, 2.2), p(a1, 2.2), at + Vec3::Y * own], Vec3::Y, PALE);
+            let (a0, a1, own, next) = (k as f32 * TAU / 10.0, (k + 1) as f32 * TAU / 10.0, left(k), left(k + 1));
+            b.drum(Of::Rough, at, (2.5, outer), (-1.0, 0.9), (1, a0, a1), AGED);
+            b.drum(Of::Rough, at, (outer, outer), (0.9, own), (1, a0, a1), AGED);
+            let p = |a: f32, r: f32, y: f32| at + Vec3::new(a.cos() * r, y, a.sin() * r);
+            b.face(Of::Rough, &[p(a0, outer, own), p(a1, outer, own), p(a1, inner, own), p(a0, inner, own)], Vec3::Y, PALE);
+            let half = (a0 + a1) * 0.5;
+            b.face(Of::Rough, &[p(a0, inner, floor), p(a1, inner, floor), p(a1, inner, own), p(a0, inner, own)], -Vec3::new(half.cos(), 0.0, half.sin()), DARK);
+            // where the next piece is lower or higher
+            let (low, top, way) = (own.min(next), own.max(next), Vec3::new(-a1.sin(), 0.0, a1.cos()));
+            b.face(Of::Rough, &[p(a1, inner, low), p(a1, outer, low), p(a1, outer, top), p(a1, inner, top)], if own > next { way } else { -way }, AGED);
         }
+        b.floor(Of::Planks, at + Vec3::Y * floor, inner + 0.1, 10, WORN);
     }
     let arch = masonry::arch(1.35, 2.4, if b.fine { 5 } else { 2 });
     b.pierced(Of::Rough, round.on(0.0, DEN_RING, 0.0), (-2.4, 2.4), 5.7, &arch, 1.5, AGED);
@@ -561,7 +572,7 @@ fn raise(
     session: Option<NonSend<Session>>,
     scene: Option<Res<WorldScene>>,
     there: Query<(), With<Section>>,
-    (sets, gltf_materials, motion): (Res<PhotoSets>, Res<Assets<bevy::gltf::GltfMaterial>>, Res<SceneMotion>),
+    paint: masonry::Paint,
     (mut meshes, mut materials, mut plain, mut images): (ResMut<Assets<Mesh>>, ResMut<Assets<BuildingMaterial>>, ResMut<Assets<StandardMaterial>>, ResMut<Assets<Image>>),
     mut standing: ResMut<crate::barriers::Standing>,
     time: Res<Time<Real>>,
@@ -576,7 +587,7 @@ fn raise(
         return;
     }
     *since += time.delta_secs();
-    if sets.source("limestone").is_none() && *since < 20.0 {
+    if paint.is_awaited(*since) {
         return;
     }
     let den = game_core::thieves_den(session.world().map_seed());
@@ -602,7 +613,7 @@ fn raise(
     let middle = Vec3::new(den.at.0 - origin.x, den.floor, den.at.1 - origin.y);
     standing.den = DenWalk::new(middle.xz(), den.floor, den.gate, &cuts);
     standing.changes += 1;
-    let solid = masonry::materials(&sets, &gltf_materials, &mut materials, origin, &motion);
+    let solid = paint.materials(&mut materials, origin);
     let picture = images.add(panes());
     let glass = plain.add(StandardMaterial {
         base_color_texture: Some(picture.clone()),
@@ -617,7 +628,7 @@ fn raise(
                 let Some(mesh) = mesh else { continue };
                 let part = (Mesh3d(meshes.add(mesh)), ChildOf(root));
                 match solid.get(index) {
-                    Some(material) => commands.spawn((part, MeshMaterial3d(material.clone()))),
+                    Some(material) => commands.spawn((part, material.clone())),
                     None => commands.spawn((part, MeshMaterial3d(glass.clone()), NotShadowCaster)),
                 };
             }

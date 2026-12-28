@@ -20,7 +20,6 @@ use crate::{
     atmosphere::SceneMotion,
     building_surfaces::BuildingMaterial,
     masonry::{self, AGED, Build, Of, PALE, PLAIN, TRIM, arch},
-    pbr_textures::PhotoSets,
     scene::WorldScene,
     session::Session,
 };
@@ -1029,7 +1028,7 @@ fn raise(
     session: Option<NonSend<Session>>,
     scene: Option<Res<WorldScene>>,
     there: Query<(), With<Section>>,
-    (sets, gltf_materials, motion): (Res<PhotoSets>, Res<Assets<bevy::gltf::GltfMaterial>>, Res<SceneMotion>),
+    paint: masonry::Paint,
     (mut meshes, mut materials, mut plain, mut images): (ResMut<Assets<Mesh>>, ResMut<Assets<BuildingMaterial>>, ResMut<Assets<StandardMaterial>>, ResMut<Assets<Image>>),
     time: Res<Time<Real>>,
     (mut since, mut job): (Local<f32>, Local<Option<bevy::tasks::Task<Forms>>>),
@@ -1043,7 +1042,7 @@ fn raise(
         return;
     }
     *since += time.delta_secs();
-    if sets.source("limestone").is_none() && *since < 20.0 {
+    if paint.is_awaited(*since) {
         return;
     }
     let task = job.get_or_insert_with(|| {
@@ -1067,7 +1066,7 @@ fn raise(
     let harbour = game_core::harbour(session.world().map_seed());
     let quay = Vec3::new(harbour.quay.0 - origin.x, 0.0, harbour.quay.1 - origin.y);
     commands.insert_resource(walk::HarbourWalk::new(quay.xz(), &cuts));
-    let solid = masonry::materials(&sets, &gltf_materials, &mut materials, origin, &motion);
+    let solid = paint.materials(&mut materials, origin);
     let picture = images.add(panes());
     let glass = plain.add(StandardMaterial {
         base_color_texture: Some(picture.clone()),
@@ -1083,7 +1082,7 @@ fn raise(
                 let Some(mesh) = mesh else { continue };
                 let part = (Mesh3d(meshes.add(mesh)), ChildOf(root));
                 match solid.get(index) {
-                    Some(material) => commands.spawn((part, MeshMaterial3d(material.clone()))),
+                    Some(material) => commands.spawn((part, material.clone())),
                     None => commands.spawn((part, MeshMaterial3d(glass.clone()), NotShadowCaster)),
                 };
             }
