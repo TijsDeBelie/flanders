@@ -1989,6 +1989,7 @@ Nobody rebuilt it after the fire. A watchtower sees raiders coming, archers in t
 Nobody works here until you say so	Hier werkt niemand tot jij het zegt
 Nobody works in any building of this kind	Niemand werkt in een gebouw van deze soort
 Not today	Vandaag niet
+On Ultra the clouds no longer glare, least of all in the evening and at night.	Op Ultra zijn de wolken niet meer verblindend wit, zeker niet 's avonds en 's nachts.
 On foot you can go everywhere a person could: into yards, up steps and up the stair of the cathedral. Walls, fences, rocks, camps and roadside churches stop you, and no longer let you through.	Te voet kun je overal komen waar een mens kan komen: op erven, over treden en op de trap van de kathedraal. Muren, hekken, rotsen, kampen en kerkjes langs de weg houden je tegen en laten je niet meer door.
 On foot, on horseback and aboard you see your own body when you look down, and your own shadow.	Te voet, te paard en aan boord zie je je eigen lichaam als je naar beneden kijkt, en je eigen schaduw.
 On the {}   ·   {} move   ·   {} go ashore   ·   {} exit	Op de {0}   ·   {1} bewegen   ·   {2} aan land gaan   ·   {3} stoppen
@@ -3079,6 +3080,7 @@ The next generation	De volgende generatie
 The next one can be held in {} days.	Het volgende kan over {0} dagen.
 The next one can be held tomorrow.	Morgen kan het volgende.
 The next tier sends {} parties and {} caravans out at once.	Het volgende niveau stuurt {0} gezelschappen en {1} karavanen tegelijk uit.
+The night stays light enough when you change the graphics settings while the time stands still.	De nacht blijft licht genoeg als je de grafische instellingen verandert terwijl de tijd stilstaat.
 The night watch has caught a boy with a sack of your grain on his back.	De nachtwacht heeft een jongen betrapt met een zak van jouw graan op zijn rug.
 The night watch saw a light in the old chapel. The night watch had been drinking.	De nachtwacht zag licht in de oude kapel. De nachtwacht had gedronken.
 The old village could not be kept ({}), so nothing was changed.	Het oude dorp kon niet bewaard worden ({0}), dus is er niets veranderd.
