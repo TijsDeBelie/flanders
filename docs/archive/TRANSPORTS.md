@@ -1,6 +1,6 @@
 # Serverless transports for multiplayer: comparison
 
-Question: can something replace or supplement the current transport (`web/src/net/p2p.ts`, which now holds only the Trystero `Transport`; the room is in `room.ts`, see `MULTIPLAYER.md`: Trystero 0.27, Nostr relays for signalling, WebRTC data channels for traffic, app id `flanders-medieval-p2p-v7`)?
+Question: can something replace or supplement the current transport (`web/src/net/p2p.ts`, which now holds only the Trystero `Transport`; the room is in `room.ts`, see `MULTIPLAYER-BROWSER.md`: Trystero 0.27, Nostr relays for signalling, WebRTC data channels for traffic, app id `flanders-medieval-p2p-v7`)?
 
 **Recommendation: keep Trystero/WebRTC as the primary transport. Do not add a public-broker relay (MQTT, ntfy, Nostr-as-data) as a fallback. If a fallback or IP hiding is ever needed, run one tiny WebSocket relay of our own (for example a Cloudflare Worker with a Durable Object per world) and let the existing signing and validation sit on top. No prototype was written: none of the free public options is good enough to be worth shipping behind a flag.**
 

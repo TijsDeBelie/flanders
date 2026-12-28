@@ -533,7 +533,7 @@ impl Voice {
             me: String::new(),
             name: "",
             seed,
-            rules: game_core::rules_fingerprint(seed),
+            rules: lobby::rules(seed),
             own: None,
             guests: BTreeMap::new(),
             invites: BTreeMap::new(),
@@ -646,6 +646,8 @@ impl Voice {
                 invite: self.own.clone().unwrap_or_default(),
                 taken: rivals.iter().map(|rival| (rival.world.origin_x(), rival.world.origin_y())).collect(),
                 have: rivals.iter().filter_map(|rival| rival.peer()).map(|peer| peer.id.clone()).collect(),
+                claimed: Vec::new(),
+                changes: true,
             })));
         }
         if greet || now - self.letters_at >= LETTERS_GAP {
@@ -655,9 +657,11 @@ impl Voice {
             }
         }
         let mut here = self.guests.values().filter(|guest| guest.here).peekable();
-        if here.peek().is_none() {
+        // (whoever has not been greeted does not know whose village it is, and would throw it away)
+        if here.peek().is_none() || !self.hello_at.is_finite() {
             return;
         }
+        let whole = here.clone().any(|guest| !guest.hello.changes);
         let wanted = here.any(|guest| !guest.hello.have.contains(&self.me));
         let every = match (wanted, lord.world.battle_active()) {
             (_, true) => VILLAGE_IN_BATTLE,
@@ -668,7 +672,7 @@ impl Voice {
         let renewed = self.sent.is_none_or(|(of, _)| of != life);
         if renewed || now - self.village_at >= every && (wanted || self.sent != Some(state)) {
             (self.village_at, self.sent) = (now, Some(state));
-            link.send(Request::Village(life, lord.world.snapshot()));
+            link.send(Request::Village { life, village: lord.world.snapshot(), whole });
         }
     }
 }
@@ -805,7 +809,7 @@ mod tests {
         let save = folder.join("village.bin");
         let host = net::start(SecretKey::generate(), net::Relays::None);
         host.send(Request::Join { world: ROOM.into(), invites: Vec::new() });
-        let rules = game_core::rules_fingerprint(1337);
+        let rules = lobby::rules(1337);
         let home = lobby::sites(1337)[0];
         let hello = Hello {
             v: net::PROTOCOL,

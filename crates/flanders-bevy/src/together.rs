@@ -31,7 +31,7 @@ use crate::{
 
 const HELLO_EVERY: f64 = 3.0;
 /// A greeting is answered sooner than that, but never sooner than this after the last one.
-const HELLO_GAP: f64 = 0.6;
+const HELLO_GAP: f64 = 0.3;
 const LETTERS_GAP: f64 = 0.25;
 /// Seconds between two pictures of our village: usually, during a battle here, and for somebody who has none.
 const VILLAGE_EVERY: f64 = 10.0;
@@ -39,6 +39,9 @@ const VILLAGE_IN_BATTLE: f64 = 2.0;
 const VILLAGE_WANTED: f64 = 3.0;
 /// A player not heard from for this long is dropped from the list.
 const FORGET_AFTER: f64 = 40.0;
+/// How long a site is kept for somebody who chose it and was not heard from since. Founding a village and loading the
+/// game takes half a minute at most.
+const ARRIVAL: f64 = 90.0;
 /// More players than ever fit on the land: whoever comes after these is not listened to.
 pub(crate) const CROWD: usize = 64;
 
@@ -117,8 +120,8 @@ struct Player {
 pub(crate) struct Together {
     open: bool,
     link: Option<net::Link>,
-    /// Our id, and whether a relay answered.
-    online: Option<(String, bool)>,
+    /// Our id, and whether a relay answers, once that is known.
+    online: Option<(String, Option<bool>)>,
     world: Option<String>,
     /// The room this village was founded for; it stays when the player leaves for a while.
     home: Option<String>,
@@ -131,6 +134,8 @@ pub(crate) struct Together {
     /// Whether they are still to be kept beside the save.
     unsaved: bool,
     met: usize,
+    /// Who is on the way in, which site they chose, and when they last said so.
+    arriving: BTreeMap<String, ((i32, i32), f64)>,
     notice: String,
     /// The computer lords this game runs, whether those of an earlier day were called back, and how many more were asked for.
     court: computers::Court,
@@ -144,8 +149,6 @@ pub(crate) struct Together {
     /// How fast this player wants time to go, and how fast it goes with the others there (0: not in a room).
     wish: f32,
     pace: f32,
-    /// The rules fingerprint of one world, by seed.
-    rules: Option<(u64, String)>,
 }
 
 impl Together {
@@ -176,19 +179,6 @@ impl Together {
         self.world.is_some()
     }
 
-    /// Kept, because working it out founds a village and plays 600 ticks of it: doing that
-    /// every frame cost most of the frame rate while in a room.
-    fn rules(&mut self, seed: u64) -> String {
-        match &self.rules {
-            Some((of, rules)) if *of == seed => rules.clone(),
-            _ => {
-                let rules = game_core::rules_fingerprint(seed);
-                self.rules = Some((seed, rules.clone()));
-                rules
-            }
-        }
-    }
-
     fn link(&mut self) -> &net::Link {
         self.link.get_or_insert_with(crate::lobby::link)
     }
@@ -201,6 +191,7 @@ impl Together {
 
     fn go_in(&mut self, world: String, invites: &[Invite]) {
         self.players.clear();
+        self.arriving.clear();
         self.members = invites.iter().map(|invite| (invite.addr.id.to_string(), invite.encode())).collect();
         self.unsaved = !invites.is_empty();
         self.invite = None;
@@ -561,7 +552,7 @@ fn listen(
     let together = &mut *together;
     let now = time.elapsed_secs_f64();
     let seed = session.world().map_seed();
-    let own_rules = together.rules(seed);
+    let own_rules = crate::lobby::rules(seed);
     let mut clipboard = clipboard;
     let mut new_members = Vec::new();
     for notice in notices {
@@ -613,8 +604,14 @@ fn listen(
                     if hello.arriving {
                         // They look for a place: say at once which ones are taken.
                         together.hello_at = together.hello_at.min(now - HELLO_EVERY);
+                        if let Some(site) = hello.site
+                            && (together.arriving.len() < CROWD || together.arriving.contains_key(&from))
+                        {
+                            together.arriving.insert(from, (site, now));
+                        }
                         continue;
                     }
+                    together.arriving.remove(&from);
                     if fits && together.remember(&from, &hello.invite) {
                         new_members.extend(Invite::decode(&hello.invite));
                     }
@@ -684,6 +681,7 @@ fn listen(
             session.in_room(|room, village, say| room.left(village, id, say));
         }
     }
+    together.arriving.retain(|_, (_, said)| now - *said < ARRIVAL);
     together.players.retain(|_, player| now - player.heard < FORGET_AFTER || player.route.is_some());
 }
 
@@ -730,7 +728,7 @@ fn speak(
             name: player_name(&prefs.name),
             computer: false,
             seed: world.map_seed(),
-            rules: together.rules(world.map_seed()),
+            rules: crate::lobby::rules(world.map_seed()),
             life,
             tick: world.tick(),
             running,
@@ -743,6 +741,8 @@ fn speak(
             invite: together.invite.clone().unwrap_or_default(),
             taken,
             have,
+            claimed: together.arriving.iter().map(|(id, (site, _))| (id.clone(), *site)).collect(),
+            changes: true,
         };
         send(together, &Message::Hello(Box::new(hello)));
     }
@@ -752,7 +752,8 @@ fn speak(
             send(together, &Message::Mail { to, letter });
         }
     }
-    if life == 0 || together.company() == 0 {
+    // (whoever has not been greeted does not know whose village it is, and would throw it away)
+    if life == 0 || together.company() == 0 || !together.hello_at.is_finite() {
         return;
     }
     let me = together.online.as_ref().map(|(me, _)| me.as_str()).unwrap_or_default();
@@ -769,8 +770,9 @@ fn speak(
     let renewed = together.sent.is_none_or(|(of, _)| of != life);
     if renewed || now - together.village_at >= every && (wanted || together.sent != Some(state)) {
         (together.village_at, together.sent) = (now, Some(state));
-        let snapshot = session.world().snapshot();
-        together.link().send(Request::Village(life, snapshot));
+        let village = session.world().snapshot();
+        let whole = together.players.values().any(|player| player.here && player.fits && !player.hello.changes);
+        together.link().send(Request::Village { life, village, whole });
     }
 }
 
@@ -1049,10 +1051,10 @@ fn clean_name(name: &str) -> String {
 fn describe(together: &Together, now: f64) -> String {
     let mut lines = Vec::new();
     lines.push(match &together.online {
-        None if together.link.is_some() => "Connecting to the network…".into(),
-        None => "You are not in the room now.".into(),
-        Some((_, true)) => "Online: friends can join from anywhere.".into(),
-        Some((_, false)) => "Online without a relay: only players on this network can join.".into(),
+        None if together.link.is_none() => "You are not in the room now.".into(),
+        None | Some((_, None)) => "Connecting to the network…".into(),
+        Some((_, Some(true))) => "Online: friends can join from anywhere.".into(),
+        Some((_, Some(false))) => "Online without a relay: only players on this network can join.".into(),
     });
     if let Some(world) = &together.world {
         lines.push("Send them the invite. Press Enter to talk, and see the Neighbours page to visit, trade, make a treaty or go to war. Time goes as fast as the slowest of you wants.\n".into());

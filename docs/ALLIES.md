@@ -42,4 +42,4 @@ A labour loan (workers travel as a journey of a new kind, work for a number of d
 
 ## Compatibility
 
-Rules fingerprint and state hash changed (`Det.ally` is hashed and serialized), so builds before and after this one see "different game version" and are asked to update (see `MULTIPLAYER.md`).
+Rules fingerprint and state hash changed (`Det.ally` is hashed and serialized), so builds before and after this one see "different game version" and are asked to update (see `archive/MULTIPLAYER-BROWSER.md`).

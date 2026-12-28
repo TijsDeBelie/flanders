@@ -152,6 +152,10 @@ fn open(
     let mut session = Session::new(world, save);
     // The paths of the armies are kept per thread, so the main one gets its own copy, made alongside.
     session.prepare_navigation();
+    if room.world().is_some() {
+        // (the game asks for it in its first frame, and here nobody waits for it)
+        lobby::rules(session.world().map_seed());
+    }
     match room.world().filter(|_| *village == Village::New) {
         Some(room) => session.enter_room(&room, &crate::net::own_id()),
         None if rivals => session.start_campaign(),
@@ -731,7 +735,9 @@ fn advance(world: &mut World) {
                 together.adopt(lobby);
                 room = StartRoom::None;
             }
-            if !matches!(room, StartRoom::None) {
+            if matches!(room, StartRoom::None) {
+                lobby::cool_down();
+            } else {
                 world.insert_resource(room);
             }
             world.insert_resource(scene);

@@ -90,7 +90,7 @@ The manor and serfdom: [Serf (World History Encyclopedia)](https://www.worldhist
 | Wild places | wilds.rs: camps, lairs, abbeys with tithe and goodwill, mineshafts held by garrisons | a living map | no fiefs: no land outside the village that is *held* |
 | PvE villages | ai.rs: two computer villages using the same `World` calls | grow, trade, raid | a natural first "liege" and "vassal" to test with |
 
-**The hard constraint.** A village's world changes only through commands its own owner signed (docs/MULTIPLAYER.md, docs/ALLIES.md). Every bond between two players must therefore
+**The hard constraint.** A village's world changes only through commands its own owner signed (docs/archive/MULTIPLAYER-BROWSER.md, docs/ALLIES.md). Every bond between two players must therefore
 be **two records, one in each world**, set by each side's own signed command: an offer travels as a journey, the other side accepts with its own command, and each world keeps its half.
 Nothing in one village may reach into another's stock or soldiers. Everything below is designed that way.
 
@@ -400,7 +400,7 @@ with the Crown, the royal city's siege and the weight of each battle unit; layou
   `allow_attack=1` and `confirm_attack`), mirrored in `mcp/`.
 * **Departures from the plan**: the bridge walls are fought before the fort; stages fall back one at a time in quiet (not all at once); "take the crown" does not yet make
   other villages hold from the victor (there is no homage between villages until phase 4), and is single player only: in multiplayer each player besieges their own copy of
-  the city and only a ransom can be taken (docs/MULTIPLAYER.md). Losing does not keep a lost siege's gains: they are lost to the repairs. Battle orders are not offered in the
+  the city and only a ransom can be taken (docs/archive/MULTIPLAYER-BROWSER.md). Losing does not keep a lost siege's gains: they are lost to the repairs. Battle orders are not offered in the
   royal city (the assault goes in ring by ring).
 
 #### 3.4.6 Where it is: making the map bigger on one side
@@ -652,7 +652,7 @@ ai.rs already plays diplomacy through the same calls. Add:
   `fiefs`. All of it hashed (`state_hash`), in the snapshot (new snapshot layout), and validated on load like `Realm::valid`.
 * Every new command is checked field by field in web/src/net/validate.ts and fuzzed by `hostile_input` (numbers from a peer are checked before they are used).
 * Crown and bishop rolls are hashes of (seed, village, day), never draws from the village's random stream, so old histories replay the same until the rules revision changes.
-* Each phase bumps `RULES_REVISION`; the phases that add commands bump `SYNC_PROTOCOL` (older builds are asked to reload, as docs/MULTIPLAYER.md describes).
+* Each phase bumps `RULES_REVISION`; the phases that add commands bump `SYNC_PROTOCOL` (older builds are asked to reload, as docs/archive/MULTIPLAYER-BROWSER.md describes).
 * Old saves: relations convert to one "old feelings" modifier with the old value (fades as today); every titled village becomes a Crown tenant-in-chief with its title granted; the
   manor starts at today's behaviour (custom = no dues, all farms tenant farms) so nothing changes until the lord chooses to.
 

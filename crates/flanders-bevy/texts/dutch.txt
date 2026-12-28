@@ -304,6 +304,7 @@ A ring of the royal city has fallen. Next: {}.	Er is een ring van de koninklijke
 A rival	Een rivaal
 A road joins it to your castle: everything dug comes home every day.	Er loopt een weg naar je kasteel: alles wat gewonnen wordt komt elke dag naar huis.
 A roofed gate at the churchyard. +1 happiness (up to +10 from such pride).	Een overdekte poort naar het kerkhof. +1 geluk (tot +10 door zulke trots).
+A room that everybody left is found again another day, also on a network without internet. A connection that drops for a moment comes back by itself, and nobody "has left" within twenty seconds.	Een kamer waar iedereen uit ging, wordt een andere dag teruggevonden, ook op een netwerk zonder internet. Een verbinding die even wegvalt, komt vanzelf terug, en niemand is "weg" binnen twintig seconden.
 A royal clerk reads out what the village owes the Crown this season. It counts as paid when your carts reach the king, a few days east; every day it is late costs more of his favour.	Een klerk van de koning leest voor wat het dorp de Kroon dit seizoen schuldig is. Het is betaald als je karren bij de koning aankomen, een paar dagen naar het oosten. Elke dag te laat kost je meer van zijn gunst.
 A royal marriage joins two houses.	Een koninklijk huwelijk verbindt twee huizen.
 A royal marriage joins your house to {}'s.	Een koninklijk huwelijk verbindt jouw huis met dat van {0}.
@@ -573,6 +574,7 @@ Better buildings need planks. Build a Sawmill: it saws wood into planks.	Betere 
 Better feed and shoeing: every horse in the village is 30% faster: caravans, envoys, treaty riders, heralds, wedding carriages and knights.	Beter voer en beslag: elk paard in het dorp is 30% sneller: karavanen, gezanten, verdragsruiters, herauten, bruidskoetsen en ridders.
 Between heaven and hell	Tussen hemel en hel
 Between heaven and hell ({})	Tussen hemel en hel ({0})
+Between players only what changed in a village is sent. Behind a strict firewall chat, trade and battles no longer wait for it.	Tussen spelers gaat alleen nog over wat er in een dorp veranderde. Achter een strenge firewall wachten chat, handel en gevechten daar niet meer op.
 Beyond the fence	Voorbij de omheining
 Beyond your borders	Buiten je grenzen
 Big raid	Grote plundertocht
@@ -2310,6 +2312,7 @@ Play together	Samen spelen
 Play together · {}	Samen spelen · {0}
 Play together: one of you opens a room and sends the invite, and everybody founds a new village on the same land. Visit each other, trade, make treaties, go to war, help an ally, and talk with Enter.	Samen spelen: een van jullie opent een kamer en stuurt de uitnodiging, en iedereen sticht een nieuw dorp op hetzelfde land. Ga bij elkaar op bezoek, handel, sluit verdragen, voer oorlog, help een bondgenoot en praat met Enter.
 Play with others in this world	Speel met anderen in deze wereld
+Playing together connects much faster. A friend is called at once, a place for your village is found in half the time, and the network gets ready while you are still in the menu.	Samen spelen maakt veel sneller verbinding. Een vriend wordt meteen gebeld, een plek voor je dorp is in de helft van de tijd gevonden, en het netwerk maakt zich al klaar terwijl je nog in het menu bent.
 Plaza	Plein
 Pleasure Garden	Lusttuin
 Pledge one soldier as a hostage	Eén soldaat als gijzelaar geven
@@ -3586,6 +3589,7 @@ Villagers whose door is in a yard between houses find the way out, instead of st
 Villages in the distance and the royal city are drawn in a few large pieces, so many neighbours no longer slow the game down.	Dorpen in de verte en de koninklijke stad worden in een paar grote stukken getekend, zodat veel buren het spel niet meer vertragen.
 Flying over the land is smooth: trees and grass near the camera no longer have to be made again as it moves.	Over het land vliegen gaat vloeiend: bomen en gras bij de camera hoeven niet meer opnieuw gemaakt te worden terwijl die beweegt.
 At High the trees close by are no longer white, and the bank of the royal city no longer glares at sunrise.	Op Hoog zijn de bomen dichtbij niet meer wit, en de oever van de koninklijke stad schittert niet meer bij zonsopgang.
+Two friends who arrive in a room shortly after each other no longer get the same place for their village.	Twee vrienden die kort na elkaar in een kamer aankomen, krijgen niet meer dezelfde plek voor hun dorp.
 Villeins	Horigen
 Villeins freed	Horigen vrijgelaten
 Villeins with pitchforks and scythes have risen inside the village. They want their old customs back.	Horigen met hooivorken en zeisen zijn in het dorp in opstand gekomen. Ze willen hun oude rechten terug.

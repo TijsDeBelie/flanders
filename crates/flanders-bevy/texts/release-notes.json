@@ -77,7 +77,9 @@
       "Roads flow into each other where they meet, with round corners and one surface, instead of lying on top of each other.",
       "Dirt roads are cart tracks now, with worn ruts, grass in between and a few stones. A road that leads nowhere ends in a point.",
       "On foot you can go everywhere a person could: into yards, up steps and up the stair of the cathedral. Walls, fences, rocks, camps and roadside churches stop you, and no longer let you through.",
-      "The evening sky is rose, gold and deep blue. Before, it could turn green."
+      "The evening sky is rose, gold and deep blue. Before, it could turn green.",
+      "Playing together connects much faster. A friend is called at once, a place for your village is found in half the time, and the network gets ready while you are still in the menu.",
+      "Between players only what changed in a village is sent. Behind a strict firewall chat, trade and battles no longer wait for it."
     ],
     "fixed": [
       "On foot you no longer get stuck: not on trees that were felled long ago, not inside a house or a gate, and not at a neighbour or in the royal city. Along a wall you slide on.",
@@ -110,7 +112,9 @@
       "On Low, the cathedral and the Great Harbour are there at once and no longer appear after twenty seconds.",
       "When you choose a building right after the game has started, you see its shape and no longer only a box.",
       "Rivers far away run on without gaps, and no longer turn white in the sun when you look down from high up.",
-      "Ponds and lakes inland no longer have a broad white edge. Surf is for the coast."
+      "Ponds and lakes inland no longer have a broad white edge. Surf is for the coast.",
+      "A room that everybody left is found again another day, also on a network without internet. A connection that drops for a moment comes back by itself, and nobody \"has left\" within twenty seconds.",
+      "Two friends who arrive in a room shortly after each other no longer get the same place for their village."
     ]
   },
   {

@@ -14,7 +14,7 @@ use std::{collections::VecDeque, io::Read};
 use serde::{Deserialize, Serialize};
 
 /// Seconds of silence after which somebody is taken to be away.
-pub(crate) const SILENCE: f64 = 14.0;
+pub(crate) const SILENCE: f64 = 20.0;
 /// How many ticks a copy may run ahead of what its owner last said.
 pub(crate) const LEAD: u64 = 4;
 /// Ticks an offer waits for an answer: half a day (four minutes at the normal speed).
@@ -22,11 +22,15 @@ pub(crate) const PATIENCE: u64 = 120;
 /// Ticks after which a yes to our offer comes too late: the time to answer, and as much again for the way.
 const OFFER_LASTS: u64 = 2 * PATIENCE;
 /// The largest village anybody has to read, unpacked.
-const LARGEST: u64 = 8 << 20;
+pub(crate) const LARGEST: u64 = 8 << 20;
 const PIECE: usize = 40 * 1024;
 const PIECES: usize = 24;
-/// The first byte of a piece of a village; the other messages are JSON and start with a brace.
-const VILLAGE: u8 = 1;
+/// Pieces are no smaller than this. Letters go between them, so they are no larger than they have to be either.
+const SMALL: usize = 10 * 1024;
+/// The first byte of a piece of a village, and of what changed in one (net/villages.rs); the messages of the game are
+/// JSON and start with a brace.
+pub(crate) const VILLAGE: u8 = 1;
+pub(crate) const CHANGES: u8 = 2;
 const HEAD: usize = 1 + 8 + 1 + 1 + 8;
 /// More deeds than this wait for nobody.
 const WAITING: usize = 400;
@@ -479,6 +483,11 @@ pub(crate) struct Hello {
     pub taken: Vec<(i32, i32)>,
     /// Whose villages they have.
     pub have: Vec<String>,
+    /// Who is on the way in and which site they chose. They are silent while their village is founded, and somebody
+    /// who arrives just then would take the same one.
+    pub claimed: Vec<(String, (i32, i32))>,
+    /// Their game can read what changed in a village (net/villages.rs). Those before 0.2.1-rc.22 need whole ones.
+    pub changes: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -504,21 +513,22 @@ pub(crate) fn noise(count: usize) -> Vec<u8> {
     (0..count).map(|_| next()).collect()
 }
 
-/// Packs a village into pieces small enough to send.
-pub(crate) fn pack(serial: u64, life: u64, village: &[u8]) -> Vec<Vec<u8>> {
+/// Packs a village, or what changed in it (`kind`), into pieces small enough to send.
+pub(crate) fn pack(kind: u8, serial: u64, life: u64, village: &[u8]) -> Vec<Vec<u8>> {
     use std::io::Write;
     let mut packer = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     let Ok(packed) = packer.write_all(village).and_then(|()| packer.finish()) else { return Vec::new() };
-    let count = packed.len().div_ceil(PIECE);
+    let size = packed.len().div_ceil(PIECES).clamp(SMALL, PIECE);
+    let count = packed.len().div_ceil(size);
     if count == 0 || count > PIECES {
         return Vec::new();
     }
     packed
-        .chunks(PIECE)
+        .chunks(size)
         .enumerate()
         .map(|(at, piece)| {
             let mut bytes = Vec::with_capacity(HEAD + piece.len());
-            bytes.push(VILLAGE);
+            bytes.push(kind);
             bytes.extend(serial.to_le_bytes());
             bytes.extend([at as u8, count as u8]);
             bytes.extend(life.to_le_bytes());
@@ -529,15 +539,24 @@ pub(crate) fn pack(serial: u64, life: u64, village: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The pieces of the village that one player is sending. A later village has a higher number.
-#[derive(Default)]
 pub(crate) struct Parcel {
+    kind: u8,
     serial: u64,
     pieces: Vec<Option<Vec<u8>>>,
 }
 
 impl Parcel {
-    pub(crate) fn is_piece(body: &[u8]) -> bool {
-        body.first() == Some(&VILLAGE)
+    pub(crate) fn new(kind: u8) -> Self {
+        Self { kind, serial: 0, pieces: Vec::new() }
+    }
+
+    pub(crate) fn is_piece(body: &[u8], kind: u8) -> bool {
+        body.first() == Some(&kind)
+    }
+
+    /// The number of the last one that began to come in.
+    pub(crate) fn serial(&self) -> u64 {
+        self.serial
     }
 
     /// Adds a piece. With the last one it is whole: which life of theirs it is, and the village.
@@ -546,7 +565,7 @@ impl Parcel {
         let serial = u64::from_le_bytes(head[1..9].try_into().ok()?);
         let (at, count) = (usize::from(head[9]), usize::from(head[10]));
         let life = u64::from_le_bytes(head[11..19].try_into().ok()?);
-        if at >= count || count > PIECES || piece.len() > PIECE || serial < self.serial {
+        if head[0] != self.kind || at >= count || count > PIECES || piece.len() > PIECE || serial < self.serial {
             return None;
         }
         if self.serial != serial {
@@ -752,9 +771,9 @@ mod tests {
     #[test]
     fn a_village_survives_the_post_and_junk_does_not() {
         let village = noise(300_000);
-        let pieces = pack(7, 42, &village);
-        assert!(pieces.len() > 1 && pieces.iter().all(|piece| Parcel::is_piece(piece)));
-        let mut parcel = Parcel::default();
+        let pieces = pack(VILLAGE, 7, 42, &village);
+        assert!(pieces.len() > 1 && pieces.iter().all(|piece| Parcel::is_piece(piece, VILLAGE)));
+        let mut parcel = Parcel::new(VILLAGE);
         let mut whole = None;
         for piece in pieces.iter().rev() {
             assert!(whole.is_none());
@@ -762,13 +781,14 @@ mod tests {
         }
         assert_eq!(whole, Some((42, village)));
         assert!(pieces.iter().all(|piece| parcel.add(piece).is_none()), "not twice");
-        assert!(parcel.add(&pack(6, 42, b"an older one")[0]).is_none());
+        assert!(parcel.add(&pack(VILLAGE, 6, 42, b"an older one")[0]).is_none());
         assert!(parcel.add(&pieces[0][..9]).is_none());
-        let mut torn = pack(8, 42, b"small").remove(0);
+        assert!(parcel.add(&pack(CHANGES, 8, 42, b"another kind")[0]).is_none());
+        let mut torn = pack(VILLAGE, 8, 42, b"small").remove(0);
         torn.truncate(HEAD + 3);
         assert!(parcel.add(&torn).is_none());
         // a tiny message must not unpack into something that fills the memory
-        let bomb = pack(9, 42, &vec![0; LARGEST as usize + 1]);
+        let bomb = pack(VILLAGE, 9, 42, &vec![0; LARGEST as usize + 1]);
         assert_eq!(bomb.len(), 1);
         assert!(parcel.add(&bomb[0]).is_none());
     }
