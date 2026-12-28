@@ -1071,7 +1071,8 @@ fn footsteps(
 ) {
     let (Some(mut sound), Some(camera)) = (sound, camera) else { return };
     let horse = close.rides();
-    let here = horse.map_or(camera.translation, |horse| horse.at).xz();
+    // (on a ship only one's own steps count, not how fast she sails)
+    let here = horse.map(|horse| horse.at).or_else(|| close.on_deck()).unwrap_or(camera.translation).xz();
     let previous = state.0.replace(here);
     if !close.active() {
         state.1 = 0.0;

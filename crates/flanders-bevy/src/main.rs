@@ -16,6 +16,7 @@ mod birds;
 mod blocks;
 mod building_lod;
 mod building_pictures;
+mod building_shapes;
 mod building_surfaces;
 mod building_textures;
 mod building_work;
@@ -230,6 +231,11 @@ struct Options {
     update_assets: bool,
     walk: bool,
     ride: Option<close_camera::Ride>,
+    aboard: Option<close_camera::Boarding>,
+    /// Holds the camera on its way down to who walks, so many seconds after it left.
+    glide: Option<f32>,
+    /// How far up or down who walks looks.
+    look: f32,
     tourney: bool,
     /// Started again after the graphics card gave up.
     came_back: bool,
@@ -237,6 +243,8 @@ struct Options {
     less_memory: bool,
     /// Stages a plague and unburied dead in the blood and gore mode, for pictures.
     gore: bool,
+    /// Lets dead animals fly in before the camera, for pictures.
+    carcasses: bool,
     skip_start_screen: bool,
     trace_replay: bool,
     quality: Option<graphics::Quality>,
@@ -321,10 +329,24 @@ impl Options {
                     options.ride = Some(way.ok_or("--ride needs still, go, behind or beside")?);
                     options.walk = true;
                 }
+                "--aboard" => {
+                    let ship = args.next().ok_or("--aboard needs a kind of ship, such as cog or \"sailing cog\"")?;
+                    options.aboard = Some(close_camera::Boarding::parse(&ship));
+                    options.walk = true;
+                }
+                "--look" => {
+                    let look: f32 = args.next().and_then(|look| look.parse().ok()).ok_or("--look needs degrees, below zero for down")?;
+                    options.look = look.to_radians();
+                }
+                "--glide" => {
+                    options.glide = Some(args.next().and_then(|held| held.parse().ok()).ok_or("--glide needs seconds")?);
+                    options.walk = true;
+                }
                 "--tourney" => options.tourney = true,
                 "--came-back" => options.came_back = true,
                 "--less-memory" => options.less_memory = true,
                 "--gore" => options.gore = true,
+                "--carcasses" => options.carcasses = true,
                 "--skip-start-screen" => options.skip_start_screen = true,
                 "--trace-replay" => options.trace_replay = true,
                 "--graphics" => {
@@ -979,6 +1001,9 @@ fn run() -> Result<(), String> {
     if options.gore {
         app.insert_resource(gore::Staged);
     }
+    if options.carcasses {
+        app.insert_resource(projectiles::Staged);
+    }
     if let Some(script) = options.title_script.take() {
         app.insert_resource(script);
     }
@@ -1002,6 +1027,9 @@ fn run() -> Result<(), String> {
             on: options.walk,
             offset: options.benchmark_focus.unwrap_or_default(),
             ride: options.ride,
+            aboard: options.aboard,
+            glide: options.glide,
+            look: options.look,
         })
         .insert_resource(options.panel.unwrap_or_default())
         .insert_resource(ghost::GhostPreview(options.ghost))

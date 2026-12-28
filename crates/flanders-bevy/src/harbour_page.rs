@@ -150,6 +150,7 @@ fn fleet(session: &Session, chart: Chart) -> Block {
         if ship.hull < 100 {
             buttons.push((format!("Repair: {cost}"), order(HarbourOrder::Repair(i)).filter(|_| may), Look::Plain));
         }
+        buttons.push(("Go aboard".into(), Some(Action::Board(ship.name)), Look::Plain));
         buttons.push((format!("Sell for {} gold", world.ship_worth(i)), order(HarbourOrder::Sell(i)), Look::Stern));
         out.push(Block::Point(name, format!("in the harbour, hull {}%", ship.hull)));
         out.push(Block::Buttons(buttons));

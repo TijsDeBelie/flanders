@@ -669,12 +669,13 @@ fn boss_marks(
     marks: Res<Marks>,
     art: Res<BattleArt>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut parts: Query<(&BossPart, &mut Transform, &mut Visibility)>,
+    mut parts: Query<(&BossPart, &mut Transform, &mut Visibility, &Mesh3d)>,
+    (scene, mut meshes): (Res<crate::scene::WorldScene>, ResMut<Assets<Mesh>>),
 ) {
     let t = clock.elapsed_secs();
     let boss = marks.boss;
     let spread = (t * 0.9).fract();
-    for (part, mut transform, mut visibility) in &mut parts {
+    for (part, mut transform, mut visibility, mesh) in &mut parts {
         let on = boss.filter(|boss| match part {
             BossPart::Horn => boss.horn,
             BossPart::Rage => boss.enraged,
@@ -688,8 +689,14 @@ fn boss_marks(
         let behind = boss.at - Vec3::new(boss.yaw.sin(), 0.0, boss.yaw.cos()) * 0.9 + Vec3::Y;
         let turn = Quat::from_rotation_y(boss.yaw + (t * 2.2).sin() * 0.12);
         *transform = match part {
-            BossPart::Horn => Transform::from_translation(boss.at + Vec3::Y * 0.25)
-                .with_scale(Vec3::splat(3.0 + spread * 29.0)),
+            // (it spreads over hill and dale)
+            BossPart::Horn => {
+                if let Some(mut mesh) = meshes.get_mut(&mesh.0) {
+                    let ring = (boss.at.xz(), 3.0 + spread * 29.0, [1.0, 1.0, 1.0, 0.7]);
+                    *mesh = crate::ghost::ring_mesh(&[ring], &|at| scene.ground().height(at));
+                }
+                Transform::IDENTITY
+            }
             BossPart::Rage => {
                 let wide = boss_size(boss.kind).0 * 1.7 + (t * 6.0).sin() * 0.3;
                 Transform::from_translation(boss.at + Vec3::Y * 0.2).with_scale(Vec3::splat(wide))

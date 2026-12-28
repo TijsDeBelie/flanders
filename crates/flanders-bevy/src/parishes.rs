@@ -5,6 +5,8 @@
 use bevy::{gltf::Gltf, light::NotShadowCaster, prelude::*};
 
 use crate::{
+    barriers::{Barriers, Standing},
+    building_shapes,
     camera::Orbit,
     figure::{Crowd, Draw, FillCrowd, Geo, Look, Pose, hat, tool},
     scene::{NativeBuildingLibrary, WorldScene},
@@ -164,7 +166,7 @@ fn raise(
     library: Option<Res<NativeBuildingLibrary>>,
     models: Res<Assets<Gltf>>,
     old: Query<Entity, With<Hallowed>>,
-    mut open: ResMut<Open>,
+    (mut open, mut standing): (ResMut<Open>, ResMut<Standing>),
     mut looked: Local<Option<(u64, usize)>>,
     mut shown: Local<(Vec<Sight>, Vec2, bool)>,
 ) {
@@ -196,14 +198,21 @@ fn raise(
     for entity in &old {
         commands.entity(entity).despawn();
     }
+    standing.holy = Barriers::default();
+    standing.changes += 1;
     for &Sight { stone, at, level } in &wanted.0 {
         // (they all look towards the stone, where people gather)
         let to = stone - at.xz();
-        let facing = Quat::from_rotation_y((-to.x).atan2(-to.y));
+        let turn = (-to.x).atan2(-to.y);
+        let facing = Quat::from_rotation_y(turn);
         match (&church, level) {
             (Some(church), 3) => {
                 // (its doors are at the end of its own x)
-                let place = Transform::from_translation(at).with_rotation(facing * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+                let turn = turn + std::f32::consts::FRAC_PI_2;
+                let place = Transform::from_translation(at).with_rotation(Quat::from_rotation_y(turn));
+                if let Some(shape) = building_shapes::shape(17, 0, None) {
+                    standing.holy.building(at.xz(), turn, at.y, shape);
+                }
                 commands.spawn((
                     Hallowed,
                     Church(at),
@@ -215,6 +224,7 @@ fn raise(
             }
             _ => {
                 let mesh = if level == 1 { &art.cross } else { &art.shrine };
+                standing.holy.block_of(at.xz(), turn, Vec2::splat(if level == 1 { 0.32 } else { 0.82 }));
                 let mut put = commands.spawn((Hallowed, Mesh3d(mesh.clone()), MeshMaterial3d(art.painted.clone()), Transform::from_translation(at).with_rotation(facing)));
                 if level == 1 {
                     put.insert(NotShadowCaster);

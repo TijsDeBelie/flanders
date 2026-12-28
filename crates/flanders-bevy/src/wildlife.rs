@@ -705,6 +705,27 @@ fn limb(species: usize) -> Option<Geo> {
     })
 }
 
+/// What besiegers throw when the player wants dead animals for stones.
+pub(crate) const THROWN: [usize; 4] = [SHEEP, PIG, COW, CHICKEN];
+
+/// A dead animal with stiff legs and its head hanging, its middle at zero, and half its size.
+pub(crate) fn carcass(species: usize, googly: bool) -> (Geo, Vec3) {
+    let spec = &SPECIES[species];
+    let hangs = Quat::from_euler(EulerRot::YXZ, 0.35, if species == CHICKEN { 1.3 } else { 0.6 }, 0.3);
+    let mut all = body(species).with(head(species, googly).turned(hangs).moved(spec.neck));
+    for (k, &hip) in spec.legs.iter().enumerate() {
+        let Some(leg) = limb(species) else { break };
+        let ahead = if hip[2] > 0.0 { -1.0 } else { 1.0 };
+        let stiff = Quat::from_rotation_z(hip[0].signum() * (0.12 + 0.05 * k as f32))
+            * Quat::from_rotation_x(ahead * (0.42 + 0.13 * (k % 3) as f32));
+        all = all.with(leg.turned(stiff).moved(Vec3::from(hip)));
+    }
+    // (a calf: a whole cow is too much for the arm)
+    let all = all.scaled(Vec3::splat(if species == COW { 0.7 } else { 1.0 }));
+    let (low, high) = all.bounds();
+    (all.moved((low + high) * -0.5), (high - low) * 0.5)
+}
+
 // ---- the animals ------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1407,7 +1428,7 @@ fn live(
     scene: Res<WorldScene>,
     forest: Option<Res<crate::forest::Forest>>,
     orbit: Option<Single<&Orbit>>,
-    (crowd, close): (Res<Crowd>, Option<Res<crate::close_camera::CloseCamera>>),
+    (crowd, close, standing): (Res<Crowd>, Option<Res<crate::close_camera::CloseCamera>>, Res<crate::barriers::Standing>),
     clock: Res<Time<Real>>,
     mut looked: Local<Option<f32>>,
     (mut followed, mut built): (Local<Option<u64>>, Local<Vec<(i32, u64)>>),
@@ -1428,14 +1449,17 @@ fn live(
     if look || *followed != Some(session.revision()) {
         let near = session.places_near(centre + origin, RANGE);
         // (only when something was built or has fallen)
+        let there = (i32::MIN, u64::from(standing.changes));
         let sign: Vec<(i32, u64)> =
-            near.iter().map(|&(tag, place)| (tag, place.march_revision())).collect();
+            near.iter().map(|&(tag, place)| (tag, place.march_revision())).chain([there]).collect();
         if *built != sign {
             *built = sign;
             let mut barriers = Barriers::default();
             for (_, place) in near {
                 barriers.add_village(place, origin);
+                barriers.add_buildings(place, origin);
             }
+            standing.join_to(&mut barriers, centre, RANGE * 2.0);
             wildlife.barriers = barriers;
         }
     }

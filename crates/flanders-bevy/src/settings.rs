@@ -83,6 +83,8 @@ pub(crate) struct Prefs {
     pub(crate) smoke: bool,
     pub(crate) figures: bool,
     pub(crate) googly_eyes: bool,
+    /// Catapults throw dead animals in place of stones (projectiles.rs).
+    pub(crate) carcasses: bool,
     /// Blood, torn limbs, rotting bodies and people who look ill (gore.rs).
     pub(crate) gore: bool,
     /// Blurs the near and the far, as in a photo of a model village.
@@ -120,6 +122,7 @@ impl Default for Prefs {
             smoke: true,
             figures: true,
             googly_eyes: false,
+            carcasses: false,
             gore: false,
             miniature: false,
             camera_speed: 1.0,
@@ -149,6 +152,7 @@ enum Sight {
     Smoke,
     Figures,
     GooglyEyes,
+    Carcasses,
     Miniature,
     Gore,
 }
@@ -160,6 +164,7 @@ impl Prefs {
             Sight::Smoke => &mut self.smoke,
             Sight::Figures => &mut self.figures,
             Sight::GooglyEyes => &mut self.googly_eyes,
+            Sight::Carcasses => &mut self.carcasses,
             Sight::Gore => &mut self.gore,
             Sight::Miniature => &mut self.miniature,
         }
@@ -171,6 +176,7 @@ impl Prefs {
             Sight::Smoke => self.smoke,
             Sight::Figures => self.figures,
             Sight::GooglyEyes => self.googly_eyes,
+            Sight::Carcasses => self.carcasses,
             Sight::Gore => self.gore,
             Sight::Miniature => self.miniature,
         }
@@ -719,6 +725,7 @@ fn layout(
                             (Sight::Gore, "Blood and gore", "Blood, torn limbs, rotting bodies and villagers who look ill. Only what you see changes."),
                             (Sight::Miniature, "Miniature blur", "Blurs the near and the far, as in a photo of a model village."),
                             (Sight::GooglyEyes, "Googly Eyes", "Give animals oversized eyes that seem to look in two directions at once."),
+                            (Sight::Carcasses, "Dead animals for catapults", "Catapults throw dead sheep, pigs, calves and hens instead of stones. Only what you see changes."),
                         ] {
                             row(body, &fonts, title, hint, &[(Choice::Sight(sight), "")]);
                         }

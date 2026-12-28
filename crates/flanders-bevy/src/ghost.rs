@@ -185,7 +185,7 @@ fn setup(
         base_color: Color::WHITE,
         unlit: true,
         alpha_mode: AlphaMode::Blend,
-        depth_bias: 40.0,
+        depth_bias: NEARER,
         double_sided: true,
         cull_mode: None,
         ..default()
@@ -206,6 +206,7 @@ fn setup(
             base_color: Color::WHITE,
             unlit: true,
             alpha_mode: AlphaMode::Blend,
+            depth_bias: NEARER,
             double_sided: true,
             cull_mode: None,
             ..default()
@@ -483,6 +484,40 @@ fn cross(centre: Vec2, radius: f32, [r, g, b, _]: [f32; 4]) -> [Line; 2] {
     })
 }
 
+/// Rings and lines lie so far above flat ground, and go up and down with it in pieces no longer than this.
+const LIFT: f32 = 0.14;
+const PIECE: f32 = 0.9;
+/// They are drawn as if they were a little nearer (two to four parts in a thousand), so that from far off no crease of the
+/// ground comes through; what stands before them still hides them.
+pub(crate) const NEARER: f32 = 16_000.0;
+
+/// Just above the ground, and a little higher where that is steep.
+fn above(height: &dyn Fn(Vec2) -> Option<f32>, at: Vec2) -> Option<f32> {
+    let here = height(at)?;
+    let rise = |by: Vec2| (height(at + by).unwrap_or(here) - here).abs();
+    Some(here + LIFT + (rise(Vec2::X * 0.5).max(rise(Vec2::Y * 0.5)) * 0.35).min(0.3))
+}
+
+/// The bands of a ring of this size, with more in between where two are far apart.
+fn close_bands(bands: &[(f32, f32, f32)], radius: f32) -> Vec<(f32, f32, f32)> {
+    let mut all = vec![bands[0]];
+    for pair in bands.windows(2) {
+        let (a, b) = (Vec3::from(pair[0]), Vec3::from(pair[1]));
+        let parts = ((b.x - a.x) * radius / PIECE).ceil().max(1.0) as usize;
+        all.extend((1..=parts).map(|k| <(f32, f32, f32)>::from(a.lerp(b, k as f32 / parts as f32))));
+    }
+    all
+}
+
+fn close_points(points: &[Vec2]) -> Vec<Vec2> {
+    let mut all: Vec<Vec2> = points.first().copied().into_iter().collect();
+    for pair in points.windows(2) {
+        let parts = (pair[0].distance(pair[1]) / PIECE).ceil().max(1.0) as usize;
+        all.extend((1..=parts).map(|k| pair[0].lerp(pair[1], k as f32 / parts as f32)));
+    }
+    all
+}
+
 fn outline_mesh(
     rings: &[Ring],
     lines: &[Line],
@@ -495,14 +530,18 @@ fn outline_mesh(
     let mut indices = Vec::new();
     for &(centre, radius, colour) in rings {
         let fallback = height(centre).unwrap_or(0.0);
-        let mut arc = |bands: &[(f32, f32, f32)], from: f32, to: f32, steps: usize| {
+        let full = std::f32::consts::TAU;
+        let mut arc = |bands: &[(f32, f32, f32)], from: f32, to: f32| {
             let start = positions.len() as u32;
+            // (short pieces, that go up and down with the ground: large rings cut through every hill)
+            let steps = ((to - from) * radius / PIECE).ceil().max((to - from) / full * STEPS as f32) as usize;
+            let bands = close_bands(bands, radius);
             for step in 0..=steps {
                 let angle = from + (to - from) * step as f32 / steps as f32;
                 let direction = Vec2::from_angle(angle);
-                for &(out, strength, light) in bands {
+                for &(out, strength, light) in &bands {
                     let point = centre + direction * radius * out;
-                    let y = height(point).unwrap_or(fallback) + 0.14;
+                    let y = above(height, point).unwrap_or(fallback + LIFT);
                     positions.push([point.x, y, point.y]);
                     let bright = |channel: f32| channel + (1.0 - channel) * light;
                     let [r, g, b, a] = colour;
@@ -518,44 +557,19 @@ fn outline_mesh(
             }
         };
         if marks(radius, colour) {
-            arc(&MARK, 0.0, std::f32::consts::TAU, STEPS);
+            arc(&MARK, 0.0, full);
             for corner in 0..4 {
                 let middle = (corner as f32 + 0.5) * std::f32::consts::FRAC_PI_2;
-                arc(&TICK, middle - 0.16, middle + 0.16, 6);
+                arc(&TICK, middle - 0.16, middle + 0.16);
             }
             continue;
         }
-        let width = (radius * 0.1).clamp(0.3, 0.8);
-        let start = positions.len() as u32;
-        for step in 0..=STEPS {
-            let angle = step as f32 / STEPS as f32 * std::f32::consts::TAU;
-            let direction = Vec2::from_angle(angle);
-            for offset in [-0.5, 0.5] {
-                let point = centre + direction * (radius + offset * width);
-                let y = height(point).unwrap_or(fallback) + 0.14;
-                positions.push([point.x, y, point.y]);
-                colours.push(colour);
-            }
-        }
-        for step in 0..STEPS as u32 {
-            let a = start + step * 2;
-            indices.extend([a, a + 2, a + 1, a + 1, a + 2, a + 3]);
-        }
+        let half = (radius * 0.1).clamp(0.3, 0.8) * 0.5 / radius;
+        arc(&[(1.0 - half, 1.0, 0.0), (1.0 + half, 1.0, 0.0)], 0.0, full);
         // The footprint itself, filled faintly, so the spot reads from far off as in the browser.
         if colour[3] >= 0.95 {
-            let middle = positions.len() as u32;
-            positions.push([centre.x, fallback + 0.12, centre.y]);
-            colours.push([colour[0], colour[1], colour[2], 0.3]);
-            for step in 0..=STEPS {
-                let angle = step as f32 / STEPS as f32 * std::f32::consts::TAU;
-                let point = centre + Vec2::from_angle(angle) * (radius - width * 0.5);
-                let y = height(point).unwrap_or(fallback) + 0.12;
-                positions.push([point.x, y, point.y]);
-                colours.push([colour[0], colour[1], colour[2], 0.18]);
-            }
-            for step in 0..STEPS as u32 {
-                indices.extend([middle, middle + 2 + step, middle + 1 + step]);
-            }
+            let strength = 1.0 / colour[3];
+            arc(&[(0.0, 0.3 * strength, 0.0), (1.0 - half, 0.18 * strength, 0.0)], 0.0, full);
         }
     }
     let crosses: Vec<Line> = rings
@@ -565,12 +579,13 @@ fn outline_mesh(
         .collect();
     for (points, width, colour) in lines.iter().chain(&crosses) {
         let start = positions.len() as u32;
+        let points = &close_points(points);
         for (index, &at) in points.iter().enumerate() {
             let before = points[index.saturating_sub(1)];
             let after = points[(index + 1).min(points.len() - 1)];
             let side = (after - before).normalize_or(Vec2::X).perp() * *width * 0.5;
             for point in [at - side, at + side] {
-                let y = height(point).or_else(|| height(at)).unwrap_or(0.0) + 0.12;
+                let y = above(height, point).or_else(|| above(height, at)).unwrap_or(LIFT);
                 positions.push([point.x, y, point.y]);
                 colours.push(*colour);
             }
@@ -1109,5 +1124,51 @@ fn paint_ghost_parts(
                 .remove::<MeshMaterial3d<StandardMaterial>>()
                 .insert((MeshMaterial3d(materials.model.clone()), NotShadowCaster));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    /// A ground of flat triangles, 2.5 to a side as in the game, with ridges and hollows.
+    fn hills(at: Vec2) -> Option<f32> {
+        let corner = |x: f32, z: f32| (x * 0.9).sin() * 1.6 + (z * 0.7).cos() * 1.4 + (x * 0.37 + z * 0.53).sin() * 2.0;
+        let grid = at / 2.5;
+        let (cell, d) = (grid.floor(), grid.fract_gl());
+        let at = |i: f32, k: f32| corner(cell.x + i, cell.y + k);
+        Some(if d.x >= d.y {
+            at(0.0, 0.0) + (at(1.0, 0.0) - at(0.0, 0.0)) * d.x + (at(1.0, 1.0) - at(1.0, 0.0)) * d.y
+        } else {
+            at(0.0, 0.0) + (at(0.0, 1.0) - at(0.0, 0.0)) * d.y + (at(1.0, 1.0) - at(0.0, 1.0)) * d.x
+        })
+    }
+
+    #[test]
+    fn rings_and_lines_stay_above_hilly_ground() {
+        let rings = [
+            (Vec2::new(3.0, 5.0), 70.0, REACH_RING),
+            (Vec2::new(-20.0, 9.0), 7.0, OK_RING),
+            (Vec2::new(31.0, -8.0), 9.0, OBSTACLE_RING),
+            (Vec2::new(0.0, 0.0), 26.0, BRUSH_RING),
+        ];
+        let lines = [(vec![Vec2::new(-30.0, 2.0), Vec2::new(24.0, 17.0)], 1.1, ROAD_LINE)];
+        let mesh = outline_mesh(&rings, &lines, &[], &hills);
+        let Some(VertexAttributeValues::Float32x3(corners)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+        let Some(Indices::U32(indices)) = mesh.indices() else { panic!() };
+        let (mut under, mut deepest) = (0, 0.0_f32);
+        for triangle in indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(corners[triangle[k] as usize]));
+            for at in [(a + b) * 0.5, (b + c) * 0.5, (a + c) * 0.5, (a + b + c) / 3.0] {
+                let over = at.y - hills(at.xz()).unwrap();
+                assert!(over < 1.2, "{over} above the ground");
+                under += usize::from(over < 0.0);
+                deepest = deepest.min(over);
+            }
+        }
+        assert!(indices.len() < 60_000, "{}", indices.len());
+        // (a hand's breadth at a sharp ridge: `NEARER` sees to that)
+        assert!(deepest > -0.12 && under * 100 < indices.len(), "{under} of {} under it, {deepest}", indices.len() / 3 * 4);
     }
 }

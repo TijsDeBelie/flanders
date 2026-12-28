@@ -56,7 +56,7 @@ impl Plugin for FightPlugin {
                 Update,
                 (
                     draw_own.in_set(FillCrowd),
-                    (find_parts, work_engines).chain().after(FillCrowd),
+                    (find_parts, work_engines, fill_cups).chain().after(FillCrowd),
                 ),
             );
     }
@@ -922,6 +922,53 @@ fn find_parts(
         }
         if !found.axles.is_empty() {
             *engine = found;
+        }
+    }
+}
+
+/// The dead animal in a catapult's cup, and whether its eyes are googly.
+#[derive(Component, Clone, Copy, PartialEq)]
+struct InCup(usize, bool);
+
+/// Lays a dead animal in the cup in place of the stone, when the player wants that.
+fn fill_cups(
+    mut commands: Commands,
+    (prefs, jests): (Res<crate::settings::Prefs>, Res<crate::jests::Jests>),
+    (scene, dead): (Res<WorldScene>, Option<ResMut<crate::projectiles::Carcasses>>),
+    engines: Query<(&Engine, &Motion, &GlobalTransform)>,
+    children: Query<&Children>,
+    mut cups: Query<(&mut InCup, &mut Mesh3d, &mut Transform)>,
+    mut stones: Query<&mut Visibility, (With<Mesh3d>, Without<InCup>)>,
+) {
+    let Some(mut dead) = dead.filter(|_| prefs.carcasses || !cups.is_empty()) else { return };
+    let googly = prefs.googly_eyes || jests.googly();
+    for (engine, motion, place) in &engines {
+        let Some(stone) = engine.stone else { continue };
+        let parts = children.get(stone).map_or(&[][..], |parts| &parts[..]);
+        let cup = parts.iter().copied().find(|&part| cups.contains(part));
+        for &part in parts {
+            if let Ok(mut shown) = stones.get_mut(part) {
+                shown.set_if_neq(if prefs.carcasses { Visibility::Hidden } else { Visibility::Inherited });
+            }
+        }
+        if !prefs.carcasses {
+            if let Some(cup) = cup {
+                commands.entity(cup).despawn();
+            }
+            continue;
+        }
+        let animal = dead.next(place.translation().xz() + scene.ground().origin());
+        let wanted = InCup(animal, googly);
+        match cup.and_then(|cup| cups.get_mut(cup).ok()) {
+            // (the next one is laid in while the cup is empty)
+            Some((mut lies, mut mesh, mut at)) if !motion.loaded && *lies != wanted => {
+                (*lies, mesh.0, *at) = (wanted, dead.mesh(animal, googly), dead.in_cup(animal));
+            }
+            Some(_) => {}
+            None => {
+                let looks = (Mesh3d(dead.mesh(animal, googly)), MeshMaterial3d(dead.hide.clone()));
+                commands.entity(stone).with_child((wanted, looks, dead.in_cup(animal)));
+            }
         }
     }
 }

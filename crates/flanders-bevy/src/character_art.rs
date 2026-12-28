@@ -690,6 +690,15 @@ impl Person {
         }
     }
 
+    /// Takes the head away, and with it the hair and the hat.
+    pub(crate) fn behead(&self, actor: &Actor, posture: &Posture, mut set: impl FnMut(Entity, Transform)) {
+        let Some(dressed) = &self.dressed else { return };
+        let head = dressed.head;
+        if let (Some(bone), Some(joint), Some(&entity)) = (self.skeleton.get(head), dressed.joints.get(head), actor.bones.get(head)) {
+            set(entity, turned(bone, joint, posture).with_scale(Vec3::splat(0.001)));
+        }
+    }
+
     /// Somebody far away, who still has to be dressed.
     pub(crate) fn spawn_distant(&self, commands: &mut Commands, parent: Entity) -> Actor {
         let root = commands.spawn((Transform::default(), Visibility::Inherited)).id();

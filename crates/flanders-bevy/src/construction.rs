@@ -1324,6 +1324,8 @@ enum Action {
     VisitCity,
     VisitHolyCity,
     VisitHarbour,
+    /// Walks about on the own ship with this number of a name.
+    Board(u16),
     Pane(Pane),
     /// Fold a sheet of the Village pane (true: only open it, and show the pane).
     Section(ledger::Section, bool),
@@ -1485,6 +1487,7 @@ fn tip_of(action: &Action) -> Option<&'static str> {
         Action::VisitCity => "Fly to the royal city",
         Action::VisitHolyCity => "Fly to the Holy City, on its isle in the west",
         Action::VisitHarbour => "Fly to the Great Harbour, on the west coast",
+        Action::Board(_) => "Walk about on her deck",
         Action::NextBehind(_) => "Look at the next building that makes or uses it",
         Action::HideLedger => "Hide the panel (H)",
         Action::ShowLedger => "Show the panel (H)",
@@ -2354,7 +2357,8 @@ fn input(
     scene: Res<WorldScene>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut together: ResMut<crate::together::Together>,
-    (real_time, layers, mut confirm, opening, mut roster, mut watch): (
+    (mut start_walking, real_time, layers, mut confirm, opening, mut roster, mut watch): (
+        ResMut<crate::close_camera::StartWalking>,
         Res<Time<Real>>,
         Res<crate::map_layers::Layers>,
         ResMut<crate::confirm::Confirm>,
@@ -2847,6 +2851,7 @@ fn input(
                     crate::map_layers::visit_city(city, &scene, camera);
                 }
             }
+            Some(Action::Board(name)) => start_walking.aboard = Some(crate::close_camera::Boarding::Own(u32::from(*name))),
             Some(Action::Neighbour(NeighbourAction::Visit)) => {
                 if let (Some(rival), Some(camera)) =
                     (session.rivals().get(menu.neighbours.selected()), camera.as_mut())

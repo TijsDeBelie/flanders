@@ -296,7 +296,7 @@ fn zoom_about(centre: Vec3, spot: Vec3, ratio: f32) -> Vec3 {
 /// The ground taken hold of with the middle button, or with Shift and the left one: the spot,
 /// that stays under the pointer, and where the pointer was.
 #[derive(Default)]
-struct Grab {
+pub(crate) struct Grab {
     spot: Option<Vec3>,
     from: Vec2,
     dragging: bool,
@@ -306,7 +306,7 @@ struct Grab {
 const DRAG_PIXELS: f32 = 5.0;
 
 /// Where a ray meets the level plane at a height, no farther off than `far`.
-fn on_plane(ray: Ray3d, height: f32, far: f32) -> Option<Vec3> {
+pub(crate) fn on_plane(ray: Ray3d, height: f32, far: f32) -> Option<Vec3> {
     let way = (height - ray.origin.y) / ray.direction.y;
     (ray.direction.y < -1e-4 && way > 0.0 && way < far).then(|| ray.origin + *ray.direction * way)
 }
@@ -328,9 +328,9 @@ fn show_hand(
 }
 
 #[derive(Resource, Default, PartialEq)]
-struct Hand(Option<SystemCursorIcon>);
+pub(crate) struct Hand(Option<SystemCursorIcon>);
 
-fn orbit(
+pub(crate) fn orbit(
     time: Res<Time>,
     scene: Res<WorldScene>,
     benchmark: Option<Res<Benchmark>>,

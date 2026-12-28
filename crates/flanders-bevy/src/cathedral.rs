@@ -3,6 +3,8 @@
 //! Its own axes: x to the doors (east, towards the player's land), y up from the platform, z to the south. All of it is a few shapes, one for each material, in a detailed form for
 //! who stands near and a lighter one for the rest. Stone, slate and copper are those of the other buildings, so the photo textures come along (pbr_textures.rs).
 
+mod walk;
+
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::{
@@ -366,6 +368,7 @@ const FOOT: f32 = -15.0;
 const BASTION: (f32, f32) = (59.0, 53.6);
 /// The stair, as in the rules (holy_isle.rs): from where to where, half its width, and how far down.
 const STAIR: (f32, f32, f32, f32) = (50.5, 69.0, 6.4, 14.0);
+const STEPS: usize = 40;
 
 /// The wall that holds up the platform, its round towers, and the stair up to the doors.
 fn bastion(b: &mut Build) {
@@ -432,7 +435,7 @@ fn bastion(b: &mut Build) {
     }
     // the stair
     let (x0, x1, half, drop) = STAIR;
-    let steps = if b.fine { 40 } else { 14 };
+    let steps = if b.fine { STEPS } else { 14 };
     let here = Transform::IDENTITY;
     for k in 0..steps {
         let t = |k: usize| k as f32 / steps as f32;
@@ -523,6 +526,8 @@ fn glass(rose: bool) -> Image {
     image
 }
 
+pub(crate) use walk::CathedralWalk;
+
 pub(crate) struct CathedralPlugin;
 
 impl Plugin for CathedralPlugin {
@@ -557,7 +562,7 @@ fn raise(
         ResMut<Assets<Image>>,
     ),
     time: Res<Time<Real>>,
-    (mut since, mut job): (Local<f32>, Local<Option<bevy::tasks::Task<[Vec<Option<Mesh>>; 2]>>>),
+    (mut since, mut job): (Local<f32>, Local<Option<bevy::tasks::Task<([Vec<Option<Mesh>>; 2], crate::barriers::Cuts)>>>),
 ) {
     if !there.is_empty() {
         *since = 0.0;
@@ -571,14 +576,24 @@ fn raise(
     }
     let task = job.get_or_insert_with(|| {
         bevy::tasks::AsyncComputeTaskPool::get().spawn(async {
-            [true, false].map(|fine| build(fine).parts.into_iter().map(|part| (!part.indices.is_empty()).then(|| part.mesh())).collect())
+            let mut cuts = crate::barriers::Cuts::default();
+            let forms = [true, false].map(|fine| {
+                let parts = build(fine).parts;
+                if fine {
+                    parts.iter().for_each(|shape| cuts.add(shape, walk::ground));
+                }
+                parts.into_iter().map(|part| (!part.indices.is_empty()).then(|| part.mesh())).collect()
+            });
+            cuts.fill();
+            (forms, cuts)
         })
     });
-    let Some(shapes) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else { return };
+    let Some((shapes, cuts)) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else { return };
     *job = None;
     let origin = scene.ground().origin();
     let at = Vec2::new(city.origin_x() as f32, city.origin_y() as f32);
     let middle = Vec3::new(at.x - origin.x, city.height_at(at.x, at.y), at.y - origin.y);
+    commands.insert_resource(CathedralWalk::new(middle, &cuts));
     let solid = masonry::materials(&sets, &gltf_materials, &mut materials, origin, &motion);
     let panes = [false, true].map(|rose| {
         let picture = images.add(glass(rose));

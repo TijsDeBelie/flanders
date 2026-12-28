@@ -163,13 +163,17 @@ struct Build {
     fine: bool,
     /// The sails are rolled up on their yards, as in a harbour.
     furled: bool,
+    /// Without ropes and shrouds: what one can walk on and against.
+    bare: bool,
+    /// Where a parapet across the ship is open for a ladder: how far along the ship, and from where to where across it.
+    gaps: Vec<[f32; 3]>,
     wood: Shape,
     cloth: Shape,
 }
 
 impl Build {
     fn new(fine: bool, furled: bool) -> Self {
-        Self { fine, furled, wood: Shape::default(), cloth: Shape::default() }
+        Self { fine, furled, bare: false, gaps: Vec::new(), wood: Shape::default(), cloth: Shape::default() }
     }
 
     fn wall(&mut self, corners: [Vec3; 4], tint: Vec3) {
@@ -240,8 +244,25 @@ impl Build {
     }
 
     fn rope(&mut self, from: Vec3, to: Vec3) {
-        if self.fine {
+        if self.fine && !self.bare {
             self.spar(from, to, (0.035, 0.035), ROPE);
+        }
+    }
+
+    /// A steep stair along the ship, from a deck up to the edge of a floor, and the opening in the parapet there.
+    fn stair(&mut self, foot: Vec3, head: Vec3, edge: f32) {
+        const HALF: f32 = 0.42;
+        self.gaps.push([edge, foot.z - HALF - 0.1, foot.z + HALF + 0.1]);
+        for side in [-HALF, HALF] {
+            self.sweep(&[foot + Vec3::Z * side, head + Vec3::Z * side], 0.08, 0.24, Some(Vec3::Z), hex(DARK));
+        }
+        // (the sill, over the edge of the floor)
+        let (low, high) = (head.x.min(edge) - 0.02, head.x.max(edge) + 0.02);
+        self.block(Vec3::new(low, head.y - 0.06, head.z - HALF), Vec3::new(high, head.y + 0.05, head.z + HALF), hex(OAK));
+        let treads = ((head.y - foot.y) / 0.3).ceil();
+        for k in 1..if self.fine { treads as usize } else { 0 } {
+            let at = foot.lerp(head, k as f32 / treads);
+            self.block(at - Vec3::new(0.13, 0.06, HALF), at + Vec3::new(0.13, 0.0, HALF), hex(OAK));
         }
     }
 
@@ -404,13 +425,25 @@ impl Build {
             if parapet <= 0.0 {
                 continue;
             }
+            // (where a stair comes up it is open)
+            let gap = self.gaps.iter().find(|gap| across && (gap[0] - a.x).abs() < 0.02).map(|gap| {
+                let part = |z: f32| ((z - oa.y) / (ob.y - oa.y)).clamp(0.0, 1.0);
+                (part(gap[1]).min(part(gap[2])), part(gap[1]).max(part(gap[2])))
+            });
             let mut board = |from: f32, to: f32, low: f32, high: f32, tint: Vec3| {
-                let (l, r) = (oa + (ob - oa) * from, oa + (ob - oa) * to);
-                let (li, ri) = (l - out * 0.12, r - out * 0.12);
-                let (y0, y1) = (floor + low, floor + high);
-                self.wall([p(r, y0), p(l, y0), p(l, y1), p(r, y1)], tint);
-                self.wall([p(li, y0), p(ri, y0), p(ri, y1), p(li, y1)], tint * 0.8);
-                self.wall([p(l, y1), p(li, y1), p(ri, y1), p(r, y1)], tint);
+                let pieces = gap.map_or([(from, to), (0.0, 0.0)], |(open, shut)| [(from, to.min(open)), (from.max(shut), to)]);
+                for (from, to) in pieces.into_iter().filter(|(from, to)| to - from > 0.004) {
+                    let (l, r) = (oa + (ob - oa) * from, oa + (ob - oa) * to);
+                    let (li, ri) = (l - out * 0.12, r - out * 0.12);
+                    let (y0, y1) = (floor + low, floor + high);
+                    self.wall([p(r, y0), p(l, y0), p(l, y1), p(r, y1)], tint);
+                    self.wall([p(li, y0), p(ri, y0), p(ri, y1), p(li, y1)], tint * 0.8);
+                    self.wall([p(l, y1), p(li, y1), p(ri, y1), p(r, y1)], tint);
+                    if gap.is_some() {
+                        self.wall([p(r, y0), p(ri, y0), p(ri, y1), p(r, y1)], tint * 0.9);
+                        self.wall([p(l, y0), p(li, y0), p(li, y1), p(l, y1)], tint * 0.9);
+                    }
+                }
             };
             if battlements {
                 board(0.0, 1.0, 0.1, parapet * 0.62, tint);
@@ -439,7 +472,7 @@ impl Build {
         if top {
             self.tub(Vec3::new(x, hold - 0.1, 0.0), (thick * 1.6, thick * 1.6 + 0.8), 1.25, OAK);
         }
-        if !self.fine {
+        if !self.fine || self.bare {
             return;
         }
         for side in [-1.0f32, 1.0] {
@@ -655,13 +688,25 @@ pub(super) struct Ship {
 
 /// `fine`: with ropes and battlements and every plank, for near by. `furled`: as it lies in a harbour.
 pub(super) fn build(kind: Kind, fine: bool, furled: bool) -> Option<Ship> {
-    let mut b = Build::new(fine, furled);
+    let b = put_together(kind, Build::new(fine, furled));
+    Some(Ship { wood: b.wood.mesh()?, cloth: b.cloth.mesh()? })
+}
+
+/// The corners and the faces of its wood without the ropes: what one can walk on, and against.
+pub(super) fn bare(kind: Kind) -> (Vec<Vec3>, Vec<u32>) {
+    let b = put_together(kind, Build { bare: true, ..Build::new(true, true) });
+    (b.wood.positions.into_iter().map(Vec3::from).collect(), b.wood.indices)
+}
+
+fn put_together(kind: Kind, mut b: Build) -> Build {
+    let (fine, furled) = (b.fine, b.furled);
     let hull = kind.hull();
     match kind {
         Kind::Cog => {
             b.hull(hull, |u| if u < 0.52 { TAR } else { OAK });
             b.wales(hull, &[0.72], DARK);
             // the castle stands on posts over the stern
+            b.stair(Vec3::new(-3.9, 1.36, 2.2), Vec3::new(-5.72, 4.1, 2.2), -6.0);
             b.house(&[(-11.9, 2.7), (-6.0, 3.5)], (4.0, 4.0), 1.1, true, (OAK, RED));
             for (x, z) in [(-10.6, 1.9), (-8.4, 2.9), (-6.3, 3.2)] {
                 for side in [-1.0, 1.0] {
@@ -709,6 +754,7 @@ pub(super) fn build(kind: Kind, fine: bool, furled: bool) -> Option<Ship> {
         Kind::Caravel => {
             b.hull(hull, |u| if u < 0.5 { TAR } else if u < 0.86 { OAK } else { DARK });
             b.wales(hull, &[0.66, 0.82], DARK);
+            b.stair(Vec3::new(-2.7, 1.08, 1.7), Vec3::new(-4.32, 3.3, 1.7), -4.6);
             b.castle(hull, (-10.45, -4.6), 0.04, 3.2, 0.85, false, (OAK, RED));
             b.block(Vec3::new(-2.4, 1.0, -1.0), Vec3::new(-0.4, 1.36, 1.0), hex(DARK));
             b.mast(hull, 1.8, (0.0, 14.6), 0.27, true);
@@ -734,7 +780,13 @@ pub(super) fn build(kind: Kind, fine: bool, furled: bool) -> Option<Ship> {
                 }
             }
             // the gangway between the benches
-            b.block(Vec3::new(-12.0, 1.2, -0.45), Vec3::new(13.0, 1.72, 0.45), hex(DECK));
+            b.block(Vec3::new(-12.5, 1.2, -0.45), Vec3::new(13.1, 1.72, 0.45), hex(DECK));
+            // (broader round the masts, and with a few steps up at both ends)
+            for x in [3.4, -9.6] {
+                b.block(Vec3::new(x - 1.2, 1.2, -0.97), Vec3::new(x + 1.2, 1.71, 0.97), hex(DECK));
+            }
+            b.stair(Vec3::new(12.2, 1.72, 0.0), Vec3::new(13.0, 2.7, 0.0), 13.2);
+            b.stair(Vec3::new(-11.6, 1.72, 0.0), Vec3::new(-12.4, 2.7, 0.0), -12.6);
             // the beak, and the platform behind it
             b.sweep(&[Vec3::new(17.6, 2.7, 0.0), Vec3::new(20.4, 3.0, 0.0), Vec3::new(23.6, 3.5, 0.0)], 0.3, 0.34, Some(Vec3::Z), hex(RED));
             b.house(&[(13.2, 2.5), (17.4, 0.9)], (1.5, 2.6), 0.7, true, (OAK, GOLD));
@@ -770,6 +822,14 @@ pub(super) fn build(kind: Kind, fine: bool, furled: bool) -> Option<Ship> {
                     }
                 }
             }
+            // stairs from the deck and from floor to floor
+            b.stair(Vec3::new(-6.1, 2.36, 3.3), Vec3::new(-8.7, 6.2, 3.3), -9.0);
+            b.stair(Vec3::new(-15.3, 6.2, 2.4), Vec3::new(-17.12, 8.9, 2.4), -17.4);
+            b.stair(Vec3::new(10.7, 2.5, -3.2), Vec3::new(13.32, 6.7, -3.2), 13.6);
+            b.stair(Vec3::new(13.95, 6.7, 1.4), Vec3::new(14.92, 8.8, 1.4), 15.2);
+            // the way under the forecastle is shut
+            b.block(Vec3::new(13.66, 2.3, -5.3), Vec3::new(13.8, 4.55, 5.3), hex(OAK));
+            b.block(Vec3::new(13.58, 2.7, -0.55), Vec3::new(13.68, 4.4, 0.55), hex(IRON));
             // aft: the half deck, and the poop on top of it
             b.castle(hull, (-25.3, -9.0), 0.05, 6.1, 1.15, true, (OAK, RED));
             b.house(&[(-25.4, 2.6), (-24.6, 3.4), (-17.4, 4.6)], (6.2, 8.8), 1.1, true, (OAK, GOLD));
@@ -802,7 +862,7 @@ pub(super) fn build(kind: Kind, fine: bool, furled: bool) -> Option<Ship> {
             b.streamer(Vec3::new(-14.6, 24.7, 0.0), 5.0, FLANDERS);
         }
     }
-    Some(Ship { wood: b.wood.mesh()?, cloth: b.cloth.mesh()? })
+    b
 }
 
 /// A small open boat with its benches, and its oars laid in.
@@ -882,6 +942,43 @@ impl Kind {
     pub(super) fn of(hull: u8) -> Option<Self> {
         [Self::Buss, Self::Cog, Self::Caravel, Self::Galley, Self::Carrack].get(usize::from(hull)).copied()
     }
+}
+
+/// Where a plank is laid on its rail, to starboard: clear of the shrouds, the stairs and the crew.
+pub(super) fn rail(kind: Kind) -> Vec3 {
+    let x = match kind {
+        // (the frame that carries the oars lies outside the hull)
+        Kind::Galley => return Vec3::new(11.9, 1.94, THOLES.y),
+        Kind::Cog => 2.3,
+        Kind::Buss => -2.6,
+        Kind::Caravel | Kind::Carrack => 3.4,
+    };
+    let hull = kind.hull();
+    hull.at(x / (hull.long * 0.5), 1.0).with_x(x)
+}
+
+/// How wide a plank is on which one goes aboard.
+const PLANK: f32 = 0.86;
+
+/// That plank, a metre long and along x: boards side by side, with laths over them to stand on.
+pub(super) fn plank() -> Option<Mesh> {
+    let mut b = Build::new(true, false);
+    for k in 0..3 {
+        let z = -PLANK * 0.5 + k as f32 * PLANK / 3.0;
+        b.block(Vec3::new(-0.5, -0.07, z + 0.01), Vec3::new(0.5, 0.0, z + PLANK / 3.0 - 0.01), hex(if k == 1 { DECK } else { OAK }));
+    }
+    for k in 0..10 {
+        let x = -0.45 + k as f32 * 0.1;
+        b.block(Vec3::new(x - 0.006, 0.0, -PLANK * 0.46), Vec3::new(x + 0.006, 0.035, PLANK * 0.46), hex(DARK));
+    }
+    b.wood.mesh()
+}
+
+/// Whether this is within the rail, or on a castle above it.
+pub(super) fn on_board(kind: Kind, at: Vec3) -> bool {
+    let hull = kind.hull();
+    let t = (at.x / (hull.long * 0.5)).clamp(-1.0, 1.0);
+    at.z.abs() < hull.at(t, 1.0).z - 0.1 || at.y > hull.sheer(t) + 0.4
 }
 
 /// How far its bow and stern are from its middle.

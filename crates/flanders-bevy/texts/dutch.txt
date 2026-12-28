@@ -740,6 +740,7 @@ Castle town	Kasteelstad
 Catapults	Katapulten
 Catapults fire farther and recover faster between shots.	Katapulten schieten verder en zijn sneller weer geladen.
 Catapults need spearmen or swordsmen with them to cut a way through the forest.	Katapulten hebben speerdragers of zwaardvechters bij zich nodig om een weg door het bos te hakken.
+Catapults throw dead sheep, pigs, calves and hens instead of stones. Only what you see changes.	Katapulten gooien dode schapen, varkens, kalveren en kippen in plaats van stenen. Alleen wat je ziet verandert.
 Cathedral	Kathedraal
 Cattle Pasture	Koeienweide
 Cavalry tack	Beter zadeltuig
@@ -937,6 +938,8 @@ Day {} · {} · {}	Dag {0} · {1} · {2}
 Day {} · {} · {}:{}	Dag {0} · {1} · {2}:{3}
 Day {} · {} · {}\n{}	Dag {0} · {1} · {2}\n{3}
 Days of food in store	Dagen eten op voorraad
+Dead animals for catapults	Dode dieren voor katapulten
+Dead animals for catapults (Settings, World): sheep, pigs, calves and hens fly instead of stones. Only what you see changes.	Dode dieren voor katapulten (Instellingen, Wereld): er vliegen schapen, varkens, kalveren en kippen in plaats van stenen. Alleen wat je ziet verandert.
 Deaths	Overleden
 Deaths: {} of old age, {} plague, {} hunger, {} cold, {} in battle. {} have been laid to rest. {}	Gestorven: {0} van ouderdom, {1} van de pest, {2} van de honger, {3} van de kou, {4} in gevechten. {5} zijn te ruste gelegd. {6}
 Decide today	Beslis vandaag
@@ -984,6 +987,7 @@ Digs the ground away. Dig deep enough and it fills with water.	Graaft de grond w
 Diplomacy	Diplomatie
 Dirt Track	Aarden weg
 Dirt dug from clay banks. Fired into bricks.	Aarde uit kleibanken. Wordt tot bakstenen gebakken.
+Dirt roads are cart tracks now, with worn ruts, grass in between and a few stones. A road that leads nowhere ends in a point.	Zandwegen zijn nu karrensporen, met uitgesleten geulen, gras ertussen en hier en daar een steen. Een weg die nergens heen gaat, loopt uit in een punt.
 Display	Beeld
 Display, sound and camera choices on this screen.	De keuzes voor beeld, geluid en camera op dit scherm.
 Display, sound, controls, your data (F10)	Beeld, geluid, bediening, je gegevens (F10)
@@ -1086,6 +1090,7 @@ Explore the land: priests go to territories you have seen.	Verken het land: prie
 Export	Maken
 Export a backup	Een reservekopie maken
 Extinguish all fires	Alle branden blussen
+F puts you on the ground where the mouse points, and the camera glides down to you and back up again.	F zet je neer waar de muis wijst, en de camera glijdt naar je toe en weer omhoog.
 Faith	Geloof
 Faith: chapels, priests and the territories where your priests have preached bring it in. It pays for rich harvests, healing and protection, or for lightning, fire from heaven and a plague on another village, also between players.	Geloof: kapellen, priesters en de gebieden waar je priesters hebben gepreekt brengen het op. Je betaalt er rijke oogsten, genezing en bescherming mee, of bliksem, vuur uit de hemel en de pest over een ander dorp, ook tussen spelers.
 Farming	Landbouw
@@ -1308,6 +1313,8 @@ Give the selected companies back to their troop group's orders	De gekozen compag
 Give them bread for the road	Brood geven voor onderweg
 Give them bread for the road (20 grain)	Brood geven voor onderweg (20 graan)
 Gives you time to check defences before the raid arrives.	Geeft je tijd om de verdediging na te kijken voor de plunderaars er zijn.
+Go aboard	Aan boord gaan
+Go aboard the ships in the harbour. Walk over the plank, or press R to take a boat to a ship at anchor. You can climb to the castles, look over the rail and sail along, also on your own ships (Realm, Harbour, Go aboard).	Ga aan boord van de schepen in de haven. Loop over de loopplank, of druk op R voor een bootje naar een schip dat voor anker ligt. Je kunt de kastelen op, over de reling kijken en meevaren, ook op je eigen schepen (Rijk, Haven, Aan boord gaan).
 Go back in	Terug naar binnen
 Go back to your last room	Terug naar je laatste kamer
 Go to the Great Harbour	Naar de Grote Haven
@@ -1973,6 +1980,7 @@ Nobody builds on somebody else's land any more. Where two villages meet, the bor
 Nobody by that name or workplace among {} villagers.	Niemand met die naam of werkplaats onder {0} dorpelingen.
 Nobody else is in the room yet.	Er is nog niemand anders in de kamer.
 Nobody else lives here yet. The villages of the other players in your room come here: invite them under Play together.	Hier woont nog niemand anders. De dorpen van de andere spelers in je kamer komen hier: nodig hen uit bij Samen spelen.
+Nobody gets stuck on foot in a closed yard or inside a house any more.	Niemand raakt te voet nog vast op een afgesloten erf of in een huis.
 Nobody here is awake enough to know what that is.	Niemand is hier wakker genoeg om te weten wat dat is.
 Nobody is ill.	Niemand is ziek.
 Nobody is left	Er is niemand meer over
@@ -1981,6 +1989,9 @@ Nobody rebuilt it after the fire. A watchtower sees raiders coming, archers in t
 Nobody works here until you say so	Hier werkt niemand tot jij het zegt
 Nobody works in any building of this kind	Niemand werkt in een gebouw van deze soort
 Not today	Vandaag niet
+On foot you can go everywhere a person could: into yards, up steps and up the stair of the cathedral. Walls, fences, rocks, camps and roadside churches stop you, and no longer let you through.	Te voet kun je overal komen waar een mens kan komen: op erven, over treden en op de trap van de kathedraal. Muren, hekken, rotsen, kampen en kerkjes langs de weg houden je tegen en laten je niet meer door.
+On foot, on horseback and aboard you see your own body when you look down, and your own shadow.	Te voet, te paard en aan boord zie je je eigen lichaam als je naar beneden kijkt, en je eigen schaduw.
+On the {}   ·   {} move   ·   {} go ashore   ·   {} exit	Op de {0}   ·   {1} bewegen   ·   {2} aan land gaan   ·   {3} stoppen
 nobody's	van niemand
 Nobody's	Van niemand
 None	Geen
@@ -2054,6 +2065,7 @@ On its way	Onderweg
 On the first day the Crown helps a village that runs out of food or wood, for free.	Op de eerste dag helpt de Kroon een dorp zonder eten of hout, gratis.
 On the king's campaign	Op veldtocht voor de koning
 On the page of each neighbour	Op de pagina van elke buur
+On the {}, under sail   ·   {} move   ·   {} exit	Op de {0}, onder zeil   ·   {1} bewegen   ·   {2} stoppen
 On: armies may spend planks on a bridge that shortens their way across water. Off: they bridge only where no way over land or an existing bridge is left	Aan: legers mogen planken gebruiken voor een brug die hun weg over water korter maakt. Uit: ze bouwen alleen een brug als er geen weg over land of over een bestaande brug is
 Once more and I tell the animals.	Nog één keer en ik zeg het tegen de dieren.
 One of the {} camps and lairs that trouble your village; {} of them cleared now. Clear them all at one time and the raiders are broken.	Een van de {0} kampen en holen die je dorp lastigvallen; {1} ervan zijn nu opgeruimd. Ruim ze allemaal tegelijk op en de plunderaars zijn gebroken.
@@ -2421,6 +2433,7 @@ Road stretch	Stuk weg
 Road stretch design updated	Uitzicht van het stuk weg aangepast
 Road stretch resurfaced	Stuk weg opnieuw verhard
 Roads	Wegen
+Roads flow into each other where they meet, with round corners and one surface, instead of lying on top of each other.	Wegen lopen in elkaar over waar ze samenkomen, met ronde hoeken en één oppervlak, in plaats van over elkaar heen te liggen.
 Roads in the royal city no longer run through walls and slopes, and guns and hoardings on the walls point outwards.	Wegen in de koninklijke stad lopen niet meer door muren en hellingen, en kanonnen en houten galerijen op de muren wijzen naar buiten.
 Robbers waylaid a caravan: {} {} lost.	Rovers overvielen een karavaan: {0} {1} verloren.
 Roof	Dak
@@ -2572,6 +2585,7 @@ She has sailed.	Ze is uitgevaren.
 She is at sea.	Ze is op zee.
 She is gone for good	Ze is dan voorgoed weg
 She is not the ship for that.	Daar is ze niet het schip voor.
+She is still on her way in. You can wait for her on the quay.	Het schip komt nog binnen. Je kunt erop wachten op de kade.
 Sheepfold	Schaapskooi
 Shield of the land	Schild van het land
 Shift + click	Shift + klik
@@ -2646,6 +2660,7 @@ Soldiers eat grain.	Soldaten eten graan.
 Soldiers eating	Soldaten die eten
 Soldiers fight 15% harder for 3 days. {}	Soldaten vechten 3 dagen lang 15% harder. {0}
 Soldiers leave the barracks and take the field.	Soldaten verlaten de kazerne en trekken te velde.
+Soldiers on parade no longer stand in rocks or houses.	Soldaten op het exercitieveld staan niet meer in rotsen of huizen.
 Soldiers' pay	Soldij
 Some are talking of leaving.	Er zijn er die over vertrekken praten.
 Somebody	Iemand
@@ -2969,6 +2984,7 @@ The downloaded update does not match its signed manifest: removed.	De opgehaalde
 The embassy has all its caravans out: upgrade it to send more at once.	Alle karavanen van de ambassade zijn onderweg: verbeter ze om er meer tegelijk te sturen.
 The embassy has all its parties out: wait for one to arrive, or upgrade the embassy.	Alle gezelschappen van de ambassade zijn onderweg: wacht tot er een aankomt, of verbeter de ambassade.
 The enemy	De vijand
+The evening sky is rose, gold and deep blue. Before, it could turn green.	De avondlucht is roze, goud en diepblauw. Eerst kon ze groen worden.
 The feast of the Golden Spurs! The guilds are in no mood to be told anything.	Het feest van de Gulden Sporen! De gilden laten zich vandaag niets vertellen.
 The feudal chapters (all five at once or one by one as the days pass) are set in the Realm pane of the ledger.	De hoofdstukken over het leenstelsel (alle vijf tegelijk, of een voor een met de dagen) stel je in op de pagina Rijk van het register.
 The field	De akker
@@ -3103,6 +3119,7 @@ The rest is yours	De rest is aan jou
 The revolt is crushed. Fear quiets half the grievances, for now.	De opstand is neergeslagen. De angst doet de helft van de klachten voorlopig zwijgen.
 The revolt is crushed: {} rebel{} fell. Fear quiets half the grievances, for now.	De opstand is neergeslagen: {0} {1?opstandeling|opstandelingen} {1?sneuvelde|sneuvelden}. De angst doet de helft van de klachten voorlopig zwijgen.
 The ringer has gone for a lie-down. Kindly leave the rope alone.	De klokkenluider is even gaan liggen. Laat het touw alstublieft met rust.
+The rings for reach, building and planting follow the ground and no longer sink into it. What falls on a slope lies on it, and does not float above it.	De ringen voor bereik, bouwen en planten volgen de grond en zakken er niet meer in weg. Wat op een helling valt, ligt erop en zweeft er niet boven.
 The road could not be laid all the way ({}). Finish it with the road tool.	De weg kon niet helemaal aangelegd worden ({0}). Maak hem af met het wegengereedschap.
 The road to hell	De weg naar de hel
 The road to the mineshaft is laid: its ore now comes home every day.	De weg naar de mijnschacht ligt er: het erts komt nu elke dag naar huis.
@@ -3130,6 +3147,7 @@ The selected armies go and stand with your ally	De gekozen legers gaan naast je 
 The selected army marches on this village	Het gekozen leger trekt op tegen dit dorp
 The service army remains at the muster point. {}	Het dienstleger blijft op de verzamelplaats. {0}
 The sheriff has asked after you. Nobody has seen anything.	De schout heeft naar je gevraagd. Niemand heeft iets gezien.
+The ship has sailed out of sight of land. You are back on the quay.	Het schip is uit het zicht van het land gevaren. Je bent terug op de kade.
 The ship is back from England. Your share is {} coins.	Het schip is terug uit Engeland. Jouw deel is {0} munten.
 The ship went down in a storm, and your {} coins with it.	Het schip is vergaan in een storm, en je {0} munten ook.
 The sick lie in every street, and it will be days before the worst is over. Your reeve asks what to do.	In elke straat liggen zieken en het duurt nog dagen voor het ergste voorbij is. Je baljuw vraagt wat hij moet doen.
@@ -3472,7 +3490,11 @@ Waiting for orders	Wacht op bevelen
 Waiting for stock above reserve	Wacht op voorraad boven de reserve
 Waiting for this computer's addresses…	Wachten op de adressen van deze computer…
 Waking the village	Het dorp wordt wakker
+Walk   ·   {} move   ·   {} go aboard the {}   ·   {} exit	Wandelen   ·   {0} bewegen   ·   {1} aan boord van de {2}   ·   {3} stoppen
+Walk   ·   {} move   ·   {} take a boat to the {}   ·   {} exit	Wandelen   ·   {0} bewegen   ·   {1} met een bootje naar de {2}   ·   {3} stoppen
+Walk about on her deck	Op het dek rondlopen
 Walk at street level	Op straat lopen
+Walk where the pointer is, or follow with Shift	Wandelen waar de muis wijst, of volgen met Shift
 Walking through a village is smoother: what stands far off is drawn with less.	Door een dorp wandelen gaat vlotter: wat ver weg staat wordt met minder getekend.
 Wall	Muur
 Wall designer	Muurontwerper
@@ -4109,6 +4131,7 @@ on	aan
 on fire	in brand
 On foot you no longer get stuck: not on trees that were felled long ago, not inside a house or a gate, and not at a neighbour or in the royal city. Along a wall you slide on.	Te voet kom je niet meer vast te zitten: niet op bomen die al lang gekapt zijn, niet in een huis of een poort, en niet bij een buur of in de koninklijke stad. Langs een muur glijd je verder.
 On foot, Shift+F follows whoever is nearest to you, and the bar tells who it is. Space stops the time and lets it go on.	Te voet volg je met Shift+F wie het dichtst bij je is, en de balk zegt wie dat is. Met de spatiebalk zet je de tijd stil en weer aan.
+You can go ashore when the ship lies in a harbour.	Je kunt aan land als het schip in een haven ligt.
 You pay {} gold before she sails.	Je betaalt {0} goud voor ze uitvaart.
 You sold the {}.	Je hebt de {0} verkocht.
 You sold {} {}.	Je verkocht {0} {1}.
@@ -4299,7 +4322,6 @@ villein	horige
 villeins	horigen
 waiting for what the village still lacks	wachten op wat het dorp nog mist
 Walk   ·   {} move   ·   Mouse look   ·   Shift+{} follow somebody near   ·   {} exit	Wandelen   ·   {0} bewegen   ·   Muis kijken   ·   Shift+{1} iemand dichtbij volgen   ·   {2} stoppen
-Walk, or follow with Shift	Wandelen, of volgen met Shift
 wall	muur
 walls	muren
 was	werd

@@ -16,9 +16,11 @@ use crate::{
     water::tide,
 };
 
+mod decks;
 mod hulls;
 mod port;
 mod sea;
+pub(crate) mod vessels;
 
 use hulls::Kind;
 
@@ -35,11 +37,16 @@ impl Plugin for ShipPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (launch_ships, sail_ships, lie_still, come_and_go, dress, row).chain().before(sample_benchmark),
+            (launch_ships, sail_ships, lie_still, come_and_go, vessels::muster.in_set(ShipsLie), vessels::lay_planks, dress, row).chain().before(sample_benchmark),
         )
+        .init_resource::<vessels::Vessels>()
         .add_systems(Update, man_the_deck.in_set(FillCrowd).after(sail_ships));
     }
 }
+
+/// After this every ship is where it is drawn.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ShipsLie;
 
 #[derive(Resource)]
 pub(crate) struct PendingShips(JoinHandle<Launch>);
@@ -53,6 +60,8 @@ pub(crate) struct Yard {
     oar: Mesh,
     boat: Mesh,
     stocks: Mesh,
+    plank: Mesh,
+    decks: Vec<(Kind, Arc<decks::Deck>)>,
     planks: Image,
     sails: Image,
 }
@@ -60,7 +69,8 @@ pub(crate) struct Yard {
 impl Yard {
     fn build() -> Option<Self> {
         let ships = hulls::KINDS.into_iter().map(|kind| Some((kind, [hulls::build(kind, true, false)?, hulls::build(kind, false, false)?, hulls::build(kind, true, true)?, hulls::build(kind, false, true)?]))).collect::<Option<_>>()?;
-        Some(Self { ships, oar: hulls::oar()?, boat: hulls::boat()?, stocks: hulls::stocks()?, planks: hulls::planks(), sails: hulls::sails() })
+        let decks = hulls::KINDS.into_iter().map(|kind| (kind, Arc::new(decks::Deck::of(kind)))).collect();
+        Some(Self { ships, oar: hulls::oar()?, boat: hulls::boat()?, stocks: hulls::stocks()?, plank: hulls::plank()?, decks, planks: hulls::planks(), sails: hulls::sails() })
     }
 }
 
@@ -241,7 +251,10 @@ fn launch_ships(
             return;
         };
         info!("Placed {} ships on the lakes and the sea", voyages.len());
-        let shapes = yard.map(|yard| Shapes::new(world, yard));
+        let shapes = yard.map(|mut yard| {
+            world.insert_resource(vessels::Vessels { ships: Vec::new(), decks: std::mem::take(&mut yard.decks) });
+            Shapes::new(world, yard)
+        });
         for voyage in voyages {
             let (point, _) = voyage.route.pose(voyage.offset);
             let kind = voyage.kind;
@@ -319,6 +332,7 @@ struct Shapes {
     oar: Handle<Mesh>,
     boat: Handle<Mesh>,
     stocks: Handle<Mesh>,
+    plank: Handle<Mesh>,
     wood: Handle<StandardMaterial>,
     cloth: Handle<StandardMaterial>,
 }
@@ -342,7 +356,7 @@ impl Shapes {
         let (wood, cloth) = (materials.add(material(planks, 0.82)), materials.add(canvas));
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let ships = yard.ships.into_iter().map(|(kind, forms)| (kind, forms.map(|ship| (meshes.add(ship.wood), meshes.add(ship.cloth))))).collect();
-        Self { ships, oar: meshes.add(yard.oar), boat: meshes.add(yard.boat), stocks: meshes.add(yard.stocks), wood, cloth }
+        Self { ships, oar: meshes.add(yard.oar), boat: meshes.add(yard.boat), stocks: meshes.add(yard.stocks), plank: meshes.add(yard.plank), wood, cloth }
     }
 
     /// `sails`: whether it ever leaves the quay.
