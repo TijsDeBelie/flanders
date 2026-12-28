@@ -4,6 +4,9 @@
 //! coming it is mostly a setting that this card cannot draw, and as settings are kept, the game would end again at
 //! every start: so it goes back to safe ones. Only when these do not help either, or the card itself is gone (its driver
 //! stopped, or was replaced), is there nothing left but to stop: then the game starts again in the same village.
+//!
+//! A card whose memory is full stops the game too: what it could not keep is gone. It starts again with settings that
+//! need less, for as long as there are any.
 
 use std::{
     path::{Path, PathBuf},
@@ -21,6 +24,7 @@ use bevy::{
 };
 
 use crate::{
+    card_memory::Suited,
     graphics::{Quality, QualityTransition},
     news::Tone,
     renderer_options::RendererOptions,
@@ -41,6 +45,9 @@ impl Plugin for RefusedPicturePlugin {
                 }
                 error!("The game stops: {:?} error while drawing", error.ty);
                 GAVE_UP.store(true, Ordering::Relaxed);
+                if matches!(error.ty, ErrorType::OutOfMemory) {
+                    need_less(game);
+                }
                 game.write_message(AppExit::error());
                 RenderErrorPolicy::StopRendering
             }))
@@ -53,6 +60,12 @@ static BEGUN: OnceLock<(bool, Instant)> = OnceLock::new();
 /// Where the village that is played now is kept.
 static VILLAGE: Mutex<Option<PathBuf>> = Mutex::new(None);
 static GAVE_UP: AtomicBool = AtomicBool::new(false);
+/// The card had no memory left, and the settings for the next start need less.
+static PLAINER: AtomicBool = AtomicBool::new(false);
+/// The card had no memory left, and there are no settings that need less.
+static TOO_SMALL: AtomicBool = AtomicBool::new(false);
+
+pub(crate) const PLAINER_WORDS: &str = "The graphics card had no memory left. The graphics are plainer now, and your village goes on from its last save.";
 
 /// How long the game must have gone well before it may start again a second time.
 const GOOD: Duration = Duration::from_secs(600);
@@ -64,7 +77,37 @@ pub(crate) fn begin(came_back: bool) {
 /// The village to start again in. None when the card gave up shortly before too: it would only go on like that.
 fn village() -> Option<PathBuf> {
     let (came_back, begun) = *BEGUN.get()?;
-    may_go_on(came_back, begun.elapsed()).then(|| VILLAGE.lock().ok()?.clone()).flatten()
+    (plainer() || may_go_on(came_back, begun.elapsed())).then(|| VILLAGE.lock().ok()?.clone()).flatten()
+}
+
+/// Whether the next start has settings that need less of the card's memory. (They get plainer every time, so this ends.)
+pub(crate) fn plainer() -> bool {
+    PLAINER.load(Ordering::Relaxed)
+}
+
+/// Sets the graphics for the next start to what needs less memory.
+fn need_less(game: &mut World) {
+    let quality = game.get_resource::<Quality>().copied().unwrap_or_default();
+    let plain = game.get_resource::<RendererOptions>().is_none_or(|options| !options.custom() && options.scale() == 100);
+    let suited = game.get_resource::<Suited>().map(|suited| suited.0);
+    let Some(less) = lighter(quality, plain, suited) else {
+        TOO_SMALL.store(true, Ordering::Relaxed);
+        return;
+    };
+    warn!("The graphics card has no memory left: {} from now on", less.name());
+    crate::graphics::save(less);
+    if let Some(mut options) = game.get_resource_mut::<RendererOptions>() {
+        options.use_preset();
+    }
+    bevy_settings::SaveSettingsSync::Always.apply(game);
+    // (when that could not be written the game would end like this at every start)
+    PLAINER.store(crate::graphics::load() == Some(less), Ordering::Relaxed);
+}
+
+/// The settings to go on with when the card had no memory left for these: at most what suits the card.
+fn lighter(quality: Quality, plain: bool, suited: Option<Quality>) -> Option<Quality> {
+    let less = safer(quality, plain)?;
+    Some(suited.map_or(less, |suited| less.min(suited)))
 }
 
 /// The same, once the game has closed, if the graphics card was the reason.
@@ -74,6 +117,9 @@ pub(crate) fn left_off() -> Option<PathBuf> {
 
 /// What to say about how the game ended; nothing when somebody ended it.
 pub(crate) fn last_words(end: &AppExit) -> Option<&'static str> {
+    if TOO_SMALL.load(Ordering::Relaxed) {
+        return Some("This graphics card has too little memory for Flanders, even with the plainest graphics. Your village is saved.");
+    }
     words(end, GAVE_UP.load(Ordering::Relaxed))
 }
 
@@ -232,6 +278,27 @@ mod tests {
         }
         assert_eq!(safer(Quality::Medium, false), Some(Quality::Medium));
         assert_eq!(safer(Quality::Medium, true), Some(Quality::Low));
+    }
+
+    #[test]
+    fn a_card_without_memory_left_gets_plainer_settings_until_there_are_none() {
+        use Quality::{High, Low, Medium, Ultra};
+        assert_eq!(lighter(High, true, Some(Low)), Some(Low), "at once what suits the card");
+        assert_eq!(lighter(High, true, Some(High)), Some(Medium), "never the same again");
+        assert_eq!(lighter(Medium, false, Some(High)), Some(Medium), "without the changes to it");
+        assert_eq!(lighter(Medium, true, None), Some(Low));
+        assert_eq!(lighter(Low, true, Some(Low)), None);
+        for suited in [None, Some(Low), Some(Medium), Some(High), Some(Ultra)] {
+            let (mut quality, mut plain, mut starts) = (Ultra, false, 0);
+            while let Some(less) = lighter(quality, plain, suited) {
+                assert!(less < quality || !plain && less == quality);
+                (quality, plain, starts) = (less, true, starts + 1);
+            }
+            assert!(starts <= 4);
+        }
+        for text in [PLAINER_WORDS, "This graphics card has too little memory for Flanders, even with the plainest graphics. Your village is saved."] {
+            assert!(crate::dutch::of(text).is_some(), "{text}");
+        }
     }
 
     #[test]

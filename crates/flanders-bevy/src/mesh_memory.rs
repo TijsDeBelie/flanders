@@ -180,7 +180,8 @@ pub(crate) fn graphics_memory() -> wgpu_types::MemoryHints {
 
 fn blocks() -> SlabAllocatorSettings {
     SlabAllocatorSettings {
-        min_slab_size: 16 * MIB,
+        // (each of some twenty kinds of shape has a block of its own, and most have little to put in it)
+        min_slab_size: 4 * MIB,
         max_slab_size: 64 * MIB,
         // A mesh this large gets a block of its own.
         large_threshold: 32 * MIB,

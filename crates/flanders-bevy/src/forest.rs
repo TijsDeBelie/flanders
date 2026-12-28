@@ -811,8 +811,11 @@ fn draw_forest(
             if distance < 70.0 { 1 } else { 2 }
         } else if distance < detail * if old == Some(0) { 112.0 } else { 82.0 } {
             0
-        } else if distance < detail * if old == Some(2) { 245.0 } else { 300.0 } {
+        } else if distance < detail * if old.is_some_and(|old| old > 1) { 245.0 } else { 300.0 } {
             1
+        } else if views.native.contains_key(&(species, 3, false)) {
+            // (all trees up to the horizon with their real shape took a quarter of a gigabyte on the graphics card)
+            3
         } else {
             2
         };
@@ -850,10 +853,10 @@ fn draw_forest(
             continue;
         }
         let original = &prototypes[kind][level.min(2)];
-        let prototype = if native {
+        let prototype = if native || level == 3 {
             views
                 .native
-                .get(&(species, level, bare))
+                .get(&(species, level, bare && native))
                 .unwrap_or(original)
         } else {
             original
@@ -1059,6 +1062,11 @@ fn batch_mesh<'a>(
         }
         batch_indices.extend(indices.iter().map(|index| offset + index as u32));
     }
+    let batch_indices = if batch.len() <= usize::from(u16::MAX) {
+        Indices::U16(batch_indices.into_iter().map(|index| index as u16).collect())
+    } else {
+        Indices::U32(batch_indices)
+    };
     Some(
         Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -1069,7 +1077,7 @@ fn batch_mesh<'a>(
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, batch_colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, batch_uv)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, batch_wind)
-        .with_inserted_indices(Indices::U32(batch_indices)),
+        .with_inserted_indices(batch_indices),
     )
 }
 

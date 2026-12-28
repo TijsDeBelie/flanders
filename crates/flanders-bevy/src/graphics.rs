@@ -70,12 +70,12 @@ pub(crate) const NIGHT_EV100: f32 = 9.7;
 #[derive(Component)]
 pub(crate) struct GroundHaze;
 
-#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[derive(Resource, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Quality {
     Low,
-    Medium,
     #[default]
+    Medium,
     High,
     Ultra,
 }
@@ -155,13 +155,12 @@ fn settings_path() -> Option<PathBuf> {
         .map(|dir| dir.join("native-graphics.json"))
 }
 
-/// The saved preset, or High when none was chosen.
-pub fn load() -> Quality {
+/// The saved preset; none when nobody chose one yet (`card_memory.rs` then takes what suits the card).
+pub fn load() -> Option<Quality> {
     settings_path()
         .and_then(|path| fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
         .and_then(|saved| saved.quality)
-        .unwrap_or_default()
 }
 
 pub(crate) fn save(quality: Quality) {

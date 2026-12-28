@@ -21,6 +21,10 @@ const TILE: f32 = 128.0;
 /// From how far off the middle of a tile its rocks have a lighter shape, and how close two corners are to become one in it,
 /// in metres. On foot the land is in view up to the horizon: the rocks out there were a third of all triangles.
 const FAR: [(f32, f32); 2] = [(190.0, 0.45), (450.0, 1.2)];
+/// The rocks of a tile are there in full while the camera is this near to its middle, and gone again when it is farther off
+/// than the other, in metres. (They show up to `FAR` from their own middle, which is somewhere in the tile.) All rocks of
+/// the land in full were a quarter of all shapes on the graphics card.
+const NEAR: (f32, f32) = (310.0, 350.0);
 const STONE: usize = 0;
 const CLAY: usize = 1;
 const WET_CLAY: usize = 2;
@@ -38,7 +42,7 @@ pub(crate) struct DepositPlugin;
 
 impl Plugin for DepositPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, refresh.after(crate::terrain::refresh_foundations));
+        app.add_systems(Update, (refresh.after(crate::terrain::refresh_foundations), approach).chain());
     }
 }
 
@@ -159,6 +163,7 @@ impl DepositLayout {
         let mut views = DepositViews {
             layout: self,
             meshes: BTreeMap::new(),
+            near: BTreeMap::new(),
             palette: Palette::new(standard, weathered, origin, motion),
             shapes: Shapes::new(),
             revision: None,
@@ -175,10 +180,15 @@ impl DepositLayout {
     }
 }
 
+/// What a tile has of stone and of clay.
+type Rocks = [Option<Entity>; WET_CLAY];
+
 #[derive(Resource)]
 struct DepositViews {
     layout: DepositLayout,
     meshes: BTreeMap<Tile, [Option<Entity>; SURFACES]>,
+    /// The rocks in full.
+    near: BTreeMap<Tile, Rocks>,
     palette: Palette,
     shapes: Shapes,
     revision: Option<u64>,
@@ -218,6 +228,7 @@ fn refresh(
     let DepositViews {
         layout,
         meshes: batches,
+        near: full,
         palette,
         shapes,
         ..
@@ -250,7 +261,64 @@ fn refresh(
             &mut commands,
             &mut meshes,
         );
+        if let Some(rocks) = full.get_mut(&tile) {
+            take_away(rocks, &mut commands);
+            *rocks = palette.full(meshes_for(deposits, shapes, origin, &height), &mut commands, &mut meshes);
+        }
     }
+}
+
+fn take_away(rocks: &mut Rocks, commands: &mut Commands) {
+    for rock in rocks.iter_mut().filter_map(Option::take) {
+        commands.entity(rock).despawn();
+    }
+}
+
+/// Makes the rocks near the camera in full, the nearest tile first, and lets go of those left behind.
+fn approach(
+    mut commands: Commands,
+    session: Option<NonSend<Session>>,
+    views: Option<ResMut<DepositViews>>,
+    opening: Option<Res<crate::opening::Opening>>,
+    scene: Res<WorldScene>,
+    cameras: Query<&Transform, With<Camera3d>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let (Some(mut views), Ok(camera)) = (views, cameras.single()) else {
+        return;
+    };
+    let ground = scene.ground();
+    let origin = ground.origin();
+    let height = |point: Vec2| {
+        let world = || session.as_ref().map(|session| session.world().height_at(point.x, point.y));
+        ground.height(point - origin).or_else(world)
+    };
+    let eye = camera.translation;
+    let DepositViews { layout, near, palette, shapes, .. } = &mut *views;
+    near.retain(|tile, rocks| {
+        let stays = layout.tiles.contains_key(tile) && away(*tile, origin, eye) < NEAR.1;
+        if !stays {
+            take_away(rocks, &mut commands);
+        }
+        stays
+    });
+    let a_frame = if opening.is_some_and(|opening| opening.covers()) { 8 } else { 1 };
+    for _ in 0..a_frame {
+        let next = layout
+            .tiles
+            .iter()
+            .filter(|(tile, _)| !near.contains_key(tile))
+            .map(|(tile, deposits)| (away(*tile, origin, eye), tile, deposits))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, &tile, deposits)) = next.filter(|(away, ..)| *away < NEAR.0) else { break };
+        near.insert(tile, palette.full(meshes_for(deposits, shapes, origin, &height), &mut commands, &mut meshes));
+    }
+}
+
+/// How far the eye is from the middle of a tile. (No ground is higher than sixty metres.)
+fn away((x, z): Tile, origin: Vec2, eye: Vec3) -> f32 {
+    let middle = (Vec2::new(x as f32, z as f32) + 0.5) * TILE - origin;
+    Vec2::new(middle.distance(eye.xz()), (eye.y - 60.0).max(0.0)).length()
 }
 
 struct Palette {
@@ -321,39 +389,49 @@ impl Palette {
                 continue;
             };
             let mut show = |mesh| Mesh3d(meshes.add(crate::mesh_memory::compact(mesh)));
-            let rock = (surface <= CLAY).then(|| if surface == STONE { &self.rock } else { &self.clay });
-            let further = rock.map(|rock| {
+            if surface < WET_CLAY {
+                // (in full they are made when somebody comes near)
                 let ends = [FAR[1].0, 100_000.0];
-                FAR.into_iter().zip(ends).filter_map(|((from, reach), to)| {
+                let further = FAR.into_iter().zip(ends).filter_map(|((from, reach), to)| {
                     let mesh = crate::building_lod::coarser(&mesh, reach)?;
-                    Some((show(mesh), MeshMaterial3d(rock.clone()), between(from, to), NotShadowCaster))
-                }).collect::<Vec<_>>()
-            });
-            let mesh = show(mesh);
-            if let Some(existing) = *entity {
-                commands.entity(existing).despawn_related::<Children>().insert(mesh).with_children(|tile| {
-                    for shape in further.into_iter().flatten() {
+                    Some((show(mesh), MeshMaterial3d(self.rock(surface)), between(from, to), NotShadowCaster))
+                });
+                let further: Vec<_> = further.collect();
+                if let Some(existing) = entity.take() {
+                    commands.entity(existing).despawn();
+                }
+                let mut tile = commands.spawn((Transform::IDENTITY, Visibility::Inherited));
+                tile.with_children(|tile| {
+                    for shape in further {
                         tile.spawn(shape);
                     }
                 });
+                *entity = Some(tile.id());
                 continue;
             }
-            let mut added = commands.spawn((mesh, Transform::IDENTITY));
-            if let Some(rock) = rock {
-                added.insert((MeshMaterial3d(rock.clone()), between(0.0, FAR[0].0))).with_children(|tile| {
-                    for shape in further.into_iter().flatten() {
-                        tile.spawn(shape);
-                    }
-                });
-            } else {
-                added.insert((
-                    MeshMaterial3d(self.details[surface - WET_CLAY].clone()),
-                    NotShadowCaster,
-                    NotShadowReceiver,
-                ));
+            let mesh = show(mesh);
+            if let Some(existing) = *entity {
+                commands.entity(existing).insert(mesh);
+                continue;
             }
-            *entity = Some(added.id());
+            let material = MeshMaterial3d(self.details[surface - WET_CLAY].clone());
+            *entity = Some(commands.spawn((mesh, material, Transform::IDENTITY, NotShadowCaster, NotShadowReceiver)).id());
         }
+    }
+
+    fn rock(&self, surface: usize) -> Handle<BuildingMaterial> {
+        if surface == STONE { self.rock.clone() } else { self.clay.clone() }
+    }
+
+    /// The rocks of a tile as they are nearby.
+    fn full(&self, batches: [Geometry; SURFACES], commands: &mut Commands, meshes: &mut Assets<Mesh>) -> Rocks {
+        let mut batches = batches.into_iter();
+        std::array::from_fn(|surface| {
+            let mesh = batches.next()?.mesh()?;
+            let shape = Mesh3d(meshes.add(crate::mesh_memory::compact(mesh)));
+            let rock = MeshMaterial3d(self.rock(surface));
+            Some(commands.spawn((shape, rock, between(0.0, FAR[0].0), Transform::IDENTITY)).id())
+        })
     }
 }
 
