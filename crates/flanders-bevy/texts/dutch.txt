@@ -2316,6 +2316,7 @@ Pledge one soldier as a hostage	Eén soldaat als gijzelaar geven
 Plum	Pruim
 Point at a building: what it needs stands in a gold frame, what it leads to in a red one.	Wijs een gebouw aan: wat het nodig heeft krijgt een gouden kader, waar het toe leidt een rood.
 Poison the well	De put vergiftigen
+Ponds and lakes inland no longer have a broad white edge. Surf is for the coast.	Vijvers en meren in het binnenland hebben geen brede witte rand meer. Branding hoort bij de kust.
 Population and housing	Mensen en huizen
 Port	Handelshaven
 Port trade	Handel in de haven
@@ -2501,6 +2502,7 @@ Ring town	Ringstad
 Rise to a higher title to grant another charter.	Verwerf een hogere titel om nog een charter te verlenen.
 River	Rivier
 Rivers and lakes on High have water again near the camera, and Ultra shows the village instead of a white picture.	Rivieren en meren hebben op Hoog weer water dicht bij de camera, en Ultra toont het dorp in plaats van een wit beeld.
+Rivers far away run on without gaps, and no longer turn white in the sun when you look down from high up.	Rivieren in de verte lopen door zonder gaten, en worden niet meer wit in de zon als je van hoog naar beneden kijkt.
 Riverside street	Oeverdorp
 Road	Weg
 Road action unavailable	Dat kan niet met deze weg

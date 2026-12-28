@@ -249,12 +249,14 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     if map_origin.w > 0.5 {
         let ripple = 0.045 * sin(time * 1.4 + world.x * 0.7 + world.y * 0.5);
         let edge_distance = bank_distance * 0.36;
-        let edge = 1.0 - smoothstep(0.04, select(0.26, 0.5, sea), edge_distance + (coast - 0.5) * 0.24 + ripple);
+        // (a lake in the middle of the land has no surf: only the water round the land has)
+        let surf = select(0.0, smoothstep(860.0, 960.0, max(abs(world.x), abs(world.y))), sea);
+        let edge = 1.0 - smoothstep(0.04, mix(0.26, 0.5, surf), edge_distance + (coast - 0.5) * 0.24 + ripple);
         let flecks = smoothstep(0.78, 0.96, crest) * (1.0 - smoothstep(0.4, 2.2, depth)) * 0.35;
         let wake = select(0.0, wake_foam(pos.xz, time), map_origin.w >= 2.0);
         // Still banks have a broken line of foam, the sea a full one.
-        let broken = select(smoothstep(0.55, 0.85, coast + 0.1) * 0.45, smoothstep(0.35, 0.7, coast + 0.25), sea);
-        let foam = clamp(edge * broken + flecks * select(0.5, 1.0, sea) + wake, 0.0, 1.0);
+        let broken = mix(smoothstep(0.55, 0.85, coast + 0.1) * 0.45, smoothstep(0.35, 0.7, coast + 0.25), surf);
+        let foam = clamp(edge * broken + flecks * mix(0.5, 1.0, surf) + wake, 0.0, 1.0);
         color = mix(color, vec3(0.93, 0.97, 0.98), foam * 0.54 * coverage);
         alpha = min(alpha + foam * 0.7, 1.0);
     }
@@ -271,6 +273,9 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     color = mix(color, vec3(dot(color, vec3(0.3, 0.55, 0.15))) * vec3(0.42, 0.55, 0.72), night * 0.8);
     pbr.material.base_color = vec4(color, alpha * coverage);
     pbr.N = normalize(vec3(slope.x, wave.z, slope.y));
+    // From afar the ripples are too small to see, but they still scatter the sun: without this a whole river is one white mirror.
+    let scatter = smoothstep(120.0, 700.0, length(view.world_position - pos.xyz));
+    pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.5, scatter);
     var lit = apply_pbr_lighting(pbr);
     if traced_reflections {
         // Ripples bend the mirror a little; the sky stays with the environment light.
