@@ -324,7 +324,9 @@ fn prepare(
             Mesh3d(meshes.add(blot())),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: Color::srgba_u8(0x4a, 0x12, 0x10, 0xcc),
-                perceptual_roughness: 0.55,
+                // (as above: it must not take the light of the sky)
+                perceptual_roughness: 0.8,
+                reflectance: 0.22,
                 alpha_mode: AlphaMode::Blend,
                 depth_bias: 60.0,
                 ..default()

@@ -930,13 +930,12 @@ fn open_start_panel(
     }
     if panel == 25 {
         // Sheep, cows, pigs and hens about the farms, pasture and sty of the preview village.
-        if let Some(at) = session.preview_animals()
-            && let Some(camera) = camera
-        {
-            camera
-                .into_inner()
-                .recenter(Vec3::new(at.x, scene.centre_height(), at.y));
+        let pasture = session.preview_animals();
+        if let (Some(camera), Some(at)) = (camera, pasture) {
+            camera.into_inner().recenter(Vec3::new(at.x, scene.centre_height(), at.y));
         }
+        // (and some of every kind before the camera)
+        commands.insert_resource(crate::wildlife::Parade::default());
         return;
     }
     if panel == 24 {

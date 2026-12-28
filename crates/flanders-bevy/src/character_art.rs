@@ -1,4 +1,4 @@
-//! Shared skinned character artwork and animation graphs.
+//! The people: their skeleton, their clothes, and how they move. Animals are in `beasts.rs`.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -6,10 +6,6 @@ use std::{
 };
 
 use bevy::{
-    animation::{
-        AnimatedBy, AnimationTargetId,
-        graph::{AnimationGraph, AnimationGraphHandle, AnimationNodeIndex},
-    },
     asset::{RenderAssetUsages, embedded_asset},
     gltf::{GltfMesh, GltfNode, GltfSkin},
     light::NotShadowCaster,
@@ -51,7 +47,6 @@ struct Part {
 
 pub(crate) struct Bone {
     pub(crate) name: String,
-    target: AnimationTargetId,
     pub(crate) parent: Option<usize>,
     pub(crate) bind: Transform,
     pub(crate) world_bind: Transform,
@@ -66,7 +61,6 @@ struct Level {
 pub(crate) struct CharacterArt {
     pending: Option<Handle<Gltf>>,
     pub(crate) person: Option<Person>,
-    pub(crate) animals: BTreeMap<&'static str, Person>,
     pub(crate) motion: Option<Handle<Image>>,
     sewing: Option<Sewing>,
 }
@@ -97,8 +91,6 @@ pub(crate) struct Person {
     levels: [Level; 3],
     /// What only people have: their clothes, and how they move far away.
     dressed: Option<Dressed>,
-    graph: Handle<AnimationGraph>,
-    clips: BTreeMap<String, AnimationNodeIndex>,
 }
 
 struct Dressed {
@@ -188,7 +180,6 @@ pub(crate) struct Actor {
     pub(crate) hand: Entity,
     pub(crate) shield_arm: Entity,
     pub(crate) parts: Vec<(Entity, Fabric)>,
-    pub(crate) playing: Option<&'static str>,
     pub(crate) level: usize,
     feet: Vec<Foot>,
     pub(crate) distant: bool,
@@ -270,7 +261,6 @@ pub(crate) fn prepare(
     nodes: Res<Assets<GltfNode>>,
     meshes: Res<Assets<GltfMesh>>,
     skins: Res<Assets<GltfSkin>>,
-    mut graphs: ResMut<Assets<AnimationGraph>>,
     render_meshes: Res<Assets<Mesh>>,
     mut inverses: ResMut<Assets<SkinnedMeshInverseBindposes>>,
 ) {
@@ -291,13 +281,12 @@ pub(crate) fn prepare(
         let rig = asset.named_nodes.get(format!("{name}-rig").as_str())?;
         let mut skeleton = Vec::new();
         let mut indices = BTreeMap::new();
-        let mut stack = vec![(rig.clone(), None, Vec::<String>::new())];
-        while let Some((entity, parent, mut path)) = stack.pop() {
+        let mut stack = vec![(rig.clone(), None)];
+        while let Some((entity, parent)) = stack.pop() {
             let node = nodes.get(&entity)?;
             if node.mesh.is_some() {
                 continue;
             }
-            path.push(node.name.clone());
             let world_bind = parent.map_or(node.transform, |i: usize| {
                 let ancestor: &Bone = &skeleton[i];
                 ancestor.world_bind.mul_transform(node.transform)
@@ -306,13 +295,12 @@ pub(crate) fn prepare(
             indices.insert(entity.id(), i);
             skeleton.push(Bone {
                 name: node.name.clone(),
-                target: path.iter().map(String::as_str).collect(),
                 parent,
                 bind: node.transform,
                 world_bind,
             });
             for child in node.children.iter().rev() {
-                stack.push((child.clone(), Some(i), path.clone()));
+                stack.push((child.clone(), Some(i)));
             }
         }
         let mut levels = Vec::new();
@@ -364,50 +352,18 @@ pub(crate) fn prepare(
         let levels: [Level; 3] = levels.try_into().ok()?;
         Some((skeleton, joints, skin.inverse_bind_matrices.clone(), levels))
     };
-    let mut make_art = |species: &'static str| {
+    let make_art = |species: &'static str| {
         let (skeleton, joints, inverse, levels) = make(species)?;
-        let mut graph = AnimationGraph::new();
-        let mut clips = BTreeMap::new();
-        let prefix = format!("{species}-");
-        for (name, clip) in &asset.named_animations {
-            let bare = if species == "person" {
-                if name.contains('-') {
-                    continue;
-                }
-                name.as_ref()
-            } else {
-                let Some(bare) = name.strip_prefix(&prefix) else {
-                    continue;
-                };
-                bare
-            };
-            clips.insert(
-                bare.to_string(),
-                graph.add_clip(clip.clone(), 1.0, graph.root),
-            );
-        }
-        info!(
-            "Loaded {species} with three skinned LODs and {} clips",
-            clips.len()
-        );
+        info!("Loaded {species} with three skinned LODs");
         Some(Person {
             skeleton,
             joints,
             inverse,
             levels,
             dressed: None,
-            graph: graphs.add(graph),
-            clips,
         })
     };
     let person = make_art("person");
-    for species in [
-        "horse", "ox", "sheep", "pig", "chicken", "deer", "boar", "wolf", "rabbit",
-    ] {
-        if let Some(animal) = make_art(species) {
-            art.animals.insert(species, animal);
-        }
-    }
     art.sewing = person.and_then(|person| person.sew(&render_meshes, &mut inverses));
     if art.sewing.is_none() {
         warn!("{PERSON_PACK} is missing the model or part of its skeleton");
@@ -719,7 +675,6 @@ impl Person {
             hand: root,
             shield_arm: root,
             parts,
-            playing: None,
             level: 2,
             feet: Vec::new(),
             distant: true,
@@ -727,23 +682,14 @@ impl Person {
         }
     }
 
-    /// An animal, which plays the movements of its model, or a person who still has to be dressed (`dress`) and to be
-    /// put in a posture (`stand`).
+    /// A person who still has to be dressed (`dress`) and to be put in a posture (`stand`).
     pub(crate) fn spawn(&self, commands: &mut Commands, parent: Entity, level: usize) -> Actor {
-        let mut root = commands.spawn((Transform::default(), Visibility::Inherited));
-        if self.dressed.is_none() {
-            root.insert((AnimationPlayer::default(), AnimationGraphHandle(self.graph.clone())));
-        }
-        let root = root.id();
+        let root = commands.spawn((Transform::default(), Visibility::Inherited)).id();
         commands.entity(parent).add_child(root);
         let mut bones = Vec::with_capacity(self.skeleton.len());
         let mut sockets = [root; 3];
         for bone in &self.skeleton {
-            let mut joint = commands.spawn((bone.bind, Visibility::Inherited));
-            if self.dressed.is_none() {
-                joint.insert((bone.target, AnimatedBy(root)));
-            }
-            let joint = joint.id();
+            let joint = commands.spawn((bone.bind, Visibility::Inherited)).id();
             commands
                 .entity(bone.parent.map_or(root, |index| bones[index]))
                 .add_child(joint);
@@ -817,7 +763,6 @@ impl Person {
             hand: sockets[1],
             shield_arm: sockets[2],
             parts,
-            playing: None,
             level,
             feet,
             distant: false,
@@ -825,41 +770,6 @@ impl Person {
         }
     }
 
-    pub(crate) fn animate_animal(
-        &self,
-        actor: &mut Actor,
-        player: &mut AnimationPlayer,
-        speed: f32,
-        phase: f32,
-        idle: f32,
-        stopped: bool,
-    ) {
-        let clip = if stopped || speed < 0.15 {
-            "idle"
-        } else if speed > 1.75 {
-            "run"
-        } else {
-            "walk"
-        };
-        if actor.playing != Some(clip) {
-            player.stop_all();
-            actor.playing = Some(clip);
-        }
-        let time = if stopped {
-            0.0
-        } else if clip == "idle" {
-            idle.rem_euclid(1.0)
-        } else {
-            phase.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU
-        };
-        if let Some(&node) = self.clips.get(clip) {
-            player
-                .play(node)
-                .repeat()
-                .set_speed(0.0)
-                .set_seek_time(time);
-        }
-    }
 }
 
 fn turned(bone: &Bone, joint: &Option<(Joint, Quat, Quat)>, posture: &Posture) -> Transform {
@@ -1017,7 +927,6 @@ mod tests {
             let above = parent.map_or(Transform::IDENTITY, |i: usize| skeleton[i].world_bind);
             skeleton.push(Bone {
                 name: name.into(),
-                target: std::iter::once(name).collect(),
                 parent,
                 bind: Transform::from_matrix(above.to_matrix().inverse() * world_bind.to_matrix()),
                 world_bind,
@@ -1030,8 +939,6 @@ mod tests {
             inverse: Handle::default(),
             levels: [level(), level(), level()],
             dressed: None,
-            graph: Handle::default(),
-            clips: BTreeMap::new(),
         }
     }
 

@@ -379,6 +379,7 @@ A world to share, in Dutch too	Een wereld om te delen, ook in het Nederlands
 A {} band	Een bende van {0}
 A {} from {} lies at the quay for {} more.	Een {0} uit {1} ligt nog {2} aan de kade.
 A {} of {} {} sets out for {}.	Een {0} met {1} {2} vertrekt naar {3}.
+All animals are new: deer, boars, rabbits, wolves, sheep, cows, hens, pigs, dogs, cats and horses have real shapes, coats and eyes.	Alle dieren zijn nieuw: herten, everzwijnen, konijnen, wolven, schapen, koeien, kippen, varkens, honden, katten en paarden hebben echte vormen, vachten en ogen.
 An army needs at least 2 foot soldiers to hold a territory.	Een leger heeft minstens 2 voetsoldaten nodig om een gebied te bezetten.
 An army of at least {} men drives them off.	Een leger van minstens {0} man verjaagt hen.
 An army of {} or more, there or passing on patrol, every two days.	Een leger van {0} of meer, dat er staat of langskomt op patrouille, om de twee dagen.
@@ -448,6 +449,7 @@ An old mine in the hills. An army that enters claims it and leaves up to eight f
 An ore or stone deposit is in the way	Er ligt een ader van erts of steen in de weg
 An outbreak needs your attention.	Een uitbraak vraagt je aandacht.
 An unhappy family packs up and leaves the village.	Een ongelukkig gezin pakt zijn spullen en verlaat het dorp.
+Animals walk, trot and gallop as they do in nature, each at its own speed. Their feet stay where they step, and they pick up speed and turn gradually.	Dieren stappen, draven en galopperen zoals in de natuur, elk met een eigen snelheid. Hun poten blijven staan waar ze stappen, en ze versnellen en draaien geleidelijk.
 Another day, another loaf.	Weer een dag, weer een brood.
 Another priest	Nog een priester
 Answer	Antwoorden
