@@ -2,7 +2,7 @@ use avian3d::prelude::*;
 use bevy::{app::AnimationSystems, prelude::*, transform::TransformSystems};
 
 use crate::{
-    character_art::{Actor, CharacterArt, Fabric, Person, Posture},
+    character_art::{Actor, CharacterArt, Person, Posture},
     figure::{Paints, Parts},
     gore::{Fate, Meat},
     graphics::Quality,
@@ -163,18 +163,11 @@ fn casualties(
             standing.scale = Vec3::splat(dead.size);
         }
         let entity = commands.spawn((standing, Visibility::Inherited)).id();
-        let actor = person.spawn(
-            &mut commands,
-            entity,
-            usize::from(distance > if gore { 22.0_f32 } else { 38.0 }.powi(2)),
-            Some(&limp(fate)),
-        );
+        let level = usize::from(distance > if gore { 22.0_f32 } else { 38.0 }.powi(2));
+        let mut actor = person.spawn(&mut commands, entity, level);
         let look = crate::figure::Look { blood: if gore { 2 } else { 0 }, ..dead.look };
-        if let Some(linen) = person.linen(&actor, look.dress)
-            && let Some(&(piece, _)) = actor.parts.iter().find(|(_, fabric)| *fabric == Fabric::Linen)
-        {
-            commands.entity(piece).insert(Mesh3d(linen));
-        }
+        person.dress(&mut commands, &mut actor, &look);
+        person.stand(&mut commands, &actor, &limp(fate));
         parts.dress_body(&mut commands, &mut paints, &actor.parts, &look);
         let (loose, gone) = match &meat {
             Some(meat) if gore => crate::gore::maim(

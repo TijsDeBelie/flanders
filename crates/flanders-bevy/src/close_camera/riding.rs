@@ -329,6 +329,8 @@ fn figure(horse: &Horse, rider: bool, t: f32) -> Draw {
             legs: 0x3a3230,
             skin: 0xe0b48c,
             hat: Some(hat::CAP),
+            wear: crate::wardrobe::Wear::Cloak,
+            who: 14,
             mounted: true,
             riderless: !rider,
             coat: COAT,

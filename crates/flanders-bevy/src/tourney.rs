@@ -22,6 +22,7 @@ use crate::{
     scene::{WorldScene, drawn_walk_ground},
     session::{Session, friend_colour},
     simclock::SimClock,
+    wardrobe::{self, Wear},
 };
 
 /// Where a rider starts and halts, how long the barrier is, and where the fence stands: from the middle of the lists.
@@ -514,33 +515,24 @@ fn colours_of(who: Option<u32>, own: u32) -> [u32; 2] {
 }
 
 fn knight(who: Option<u32>, own: u32) -> Look {
-    let [field, _] = colours_of(who, own);
-    Look {
-        body: 0xb8bec6,
-        legs: 0x5a5a62,
-        skin: 0xd9a877,
-        hat: Some(hat::GREAT),
-        shield: Some((1, field)),
-        armor: true,
-        ..default()
-    }
+    let [field, second] = colours_of(who, own);
+    let sort = who.map_or(3, |who| who as u8);
+    let arms = crate::flag::Flag {
+        pattern: [2, 5, 3, 6, 1, 4][usize::from(sort) % 6],
+        c1: crate::flag::nearest(field),
+        c2: crate::flag::nearest(second),
+        c3: crate::flag::nearest(second),
+        emblem: 0,
+        roof: 0,
+    };
+    Look { mounted: false, tool: 0, ..wardrobe::soldier(3, field, arms.pack(), 20 + sort) }
 }
 
 /// Somebody who watches, always the same one at the same place.
 fn watcher(i: u32) -> (Look, f32) {
-    let pick = |list: &[u32], k: u32| list[(dice(i, k, 11) as usize) % list.len()];
-    let dress = dice(i, 1, 11) % 5 < 2;
     let small = dice(i, 2, 11) % 7 == 0;
-    let body = pick(if dress { &crate::villagers::DRESS } else { &crate::villagers::PLAIN }, 3);
-    let hats = if dress { [Some(hat::COIF), None, Some(hat::COIF)] } else { [Some(hat::CAP), Some(hat::STRAW), Some(hat::HOOD)] };
-    let look = Look {
-        body,
-        legs: if dress { body } else { 0x4a3a2a },
-        skin: pick(&crate::villagers::SKIN, 4),
-        hat: hats[dice(i, 5, 11) as usize % 3],
-        dress,
-        ..default()
-    };
+    let who = 1 + (dice(i, 7, 11) % 255) as u8;
+    let look = wardrobe::townsfolk(dice(i, 1, 11) % 5 < 2, small, who, |k| (dice(i, 20 + k as u32, 11) & 0xffff) as f32 / 65536.0);
     (look, if small { 0.68 } else { 0.95 + 0.08 * (dice(i, 6, 11) % 8) as f32 / 8.0 })
 }
 
@@ -586,6 +578,7 @@ fn hold(
             lists.show.begin(tourney.luck);
             if let (Some(place), Some(orbit), true) = (lists.place, orbit.as_mut(), staged.is_some()) {
                 let at = place.middle - origin;
+                info!("The lists stand at {:.1} {:.1} from the hall", at.x, at.y);
                 orbit.recenter(Vec3::new(at.x, world.height_at(place.middle.x, place.middle.y), at.y));
             }
         }
@@ -697,11 +690,11 @@ fn hold(
     let floor = (0..5).map(|i| spot(-4.0 + 2.0 * i as f32, -7.6).y).fold(f32::MIN, f32::max) + STAND_HIGH;
     for i in 0..6 {
         let robe = GUESTS[(tourney.luck as usize + i as usize) % GUESTS.len()].1[0];
-        let look = Look { body: robe, legs: robe, skin: 0xe8c4a0, hat: Some(if i % 2 == 0 { hat::CAP } else { hat::COIF }), dress: i % 2 == 1, ..default() };
+        let look = Look { body: robe, legs: robe, skin: 0xe8c4a0, hat: Some(if i % 2 == 0 { hat::CHAPERON } else { hat::COIF }), dress: i % 2 == 1, wear: if i % 2 == 0 { Wear::Cloak } else { Wear::Plain }, who: 40 + i as u8 * 7, ..default() };
         watch(100 + i, spot(-3.0 + 1.2 * i as f32, -7.6).with_y(floor), place.yaw(Vec2::Y), (look, 1.0), true);
     }
     // The herald stands at the fence with his staff.
-    let herald = Look { body: own, legs: CREAM, skin: 0xd9a877, hat: Some(hat::CAP), tool: tool::STAFF, ..default() };
+    let herald = Look { body: own, legs: CREAM, skin: 0xd9a877, hat: Some(hat::CAP), tool: tool::STAFF, who: 11, ..default() };
     watch(200, spot(0.0, -FENCE + 0.7), place.yaw(Vec2::Y), (herald, 1.0), false);
 }
 

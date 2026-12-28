@@ -24,6 +24,7 @@ use crate::{
     figure::{Crowd, Draw, FillCrowd, Geo, Look, Pose, hat, tool},
     scene::WorldScene,
     session::Session,
+    wardrobe::Wear,
 };
 
 pub(crate) struct TravellersPlugin;
@@ -1090,6 +1091,9 @@ impl Painter<'_> {
         } else {
             look.skin
         };
+        // (each in their own clothes for the road)
+        let plain = look.wear == Wear::Plain && !look.dress && !look.armor;
+        let wear = if plain { [Wear::Cloak, Wear::Jerkin, Wear::Plain][seed as usize % 3] } else { look.wear };
         self.people.push(Draw {
             at: f.at,
             yaw: f.yaw,
@@ -1099,6 +1103,8 @@ impl Painter<'_> {
             look: Look {
                 skin,
                 body: if look.body == 0 { 0x8c7a3b } else { look.body },
+                wear,
+                who: if look.who == 0 { crate::wardrobe::someone(seed as f32) } else { look.who },
                 ..look
             },
             scale: k,
@@ -1297,7 +1303,7 @@ fn procession(
                     s,
                     speed,
                     still,
-                    walker(WHITE, Some(hat::COIF), 0, 0xd8d4c8),
+                    Look { cap: WHITE, ..walker(WHITE, Some(hat::HOOD), 0, 0xd8d4c8) },
                     sd,
                 );
                 paint.banner(
@@ -1321,7 +1327,7 @@ fn procession(
                     s,
                     speed,
                     still,
-                    walker(0xe8e4d4, Some(hat::COIF), 0, 0xd8d4c8),
+                    Look { cap: 0xe8e4d4, ..walker(0xe8e4d4, Some(hat::HOOD), 0, 0xd8d4c8) },
                     sd,
                 );
                 paint.prim(
@@ -1354,7 +1360,7 @@ fn procession(
                 s,
                 speed,
                 still,
-                walker(0xe8e4d4, Some(hat::COIF), 0, 0xd8d4c8),
+                Look { cap: 0xe8e4d4, ..walker(0xe8e4d4, Some(hat::HOOD), 0, 0xd8d4c8) },
                 sd,
             ),
             Standard => {
@@ -1593,12 +1599,10 @@ fn robbers(paint: &mut Painter, world: &World, origin: Vec2, g: &Ghost, age: f32
             phase: paint.t * 3.0 + i as f32 + g.seed as f32,
             speed: 0.0,
             look: Look {
-                body: 0x3a3a3a,
                 skin: SKINS[i % 5],
-                hat: Some(hat::BANDIT),
                 tool: if i % 2 == 1 { tool::SWORD } else { tool::FORK },
-                legs: 0x2f2a26,
-                ..Default::default()
+                shield: None,
+                ..crate::wardrobe::outlaw(0, crate::wardrobe::someone(g.seed as f32 + i as f32))
             },
             scale: k,
             swing: Some(((paint.t * 4.0 + i as f32 * 1.7).sin() + 1.0) / 2.0 * 0.9),

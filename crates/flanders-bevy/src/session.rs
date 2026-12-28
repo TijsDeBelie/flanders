@@ -4862,6 +4862,8 @@ const GUILD: u32 = 0x1f6f78;
 pub(crate) struct SideColours {
     friend: u32,
     foe: u32,
+    /// The flags on their shields (`Look::arms`).
+    arms: [u32; 2],
 }
 
 /// What came of a stroke of walls, moat or road pieces: how many were laid, and why others were
@@ -4972,6 +4974,18 @@ impl Session {
         Some(own(&self.rivals()[n].world).unwrap_or(LIVERIES[n % LIVERIES.len()]))
     }
 
+    /// The flag of the village with this tag as the soldiers have it on their shields, or 0 for one without.
+    pub(crate) fn arms(&self, tag: i32) -> u32 {
+        let style = if tag == self.my_tag() {
+            self.world.style()
+        } else if tag == CROWN {
+            self.royal_city().map_or(0, World::style)
+        } else {
+            self.rivals().iter().find(|rival| rival.tag == tag).map_or(0, |rival| rival.world.style())
+        };
+        crate::flag::Flag::unpack(style).map_or(0, |_| style)
+    }
+
     pub(crate) fn colours_at(&self, tag: i32, world: &World) -> SideColours {
         let mut colours = SideColours::of(world);
         colours.friend = self.livery(tag).unwrap_or(colours.friend);
@@ -4980,6 +4994,7 @@ impl Session {
             tag => self.livery(tag).unwrap_or(0xb02a2a),
         };
         colours.foe = pick_foe(colours.friend, foe);
+        colours.arms = [tag, world.battle_tag()].map(|tag| self.arms(tag));
         colours
     }
 
@@ -5002,6 +5017,7 @@ impl SideColours {
         Self {
             friend,
             foe: pick_foe(friend, wanted),
+            arms: [crate::flag::Flag::unpack(world.style()).map_or(0, |_| world.style()), 0],
         }
     }
 }
@@ -5026,86 +5042,29 @@ fn pick_foe(defenders: u32, wanted: u32) -> u32 {
 /// How a soldier of `kind` on `side` (0 the village, 1 the attackers) looks, as the browser's
 /// ArmyView.look: the village's soldiers in its colour, bandits with hoods and axes.
 pub(crate) fn soldier_look(side: u8, kind: u8, seed: f32, colours: SideColours) -> crate::figure::Look {
-    use crate::figure::{Look, hat, tool};
-    let colour = if side == 0 {
-        colours.friend
-    } else {
-        colours.foe
+    use crate::{
+        figure::{Look, hat, tool},
+        wardrobe::{self, Wear},
     };
-    let bandit = side == 1 && colours.foe == SideColours::BANDITS;
-    let helm = |own: u8| Some(if bandit { hat::BANDIT } else { own });
-    let mix = |a: u32, b: u32, t: f32| {
-        let channel = |shift: u32| {
-            let (x, y) = (((a >> shift) & 255) as f32, ((b >> shift) & 255) as f32);
-            ((x + (y - x) * t).round() as u32) << shift
-        };
-        channel(16) | channel(8) | channel(0)
-    };
-    let skin = [0xe8c4a0, 0xd9a877, 0xc68e63, 0xf0d2b4, 0xb98055][(seed.abs() * 7.0) as usize % 5];
-    let base = Look {
-        skin,
-        ..Default::default()
-    };
+    let (colour, arms) = if side == 0 { (colours.friend, colours.arms[0]) } else { (colours.foe, colours.arms[1]) };
+    let who = wardrobe::someone(seed);
     match kind {
-        0 => Look {
-            body: colour,
-            hat: helm(hat::KETTLE),
-            tool: tool::SPEAR,
-            shield: Some((0, if bandit { 0x5a4a3a } else { colour })),
-            legs: 0x3a3a3a,
-            ..base
-        },
-        1 => Look {
-            body: if bandit {
-                0x3a3a2a
-            } else {
-                mix(0x3f5a30, colour, 0.6)
-            },
-            hat: helm(hat::HOOD),
-            tool: tool::BOW,
-            legs: 0x3a3228,
-            ..base
-        },
-        2 => Look {
-            body: mix(0x8a9098, colour, 0.5),
-            hat: helm(hat::HELM),
-            tool: if bandit { tool::AXE } else { tool::SWORD },
-            shield: Some((1, if bandit { 0x4a3a2a } else { colour })),
-            legs: 0x4a4a52,
-            armor: true,
-            ..base
-        },
-        3 => Look {
-            body: mix(0xb8bec6, colour, 0.5),
-            hat: helm(hat::GREAT),
-            tool: tool::SWORD,
-            shield: Some((1, colour)),
-            mounted: true,
-            legs: 0x5a5a62,
-            armor: true,
-            ..base
-        },
-        7 => Look {
-            body: mix(0x7a6a4a, colour, 0.45),
-            hat: Some(hat::KETTLE),
-            tool: tool::CROSSBOW,
-            legs: 0x4a4038,
-            armor: true,
-            ..base
-        },
+        0..=3 | 7 if side == 1 && colours.foe == SideColours::BANDITS => wardrobe::outlaw(kind, who),
+        0..=3 | 7 => wardrobe::soldier(kind, colour, arms, who),
         // militia: villagers with pitchforks
-        _ => Look {
-            body: [0x8c3b2f, 0x3b5f8c, 0x5f7a3b, 0x8c7a3b, 0x6b4a7a, 0x7a5a3b]
-                [(seed.sin().abs() * 6.0) as usize % 6],
-            hat: Some(if seed % 2.0 > 1.0 {
-                hat::CAP
-            } else {
-                hat::STRAW
-            }),
-            tool: tool::FORK,
-            legs: 0x4a3a2a,
-            ..base
-        },
+        _ => {
+            let n = usize::from(who);
+            Look {
+                who,
+                body: wardrobe::DYES[n % 9],
+                legs: wardrobe::HOSE[n / 9 % 4],
+                skin: wardrobe::SKINS[n / 4 % 5],
+                hat: [Some(hat::CAP), Some(hat::STRAW), Some(hat::HOOD), Some(hat::FELT)][n / 3 % 4],
+                wear: [Wear::Plain, Wear::Jerkin][n / 2 % 2],
+                tool: tool::FORK,
+                ..Default::default()
+            }
+        }
     }
 }
 

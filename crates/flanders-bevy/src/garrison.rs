@@ -272,7 +272,7 @@ impl Garrison {
         let army = world.army();
         let garrison = world.garrison_flat();
         let look = |kind: u8, seed: f32| soldier_look(0, kind, seed, colours);
-        let mut seen = vec![look(0, 0.0).body, world.terrain_version(), u32::from(models.is_some())];
+        let mut seen = vec![look(0, 0.0).body, look(0, 0.0).arms, world.terrain_version(), u32::from(models.is_some())];
         seen.extend(&army);
         for (row, &men) in flat.chunks_exact(10).zip(&garrison) {
             seen.extend(row[..5].iter().map(|v| v.to_bits()));

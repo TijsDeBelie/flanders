@@ -16,6 +16,7 @@ use crate::{
     figure::{Crowd, Draw, Geo, Look, Pose, hat, mix, tool},
     scene::WorldScene,
     session::{Session, TICKS_PER_SECOND},
+    wardrobe::{self, Wear},
 };
 
 const STRIDE: usize = 10;
@@ -29,134 +30,73 @@ const BUILDERS: u8 = 20;
 const PASTURE: u8 = 45;
 const PIGSTY: u8 = 46;
 
-pub(crate) const SKIN: [u32; 5] = [0xe8c4a0, 0xd9a877, 0xc68e63, 0xf0d2b4, 0xb98055];
-pub(crate) const PLAIN: [u32; 9] = [
-    0x8c3b2f, 0x3b5f8c, 0x5f7a3b, 0x8c7a3b, 0x6b4a7a, 0x7a5a3b, 0x4a6b6b, 0xb08a4a, 0x7a3b4a,
-];
-pub(crate) const DRESS: [u32; 6] = [0x9a4a5a, 0x4a6a9a, 0x6a8a4a, 0xa88a4a, 0x7a5a8a, 0xb0706a];
-const LEGS: u32 = 0x4a3a2a;
-
-/// The look of the workers of a kind of building: hat, tool and the colours they wear.
-fn work_look(kind: u8) -> Option<(Option<u8>, u8, &'static [u32])> {
+/// What the workers of a kind of building have on their heads and in their hands, what they wear over their clothes and
+/// its colour (0: one of the usual ones), and the colours of those clothes.
+#[allow(clippy::type_complexity)]
+fn trade(kind: u8) -> Option<(Option<u8>, u8, Wear, u32, &'static [u32])> {
+    const HIDE: u32 = 0x5e4430;
     Some(match kind {
-        1 => (Some(hat::STRAW), tool::HOE, &[0x8a7a4a, 0x6b7a3a, 0x9a8a5a]),
-        4 => (Some(hat::CAP), tool::AXE, &[0x5a6b3a, 0x7a4a2a, 0x6a5a3a]),
-        5 => (Some(hat::CAP), tool::HAMMER, &[0x8a6b4a, 0x7a5a3a]),
-        6 => (Some(hat::KETTLE), tool::PICK, &[0x7a7a7a, 0x8a8070]),
-        7 => (Some(hat::STRAW), tool::PICK, &[0x9a6a3a, 0x8a5a2a]),
-        8 => (Some(hat::CAP), tool::HAMMER, &[0x9a4a3a, 0x7a3a2a]),
-        9 => (Some(hat::HELM), tool::PICK, &[0x5a5a60, 0x4a4a52]),
-        10 => (Some(hat::HELM), tool::PICK, &[0x8a7a4a, 0x6a6030]),
-        11 => (Some(hat::BANDIT), tool::FORK, &[0x3a3a3a, 0x2f2a26]),
-        12 | 13 => (Some(hat::CAP), tool::HAMMER, &[0x4a3a30, 0x3a2a22]),
-        14 => (Some(hat::CAP), tool::STAFF, &[0x7a6a2a, 0x6a5a20]),
-        18 => (Some(hat::HOOD), tool::BOW, &[0x3f5a30, 0x4a6a38]),
-        20 => (
-            Some(hat::CAP),
-            tool::HAMMER,
-            &[0x8a6b4a, 0x7a5a3a, 0x6a5a40],
-        ),
-        28 => (Some(hat::CAP), 0, &[0x756084, 0x6e553a, 0x643a3b]),
-        PASTURE => (
-            Some(hat::HOOD),
-            tool::STAFF,
-            &[0x747447, 0x806241, 0x845b49],
-        ),
-        PIGSTY => (
-            Some(hat::CAP),
-            tool::BUCKET,
-            &[0x795844, 0x86654a, 0x686044],
-        ),
+        1 => (Some(hat::STRAW), tool::HOE, Wear::Plain, 0, &[0xa0916e, 0xafa697, 0x7b7964]),
+        4 => (Some(hat::CAP), tool::AXE, Wear::Jerkin, 0, &[0x686e59, 0x7f6555, 0xafa697]),
+        5 => (Some(hat::CAP), tool::HAMMER, Wear::Apron, 0, &[0x7f6555, 0x65574b]),
+        6 => (Some(hat::FELT), tool::PICK, Wear::Jerkin, 0, &[0x83807c, 0xa09b90]),
+        7 => (Some(hat::STRAW), tool::PICK, Wear::Plain, 0, &[0x8d6e5d, 0x7f6555]),
+        8 => (Some(hat::CAP), tool::HAMMER, Wear::Apron, HIDE, &[0x7b5149, 0x8e6f65]),
+        9 => (Some(hat::HOOD), tool::PICK, Wear::Jerkin, 0, &[0x686561, 0x58534d]),
+        10 => (Some(hat::HOOD), tool::PICK, Wear::Jerkin, 0, &[0xa0916e, 0x786f5a]),
+        // (with a cloth before the mouth against the smoke)
+        11 => (Some(hat::BANDIT), tool::FORK, Wear::Plain, 0, &[0x484542, 0x3d3a38]),
+        12 | 13 => (None, tool::HAMMER, Wear::Apron, HIDE, &[0x65574b, 0x58534d, 0xafa697]),
+        14 => (Some(hat::CHAPERON), tool::STAFF, Wear::Cloak, 0, &[0x756a51, 0x56616b]),
+        HUNTER => (Some(hat::HOOD), tool::BOW, Wear::Jerkin, 0, &[0x525a46, 0x686e59]),
+        BUILDERS => (Some(hat::CAP), tool::HAMMER, Wear::Jerkin, 0, &[0xafa697, 0x7f6555, 0x65574b]),
+        28 => (Some(hat::CHAPERON), 0, Wear::Plain, 0, &[0x5d5668, 0x65574b, 0x674141]),
+        PASTURE => (Some(hat::HOOD), tool::STAFF, Wear::Cloak, 0, &[0x83807c, 0x7f6555, 0x686e59]),
+        PIGSTY => (Some(hat::CAP), tool::BUCKET, Wear::Apron, 0, &[0x7f6555, 0x65574b, 0x7b7964]),
         _ => return None,
     })
 }
 
+/// Somebody who works in this kind of building; `draw` answers each question with a number from 0 to 1.
+fn worker(kind: u8, who: u8, draw: impl Fn(f32) -> f32) -> Option<Look> {
+    let (hat, tool, wear, over, colours) = trade(kind)?;
+    let pick = |list: &[u32], k: f32| list[(draw(k) * list.len() as f32) as usize % list.len()];
+    Some(Look {
+        who,
+        body: pick(colours, 5.0),
+        legs: pick(&wardrobe::HOSE, 14.0),
+        skin: pick(&wardrobe::SKINS, 6.0),
+        hat,
+        tool,
+        wear,
+        over,
+        ..Default::default()
+    })
+}
+
 /// One of each look a villager can wear, for the `figures` and `showcase` lineups: the
-/// townsfolk (men with and without a hat, women in a dress, a child), then every trade's
+/// townsfolk (men with and without a hat, women in a gown, a child), then every trade's
 /// worker at work, then a fire-fighter with a bucket.
 pub(crate) fn variants() -> Vec<(Look, crate::figure::Pose, f32)> {
     use crate::figure::Pose;
-    let man = Look {
-        body: PLAIN[1],
-        legs: LEGS,
-        skin: SKIN[0],
-        ..Default::default()
-    };
-    let woman = |body: u32, skin: u32, hat: Option<u8>| Look {
-        body,
-        legs: body,
-        skin,
-        hat,
-        dress: true,
-        ..Default::default()
-    };
+    use wardrobe::{DYES, GOWNS, HOSE, SKINS};
+    let man = |who: u8, body: u32, skin: u32, hat: Option<u8>, wear: Wear| Look { who, body, legs: HOSE[usize::from(who) % 4], skin, hat, wear, ..Default::default() };
+    let woman = |who: u8, body: u32, skin: u32, hat: Option<u8>, wear: Wear| Look { dress: true, legs: body, ..man(who, body, skin, hat, wear) };
     let mut out = vec![
-        (
-            Look {
-                hat: Some(hat::CAP),
-                ..man
-            },
-            Pose::Idle,
-            1.0,
-        ),
-        (
-            Look {
-                body: PLAIN[0],
-                skin: SKIN[2],
-                hat: Some(hat::STRAW),
-                ..man
-            },
-            Pose::Walk,
-            1.0,
-        ),
-        (
-            Look {
-                body: PLAIN[6],
-                skin: SKIN[4],
-                ..man
-            },
-            Pose::Idle,
-            1.0,
-        ),
-        (woman(DRESS[0], SKIN[1], Some(hat::COIF)), Pose::Idle, 1.0),
-        (woman(DRESS[1], SKIN[3], None), Pose::Walk, 1.0),
-        (
-            Look {
-                body: PLAIN[2],
-                skin: SKIN[3],
-                ..man
-            },
-            Pose::Walk,
-            0.68,
-        ),
+        (man(12, DYES[1], SKINS[0], Some(hat::CAP), Wear::Jerkin), Pose::Idle, 1.0),
+        (man(45, DYES[0], SKINS[2], Some(hat::STRAW), Wear::Plain), Pose::Walk, 1.0),
+        (man(93, DYES[5], SKINS[4], None, Wear::Cloak), Pose::Idle, 1.0),
+        (woman(28, GOWNS[0], SKINS[1], Some(hat::COIF), Wear::Apron), Pose::Idle, 1.0),
+        (woman(66, GOWNS[1], SKINS[3], None, Wear::Plain), Pose::Walk, 1.0),
+        (Look { young: true, ..man(7, DYES[2], SKINS[3], None, Wear::Plain) }, Pose::Walk, 0.68),
     ];
     for kind in 0..52u8 {
-        if let Some((hat, tool, colours)) = work_look(kind) {
-            let pose = if tool == 0 { Pose::Idle } else { Pose::Work };
-            out.push((
-                Look {
-                    body: colours[0],
-                    legs: LEGS,
-                    skin: SKIN[kind as usize % SKIN.len()],
-                    hat,
-                    tool,
-                    ..Default::default()
-                },
-                pose,
-                1.0,
-            ));
+        let seed = f32::from(kind);
+        if let Some(look) = worker(kind, wardrobe::someone(seed), |k| hash(seed, k)) {
+            out.push((look, if look.tool == 0 { Pose::Idle } else { Pose::Work }, 1.0));
         }
     }
-    out.push((
-        Look {
-            body: PLAIN[7],
-            skin: SKIN[1],
-            tool: tool::BUCKET,
-            ..man
-        },
-        Pose::Walk,
-        1.0,
-    ));
+    out.push((Look { tool: tool::BUCKET, ..man(101, DYES[6], SKINS[1], None, Wear::Plain) }, Pose::Walk, 1.0));
     out
 }
 
@@ -1004,15 +944,8 @@ impl People {
                 let at = self.spot(b, 7.0 + k as f32 * 5.0);
                 let seed = (b * 13 + k * 7) as f32;
                 let r = |j: f32| hash(seed, j);
-                let look = work_look(place.kind);
-                let woman = look.is_none() && r(1.0) < 0.5;
-                let body = match look {
-                    Some((_, _, colours)) => {
-                        colours[(r(2.0) * colours.len() as f32) as usize % colours.len()]
-                    }
-                    None if woman => DRESS[(r(2.0) * DRESS.len() as f32) as usize % DRESS.len()],
-                    None => PLAIN[(r(2.0) * PLAIN.len() as f32) as usize % PLAIN.len()],
-                };
+                let who = wardrobe::someone(seed);
+                let look = worker(place.kind, who, r).unwrap_or_else(|| wardrobe::townsfolk(r(1.0) < 0.5, false, who, r));
                 let to = place.at - at;
                 out.push(Draw {
                     at: (at - origin).extend(ground(at)).xzy(),
@@ -1020,15 +953,7 @@ impl People {
                     pose: Pose::Work,
                     phase: t * 1.1 + seed,
                     speed: 0.0,
-                    look: Look {
-                        body,
-                        legs: if woman { DRESS[0] } else { LEGS },
-                        skin: SKIN[(r(3.0) * SKIN.len() as f32) as usize % SKIN.len()],
-                        hat: look.and_then(|l| l.0),
-                        tool: look.map_or(0, |l| l.1),
-                        dress: woman,
-                        ..Default::default()
-                    },
+                    look,
                     scale: 1.0 + (r(4.0) - 0.5) * 0.1,
                     swing: None,
                 });
@@ -1146,8 +1071,6 @@ fn arrival_spot(
 }
 
 
-/// The look of a villager from where they work (the unemployed are townsfolk: men, women and
-/// children going about their day), and their own walking pace.
 /// What the looks and the ways of a villager are drawn from.
 fn seed_of(id: u32) -> f32 {
     id as f32 * 1.7 + 3.0
@@ -1158,56 +1081,21 @@ pub(crate) fn young(id: u32) -> bool {
     hash(seed_of(id), 8.0) < 0.18
 }
 
+/// The look of a villager from where they work (the unemployed are townsfolk: men, women and
+/// children going about their day), and their own walking pace.
 fn dress(a: &mut Agent, kind: u8) {
     let seed = a.seed;
     let r = |k: f32| hash(seed, k);
-    let pick = |list: &[u32], k: f32| list[(r(k) * list.len() as f32) as usize % list.len()];
-    let skin = pick(&SKIN, 6.0);
+    let who = wardrobe::someone(seed);
     let hunter = kind == HUNTER;
-    if let Some((hat, tool, colours)) = work_look(kind) {
-        a.look = Look {
-            body: pick(colours, 5.0),
-            legs: LEGS,
-            skin,
-            hat,
-            tool,
-            dress: false,
-            ..Default::default()
-        };
-        a.scale = 1.0 + (r(9.0) - 0.5) * 0.1;
-    } else {
-        let woman = r(7.0) < 0.5;
-        let child = young(a.id);
-        let hat = if woman {
-            (r(4.0) < 0.5).then_some(hat::COIF)
-        } else if r(4.0) < 0.4 {
-            Some(hat::CAP)
-        } else if r(4.0) < 0.6 {
-            Some(hat::STRAW)
-        } else {
-            None
-        };
-        let body = if woman {
-            pick(&DRESS, 5.0)
-        } else {
-            pick(&PLAIN, 5.0)
-        };
-        let dress = woman && !child;
-        a.look = Look {
-            body,
-            legs: if dress { body } else { LEGS },
-            skin,
-            hat,
-            tool: 0,
-            dress,
-            ..Default::default()
-        };
-        a.scale = if child {
-            0.68
-        } else {
-            1.0 + (r(9.0) - 0.5) * 0.1
-        };
-    }
+    let grown = 1.0 + (r(9.0) - 0.5) * 0.1;
+    (a.look, a.scale) = match worker(kind, who, r) {
+        Some(look) => (look, grown),
+        None => {
+            let child = young(a.id);
+            (wardrobe::townsfolk(r(7.0) < 0.5, child, who, r), if child { 0.68 } else { grown })
+        }
+    };
     a.base = (1.0 + r(12.0) * 0.7)
         * if a.scale < 0.8 { 1.1 } else { 1.0 }
         * if hunter { 1.12 } else { 1.0 };

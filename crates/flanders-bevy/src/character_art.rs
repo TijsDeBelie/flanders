@@ -1,6 +1,9 @@
 //! Shared skinned character artwork and animation graphs.
 
-use std::{collections::BTreeMap, f32::consts::TAU};
+use std::{
+    collections::{BTreeMap, HashMap},
+    f32::consts::TAU,
+};
 
 use bevy::{
     animation::{
@@ -15,17 +18,20 @@ use bevy::{
     prelude::*,
     render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
     shader::ShaderRef,
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 
 use crate::{
     clothes,
-    figure::{Draw, Pose, tool},
+    figure::{Draw, Look, Pose, tool},
+    mesh_memory::compact,
     pbr_textures::AssetDirectory,
+    wardrobe::{Body, Outfit, Piece, SLOTS},
 };
 
 pub(crate) const PERSON_PACK: &str = "people/people.glb";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fabric {
     Linen,
     Hose,
@@ -35,6 +41,7 @@ pub(crate) enum Fabric {
     Eyes,
     Sclera,
     Trim,
+    Plate,
 }
 
 struct Part {
@@ -61,7 +68,27 @@ pub(crate) struct CharacterArt {
     pub(crate) person: Option<Person>,
     pub(crate) animals: BTreeMap<&'static str, Person>,
     pub(crate) motion: Option<Handle<Image>>,
+    sewing: Option<Sewing>,
 }
+
+/// The clothes of people while they are sewn on another thread, and then while they go to the graphics card.
+struct Sewing {
+    person: Person,
+    dressed: Dressed,
+    task: Option<Task<Sewn>>,
+    ready: Vec<(usize, Piece, Mesh)>,
+}
+
+/// Every piece by its level of detail (3: far away), and the movements of distant figures.
+struct Sewn {
+    pieces: Vec<(usize, Piece, Mesh)>,
+    atlas: Image,
+}
+
+/// The number of the pieces for far away among the levels of detail.
+const FAR: usize = 3;
+/// How many pieces go to the graphics card in a frame.
+const PIECES_A_FRAME: usize = 8;
 
 pub(crate) struct Person {
     pub(crate) skeleton: Vec<Bone>,
@@ -75,16 +102,14 @@ pub(crate) struct Person {
 }
 
 struct Dressed {
-    /// The linen with a gown instead of a tunic, for each level of detail.
-    gowns: [Handle<Mesh>; 3],
-    /// The places at rest of the skeleton and the skirt together, for the linen.
+    /// What can be worn, for each level of detail; the last is for far away, where the movements are in the atlas.
+    pieces: [HashMap<Piece, Handle<Mesh>>; FAR + 1],
+    /// The places at rest of the skeleton and the skirt together.
     inverse: Handle<SkinnedMeshInverseBindposes>,
     pelvis: usize,
+    head: usize,
     /// For each bone the joint of a posture that turns it, between these two rotations.
     joints: Vec<Option<(Joint, Quat, Quat)>>,
-    /// The body for far away, whose movements are in the atlas, and its linen with a gown.
-    distant: Vec<Part>,
-    distant_gown: Handle<Mesh>,
 }
 
 /// The joints that a posture turns (the sides: 0 is left).
@@ -157,7 +182,8 @@ pub(crate) struct Actor {
     pub(crate) root: Entity,
     pub(crate) bones: Vec<Entity>,
     skirt: Vec<Entity>,
-    pub(crate) tabard: Option<Entity>,
+    /// How broad and how tall they are, and the size of their head.
+    build: Vec3,
     pub(crate) head: Entity,
     pub(crate) hand: Entity,
     pub(crate) shield_arm: Entity,
@@ -245,9 +271,8 @@ pub(crate) fn prepare(
     meshes: Res<Assets<GltfMesh>>,
     skins: Res<Assets<GltfSkin>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
-    mut render_meshes: ResMut<Assets<Mesh>>,
+    render_meshes: Res<Assets<Mesh>>,
     mut inverses: ResMut<Assets<SkinnedMeshInverseBindposes>>,
-    mut images: ResMut<Assets<Image>>,
 ) {
     let Some(handle) = art.pending.as_ref() else {
         return;
@@ -375,15 +400,7 @@ pub(crate) fn prepare(
             clips,
         })
     };
-    art.person = make_art("person");
-    if let Some(person) = &mut art.person
-        && let Some((dressed, atlas)) = person.dress(&mut render_meshes, &mut inverses)
-    {
-        person.dressed = Some(dressed);
-        art.motion = Some(images.add(atlas));
-    } else {
-        warn!("{PERSON_PACK} is missing the model or part of its skeleton");
-    }
+    let person = make_art("person");
     for species in [
         "horse", "ox", "sheep", "pig", "chicken", "deer", "boar", "wolf", "rabbit",
     ] {
@@ -391,7 +408,40 @@ pub(crate) fn prepare(
             art.animals.insert(species, animal);
         }
     }
+    art.sewing = person.and_then(|person| person.sew(&render_meshes, &mut inverses));
+    if art.sewing.is_none() {
+        warn!("{PERSON_PACK} is missing the model or part of its skeleton");
+    }
     art.pending = None;
+}
+
+/// Hands out the clothes once they are sewn; until then people are the plain figures.
+pub(crate) fn finish_sewing(mut art: ResMut<CharacterArt>, mut meshes: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>) {
+    if art.sewing.is_none() {
+        return;
+    }
+    let art = &mut *art;
+    let Some(sewing) = &mut art.sewing else { return };
+    if let Some(task) = &mut sewing.task {
+        let Some(sewn) = block_on(poll_once(task)) else { return };
+        sewing.task = None;
+        sewing.ready = sewn.pieces;
+        art.motion = Some(images.add(sewn.atlas));
+    }
+    for _ in 0..PIECES_A_FRAME {
+        let Some((level, piece, mesh)) = sewing.ready.pop() else { break };
+        sewing.dressed.pieces[level].insert(piece, meshes.add(mesh));
+    }
+    if sewing.ready.is_empty()
+        && let Some(Sewing { mut person, dressed, .. }) = art.sewing.take()
+    {
+        person.dressed = Some(dressed);
+        // (nobody wears the model's own clothes)
+        for level in &mut person.levels {
+            level.primitives.clear();
+        }
+        art.person = Some(person);
+    }
 }
 
 /// How people move when they are far away: a figure in that pose at a share of the movement (which
@@ -440,6 +490,52 @@ fn half(v: f32) -> u16 {
     if exponent == 0 { 0 } else { (exponent as u16) << 10 | ((bits >> 13) & 0x3ff) as u16 }
 }
 
+/// All that people can wear, and how it moves far away: the atlas has a column for each corner and a row for each pose of
+/// each movement (with these places of the bones).
+fn sew_all(bodies: &[Body], bones: &clothes::Bones, poses: &[Vec<Mat4>]) -> Sewn {
+    let all = Piece::all();
+    let mut plain: Vec<Piece> = Vec::new();
+    for piece in all.iter().filter_map(|piece| piece.from_afar()) {
+        if !plain.contains(&piece) {
+            plain.push(piece);
+        }
+    }
+    let mut pieces = Vec::new();
+    for (level, body) in bodies.iter().enumerate().take(2) {
+        for &piece in &all {
+            let mut mesh = body.sew(level, piece, bones).mesh();
+            crate::mesh_memory::add_tangents(&mut mesh);
+            pieces.push((level, piece, compact(mesh)));
+        }
+    }
+    let far: Vec<_> = plain.into_iter().map(|piece| (piece, bodies[2].sew(2, piece, bones))).collect();
+    let width: usize = far.iter().map(|(_, cloth)| cloth.corners()).sum();
+    let mut texels = vec![[0_u16; 4]; width * poses.len()];
+    let mut column = 0;
+    for (piece, cloth) in far {
+        for (row, places) in poses.iter().enumerate() {
+            for (i, at) in cloth.bent(places).into_iter().enumerate() {
+                // (the shader's range: 2 by 2.3 by 2 metres)
+                let at = (at + Vec3::new(1.0, 0.2, 1.0)) / Vec3::new(2.0, 2.3, 2.0);
+                texels[row * width + column + i] = [at.x, at.y, at.z, 1.0].map(half);
+            }
+        }
+        let mesh = cloth.mesh();
+        pieces.push((FAR, piece, distant_mesh(&mesh, column, width)));
+        pieces.push((2, piece, compact(mesh)));
+        column += cloth.corners();
+    }
+    info!("Sewed {} pieces of clothing; far away they have {width} corners", pieces.len());
+    let atlas = Image::new(
+        Extent3d { width: width as u32, height: poses.len() as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        texels.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect(),
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    Sewn { pieces, atlas }
+}
+
 /// A mesh whose corners are in the atlas from this column on.
 fn distant_mesh(source: &Mesh, column: usize, width: usize) -> Mesh {
     let mut mesh = source.clone();
@@ -460,45 +556,26 @@ impl Person {
         u16::try_from(i).ok()
     }
 
-    /// Sews the clothes, and works out the movements of distant figures.
-    fn dress(
-        &mut self,
-        meshes: &mut Assets<Mesh>,
-        inverses: &mut Assets<SkinnedMeshInverseBindposes>,
-    ) -> Option<(Dressed, Image)> {
+    /// Starts to sew the clothes, and to work out the movements of distant figures.
+    fn sew(self, meshes: &Assets<Mesh>, inverses: &mut Assets<SkinnedMeshInverseBindposes>) -> Option<Sewing> {
         let pair = |a: &str, b: &str| Some([self.joint(a)?, self.joint(b)?]);
         let bones = clothes::Bones {
             pelvis: self.joint("pelvis")?,
             torso: self.joint("torso")?,
+            head: self.joint("head")?,
+            thigh: pair("thigh-l", "thigh-r")?,
             shin: pair("shin-l", "shin-r")?,
             fore: pair("fore-l", "fore-r")?,
             arm: pair("arm-l", "arm-r")?,
             skirt: u16::try_from(self.joints.len()).ok()?,
         };
-        let mut gowns = Vec::new();
-        for (i, level) in self.levels.iter_mut().enumerate() {
-            for part in &mut level.primitives {
-                let body = meshes.get(&part.mesh)?;
-                let sewn = match part.fabric {
-                    Fabric::Linen => {
-                        let gown = clothes::sew_linen(body, i, true, &bones);
-                        let tunic = clothes::sew_linen(body, i, false, &bones);
-                        gowns.push(meshes.add(gown));
-                        tunic
-                    }
-                    Fabric::Leather => clothes::sew_leather(body, i, &bones),
-                    Fabric::Skin => clothes::close_hands(body),
-                    Fabric::Hose => {
-                        let mut mesh = body.clone();
-                        clothes::slim_legs(&mut mesh, &bones);
-                        mesh
-                    }
-                    _ => continue,
-                };
-                part.mesh = meshes.add(sewn);
-            }
-        }
-        let gowns: [Handle<Mesh>; 3] = gowns.try_into().ok()?;
+        let bodies = self
+            .levels
+            .iter()
+            .map(|level| {
+                Body::of(|fabric| level.primitives.iter().find(|part| part.fabric == fabric).and_then(|part| meshes.get(&part.mesh)))
+            })
+            .collect::<Option<Vec<_>>>()?;
         let rest: Vec<Mat4> = self
             .joints
             .iter()
@@ -513,72 +590,18 @@ impl Person {
                 Some((Joint::named(&bone.name)?, above.inverse(), bone.world_bind.rotation))
             })
             .collect();
-        let pelvis = self.skeleton.iter().position(|bone| bone.name == "pelvis")?;
-
-        // the atlas: a column for each corner, a row for each pose of each movement
-        let sources: Vec<(Option<Fabric>, Handle<Mesh>)> = self.levels[2]
-            .primitives
-            .iter()
-            .map(|part| (Some(part.fabric), part.mesh.clone()))
-            .chain([(None, gowns[2].clone())])
-            .collect();
-        let corners: usize = sources
-            .iter()
-            .map(|(_, mesh)| meshes.get(mesh).map_or(0, Mesh::count_vertices))
-            .sum();
-        let width = corners.next_power_of_two();
-        let height = DISTANT.len() * POSES;
-        let mut texels = vec![[0_u16; 4]; width * height];
-        let mut distant = Vec::new();
-        let mut distant_gown = None;
-        let mut column = 0;
-        let poses: Vec<Vec<Mat4>> = (0..height)
+        let bone = |name: &str| self.skeleton.iter().position(|bone| bone.name == name);
+        let (pelvis, head) = (bone("pelvis")?, bone("head")?);
+        let poses: Vec<Vec<Mat4>> = (0..DISTANT.len() * POSES)
             .map(|row| {
                 let draw = DISTANT[row / POSES].0((row % POSES) as f32 / POSES as f32);
                 let places = self.places(&joints, &crate::figure::posture(&draw), pelvis);
                 places.iter().zip(&rest).map(|(place, rest)| *place * *rest).collect()
             })
             .collect();
-        for (fabric, handle) in sources {
-            let mesh = meshes.get(&handle)?;
-            for (row, places) in poses.iter().enumerate() {
-                for (i, at) in clothes::bent(mesh, places).into_iter().enumerate() {
-                    // (the shader's range: 2 by 2.3 by 2 metres)
-                    let at = (at + Vec3::new(1.0, 0.2, 1.0)) / Vec3::new(2.0, 2.3, 2.0);
-                    texels[row * width + column + i] =
-                        [at.x, at.y, at.z, 1.0].map(half);
-                }
-            }
-            let far = distant_mesh(mesh, column, width);
-            column += mesh.count_vertices();
-            let mesh = meshes.add(far);
-            match fabric {
-                Some(fabric) => distant.push(Part { mesh, fabric }),
-                None => distant_gown = Some(mesh),
-            }
-        }
-        let atlas = Image::new(
-            Extent3d {
-                width: u32::try_from(width).ok()?,
-                height: u32::try_from(height).ok()?,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            texels.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect(),
-            TextureFormat::Rgba16Float,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        Some((
-            Dressed {
-                gowns,
-                inverse: inverses.add(rest),
-                pelvis,
-                joints,
-                distant,
-                distant_gown: distant_gown?,
-            },
-            atlas,
-        ))
+        let task = AsyncComputeTaskPool::get().spawn(async move { sew_all(&bodies, &bones, &poses) });
+        let dressed = Dressed { pieces: default(), inverse: inverses.add(rest), pelvis, head, joints };
+        Some(Sewing { person: self, dressed, task: Some(task), ready: Vec::new() })
     }
 
     /// Where the bones of the body's meshes are in a posture, and then those of the skirt.
@@ -619,22 +642,30 @@ impl Person {
         })
     }
 
-    pub(crate) fn has_motion_mesh(&self) -> bool {
-        self.dressed.is_some()
+    /// Gives somebody the clothes, the face and the build that belong to this look.
+    pub(crate) fn dress(&self, commands: &mut Commands, actor: &mut Actor, look: &Look) {
+        let Some(dressed) = &self.dressed else { return };
+        let size = look.features().size;
+        actor.build = Vec3::new(size.x, if look.mounted { 1.0 } else { size.y }, if look.young { 1.22 } else { 1.0 });
+        if actor.distant {
+            commands.entity(actor.root).insert(Transform::from_scale(actor.build.xyx()));
+        }
+        let level = if actor.distant { FAR } else { actor.level };
+        let outfit: Outfit = look.outfit();
+        for (&(entity, _), piece) in actor.parts.iter().zip(outfit) {
+            let piece = if level < 2 { piece } else { piece.and_then(Piece::from_afar) };
+            match piece.and_then(|piece| dressed.pieces[level].get(&piece)) {
+                Some(mesh) => commands.entity(entity).insert((Mesh3d(mesh.clone()), Visibility::Inherited)),
+                None => commands.entity(entity).insert(Visibility::Hidden),
+            };
+        }
     }
 
-    /// The linen with a gown or with a tunic, for a figure as it is drawn now.
-    pub(crate) fn linen(&self, actor: &Actor, gown: bool) -> Option<Handle<Mesh>> {
-        let dressed = self.dressed.as_ref()?;
-        let of = |parts: &[Part]| {
-            parts.iter().find(|part| part.fabric == Fabric::Linen).map(|part| part.mesh.clone())
-        };
-        match (actor.distant, gown) {
-            (true, true) => Some(dressed.distant_gown.clone()),
-            (true, false) => of(&dressed.distant),
-            (false, true) => Some(dressed.gowns[actor.level].clone()),
-            (false, false) => of(&self.levels[actor.level].primitives),
-        }
+    /// Puts somebody who was just made in a posture.
+    pub(crate) fn stand(&self, commands: &mut Commands, actor: &Actor, posture: &Posture) {
+        self.pose(actor, posture, |entity, place| {
+            commands.entity(entity).insert(place);
+        });
     }
 
     /// Puts the bones of a figure in a posture.
@@ -647,9 +678,11 @@ impl Person {
         let Some(dressed) = &self.dressed else {
             return;
         };
-        set(actor.root, Transform::from_xyz(0.0, posture.rise(), 0.0));
-        for ((bone, joint), &entity) in self.skeleton.iter().zip(&dressed.joints).zip(&actor.bones) {
-            set(entity, turned(bone, joint, posture));
+        let build = actor.build;
+        set(actor.root, Transform::from_xyz(0.0, posture.rise() * build.y, 0.0).with_scale(build.xyx()));
+        for (i, ((bone, joint), &entity)) in self.skeleton.iter().zip(&dressed.joints).zip(&actor.bones).enumerate() {
+            let place = turned(bone, joint, posture);
+            set(entity, if i == dressed.head { place.with_scale(Vec3::splat(build.z)) } else { place });
         }
         let skirt = self.skirt_pose(posture, dressed.pelvis);
         for (&entity, local) in actor.skirt.iter().zip(skirt) {
@@ -657,27 +690,22 @@ impl Person {
         }
     }
 
+    /// Somebody far away, who still has to be dressed.
     pub(crate) fn spawn_distant(&self, commands: &mut Commands, parent: Entity) -> Actor {
-        let distant = &self.dressed.as_ref().expect("motion mesh selected").distant;
-        let root = commands
-            .spawn((Transform::default(), Visibility::Inherited))
-            .id();
+        let root = commands.spawn((Transform::default(), Visibility::Inherited)).id();
         commands.entity(parent).add_child(root);
-        let parts = distant
-            .iter()
-            .map(|part| {
-                let entity = commands
-                    .spawn((Mesh3d(part.mesh.clone()), self.levels[2].transform, NotShadowCaster))
-                    .id();
+        let parts = SLOTS
+            .map(|fabric| {
+                let entity = commands.spawn((self.levels[2].transform, Visibility::Hidden, NotShadowCaster)).id();
                 commands.entity(root).add_child(entity);
-                (entity, part.fabric)
+                (entity, fabric)
             })
-            .collect();
+            .into();
         Actor {
             root,
             bones: Vec::new(),
             skirt: Vec::new(),
-            tabard: None,
+            build: Vec3::ONE,
             head: root,
             hand: root,
             shield_arm: root,
@@ -690,14 +718,9 @@ impl Person {
         }
     }
 
-    /// An animal, which plays the movements of its model, or a person in a posture.
-    pub(crate) fn spawn(
-        &self,
-        commands: &mut Commands,
-        parent: Entity,
-        level: usize,
-        posture: Option<&Posture>,
-    ) -> Actor {
+    /// An animal, which plays the movements of its model, or a person who still has to be dressed (`dress`) and to be
+    /// put in a posture (`stand`).
+    pub(crate) fn spawn(&self, commands: &mut Commands, parent: Entity, level: usize) -> Actor {
         let mut root = commands.spawn((Transform::default(), Visibility::Inherited));
         if self.dressed.is_none() {
             root.insert((AnimationPlayer::default(), AnimationGraphHandle(self.graph.clone())));
@@ -741,7 +764,7 @@ impl Person {
                 skirt.push(joint);
             }
         }
-        let with_skirt: Vec<_> = joints.iter().chain(&skirt).copied().collect();
+        let joints: Vec<_> = joints.into_iter().chain(skirt.iter().copied()).collect();
         let feet = ["shin-l", "shin-r"]
             .into_iter()
             .filter_map(|name| {
@@ -761,33 +784,26 @@ impl Person {
                 Some(Foot { chain, sole })
             })
             .collect();
-        let parts = self.levels[level]
-            .primitives
-            .iter()
-            .map(|part| {
-                let (inverse, joints) = match &self.dressed {
-                    Some(dressed) if part.fabric == Fabric::Linen => (&dressed.inverse, &with_skirt),
-                    _ => (&self.inverse, &joints),
-                };
-                let entity = commands
-                    .spawn((
-                        Mesh3d(part.mesh.clone()),
-                        self.levels[level].transform,
-                        SkinnedMesh {
-                            inverse_bindposes: inverse.clone(),
-                            joints: joints.clone(),
-                        },
-                    ))
-                    .id();
-                commands.entity(root).add_child(entity);
-                (entity, part.fabric)
-            })
-            .collect();
-        let actor = Actor {
+        let inverse = self.dressed.as_ref().map_or(&self.inverse, |dressed| &dressed.inverse);
+        let skin = SkinnedMesh { inverse_bindposes: inverse.clone(), joints };
+        let place = self.levels[level].transform;
+        let mut parts = Vec::with_capacity(SLOTS.len());
+        if self.dressed.is_some() {
+            for fabric in SLOTS {
+                parts.push((commands.spawn((place, Visibility::Hidden, skin.clone())).id(), fabric));
+            }
+        }
+        for part in &self.levels[level].primitives {
+            parts.push((commands.spawn((Mesh3d(part.mesh.clone()), place, skin.clone())).id(), part.fabric));
+        }
+        for &(entity, _) in &parts {
+            commands.entity(root).add_child(entity);
+        }
+        Actor {
             root,
             bones,
             skirt,
-            tabard: None,
+            build: Vec3::ONE,
             head: sockets[0],
             hand: sockets[1],
             shield_arm: sockets[2],
@@ -797,22 +813,7 @@ impl Person {
             feet,
             distant: false,
             motion_clip: None,
-        };
-        if let Some(posture) = posture {
-            self.pose(&actor, posture, |entity, place| {
-                commands.entity(entity).insert(place);
-            });
         }
-        actor
-    }
-
-    pub(crate) fn tabard_anchor(&self, actor: &Actor) -> Option<(Entity, Transform)> {
-        let i = self.skeleton.iter().position(|bone| bone.name == "torso")?;
-        let bone = &self.skeleton[i];
-        let rest = Transform::from_xyz(0.0, 0.81, 0.147);
-        let local =
-            Transform::from_matrix(bone.world_bind.to_matrix().inverse() * rest.to_matrix());
-        Some((*actor.bones.get(i)?, local))
     }
 
     pub(crate) fn animate_animal(

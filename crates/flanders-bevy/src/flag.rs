@@ -59,6 +59,15 @@ pub(crate) const DEFAULT: Flag = Flag {
     roof: 0,
 };
 
+/// The colour of the palette that is most like this one.
+pub(crate) fn nearest(hex: u32) -> u8 {
+    let far = |other: u32| {
+        let part = |shift: u32| ((hex >> shift & 255) as i32 - (other >> shift & 255) as i32).pow(2);
+        part(16) + part(8) + part(0)
+    };
+    (0..16_u8).min_by_key(|&i| far(PALETTE[usize::from(i)])).unwrap_or(0)
+}
+
 impl Flag {
     /// flag.ts `packFlag`: never 0, so 0 can mean "no flag chosen".
     pub(crate) fn pack(self) -> u32 {

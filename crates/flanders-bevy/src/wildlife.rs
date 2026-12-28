@@ -1687,10 +1687,10 @@ fn draw(
                 commands.entity(actor.root).despawn();
             }
             if let Some((model, coat, level)) = wanted {
-                let actor = model.spawn(&mut commands, entity, level, None);
+                let actor = model.spawn(&mut commands, entity, level);
                 for &(part, fabric) in &actor.parts {
                     let color = match fabric {
-                        Fabric::Linen | Fabric::Hose | Fabric::Trim => coat,
+                        Fabric::Linen | Fabric::Hose | Fabric::Trim | Fabric::Plate => coat,
                         Fabric::Skin if a.species != PIG => 5,
                         Fabric::Skin => 3,
                         Fabric::Eyes | Fabric::Sclera => 6,

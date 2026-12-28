@@ -14,6 +14,7 @@ use crate::{
     scene::WorldScene,
     session::Session,
     simclock::SimClock,
+    wardrobe::{self, Wear},
     wild_art::{self, Fate, Flag, Layer, PLACE_RADIUS},
 };
 
@@ -535,13 +536,7 @@ fn staff(place: &Shown, t: f32) -> Vec<Post> {
     match (place.site.kind, place.fate) {
         (2..=4, Fate { done: false, .. }) => {
             let camp = place.site.kind == 2;
-            let outlaw = Look {
-                body: if place.site.kind == 4 { 0x3d4a30 } else { 0x3a3a3a },
-                legs: 0x2f2a26,
-                skin: skin(0),
-                hat: Some(hat::BANDIT),
-                ..default()
-            };
+            let outlaw = |i: usize| Look { skin: skin(i), tool: 0, shield: None, ..wardrobe::outlaw(0, wardrobe::someone(seed + i as f32)) };
             let count = if camp { 4 } else { 3 };
             for i in 0..count {
                 let turn = i as f32;
@@ -550,9 +545,8 @@ fn staff(place: &Shown, t: f32) -> Vec<Post> {
                 // Now and then one gets up to swing at the air.
                 let up = (t * 0.3 + turn * 2.1 + seed).sin() > 0.85;
                 let look = Look {
-                    skin: skin(i),
                     tool: if i % 2 == 1 { tool::CLUB } else { tool::SWORD },
-                    ..outlaw
+                    ..outlaw(i)
                 };
                 let pose = if up { Pose::Fight } else { Pose::Sit };
                 let mut draw = person(look, (-a.cos()).atan2(-a.sin()), pose, t + turn);
@@ -560,14 +554,14 @@ fn staff(place: &Shown, t: f32) -> Vec<Post> {
                 post(hearth + Vec2::from_angle(a) * 1.9, 0.0, draw);
             }
             let round = t * 0.18 + seed;
-            let walker = Look { skin: skin(3), tool: tool::SPEAR, ..outlaw };
+            let walker = Look { tool: tool::SPEAR, ..outlaw(8) };
             let yaw = (-round.sin()).atan2(round.cos());
             let reach = if camp { 7.5 } else { 6.5 };
             let mut draw = person(walker, yaw, Pose::Walk, t * 6.0);
             draw.speed = 1.3;
             post(Vec2::from_angle(round) * reach, 0.0, draw);
             if let Some(tower) = place.lookout {
-                let look = Look { skin: skin(1), hat: Some(hat::HOOD), tool: tool::BOW, ..outlaw };
+                let look = Look { hat: Some(hat::HOOD), tool: tool::BOW, ..outlaw(6) };
                 let yaw = tower.x.atan2(tower.y) + (t * 0.4).sin() * 0.8;
                 post(tower, 4.9, person(look, yaw, Pose::Idle, t));
             }
@@ -581,7 +575,10 @@ fn staff(place: &Shown, t: f32) -> Vec<Post> {
                 legs: 0x4a3a2a,
                 skin: SKINS[3],
                 hat: Some(hat::HOOD),
+                cap: 0x41332a,
                 dress: true,
+                wear: Wear::Habit,
+                who: 52,
                 ..default()
             };
             let round = t * 0.15 + seed;
@@ -590,24 +587,17 @@ fn staff(place: &Shown, t: f32) -> Vec<Post> {
             let mut draw = person(monk, step.x.atan2(step.y), Pose::Walk, t * 4.0);
             draw.speed = 0.6;
             post(at, 0.0, draw);
-            let digger = Look { skin: SKINS[1], tool: tool::HOE, ..monk };
+            let digger = Look { skin: SKINS[1], tool: tool::HOE, hat: None, who: 90, ..monk };
             let yaw = wild_art::rand(place.seed) * 6.283;
             post(turned(-6.5, -3.8), 0.0, person(digger, yaw, Pose::Work, t));
         }
         (5, Fate { done: true, .. }) => {
             // One by the fire, a sentry before the mouth.
-            let guard = Look {
-                body: 0x2f5fa8,
-                legs: 0x3a3a3a,
-                skin: SKINS[2],
-                hat: Some(hat::KETTLE),
-                tool: tool::SPEAR,
-                ..default()
-            };
+            let guard = Look { shield: None, ..wardrobe::soldier(0, 0x2f5fa8, 0, 33) };
             post(hearth + Vec2::X * 1.6, 0.0, person(guard, -FRAC_PI_2, Pose::Sit, t));
             let beat = t * 0.25 + seed;
             let yaw = if beat.cos() > 0.0 { FRAC_PI_2 } else { -FRAC_PI_2 };
-            let sentry = Look { skin: SKINS[0], ..guard };
+            let sentry = Look { skin: SKINS[0], who: 60, ..guard };
             let mut draw = person(sentry, yaw, Pose::Walk, t * 5.0);
             draw.speed = 1.0;
             post(Vec2::new(beat.sin() * 2.5, 1.5), 0.0, draw);

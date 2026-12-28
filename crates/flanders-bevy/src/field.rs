@@ -35,6 +35,7 @@ use crate::{
     scene::{ModelLibrary, WorldScene, drawn_walk_ground},
     session::{Session, friend_colour},
     simclock::SimClock,
+    wardrobe::{self, Wear},
 };
 
 /// The army states of the core (march.rs) besides those of march_file.rs.
@@ -522,50 +523,6 @@ fn muster(army: &mut Army, id: u32, units: [usize; 6], stage: &mut Stage) {
     army.engines = catapults.into_iter().chain(rams).collect();
 }
 
-/// The colour an army's soldiers wear on the map.
-fn look_of(kind: u8, colour: u32) -> Look {
-    let base = Look {
-        skin: 0xd9a877,
-        ..default()
-    };
-    match kind {
-        0 => Look {
-            body: colour,
-            hat: Some(hat::KETTLE),
-            tool: tool::SPEAR,
-            shield: Some((0, colour)),
-            legs: 0x3a3a3a,
-            ..base
-        },
-        1 => Look {
-            body: 0x3f5a30,
-            hat: Some(hat::HOOD),
-            tool: tool::BOW,
-            legs: 0x3a3228,
-            ..base
-        },
-        2 => Look {
-            body: 0x8a9098,
-            hat: Some(hat::HELM),
-            tool: tool::SWORD,
-            shield: Some((1, colour)),
-            legs: 0x4a4a52,
-            armor: true,
-            ..base
-        },
-        _ => Look {
-            body: 0xb8bec6,
-            hat: Some(hat::GREAT),
-            tool: tool::SWORD,
-            shield: Some((1, colour)),
-            mounted: true,
-            legs: 0x5a5a62,
-            armor: true,
-            ..base
-        },
-    }
-}
-
 /// What a camp has to keep off: water, steep ground, rocks and ore, buildings and standing
 /// trees (tools/assets/src/campsite.ts), gathered once for a whole search of places.
 struct Site<'a> {
@@ -873,7 +830,7 @@ fn advance(
     let mut left = Left::default();
     field
         .own
-        .advance(world, colour, &moment, &art, &mut left, &mut crowd, &mut stage);
+        .advance(world, (colour, session.arms(session.my_tag())), &moment, &art, &mut left, &mut crowd, &mut stage);
     for (tag, world) in session.other_places() {
         if let Some((host, art)) = field.others.get_mut(&tag) {
             for army in host.armies.values_mut() {
@@ -881,7 +838,7 @@ fn advance(
             }
             let colour = session.livery(tag).unwrap_or(0xb03030);
             art.paint(colour, &mut materials);
-            host.advance(world, colour, &moment, art, &mut left, &mut crowd, &mut stage);
+            host.advance(world, (colour, session.arms(tag)), &moment, art, &mut left, &mut crowd, &mut stage);
         }
     }
     camps.fires = left.fires;
@@ -957,7 +914,8 @@ impl Host {
     fn advance(
         &mut self,
         world: &World,
-        colour: u32,
+        // (and their flag)
+        colour: (u32, u32),
         moment: &Moment,
         art: &FieldArt,
         Left { yards, fires }: &mut Left,
@@ -1356,16 +1314,17 @@ fn figure(
     state: u8,
     index: usize,
     member: &Member,
-    colour: u32,
+    (colour, arms): (u32, u32),
     t: f32,
     ground: impl Fn(Vec2) -> Vec3,
 ) -> Draw {
     let felling = state == FELLING && index == 0;
     let walking = member.speed > 0.35 && !member.afloat;
-    let mut look = look_of(member.kind, colour);
+    let mut look = wardrobe::soldier(member.kind.min(3), colour, arms, wardrobe::someone(index as f32 + 0.7 * f32::from(member.kind)));
     if member.guard {
         look.hat = Some(hat::HELM);
         look.armor = true;
+        look.wear = Wear::Plain;
         look.tool = tool::SPEAR;
         look.shield = Some((0, colour));
     }

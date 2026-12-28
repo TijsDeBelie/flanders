@@ -12,6 +12,7 @@ use crate::{
     camera::{Orbit, sample_benchmark},
     figure::{Crowd, Draw, FillCrowd, Look, Pose, hat, tool},
     scene::{ModelLibrary, PendingModels, WorldScene},
+    wardrobe::Wear,
     water::tide,
 };
 
@@ -658,6 +659,8 @@ fn crew(ship: &Transform, time: f32) -> impl Iterator<Item = Draw> {
                 skin: 0xd9a877,
                 hat: Some(hat),
                 tool,
+                who: 21 + i as u8 * 40,
+                wear: [Wear::Jerkin, Wear::Plain, Wear::Plain][i % 3],
                 ..default()
             },
             scale: 0.95,
