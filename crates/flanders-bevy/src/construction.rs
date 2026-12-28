@@ -40,6 +40,8 @@ mod church_page;
 mod den_page;
 #[path = "town_page.rs"]
 mod town_page;
+#[path = "captains_page.rs"]
+mod captains_page;
 #[path = "fair_page.rs"]
 mod fair_page;
 #[path = "harbour_page.rs"]
@@ -780,6 +782,12 @@ fn open_start_panel(
         menu.show(Pane::Realm, &mut session);
         return;
     }
+    if panel == 81 {
+        session.show_captains();
+        menu.guide.choose(realm_guide::CAPTAINS_CHAPTER);
+        menu.show(Pane::Realm, &mut session);
+        return;
+    }
     if panel == 69 {
         session.show_wrath();
         return;
@@ -1154,6 +1162,7 @@ impl Plugin for ConstructionPlugin {
                 realm_guide::update,
                 topbar::draw_faith,
                 page::draw_switches,
+                page::paint_arms,
                 open_start_panel,
                 army_menu::update,
                 army_menu::update_details,
@@ -1354,6 +1363,9 @@ enum Action {
     /// An order to do with the cloth town, and its page.
     Town(crate::session::town::TownOrder),
     TownPage,
+    /// An order to do with the captains of the free companies, and their page.
+    Captain(crate::session::mercenaries::CaptainOrder),
+    CaptainsPage,
     /// An order at the Great Fair, its page, and the player's own turn at the popinjay.
     Fair(crate::session::fair::FairOrder),
     FairPage,
@@ -2919,6 +2931,11 @@ fn input(
             Some(Action::Thieves(order)) => menu.guide.thieves(session, *order),
             Some(Action::Town(order)) => menu.guide.town(session, *order),
             Some(Action::Fair(order)) => menu.guide.fair(session, *order),
+            Some(Action::Captain(order)) => menu.guide.captain(session, *order),
+            Some(Action::CaptainsPage) => {
+                menu.guide.choose(realm_guide::CAPTAINS_CHAPTER);
+                menu.show(Pane::Realm, session);
+            }
             Some(Action::Popinjay) => {
                 start_walking.shoots = true;
                 if let Some(camera) = camera.as_mut() {

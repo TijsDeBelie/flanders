@@ -94,6 +94,10 @@ struct Facts {
     kings: u32,
     birds: u32,
     treasures: u32,
+    /// Captains of the free companies: hired, taken from another lord, and not paid.
+    captains: u32,
+    won_over: u32,
+    cheated: u32,
 }
 
 impl Facts {
@@ -157,6 +161,9 @@ impl Facts {
             kings: world.fair().kings,
             birds: world.fair().shot.map_or(0, u32::from),
             treasures: world.fair().treasures.count_ones(),
+            captains: world.mercs().hired,
+            won_over: world.mercs().won_over,
+            cheated: world.mercs().cheated,
             kinds,
         }
     }
@@ -188,7 +195,7 @@ const fn feat(
     Feat { id, title, text, icon, need, have }
 }
 
-const FEATS: [Feat; 55] = [
+const FEATS: [Feat; 58] = [
     feat("first-house", "Hearth and home", "Build a house for your people.", 0, 1, |f| f.n(0)),
     feat("people-20", "Twenty souls", "Have 20 villagers.", 16, 20, |f| f.people),
     feat("people-50", "A market town", "Have 50 villagers.", 28, 50, |f| f.people),
@@ -247,6 +254,9 @@ const FEATS: [Feat; 55] = [
     feat("fair-birds", "Not a feather left", "Shoot down all five birds at one fair.", 19, 5, |f| f.birds),
     feat("fair-prizes", "Champion of the fairs", "Win five contests at the Great Fair.", 27, 5, |f| f.prizes),
     feat("treasures", "A cabinet of wonders", "Own the relic, the tapestry and the lion.", 60, 3, |f| f.treasures),
+    feat("captain", "Soldiers of fortune", "Hire a captain of the free companies.", 21, 1, |f| f.captains),
+    feat("captain-won", "The highest bidder", "Hire a captain away from another lord.", 21, 1, |f| f.won_over),
+    feat("captain-unpaid", "Penny wise", "Find out what a captain does who is not paid.", 28, 1, |f| f.cheated),
     feat("crown", "The crown is yours", "Take the royal city and wear the crown.", 14, 1, |f| u32::from(f.king)),
     feat("secret-1", "Curious", "Find something that no guide tells you about.", 36, 1, |f| f.secrets),
     feat("secret-4", "Nosy", "Find four of the village's secrets.", 29, 4, |f| f.secrets),

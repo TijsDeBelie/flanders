@@ -154,6 +154,7 @@ mod patrol;
 mod territories;
 pub(crate) mod town;
 pub(crate) mod fair;
+pub(crate) mod mercenaries;
 pub(crate) mod voyages;
 pub(crate) use territories::pays;
 
@@ -315,6 +316,7 @@ impl Session {
         self.hear_of_crime(&mut events);
         self.hear_of_town(&mut events);
         self.hear_of_the_fair(&mut events);
+        self.hear_of_the_captains(&mut events);
         self.discovery.hear(&events);
         self.events.extend(events);
         if self.world.tick().is_multiple_of(crate::discovery::EVERY) {

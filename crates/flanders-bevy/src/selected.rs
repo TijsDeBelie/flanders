@@ -1156,6 +1156,9 @@ pub(super) fn update_details(
             button_row(body, |row| act(row, "Guilds and freedoms", Some(Action::TownPage), true));
             muted(body, "Every stage of the belfry gives something: the tower warns of raiders, the bell calls the guilds to arms, and the golden dragon makes people proud.");
         }
+        if facts.kind == BARRACKS {
+            button_row(body, |row| act(row, "Captains for hire", Some(Action::CaptainsPage), true));
+        }
         if facts.kind == MARKET {
             button_row(body, |row| act(row, "The Great Fair", Some(Action::FairPage), true));
         }

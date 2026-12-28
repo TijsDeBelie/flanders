@@ -21,6 +21,7 @@ use crate::news::Tone;
 mod arrivals;
 mod belfries;
 pub(crate) mod fair;
+mod captains;
 pub(crate) mod land;
 mod players;
 mod turns;
@@ -760,6 +761,7 @@ impl Campaign {
         }
         self.battle_report(player);
         self.bidders(player);
+        self.captains(player);
         self.errands_arrived(player, now, say);
         self.armies_arrived(player, say);
         self.attend(player, now, say);

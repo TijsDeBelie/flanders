@@ -5,6 +5,11 @@
     "meaning": "A payment a lord can ask of vassals after a defeat, a rise in title, or a marriage."
   },
   {
+    "term": "Almogavars",
+    "aliases": "mercenaries aragon catalan mountains company",
+    "meaning": "Light foot soldiers from the mountains of Aragon, who marched fast, slept in the open and struck iron on stone before a fight."
+  },
+  {
     "term": "Arbitration",
     "aliases": "ruling justice",
     "meaning": "A lord’s ruling in a dispute between vassals. In Flanders, the ruling gives them a period of peace."
@@ -23,6 +28,11 @@
     "term": "Bishop",
     "aliases": "Church piety ecclesiastical",
     "meaning": "The Church’s authority. Chapels, abbey tithes and the piety charter improve his opinion. A village with a piety charter and good standing can offer him homage."
+  },
+  {
+    "term": "Bombard",
+    "aliases": "gun cannon dulle griet mad meg ghent",
+    "meaning": "An early gun that shot balls of stone. The largest one of Ghent, Dulle Griet, weighs over twelve tons and still stands in the town."
   },
   {
     "term": "Boon-work",
@@ -143,6 +153,11 @@
     "term": "Free city",
     "aliases": "town freedom king",
     "meaning": "A town that no lord owns. It has its own judges, its own seal and its own soldiers."
+  },
+  {
+    "term": "Free company",
+    "aliases": "mercenaries captain condottiere brabanters white company hire",
+    "meaning": "A band of soldiers that fought for whoever paid. Without a war or without their wages they lived off the land they were in."
   },
   {
     "term": "Free tenant",

@@ -52,5 +52,11 @@
     "title": "The Great Fair",
     "where": "Realm, Fair",
     "text": "Once a season merchants meet for two days, each time in another town. Bid at the auction, trade at the stalls and enter the contests. While the fair lasts, no army sets out."
+  },
+  "captains": {
+    "day": 9,
+    "title": "The free companies",
+    "where": "Realm, Captains",
+    "text": "Five captains live in a fortress in the hills. Whoever pays them has their soldiers, but anybody can offer more. A captain who is not paid takes what the soldiers can carry."
   }
 }

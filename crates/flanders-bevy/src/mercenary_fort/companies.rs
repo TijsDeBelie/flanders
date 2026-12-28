@@ -69,6 +69,15 @@ fn cloth(at: f32) -> Mesh {
 
 const WAVES: usize = 12;
 
+/// The cloth in all its waves.
+pub(super) fn waves(meshes: &mut Assets<Mesh>) -> Vec<Handle<Mesh>> {
+    (0..WAVES).map(|k| meshes.add(cloth(-(k as f32) * TAU / WAVES as f32))).collect()
+}
+
+pub(super) fn banner_material(captain: usize, images: &mut Assets<Image>) -> StandardMaterial {
+    StandardMaterial { base_color_texture: Some(images.add(arms::image(captain, 224, 160))), perceptual_roughness: 0.9, double_sided: true, cull_mode: None, ..default() }
+}
+
 /// Hoists the banners once the land is there, takes down those of captains who have gone, and lets the others wave.
 #[allow(clippy::too_many_arguments)]
 fn fly(
@@ -86,7 +95,7 @@ fn fly(
         return;
     }
     if waves.is_empty() {
-        *waves = (0..WAVES).map(|k| meshes.add(cloth(-(k as f32) * TAU / WAVES as f32))).collect();
+        *waves = self::waves(&mut meshes);
     }
     if banners.is_empty() {
         let fort = game_core::mercenary_fort(session.world().map_seed());
@@ -94,13 +103,7 @@ fn fly(
         let ground = Ground { gate: fort.gate };
         for captain in 0..CAPTAINS {
             let foot = ground.tower(captain).translation + Vec3::new(fort.at.0 - origin.x, fort.floor + mast(captain) + 6.7, fort.at.1 - origin.y);
-            let material = StandardMaterial {
-                base_color_texture: Some(images.add(arms::image(captain, 224, 160))),
-                perceptual_roughness: 0.9,
-                double_sided: true,
-                cull_mode: None,
-                ..default()
-            };
+            let material = banner_material(captain, &mut images);
             commands.spawn((Name::new("A captain's banner"), Banner { captain }, Mesh3d(waves[captain].clone()), MeshMaterial3d(materials.add(material)), Transform::from_translation(foot), Visibility::Hidden));
         }
         return;

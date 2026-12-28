@@ -120,6 +120,10 @@ impl World {
     pub fn captains_open(&self) -> bool { self.tick >= OPEN_DAY * DAY }
     /// Whether this captain serves the village.
     pub fn has_captain(&self, k: usize) -> bool { self.mercs.posts.get(k).is_some_and(|p| p.lord == ME) }
+    /// Whether other villages should hear soon what this one does with the captains: it offers something, has to answer, or has just hired one.
+    pub fn captains_matter(&self) -> bool {
+        self.mercs.posts.iter().any(|p| p.bidder == ME || p.lord == ME && (p.bidder != NOBODY || self.tick < p.since + AT_ONCE))
+    }
     /// The soldiers of a company when it is whole: they grow with the years.
     pub fn company_of(&self, k: usize) -> [u32; NK] {
         let years = (100 + (self.tick / DAY).min(120) as u32) as f32 / 100.0;

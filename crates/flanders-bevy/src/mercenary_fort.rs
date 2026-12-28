@@ -11,7 +11,7 @@ use game_core::{FORT_TOWER, FORT_TOWERS, FORT_WALLS, mercenaries::{BOAR, CAPTAIN
 
 use crate::{
     barriers::{Barriers, Cuts},
-    great_harbour::{DEAL, OAK, WORN, chance, facing},
+    great_harbour::{DEAL, OAK, WORN, facing},
     great_place::{Forms, Part, Raising, make},
     masonry::{self, AGED, Build, Of, PALE, PLAIN, TRIM},
     scene::WorldScene,
@@ -20,6 +20,7 @@ use crate::{
 
 pub(crate) mod arms;
 pub(crate) mod companies;
+mod hired;
 pub(crate) mod yards;
 
 const SIGHT: f32 = 1500.0;
@@ -774,7 +775,7 @@ pub(crate) struct MercenaryFortPlugin;
 
 impl Plugin for MercenaryFortPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, raise).add_plugins(companies::CompaniesPlugin);
+        app.add_systems(Update, raise).add_plugins((companies::CompaniesPlugin, hired::HiredPlugin));
     }
 }
 
