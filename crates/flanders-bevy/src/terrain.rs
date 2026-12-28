@@ -100,6 +100,12 @@ fn relief_weight(pads: &[[f32; 3]], point: Vec2) -> f32 {
     })
 }
 
+/// The deepest spot of a river among these samples of the land.
+fn riverbed(samples: &[[f32; 2]]) -> Option<[f32; 2]> {
+    let depth = |land: &[f32; 2]| if land[1] > 0.0 { land[1] - land[0] } else { f32::MIN };
+    samples.iter().copied().max_by(|a, b| depth(a).total_cmp(&depth(b))).filter(|land| depth(land) > 0.0)
+}
+
 impl Ground {
     pub(crate) fn level_test_hall(&mut self, height: f32) {
         self.heights.fill(height);
@@ -116,8 +122,22 @@ impl Ground {
     }
 
     fn sample(world: &World, origin: Vec2, corner: Vec2, step: f32) -> Self {
-        let heights = world.terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
-        let natural = world.natural_land_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
+        let mut heights = world.terrain_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
+        let mut natural = world.natural_land_region(corner.x, corner.y, GRID as u32, GRID as u32, step);
+        if step > STEP {
+            // (a river is narrower than two of these steps: where it passes between the points, it goes through the nearest)
+            for (i, (height, land)) in heights.iter_mut().zip(&mut natural).enumerate() {
+                if land[1] == 0.0 || land[1] - land[0] > 1.0 || (*height - land[0]).abs() > 0.01 {
+                    continue;
+                }
+                let at = corner + Vec2::new((i % GRID) as f32, (i / GRID) as f32) * step;
+                let from = at - Vec2::splat(2.0 * STEP);
+                if let Some(wet) = riverbed(&world.natural_land_region(from.x, from.y, 3, 3, 2.0 * STEP)) {
+                    *land = wet;
+                    *height = wet[0];
+                }
+            }
+        }
         let paint = PaintIndex::beyond_map(&world.paints_flat(), origin);
         let scorch = world.scorch_flat();
         let palette = Palette::new();
@@ -807,6 +827,29 @@ mod tests {
         assert_eq!(paint.kind_at(Vec2::new(-30.0, 2.0)), Some(0));
         assert_eq!(paint.kind_at(Vec2::new(-22.0, 0.0)), Some(4));
         assert_eq!(paint.kind_at(Vec2::new(-19.0, 0.0)), None);
+    }
+
+    /// Coarse ground has a point every ten metres, and a river may be narrower than that.
+    #[test]
+    fn a_river_far_away_is_not_a_row_of_puddles() {
+        for seed in [1337, 7, 90210] {
+            let world = World::new(seed, 0, 0);
+            let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+            let began = std::time::Instant::now();
+            let far = Ground::new(&world, origin).distant(&world);
+            let took = began.elapsed();
+            let (mut river, mut wet) = (0, 0);
+            let side = (GRID - 1) * 2;
+            let land = world.natural_land_region(far.corner.x, far.corner.y, side as u32, side as u32, DISTANT_STEP / 2.0);
+            for (i, [height, stage]) in land.into_iter().enumerate().filter(|(_, land)| land[1] - land[0] > 0.6 && land[1] > 0.0) {
+                let grid = Vec2::new((i % side) as f32, (i / side) as f32) / 2.0;
+                river += 1;
+                wet += usize::from(Ground::height_on(&far.heights, grid).is_some_and(|ground| ground < stage));
+                assert!(height.is_finite());
+            }
+            eprintln!("{seed}: {wet} of {river} wet, {took:?}");
+            assert!(river > 1000 && wet * 100 >= river * 98, "{wet} of {river}");
+        }
     }
 
     #[test]

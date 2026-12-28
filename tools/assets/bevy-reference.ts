@@ -272,6 +272,9 @@ export async function exportReference(world: World): Promise<ArrayBuffer> {
   return serializeScenes([scene]);
 }
 
+/** The buildings that have a model here. The game itself makes the prison, and what is still being built. */
+const withModels = () => (JSON.parse(catalog()) as Definition[]).filter(({ id }) => id < SITE);
+
 /** Unpositioned templates can be reused by native saves and new worlds. */
 export async function exportModels(world: World): Promise<ArrayBuffer> {
   const contents = new Map<string, THREE.Scene>();
@@ -306,8 +309,7 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
     if (damaged) setCharred(model, true, variant);
     put(key, model, kind);
   };
-  // (the prison and what is being built have no model here: the game makes them itself)
-  for (const def of (JSON.parse(catalog()) as Definition[]).filter(({ id }) => id < 52)) {
+  for (const def of withModels()) {
     const variants = [0, 1, 3, 15, 26].includes(def.id) ? 4 : 1;
     for (let tier = 0; tier <= def.maxTier; tier++) {
       for (let variant = 0; variant < variants; variant++) {
@@ -465,7 +467,7 @@ async function exportNativeBuildings(world: World, file: File, landmarksOnly = f
     impostors.dispose();
     return serializeScenes([...contents.values()]);
   }
-  const definitions = JSON.parse(catalog()) as Definition[];
+  const definitions = withModels();
   if (kindOnly !== undefined) {
     const definition = definitions.find(({ id }) => id === kindOnly);
     if (!definition) throw new Error(`Unknown building kind ${kindOnly}`);

@@ -294,8 +294,9 @@ impl<'a> Surveyor<'a> {
         let natural = self.owners[0]
             .world
             .natural_land_region(corner.x, corner.y, side, side, STEP);
-        let rivers: Vec<f32> = natural.iter().map(|sample| sample[1]).collect();
-        let natural: Vec<f32> = natural.iter().map(|sample| sample[0]).collect();
+        let land = natural;
+        let rivers: Vec<f32> = land.iter().map(|sample| sample[1]).collect();
+        let natural: Vec<f32> = land.iter().map(|sample| sample[0]).collect();
         let mut heights = natural.clone();
         let mut whose = vec![None; SIDE * SIDE];
         for &index in owners {
@@ -326,10 +327,18 @@ impl<'a> Surveyor<'a> {
             if !open(way) {
                 continue;
             }
+            // (and it goes through the same riverbeds: `Ground::sample`)
+            let coarse = |at: usize| {
+                if land[at][1] == 0.0 || land[at][1] - land[at][0] > 1.0 {
+                    return natural[at];
+                }
+                let round = std::array::from_fn::<_, 9, _>(|k| land[at + 2 * (k / 3 * SIDE + k % 3) - 2 * SIDE - 2]);
+                riverbed(&round).map_or(natural[at], |wet| wet[0])
+            };
             for k in 0..=CELL {
                 let (from, part) = (start + k / 4 * 4 * along, (k % 4) as f32 / 4.0);
-                let next = if part > 0.0 { natural[from + 4 * along] } else { 0.0 };
-                heights[start + k * along] = natural[from] * (1.0 - part) + next * part;
+                let next = if part > 0.0 { coarse(from + 4 * along) } else { 0.0 };
+                heights[start + k * along] = coarse(from) * (1.0 - part) + next * part;
             }
         }
         let normals: Vec<Vec3> = (0..SIDE * SIDE)
