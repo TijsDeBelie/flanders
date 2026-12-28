@@ -101,7 +101,7 @@ impl World {
         let mut p: u32 = if happiness < 20 { 90 } else if happiness > 70 { 105 } else { 100 };
         if self.realm.long_hours { p = p * 115 / 100; }
         if self.realm.muster { p = p * 90 / 100; }
-        if kind == FARM { if self.focus_on(F_FARMING) { p = p * 125 / 100; } if self.realm.has(CH_FARMING) { p = p * 110 / 100; } }
+        if kind == FARM { if self.focus_on(F_FARMING) { p = p * 125 / 100; } if self.freedom(crate::cloth::F_AIR) { p = p * 90 / 100; } if self.realm.has(CH_FARMING) { p = p * 110 / 100; } }
         if d.req == 1 { if self.focus_on(F_MINING) { p = p * 130 / 100; } if self.realm.has(CH_MINING) { p = p * 115 / 100; } }
         if d.cat == 3 && self.focus_on(F_INDUSTRY) { p = p * 120 / 100; }
         let m = self.manor_pace(kind); if m != 0 { p = p * (100 + m) as u32 / 100; }   // (the demesne's week-work and free tenants: manor.rs)
@@ -134,10 +134,10 @@ impl World {
     pub(crate) fn ration_pct(&self) -> i32 { match self.realm.rations { RATIONS_LEAN => 80, RATIONS_GENEROUS => 120, _ => 100 } }
     /// Taxes, in percent of the usual.
     pub(crate) fn tax_pct(&self) -> i32 {
-        (match self.realm.tax { TAX_LOW => 50, TAX_HIGH => 150, _ => 100 }) + if self.focus_on(F_TRADE) { 25 } else { 0 } + if self.realm.has(CH_MARKET) { 10 } else { 0 } + if self.military_tech & tactics::GUILDS != 0 { 10 } else { 0 }
+        (match self.realm.tax { TAX_LOW => 50, TAX_HIGH => 150, _ => 100 }) + if self.focus_on(F_TRADE) { 25 } else { 0 } + if self.realm.has(CH_MARKET) { 10 } else { 0 } + if self.military_tech & tactics::GUILDS != 0 { 10 } else { 0 } - if self.freedom(crate::cloth::F_ALDERMEN) { 10 } else { 0 }   // (judges of their own keep the fines: cloth.rs)
     }
     /// One newcomer in this many ticks while there is room and food: `2 + happiness / 10` a day.
-    pub(crate) fn arrival_one_in(&self, happiness: u32) -> u32 { ((DAY as u32) / (2 + happiness / 10)).max(1) }
+    pub(crate) fn arrival_one_in(&self, happiness: u32) -> u32 { ((DAY as u32) / (2 + happiness / 10) / if self.freedom(crate::cloth::F_AIR) { 2 } else { 1 }).max(1) }
     /// Training speed in percent (the war focus and the military charter).
     pub(crate) fn train_pct(&self) -> u32 { 100 + if self.focus_on(F_WAR) { 50 } else { 0 } + if self.realm.has(CH_MILITARY) { 25 } else { 0 } + if self.military_tech & tactics::DRILL_MANUALS != 0 { 25 } else { 0 } }
     /// The militia called up in a raid, in percent.
@@ -169,7 +169,7 @@ impl World {
         let lairs = list.iter().enumerate().filter(|(i, n)| n.0 == 3 && self.neutral_done.get(*i).copied().unwrap_or(false)).count() as u32;
         let shafts = self.wilds.shafts.iter().filter(|s| s.garrison.iter().sum::<u32>() > 0).count() as u32;
         let hall = self.buildings.first().map_or(0, |b| b.tier as u32);
-        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + SHIRE_RENOWN * self.shires_in_peace() + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts + self.tourney_renown() + self.vassal_renown()
+        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + SHIRE_RENOWN * self.shires_in_peace() + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts + self.tourney_renown() + self.vassal_renown() + self.town_renown()
     }
     pub(crate) fn title_of(renown: u32) -> u8 { TITLES.iter().filter(|&&t| renown >= t).count() as u8 }
 

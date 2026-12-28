@@ -21,9 +21,9 @@ pub struct Ledger {
     loss: Vec<i32>,
     stamp: [u64; WIN],                 // which bucket (tick / BUCKET) each slot holds, + 1 (0 = empty)
     ticks: [u32; WIN],                 // ticks seen in each slot
-    last: Option<[i32; N_RES]>,        // the stock at the end of the previous tick
-    start: [i32; N_RES],
-    noted: [i32; N_RES],
+    #[serde(with = "crate::cloth::first_goods_maybe")] last: Option<[i32; N_RES]>,        // the stock at the end of the previous tick
+    #[serde(with = "crate::cloth::first_goods")] start: [i32; N_RES],
+    #[serde(with = "crate::cloth::first_goods")] noted: [i32; N_RES],
     slot: usize,
 }
 
@@ -41,6 +41,8 @@ impl Ledger {
     pub fn ensure_kinds(&mut self, nk: usize) {
         if self.nk != nk { *self = Self::new(nk); }
     }
+    /// After a restore: the goods that are not in the body of a saved village (`cloth::first_goods`) are what they were.
+    pub fn amend(&mut self, stock: &[i32; N_RES]) { if let Some(last) = &mut self.last { last[crate::cloth::FIRST_GOODS..].copy_from_slice(&stock[crate::cloth::FIRST_GOODS..]); } }
     fn at(&self, slot: usize, cat: usize, r: usize) -> usize { (slot * self.ncat + cat) * N_RES + r }
 
     /// Start of a tick (`tick` is the new tick number): anything the stock changed by since the last tick ended was done by the player's orders.

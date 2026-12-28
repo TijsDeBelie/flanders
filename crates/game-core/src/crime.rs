@@ -191,7 +191,7 @@ impl World {
         let hunger = if self.food() < 10 { 12 } else { 0 } + if r.rations == realm::RATIONS_LEAN { 5 } else { 0 } + if r.tax == realm::TAX_HIGH { 6 } else { 0 };
         let idle = { let s = self.staffing_totals(); (s[7] as i32 * 20 / s[1].max(1) as i32).min(10) };
         let riches = (self.stock[GD as usize] / 150).clamp(0, 10);
-        let court = self.buildings.iter().filter(|b| b.kind == COURTHOUSE && b.hp > 0.0 && b.staff > 0).map(|b| 6 + 2 * b.tier as i32).max().unwrap_or(0);
+        let court = self.buildings.iter().filter(|b| b.kind == COURTHOUSE && b.hp > 0.0 && b.staff > 0).map(|b| 6 + 2 * b.tier as i32).max().unwrap_or(0) + if self.freedom(cloth::F_ALDERMEN) { cloth::ALDERMEN_LAW } else { 0 };
         let towers = self.buildings.iter().filter(|b| b.kind == TOWER && b.hp > 0.0).count() as i32;
         let watch = (self.army.iter().sum::<u32>() as i32 / 6).min(8) + towers.min(6);
         let prison = self.best_prison().map_or(0, |(tier, staffed)| (14 + 6 * tier) * staffed / 100);
@@ -575,7 +575,7 @@ mod tests {
             match told(&mut w)[..] { [(CR_RAIDED, n)] => { won += 1; assert!(n >= 40 && w.crime().level == 25 && w.army[0] == 20); } [(CR_BEATEN, n)] => { lost += 1; assert_eq!((w.army[0], w.crime().level), (20 - n as u32, 55)); } ref other => panic!("{other:?}") }
         }
         assert!(won > 8 && lost > 8, "{won} won, {lost} lost"); assert_eq!((w.pay_refusal(), w.hire_refusal(J_FIRE), w.raid_refusal()), (-5, -5, -4));
-        let again = world_restore(&w.snapshot()).expect("a snapshot"); assert_eq!((again.crime(), again.state_hash()), (w.crime(), w.state_hash())); assert_eq!(w.snapshot()[7], b'T');
+        w.stock[cloth::FIRST_GOODS..].fill(0); let again = world_restore(&w.snapshot()).expect("a snapshot"); assert_eq!((again.crime(), again.state_hash()), (w.crime(), w.state_hash())); assert_eq!(w.snapshot()[7], b'T');
     }
 
     #[test]

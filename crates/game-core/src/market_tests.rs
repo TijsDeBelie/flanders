@@ -15,7 +15,7 @@ fn without_a_market_nothing_is_for_sale() {
 
 #[test]
 fn emergency_tools_are_limited_expensive_persistent_and_slow_to_restock() {
-    let mut w = village(); let a = with_market(&mut w, 0, 14);
+    let mut w = village(); w.stock[cloth::FIRST_GOODS..].fill(0); let a = with_market(&mut w, 0, 14);
     let mut old_bytes = w.snapshot();
     old_bytes[..8].copy_from_slice(ESTATE_SNAP_MAGIC);
     old_bytes.truncate(old_bytes.len() - 16);

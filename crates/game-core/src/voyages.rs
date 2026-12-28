@@ -35,16 +35,16 @@ pub const HULLS: [Hull; N_HULLS] = [
 /// A port over sea: how many days there and back take, the danger of storms and pirates in percent, the rank it takes to trade there, and what it wants and sells with the usual price in percent
 /// of what the goods are worth.
 #[derive(Clone, Copy, Debug)]
-pub struct Port { pub days: u64, pub storm: i32, pub pirates: i32, pub rank: usize, pub wants: [(u8, i32); 3], pub sells: [(u8, i32); 2] }
+pub struct Port { pub days: u64, pub storm: i32, pub pirates: i32, pub rank: usize, pub wants: &'static [(u8, i32)], pub sells: &'static [(u8, i32)] }
 pub const N_PORTS: usize = 6;
 /// Caen, London, Bergen, Lübeck, Lisbon, Venice.
 pub const PORTS: [Port; N_PORTS] = [
-    Port { days: 1, storm: 4, pirates: 2, rank: 0, wants: [(PL, 145), (CL, 165), (CH, 145)], sells: [(ST, 80), (GR, 85)] },
-    Port { days: 1, storm: 5, pirates: 5, rank: 0, wants: [(BR, 145), (SF, 155), (BD, 160)], sells: [(IO, 85), (CH, 80)] },
-    Port { days: 2, storm: 12, pirates: 3, rank: 1, wants: [(GR, 200), (BD, 185), (TL, 150)], sells: [(SF, 70), (W, 75)] },
-    Port { days: 2, storm: 7, pirates: 10, rank: 1, wants: [(SF, 175), (BR, 165), (ST, 175)], sells: [(PL, 70), (IR, 85)] },
-    Port { days: 3, storm: 9, pirates: 9, rank: 2, wants: [(TL, 180), (SM, 190), (BR, 195)], sells: [(GO, 75), (TL, 85)] },
-    Port { days: 4, storm: 10, pirates: 14, rank: 3, wants: [(IR, 205), (PL, 230), (BD, 225)], sells: [(TL, 75), (BR, 70)] },
+    Port { days: 1, storm: 4, pirates: 2, rank: 0, wants: &[(PL, 145), (CL, 165), (CH, 145)], sells: &[(ST, 80), (GR, 85)] },
+    Port { days: 1, storm: 5, pirates: 5, rank: 0, wants: &[(BR, 145), (SF, 155), (BD, 160)], sells: &[(IO, 85), (CH, 80), (WL, 100)] },
+    Port { days: 2, storm: 12, pirates: 3, rank: 1, wants: &[(GR, 200), (BD, 185), (TL, 150), (LK, 150)], sells: &[(SF, 70), (W, 75)] },
+    Port { days: 2, storm: 7, pirates: 10, rank: 1, wants: &[(SF, 175), (BR, 165), (ST, 175), (LK, 150)], sells: &[(PL, 70), (IR, 85)] },
+    Port { days: 3, storm: 9, pirates: 9, rank: 2, wants: &[(TL, 180), (SM, 190), (BR, 195), (LK, 175)], sells: &[(GO, 75), (TL, 85)] },
+    Port { days: 4, storm: 10, pirates: 14, rank: 3, wants: &[(IR, 205), (PL, 230), (BD, 225), (LK, 195)], sells: &[(TL, 75), (BR, 70)] },
 ];
 /// Not a port: the herring grounds (a buss) and the pirates' coast (a galley).
 pub const FISHING: u8 = 100;
@@ -180,7 +180,8 @@ impl World {
         let pct = if wants { p.wants.iter().find(|g| g.0 == res)?.1 } else { p.sells.iter().find(|g| g.0 == res)?.1 };
         let wave = world_roll(self.seed, self.tick / DAY / PRICES_HOLD, port as i32 * 64 + res as i32 * 2 + wants as i32) as i32 % (2 * WOBBLE + 1) - WOBBLE;
         let bonus = RANKS[self.sea.rank()].bonus;
-        Some(worth_x100(res) * (pct * (100 + wave) / 100) / 100 * (100 + if wants { bonus } else { -bonus }) / 100)
+        let staple = if self.freedom(cloth::F_STAPLE) { 10 } else { 0 };   // (merchants who must stop here first pay less: cloth.rs)
+        Some(worth_x100(res) * (pct * (100 + wave) / 100) / 100 * (100 + if wants { bonus - staple } else { -bonus }) / 100)
     }
     pub fn ship_refusal(&self, kind: u8) -> i32 {
         let Some(h) = HULLS.get(kind as usize) else { return -1 };
@@ -332,7 +333,7 @@ impl World {
         let from = no * VISIT_EVERY + roll(0) % (VISIT_EVERY - VISIT_DAYS + 1);
         if !(from..from + VISIT_DAYS).contains(&day) { return None; }
         let port = (roll(1) % N_PORTS as u64) as u8; let p = PORTS[port as usize];
-        let (sells, buys) = (p.sells[roll(2) as usize % 2].0, p.wants[roll(3) as usize % 3].0);
+        let (sells, buys) = (p.sells[roll(2) as usize % p.sells.len()].0, p.wants[roll(3) as usize % p.wants.len()].0);
         // (as much gold's worth of everything: more of what is cheap; and a bigger village gets more)
         let much = |r: u8, k: i32| (160 + (roll(k) % 80) as i32) * 100 / worth_x100(r) * (self.population as i32 + 40).min(200) / 100 / 10 * 10;
         let kind = [S_COG, S_COG, S_BUSS, S_COG, S_CARAVEL, S_GALLEY][port as usize];
@@ -504,7 +505,7 @@ mod tests {
             for kind in 0..N_HULLS as u8 { if HULLS[kind as usize].rank > w.sea().rank() { continue; }
                 w.sea.ships = vec![Ship { kind, name: 0, hull: 100, voyage: None }];
                 for port in 0..N_PORTS as u8 { if PORTS[port as usize].rank > w.sea().rank() { continue; }
-                    for (out, _) in PORTS[port as usize].wants { for day in 0..30 {
+                    for &(out, _) in PORTS[port as usize].wants { for day in 0..30 {
                         w.tick = day * DAY; let q = w.quote(0, Plan { port, out, back: GD, quarters: 4, insured: false }).unwrap();
                         let home = q.out * PRICE[out as usize]; let gain = (q.coins * (100 - q.storm * 2 / 5 - q.pirates * 4 / 5) / 100 - home) * DAY as i32 / q.ticks as i32;
                         assert!(gain > 0 && gain < HULLS[kind as usize].cost[0].1 * 3 / 2, "{kind} to {port} with {out}: {gain} a day, {q:?}");
