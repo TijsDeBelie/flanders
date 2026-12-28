@@ -31,6 +31,7 @@ fn quality(seed: u64, sites: &[(f32, f32)], deposits: &[terrain::Deposit], x: f3
     if terrain::neutrals(seed).iter().any(|n| near(n.1, n.2, 100.0)) || terrain::mineshafts(seed).iter().any(|n| near(n.1, n.2, 90.0)) { return None; }
     if terrain::tunnels(seed).iter().any(|t| near(t[0], t[1], 60.0) || near(t[2], t[3], 60.0)) { return None; }
     if crate::fair::fairgrounds(seed).iter().any(|f| near(f.0, f.1, 130.0)) { return None; }   // (a fair needs its field)
+    { let fort = crate::mercenary_fort(seed); if near(fort.at.0, fort.at.1, 190.0) || near(fort.foot.0, fort.foot.1, 150.0) { return None; } }
     let has = |kind: u8| deposits.iter().any(|d| d.kind == kind && near(d.x, d.y, 95.0));
     if !has(0) || !has(1) || deposits.iter().any(|d| near(d.x, d.y, 12.0)) { return None; }
     let height = |px: f32, py: f32| terrain::base_height_s(seed, sites, px, py);

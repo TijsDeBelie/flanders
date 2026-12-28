@@ -149,7 +149,9 @@ impl World {
     pub(crate) fn wages(&self) -> (u32, u32, i32) {
         let home: u32 = self.army.iter().sum::<u32>();
         let field: u32 = self.dets.iter().filter(|d| d.ally == 0).map(|d| d.units.iter().sum::<u32>()).sum::<u32>() + self.garrisoned() + self.crown.serving().iter().sum::<u32>();   // (the Crown's service is at our cost)
-        let mut pay = home.saturating_sub(self.fief_knight_allowance()) * WAGE_HOME + field * WAGE_FIELD + self.overdue_guest_wages();
+        // (the captains pay their men themselves: mercenaries.rs)
+        let hired = self.hired_men().iter().sum::<u32>(); let hired_out = hired.saturating_sub(home).min(field);
+        let mut pay = home.saturating_sub(self.fief_knight_allowance() + hired) * WAGE_HOME + (field - hired_out) * WAGE_FIELD + self.overdue_guest_wages();
         if self.realm.has(CH_MILITARY) { pay = pay * 3 / 4; }
         (home, field, pay as i32)
     }
@@ -169,7 +171,7 @@ impl World {
         let lairs = list.iter().enumerate().filter(|(i, n)| n.0 == 3 && self.neutral_done.get(*i).copied().unwrap_or(false)).count() as u32;
         let shafts = self.wilds.shafts.iter().filter(|s| s.garrison.iter().sum::<u32>() > 0).count() as u32;
         let hall = self.buildings.first().map_or(0, |b| b.tier as u32);
-        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + SHIRE_RENOWN * self.shires_in_peace() + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts + self.tourney_renown() + self.vassal_renown() + self.town_renown() + self.fair_renown()
+        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + SHIRE_RENOWN * self.shires_in_peace() + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts + self.tourney_renown() + self.vassal_renown() + self.town_renown() + self.fair_renown() + self.captains_renown()
     }
     pub(crate) fn title_of(renown: u32) -> u8 { TITLES.iter().filter(|&&t| renown >= t).count() as u8 }
 

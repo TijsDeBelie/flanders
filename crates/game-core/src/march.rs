@@ -1083,7 +1083,7 @@ impl World {
     pub(crate) fn march_speed(&self, units: &[u32; NK]) -> f32 {
         let horse = self.cavalry_speed_percent() as f32 / 100.0;
         let mut m = f32::MAX; for k in 0..NK { if units[k] > 0 { m = m.min(if k == 3 { UNITS[k].speed * horse } else { UNITS[k].speed }); } }
-        if m == f32::MAX { 3.0 } else { m * 1.65 }
+        if m == f32::MAX { 3.0 } else { m * 1.65 * self.captains_march() }
     }
 
     fn army_walk_speed(&self, base: f32, x: f32, y: f32, forest: f32, road: Option<u8>) -> f32 {
