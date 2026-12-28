@@ -63,6 +63,7 @@ mod gpu_effects;
 mod graphics;
 mod grass;
 mod great_harbour;
+mod thieves_den;
 mod hall_label;
 mod idle;
 mod ground_material;
@@ -129,6 +130,7 @@ mod royal_siege;
 mod ruins;
 mod contact;
 mod gpu_profile;
+mod prison;
 mod props;
 mod scatter;
 mod scenery;
@@ -1098,7 +1100,7 @@ fn run() -> Result<(), String> {
     // The game itself: with a title screen all of it waits for a village.
     app.add_plugins(simclock::SimClockPlugin)
         .add_plugins((render_scale::RenderScalePlugin, refused_picture::RefusedPicturePlugin))
-        .add_plugins((landmarks::LandmarkPlugin, cathedral::CathedralPlugin, great_harbour::GreatHarbourPlugin))
+        .add_plugins((landmarks::LandmarkPlugin, cathedral::CathedralPlugin, great_harbour::GreatHarbourPlugin, thieves_den::ThievesDenPlugin, masonry::MasonryPlugin))
         .add_plugins((
             ultra_render::UltraRenderPlugin,
             picture_format::PictureFormatPlugin,

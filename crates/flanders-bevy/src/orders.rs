@@ -181,6 +181,12 @@ enum Order {
         idx: i32,
         x: i32,
     },
+    /// Thieves (game-core's `crime_act`): `idx` is the prisoner or the job, `x` the verdict or the village.
+    Crime {
+        kind: u8,
+        idx: i32,
+        x: i32,
+    },
     Realm {
         kind: Option<u8>,
         idx: Option<i32>,
@@ -563,6 +569,9 @@ impl Order {
             }
             Self::Sea { kind, idx, x } => {
                 world.sea_act(kind, idx, x);
+            }
+            Self::Crime { kind, idx, x } => {
+                world.crime_act(kind, idx, x);
             }
             Self::Fief { kind, idx } => {
                 world.fief_act(kind, idx);
@@ -949,7 +958,7 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
     };
     let valid = match &order.order {
         Order::Place { kind, x, y, rot, h } => {
-            *kind < 52
+            (*kind < game_core::SITE || *kind == game_core::PRISON)
                 && x.unsigned_abs() <= 3000
                 && y.unsigned_abs() <= 3000
                 && *rot < 8

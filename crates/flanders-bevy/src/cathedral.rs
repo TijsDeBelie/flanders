@@ -19,7 +19,6 @@ use crate::{
     building_surfaces,
     building_textures::{Kind, mipmapped_at},
     masonry::{self, AGED, Build, Of, PALE, PLAIN, SOLIDS, TRIM, on_wall},
-    pbr_textures::PhotoSets,
     scene::WorldScene,
     session::Session,
 };
@@ -554,7 +553,7 @@ fn raise(
     session: Option<NonSend<Session>>,
     scene: Option<Res<WorldScene>>,
     there: Query<(), With<Cathedral>>,
-    (sets, gltf_materials, motion): (Res<PhotoSets>, Res<Assets<bevy::gltf::GltfMaterial>>, Res<SceneMotion>),
+    paint: masonry::Paint,
     (mut meshes, mut materials, mut plain, mut images): (
         ResMut<Assets<Mesh>>,
         ResMut<Assets<building_surfaces::BuildingMaterial>>,
@@ -571,7 +570,7 @@ fn raise(
     let (Some(session), Some(scene)) = (session, scene) else { return };
     let Some(city) = session.holy_city() else { return };
     *since += time.delta_secs();
-    if sets.source("limestone").is_none() && *since < 20.0 {
+    if paint.is_awaited(*since) {
         return; // (without the textures it is plain stone)
     }
     let task = job.get_or_insert_with(|| {
@@ -594,7 +593,7 @@ fn raise(
     let at = Vec2::new(city.origin_x() as f32, city.origin_y() as f32);
     let middle = Vec3::new(at.x - origin.x, city.height_at(at.x, at.y), at.y - origin.y);
     commands.insert_resource(CathedralWalk::new(middle, &cuts));
-    let solid = masonry::materials(&sets, &gltf_materials, &mut materials, origin, &motion);
+    let solid = paint.materials(&mut materials, origin);
     let panes = [false, true].map(|rose| {
         let picture = images.add(glass(rose));
         plain.add(StandardMaterial {
@@ -614,7 +613,7 @@ fn raise(
             let Some(mesh) = mesh else { continue };
             let part = (Mesh3d(meshes.add(mesh)), ChildOf(root));
             match index.checked_sub(SOLIDS) {
-                None => commands.spawn((part, MeshMaterial3d(solid[index].clone()))),
+                None => commands.spawn((part, solid[index].clone())),
                 Some(pane) => commands.spawn((part, MeshMaterial3d(panes[pane].clone()), bevy::light::NotShadowCaster)),
             };
         }

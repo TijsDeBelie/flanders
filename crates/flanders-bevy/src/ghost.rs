@@ -153,6 +153,10 @@ struct GhostMaterials {
 #[derive(Component, PartialEq)]
 struct GhostModel(u8, bool);
 
+/// A plain box in the place of a model that was not read yet.
+#[derive(Component)]
+struct StandIn;
+
 #[derive(Component)]
 struct GhostRings;
 
@@ -657,7 +661,7 @@ fn update_ghost(
     ghost_materials: Res<GhostMaterials>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut models: Query<(Entity, &GhostModel, &mut Transform)>,
+    mut models: Query<(Entity, &GhostModel, &mut Transform, Has<StandIn>)>,
     (rings, shape): (
         Single<(&Mesh3d, &mut Visibility), (With<GhostRings>, Without<GhostModel>)>,
         Single<(&Mesh3d, &mut Visibility), (With<StrokeShape>, Without<GhostRings>)>,
@@ -971,8 +975,9 @@ fn update_ghost(
                     .filter(|_| (ok || code == -6) && target.replaces.is_none()),
             );
             let mut current = false;
-            for (entity, model, mut model_transform) in &mut models {
-                if *model == GhostModel(kind, in_wall) {
+            let library = library.as_deref().and_then(|library| gltfs.get(&library.0));
+            for (entity, model, mut model_transform, stands_in) in &mut models {
+                if *model == GhostModel(kind, in_wall) && !(stands_in && library.is_some()) {
                     *model_transform = transform;
                     commands.entity(entity).insert((site, levels));
                     current = true;
@@ -985,7 +990,7 @@ fn update_ghost(
                     &mut commands,
                     GhostModel(kind, in_wall),
                     (transform, site, levels),
-                    library.as_deref().and_then(|library| gltfs.get(&library.0)),
+                    library,
                     &ghost_materials,
                     &mut meshes,
                 );
@@ -1046,7 +1051,7 @@ fn update_ghost(
 
 fn hide(
     commands: &mut Commands,
-    models: &Query<(Entity, &GhostModel, &mut Transform)>,
+    models: &Query<(Entity, &GhostModel, &mut Transform, Has<StandIn>)>,
     rings: &mut Visibility,
     note: &mut Visibility,
 ) {
@@ -1096,6 +1101,9 @@ fn spawn_model(
         }
         None => {
             let width = footprint_of(kind, 0) * 1.45;
+            if models.is_none() {
+                ghost.insert(StandIn);
+            }
             ghost.with_child((
                 Mesh3d(meshes.add(Cuboid::new(width, 2.4, width))),
                 MeshMaterial3d(materials.model.clone()),

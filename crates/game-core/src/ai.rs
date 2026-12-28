@@ -344,6 +344,7 @@ impl Ai {
         want(pop >= 16 && n(MARKET) < 1 && w.stock[PL as usize] >= 20, MARKET);
         want(pop >= 28 && n(CHAPEL) < 1, CHAPEL);
         want(barracks_ok && pop >= 30 && day >= 8 && n(LIBRARY) < 1, LIBRARY);   // the armoury's studies are made there
+        want(barracks_ok && pop >= 35 && w.crime().level >= 12 && n(PRISON) < 1, PRISON);   // (crime.rs)
         want(pop >= 40 && day >= 12 && n(BLACKSMITH_KIND) < 1, BLACKSMITH_KIND);
         want(pop >= 45 && day >= 15 && n(IRON_MINE_K) < 1, IRON_MINE_K);
         want(pop >= 45 && day >= 15 && n(CHARCOAL_KIND) < 1, CHARCOAL_KIND);
@@ -526,6 +527,7 @@ impl Ai {
                 HOUSE => step(day >= 6 && pop >= 20) + step(day >= 18 && pop >= 50),
                 FARM => step(day >= 8) + step(day >= 24),
                 BARRACKS => step(day >= 7) + step(day >= 16) + step(day >= 30),
+                PRISON => step(day >= 22 && w.crime().level >= 25),
                 LIBRARY => step(day >= 14) + step(day >= 24) + step(day >= 36),
                 TOWER => step(day >= 12) + step(day >= 26),
                 WALL => step(day >= 30),
@@ -837,6 +839,7 @@ impl Ai {
         self.answer_crown(w);
         answer_happening(w);
         self.serve_church(w);
+        self.keep_the_peace(w);
         self.trade_at_sea(w);
         // the manor (manor.rs): a computer lord grants commutation after a plague and meets a revolt's demands (it never raises dues above custom)
         match w.choice_flat().first().map(|&k| k as u8) { Some(CH_COMMUTATION) | Some(CH_REVOLT) => { w.choose(0); } _ => {} }
@@ -913,6 +916,29 @@ impl Ai {
         for (power, wanted) in [(P_HEALING, w.sick * 8 > w.population), (P_ZEAL, threatened), (P_WARD, w.struck_by() != 0 && w.faith().faith > 160), (P_HARVEST, food_stock(w) < w.population as i64 * 3 || w.faith().faith > 300)] {
             if wanted && w.power_refusal(power) == 0 { w.faith_act(5, power as i32, 0); }
         }
+    }
+
+    /// Thieves (crime.rs): the lord judges who is in his prison after his own temper, pays the guild when he is a peaceful one with a full chest, and raids its den when he is not.
+    pub(crate) fn keep_the_peace(&mut self, w: &mut World) {
+        use crate::crime::{D_ACCUSED, D_ARSON, D_POISON, V_FINE, V_FREE, V_HANG, V_PILLORY, V_WORK};
+        if !w.crime().begun { return; }
+        let court = count(w, COURTHOUSE) > 0;
+        let waiting: Vec<(u32, u8)> = w.crime().prisoners.iter().filter(|p| !p.works).map(|p| (p.no, p.deed)).collect();
+        for (no, deed) in waiting {
+            let verdict = match (deed, self.aggr) { (D_ACCUSED, _) => V_FREE, (D_ARSON | D_POISON, 1..) if court => V_HANG, (D_ARSON | D_POISON, _) | (_, 1) => V_WORK, (_, 0) => V_FINE, _ => V_PILLORY };
+            w.crime_act(1, no as i32, verdict as i32);
+        }
+        let (level, gold) = (w.crime().level, w.stock[GD as usize]);
+        if self.aggr == 0 && level >= 25 && gold >= w.guild_price() * 3 + 60 && w.pay_refusal() == 0 { w.crime_act(2, 0, 0); }
+        if self.aggr == 2 && level >= 30 && w.army.iter().sum::<u32>() >= 45 && w.raid_refusal() == 0 && w.tick % DAY < PLAN_EVERY && self.rng.range(6) == 0 { w.crime_act(4, 0, 0); }
+    }
+
+    /// The job that this lord hires the guild for against a village he is at war with or cannot stand (`feels`: what he thinks of it).
+    pub fn wants_thieves(&mut self, w: &World, feels: i32, at_war: bool) -> Option<u8> {
+        if w.tick < 14 * DAY || w.tick % DAY != DAY / 2 || !(at_war || feels <= [-60, -40, -25][self.aggr.min(2) as usize]) { return None; }
+        let jobs: &[u8] = if at_war && self.aggr > 0 { &[crate::crime::J_FIRE, crate::crime::J_POISON, crate::crime::J_STEAL] } else { &[crate::crime::J_STEAL] };
+        let job = jobs.iter().copied().find(|&j| w.hire_refusal(j) == 0 && w.stock[GD as usize] >= crate::crime::JOBS[j as usize].price * 2)?;
+        (self.rng.range([12, 7, 4][self.aggr.min(2) as usize]) == 0).then_some(job)
     }
 
     /// Trade over sea (voyages.rs): with a full store the lord has a cog built or two, sends out what he has too much of, brings home what he is short of, and keeps his ships sound.

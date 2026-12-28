@@ -306,7 +306,8 @@ export async function exportModels(world: World): Promise<ArrayBuffer> {
     if (damaged) setCharred(model, true, variant);
     put(key, model, kind);
   };
-  for (const def of JSON.parse(catalog()) as Definition[]) {
+  // (the prison and what is being built have no model here: the game makes them itself)
+  for (const def of (JSON.parse(catalog()) as Definition[]).filter(({ id }) => id < 52)) {
     const variants = [0, 1, 3, 15, 26].includes(def.id) ? 4 : 1;
     for (let tier = 0; tier <= def.maxTier; tier++) {
       for (let variant = 0; variant < variants; variant++) {

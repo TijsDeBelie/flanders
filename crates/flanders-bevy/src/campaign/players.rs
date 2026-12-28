@@ -220,6 +220,7 @@ impl Campaign {
             royal: crate::royal_siege::RoyalSiege::new(seed, player, my_tag),
             holy: World::holy_city(seed),
             harbour: World::harbour_city(seed),
+            den: World::thieves_den(seed),
             seed,
             world_name: world_name.into(),
             room: Some(Room { life: random(), ..Default::default() }),
@@ -603,6 +604,8 @@ impl Campaign {
             Deed::Beaten { shires, at } => self.inherits(player, index, &shires, at, say),
             Deed::Wrath { power } => self.wrath_came(player, index, power),
             Deed::Struck { power, how } => self.wrath_went(index, power, how, say),
+            Deed::Thief { job } => self.thief_came(player, index, job),
+            Deed::Robbed { job, how, res, amount } => self.thief_went(player, index, job, game_core::crime::Loot { how, res, amount }, say),
             Deed::Kept { n: 0 } => say(format!("Your runaway villeins are no longer in {name}."), Tone::Info),
             Deed::Kept { .. } => say(
                 format!("{name} keeps your runaway villeins and sends your bailiff home empty-handed."),

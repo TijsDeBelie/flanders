@@ -376,6 +376,8 @@ mod tests {
                 // (only the war is of interest: nobody goes hungry, and the people there stay as they are)
                 session.world.cheat(3, 0, 0);
                 session.step();
+                // (nor do others come to live here: they would take turns with this lord)
+                session.campaign.as_mut().unwrap().rivals.truncate(1);
             }
             panic!("never: {what}\n{:?}", session.notes);
         };

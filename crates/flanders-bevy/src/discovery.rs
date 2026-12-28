@@ -99,7 +99,7 @@ const fn step(
 }
 
 /// In the order in which they are shown.
-pub(crate) const STEPS: [Step; 51] = [
+pub(crate) const STEPS: [Step; 52] = [
     // homes and people
     step(HOUSE, 0, 0, &[], &[], 1),
     step(30, 0, 1, &[Built(HOUSE, 1), Built(WOODCUTTER, 1)], &[Need::Sorrow], 2), // garden
@@ -148,6 +148,7 @@ pub(crate) const STEPS: [Step; 51] = [
     step(50, 4, 3, &[Built(WELL, 1), People(24)], &[Need::Fire], 7), // fire station
     step(MOAT, 4, 3, &[Built(GATE, 1)], &[], 7),
     step(23, 4, 3, &[Built(MOAT, 1)], &[], 7), // drawbridge
+    step(53, 4, 3, &[Built(BARRACKS, 1), People(20)], &[], 7), // prison
     step(26, 4, 4, &[Built(GATE, 1), Hall(1)], &[], 9), // keep
     // trade and learning
     step(MARKET, 5, 2, &[Built(FARM, 2), People(16)], &[], 4),
@@ -583,7 +584,7 @@ mod tests {
     #[test]
     fn every_building_has_one_step() {
         let kinds: BTreeSet<u8> = STEPS.iter().map(|step| step.kind).collect();
-        let all: BTreeSet<u8> = (0..BUILDINGS.len() as u8).filter(|&kind| kind != HALL).collect();
+        let all: BTreeSet<u8> = (0..BUILDINGS.len() as u8).filter(|&kind| kind != HALL && kind != game_core::SITE).collect();
         assert_eq!(kinds, all);
         assert_eq!(STEPS.len(), all.len());
     }

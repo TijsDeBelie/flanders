@@ -224,6 +224,32 @@
         "Buy it (60 coins; a big step nearer to heaven)",
         "Throw him out (the bishop gets a share, and will hear of it)"
       ]
+    },
+    {
+      "title": "A man in a grey cloak",
+      "story": "He waits until everybody is gone. For {n} coins, he says, the guild of thieves will forget the way to your village.",
+      "options": [
+        "Pay him ({n} coins; no thieves for 6 days, a step nearer to hell)",
+        "Lock him up (the guild will not like it)",
+        "Send him away (more thieves will come)"
+      ]
+    },
+    {
+      "title": "A cart after dark",
+      "story": "A man has {n} {good} for sale, for far too little. It fell off a wagon, he says.",
+      "options": [
+        "Buy it (45 coins; thieves will like it here)",
+        "Send him on his way (crime falls a little)"
+      ]
+    },
+    {
+      "title": "A crowd at the hall",
+      "story": "Bread has gone missing, and the crowd drags somebody before you. Everybody is sure, but nobody saw it happen.",
+      "options": [
+        "Lock the prisoner up and find out more (needs a prison)",
+        "Hang the prisoner now (the crowd is pleased, but was it the thief?)",
+        "Let the prisoner go (the crowd grumbles, heaven does not)"
+      ]
     }
   ],
   "foci": [

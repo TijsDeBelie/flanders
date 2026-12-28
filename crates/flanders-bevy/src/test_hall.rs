@@ -8,7 +8,7 @@ use crate::{
     ui_fonts::UiFonts,
 };
 
-const OMIT: &[u8] = &[24, 32, 33, 34, 37, 38];
+const OMIT: &[u8] = &[24, 32, 33, 34, 37, 38, game_core::SITE];
 const COLUMNS: usize = 7;
 pub(crate) const FLOOR: f32 = 5.0;
 

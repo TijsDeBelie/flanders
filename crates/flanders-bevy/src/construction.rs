@@ -36,6 +36,8 @@ mod page;
 mod crown_market;
 #[path = "church_page.rs"]
 mod church_page;
+#[path = "den_page.rs"]
+mod den_page;
 #[path = "harbour_page.rs"]
 mod harbour_page;
 #[path = "crown_page.rs"]
@@ -618,6 +620,8 @@ impl StartPanel {
             "holy-city",
             "harbour",
             "harbour-page",
+            "den",
+            "thieves",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -743,6 +747,12 @@ fn open_start_panel(
         menu.show(Pane::Realm, &mut session);
         return;
     }
+    if panel == 76 {
+        session.show_crime();
+        menu.guide.choose(realm_guide::THIEVES_CHAPTER);
+        menu.show(Pane::Realm, &mut session);
+        return;
+    }
     if panel == 69 {
         session.show_wrath();
         return;
@@ -830,6 +840,12 @@ fn open_start_panel(
             let local = stone - scene.ground().origin();
             let y = scene.ground().height_afar(local).unwrap_or(scene.centre_height());
             camera.into_inner().recenter(Vec3::new(local.x, y, local.y));
+        }
+        return;
+    }
+    if panel == 75 {
+        if let (Some(den), Some(camera)) = (session.thieves_den(), camera) {
+            crate::map_layers::visit_den(den, &scene, &mut camera.into_inner());
         }
         return;
     }
@@ -1291,7 +1307,7 @@ enum Action {
     /// Send a bailiff to this neighbour for the runaway villeins there.
     Bailiff(usize),
     BishopOrder(u8),
-    /// An order to do with the Church, and the neighbour (a tag) whom wrath is aimed at.
+    /// An order to do with the Church, and the neighbour (a tag) whom wrath is aimed at, or a thief is sent to.
     Church(crate::session::faith::ChurchOrder),
     AimWrath(i32),
     /// The Church's page of the Realm.
@@ -1300,6 +1316,9 @@ enum Action {
     Harbour(crate::session::voyages::HarbourOrder),
     Chart(harbour_page::Pick),
     HarbourPage,
+    /// An order to do with thieves, and their page.
+    Thieves(crate::session::crime::ThiefOrder),
+    ThievesPage,
     FiefOrder(u8, u32),
     /// A cart to the king: `amount` of `good`, for `want` (gold, a good or the licence).
     CrownCart {
@@ -1324,6 +1343,7 @@ enum Action {
     VisitCity,
     VisitHolyCity,
     VisitHarbour,
+    VisitDen,
     /// Walks about on the own ship with this number of a name.
     Board(u16),
     Pane(Pane),
@@ -1487,6 +1507,7 @@ fn tip_of(action: &Action) -> Option<&'static str> {
         Action::VisitCity => "Fly to the royal city",
         Action::VisitHolyCity => "Fly to the Holy City, on its isle in the west",
         Action::VisitHarbour => "Fly to the Great Harbour, on the west coast",
+        Action::VisitDen => "Fly to the den of the thieves, in the woods at the edge of the land",
         Action::Board(_) => "Walk about on her deck",
         Action::NextBehind(_) => "Look at the next building that makes or uses it",
         Action::HideLedger => "Hide the panel (H)",
@@ -1530,6 +1551,21 @@ fn tip_of(action: &Action) -> Option<&'static str> {
         Action::HarbourPage => "Buy ships, and send goods to London, Venice and other ports",
         Action::Harbour(crate::session::voyages::HarbourOrder::Repair(_)) => "A ship with a weak hull may sink in a storm",
         Action::Harbour(crate::session::voyages::HarbourOrder::Sell(_)) => "She is gone for good",
+        Action::ThievesPage => "Crime, who sits in your prison, and the guild of thieves",
+        Action::Thieves(order) => {
+            use crate::session::crime::ThiefOrder;
+            use game_core::crime::{V_FINE, V_FREE, V_PILLORY, V_WORK};
+            match order {
+                ThiefOrder::Judge(_, V_FREE) => "A step nearer to heaven, but crime rises a little",
+                ThiefOrder::Judge(_, V_FINE) => "30 gold for you; crime hardly notices",
+                ThiefOrder::Judge(_, V_PILLORY) => "Crime falls a little, and people have something to laugh at",
+                ThiefOrder::Judge(_, V_WORK) => "Brings wood or stone every day for 6 days, as long as there are guards",
+                ThiefOrder::Judge(..) => "Crime falls most, but it brings you nearer to hell. Without a courthouse people call it murder",
+                ThiefOrder::Pay => "The guild's own thieves stay away. It brings you a little nearer to hell",
+                ThiefOrder::Hire(..) => "A thief who is caught tells who paid for it. It brings you nearer to hell",
+                ThiefOrder::Raid => "If it goes well you bring gold home and crime falls. If not, a few soldiers stay behind. The guild does no business with you for 10 days",
+            }
+        }
         Action::Chart(harbour_page::Pick::Quarters(_)) => "How much she takes along, if you have it",
         Action::Decree(realm_guide::Decree::Manumission) => {
             "Free tenants are 10% more productive and pay rent instead of service"
@@ -1663,6 +1699,11 @@ fn flag_button(
 const BUILDING_ICONS: usize = 52;
 const HUD_ICONS: usize = BUILDING_ICONS + RESOURCES.len();
 
+/// The place of a building's picture in the sheet. (The prison came after the goods had theirs: it has the last one.)
+pub(crate) fn building_icon(kind: u8) -> usize {
+    if kind == game_core::PRISON { 95 } else { usize::from(kind) }
+}
+
 pub(crate) fn icon_node(icons: &Handle<Image>, index: usize, size: f32) -> (ImageNode, Node) {
     let at = Vec2::new((index % 12) as f32, (index / 12) as f32) * 32.0;
     (
@@ -1747,7 +1788,7 @@ fn building_card(
                 };
                 match picture {
                     Some(picture) => badge.spawn((picture, whole)),
-                    None => badge.spawn(icon_node(icons, definition.id as usize, 26.0)),
+                    None => badge.spawn(icon_node(icons, building_icon(definition.id as u8), 26.0)),
                 };
             });
             row.spawn((Node {
@@ -2317,7 +2358,7 @@ fn layout(
 
 /// Everything can be built from the menu but the town hall (ui.ts `BUILDABLE`).
 fn available(id: u8) -> bool {
-    id != 15
+    id != 15 && id != game_core::SITE
 }
 
 fn input(
@@ -2804,6 +2845,11 @@ fn input(
             Some(Action::AimWrath(tag)) => menu.guide.aim(*tag),
             Some(Action::Harbour(order)) => menu.guide.harbour(session, *order),
             Some(Action::Chart(pick)) => menu.guide.chart(session, *pick),
+            Some(Action::Thieves(order)) => menu.guide.thieves(session, *order),
+            Some(Action::ThievesPage) => {
+                menu.guide.choose(realm_guide::THIEVES_CHAPTER);
+                menu.show(Pane::Realm, session);
+            }
             Some(Action::HarbourPage) => {
                 menu.guide.choose(realm_guide::HARBOUR_CHAPTER);
                 menu.show(Pane::Realm, session);
@@ -2849,6 +2895,11 @@ fn input(
                 };
                 if let (Some(city), Some(camera)) = (city, camera.as_mut()) {
                     crate::map_layers::visit_city(city, &scene, camera);
+                }
+            }
+            Some(Action::VisitDen) => {
+                if let (Some(den), Some(camera)) = (session.thieves_den(), camera.as_mut()) {
+                    crate::map_layers::visit_den(den, &scene, camera);
                 }
             }
             Some(Action::Board(name)) => start_walking.aboard = Some(crate::close_camera::Boarding::Own(u32::from(*name))),

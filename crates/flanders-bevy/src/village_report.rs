@@ -685,6 +685,7 @@ pub(crate) fn tier_name(kind: u8, tier: u8) -> &'static str {
             "Royal Fire Guard",
         ],
         51 => &["Scriptorium", "Library", "Great Library", "University"],
+        53 => &["Lock-up", "Jail", "Prison", "Dungeon"],
         _ => GENERIC,
     };
     names

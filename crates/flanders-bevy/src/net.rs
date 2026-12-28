@@ -46,7 +46,7 @@ use tokio::sync::mpsc as async_mpsc;
 use crate::peers::{self, Parcel};
 
 /// Changes whenever the room's messages change shape.
-pub(crate) const PROTOCOL: u32 = 2;
+pub(crate) const PROTOCOL: u32 = 3;
 pub(crate) const INVITE_PREFIX: &str = "flanders1:";
 /// The largest room message; bigger things are sent in pieces.
 pub(crate) const MAX_MESSAGE: usize = 60 * 1024;
