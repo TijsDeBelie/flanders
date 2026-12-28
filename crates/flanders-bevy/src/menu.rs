@@ -1,12 +1,11 @@
 #![allow(deprecated)] // Interaction remains the UI pointer path without the picking backend.
-//! The game menu (Escape): resume, save, start a new village, graphics and sound, and quit. Escape first cancels a building tool or closes
-//! an open panel; with nothing else to close it opens this menu.
+//! The game menu (Escape): go on, the settings, the achievements, and leave. Escape first cancels a building tool or closes an open panel;
+//! with nothing else to close it opens this menu. Graphics, sound, updates and saves are in the settings, a new village on the start screen.
 
-use bevy::{app::AppExit, prelude::*, ui::FocusPolicy};
+use bevy::{app::AppExit, prelude::*, text::Underline, ui::FocusPolicy};
 
 use crate::{
     construction::{ConstructionInput, ConstructionMenu},
-    graphics::Quality,
     help::{HelpInput, HelpState},
     session::Session,
 };
@@ -14,24 +13,35 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MenuAction {
     Resume,
-    Save,
-    NewVillage,
     Together,
-    Achievements,
-    Update,
-    AutoUpdate,
     Settings,
-    Graphics,
-    Sound,
-    Report,
+    Achievements,
     Title,
     Quit,
+    /// Only once a new version has been fetched.
+    Update,
+    Report,
+}
+
+impl MenuAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Resume => "Resume",
+            Self::Together => "Your room",
+            Self::Settings => "Settings",
+            Self::Achievements => "Achievements",
+            Self::Title => "Main menu",
+            Self::Quit => "Quit",
+            // (it names the version: see `update`)
+            Self::Update => "",
+            Self::Report => "Report a problem",
+        }
+    }
 }
 
 #[derive(Resource, Default)]
 pub(crate) struct GameMenu {
     open: bool,
-    confirm_new: bool,
     notice: String,
 }
 
@@ -51,8 +61,9 @@ struct MenuPanel;
 struct MenuStatus;
 #[derive(Component)]
 struct MenuButton(MenuAction);
+/// The label of the button that names a new version.
 #[derive(Component)]
-struct MenuLabel(MenuAction);
+struct UpdateLabel;
 
 pub struct MenuPlugin;
 
@@ -78,6 +89,10 @@ const BUTTON: Color = Color::srgb_u8(228, 213, 176);
 const HOVER: Color = Color::srgb_u8(248, 240, 216);
 const INK: Color = Color::srgb_u8(56, 40, 26);
 const EDGE: Color = Color::srgb_u8(205, 185, 141);
+const GOLD: Color = Color::srgb_u8(217, 181, 106);
+const GOLD_HOVER: Color = Color::srgb_u8(236, 200, 122);
+const GOLD_EDGE: Color = Color::srgb_u8(109, 77, 24);
+const SOFT: Color = Color::srgb_u8(112, 90, 64);
 
 fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
     commands
@@ -105,10 +120,11 @@ fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
                     BackgroundColor(PANEL),
                     BorderColor::all(Color::srgba_u8(0, 0, 0, 64)),
                     Node {
-                        width: Val::Px(360.0),
-                        padding: UiRect::all(Val::Px(20.0)),
+                        width: Val::Px(300.0),
+                        padding: UiRect::axes(Val::Px(24.0), Val::Px(20.0)),
                         row_gap: Val::Px(8.0),
                         flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Stretch,
                         border: UiRect::all(Val::Px(1.0)),
                         border_radius: BorderRadius::all(Val::Px(3.0)),
                         ..default()
@@ -118,55 +134,69 @@ fn layout(mut commands: Commands, fonts: Res<crate::ui_fonts::UiFonts>) {
                     panel.spawn((
                         crate::dutch::Verbatim,
                         Text::new(crate::window_brand::TITLE),
-                        TextFont::from_font_size(28.0).with_font(fonts.display.clone()),
+                        TextFont::from_font_size(32.0).with_font(fonts.display.clone()),
+                        TextLayout::justify(Justify::Center),
                         TextColor(INK),
+                        Node { align_self: AlignSelf::Center, margin: UiRect::bottom(Val::Px(6.0)), ..default() },
                     ));
-                    for action in [
-                        MenuAction::Resume,
-                        MenuAction::Save,
-                        MenuAction::NewVillage,
-                        MenuAction::Together,
-                        MenuAction::Achievements,
-                        MenuAction::Settings,
-                        MenuAction::Graphics,
-                        MenuAction::Sound,
-                        MenuAction::Report,
-                        MenuAction::Update,
-                        MenuAction::AutoUpdate,
-                        MenuAction::Title,
-                        MenuAction::Quit,
-                    ] {
-                        panel
-                            .spawn((
-                                MenuButton(action),
-                                crate::audio::ClickSound,
-                                Interaction::None,
-                                FocusPolicy::Block,
-                                BackgroundColor(BUTTON),
-                                BorderColor::all(EDGE),
-                                Node {
-                                    padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                                    ..default()
-                                },
-                            ))
-                            .with_children(|button| {
-                                button.spawn((
-                                    MenuLabel(action),
-                                    Text::new(""),
-                                    TextFont::from_font_size(17.0),
-                                    TextColor(INK),
-                                ));
-                            });
+                    for action in [MenuAction::Resume, MenuAction::Update, MenuAction::Together, MenuAction::Settings, MenuAction::Achievements] {
+                        button(panel, &fonts, action);
+                    }
+                    // what leaves the village stands apart
+                    panel.spawn((BackgroundColor(EDGE), Node { height: Val::Px(1.0), margin: UiRect::vertical(Val::Px(6.0)), ..default() }));
+                    for action in [MenuAction::Title, MenuAction::Quit] {
+                        button(panel, &fonts, action);
                     }
                     panel.spawn((
                         MenuStatus,
                         Text::new(""),
-                        TextFont::from_font_size(14.0),
-                        TextColor(INK),
+                        TextFont::from_font_size(13.0),
+                        TextLayout::justify(Justify::Center),
+                        TextColor(SOFT),
+                        Node { align_self: AlignSelf::Center, ..default() },
                     ));
+                    panel
+                        .spawn((
+                            MenuButton(MenuAction::Report),
+                            crate::audio::ClickSound,
+                            Interaction::None,
+                            FocusPolicy::Block,
+                            BackgroundColor(Color::NONE),
+                            Node {
+                                align_self: AlignSelf::Center,
+                                padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                                border_radius: BorderRadius::all(Val::Px(3.0)),
+                                ..default()
+                            },
+                        ))
+                        .with_child((Text::new(MenuAction::Report.label()), TextFont::from_font_size(13.0), TextColor(SOFT), Underline));
                 });
+        });
+}
+
+fn button(panel: &mut ChildSpawnerCommands, fonts: &crate::ui_fonts::UiFonts, action: MenuAction) {
+    let main = action == MenuAction::Resume;
+    panel
+        .spawn((
+            MenuButton(action),
+            crate::audio::ClickSound,
+            Interaction::None,
+            FocusPolicy::Block,
+            BackgroundColor(if main { GOLD } else { BUTTON }),
+            BorderColor::all(if main { GOLD_EDGE } else { EDGE }),
+            Node {
+                justify_content: JustifyContent::Center,
+                padding: UiRect::axes(Val::Px(12.0), Val::Px(9.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                ..default()
+            },
+        ))
+        .with_children(|button| {
+            let mut label = button.spawn((Text::new(action.label()), TextFont::from_font_size(17.0).with_font(fonts.roman.clone()), TextColor(INK)));
+            if action == MenuAction::Update {
+                label.insert(UpdateLabel);
+            }
         });
 }
 
@@ -216,7 +246,6 @@ pub(crate) fn escape(
         || session.as_ref().is_some_and(|s| s.has_tool());
     if !busy {
         menu.open = true;
-        menu.confirm_new = false;
         menu.notice.clear();
     }
 }
@@ -226,10 +255,8 @@ fn press(
     mut menu: ResMut<GameMenu>,
     buttons: Query<(&MenuButton, &Interaction), Changed<Interaction>>,
     session: Option<NonSendMut<Session>>,
-    sound: Option<ResMut<crate::audio::Sound>>,
     mut exit: MessageWriter<AppExit>,
     together: Option<ResMut<crate::together::Together>>,
-    updates: Option<ResMut<crate::update::Updates>>,
     mut settings: ResMut<crate::settings::SettingsScreen>,
     mut achievements: ResMut<crate::achievements::Achievements>,
     mut report: ResMut<crate::report::Report>,
@@ -241,52 +268,9 @@ fn press(
     else {
         return;
     };
-    if action != MenuAction::NewVillage {
-        menu.confirm_new = false;
-    }
     let mut session = session;
     match action {
         MenuAction::Resume => menu.open = false,
-        MenuAction::Save => {
-            menu.notice = if session.as_mut().is_some_and(|s| s.save_now()) {
-                "Saved.".into()
-            } else {
-                "This view has no save file.".into()
-            };
-        }
-        MenuAction::NewVillage => {
-            let Some(session) = session.as_mut() else {
-                return;
-            };
-            if !session.is_campaign() {
-                menu.notice = "A new village can be founded from your own saved game.".into();
-            } else if !menu.confirm_new {
-                menu.confirm_new = true;
-                menu.notice = "Your village and its neighbours are kept as an archive beside the save. Press again to found a new village.".into();
-            } else {
-                let slot = session.checkpoint_path().map(std::path::Path::to_path_buf);
-                match session.archive_for_new_village() {
-                    Ok(archive) => {
-                        info!("Archived the village at {}", archive.display());
-                        // The same slot again, now empty: without it the game would open the last played village.
-                        match slot.map_or_else(
-                            || restart().map_err(|error| error.to_string()),
-                            |slot| crate::save_library::spawn_campaign(&slot),
-                        ) {
-                            Ok(()) => {
-                                exit.write(AppExit::Success);
-                            }
-                            Err(error) => {
-                                menu.notice = format!(
-                                    "The village is archived, but the game could not restart ({error}). Start it again to found a new village."
-                                );
-                            }
-                        }
-                    }
-                    Err(error) => menu.notice = error,
-                }
-            }
-        }
         MenuAction::Together => {
             if let Some(mut together) = together {
                 together.show();
@@ -294,33 +278,11 @@ fn press(
             }
         }
         MenuAction::Update => {
-            if let Some(mut updates) = updates {
-                match updates.status.clone() {
-                    crate::update::Status::Ready(_) => {
-                        if let Some(session) = session.as_mut() {
-                            session.save_now();
-                        }
-                        match restart() {
-                            Ok(()) => {
-                                exit.write(AppExit::Success);
-                            }
-                            Err(error) => {
-                                menu.notice = format!("Start the game again to update ({error}).")
-                            }
-                        }
-                    }
-                    status => {
-                        // Say why the last check failed, or why this copy cannot update.
-                        menu.notice = status.detail().unwrap_or_default().to_string();
-                        updates.check();
-                    }
+            match restart_to_update(session.as_deref_mut()) {
+                Ok(()) => {
+                    exit.write(AppExit::Success);
                 }
-            }
-        }
-        MenuAction::AutoUpdate => {
-            if let Some(mut updates) = updates {
-                let automatic = !updates.automatic;
-                updates.set_automatic(automatic);
+                Err(why) => menu.notice = why,
             }
         }
         MenuAction::Achievements => {
@@ -330,16 +292,6 @@ fn press(
         MenuAction::Settings => {
             menu.open = false;
             settings.show();
-        }
-        MenuAction::Graphics => {
-            menu.open = false;
-            settings.show_display();
-        }
-        MenuAction::Sound => {
-            if let Some(mut sound) = sound {
-                let muted = !sound.muted();
-                sound.set_muted(muted);
-            }
         }
         MenuAction::Report => {
             menu.open = false;
@@ -360,6 +312,14 @@ fn press(
     }
 }
 
+/// Saves the village and starts the version that was fetched; the game is to close then.
+pub(crate) fn restart_to_update(session: Option<&mut Session>) -> Result<(), String> {
+    if let Some(session) = session {
+        session.save_now();
+    }
+    restart().map_err(|error| format!("Start the game again to update ({error})."))
+}
+
 /// Starts the game again with the same arguments.
 pub(crate) fn restart() -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
@@ -369,121 +329,81 @@ pub(crate) fn restart() -> std::io::Result<()> {
         .map(|_| ())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn update(
     menu: Res<GameMenu>,
     updates: Option<Res<crate::update::Updates>>,
-    quality: Res<Quality>,
-    sound: Option<Res<crate::audio::Sound>>,
     session: Option<NonSend<Session>>,
     together: Option<Res<crate::together::Together>>,
     panel: Option<Single<&mut Node, With<MenuPanel>>>,
-    mut labels: Query<(&MenuLabel, &mut Text), Without<MenuStatus>>,
+    mut label: Query<&mut Text, (With<UpdateLabel>, Without<MenuStatus>)>,
     mut status: Query<&mut Text, With<MenuStatus>>,
     mut buttons: Query<(&MenuButton, &Interaction, &mut BackgroundColor, &mut Node), Without<MenuPanel>>,
 ) {
     let Some(mut panel) = panel else { return };
-    let display = if menu.open {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    if panel.display != display {
-        panel.display = display;
+    let shown = |on: bool| if on { Display::Flex } else { Display::None };
+    if panel.display != shown(menu.open) {
+        panel.display = shown(menu.open);
     }
     if !menu.open {
         return;
     }
-    let campaign = session.as_ref().is_some_and(|s| s.is_campaign());
-    for (label, mut text) in &mut labels {
-        let value = match label.0 {
-            MenuAction::Resume => "Resume (Esc)".to_string(),
-            MenuAction::Save => "Save now".into(),
-            MenuAction::NewVillage => {
-                if menu.confirm_new {
-                    "Found a new village: press again".into()
-                } else if campaign {
-                    "Found a new village".into()
-                } else {
-                    "Found a new village (saved games only)".into()
-                }
-            }
-            MenuAction::Together => "Your room…".into(),
-            MenuAction::Achievements => "Achievements…".into(),
-            MenuAction::Settings => "Settings…".into(),
-            MenuAction::Update => updates
-                .as_ref()
-                .map_or_else(String::new, |u| u.status.label()),
-            MenuAction::AutoUpdate => format!(
-                "Automatic updates: {}",
-                if updates.as_ref().is_some_and(|u| u.automatic) {
-                    "on"
-                } else {
-                    "off"
-                }
-            ),
-            MenuAction::Graphics => format!("Graphics: {} (F10)", quality.name()),
-            MenuAction::Sound => format!(
-                "Sound: {} (Shift+F11)",
-                if sound.as_ref().is_some_and(|s| s.muted()) {
-                    "off"
-                } else {
-                    "on"
-                }
-            ),
-            MenuAction::Report => "Report a problem… (F12)".into(),
-            MenuAction::Title => "Save and go to the title".into(),
-            MenuAction::Quit => "Save and quit".into(),
-        };
-        if text.0 != value {
-            text.0 = value;
-        }
+    let ready = updates.map(|updates| updates.status.clone()).filter(|status| matches!(status, crate::update::Status::Ready(_)));
+    if let (Some(ready), Ok(mut label)) = (&ready, label.single_mut()) {
+        label.set_if_neq(Text(ready.label()));
     }
-    if let Ok(mut status) = status.single_mut()
-        && status.0 != menu.notice
-    {
-        status.0 = menu.notice.clone();
+    if let Ok(mut status) = status.single_mut() {
+        let kept = session.is_some_and(|session| session.checkpoint_path().is_some());
+        let text = match (menu.notice.as_str(), kept) {
+            ("", true) => "Your village is saved when you leave.",
+            ("", false) => "This view has no save file.",
+            (notice, _) => notice,
+        };
+        status.set_if_neq(Text(text.into()));
     }
     let shared = together.is_some_and(|together| together.shared());
     for (button, interaction, mut colour, mut node) in &mut buttons {
-        // A player alone goes into a room from the start screen, with a new village.
-        let display = if button.0 == MenuAction::Together && !shared { Display::None } else { Display::Flex };
+        let display = shown(match button.0 {
+            // A player alone goes into a room from the start screen, with a new village.
+            MenuAction::Together => shared,
+            MenuAction::Update => ready.is_some(),
+            _ => true,
+        });
         if node.display != display {
             node.display = display;
         }
-        let next = if *interaction == Interaction::None {
-            BUTTON
-        } else {
-            HOVER
-        };
-        if colour.0 != next {
-            colour.0 = next;
-        }
+        colour.set_if_neq(BackgroundColor(match (button.0, *interaction != Interaction::None) {
+            (MenuAction::Resume, false) => GOLD,
+            (MenuAction::Resume, true) => GOLD_HOVER,
+            (MenuAction::Report, false) => Color::NONE,
+            (_, false) => BUTTON,
+            (_, true) => HOVER,
+        }));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::session::Session;
+    use super::*;
 
     #[test]
-    fn a_new_village_archives_the_old_one() {
-        let dir = std::env::temp_dir().join(format!("flanders-menu-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("village.snapshot");
-        let world = game_core::World::new(1337, 0, 0);
-        let mut session = Session::new(world, Some(path.clone()));
-        assert!(!session.is_campaign());
-        session.save_on_close();
-        session.start_campaign();
-        assert!(session.is_campaign());
-        let archive = session.archive_for_new_village().unwrap();
-        assert!(!path.exists());
-        assert!(archive.exists());
-        assert!(dir.join("village.snapshot.rivals.archive").exists());
-        assert!(!session.is_campaign());
-        drop(session);
-        assert!(!path.exists(), "nothing is saved after archiving");
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn the_menu_is_short_and_reads_in_dutch() {
+        let actions = [MenuAction::Resume, MenuAction::Together, MenuAction::Settings, MenuAction::Achievements, MenuAction::Title, MenuAction::Quit, MenuAction::Report];
+        let texts = actions.map(MenuAction::label).into_iter().chain(["Your village is saved when you leave.", "This view has no save file."]);
+        for text in texts {
+            assert!(crate::dutch::understands(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_what_fits_the_moment_is_shown() {
+        let mut app = App::new();
+        let font = Handle::default;
+        app.add_plugins(MinimalPlugins).insert_resource(crate::ui_fonts::UiFonts { roman: font(), display: font(), symbols: font() }).init_resource::<GameMenu>().add_systems(Startup, layout).add_systems(Update, update);
+        app.world_mut().resource_mut::<GameMenu>().show();
+        app.update();
+        let mut buttons = app.world_mut().query::<(&MenuButton, &Node)>();
+        let shown: Vec<_> = buttons.iter(app.world()).filter(|(_, node)| node.display != Display::None).map(|(button, _)| button.0).collect();
+        assert_eq!(shown.len(), 6, "{shown:?}");
+        assert!(!shown.contains(&MenuAction::Update) && !shown.contains(&MenuAction::Together), "{shown:?}");
     }
 }

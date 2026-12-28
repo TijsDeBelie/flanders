@@ -1330,43 +1330,6 @@ impl Session {
         self.save();
     }
 
-    /// Moves the saved village and its neighbours aside (`<save>.archive`), so the next start founds a new village.
-    /// Nothing more is saved from this session.
-    pub(crate) fn archive_for_new_village(&mut self) -> Result<PathBuf, String> {
-        if !self.is_campaign() {
-            return Err("Only your own saved village can be started again.".into());
-        }
-        self.save();
-        if let Some(job) = self.save_job.take() {
-            self.finish_save(job);
-        }
-        if let Some((tick, bytes, rivals)) = self.queued_save.take() {
-            let path = self.save.clone().expect("a campaign has a save path");
-            write_all(&path, &bytes, rivals.as_deref()).map_err(|error| error.to_string())?;
-            self.save_status = Some(SaveStatus::Saved(tick));
-        }
-        let path = self.save.take().expect("a campaign has a save path");
-        self.save_at_exit = false;
-        let archive = |from: &std::path::Path| {
-            let mut name = from.as_os_str().to_owned();
-            name.push(".archive");
-            PathBuf::from(name)
-        };
-        for file in [
-            path.clone(),
-            crate::storage::previous_checkpoint(&path),
-            crate::campaign::rivals_path(&path),
-            crate::discovery::path_beside(&path),
-            crate::register::path_beside(&path),
-        ] {
-            if file.exists() {
-                std::fs::rename(&file, archive(&file))
-                    .map_err(|error| format!("{}: {error}", file.display()))?;
-            }
-        }
-        Ok(archive(&path))
-    }
-
     /// Where a village founded on the title screen is kept from now on.
     pub(crate) fn keep_at(&mut self, path: PathBuf) {
         self.discovery.keep_at(&path);
