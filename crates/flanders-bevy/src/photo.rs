@@ -67,6 +67,13 @@ pub(crate) struct Photo {
     notice: String,
 }
 
+impl Photo {
+    /// Photo mode with this lens (in degrees), without its bar and without its own camera, for who moves the camera already.
+    pub(crate) fn held(&mut self, fov: f32) {
+        (self.on, self.shown, self.fov) = (true, true, fov);
+    }
+}
+
 /// The name of a time of day, for the light control (photo.ts `phaseName`).
 fn phase_name(p: f32) -> &'static str {
     let q = p.rem_euclid(1.0);

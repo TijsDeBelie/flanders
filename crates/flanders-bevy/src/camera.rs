@@ -557,7 +557,7 @@ pub(crate) fn sample_benchmark(
     spawner: Res<WorldInstanceSpawner>,
     mut cameras: Query<(&mut Orbit, &mut Transform)>,
     mut exit: MessageWriter<AppExit>,
-    close: Res<crate::close_camera::CloseCamera>,
+    (close, film): (Res<crate::close_camera::CloseCamera>, Option<Res<crate::film::Film>>),
 ) {
     let Some(mut benchmark) = benchmark else {
         return;
@@ -594,8 +594,8 @@ pub(crate) fn sample_benchmark(
     let Ok((mut orbit, mut transform)) = cameras.single_mut() else {
         return;
     };
-    // `--walk`: the first-person view keeps its own camera
-    let on_foot = close.active();
+    // `--walk`: the first-person view keeps its own camera, and so does a film
+    let on_foot = close.active() || film.is_some();
     if benchmark.still && gallery.is_none() && !on_foot {
         let centre =
             orbit.goal.centre + Vec3::new(benchmark.focus_offset.x, 0.0, benchmark.focus_offset.y);
