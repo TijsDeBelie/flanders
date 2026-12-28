@@ -10,6 +10,7 @@ Flanders has no server. What there is to protect is the computer it runs on, the
 | Another player in the room | Speak as someone else | Every message is signed with its sender's key for this room (`seal` and `open` in `net.rs`). A message without a good signature is dropped. |
 | Another player in the room | Repeat what someone else said earlier | Every message has a number that is the time it was sent. What was heard before, or is more than 20 seconds behind the newest from that sender, is dropped (`Watch` in `net.rs`). So is everything more than three hours from the clock of this computer, also for somebody who has only just joined. Of somebody who was silent and lost their place in a full list, the last number is still remembered. Soldiers, goods and letters have numbers of their own besides, and each is carried out once (`peers.rs`). |
 | Another player in the room | Choke the game with messages | 40 messages a second for each sender, with 160 at once; at most 60 KB each; at most 64 senders are watched and 24 members remembered. When that list is full, members of the room take the place of strangers, and newcomers that of whoever has been silent for a minute (`Guard` in `net.rs`). |
+| Another player in the room | Make somebody send their whole village all the time | Whoever lacks one asks for it, and nobody sends a whole one again within three seconds because of that. Villages through a relay go no faster than three quarters of what it lets through (`net/villages.rs`). |
 | Another player in the room | Send a village that stops the game | A village comes in pieces of a limited number and size. `world_restore` refuses one with values the rules cannot use, `out_of_proportion` one with more in it than any real village, and `crates/game-core/tests/damaged_village.rs` damages villages in thousands of places to see that nothing gets through that crashes or hangs the game. `tests/hostile_input.rs` does the same with the commands. |
 | Another player in the room | Fool the reader | Names and chat lose their control characters, invisible characters and those that turn the direction of writing (`chat::clean`), and have a greatest length. |
 | Another player in the room | Get goods or soldiers from nothing | Soldiers that come home are never more than were sent. Goods are paid for once, and never above the highest price there is. See also "What is trusted" below. |
@@ -19,7 +20,7 @@ Flanders has no server. What there is to protect is the computer it runs on, the
 ## What is trusted
 
 - **A village is what its owner says it is.** Nobody referees. Somebody who changes their own game can have any village that the rules allow, with full stores and many soldiers, and their soldiers win accordingly. What they can do to *your* village stays within the rules: your own game works out every fight at your walls. Play with people you trust.
-- **Players see each other's internet address.** That is how they reach each other without a server.
+- **Players see each other's internet address.** That is how they reach each other without a server. The game listens on one port that follows from the player's key, so that an invite keeps working.
 - **The relays** (from the makers of iroh) help where no direct way is found. They see which addresses talk with each other, and cannot read what is said.
 
 ## What is kept on the computer

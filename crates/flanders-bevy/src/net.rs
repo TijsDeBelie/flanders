@@ -27,6 +27,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    net::{Ipv4Addr, Ipv6Addr},
     path::PathBuf,
     sync::{Mutex, mpsc},
     thread,
@@ -36,22 +37,39 @@ use std::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_lite::StreamExt;
 use iroh::{
+    Watcher,
     Endpoint, EndpointAddr, EndpointId, PublicKey, RelayMode, SecretKey, Signature,
-    address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router,
+    address_lookup::memory::MemoryLookup,
+    endpoint::{BindOpts, presets}, protocol::Router,
 };
 use iroh_gossip::{Event, Gossip, GossipReceiver, GossipSender, TopicId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc as async_mpsc;
 
-use crate::peers::{self, Parcel};
+mod villages;
+use villages::{Arrival, Incoming, Outgoing};
 
 /// Changes whenever the room's messages change shape.
 pub(crate) const PROTOCOL: u32 = 3;
 pub(crate) const INVITE_PREFIX: &str = "flanders1:";
 /// The largest room message; bigger things are sent in pieces.
 pub(crate) const MAX_MESSAGE: usize = 60 * 1024;
-/// How often members who are not connected are called again, while there are fewer than `ENOUGH` who are.
-const REDIAL: Duration = Duration::from_secs(12);
+/// How often the network looks at its addresses, at the ways to the others and at who is missing.
+const LOOK: Duration = Duration::from_secs(1);
+/// How long without a relay until the game says that there is none.
+const NO_RELAY: Duration = Duration::from_secs(8);
+/// After how long members who are not connected are called again, when they were called so often already. This goes
+/// on while there are fewer than `ENOUGH` who are connected.
+fn call_again(calls: usize) -> Duration {
+    Duration::from_secs(match calls {
+        0 => 2,
+        1..=15 => 4,
+        _ => 12,
+    })
+}
+/// How long one call may take. A call that is not answered is repeated after 1, 3, 7, 15 seconds, and so on: whoever
+/// comes just after such a moment would wait long, and a new call begins at the start of that row.
+const CALL: Duration = Duration::from_millis(3500);
 const ENOUGH: usize = 3;
 /// More members than this are not remembered.
 const MEMBERS: usize = 24;
@@ -67,8 +85,13 @@ pub(crate) enum Request {
     Know(Vec<Invite>),
     /// Send a message to everybody in the room.
     Broadcast(Vec<u8>),
-    /// Send our village to everybody in the room: which life of it, and its snapshot.
-    Village(u64, Vec<u8>),
+    /// Send our village to everybody in the room: which life of it, and its snapshot. `whole` when somebody there
+    /// cannot read what changed in it.
+    Village {
+        life: u64,
+        village: Vec<u8>,
+        whole: bool,
+    },
     Leave,
     /// Stop, and say so once what was sent before is on its way.
     Quit(mpsc::Sender<()>),
@@ -77,10 +100,11 @@ pub(crate) enum Request {
 /// What the network tells the game.
 #[derive(Debug)]
 pub(crate) enum Notice {
-    /// The endpoint is up: our id, and whether a relay is reachable.
+    /// The endpoint is up: our id, and whether a relay is reachable, once that is known. It is said again when
+    /// that changes.
     Online {
         id: String,
-        relayed: bool,
+        relayed: Option<bool>,
     },
     /// An invite others can use to join the room we are in. It changes as our addresses do.
     Invite(String),
@@ -349,6 +373,12 @@ pub(crate) enum Relays {
     Public,
     /// No relays: direct and local-network connections only (tests, LAN parties).
     None,
+    /// Nothing but the relays, as behind a firewall that lets no other traffic through (measurements).
+    #[cfg(test)]
+    Only,
+    /// The same through a proxy at this port.
+    #[cfg(test)]
+    Through(u16),
 }
 
 /// Starts the network thread with the player's key.
@@ -382,21 +412,55 @@ pub(crate) fn start(key: SecretKey, relays: Relays) -> Link {
     }
 }
 
+/// The port of a player: always the same one, so that an invite of yesterday still leads somewhere, also on a network
+/// without internet. It lies below the ports that systems give out by themselves.
+fn port_of(who: PublicKey) -> u16 {
+    let bytes = who.as_bytes();
+    22_000 + u16::from_le_bytes([bytes[0], bytes[1]]) % 10_000
+}
+
+async fn open_endpoint(key: &SecretKey, relays: &Relays) -> Result<Endpoint, String> {
+    let port = port_of(key.public());
+    let mut trouble = String::new();
+    // (it may be in use: by a second copy of the game, or for a moment still by the one that was just closed)
+    for wait in [Some(200), Some(400), Some(0), None] {
+        let (builder, straight) = match relays {
+            Relays::Public => (Endpoint::builder(presets::N0), true),
+            Relays::None => (Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled), true),
+            #[cfg(test)]
+            Relays::Only => (Endpoint::builder(presets::N0).clear_ip_transports(), false),
+            #[cfg(test)]
+            Relays::Through(port) => {
+                let proxy = format!("http://127.0.0.1:{port}").parse().expect("an address");
+                (Endpoint::builder(presets::N0).clear_ip_transports().proxy_url(proxy), false)
+            }
+        };
+        let builder = if straight && wait.is_some() {
+            // (not every computer has IPv6)
+            let optional = BindOpts::default().set_is_required(false);
+            builder
+                .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+                .and_then(|builder| builder.bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, port), optional))
+                .map_err(|error| format!("Could not open the network: {error}"))?
+        } else {
+            builder
+        };
+        match builder.secret_key(key.clone()).bind().await {
+            Ok(endpoint) => return Ok(endpoint),
+            Err(error) => trouble = format!("Could not open the network: {error}"),
+        }
+        tokio::time::sleep(Duration::from_millis(wait.unwrap_or_default())).await;
+    }
+    Err(trouble)
+}
+
 async fn run(
     key: SecretKey,
     relays: Relays,
     requests: &mut async_mpsc::UnboundedReceiver<Request>,
     notify: &mpsc::Sender<Notice>,
 ) -> Result<(), String> {
-    let builder = match relays {
-        Relays::Public => Endpoint::builder(presets::N0),
-        Relays::None => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
-    };
-    let endpoint = builder
-        .secret_key(key.clone())
-        .bind()
-        .await
-        .map_err(|error| format!("Could not open the network: {error}"))?;
+    let endpoint = open_endpoint(&key, &relays).await?;
     let lookup = MemoryLookup::new();
     if let Ok(services) = endpoint.address_lookup() {
         services.add(lookup.clone());
@@ -407,26 +471,25 @@ async fn run(
     let router = Router::builder(endpoint.clone())
         .accept(iroh_gossip::ALPN, gossip.clone())
         .spawn();
-    let relayed = matches!(relays, Relays::Public)
-        && tokio::time::timeout(Duration::from_secs(8), endpoint.online())
-            .await
-            .is_ok();
-    let _ = notify.send(Notice::Online {
-        id: endpoint.id().to_string(),
-        relayed,
-    });
+    let me = endpoint.id();
+    let mut relay = endpoint.home_relay_status();
+    // Whether a relay is reachable, as the game knows it, and since when there is none.
+    let mut relayed = matches!(relays, Relays::None).then_some(false);
+    let mut alone = Some(Instant::now());
+    let _ = notify.send(Notice::Online { id: me.to_string(), relayed });
 
     let mut room: Option<(String, TopicId, GossipSender)> = None;
     let mut receiver: Option<GossipReceiver> = None;
     let mut announced: Option<String> = None;
     let mut neighbours: HashMap<EndpointId, Option<bool>> = Default::default();
     let mut members: BTreeMap<EndpointId, EndpointAddr> = Default::default();
-    let mut parcels: HashMap<EndpointId, Parcel> = Default::default();
+    let mut incoming: HashMap<EndpointId, Incoming> = Default::default();
+    let mut outgoing = Outgoing::new(Instant::now());
     let mut guard = Guard::default();
     let mut numbers = Numbers(0);
-    let mut called = Instant::now();
-    let mut addresses = tokio::time::interval(Duration::from_secs(3));
-    let me = endpoint.id();
+    let (mut called, mut calls) = (Instant::now(), 0);
+    let mut dials = tokio::task::JoinSet::new();
+    let mut clock_tick = tokio::time::interval(LOOK);
     // Whoever is here in the room `world` and was not met before can be called from now on.
     let know = |members: &mut BTreeMap<EndpointId, EndpointAddr>, world: &str, invites: Vec<Invite>| {
         for invite in invites.into_iter().filter(|invite| invite.world == world && invite.addr.id != me) {
@@ -437,25 +500,29 @@ async fn run(
         }
     };
     loop {
+        // Whether to look around afterwards: at the relay, at our address and at who is missing.
+        let mut look = false;
         tokio::select! {
             request = requests.recv() => {
                 let Some(request) = request else { break };
                 match request {
+                    // (nobody waits for the relay here: a friend on the same network, or whose relay answers
+                    // sooner than ours, is called at once)
                     Request::Join { world, invites } => {
                         members.clear();
                         neighbours.clear();
-                        parcels.clear();
+                        incoming.clear();
+                        outgoing = Outgoing::new(Instant::now());
                         guard.told = false;
                         know(&mut members, &world, invites);
-                        let bootstrap: Vec<EndpointId> = members.keys().copied().collect();
-                        called = Instant::now();
+                        (called, calls) = (Instant::now(), 0);
+                        (announced, look) = (None, true);
                         let id = topic(&world);
-                        match gossip.subscribe(id, bootstrap).await {
+                        match gossip.subscribe(id, members.keys().copied().collect()).await {
                             Ok(subscription) => {
                                 let (sender, events) = subscription.split();
                                 room = Some((world, id, sender));
                                 receiver = Some(events);
-                                announced = None;
                             }
                             Err(error) => {
                                 let _ = notify.send(Notice::Error(format!("Could not join the room: {error}")));
@@ -467,19 +534,15 @@ async fn run(
                             know(&mut members, world, invites);
                         }
                     }
-                    Request::Broadcast(_) | Request::Village(..) => {
+                    Request::Broadcast(body) => {
                         let Some((_, id, sender)) = &room else { continue };
-                        let bodies = match request {
-                            Request::Broadcast(body) => vec![body],
-                            Request::Village(life, village) => peers::pack(numbers.next(), life, &village),
-                            _ => Vec::new(),
-                        };
-                        for body in bodies {
-                            let sealed = seal(&key, *id, numbers.next(), &body);
-                            if let Err(error) = sender.broadcast(sealed.into()).await {
-                                let _ = notify.send(Notice::Error(format!("Could not send: {error}")));
-                                break;
-                            }
+                        if sender.broadcast(seal(&key, *id, numbers.next(), &body).into()).await.is_err() {
+                            receiver = None;
+                        }
+                    }
+                    Request::Village { life, village, whole } => {
+                        if room.is_some() {
+                            outgoing.put(life, village, whole);
                         }
                     }
                     Request::Leave => {
@@ -487,6 +550,7 @@ async fn run(
                         receiver = None;
                         neighbours.clear();
                         members.clear();
+                        outgoing = Outgoing::new(Instant::now());
                     }
                     Request::Quit(done) => {
                         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -503,67 +567,144 @@ async fn run(
             } => {
                 match event {
                     Some(Ok(Event::Received(message))) => {
-                        if let Some((_, id, _)) = &room
-                            && let Some((from, number, body)) = open(*id, &message.content)
-                            && from != me
-                        {
-                            let known = |id: &EndpointId| members.contains_key(id) || neighbours.contains_key(id);
-                            let verdict = guard.judge(from, known, number, clock(), Instant::now());
-                            if verdict != Verdict::Taken {
-                                if verdict == Verdict::WrongClock {
-                                    let _ = notify.send(Notice::Error(CLOCKS.into()));
+                        let Some((_, id, sender)) = &room else { continue };
+                        let Some((from, number, body)) = open(*id, &message.content).filter(|(from, ..)| *from != me) else { continue };
+                        let known = |id: &EndpointId| members.contains_key(id) || neighbours.contains_key(id);
+                        let verdict = guard.judge(from, known, number, clock(), Instant::now());
+                        if verdict == Verdict::WrongClock {
+                            let _ = notify.send(Notice::Error(CLOCKS.into()));
+                        }
+                        if verdict != Verdict::Taken {
+                            continue;
+                        }
+                        if let Some(asked) = villages::asks_again(body, me) {
+                            if asked {
+                                outgoing.again(Instant::now());
+                            }
+                        } else if !Incoming::is_piece(body) {
+                            let _ = notify.send(Notice::Message { from: from.to_string(), body: body.to_vec() });
+                        } else if incoming.len() < MEMBERS || incoming.contains_key(&from) {
+                            match incoming.entry(from).or_default().add(body, Instant::now()) {
+                                Arrival::Nothing => {}
+                                Arrival::Village(life, snapshot) => {
+                                    let _ = notify.send(Notice::Village { from: from.to_string(), life, snapshot });
                                 }
-                            } else if !Parcel::is_piece(body) {
-                                let _ = notify.send(Notice::Message { from: from.to_string(), body: body.to_vec() });
-                            } else if (parcels.len() < MEMBERS || parcels.contains_key(&from))
-                                && let Some((life, snapshot)) = parcels.entry(from).or_default().add(body)
-                            {
-                                let _ = notify.send(Notice::Village { from: from.to_string(), life, snapshot });
+                                Arrival::Lacking => {
+                                    let body = villages::ask_again(from);
+                                    if sender.broadcast(seal(&key, *id, numbers.next(), &body).into()).await.is_err() {
+                                        receiver = None;
+                                    }
+                                }
                             }
                         }
                     }
                     Some(Ok(Event::NeighborUp(id))) => {
                         neighbours.insert(id, None);
+                        (calls, look) = (0, true);
                         let _ = notify.send(Notice::Neighbour { id: id.to_string(), up: true });
                     }
                     Some(Ok(Event::NeighborDown(id))) => {
                         neighbours.remove(&id);
+                        // (called back soon, but not in the same moment: they may have left on purpose)
+                        (called, calls) = (Instant::now(), 0);
                         let _ = notify.send(Notice::Neighbour { id: id.to_string(), up: false });
                     }
-                    Some(Ok(_)) => {}
-                    Some(Err(error)) => {
-                        let _ = notify.send(Notice::Error(format!("Room: {error}")));
-                    }
+                    Some(Ok(_)) => bevy::log::debug!("Messages of the room came in too fast"),
+                    Some(Err(error)) => bevy::log::warn!("The room's line broke: {error}"),
                     None => receiver = None,
                 }
             }
-            _ = addresses.tick() => {
-                if let Some((world, _, sender)) = &room {
-                    if called.elapsed() >= REDIAL && neighbours.len() < ENOUGH {
-                        called = Instant::now();
-                        let missing: Vec<EndpointId> =
-                            members.keys().filter(|id| !neighbours.contains_key(*id)).copied().collect();
-                        if !missing.is_empty() && let Err(error) = sender.join_peers(missing).await {
-                            let _ = notify.send(Notice::Error(format!("Could not call the others: {error}")));
+            () = async {
+                match outgoing.due() {
+                    Some(due) => tokio::time::sleep_until(due.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some((_, id, sender)) = &room else { continue };
+                // (as long as a route is not known, it may go through a relay)
+                let through = neighbours.values().filter(|direct| **direct != Some(true)).count();
+                let through = if matches!(relays, Relays::None) { 0 } else { through };
+                if let Some(piece) = outgoing.next(numbers.next(), through, Instant::now())
+                    && sender.broadcast(seal(&key, *id, numbers.next(), &piece).into()).await.is_err()
+                {
+                    receiver = None;
+                }
+            }
+            () = async {
+                if relay.updated().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            } => look = true,
+            _ = clock_tick.tick() => look = true,
+        }
+        if !look {
+            continue;
+        }
+        let connected = relay.get().iter().any(iroh::endpoint::RelayStatus::is_connected);
+        alone = if connected { None } else { alone.or_else(|| Some(Instant::now())) };
+        let reach = match alone {
+            None => Some(true),
+            Some(since) if since.elapsed() >= NO_RELAY => Some(false),
+            _ => relayed,
+        };
+        if reach != relayed {
+            // (whoever could not be reached before may be now)
+            (relayed, calls) = (reach, 0);
+            let _ = notify.send(Notice::Online { id: me.to_string(), relayed });
+        }
+        if let Some((world, id, sender)) = &mut room {
+            if receiver.is_none() {
+                // The line to the room itself broke: go in again, through everybody we know.
+                for (id, _) in neighbours.drain() {
+                    let _ = notify.send(Notice::Neighbour { id: id.to_string(), up: false });
+                }
+                match gossip.subscribe(*id, members.keys().copied().collect()).await {
+                    Ok(subscription) => {
+                        let (again, events) = subscription.split();
+                        (*sender, receiver) = (again, Some(events));
+                        (called, calls) = (Instant::now(), 0);
+                    }
+                    Err(error) => bevy::log::warn!("Could not go back into the room: {error}"),
+                }
+            }
+            if called.elapsed() >= call_again(calls) && neighbours.len() < ENOUGH {
+                (called, calls) = (Instant::now(), calls + 1);
+                let missing: Vec<EndpointId> =
+                    members.keys().filter(|id| !neighbours.contains_key(*id)).copied().collect();
+                // (the gossip keeps to its first call for half a minute, so we make fresh ones beside it)
+                while dials.try_join_next().is_some() {}
+                let calling = if dials.is_empty() { &missing[..] } else { &[] };
+                for id in calling.iter().copied() {
+                    let (endpoint, gossip) = (endpoint.clone(), gossip.clone());
+                    dials.spawn(async move {
+                        let call = tokio::time::timeout(CALL, endpoint.connect(id, iroh_gossip::ALPN));
+                        if let Ok(Ok(connection)) = call.await {
+                            let _ = gossip.handle_connection(connection).await;
                         }
-                    }
-                    let invite = Invite { world: world.clone(), addr: endpoint.addr() }.encode();
-                    if announced.as_ref() != Some(&invite) {
-                        let _ = notify.send(Notice::Invite(invite.clone()));
-                        announced = Some(invite);
-                    }
-                }
-                for (id, known) in neighbours.iter_mut() {
-                    let Some(info) = endpoint.remote_info(*id).await else { continue };
-                    let direct = info.addrs().any(|addr| {
-                        matches!(addr.usage(), iroh::endpoint::TransportAddrUsage::Active)
-                            && !addr.addr().is_relay()
                     });
-                    if *known != Some(direct) {
-                        *known = Some(direct);
-                        let _ = notify.send(Notice::Route { id: id.to_string(), direct });
-                    }
                 }
+                if !missing.is_empty() && let Err(error) = sender.join_peers(missing).await {
+                    bevy::log::warn!("Could not call the others: {error}");
+                    receiver = None;
+                }
+            }
+            // (an invite without a relay in it works only at home, so it waits until that is known)
+            if relayed.is_some() {
+                let invite = Invite { world: world.clone(), addr: endpoint.addr() }.encode();
+                if announced.as_ref() != Some(&invite) {
+                    let _ = notify.send(Notice::Invite(invite.clone()));
+                    announced = Some(invite);
+                }
+            }
+        }
+        for (id, known) in neighbours.iter_mut() {
+            let Some(info) = endpoint.remote_info(*id).await else { continue };
+            let direct = info.addrs().any(|addr| {
+                matches!(addr.usage(), iroh::endpoint::TransportAddrUsage::Active) && !addr.addr().is_relay()
+            });
+            if *known != Some(direct) {
+                *known = Some(direct);
+                let _ = notify.send(Notice::Route { id: id.to_string(), direct });
             }
         }
     }
@@ -606,6 +747,9 @@ pub(crate) fn load_key() -> SecretKey {
     }
     key
 }
+
+#[cfg(test)]
+mod trials;
 
 #[cfg(test)]
 mod tests {
@@ -779,13 +923,52 @@ mod tests {
             };
             assert_eq!(body, b"hail");
         }
-        let village = peers::noise(200_000);
-        host.send(Request::Village(7, village.clone()));
-        let Some(Notice::Village { life: 7, snapshot, .. }) = wait_for(&guest, |n| matches!(n, Notice::Village { .. }))
-        else {
-            panic!("the village never came");
+        let mut village = crate::peers::noise(200_000);
+        let sees = |link: &Link, village: &[u8]| {
+            let came = wait_for(link, |n| matches!(n, Notice::Village { life: 7, snapshot, .. } if snapshot == village));
+            assert!(came.is_some(), "the village never came");
         };
-        assert_eq!(snapshot, village);
+        // whole the first time, and then what changed
+        for change in 0..3 {
+            village[1000 * change] ^= 1;
+            host.send(Request::Village { life: 7, village: village.clone(), whole: false });
+            sees(&guest, &village);
+        }
+        // Somebody who comes later cannot read what changed, asks for all of it, and gets it.
+        let later = start(SecretKey::generate(), Relays::None);
+        later.send(Request::Join { world: "Gent".into(), invites: vec![Invite::decode(&code).unwrap()] });
+        assert!(wait_for(&later, |n| matches!(n, Notice::Neighbour { up: true, .. })).is_some());
+        thread::sleep(Duration::from_secs(3));
+        village[5] ^= 1;
+        host.send(Request::Village { life: 7, village: village.clone(), whole: false });
+        sees(&later, &village);
+    }
+
+    /// Everybody closes the game, and the next day they are back in the room with what each of them kept.
+    #[test]
+    fn a_room_that_everybody_left_is_found_again() {
+        let keys = [SecretKey::generate(), SecretKey::generate()];
+        let join = |invites| Request::Join { world: "Gent".into(), invites };
+        let invite = |link: &Link| match wait_for(link, |n| matches!(n, Notice::Invite(_))) {
+            Some(Notice::Invite(code)) => Invite::decode(&code).unwrap(),
+            _ => panic!("no invite"),
+        };
+        let [host, guest] = keys.clone().map(|key| start(key, Relays::None));
+        host.send(join(Vec::new()));
+        let hosts = invite(&host);
+        guest.send(join(vec![hosts.clone()]));
+        let guests = invite(&guest);
+        assert!(wait_for(&host, |n| matches!(n, Notice::Neighbour { up: true, .. })).is_some());
+        drop((host, guest));
+        thread::sleep(Duration::from_secs(1));
+        let [host, guest] = keys.map(|key| start(key, Relays::None));
+        guest.send(join(vec![hosts.clone()]));
+        assert_eq!(invite(&guest).addr, guests.addr, "the same address as yesterday");
+        thread::sleep(Duration::from_secs(1));
+        host.send(join(vec![guests]));
+        for link in [&host, &guest] {
+            assert!(wait_for(link, |n| matches!(n, Notice::Neighbour { up: true, .. })).is_some());
+        }
     }
 
     /// Whoever comes back finds the others with what they knew before, whichever of the two left.

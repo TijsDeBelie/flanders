@@ -1,6 +1,6 @@
 # Fixes from the codebase audit of 29 November 2026
 
-What changed in the rules, the network messages and the saves, so that old and new builds are told apart (`SYNC_PROTOCOL` 4 → 5, see `MULTIPLAYER.md`) and old histories are understood.
+What changed in the rules, the network messages and the saves, so that old and new builds are told apart (`SYNC_PROTOCOL` 4 → 5, see `MULTIPLAYER-BROWSER.md`) and old histories are understood.
 
 | Audit | Change | Effect on old histories |
 | --- | --- | --- |

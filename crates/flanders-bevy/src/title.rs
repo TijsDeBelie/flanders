@@ -1187,6 +1187,7 @@ fn act(
             title.room = save_library::last_room().map(|save| (save.path.clone(), save.detail()));
             let first = if title.room.is_some() { Choice::Again } else { Choice::Host };
             title.open(Page::Together, Some(first));
+            crate::lobby::warm_up();
         }
         Some(Choice::Achievements) => achievements.show(),
         Some(Choice::Settings) => settings.show(),
