@@ -39,6 +39,8 @@ pub(crate) enum Piece {
     Linen(Garment),
     Hose,
     Skin(Face),
+    /// Of the skin only the hands, for the body one looks down on.
+    Hands,
     Kit(Kit),
     Hair(Cut, Beard),
     Over(Over),
@@ -59,7 +61,7 @@ impl Piece {
         Garment::ALL
             .map(Self::Linen)
             .into_iter()
-            .chain([Self::Hose, Self::Plate])
+            .chain([Self::Hose, Self::Plate, Self::Hands])
             .chain(Face::ALL.map(Self::Skin))
             .chain(Kit::ALL.map(Self::Kit))
             .chain(Over::ALL.map(Self::Over))
@@ -70,7 +72,7 @@ impl Piece {
     /// What does for it far away, where most differences are too small to see.
     pub(crate) fn from_afar(self) -> Option<Self> {
         Some(match self {
-            Self::Skin(_) => Self::Skin(Face::Man),
+            Self::Skin(_) | Self::Hands => Self::Skin(Face::Man),
             Self::Hair(cut, _) => Self::Hair(cut, Beard::None),
             Self::Kit(Kit::Soldier | Kit::Swordsman) => Self::Kit(Kit::Man),
             Self::Kit(Kit::Monk) => Self::Kit(Kit::Woman),
@@ -111,6 +113,7 @@ impl Body {
             Piece::Hose => clothes::slim_legs(self.hose.clone(), bones),
             // (everybody has shoes, and bare toes would stick out of the plainest ones)
             Piece::Skin(face) => faces::skin(self.skin.cut(|at| at.y > 0.10), &self.hair, face, level),
+            Piece::Hands => faces::skin(self.skin.cut(|at| at.y > 0.10 && at.y < 1.2), &Cloth::default(), Face::Man, level),
             Piece::Kit(kit) => {
                 let kit = clothes::sew_kit(&self.leather, level, kit, bones);
                 // (the eyes have colours of their own as well)
@@ -350,9 +353,9 @@ impl Look {
         [
             Some(Piece::Linen(garment)),
             (!garment.long()).then_some(Piece::Hose),
-            Some(Piece::Skin(features.face)),
+            Some(if self.headless { Piece::Hands } else { Piece::Skin(features.face) }),
             Some(Piece::Kit(self.kit())),
-            Some(Piece::Hair(features.cut, features.beard)),
+            (!self.headless).then_some(Piece::Hair(features.cut, features.beard)),
             self.outer().map(|(over, _)| Piece::Over(over)),
             self.knight().then_some(Piece::Plate),
         ]

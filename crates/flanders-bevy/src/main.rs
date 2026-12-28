@@ -230,6 +230,11 @@ struct Options {
     update_assets: bool,
     walk: bool,
     ride: Option<close_camera::Ride>,
+    aboard: Option<close_camera::Boarding>,
+    /// Holds the camera on its way down to who walks, so many seconds after it left.
+    glide: Option<f32>,
+    /// How far up or down who walks looks.
+    look: f32,
     tourney: bool,
     /// Started again after the graphics card gave up.
     came_back: bool,
@@ -319,6 +324,19 @@ impl Options {
                 "--ride" => {
                     let way = args.next().and_then(|way| close_camera::Ride::parse(&way));
                     options.ride = Some(way.ok_or("--ride needs still, go, behind or beside")?);
+                    options.walk = true;
+                }
+                "--aboard" => {
+                    let ship = args.next().ok_or("--aboard needs a kind of ship, such as cog or \"sailing cog\"")?;
+                    options.aboard = Some(close_camera::Boarding::parse(&ship));
+                    options.walk = true;
+                }
+                "--look" => {
+                    let look: f32 = args.next().and_then(|look| look.parse().ok()).ok_or("--look needs degrees, below zero for down")?;
+                    options.look = look.to_radians();
+                }
+                "--glide" => {
+                    options.glide = Some(args.next().and_then(|held| held.parse().ok()).ok_or("--glide needs seconds")?);
                     options.walk = true;
                 }
                 "--tourney" => options.tourney = true,
@@ -1002,6 +1020,9 @@ fn run() -> Result<(), String> {
             on: options.walk,
             offset: options.benchmark_focus.unwrap_or_default(),
             ride: options.ride,
+            aboard: options.aboard,
+            glide: options.glide,
+            look: options.look,
         })
         .insert_resource(options.panel.unwrap_or_default())
         .insert_resource(ghost::GhostPreview(options.ghost))

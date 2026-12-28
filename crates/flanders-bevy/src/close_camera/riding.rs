@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use game_core::World;
 
 use super::{CloseCamera, Ride, View, Ways};
-use crate::figure::{Crowd, Draw, Geo, Look, Pose, hat};
+use crate::figure::{Crowd, Draw, Geo, Look, Pose};
 
 /// How near the horse has to be to get on.
 const REACH: f32 = 4.0;
@@ -20,6 +20,8 @@ const OUT_OF_SIGHT: f32 = 14.0;
 const TROT: f32 = 6.5;
 const GALLOP: f32 = 12.0;
 const BACKWARDS: f32 = 1.3;
+/// Who rides sits this far behind the middle of the horse.
+pub(super) const SEAT_BACK: f32 = 0.12;
 /// The eyes of who rides, above the ground.
 pub(super) const EYES: f32 = 2.32;
 /// How far behind the rider the camera stands that shows them.
@@ -303,9 +305,12 @@ pub(super) fn view(close: &CloseCamera, horse: &Horse, ways: &Ways) -> Transform
     let gallops = horse.speed > 5.0;
     let bob = if gallops { horse.phase.sin() * 0.055 } else { (horse.phase * 2.0).sin() * 0.03 };
     let bob = bob * (horse.speed / 2.5).clamp(0.0, 1.0);
-    let seat = horse.at - ahead(horse.yaw).extend(0.0).xzy() * 0.12;
+    let seat = horse.at - ahead(horse.yaw).extend(0.0).xzy() * SEAT_BACK;
     if !close.riding.outside {
-        return Transform::from_translation(seat + Vec3::Y * (EYES + bob)).with_rotation(gaze);
+        // who looks down bends over, past their own chest
+        let down = ((-close.pitch - 0.2) / 0.8).clamp(0.0, 1.0);
+        let over = (gaze * Vec3::NEG_Z).with_y(0.0).normalize_or_zero() * 0.24 * down * down * (3.0 - 2.0 * down);
+        return Transform::from_translation(seat + over + Vec3::Y * (EYES + bob)).with_rotation(gaze);
     }
     let gaze = Quat::from_euler(EulerRot::YXZ, close.yaw, close.pitch.clamp(-1.2, 0.3) - 0.14, 0.0);
     let head = seat + Vec3::Y * 2.5;
@@ -325,16 +330,10 @@ fn figure(horse: &Horse, rider: bool, t: f32) -> Draw {
         phase: if walks { horse.phase } else { t },
         speed: horse.speed.abs(),
         look: Look {
-            body: BLANKET,
-            legs: 0x3a3230,
-            skin: 0xe0b48c,
-            hat: Some(hat::CAP),
-            wear: crate::wardrobe::Wear::Cloak,
-            who: 14,
             mounted: true,
             riderless: !rider,
             coat: COAT,
-            ..default()
+            ..super::body::me()
         },
         scale: 1.0,
         swing: None,
@@ -430,6 +429,9 @@ pub(super) fn draw(
     let rider = close.riding.on && close.riding.outside;
     let draw = figure(horse, rider, time.elapsed_secs());
     crowd.people.push(draw);
+    if close.riding.on && !rider {
+        crowd.own = Some(super::body::seated(figure(horse, true, time.elapsed_secs())));
+    }
     if !std::mem::replace(&mut *made, true) {
         let leather = materials.add(StandardMaterial {
             perceptual_roughness: 0.85,
@@ -455,6 +457,11 @@ pub(super) fn draw(
 }
 
 impl CloseCamera {
+    /// How wide the view is, or will be as soon as the camera has come down or gone up.
+    pub(crate) fn lens(&self, now: f32) -> f32 {
+        self.glide.as_ref().map_or(now, |glide| glide.lens[1])
+    }
+
     pub(crate) fn rides(&self) -> Option<&Horse> {
         self.riding.horse.as_ref().filter(|_| self.riding.on && self.view == View::Walk)
     }

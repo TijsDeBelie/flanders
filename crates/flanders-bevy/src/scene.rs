@@ -1488,6 +1488,7 @@ fn render_world(
             shadow_maps_enabled: !graphics.software,
             ..default()
         },
+        bevy::camera::visibility::RenderLayers::from_layers(&[0, crate::figure::SHADOW_LAYER]),
         Transform::from_xyz(
             0.0,
             52.0_f32.to_radians().sin(),

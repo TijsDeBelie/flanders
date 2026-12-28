@@ -144,6 +144,7 @@ fn toggle(
     >,
     cursor: Option<Single<&mut CursorOptions, With<PrimaryWindow>>>,
     bars: Query<Entity, With<PhotoBar>>,
+    close: Res<crate::close_camera::CloseCamera>,
 ) {
     if photo.on == photo.shown {
         return;
@@ -191,8 +192,9 @@ fn toggle(
     photo.weather = 0;
     photo.cinema = false;
     if let Projection::Perspective(lens) = &mut *projection {
-        photo.old_fov = Some(lens.fov);
-        photo.fov = lens.fov.to_degrees();
+        let own = close.lens(lens.fov);
+        photo.old_fov = Some(own);
+        photo.fov = own.to_degrees();
     }
     commands.entity(game_camera).insert(free_camera());
     let button = |act: Act, words: &str| {

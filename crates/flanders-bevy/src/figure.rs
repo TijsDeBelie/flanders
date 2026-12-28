@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 use bevy::{
     asset::RenderAssetUsages,
+    camera::visibility::RenderLayers,
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     math::Affine2,
@@ -167,6 +168,8 @@ pub(crate) struct Look {
     /// Whose face, hair and build they have (0: by what else they look like).
     pub who: u8,
     pub young: bool,
+    /// Without a head: the body of who looks through their own eyes.
+    pub headless: bool,
     /// In mail.
     pub armor: bool,
     /// The flag on the shield and the surcoat (`flag::Flag::pack`); 0 for some arms with the colour of the shield,
@@ -204,7 +207,12 @@ pub(crate) const COUGH_EVERY: f32 = 6.5;
 #[derive(Resource, Default)]
 pub(crate) struct Crowd {
     pub people: Vec<Draw>,
+    /// The body of who looks through their own eyes: drawn without its head, and without the horse it may sit on.
+    pub own: Option<Draw>,
 }
+
+/// What is in this layer nobody sees, but it casts a shadow: the head of who looks through their own eyes.
+pub(crate) const SHADOW_LAYER: usize = 7;
 
 /// The systems that fill the crowd each frame run in this set; the figures are posed after it.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -220,7 +228,10 @@ impl Plugin for FigurePlugin {
             .init_resource::<CharacterArt>()
             .add_systems(Startup, (prepare, load_photos, character_art::load))
             .add_systems(Update, (character_art::prepare, character_art::finish_sewing).chain())
-            .add_systems(First, |mut crowd: ResMut<Crowd>| crowd.people.clear())
+            .add_systems(First, |mut crowd: ResMut<Crowd>| {
+                crowd.people.clear();
+                crowd.own = None;
+            })
             .add_systems(
                 PostUpdate,
                 (texture_figures, pose)
@@ -1565,7 +1576,7 @@ fn pose(
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     mut looks: Query<(&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
-    mut pool: Local<Vec<Entity>>,
+    (mut pool, mut mine): (Local<Vec<Entity>>, Local<Option<(Entity, Entity)>>),
     art: Res<CharacterArt>,
     (quality, graphics, options, scene_motion): (
         Res<Quality>,
@@ -1594,12 +1605,23 @@ fn pose(
         let figure = spawn_figure(&mut commands, &parts);
         pool.push(figure);
     }
+    if mine.is_none() && crowd.own.is_some() {
+        let hat = commands.spawn((Mesh3d(parts.hats[usize::from(hat::CAP)].clone()), MeshMaterial3d::<StandardMaterial>::default(), RenderLayers::layer(SHADOW_LAYER))).id();
+        let head = commands.spawn((Mesh3d(parts.head.clone()), MeshMaterial3d::<StandardMaterial>::default(), RenderLayers::layer(SHADOW_LAYER))).add_child(hat).id();
+        *mine = Some((spawn_figure(&mut commands, &parts), head));
+    }
+    if let Some((_, head)) = *mine
+        && let Ok(mut shown) = visibility.get_mut(head)
+    {
+        shown.set_if_neq(if crowd.own.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+    }
     let mut changes = CHANGES_A_FRAME;
-    for (index, &entity) in pool.iter().enumerate() {
+    let all = pool.iter().enumerate().map(|(index, &entity)| (entity, people.get(index), None));
+    for (entity, draw, own) in all.chain(mine.iter().map(|&(entity, head)| (entity, crowd.own.as_ref(), Some(head)))) {
         let Ok(mut figure) = figures.get_mut(entity) else {
             continue;
         };
-        let Some(draw) = people.get(index) else {
+        let Some(draw) = draw else {
             if let Ok(mut v) = visibility.get_mut(entity) {
                 v.set_if_neq(Visibility::Hidden);
             }
@@ -1673,7 +1695,7 @@ fn pose(
         let horse = art
             .animals
             .get("horse")
-            .filter(|_| draw.look.mounted);
+            .filter(|_| draw.look.mounted && own.is_none());
         let horse_level = horse.map(|_| {
             if matches!(profile, Quality::High | Quality::Ultra) && distance < 35.0 {
                 0
@@ -1718,6 +1740,11 @@ fn pose(
                 &mut looks,
                 &mut visibility,
             );
+            if own.is_some()
+                && let Ok(mut shown) = visibility.get_mut(figure.horse)
+            {
+                shown.set_if_neq(Visibility::Hidden);
+            }
             if let Ok(mut shown) = visibility.get_mut(figure.dress) {
                 let on = bare && draw.look.garment().long() && !(draw.look.mounted && draw.look.riderless);
                 shown.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
@@ -1817,11 +1844,17 @@ fn pose(
         {
             person.pose(actor, &rig.posture(), &mut set);
             tool.translation = arm_bones(1)[2] - tool.rotation * Vec3::Y * rig.slide;
+            if own.is_some() {
+                person.behead(actor, &rig.posture(), &mut set);
+            }
+        }
+        if let Some(head) = own {
+            set(head, rig.root * rig.torso * rig.head);
         }
         set(entity, rig.root);
         set(figure.pelvis, rig.pelvis);
         set(figure.torso, rig.torso);
-        set(figure.head, rig.head);
+        set(figure.head, if own.is_some() { rig.head.with_scale(Vec3::splat(0.001)) } else { rig.head });
         set(figure.tool, tool);
         if carrying_bucket {
             let phase = draw.phase * 1.65;

@@ -17,8 +17,13 @@ use crate::{
     ui_fonts::UiFonts,
     villagers::{Roster, Village},
 };
+use aboard::Offer;
 use riding::Heard;
 
+pub(crate) use aboard::Boarding;
+
+mod aboard;
+mod body;
 mod riding;
 
 pub(crate) struct CloseCameraPlugin;
@@ -34,8 +39,16 @@ impl Plugin for CloseCameraPlugin {
                     .before(crate::construction::ConstructionInput),
             )
             // (after the villagers have walked: where the one who is followed stands now)
-            .add_systems(Update, (travel, show_bar).chain().after(crate::villagers::walk))
-            .add_systems(Update, riding::draw.in_set(crate::figure::FillCrowd).after(travel));
+            .add_systems(Update, (travel, show_bar).chain().after(crate::villagers::walk).after(crate::ships::ShipsLie))
+            .add_systems(
+                Update,
+                (glide, aboard::draw_veil)
+                    .chain()
+                    .after(travel)
+                    .after(crate::camera::orbit)
+                    .before(crate::camera::sample_benchmark),
+            )
+            .add_systems(Update, (body::draw, riding::draw).chain().in_set(crate::figure::FillCrowd).after(travel));
     }
 }
 
@@ -54,6 +67,49 @@ enum Subject {
     Villager,
     Soldier(usize),
 }
+
+/// The camera on its way down to the ground, or back up again.
+struct Glide {
+    from: Transform,
+    /// The width of the view at the start and at the end.
+    lens: [f32; 2],
+    gone: f32,
+    long: f32,
+    down: bool,
+}
+
+impl Glide {
+    /// There, but for a hand's breadth: from here on the own body is in sight.
+    fn lands(&self) -> bool {
+        self.gone > self.long * 0.97
+    }
+
+    /// How much of the way it has gone, along the ground and up or down. It goes down straight at the end, and up
+    /// straight at the start: past the roofs, not through them.
+    fn part(&self) -> [f32; 2] {
+        let t = (self.gone / self.long).clamp(0.0, 1.0);
+        let along = |from: f32, to: f32| {
+            let t = ((t - from) / (to - from)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        if self.down { [along(0.0, 0.72), along(0.12, 1.0)] } else { [along(0.28, 1.0), along(0.0, 0.88)] }
+    }
+
+    /// Where the camera is on its way to `goal`.
+    fn place(&self, goal: &Transform) -> Transform {
+        let [aside, down] = self.part();
+        let (from, to) = (self.from.translation, goal.translation);
+        let at = from.lerp(to, aside).with_y(from.y.lerp(to.y, down));
+        Transform::from_translation(at).with_rotation(self.from.rotation.slerp(goal.rotation, (aside + down) * 0.5))
+    }
+}
+
+/// How long the way down takes, and the way up, in seconds.
+const DOWN: f32 = 1.0;
+const UP: f32 = 0.8;
+/// What is farther off than this is not flown to: the screen goes dark for a moment.
+const FAR: f32 = 420.0;
+const DARK: f32 = 0.7;
 
 #[derive(Resource, Default)]
 pub(crate) struct CloseCamera {
@@ -76,6 +132,14 @@ pub(crate) struct CloseCamera {
     old_lens: Option<(f32, f32)>,
     previous_cursor: Option<(CursorGrabMode, bool)>,
     riding: riding::Riding,
+    aboard: aboard::Aboard,
+    glide: Option<Glide>,
+    /// (for a picture of it)
+    held: Option<f32>,
+    /// How much longer the screen stays dark, in seconds.
+    dark: f32,
+    /// How high the eyes are: they follow steps and slopes softly.
+    eyes: f32,
     /// Started with `--walk`: the view also updates in a window that has no focus (captures).
     unattended: bool,
 }
@@ -87,6 +151,12 @@ pub(crate) struct StartWalking {
     pub on: bool,
     pub offset: Vec2,
     pub ride: Option<Ride>,
+    /// `--glide`: the camera stays where it is so many seconds after the start of its way down.
+    pub glide: Option<f32>,
+    /// `--look`: so far up or down, as an angle.
+    pub look: f32,
+    /// `--aboard`, or the button on the page of the harbour.
+    pub aboard: Option<Boarding>,
 }
 
 /// `--ride still|go|behind|beside`: on horseback at once, standing, going straight on, that seen from behind, or standing
@@ -129,6 +199,11 @@ impl CloseCamera {
         self.active() && self.riding.on
     }
 
+    /// Where somebody stands on the deck of a ship, in the ship's own axes.
+    pub(crate) fn on_deck(&self) -> Option<Vec3> {
+        self.active().then(|| self.aboard.place()).flatten()
+    }
+
     pub(crate) fn active(&self) -> bool {
         self.view != View::Strategy
     }
@@ -139,6 +214,7 @@ impl CloseCamera {
             Some(Subject::Villager) => ", a villager",
             Some(Subject::Soldier(_)) => ", a soldier",
             None if self.riding.on => ", on horseback",
+            None if self.aboard.active() => ", aboard a ship",
             None => "",
         };
         let at = self.floor.xz() + origin;
@@ -202,7 +278,7 @@ fn mode(
     village: Option<Res<Village>>,
     mut close: ResMut<CloseCamera>,
     mut roster: ResMut<Roster>,
-    mut camera: Single<(&mut Orbit, &Transform, &mut Projection), With<Camera3d>>,
+    mut camera: Single<(&mut Orbit, &Transform, &mut Projection, &Camera, &GlobalTransform), With<Camera3d>>,
     mut cursor: Option<Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>>,
     mut start_walking: ResMut<StartWalking>,
     mut edges: Query<&mut crate::colour_grade::Edges, With<Camera3d>>,
@@ -217,6 +293,12 @@ fn mode(
         close.view = View::Walk;
         close.unattended = true;
         close.riding.staged = start_walking.ride;
+        close.held = start_walking.glide;
+        close.pitch = start_walking.look;
+    }
+    if let Some(ship) = start_walking.aboard.take() {
+        close.view = View::Walk;
+        close.aboard.wanted = Some(ship);
     }
     let ends = photo.on || gallery.is_some() || windows.open() || keys.just_pressed(KeyCode::Escape);
     if ends {
@@ -269,6 +351,12 @@ fn mode(
     }
     if close.view != View::Walk {
         close.riding.leave();
+        close.aboard.leave();
+    }
+    if photo.on
+        && let (Some(glide), Projection::Perspective(lens)) = (close.glide.take(), &mut *camera.2)
+    {
+        lens.fov = glide.lens[1];
     }
     if close.active() == was_active {
         return;
@@ -277,17 +365,34 @@ fn mode(
     for mut edges in &mut edges {
         edges.intensity = if close.active() { 0.08 } else { 0.34 };
     }
+    let calm = (!close.unattended || close.held.is_some()) && !photo.on && gallery.is_none();
+    let seen = if let Projection::Perspective(lens) = &*camera.2 { lens.fov } else { WIDE };
+    // (whoever turns back halfway)
+    let own = close.lens(seen);
+    let down = close.active();
+    close.glide = calm.then(|| Glide { from: *camera.1, lens: [seen; 2], gone: 0.0, long: if down { DOWN } else { UP }, down });
     if close.active() {
-        let start = camera.0.centre().xz() + offset;
+        let middle = camera.0.centre().xz();
+        // Where the pointer is, that is where one wants to go; else in the middle of the view.
+        let pointed = cursor
+            .as_ref()
+            .filter(|_| calm && !windows.menu.captures_input())
+            .and_then(|cursor| cursor.0.cursor_position())
+            .and_then(|at| camera.3.viewport_to_world(camera.4, at).ok())
+            .and_then(|ray| spot_under(ray, scene.ground()))
+            .filter(|at| at.distance(middle) < camera.0.distance() * 2.5);
+        let start = pointed.unwrap_or(middle) + offset;
         close.floor = Vec3::new(start.x, camera.0.centre().y, start.y);
         close.arriving = true;
         close.note = None;
         close.yaw = camera.1.rotation.to_euler(EulerRot::YXZ).0;
-        close.pitch = 0.0;
+        if !close.unattended {
+            close.pitch = 0.0;
+        }
         close.gait = 0.0;
         if let Projection::Perspective(lens) = &mut *camera.2 {
-            close.old_lens = Some((lens.fov, lens.near));
-            lens.fov = 69.0_f32.to_radians();
+            close.old_lens = Some((own, lens.near));
+            lens.fov = WIDE;
             lens.near = 0.065;
         }
     } else {
@@ -300,6 +405,9 @@ fn mode(
             lens.fov = fov;
             lens.near = near;
         }
+    }
+    if let (Projection::Perspective(lens), Some(glide)) = (&*camera.2, &mut close.glide) {
+        glide.lens[1] = lens.fov;
     }
     if let Some(cursor) = &mut cursor {
         let (_, options) = &mut **cursor;
@@ -315,6 +423,46 @@ fn mode(
             options.grab_mode = mode;
             options.visible = visible;
         }
+    }
+}
+
+/// The width of the view through somebody's own eyes.
+const WIDE: f32 = 69.0 * std::f32::consts::PI / 180.0;
+
+/// The place on the land or on the water that a ray points at.
+fn spot_under(ray: Ray3d, ground: &Ground) -> Option<Vec2> {
+    let at = ground.pick(ray)?;
+    if ground.height_afar(at).is_some_and(|height| height > 0.0) {
+        return Some(at);
+    }
+    // (a ship's deck is a little above the water)
+    crate::camera::on_plane(ray, 1.5, 4000.0).map(|at| at.xz())
+}
+
+/// Takes the camera from above to the eyes of who walks, and back up again, instead of jumping there.
+fn glide(time: Res<Time>, photo: Res<Photo>, mut close: ResMut<CloseCamera>, mut camera: Single<(&mut Transform, &mut Projection), With<Orbit>>) {
+    if close.dark > 0.0 {
+        close.dark -= time.delta_secs().min(0.05);
+    }
+    let landed = !(close.active() && close.arriving);
+    let held = close.held;
+    // (the photo mode has its own lens: `mode` puts this one back)
+    let Some(glide) = close.glide.as_mut().filter(|_| !photo.on) else { return };
+    // (the land there may still be on its way)
+    if landed {
+        glide.gone = held.unwrap_or(glide.gone + time.delta_secs().min(0.04));
+    }
+    let far = landed && glide.from.translation.distance(camera.0.translation) > FAR;
+    let over = far || glide.gone >= glide.long;
+    if !over {
+        *camera.0 = glide.place(&camera.0);
+    }
+    if let Projection::Perspective(lens) = &mut *camera.1 {
+        lens.fov = if over { glide.lens[1] } else { glide.lens[0].lerp(glide.lens[1], glide.part()[1]) };
+    }
+    if over {
+        close.glide = None;
+        close.dark = if far { DARK } else { 0.0 };
     }
 }
 
@@ -351,7 +499,7 @@ const FORD: f32 = 0.45;
 /// How far round the walker the villages are looked at.
 const NEAR: f32 = 60.0;
 /// Which ways are tried when the straight one is barred, so that one slides along a wall instead of standing still at it.
-const TURNS: [f32; 9] = [0.0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4];
+pub(crate) const TURNS: [f32; 9] = [0.0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4];
 
 /// What stands in the way of somebody on foot, in the villages near by.
 #[derive(Default)]
@@ -428,6 +576,8 @@ struct Ways<'a> {
     obstacles: &'a Obstacles,
     /// It is about a horse, not somebody on foot.
     riding: bool,
+    /// The quays and walls of the Great Harbour.
+    harbour: Option<&'a crate::great_harbour::HarbourWalk>,
 }
 
 impl<'a> Ways<'a> {
@@ -439,7 +589,13 @@ impl<'a> Ways<'a> {
     ) -> Self {
         obstacles.look(&near, ground.origin());
         let bridges = near.iter().flat_map(|(_, world)| crate::scene::spans(world)).collect();
-        Self { ground, near, bridges, forest, obstacles, riding: false }
+        Self { ground, near, bridges, forest, obstacles, riding: false, harbour: None }
+    }
+
+    /// How high the ground is here, or the pavement that lies on it.
+    fn ground_at(&self, at: Vec2) -> f32 {
+        let ground = crate::scene::drawn_walk_ground(self.ground, self.near[0].1, &self.bridges, at + self.ground.origin());
+        self.harbour.and_then(|harbour| harbour.floor(at)).map_or(ground, |floor| floor.max(ground))
     }
 
     /// The height at which somebody stands at `to` who comes from `from`; nothing when something is in the way.
@@ -450,7 +606,7 @@ impl<'a> Ways<'a> {
         if self.ground.keep_in_view(edge) != edge || self.ground.height_afar(to).is_none() {
             return None;
         }
-        let ground = crate::scene::drawn_walk_ground(self.ground, world, &self.bridges, point);
+        let ground = self.ground_at(to);
         let blocked = self.obstacles;
         let walkway = blocked.walkways.height(world, point, from.y).filter(|_| !self.riding);
         let [wall_room, gate_room, house_room, tree_room] =
@@ -471,6 +627,7 @@ impl<'a> Ways<'a> {
             && !(y - ground < 1.60 && walls.block(to, wall_room))
             && !blocked.gates.block(to, gate_room)
             && !blocked.houses.block(to, house_room)
+            && self.harbour.is_none_or(|harbour| !harbour.walls.block(to, wall_room))
             && self.forest.is_none_or(|forest| forest.trees_near(to, tree_room).is_empty());
         free.then_some(y)
     }
@@ -502,6 +659,7 @@ impl<'a> Ways<'a> {
             // (the first bit is the person: whoever leans against a wall or comes out of a door)
             let room = if *step < 3 { 0.05 } else { ROOM };
             blocked.houses.block(at, room)
+                || self.harbour.is_some_and(|harbour| harbour.walls.block(at, room))
                 || blocked.walls.block(at, room)
                 || blocked.gates.block(at, room)
                 || self.forest.is_some_and(|forest| !forest.trees_near(at, room + 0.3).is_empty())
@@ -513,8 +671,7 @@ impl<'a> Ways<'a> {
     fn free_near(&self, at: Vec2, room: f32) -> Option<Vec3> {
         let place = |to: Vec2| {
             // (from its own height: how one gets there does not matter)
-            let ground = crate::scene::drawn_walk_ground(self.ground, self.near[0].1, &self.bridges, to + self.ground.origin());
-            let spot = Vec3::new(to.x, ground, to.y);
+            let spot = Vec3::new(to.x, self.ground_at(to), to.y);
             self.stand(to, spot).map(|_| spot)
         };
         let rings = || {
@@ -560,6 +717,7 @@ fn travel(
     mut close: ResMut<CloseCamera>,
     mut camera: Single<(&mut Orbit, &mut Transform), With<Camera3d>>,
     (mut obstacles, lists): (Local<Obstacles>, Res<crate::tourney::Lists>),
+    (vessels, harbour): (Res<crate::ships::vessels::Vessels>, Option<Res<crate::great_harbour::HarbourWalk>>),
     mut sound: Option<ResMut<crate::audio::Sound>>,
 ) {
     let Some(session) = session else {
@@ -575,12 +733,17 @@ fn travel(
     let near = session.places_near(close.floor.xz() + origin, NEAR);
     obstacles.add_lists(&lists.fences);
     let mut ways = Ways::new(ground, near, forest.as_deref(), &mut obstacles);
+    ways.harbour = harbour.as_deref();
+    if close.subject.is_none() {
+        aboard::arrive(close, &vessels, &ways);
+    }
     // Roomy, so that the first view is not pressed against a hall or a palisade. (The land far off may still be on its
     // way: then this waits for it.)
     if close.arriving
         && let Some(spot) = ways.free_near(close.floor.xz(), 2.2)
     {
         close.floor = spot;
+        close.eyes = spot.y + 1.66;
         close.arriving = false;
     }
     if !close.unattended && window.is_none_or(|window| !window.focused) {
@@ -654,7 +817,8 @@ fn travel(
                     .looking_at(at + Vec3::Y * 1.2, Vec3::Y)
                     .rotation
             };
-            camera.1.translation = camera.1.translation.lerp(eye, 1.0 - (-20.0 * dt).exp());
+            let ease = if close.glide.is_some() { 1.0 } else { 1.0 - (-20.0 * dt).exp() };
+            camera.1.translation = camera.1.translation.lerp(eye, ease);
             camera.1.rotation = gaze;
             return;
         }
@@ -671,7 +835,18 @@ fn travel(
     let fast = keys.pressed(KeyCode::ShiftLeft);
     close.riding.look(&mut ways, dt);
     let along = if close.riding.goes_on(&mut ways, close.floor, close.arriving) { 1.0 } else { along };
-    if keys.just_pressed(KeyCode::KeyR) {
+    let wish = (forward * along + forward.perp() * across).normalize_or_zero();
+    let mut wants = aboard::Wish { go: wish, forward, fast, key: keys.just_pressed(KeyCode::KeyR) };
+    if !close.riding.on {
+        let own = |name: u32| session.ship_name(name as u16).to_string();
+        let harbour = ways.harbour;
+        if let Some(eyes) = aboard::go(close, &vessels, harbour, &ways, &mut wants, own, dt) {
+            camera.0.set_view_centre(close.floor);
+            *camera.1 = Transform::from_translation(eyes).with_rotation(Quat::from_euler(EulerRot::YXZ, close.yaw, close.pitch, 0.0));
+            return;
+        }
+    }
+    if wants.key {
         let heard = close.riding.mount(&mut ways, &mut close.floor, forward);
         let sfx = match heard {
             Heard::Nothing => None,
@@ -698,10 +873,10 @@ fn travel(
         let eased = camera.1.translation.lerp(next.translation, 1.0 - (-18.0 * dt).exp());
         camera.1.translation = if close.riding.outside { eased } else { next.translation.with_y(eased.y) };
         camera.1.rotation = next.rotation;
+        close.eyes = eased.y;
         return;
     }
     let speed = if fast { 5.3 } else { 2.8 };
-    let wish = (forward * along + forward.perp() * across).normalize_or_zero();
     let mut location = close.floor;
     if wish != Vec2::ZERO {
         location = ways.step(location, wish * speed * dt);
@@ -719,8 +894,10 @@ fn travel(
     close.gait += moved * 10.0;
     let bob = close.gait.sin() * (moved / dt.max(0.0001) * 0.016).min(0.075);
     let eye_height = (location.y + 1.66 + bob).max(location.y + 1.25);
-    let old_height = camera.1.translation.y;
+    // (a jump is no step: a boat has put somebody down, or a horse)
+    let old_height = if (close.eyes - eye_height).abs() > 3.0 { eye_height } else { close.eyes };
     let height = old_height.lerp(eye_height, 1.0 - (-21.0 * dt).exp());
+    close.eyes = height;
     close.floor = location;
     camera.0.set_view_centre(location);
     *camera.1 = Transform::from_xyz(location.x, height, location.z).with_rotation(
@@ -763,6 +940,17 @@ fn show_bar(
                     format!("Ride   ·   {ways} move   ·   Shift gallop   ·   {ride} get off   ·   Shift+{view} through your own eyes   ·   {view} exit")
                 } else {
                     format!("Ride   ·   {ways} move   ·   Shift gallop   ·   {ride} get off   ·   Shift+{view} see yourself   ·   {view} exit")
+                }
+            }
+            _ if close.aboard.offer.is_some() => {
+                let keys = [crate::key_bindings::movement_label(&prefs.key_bindings, ""), label(KeyCode::KeyR), label(KeyCode::KeyF)];
+                let [ways, ride, view] = keys;
+                match close.aboard.offer.as_ref() {
+                    Some((Offer::Board, ship)) => format!("Walk   ·   {ways} move   ·   {ride} go aboard the {ship}   ·   {view} exit"),
+                    Some((Offer::Row, ship)) => format!("Walk   ·   {ways} move   ·   {ride} take a boat to the {ship}   ·   {view} exit"),
+                    Some((Offer::Ashore, ship)) => format!("On the {ship}   ·   {ways} move   ·   {ride} go ashore   ·   {view} exit"),
+                    Some((Offer::Sail, ship)) => format!("On the {ship}, under sail   ·   {ways} move   ·   {view} exit"),
+                    None => String::new(),
                 }
             }
             _ if close.riding.horse.is_some() => {

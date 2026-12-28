@@ -35,7 +35,9 @@
       "The Church asks for goods every few days, and a scale between heaven and hell shows how you rule. The blessed see miracles, the damned are struck by lightning.",
       "The Great Harbour: a walled seaport on the west coast, with warehouses, a crane, a hall that boats sail into, two long moles and a lighthouse. Fly there from its page (Realm, Harbour).",
       "Trade over sea: with a market you can buy ships and send your goods to London, Bergen, Venice and other ports. Prices change every few days, and storms and pirates take their share, unless you insure the cargo.",
-      "Your ships lie in the harbour, sail out when you send them and come back in. Foreign ships call there with goods for sale."
+      "Your ships lie in the harbour, sail out when you send them and come back in. Foreign ships call there with goods for sale.",
+      "Go aboard the ships in the harbour. Walk over the plank, or press R to take a boat to a ship at anchor. You can climb to the castles, look over the rail and sail along, also on your own ships (Realm, Harbour, Go aboard).",
+      "On foot, on horseback and aboard you see your own body when you look down, and your own shadow."
     ],
     "changed": [
       "Messages wait behind a bell instead of covering the picture. The goods at the top stand in groups, tell their names when you point at them, and turn red when one runs out.",
@@ -65,7 +67,8 @@
       "The page of a territory shows with a few marks and a bar how it goes there, in plain words.",
       "Click a message about a territory behind the bell, or in the chronicle, and the camera flies there.",
       "The border of your land is a line of dashes in your colour, as on a map. Before, it looked like a stream.",
-      "Villagers and soldiers no longer look alike: they have their own faces, hair, beards and clothes, and you can tell a smith from a farmer. Soldiers wear padded coats, mail or plate, with the arms of their village on shield and coat. Low shows these people too."
+      "Villagers and soldiers no longer look alike: they have their own faces, hair, beards and clothes, and you can tell a smith from a farmer. Soldiers wear padded coats, mail or plate, with the arms of their village on shield and coat. Low shows these people too.",
+      "F puts you on the ground where the mouse points, and the camera glides down to you and back up again."
     ],
     "fixed": [
       "On foot you no longer get stuck: not on trees that were felled long ago, not inside a house or a gate, and not at a neighbour or in the royal city. Along a wall you slide on.",

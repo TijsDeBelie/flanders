@@ -4,7 +4,11 @@
 //! Built in code like the cathedral, with the same masonry. Everything is in the harbour's own axes, a unit a metre: x goes from the quay inland, z along the quay to the south, and y = 0 is the sea.
 //! It is made in parts that each have a form for near by and one for afar, as the whole is too long to be near all at once.
 
+mod walk;
+
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+
+pub(crate) use walk::HarbourWalk;
 
 use bevy::{asset::RenderAssetUsages, light::NotShadowCaster, prelude::*};
 use game_core::{
@@ -31,13 +35,19 @@ const DEAL: [f32; 3] = [1.75, 1.6, 1.4];
 const WORN: [f32; 3] = [1.35, 1.28, 1.2];
 
 /// How high the quay is with its coping, and how far its wall stands out into the water.
-const QUAY: f32 = TOP + 0.24;
+pub(crate) const QUAY: f32 = TOP + 0.24;
 const FACE: f32 = -2.6;
+/// The same for others: how far the edge of the quay is from its middle line.
+pub(crate) const EDGE: f32 = FACE;
 /// Half the open water between the walls of the dock.
 const WATER: f32 = 7.6;
 /// The top of the moles, and how far their walls stand from the middle.
 const PIER: f32 = 4.05;
 const BROAD: f32 = 8.6;
+
+/// The steps from the quay up to a mole: how many, and how deep and high each is.
+const STEPS: usize = 3;
+const STEP: (f32, f32) = (0.42, 0.19);
 
 /// A place on a wall that looks to `out`: x along it, y up, z out of it. (Unlike `masonry::on_wall` this holds for every side.)
 fn facing(at: Vec3, out: Vec3) -> Transform {
@@ -237,10 +247,15 @@ fn quay(b: &mut Build, side: f32) {
     goods(b, side);
 }
 
+/// How high the bridge over the dock is, so far from its middle.
+fn bridge_top(n: f32) -> f32 {
+    QUAY - 0.05 + 2.5 * (1.0 - (n.abs() / 21.0).min(1.0).powi(2))
+}
+
 /// The bridge that carries the street along the quay over the mouth of the dock.
 fn bridge(b: &mut Build) {
     let (e0, e1) = (4.6, 11.4);
-    let top = |n: f32| QUAY - 0.05 + 2.5 * (1.0 - (n.abs() / 21.0).min(1.0).powi(2));
+    let top = bridge_top;
     let steps = if b.fine { 16 } else { 8 };
     let under = |n: f32| if n.abs() >= WATER { -3.0 } else { 0.9 + 3.6 * (1.0 - (n / WATER).powi(2)).sqrt() };
     for k in 0..steps {
@@ -727,6 +742,12 @@ fn mole(b: &mut Build, line: &[(f32, f32)], end: f32) {
             b.face(Of::Rough, &[ground(a, PIER), ground(c, PIER), ground(lane[k + 1], PIER), ground(lane[k], PIER)], Vec3::Y, PALE);
             b.face(Of::Rough, &[ground(lane[k], PIER), ground(lane[k + 1], PIER), ground(d, PIER), ground(f, PIER)], Vec3::Y, AGED);
             if k == 0 {
+                // a few steps up from the quay
+                let (l, r) = if side < 0.0 { (a.y - BROAD + 1.0, a.y) } else { (a.y, a.y + BROAD - 1.0) };
+                for step in 0..STEPS {
+                    let top = QUAY + 0.05 + (STEPS - step) as f32 * STEP.1;
+                    b.block(Of::Stone, Transform::IDENTITY, Vec3::new(FACE - 0.2, QUAY - 0.1, l), Vec3::new(FACE + (step + 1) as f32 * STEP.0, top, r), AGED);
+                }
                 b.face(Of::Rough, &[ground(a, PIER - 1.2), ground(f, PIER - 1.2), ground(f, PIER), ground(a, PIER)], ground(a - c, 0.0), AGED);
             }
             b.face(Of::Rough, &[ground(f, -5.0), ground(d, -5.0), ground(d, PIER), ground(f, PIER)], out, PALE);
@@ -1000,7 +1021,7 @@ struct Lights {
     last: f32,
 }
 
-type Forms = Vec<[Vec<Option<Mesh>>; 2]>;
+type Forms = (Vec<[Vec<Option<Mesh>>; 2]>, Vec<[Vec2; 2]>);
 
 #[allow(clippy::too_many_arguments)]
 fn raise(
@@ -1027,18 +1048,24 @@ fn raise(
     }
     let task = job.get_or_insert_with(|| {
         bevy::tasks::AsyncComputeTaskPool::get().spawn(async {
-            PARTS.iter().map(|part| [true, false].map(|fine| {
+            let mut cuts = std::collections::HashSet::new();
+            let forms = PARTS.iter().map(|part| [true, false].map(|fine| {
                 let mut b = Build::new(fine);
                 part.3(&mut b);
+                if fine {
+                    b.parts.iter().for_each(|shape| walk::cut(shape, &mut cuts));
+                }
                 b.parts.into_iter().map(|part| (!part.indices.is_empty()).then(|| part.mesh())).collect()
-            })).collect()
+            })).collect();
+            (forms, walk::lines(cuts))
         })
     });
-    let Some(shapes) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else { return };
+    let Some((shapes, cuts)) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else { return };
     *job = None;
     let origin = scene.ground().origin();
     let harbour = game_core::harbour(session.world().map_seed());
     let quay = Vec3::new(harbour.quay.0 - origin.x, 0.0, harbour.quay.1 - origin.y);
+    commands.insert_resource(walk::HarbourWalk::new(quay.xz(), cuts));
     let solid = masonry::materials(&sets, &gltf_materials, &mut materials, origin, &motion);
     let picture = images.add(panes());
     let glass = plain.add(StandardMaterial {
