@@ -1,6 +1,9 @@
 use bevy::{ecs::system::NonSendMarker, prelude::*, window::PrimaryWindow, winit::WINIT_WINDOWS};
 
-pub(crate) const TITLE: &str = "Flanders";
+/// What the game is called. In Dutch too: there "Belfry", the building, is "Belfort", so a text that is only this name is
+/// `Verbatim`. (Flanders is the land it is set in, and was the game's first name: its files and folders still have it,
+/// because older versions look for them there.)
+pub(crate) const TITLE: &str = "Belfry";
 
 // Set the desktop icon from the same artwork used for the Windows executable.
 pub(crate) fn apply_icon(

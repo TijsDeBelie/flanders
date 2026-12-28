@@ -149,7 +149,7 @@ impl Invite {
         let body = text
             .trim()
             .strip_prefix(INVITE_PREFIX)
-            .ok_or("That is not a Flanders invite.")?;
+            .ok_or("That is not a Belfry invite.")?;
         let json = URL_SAFE_NO_PAD
             .decode(body.trim())
             .map_err(|_| "The invite is damaged: copy all of it.")?;

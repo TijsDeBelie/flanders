@@ -98,7 +98,7 @@ fn collect(
         }
         Some(_) => report.asked = None,
     }
-    let mut about = vec![format!("Flanders {} on {} ({})", crate::update::version(), std::env::consts::OS, std::env::consts::ARCH)];
+    let mut about = vec![format!("Belfry {} on {} ({})", crate::update::version(), std::env::consts::OS, std::env::consts::ARCH)];
     let mut files = Files::new();
     let origin = scene.as_ref().map_or(Vec2::ZERO, |scene| scene.ground().origin());
     let mut names = vec![prefs.name.clone()];
@@ -264,7 +264,7 @@ fn hide<'a>(log: &str, home: &str, names: impl Iterator<Item = &'a str>) -> Stri
 fn folder() -> Option<PathBuf> {
     let documents = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(|home| PathBuf::from(home).join("Documents")).filter(|path| path.is_dir());
     let folder = match documents {
-        Some(documents) => documents.join("Flanders"),
+        Some(documents) => documents.join("Belfry"),
         None => crate::storage::default_campaign_path()?.parent()?.join("Reports"),
     };
     std::fs::create_dir_all(&folder).ok()?;
@@ -274,7 +274,7 @@ fn folder() -> Option<PathBuf> {
 fn save(mut files: Files, picture: Option<Image>) -> Result<PathBuf, String> {
     let folder = folder().ok_or("there is no folder to put it in")?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    let path = folder.join(format!("flanders-report-{stamp}.zip"));
+    let path = folder.join(format!("belfry-report-{stamp}.zip"));
     if let Some(picture) = picture {
         // A report without its picture is still worth sending.
         let place = path.with_extension("png");

@@ -579,7 +579,12 @@ Behind bars	Achter de tralies
 Behind the walls	Achter de muren
 Belfries of the land	Belforten van het land
 Belfry	Belfort
+Belfry had to stop because something went wrong. Your village is saved.	Belfry moest stoppen omdat er iets misging. Je dorp is opgeslagen.
+Belfry had to stop because the graphics card could not go on. Your village is saved.	Belfry moest stoppen omdat de grafische kaart niet verder kon. Je dorp is opgeslagen.
 Belfry of the Golden Dragon	Belfort van de Gulden Draak
+Belfry {} is downloaded: it is installed when you restart the game (Esc menu).	Belfry {0} is opgehaald: het wordt geïnstalleerd als je het spel opnieuw start (Esc-menu).
+Belfry {} is here. It is installed when the game starts again.	Belfry {0} is er. Het wordt geïnstalleerd als het spel opnieuw start.
+Belfry · {} · Tick {} · Space play/pause · N step{}{}	Belfry · {0} · Tik {1} · Spatie spelen/pauze · N stap{2}{3}
 Bell tower	Klokkentoren
 Bell turret	Klokkentorentje
 Benches	Banken
@@ -808,7 +813,7 @@ Chevron	Keper
 Chimney	Schoorsteen
 Chocolate? The cook says that you can have a turnip.	Chocolade? De kok zegt dat je een raap mag hebben.
 Choose	Kiezen
-Choose Import, then drop a Flanders backup file or snapshot into this window.	Kies Inlezen, en sleep dan een reservekopie of momentopname van Flanders naar dit venster.
+Choose Import, then drop a Belfry backup file or snapshot into this window.	Kies Inlezen, en sleep dan een reservekopie of momentopname van Belfry naar dit venster.
 Choose a letter, a supported function key, or Esc to cancel.	Kies een letter, een bruikbare functietoets, of Esc om te annuleren.
 Choose a neighbour first.	Kies eerst een buur.
 Choose a preset. F10 opens Display settings.	Kies een kwaliteit. F10 opent de instellingen voor het beeld.
@@ -914,11 +919,11 @@ Costs faith and standing, but less than letting the days pass	Kost geloof en aan
 Costs {}	Kost {0}
 Cottage	Huisje
 Could not call the others: {}	Kon de anderen niet bereiken: {0}
-Could not create the Flanders log folder.	Kon de map voor de logboeken van Flanders niet maken.
-Could not create the Flanders log folder.\n\n{}	Kon de map voor de logboeken van Flanders niet maken.\n\n{0}
+Could not create the Belfry log folder.	Kon de map voor de logboeken van Belfry niet maken.
+Could not create the Belfry log folder.\n\n{}	Kon de map voor de logboeken van Belfry niet maken.\n\n{0}
 Could not join the room: {}	Kon niet in de kamer komen: {0}
-Could not open the Flanders log.	Kon het logboek van Flanders niet openen.
-Could not open the Flanders log.\n\n{}	Kon het logboek van Flanders niet openen.\n\n{0}
+Could not open the Belfry log.	Kon het logboek van Belfry niet openen.
+Could not open the Belfry log.\n\n{}	Kon het logboek van Belfry niet openen.\n\n{0}
 Could not open the network: {}	Kon het netwerk niet openen: {0}
 Could not open the replay ({}).	De opname kon niet geopend worden ({0}).
 Could not open the title screen ({}).	Het startscherm kon niet geopend worden ({0}).
@@ -1075,7 +1080,7 @@ Drill manuals	Oefenboeken
 Drop a browser backup into this window to convert its history.	Sleep een reservekopie uit de browser naar dit venster om haar geschiedenis om te zetten.
 Drop a browser backup to turn its signed history into a replay.	Sleep een reservekopie uit de browser hierheen om van haar ondertekende geschiedenis een opname te maken.
 Drop file here	Sleep het bestand hierheen
-Drop your Flanders backup file into this window.	Sleep je reservekopie van Flanders naar dit venster.
+Drop your Belfry backup file into this window.	Sleep je reservekopie van Belfry naar dit venster.
 Dry meadow	Droge weide
 Dues	Lasten
 Dug every day while it is held.	Wordt elke dag gewonnen zolang ze bezet is.
@@ -1153,7 +1158,6 @@ Faith	Geloof
 Faith: chapels, priests and the territories where your priests have preached bring it in. It pays for rich harvests, healing and protection, or for lightning, fire from heaven and a plague on another village, also between players.	Geloof: kapellen, priesters en de gebieden waar je priesters hebben gepreekt brengen het op. Je betaalt er rijke oogsten, genezing en bescherming mee, of bliksem, vuur uit de hemel en de pest over een ander dorp, ook tussen spelers.
 Farming	Landbouw
 Fields	Velden
-Flanders had to stop because the graphics card could not go on. Your village is saved.	Flanders moest stoppen omdat de grafische kaart niet verder kon. Je dorp is opgeslagen.
 food and gold	voedsel en goud
 food and soldiers	voedsel en soldaten
 Food for the people, from your stores every day.	Eten voor de mensen, elke dag uit je voorraad.
@@ -1192,7 +1196,7 @@ Felling trees	Velt bomen
 Fells trees. Must stand near a forest.	Velt bomen. Moet bij een bos staan.
 Fence	Heler
 Fenced yard	Omheind erf
-Fetching Flanders {}: {}%	Flanders {0} wordt opgehaald: {1}%
+Fetching Belfry {}: {}%	Belfry {0} wordt opgehaald: {1}%
 Fetching the game's art	De beelden van het spel ophalen
 Fetching the game's art stopped unexpectedly.	Het ophalen van de beelden is onverwacht gestopt.
 Fetching the game's art: {} MB	De beelden van het spel worden opgehaald: {0} MB
@@ -1262,11 +1266,7 @@ Fishing Wharf	Vissteiger
 Fixed	Hersteld
 Flagstone Road	Flagstenen weg
 Flagstones: the finest road there is.	Flagstenen: de fijnste weg die er is.
-Flanders had to stop because something went wrong. Your village is saved.	Flanders moest stoppen omdat er iets misging. Je dorp is opgeslagen.
 Flanders is yours, and you will have to hold it	Vlaanderen is van jou, en je zult het moeten houden
-Flanders {} is downloaded: it is installed when you restart the game (Esc menu).	Flanders {0} is opgehaald: het wordt geïnstalleerd als je het spel opnieuw start (Esc-menu).
-Flanders {} is here. It is installed when the game starts again.	Flanders {0} is er. Het wordt geïnstalleerd als het spel opnieuw start.
-Flanders · {} · Tick {} · Space play/pause · N step{}{}	Flanders · {0} · Tik {1} · Spatie spelen/pauze · N stap{2}{3}
 Flank	Omtrekken
 Flank (L)	Omtrekken (L)
 Flower boxes	Bloembakken
@@ -2988,7 +2988,7 @@ That cannot be painted.	Dat kan niet geschilderd worden.
 That cart cannot go to the Crown.	Die kar kan niet naar de Kroon.
 That invite comes from an older version of the game: ask your friend to update and to send a new one.	Die uitnodiging komt van een oudere versie van het spel: vraag je vriend om bij te werken en een nieuwe te sturen.
 That invite is for another map.	Die uitnodiging is voor een andere kaart.
-That is not a Flanders invite.	Dat is geen uitnodiging voor Flanders.
+That is not a Belfry invite.	Dat is geen uitnodiging voor Belfry.
 That is not for sale.	Dat is niet te koop.
 That is too big to paint in one go.	Dat is te groot om in één keer te schilderen.
 That is what the river is for, my lord. Not the well.	Daar is de rivier voor, mijn heer. Niet de put.
@@ -3181,6 +3181,7 @@ The forester will plant there.	De boswachter gaat daar planten.
 The game could close by itself when a road or an army looked for a way. That no longer happens.	Het spel kon vanzelf afsluiten wanneer een weg of een leger een route zocht. Dat gebeurt niet meer.
 The game could not find its replay directory.	Het spel kon de map met opnames niet vinden.
 The game could not find its save directory.	Het spel kon de map met bewaarde dorpen niet vinden.
+The game has a new name: Belfry. Flanders is still the land you build in. Your villages, settings and updates stay, and an old shortcut goes on working.	Het spel heeft een nieuwe naam: Belfry. Vlaanderen is nog altijd het land waarin je bouwt. Je dorpen, instellingen en updates blijven, en een oude snelkoppeling blijft werken.
 The game in Dutch: Settings, Display, Language.	Het spel in het Nederlands: Instellingen, Beeld, Taal.
 The game keeps itself and its art up to date, and fetches only the files that changed.	Het spel houdt zichzelf en zijn beelden bij, en haalt alleen de bestanden op die veranderd zijn.
 The game runs much smoother: about 60 pictures a second on Medium on a laptop, and far fewer stutters after the start.	Het spel loopt veel soepeler: ongeveer 60 beelden per seconde op Middel op een laptop, en veel minder haperingen na de start.
@@ -3394,7 +3395,7 @@ The treasurer has written your name in a small book.	De schatbewaarder heeft je 
 The update has no usable version.	De update heeft geen bruikbare versie.
 The update is larger than expected: ignored.	De update is groter dan verwacht: genegeerd.
 The update is larger than its manifest says: ignored.	De update is groter dan haar beschrijving zegt: genegeerd.
-The update is not signed by the Flanders release key: ignored.	De update is niet ondertekend met de sleutel van Flanders: genegeerd.
+The update is not signed by the Belfry release key: ignored.	De update is niet ondertekend met de sleutel van Belfry: genegeerd.
 The update manifest is damaged.	De beschrijving van de update is beschadigd.
 The update manifest is not usable.	De beschrijving van de update is niet bruikbaar.
 The update manifest is too large: ignored.	De beschrijving van de update is te groot: genegeerd.
@@ -3525,7 +3526,7 @@ This clears every building except the town hall and lines up every kind of build
 This clears every building except the town hall and replaces the village with a concentric castle and its surrounding settlement.	Dit haalt alle gebouwen weg behalve de dorpshal en vervangt het dorp door een kasteel met muurringen en de nederzetting eromheen.
 This decision is no longer available	Deze beslissing kan niet meer genomen worden
 This field is resting to restore its soil. Choose Always sow to resume immediately.	Deze akker rust om de grond te herstellen. Kies Altijd zaaien om meteen te hervatten.
-This graphics card has too little memory for Flanders, even with the plainest graphics. Your village is saved.	Deze grafische kaart heeft te weinig geheugen voor Flanders, zelfs met de eenvoudigste beelden. Je dorp is opgeslagen.
+This graphics card has too little memory for Belfry, even with the plainest graphics. Your village is saved.	Deze grafische kaart heeft te weinig geheugen voor Belfry, zelfs met de eenvoudigste beelden. Je dorp is opgeslagen.
 This house needs more village services	Dit huis heeft meer voorzieningen in het dorp nodig
 This option is unavailable	Deze keuze is niet beschikbaar
 This place has already been used	Deze plek is al gebruikt
@@ -3778,7 +3779,7 @@ Welcome back. The steward oversaw {} village hours.	Welkom terug. De rentmeester
 Welcome back. The village clock stopped while you were away.	Welkom terug. De klok van het dorp stond stil terwijl je weg was.
 Welcome him	Hem welkom heten
 Welcome him (20 coins; spirits rise for 10 days)	Hem welkom heten (20 munten; 10 dagen een beter humeur)
-Welcome to Flanders	Welkom in Flanders
+Welcome to Flanders	Welkom in Vlaanderen
 Well	Put
 Well met.	Welkom.
 What a guild asks	Wat een gilde vraagt

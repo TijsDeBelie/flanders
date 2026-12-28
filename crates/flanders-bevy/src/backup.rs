@@ -76,12 +76,12 @@ pub(crate) fn replay_source(
         .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err("Flanders backup exceeds the browser's 24 MiB import limit".into());
+        return Err("Belfry backup exceeds the browser's 24 MiB import limit".into());
     }
     let backup: Backup =
-        serde_json::from_slice(&bytes).map_err(|_| "invalid Flanders backup JSON")?;
+        serde_json::from_slice(&bytes).map_err(|_| "invalid Belfry backup JSON")?;
     if backup.format != "flanders-backup" || backup.version != 1 {
-        return Err("expected a version 1 Flanders backup".into());
+        return Err("expected a version 1 Belfry backup".into());
     }
     let keys: Vec<_> = backup
         .items

@@ -2044,7 +2044,8 @@ fn layout(
                         row.spawn((
                             crate::jests::Title,
                             Interaction::None,
-                            Text::new("Flanders"),
+                            crate::dutch::Verbatim,
+                            Text::new(crate::window_brand::TITLE),
                             TextFont::from_font_size(25.0).with_font(fonts.display.clone()),
                             TextColor(GOLD),
                         ));

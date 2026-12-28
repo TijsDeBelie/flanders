@@ -1,6 +1,6 @@
-# Flanders MCP server (headless)
+# Belfry MCP server (headless)
 
-An AI agent plays Flanders through MCP with **no browser and no UI at all**. The game's Rust core, the same one the game runs, is loaded into this Node process, so every action is decided by the game's own rules (cost, terrain, border, workforce, ...). There are no cheat tools.
+An AI agent plays Belfry through MCP with **no browser and no UI at all**. The game's Rust core, the same one the game runs, is loaded into this Node process, so every action is decided by the game's own rules (cost, terrain, border, workforce, ...). There are no cheat tools.
 
 ```
 agent ──MCP (stdio)──▶ server.mjs ──▶ engine.mjs ──▶ the game core (WebAssembly, in-process)

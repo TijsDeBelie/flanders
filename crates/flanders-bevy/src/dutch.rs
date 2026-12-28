@@ -510,6 +510,16 @@ mod tests {
         }
     }
 
+    /// The game was called Flanders once. What is left of that name is the land, and that is Vlaanderen.
+    #[test]
+    fn flanders_is_only_the_land() {
+        for line in include_str!("../texts/dutch.txt").lines() {
+            let (_, dutch) = line.split_once('\t').unwrap_or_default();
+            assert!(!dutch.contains("Flanders"), "{line}");
+        }
+        assert_eq!(BOOK.phrase("Belfry 0.3.0 is here. It is installed when the game starts again."), ("Belfry 0.3.0 is er. Het wordt geïnstalleerd als het spel opnieuw start.".into(), true));
+    }
+
     #[test]
     fn a_text_is_found_by_its_shape_and_what_fills_it_is_translated_too() {
         let dutch = |text: &str| of(text).unwrap_or_else(|| text.into());

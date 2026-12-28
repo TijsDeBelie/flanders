@@ -61,41 +61,43 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           ./crates/flanders-bevy/installer/sign.ps1 target/fast/flanders-bevy.exe target/fast/flanders.exe
-          New-Item -ItemType Directory -Path dist, 'stage/Flanders' | Out-Null
+          New-Item -ItemType Directory -Path dist, 'stage/Belfry' | Out-Null
           gh release download assets --pattern 'flanders-assets.tar.gz' --pattern 'assets.json*' --dir dist
           $stamp = node tools/release/bevy-assets-verify.mjs dist
           if ($LASTEXITCODE -ne 0 -or $stamp.Count -ne 3) { throw 'The downloaded asset pack failed verification' }
-          tar.exe -xzf dist/flanders-assets.tar.gz -C stage/Flanders
+          tar.exe -xzf dist/flanders-assets.tar.gz -C stage/Belfry
           # Tells the game which pack this is, so it replaces it only when there is a newer one (asset_pack.rs).
-          [IO.File]::WriteAllText("$PWD/stage/Flanders/assets/.pack-sha256", ($stamp -join "`n") + "`n")
+          [IO.File]::WriteAllText("$PWD/stage/Belfry/assets/.pack-sha256", ($stamp -join "`n") + "`n")
           foreach ($file in @('flanders-models.glb', 'flanders-buildings.glb', 'people/people.glb',
                               'textures/SOURCES.txt', 'vegetation/trees.glb', 'fx/smoke.png')) {
-            if (!(Test-Path "stage/Flanders/assets/$file" -PathType Leaf)) {
+            if (!(Test-Path "stage/Belfry/assets/$file" -PathType Leaf)) {
               throw "The asset pack is missing $file"
             }
           }
-          Copy-Item target/fast/flanders-bevy.exe stage/Flanders/
-          Copy-Item stage/Flanders/flanders-bevy.exe dist/
-          Copy-Item target/fast/flanders.exe stage/Flanders/Flanders.exe
-          New-Item -ItemType Directory -Path stage/Flanders/licenses | Out-Null
-          Copy-Item crates/flanders-bevy/fonts/*-OFL.txt stage/Flanders/licenses/
+          Copy-Item target/fast/flanders-bevy.exe stage/Belfry/
+          Copy-Item stage/Belfry/flanders-bevy.exe dist/
+          Copy-Item target/fast/flanders.exe stage/Belfry/Belfry.exe
+          New-Item -ItemType Directory -Path stage/Belfry/licenses | Out-Null
+          Copy-Item crates/flanders-bevy/fonts/*-OFL.txt stage/Belfry/licenses/
           # What an older tester build downloads: without the assets, which the game keeps up to date by itself.
+          # Its folder and the second launcher have the name that the game had first: older copies look for them.
           New-Item -ItemType Directory -Path update/Flanders | Out-Null
-          Copy-Item stage/Flanders/Flanders.exe, stage/Flanders/flanders-bevy.exe update/Flanders/
-          Copy-Item -Recurse stage/Flanders/licenses update/Flanders/
+          Copy-Item stage/Belfry/Belfry.exe, stage/Belfry/flanders-bevy.exe update/Flanders/
+          Copy-Item stage/Belfry/Belfry.exe update/Flanders/Flanders.exe
+          Copy-Item -Recurse stage/Belfry/licenses update/Flanders/
           tar.exe -czf dist/flanders-windows-x86_64.tar.gz -C update Flanders
           @(
-            'Extract the whole Flanders folder before starting the game.'
-            'Open Flanders.exe. Keep the assets folder beside it.'
+            'Extract the whole Belfry folder before starting the game.'
+            'Open Belfry.exe. Keep the assets folder beside it.'
             'This is a Windows x64 tester build.'
-          ) | Set-Content 'stage/Flanders/Start Flanders.txt'
-          Push-Location stage/Flanders
+          ) | Set-Content 'stage/Belfry/Start Belfry.txt'
+          Push-Location stage/Belfry
           try {
             $result = & .\flanders-bevy.exe --inspect --village 1 2>&1 | Out-String
             Write-Output $result
             if ($result -cnotmatch 'state_hash=') { throw 'The Windows smoke test did not inspect a village' }
             # Neither program may open a command window: both are Windows programs (2), not console programs (3).
-            foreach ($file in 'Flanders.exe', 'flanders-bevy.exe') {
+            foreach ($file in 'Belfry.exe', 'flanders-bevy.exe') {
               $bytes = [IO.File]::ReadAllBytes("$PWD/$file")
               $subsystem = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c)
               if ($subsystem -ne 2) { throw "$file would open a command window" }
@@ -103,13 +105,15 @@ jobs:
           } finally {
             Pop-Location
           }
-          Compress-Archive -Path stage/Flanders -DestinationPath dist/flanders-windows-x86_64.zip -CompressionLevel Fastest
+          Compress-Archive -Path stage/Belfry -DestinationPath dist/belfry-windows-x86_64.zip -CompressionLevel Fastest
           choco install innosetup -y --no-progress
+          Rename-Item stage/Belfry Flanders
+          Copy-Item stage/Flanders/Belfry.exe stage/Flanders/Flanders.exe
           tar.exe -czf installer-stage.tar.gz -C stage Flanders
           ./crates/flanders-bevy/installer/build.ps1 -Package installer-stage.tar.gz -Version $env:GITHUB_REF_NAME.Substring(1) -OutputDirectory installer
-          ./crates/flanders-bevy/installer/sign.ps1 installer/Flanders-Setup-x64.exe
-          Copy-Item installer/Flanders-Setup-x64.exe dist/
-          @('flanders-bevy.exe', 'flanders-windows-x86_64.zip', 'flanders-windows-x86_64.tar.gz', 'Flanders-Setup-x64.exe') | ForEach-Object {
+          ./crates/flanders-bevy/installer/sign.ps1 installer/Belfry-Setup-x64.exe
+          Copy-Item installer/Belfry-Setup-x64.exe dist/
+          @('flanders-bevy.exe', 'belfry-windows-x86_64.zip', 'flanders-windows-x86_64.tar.gz', 'Belfry-Setup-x64.exe') | ForEach-Object {
             $hash = (Get-FileHash "dist/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $_"
           } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
@@ -119,7 +123,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           @'
-          **Windows x64 tester build.** Run `Flanders-Setup-x64.exe`, or download `flanders-windows-x86_64.zip`, extract the whole Flanders folder, then run `Flanders.exe`. The ZIP includes the model, texture, animation, and scenery assets.
+          **Windows x64 tester build.** Run `Belfry-Setup-x64.exe`, or download `belfry-windows-x86_64.zip`, extract the whole Belfry folder, then run `Belfry.exe`. The ZIP includes the model, texture, animation, and scenery assets.
+
+          The game is called Belfry now; it was Flanders before. Your villages, your settings and the updates stay. An older copy that updates itself keeps its folder and its shortcuts: they go on working. Run the new setup once for shortcuts with the new name.
 
           For a smaller download, place the standalone `flanders-bevy.exe` in a fresh writable folder and run it. The game downloads the asset pack on first launch. Every copy checks at the start whether it has the latest pack, and replaces an older one.
 
@@ -133,7 +139,7 @@ jobs:
 
           **F10** opens Display settings. For laptop testing, start on Low. The full catalogue can use substantial memory on Medium.
           '@ | Set-Content tester-notes.md
-          gh release create $env:GITHUB_REF_NAME dist/Flanders-Setup-x64.exe dist/flanders-bevy.exe dist/flanders-windows-x86_64.zip dist/flanders-windows-x86_64.tar.gz dist/SHA256SUMS.txt --verify-tag --prerelease --latest=false --title "Flanders ${env:GITHUB_REF_NAME} Windows tester build" --notes-file tester-notes.md
+          gh release create $env:GITHUB_REF_NAME dist/Belfry-Setup-x64.exe dist/flanders-bevy.exe dist/belfry-windows-x86_64.zip dist/flanders-windows-x86_64.tar.gz dist/SHA256SUMS.txt --verify-tag --prerelease --latest=false --title "Belfry ${env:GITHUB_REF_NAME} Windows tester build" --notes-file tester-notes.md
       - uses: actions/upload-artifact@v7
         with: { name: update-package, path: dist/flanders-windows-x86_64.tar.gz, retention-days: 3 }
 

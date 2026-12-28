@@ -1389,9 +1389,9 @@ fn pack_words(pack: Option<&Pack>) -> String {
 
 fn update_words(status: Option<&Status>) -> String {
     match status {
-        Some(Status::Downloading { version, percent }) => format!("Fetching Flanders {version}: {percent}%"),
+        Some(Status::Downloading { version, percent }) => format!("Fetching Belfry {version}: {percent}%"),
         Some(Status::Ready(version)) => {
-            format!("Flanders {version} is here. It is installed when the game starts again.")
+            format!("Belfry {version} is here. It is installed when the game starts again.")
         }
         _ => String::new(),
     }

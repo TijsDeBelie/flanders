@@ -45,7 +45,7 @@ pub fn run(path: PathBuf) -> Result<(), String> {
     let result = App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Flanders · Crown castle editor".into(),
+                title: "Belfry · Crown castle editor".into(),
                 resolution: (920, 600).into(),
                 resize_constraints: WindowResizeConstraints {
                     min_width: 900.0,

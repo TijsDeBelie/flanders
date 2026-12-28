@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Headless MCP server for Flanders: an AI agent plays the real game core in-process, with no browser and no UI, in very few tokens",
+  "description": "Headless MCP server for Belfry: an AI agent plays the real game core in-process, with no browser and no UI, in very few tokens",
   "bin": {
     "flanders-mcp": "server.mjs"
   },

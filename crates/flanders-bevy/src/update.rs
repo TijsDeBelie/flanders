@@ -42,6 +42,9 @@ const MAX_PACKAGE: u64 = 2 * 1024 * 1024 * 1024;
 /// Beside the game, with a name nobody else uses: it may stand in a folder with other things.
 const UPDATE_DIRECTORY: &str = ".flanders-update";
 const ARCHIVE: &str = "package.tar.gz";
+/// The launcher from before the game was called Belfry. Every package has it, because the shortcuts of an old copy open
+/// it. A copy that never had one does without.
+const OLD_LAUNCHER: &str = "Flanders.exe";
 const MANIFEST: &str = "latest.json";
 const SIGNATURE: &str = "latest.json.sig";
 /// The rolling release with the manifest of the newest release candidate.
@@ -113,7 +116,7 @@ pub(crate) fn verify_signed(
     signed.extend_from_slice(bytes);
     UnparsedPublicKey::new(&ED25519, key)
         .verify(&signed, &signature)
-        .map_err(|_| "The update is not signed by the Flanders release key: ignored.")?;
+        .map_err(|_| "The update is not signed by the Belfry release key: ignored.")?;
     Ok(())
 }
 
@@ -168,7 +171,7 @@ pub(crate) fn install_staged() -> bool {
         return false;
     };
     match install_downloaded(&key, version(), &directory, &platform) {
-        Ok(Some(version)) => println!("Updated to Flanders {version}"),
+        Ok(Some(version)) => println!("Updated to Belfry {version}"),
         Ok(None) => return false,
         Err(error) => {
             eprintln!("The downloaded update could not be installed: {error}");
@@ -181,7 +184,7 @@ pub(crate) fn install_staged() -> bool {
             .args(std::env::args_os().skip(1))
             .spawn()
     }) {
-        eprintln!("Restart Flanders to finish the update ({error}).");
+        eprintln!("Restart Belfry to finish the update ({error}).");
     }
     true
 }
@@ -228,6 +231,9 @@ fn install_downloaded(key: &[u8], current: &str, directory: &Path, platform: &st
     fs::create_dir(&staged).map_err(|error| error.to_string())?;
     unpack(&archive, &staged)?;
     drop(file);
+    if !directory.join(OLD_LAUNCHER).exists() {
+        let _ = fs::remove_file(staged.join(OLD_LAUNCHER));
+    }
     let mut moved = Moved::new();
     if let Err(error) = swap_in(&staged, &staged, directory, &old, &mut moved) {
         put_back(moved);
@@ -578,7 +584,7 @@ fn fetch(
     Ok(Status::Ready(manifest.version))
 }
 
-/// Unpacks the package's `Flanders/` folder into `into`, refusing anything outside it.
+/// Unpacks the package's `Flanders/` folder (the name older versions look for) into `into`, refusing anything outside it.
 fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
     let file = fs::File::open(archive).map_err(|error| error.to_string())?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
@@ -669,7 +675,7 @@ fn follow(
         && let Some(news) = news.as_mut()
     {
         news.say(
-            format!("Flanders {version} is downloaded: it is installed when you restart the game (Esc menu)."),
+            format!("Belfry {version} is downloaded: it is installed when you restart the game (Esc menu)."),
             crate::news::Tone::Good,
             session.as_ref().map_or(0, |s| s.world().tick()),
             false,
@@ -737,11 +743,13 @@ mod tests {
 
     fn package(body: &str) -> Vec<u8> {
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
-        let mut header = tar::Header::new_gnu();
-        header.set_size(body.len() as u64);
-        header.set_mode(0o755);
-        header.set_cksum();
-        tar.append_data(&mut header, "Flanders/flanders-bevy.exe", body.as_bytes()).unwrap();
+        for file in ["flanders-bevy.exe", "Belfry.exe", OLD_LAUNCHER] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, format!("Flanders/{file}"), body.as_bytes()).unwrap();
+        }
         tar.into_inner().unwrap().finish().unwrap()
     }
 
@@ -796,6 +804,9 @@ mod tests {
         fs::write(dir.join(UPDATE_DIRECTORY).join("staged/left-over.dll"), "?").unwrap();
         assert_eq!(start(&testers, "0.2.1-rc.9"), (Ok(Some("0.2.1-rc.10".into())), "0.2.1-rc.10".into()));
         assert!(!dir.join("left-over.dll").exists());
+        // the launcher with the old name is for who has it
+        assert!(dir.join("Belfry.exe").exists() && !dir.join(OLD_LAUNCHER).exists());
+        fs::write(dir.join(OLD_LAUNCHER), "old").unwrap();
         // once
         assert_eq!(start(&testers, "0.2.1-rc.10"), (Ok(None), "0.2.1-rc.10".into()));
         // the newest itself has nothing to fetch, and a release does not follow the testers
@@ -806,6 +817,7 @@ mod tests {
         let both = releases(&[(TESTERS, "0.2.1-rc.10", true), (PLAYERS, "0.2.1", true)]);
         assert_eq!(get(&both, "0.2.1-rc.10").unwrap(), Status::Ready("0.2.1".into()));
         assert_eq!(start(&both, "0.2.1-rc.10"), (Ok(Some("0.2.1".into())), "0.2.1".into()));
+        assert_eq!(fs::read_to_string(dir.join(OLD_LAUNCHER)).unwrap(), "0.2.1");
         let ahead = releases(&[(TESTERS, "0.3.0-rc.1", true), (PLAYERS, "0.2.1", true)]);
         assert_eq!(get(&ahead, "0.2.1-rc.10").unwrap(), Status::Ready("0.3.0-rc.1".into()));
         assert_eq!(get(&ahead, "0.2.1").unwrap(), Status::Current);

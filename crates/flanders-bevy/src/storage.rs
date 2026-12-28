@@ -30,7 +30,7 @@ pub(crate) fn previous_checkpoint(path: &Path) -> PathBuf {
 fn read_checkpoint(path: &Path) -> io::Result<(game_core::World, Vec<u8>)> {
     let bytes = fs::read(path)?;
     let world = game_core::world_restore(&bytes)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid Flanders snapshot"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid Belfry snapshot"))?;
     Ok((world, bytes))
 }
 

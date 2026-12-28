@@ -95,10 +95,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           choco install innosetup -y --no-progress
           ./crates/flanders-bevy/installer/build.ps1 -Package flanders-windows-x86_64.tar.gz -OutputDirectory installer
-          ./crates/flanders-bevy/installer/sign.ps1 installer/Flanders-Setup-x64.exe
+          ./crates/flanders-bevy/installer/sign.ps1 installer/Belfry-Setup-x64.exe
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
-        with: { name: package-windows-installer, path: installer/Flanders-Setup-x64.exe, retention-days: 3 }
+        with: { name: package-windows-installer, path: installer/Belfry-Setup-x64.exe, retention-days: 3 }
       - uses: actions/upload-artifact@v7
         with: { name: 'package-${{ matrix.platform }}', path: 'flanders-${{ matrix.platform }}.tar.gz', retention-days: 3 }
 
@@ -121,5 +121,5 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           gh release create "$GITHUB_REF_NAME" packages/* \
-            --title "Flanders $GITHUB_REF_NAME" \
-            --notes "On Windows, run Flanders-Setup-x64.exe. Otherwise download the package for your computer, extract the whole Flanders folder and start Flanders (Windows) or flanders-bevy. Installed games update themselves from here."
+            --title "Belfry $GITHUB_REF_NAME" \
+            --notes "On Windows, run Belfry-Setup-x64.exe. Otherwise download the package for your computer, extract the whole folder and start Belfry (Windows) or flanders-bevy. Installed games update themselves from here."

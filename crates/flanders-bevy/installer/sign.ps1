@@ -1,6 +1,6 @@
 # Signs Windows programs, so that Windows says who made them instead of warning about an unknown publisher.
 #
-#   ./crates/flanders-bevy/installer/sign.ps1 Flanders.exe flanders-bevy.exe
+#   ./crates/flanders-bevy/installer/sign.ps1 Belfry.exe flanders-bevy.exe
 #
 # It needs a code signing certificate, as two secrets of the repository (Settings, Secrets and variables, Actions):
 #   WINDOWS_CERTIFICATE           the .pfx file as base64: [Convert]::ToBase64String([IO.File]::ReadAllBytes('certificate.pfx'))
@@ -21,7 +21,7 @@ $certificate = Join-Path ([IO.Path]::GetTempPath()) "flanders-$([Guid]::NewGuid(
 try {
     [IO.File]::WriteAllBytes($certificate, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
     # (with the time of signing: the signature stays good after the certificate has run out)
-    & $signtool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /d Flanders `
+    & $signtool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /d Belfry `
         /f $certificate /p $env:WINDOWS_CERTIFICATE_PASSWORD @Files
     if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
     & $signtool.FullName verify /pa @Files

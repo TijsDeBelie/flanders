@@ -128,7 +128,9 @@ fn cut(text: &str, except: Option<usize>, words: &[(&str, usize)]) -> Vec<(Range
             continue;
         };
         let end = at + form.len();
-        if !told.contains(&entry) {
+        // ("Belfry 1.2 is downloaded": that is the game, not the building)
+        let is_the_game = form == "belfry" && low[end..].strip_prefix(' ').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        if !is_the_game && !told.contains(&entry) {
             told.push(entry);
             if from < at {
                 pieces.push((from..at, None));
