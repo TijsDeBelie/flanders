@@ -1,7 +1,11 @@
 use std::f32::consts::FRAC_PI_2;
 
 use avian3d::prelude::Collider;
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{
+    light::NotShadowCaster,
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
+};
 
 use crate::{
     audio::Sfx,
@@ -22,6 +26,7 @@ impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, prepare)
             .init_resource::<Volley>()
+            .add_systems(Update, lay_ready.run_if(resource_exists::<Slaughter>))
             .add_systems(
                 Update,
                 (
@@ -171,14 +176,33 @@ fn prepare(
         stone,
         flame,
     });
-    let dead = [false, true].map(|googly| THROWN.map(|species| crate::wildlife::carcass(species, googly)));
-    let halves = [0, 1, 2, 3].map(|i| dead[0][i].1);
-    commands.insert_resource(Carcasses {
-        meshes: dead.map(|all| all.map(|(shape, _)| meshes.add(shape.mesh()))),
-        halves,
-        hide: materials.add(StandardMaterial { perceptual_roughness: 0.92, ..default() }),
-        ready: Vec::new(),
+    let shapes = AsyncComputeTaskPool::get().spawn(async {
+        [false, true].map(|googly| {
+            THROWN.map(|species| {
+                let (shape, half) = crate::wildlife::carcass(species, googly);
+                (shape.mesh(), half)
+            })
+        })
     });
+    let hide = materials.add(StandardMaterial { perceptual_roughness: 0.92, ..default() });
+    commands.insert_resource(Slaughter(shapes, hide));
+}
+
+/// The dead animals that are being made in the background.
+#[derive(Resource)]
+struct Slaughter(Task<[[(Mesh, Vec3); 4]; 2]>, Handle<StandardMaterial>);
+
+fn lay_ready(mut commands: Commands, mut slaughter: ResMut<Slaughter>, mut meshes: ResMut<Assets<Mesh>>) {
+    if let Some(dead) = block_on(poll_once(&mut slaughter.0)) {
+        let halves = [0, 1, 2, 3].map(|i| dead[0][i].1);
+        commands.insert_resource(Carcasses {
+            meshes: dead.map(|all| all.map(|(mesh, _)| meshes.add(mesh))),
+            halves,
+            hide: slaughter.1.clone(),
+            ready: Vec::new(),
+        });
+        commands.remove_resource::<Slaughter>();
+    }
 }
 
 /// How large the stone of a catapult is.

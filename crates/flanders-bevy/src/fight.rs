@@ -316,6 +316,11 @@ impl Man {
         self.boss.is_none() && matches!(self.kind, CATAPULT | RAM)
     }
 
+    /// Whether he is on a horse.
+    fn rides(&self) -> bool {
+        self.boss.map_or(self.kind == 3, |(kind, ..)| matches!(kind, 1 | 4))
+    }
+
     /// `gore` shows the blood of the wounded on their clothes.
     fn look(&self, colours: SideColours, now: f32, gore: bool) -> Look {
         let mut look = match self.boss {
@@ -403,7 +408,7 @@ impl Man {
         }
         self.speed += (way - self.speed) * (dt * 5.0).min(1.0);
         if self.speed > 0.05 {
-            self.gait += PI * self.speed * dt / (0.55 + 0.13 * self.speed);
+            self.gait += crate::figure::steps(self.rides(), self.speed) * self.speed * dt;
         }
         let turn = self.to.yaw - self.from.yaw;
         let turn = turn.sin().atan2(turn.cos());

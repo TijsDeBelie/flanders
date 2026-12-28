@@ -34,6 +34,7 @@ pub(crate) mod patterns;
 pub(crate) use geo::Geo;
 
 use crate::{
+    beasts::{self, Beast, Beasts, Moment, Mood},
     building_textures::{Kind, mipmapped_at},
     character_art::{self, Actor, CharacterArt, Fabric, MotionMaterial},
     graphics::Quality,
@@ -47,20 +48,10 @@ const TORSO_ROUND: f32 = 1.0;
 const WOOD: u32 = 0x6b4a2e;
 const IRON: u32 = 0xaab0b8;
 const STEEL: u32 = 0x7b8087;
-const DARK: u32 = 0x3a3a40;
 const LEATHER: u32 = 0x5a3b22;
 const HORSE_COAT: u32 = 0x896044;
-const HORSE_HIP: f32 = 0.83;
-/// Where a horse's legs hang from its body (x, z), and each gait's phase per leg.
-const HORSE_LEGS: [(f32, f32); 4] = [(0.16, 0.45), (-0.16, 0.45), (0.16, -0.45), (-0.16, -0.45)];
-const GALLOP: [f32; 4] = [0.0, 0.25, 2.3, 2.55];
-const TROT: [f32; 4] = [0.0, std::f32::consts::PI, std::f32::consts::PI, 0.0];
-const WALK: [f32; 4] = [
-    0.0,
-    std::f32::consts::PI,
-    std::f32::consts::FRAC_PI_2,
-    std::f32::consts::PI * 1.5,
-];
+/// The things that lie on a horse are made for one of this size.
+const HARNESS: f32 = 1.05;
 
 pub(crate) mod hat {
     pub const STRAW: u8 = 0;
@@ -191,6 +182,13 @@ pub(crate) struct Look {
     pub sores: bool,
     /// Dead for a while.
     pub rot: bool,
+}
+
+impl Look {
+    /// The colour of the horse.
+    fn horse(&self) -> u32 {
+        if self.coat == 0 { HORSE_COAT } else { self.coat }
+    }
 }
 
 /// How hard somebody who is ill coughs now, from 0 to 1; `phase` is that of the idle figure.
@@ -630,7 +628,7 @@ pub(crate) struct Parts {
     fore: Handle<Mesh>,
     dress: Handle<Mesh>,
     horse: Handle<Mesh>,
-    horse_leg: Handle<Mesh>,
+    horse_legs: [Handle<Mesh>; 4],
     hats: Vec<Handle<Mesh>>,
     tools: Vec<Handle<Mesh>>,
     shields: Vec<Handle<Mesh>>,
@@ -824,7 +822,7 @@ fn rgb(hex: u32) -> Color {
 pub(crate) struct Figure {
     look: Option<Look>,
     actor: Option<Actor>,
-    mounted_actor: Option<Actor>,
+    mounted: Option<Beast>,
     pelvis: Entity,
     torso: Entity,
     head: Entity,
@@ -843,6 +841,7 @@ pub(crate) struct Figure {
 
 fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
     let mut add = |g: Geo| meshes.add(g.mesh());
+    let (horse, horse_legs) = beasts::stiff_horse();
     let hats = gear::hats().into_iter().map(&mut add).collect();
     let tools = gear::tools().into_iter().map(&mut add).collect();
     let shields = gear::shields().into_iter().map(&mut add).collect();
@@ -891,14 +890,8 @@ fn prepare(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
             1,
         ))),
         dress: add(dress()),
-        horse: add(horse()),
-        horse_leg: add(Geo::cylinder(0.069, 0.038, HORSE_HIP, 6, 0xe8d9c0)
-            .moved(Vec3::Y * (-HORSE_HIP / 2.0))
-            .with(Geo::boxed(
-                Vec3::new(0.116, 0.09, 0.16),
-                0x4a4037,
-                Vec3::new(0.0, -HORSE_HIP + 0.045, 0.026),
-            ))),
+        horse: add(horse),
+        horse_legs: horse_legs.map(&mut add),
         hats,
         tools,
         shields,
@@ -1026,10 +1019,21 @@ pub(crate) fn rider_feet(d: &Draw) -> [Vec3; 2] {
     [0, 1].map(|side| (rig.root * rig.pelvis * rig.thigh[side] * rig.shin[side]).transform_point(Vec3::new(0.0, -0.40, 0.05)))
 }
 
-/// Where the horse of this figure is, for what lies on its back.
+/// Where the back of this figure's horse is, for what lies on it.
 pub(crate) fn horse_back(d: &Draw) -> Transform {
     let rig = rig(d);
-    rig.root * rig.horse
+    rig.root * rig.horse.with_scale(Vec3::splat(HARNESS))
+}
+
+/// How far the steps go on for each metre, in radians. Once round is a stride of all their legs.
+pub(crate) fn steps(mounted: bool, speed: f32) -> f32 {
+    if mounted { beasts::horse_steps(speed) } else { std::f32::consts::PI / (0.55 + 0.13 * speed) }
+}
+
+/// How high a rider goes up with the steps of the horse.
+pub(crate) fn seat_rises(speed: f32, phase: f32) -> f32 {
+    let seat = Vec3::Y * 1.4;
+    (beasts::horse_back(speed, phase).transform_point(seat).y - seat.y) * beasts::HORSE_SIZE
 }
 
 fn rig(d: &Draw) -> Rig {
@@ -1079,62 +1083,16 @@ fn rig(d: &Draw) -> Rig {
     let root = Transform::from_translation(d.at + Vec3::Y * if lies { 0.16 } else { lift } * d.scale)
         .with_rotation(Quat::from_rotation_y(d.yaw) * Quat::from_rotation_x(if lies { -FRAC_PI_2 } else { 0.0 }))
         .with_scale(Vec3::splat(d.scale));
-    // the horse under a rider: it bobs and pitches with its gait
-    let (gallop, trot) = (speed > 5.0, speed > 2.2);
-    let horse_bob = if walk {
-        (phase * if gallop { 1.0 } else { 2.0 }).sin().abs()
-            * if gallop {
-                0.14
-            } else if trot {
-                0.06
-            } else {
-                0.03
-            }
-    } else {
-        0.0
+    // the horse under a rider moves up and down with its steps
+    let goes = if walk { speed } else { 0.0 };
+    let horse_bob = if mounted { seat_rises(goes, phase) } else { 0.0 };
+    let back = beasts::horse_back(goes, phase);
+    let horse = Transform {
+        translation: back.translation * beasts::HORSE_SIZE - Vec3::Y * lift,
+        rotation: back.rotation,
+        scale: Vec3::splat(beasts::HORSE_SIZE),
     };
-    let horse = joint(
-        0.0,
-        -lift + horse_bob,
-        0.0,
-        if walk {
-            phase.sin() * if gallop { 0.07 } else { 0.03 }
-        } else {
-            0.0
-        },
-        0.0,
-        0.0,
-    )
-    .with_scale(Vec3::splat(1.05));
-    let offsets = if gallop {
-        GALLOP
-    } else if trot {
-        TROT
-    } else {
-        WALK
-    };
-    let amplitude = if walk {
-        if gallop {
-            0.95
-        } else if trot {
-            0.6
-        } else {
-            0.42
-        }
-    } else {
-        0.0
-    };
-    let horse_legs = std::array::from_fn(|k| {
-        let (x, z) = HORSE_LEGS[k];
-        joint(
-            x,
-            HORSE_HIP,
-            z,
-            -(amplitude * (phase + offsets[k]).sin()),
-            0.0,
-            0.0,
-        )
-    });
+    let horse_legs = if mounted { beasts::horse_legs(goes, phase) } else { default() };
 
     // legs: the thigh swings at the hip, the shin folds at the knee
     let legs = if mounted {
@@ -1502,7 +1460,7 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
     let bucket_water = part(Some(&parts.bucket_water), false);
     let shield = part(Some(&parts.shields[0]), true);
     let horse = part(Some(&parts.horse), true);
-    let horse_legs = std::array::from_fn(|_| part(Some(&parts.horse_leg), false));
+    let horse_legs = std::array::from_fn(|k| part(Some(&parts.horse_legs[k]), false));
     commands.entity(head).add_child(hat);
     commands.entity(torso).add_children(&[head, arm[0], arm[1]]);
     commands.entity(arm[0]).add_child(fore[0]);
@@ -1522,7 +1480,7 @@ fn spawn_figure(commands: &mut Commands, parts: &Parts) -> Entity {
             Figure {
                 look: None,
                 actor: None,
-                mounted_actor: None,
+                mounted: None,
                 pelvis,
                 torso,
                 head,
@@ -1561,6 +1519,17 @@ fn detail(quality: Quality, distance: f32, last: Option<(usize, bool)>) -> (usiz
     (level, level == 2 && !within(far, last.is_none_or(|(_, far)| !far)))
 }
 
+/// How finely the horse of somebody at this distance is drawn; `None` is a few stiff pieces.
+fn horse_detail(quality: Quality, distance: f32, last: Option<usize>) -> Option<usize> {
+    let (close, middle) = match quality {
+        Quality::Low => (0.0, 20.0),
+        Quality::Medium => (14.0, 82.0),
+        Quality::High | Quality::Ultra => (35.0, 105.0),
+    };
+    let within = |far: f32, already: bool| distance < far + if already && far > 0.0 { 4.0 } else { 0.0 };
+    within(middle, last.is_some()).then(|| usize::from(!within(close, last == Some(0))))
+}
+
 /// How many people appear in a frame, and how many change between their finer and plainer looks. All of a village at once
 /// made the game stutter when it came near.
 const NEW_A_FRAME: usize = 6;
@@ -1586,8 +1555,8 @@ fn pose(
     ),
     (prefs, roster): (Res<crate::settings::Prefs>, Res<crate::villagers::Roster>),
     camera: Option<Single<(&GlobalTransform, &Projection), With<Camera3d>>>,
-    mut players: Query<&mut AnimationPlayer>,
     mut motion_materials: ResMut<Assets<MotionMaterial>>,
+    (beasts, time, mut frame): (Res<Beasts>, Res<Time>, Local<u32>),
     mut motion_cache: Local<HashMap<(u8, u32, bool), Handle<MotionMaterial>>>,
 ) {
     let Some(mut parts) = parts else {
@@ -1615,6 +1584,7 @@ fn pose(
     {
         shown.set_if_neq(if crowd.own.is_some() { Visibility::Inherited } else { Visibility::Hidden });
     }
+    *frame = frame.wrapping_add(1);
     let mut changes = CHANGES_A_FRAME;
     let all = pool.iter().enumerate().map(|(index, &entity)| (entity, people.get(index), None));
     for (entity, draw, own) in all.chain(mine.iter().map(|&(entity, head)| (entity, crowd.own.as_ref(), Some(head)))) {
@@ -1692,36 +1662,24 @@ fn pose(
             }
             figure.look = None;
         }
-        let horse = art
-            .animals
-            .get("horse")
-            .filter(|_| draw.look.mounted && own.is_none());
-        let horse_level = horse.map(|_| {
-            if matches!(profile, Quality::High | Quality::Ultra) && distance < 35.0 {
-                0
-            } else if distance < if profile == Quality::Low { 20.0 } else { 82.0 } {
-                1
-            } else {
-                2
-            }
-        });
-        if figure.mounted_actor.as_ref().map(|actor| actor.level) != horse_level {
-            if let Some(actor) = figure.mounted_actor.take() {
-                commands.entity(actor.root).despawn();
+        let horse = beasts.get(beasts::Kind::Horse).filter(|_| draw.look.mounted && own.is_none());
+        let horse_has = figure.mounted.as_ref().map(|horse| horse.level);
+        let horse_level = horse.and_then(|_| horse_detail(profile, distance, horse_has));
+        if horse_has != horse_level {
+            let before = figure.mounted.take();
+            if let Some(horse) = &before {
+                commands.entity(horse.root).despawn();
             }
             if let Some((horse, level)) = horse.zip(horse_level) {
-                figure.mounted_actor = Some(horse.spawn(&mut commands, figure.horse, level));
+                let coat = parts.material(&mut paints, draw.look.horse(), Surface::Leather);
+                figure.mounted = Some(horse.spawn(&mut commands, entity, (0, level), &coat, false, before));
                 for piece in std::iter::once(figure.horse).chain(figure.horse_legs) {
                     commands.entity(piece).remove::<Mesh3d>();
                 }
             } else {
-                commands
-                    .entity(figure.horse)
-                    .insert(Mesh3d(parts.horse.clone()));
-                for piece in figure.horse_legs {
-                    commands
-                        .entity(piece)
-                        .insert(Mesh3d(parts.horse_leg.clone()));
+                commands.entity(figure.horse).insert(Mesh3d(parts.horse.clone()));
+                for (piece, mesh) in figure.horse_legs.iter().zip(&parts.horse_legs) {
+                    commands.entity(*piece).insert(Mesh3d(mesh.clone()));
                 }
                 restored_rigid = true;
             }
@@ -1759,21 +1717,9 @@ fn pose(
             {
                 parts.dress_body(&mut commands, &mut paints, &actor.parts, &draw.look);
             }
-            if let Some(actor) = &figure.mounted_actor {
-                let coat = if draw.look.coat == 0 {
-                    HORSE_COAT
-                } else {
-                    draw.look.coat
-                };
-                for &(piece, fabric) in &actor.parts {
-                    let tint = match fabric {
-                        Fabric::Linen | Fabric::Hose | Fabric::Trim | Fabric::Plate => coat,
-                        Fabric::Skin => 0x997662,
-                        Fabric::Leather | Fabric::Hair | Fabric::Eyes | Fabric::Sclera => DARK,
-                    };
-                    let material = parts.material(&mut paints, tint, Surface::Leather);
-                    commands.entity(piece).insert(MeshMaterial3d(material));
-                }
+            if let Some(horse) = &figure.mounted {
+                let coat = parts.material(&mut paints, draw.look.horse(), Surface::Leather);
+                commands.entity(horse.skin).insert(MeshMaterial3d(coat));
             }
         }
         if let Some(actor) = &mut figure.actor
@@ -1806,18 +1752,26 @@ fn pose(
         if restored_rigid {
             figure.look = None;
         }
-        if let Some(horse) = horse
-            && let Some(actor) = &mut figure.mounted_actor
-            && let Ok(mut player) = players.get_mut(actor.root)
-        {
-            horse.animate_animal(
-                actor,
-                &mut player,
-                draw.speed * 0.62,
-                draw.phase,
-                draw.phase,
-                false,
-            );
+        if let Some(horse) = &mut figure.mounted {
+            let walks = matches!(draw.pose, Pose::Walk | Pose::Joust);
+            let now = Moment {
+                at: draw.at,
+                yaw: draw.yaw,
+                speed: if walks { draw.speed } else { 0.0 },
+                size: beasts::HORSE_SIZE * draw.scale,
+                mood: Mood::Calm,
+                seed: (draw.look.horse() % 97) as f32 + draw.look.who as f32,
+                ridden: Some(draw.phase / std::f32::consts::TAU),
+            };
+            if let Ok(mut stands) = transforms.get_mut(horse.root) {
+                stands.set_if_neq(Transform::from_xyz(0.0, -SEAT, 0.0).with_scale(Vec3::splat(beasts::HORSE_SIZE)));
+            }
+            let rests = distance > 40.0 && !(frame.wrapping_add(entity.index_u32())).is_multiple_of(2);
+            horse.go(now, time.delta_secs(), rests, &|_| Some(draw.at.y), |joint, place| {
+                if let Ok(mut transform) = transforms.get_mut(joint) {
+                    *transform = place;
+                }
+            });
         }
         let carrying_bucket = draw.look.tool == tool::BUCKET;
         if let Ok(mut surface) = visibility.get_mut(figure.bucket_water) {
@@ -2016,15 +1970,7 @@ fn dress_figure(
     let shield = look
         .shield
         .map(|(_, colour)| parts.material(paints, colour, Surface::Arms(look.arms)));
-    let coat = parts.material(
-        paints,
-        if look.coat == 0 {
-            HORSE_COAT
-        } else {
-            look.coat
-        },
-        Surface::Leather,
-    );
+    let coat = parts.material(paints, look.horse(), Surface::Leather);
     let mut paint = |e: Entity, material: &Handle<StandardMaterial>| {
         if let Ok((_, mut m)) = meshes.get_mut(e)
             && m.0 != *material
@@ -2213,50 +2159,6 @@ fn dress() -> Geo {
         .shaded(|p| if p.y < 0.15 { 0.54 } else { cloth_folds(p) })
 }
 
-/// A horse (origin on the ground under its middle, facing +z), as crowd.ts horseGeo.
-fn horse() -> Geo {
-    let mut g = Geo::sphere(0.5, 12, 8, 0xffffff)
-        .scaled(Vec3::new(0.59, 0.61, 1.48))
-        .moved(Vec3::Y * 0.94)
-        .shaded(|p| 0.65 + 0.3 * ((p.y - 0.61) * 1.6).clamp(0.0, 1.0) + 0.05 * (p.z * 20.0).cos())
-        .with(
-            Geo::cylinder(0.13, 0.22, 0.65, 7, 0xf5e8d6)
-                .turned(Quat::from_rotation_x(0.47))
-                .moved(Vec3::new(0.0, 1.19, 0.56)),
-        )
-        .with(
-            Geo::sphere(0.21, 8, 6, 0xffffff)
-                .scaled(Vec3::new(0.61, 0.69, 1.24))
-                .turned(Quat::from_rotation_x(0.25))
-                .moved(Vec3::new(0.0, 1.44, 0.85)),
-        )
-        .with(Geo::boxed(
-            Vec3::new(0.12, 0.55, 0.1),
-            0x5e5247,
-            Vec3::new(0.0, 0.88, -0.69),
-        ))
-        .with(Geo::boxed(
-            Vec3::new(0.09, 0.38, 0.16),
-            0x766759,
-            Vec3::new(0.0, 1.39, 0.48),
-        ))
-        .with(Geo::boxed(
-            Vec3::new(0.15, 0.14, 0.11),
-            0xb0a094,
-            Vec3::new(0.0, 1.38, 1.06),
-        ));
-    for side in [-1.0, 1.0] {
-        g = g
-            .with(Geo::cone(0.055, 0.22, 5, 0xdecbbb).moved(Vec3::new(side * 0.08, 1.65, 0.67)))
-            .with(Geo::boxed(
-                Vec3::new(0.028, 0.035, 0.05),
-                0x372c24,
-                Vec3::new(side * 0.109, 1.49, 0.87),
-            ));
-    }
-    g
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2308,9 +2210,10 @@ mod tests {
         d.look.mounted = true;
         let rig = rig(&d);
         let horse = rig.root.to_matrix() * rig.horse.to_matrix();
-        let hoof = (horse * rig.horse_legs[0].to_matrix()).transform_point3(Vec3::Y * -HORSE_HIP);
+        let leg = beasts::bones(beasts::Kind::Horse).leg(0);
+        let hoof = (horse * rig.horse_legs[0].to_matrix()).transform_point3(leg.at[4] - leg.at[0]);
         assert!(hoof.y.abs() < 0.08, "hooves on the ground: {hoof}");
-        let back = horse.transform_point3(Vec3::Y * horse_geo_top());
+        let back = horse_back(&d).transform_point(beasts::horse_side(-0.1, 0.0));
         let body = rig.root.to_matrix() * rig.pelvis.to_matrix();
         let seat = body.transform_point3(Vec3::ZERO);
         assert!((0.0..0.35).contains(&(seat.y - back.y)), "sits on its back: {seat} {back}");
@@ -2321,15 +2224,11 @@ mod tests {
         }
         // the rider goes up and down with the horse
         let sits = |phase: f32| {
-            let rig = super::rig(&Draw { pose: Pose::Walk, phase, speed: 8.0, ..d });
-            (rig.root * rig.pelvis).translation.y - (rig.root * rig.horse).translation.y
+            let d = Draw { pose: Pose::Walk, phase, speed: 8.0, ..d };
+            let rig = super::rig(&d);
+            (rig.root * rig.pelvis).translation.y - horse_back(&d).transform_point(Vec3::Y * 1.4 / HARNESS).y
         };
-        assert!((sits(0.0) - sits(1.5)).abs() < 0.001);
-    }
-
-    fn horse_geo_top() -> f32 {
-        // the top of the body (not the head)
-        0.94 + 0.5 * 0.61
+        assert!((0..12).all(|k| (sits(0.0) - sits(k as f32 * 0.5)).abs() < 0.001));
     }
 
     #[test]
@@ -2559,7 +2458,7 @@ mod tests {
                 }
             }
         }
-        for g in [torso(), head(), dress(), horse()]
+        for g in [torso(), head(), dress(), beasts::stiff_horse().0]
             .into_iter()
             .chain(gear::hats())
             .chain(gear::tools())

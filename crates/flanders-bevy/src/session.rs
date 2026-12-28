@@ -3047,15 +3047,15 @@ impl Session {
         self.preview_village()?;
         self.world.cheat(3, 0, 0);
         let mut pasture = None;
-        for (kind, dx, dy) in [(45u8, -14, 26), (46, 2, 30)] {
-            for nudge in [0, 5, -5, 10, -10] {
-                let index = self.world.place(kind, dx + nudge, dy, 0);
-                if index >= 0 {
-                    if kind == 45 {
-                        pasture = Some(index as usize);
-                    }
-                    break;
-                }
+        for kind in [45u8, 46] {
+            // (as near as there is room)
+            let around = (24..140).step_by(5).flat_map(|far| (0..16).map(move |k| (far, k as f32 * 0.393 + 1.2)));
+            let placed = around.map(|(far, way)| Vec2::from_angle(way) * far as f32).find_map(|at| {
+                let index = self.world.place(kind, at.x as i32, at.y as i32, 0);
+                (index >= 0).then_some(index as usize)
+            });
+            if kind == 45 {
+                pasture = placed;
             }
         }
         for _ in 0..200 {
@@ -3064,7 +3064,7 @@ impl Session {
         self.revision += 1;
         let origin = Vec2::new(self.world.origin_x() as f32, self.world.origin_y() as f32);
         let flat = self.world.buildings_flat();
-        let i = pasture.unwrap_or(0) * 10;
+        let i = pasture? * 10;
         Some(Vec2::new(flat[i + 2], flat[i + 3]) - origin)
     }
 

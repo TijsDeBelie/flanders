@@ -1084,7 +1084,7 @@ impl Painter<'_> {
         let phase = if still {
             self.t + seed as f32
         } else {
-            std::f32::consts::PI * s / (0.55 + 0.13 * speed)
+            crate::figure::steps(look.mounted, speed) * s
         };
         let skin = if look.skin == 0 {
             SKINS[seed as usize % SKINS.len()]

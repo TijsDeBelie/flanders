@@ -12,6 +12,7 @@ mod backup;
 mod barriers;
 mod battle_controls;
 mod battle_view;
+mod beasts;
 mod birds;
 mod blocks;
 mod building_lod;
@@ -1136,7 +1137,7 @@ fn run() -> Result<(), String> {
             figure::FigurePlugin,
             villagers::VillagersPlugin,
             (
-                wildlife::WildlifePlugin,
+                (beasts::BeastsPlugin, wildlife::WildlifePlugin),
                 travellers::TravellersPlugin,
                 perf::PerfPlugin,
                 photo::PhotoPlugin,

@@ -228,7 +228,7 @@ impl Show {
             rider.speed += (most - rider.speed).clamp(-5.5 * dt, 4.6 * dt);
             let moved = (rider.speed * dt).min(left);
             rider.gone += moved;
-            rider.phase = (rider.phase + moved * PI / (0.55 + 0.13 * rider.speed)) % (TAU * 64.0);
+            rider.phase = (rider.phase + moved * crate::figure::steps(true, rider.speed)) % (TAU * 64.0);
             if left < 0.05 {
                 rider.speed = 0.0;
             }
@@ -484,13 +484,12 @@ fn horse_cloth([field, trim]: [u32; 2]) -> Geo {
     const ALONG: usize = 10;
     const DOWN: usize = 9;
     let point = |z: f32, down: f32, side: f32| {
-        // over the back as an ellipse, then straight down and a little out
-        let slim = 1.0 - 0.10 * (z / 0.55).powi(2);
+        // over the back as that is, then straight down and a little out
         let bend = (down * 2.2).min(1.0) * PI * 0.5;
-        let (sin, cos) = bend.sin_cos();
         let fall = (down - 1.0 / 2.2).max(0.0) / (1.0 - 1.0 / 2.2);
         let fold = 0.018 * (z * 26.0).sin() * fall;
-        Vec3::new(side * (0.335 * slim * sin + 0.055 * fall + fold), 1.06 + 0.395 * slim * cos - 0.56 * fall, z)
+        let over = crate::beasts::horse_side(z, bend) + Vec3::new(bend.sin(), bend.cos(), 0.0) * 0.022;
+        Vec3::new(side * (over.x + 0.055 * fall + fold), over.y - 0.56 * fall, z)
     };
     let mut all = Geo::default();
     for side in [-1.0, 1.0] {
@@ -838,6 +837,6 @@ mod tests {
     #[test]
     fn the_cloth_of_a_horse_hangs_clear_of_the_ground() {
         let (low, high) = horse_cloth([0xff0000, 0xffffff]).bounds();
-        assert!(low.y > 0.4 && high.y < 1.5 && high.x < 0.45, "{low} {high}");
+        assert!(low.y > 0.4 && high.y < 1.65 && high.x < 0.45, "{low} {high}");
     }
 }

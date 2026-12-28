@@ -38,6 +38,8 @@ const GOLD: u32 = 0xb98a35;
 const IRON: u32 = 0x6d6a66;
 /// The left hand holds the rein here.
 const HAND: Vec3 = Vec3::new(0.07, 1.74, 0.29);
+/// The end of the iron in the horse's mouth, on its left side.
+const BIT: Vec3 = Vec3::new(0.062, 1.37, 1.25);
 /// The foot rests here, on the horse's left side.
 const STIRRUP: Vec3 = Vec3::new(0.37, 0.87, 0.23);
 
@@ -133,7 +135,7 @@ impl Horse {
             // It does not run into a wall: it comes to a stop.
             self.speed *= (-9.0 * dt).exp();
         }
-        self.phase += moved * PI / (0.55 + 0.13 * self.speed.abs());
+        self.phase += moved * crate::figure::steps(true, self.speed.abs());
         self.phase %= TAU * 64.0;
     }
 }
@@ -302,9 +304,7 @@ impl Riding {
 /// Where the eyes of the rider are, or the camera behind them, and which way it looks.
 pub(super) fn view(close: &CloseCamera, horse: &Horse, ways: &Ways) -> Transform {
     let gaze = Quat::from_euler(EulerRot::YXZ, close.yaw, close.pitch, 0.0);
-    let gallops = horse.speed > 5.0;
-    let bob = if gallops { horse.phase.sin() * 0.055 } else { (horse.phase * 2.0).sin() * 0.03 };
-    let bob = bob * (horse.speed / 2.5).clamp(0.0, 1.0);
+    let bob = crate::figure::seat_rises(horse.speed.abs(), horse.phase);
     let seat = horse.at - ahead(horse.yaw).extend(0.0).xzy() * SEAT_BACK;
     if !close.riding.outside {
         // who looks down bends over, past their own chest
@@ -346,19 +346,20 @@ pub(super) struct Saddle {
     held: bool,
 }
 
-/// Cloth or leather that lies over the back of a horse: from `behind` to `before`, down to this angle on either side.
-fn over_back(hex: u32, [behind, before]: [f32; 2], down: f32, [wide, high]: [f32; 2]) -> Geo {
-    const ALONG: usize = 6;
-    const ROUND: usize = 14;
+/// Cloth or leather that lies over the back of a horse, so much over its coat: from `behind` to `before`, down to this
+/// angle on either side.
+fn over_back(hex: u32, [behind, before]: [f32; 2], down: f32, over: f32) -> Geo {
+    const ALONG: usize = 8;
+    const ROUND: usize = 18;
     let (mut at, mut normals, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for i in 0..=ALONG {
         let z = behind + (before - behind) * i as f32 / ALONG as f32;
-        let round = 1.0 - 0.10 * (z / 0.45).powi(2);
         for k in 0..=ROUND {
-            let (sin, cos) = (down * (2.0 * k as f32 / ROUND as f32 - 1.0)).sin_cos();
-            at.push([sin * wide * round, 1.06 + cos * high * round, z]);
-            normals.push(Vec3::new(sin / wide, cos / high, 0.0).normalize().to_array());
-            uvs.push([k as f32 * 0.08, z]);
+            let angle = down * (2.0 * k as f32 / ROUND as f32 - 1.0);
+            let out = Vec3::new(angle.sin(), angle.cos(), 0.0);
+            at.push((crate::beasts::horse_side(z, angle) + out * over).to_array());
+            normals.push(Vec3::new(out.x / 0.29, out.y / 0.36, 0.0).normalize().to_array());
+            uvs.push([k as f32 * 0.06, z]);
             if i < ALONG && k < ROUND {
                 let first = (i * (ROUND + 1) + k) as u32;
                 let next = first + ROUND as u32 + 1;
@@ -370,15 +371,47 @@ fn over_back(hex: u32, [behind, before]: [f32; 2], down: f32, [wide, high]: [f32
     Geo::from_parts(at, normals, uvs, colours, indices).tinted(hex)
 }
 
+/// The leather round the head of the horse: a band round the nose and one before the ears, joined over the cheeks.
+fn bridle() -> Geo {
+    let (head, mouth) = crate::beasts::horse_head();
+    let along = (mouth - head).normalize();
+    let up = along.cross(Vec3::X);
+    let band = |back: f32, wide: f32, [low, high]: [f32; 2]| {
+        let middle = mouth - along * back + up * (low + high) * 0.5;
+        std::array::from_fn::<Vec3, 12, _>(|k| {
+            let (sin, cos) = (k as f32 / 12.0 * TAU).sin_cos();
+            middle + Vec3::X * sin * wide + up * cos * (high - low) * 0.5
+        })
+    };
+    let nose = band(0.15, 0.076, [-0.052, 0.118]);
+    let brow = band(0.42, 0.122, [-0.130, 0.178]);
+    let mut all = Geo::default();
+    for ring in [nose, brow] {
+        for k in 0..12 {
+            all = all.with(Geo::taper(ring[k], ring[(k + 1) % 12], 0.010, 0.010, LEATHER));
+        }
+    }
+    for side in [1, -1] {
+        let bit = BIT * Vec3::new(side as f32, 1.0, 1.0);
+        let at = |ring: [Vec3; 12]| ring[(3 * side + 12) as usize % 12];
+        all = all
+            .with(Geo::taper(bit, at(nose), 0.010, 0.010, LEATHER))
+            .with(Geo::taper(at(nose), at(brow), 0.010, 0.010, LEATHER))
+            .with(Geo::sphere(0.022, 8, 6, IRON).scaled(Vec3::new(0.4, 1.0, 1.0)).moved(bit));
+    }
+    all
+}
+
 /// The saddle, its blanket and the reins, on a horse that stands at the origin. The reins are `held`, or lie over the
 /// pommel.
 fn saddle(held: bool) -> Geo {
     let boxed = |size: [f32; 3], hex, at: [f32; 3]| Geo::boxed(size.into(), hex, at.into());
     let knob = |size: [f32; 3], at: [f32; 3]| Geo::sphere(1.0, 12, 8, LEATHER).scaled(size.into()).moved(at.into());
-    let mut all = over_back(BLANKET, [-0.46, 0.40], 1.75, [0.315, 0.385])
-        .with(over_back(GOLD, [-0.49, -0.45], 1.76, [0.317, 0.387]))
-        .with(over_back(GOLD, [0.39, 0.43], 1.76, [0.317, 0.387]))
-        .with(over_back(LEATHER, [-0.27, 0.26], 1.30, [0.335, 0.415]))
+    let mut all = bridle()
+        .with(over_back(BLANKET, [-0.46, 0.40], 1.75, 0.012))
+        .with(over_back(GOLD, [-0.49, -0.45], 1.76, 0.015))
+        .with(over_back(GOLD, [0.39, 0.43], 1.76, 0.015))
+        .with(over_back(LEATHER, [-0.27, 0.26], 1.30, 0.034))
         .with(knob([0.19, 0.10, 0.06], [0.0, 1.48, -0.27]))
         .with(knob([0.10, 0.10, 0.05], [0.0, 1.49, 0.25]));
     for side in [-1.0, 1.0] {
@@ -392,18 +425,16 @@ fn saddle(held: bool) -> Geo {
             .with(Geo::taper(foot - Vec3::X * 0.055, ring, 0.008, 0.008, IRON));
         // the rein: from the hand to the bit it is taut, else it hangs down
         let from = if held { HAND * Vec3::new(side, 1.0, 1.0) } else { Vec3::new(side * 0.05, 1.56, 0.26) };
-        let bit = Vec3::new(side * 0.075, 1.47, 1.07);
-        let slack = if held { 0.03 } else { 0.16 };
+        let bit = BIT * Vec3::new(side, 1.0, 1.0);
+        let slack = if held { 0.03 } else { 0.05 };
         let at = |k: usize| {
             let t = k as f32 / 6.0;
             let bow = 4.0 * t * (1.0 - t);
-            from.lerp(bit, t) + Vec3::new(side * 0.075 * bow, -slack * bow, 0.0)
+            from.lerp(bit, t) + Vec3::new(side * 0.105 * bow, -slack * bow, 0.0)
         };
         for k in 0..6 {
             all = all.with(Geo::taper(at(k), at(k + 1), 0.011, 0.011, LEATHER));
         }
-        // the bridle: a strap over the cheek
-        all = all.with(Geo::taper(bit, Vec3::new(side * 0.095, 1.68, 0.90), 0.012, 0.012, LEATHER));
     }
     all
 }

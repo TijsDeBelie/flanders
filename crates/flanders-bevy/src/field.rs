@@ -7,7 +7,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    f32::consts::{FRAC_PI_2, PI, TAU},
+    f32::consts::{FRAC_PI_2, TAU},
 };
 
 use bevy::{
@@ -1161,7 +1161,7 @@ impl Host {
                     member.speed += (moved / dt - member.speed) * (dt * 8.0).min(1.0);
                 }
                 if !member.afloat {
-                    member.gait += PI * moved / (0.55 + 0.13 * member.speed);
+                    member.gait += crate::figure::steps(member.kind == 3, member.speed) * moved;
                 }
                 if member.afloat && member.boat.is_none() {
                     member.boat = Some(launch_boat(stage, art));

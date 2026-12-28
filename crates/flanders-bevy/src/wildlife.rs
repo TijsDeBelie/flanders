@@ -1,8 +1,8 @@
 //! Animals (the browser's `wildlife.ts` and `animalmodels.ts`): deer, boar, rabbits and wolves
 //! in the woods round the village; sheep, cows, chickens and pigs about its farms, houses,
 //! pastures and sties, and about those of the other villages while they are in view. They graze, wander and run from people (and the wild ones from wolves,
-//! which hunt them); each species walks, trots and gallops with its own stride, and each animal
-//! has its own pace. Hunters shoot the wild game (`villagers.rs`). Only animals near the camera
+//! which hunt them); each species walks, trots and gallops with its own stride (`beasts.rs`), and
+//! each animal has its own pace. Hunters shoot the wild game (`villagers.rs`). Only animals near the camera
 //! move and are drawn. Only a look: nothing here is game state.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,8 +11,8 @@ use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
     barriers::Barriers,
+    beasts::{self, Beast, Beasts, Joint, Kind, Moment, Mood},
     camera::Orbit,
-    character_art::{Actor, CharacterArt, Fabric},
     figure::{Crowd, FillCrowd, Geo},
     graphics::Quality,
     scene::WorldScene,
@@ -29,27 +29,17 @@ const OWN: i32 = i32::MIN;
 const GRAZING_RADIUS: f32 = 3.65;
 const PASTURE: u8 = 45;
 const PIGSTY: u8 = 46;
-const BLACK: u32 = 0x28211b;
-const HORN: u32 = 0xdaceaa;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Gait {
-    Quad,
-    Biped,
-    Hop,
-}
 
 struct Spec {
+    kind: Kind,
     huntable: bool,
-    gait: Gait,
-    /// Speed while ambling and when fleeing, before each animal's own pace.
+    /// Speed while ambling and when fleeing, in metres a second, before each animal's own pace.
     walk: f32,
     run: f32,
-    /// Ground covered by one full gait cycle at a walk.
-    stride: f32,
-    /// Where the head pivots, and the hips (front left, front right, back left, back right).
-    neck: Vec3,
-    legs: &'static [[f32; 3]],
+    /// How quickly it turns when it flees, in radians a second.
+    nimble: f32,
+    /// Whether it feeds where it stands, a step at a time.
+    grazes: bool,
     wolf: bool,
 }
 
@@ -66,146 +56,16 @@ pub(crate) const DOG: usize = 8;
 pub(crate) const CAT: usize = 9;
 
 const SPECIES: [Spec; 10] = [
-    Spec {
-        huntable: true,
-        gait: Gait::Quad,
-        walk: 1.2,
-        run: 9.0,
-        stride: 1.5,
-        neck: Vec3::new(0.0, 1.14, 0.45),
-        legs: &[
-            [0.14, 0.91, 0.38],
-            [-0.14, 0.91, 0.38],
-            [0.14, 0.91, -0.4],
-            [-0.14, 0.91, -0.4],
-        ],
-        wolf: false,
-    },
-    Spec {
-        huntable: true,
-        gait: Gait::Quad,
-        walk: 1.1,
-        run: 6.5,
-        stride: 0.95,
-        neck: Vec3::new(0.0, 0.64, 0.39),
-        legs: &[
-            [0.16, 0.46, 0.3],
-            [-0.16, 0.46, 0.3],
-            [0.16, 0.46, -0.3],
-            [-0.16, 0.46, -0.3],
-        ],
-        wolf: false,
-    },
-    Spec {
-        huntable: true,
-        gait: Gait::Hop,
-        walk: 0.9,
-        run: 6.0,
-        stride: 0.6,
-        neck: Vec3::new(0.0, 0.275, 0.14),
-        legs: &[],
-        wolf: false,
-    },
-    Spec {
-        huntable: false,
-        gait: Gait::Quad,
-        walk: 1.5,
-        run: 10.0,
-        stride: 1.4,
-        neck: Vec3::new(0.0, 0.98, 0.42),
-        legs: &[
-            [0.12, 0.79, 0.34],
-            [-0.12, 0.79, 0.34],
-            [0.12, 0.79, -0.34],
-            [-0.12, 0.79, -0.34],
-        ],
-        wolf: true,
-    },
-    Spec {
-        huntable: false,
-        gait: Gait::Quad,
-        walk: 0.6,
-        run: 4.0,
-        stride: 0.7,
-        neck: Vec3::new(0.0, 0.72, 0.37),
-        legs: &[
-            [0.14, 0.42, 0.25],
-            [-0.14, 0.42, 0.25],
-            [0.14, 0.42, -0.25],
-            [-0.14, 0.42, -0.25],
-        ],
-        wolf: false,
-    },
-    Spec {
-        huntable: false,
-        gait: Gait::Quad,
-        walk: 0.55,
-        run: 3.5,
-        stride: 1.2,
-        neck: Vec3::new(0.0, 1.13, 0.55),
-        legs: &[
-            [0.18, 0.77, 0.42],
-            [-0.18, 0.77, 0.42],
-            [0.18, 0.77, -0.45],
-            [-0.18, 0.77, -0.45],
-        ],
-        wolf: false,
-    },
-    Spec {
-        huntable: false,
-        gait: Gait::Biped,
-        walk: 0.5,
-        run: 3.0,
-        stride: 0.3,
-        neck: Vec3::new(0.0, 0.34, 0.1),
-        legs: &[[0.05, 0.2, 0.0], [-0.05, 0.2, 0.0]],
-        wolf: false,
-    },
-    Spec {
-        huntable: false,
-        gait: Gait::Quad,
-        walk: 0.68,
-        run: 3.7,
-        stride: 0.72,
-        neck: Vec3::new(0.0, 0.59, 0.31),
-        legs: &[
-            [0.16, 0.41, 0.23],
-            [-0.16, 0.41, 0.23],
-            [0.16, 0.41, -0.39],
-            [-0.16, 0.41, -0.39],
-        ],
-        wolf: false,
-    },
-    Spec {
-        huntable: false,
-        gait: Gait::Quad,
-        walk: 1.05,
-        run: 6.0,
-        stride: 0.8,
-        neck: Vec3::new(0.0, 0.55, 0.27),
-        legs: &[
-            [0.072, 0.42, 0.2],
-            [-0.072, 0.42, 0.2],
-            [0.072, 0.42, -0.2],
-            [-0.072, 0.42, -0.2],
-        ],
-        wolf: false,
-    },
-    Spec {
-        huntable: false,
-        gait: Gait::Quad,
-        walk: 0.6,
-        run: 6.5,
-        stride: 0.45,
-        neck: Vec3::new(0.0, 0.27, 0.16),
-        legs: &[
-            [0.04, 0.2, 0.13],
-            [-0.04, 0.2, 0.13],
-            [0.04, 0.2, -0.13],
-            [-0.04, 0.2, -0.13],
-        ],
-        wolf: false,
-    },
+    Spec { kind: Kind::Deer, huntable: true, walk: 1.2, run: 10.5, nimble: 4.5, grazes: true, wolf: false },
+    Spec { kind: Kind::Boar, huntable: true, walk: 1.1, run: 7.5, nimble: 4.5, grazes: true, wolf: false },
+    Spec { kind: Kind::Rabbit, huntable: true, walk: 0.55, run: 7.5, nimble: 9.0, grazes: true, wolf: false },
+    Spec { kind: Kind::Wolf, huntable: false, walk: 1.4, run: 11.0, nimble: 5.0, grazes: true, wolf: true },
+    Spec { kind: Kind::Sheep, huntable: false, walk: 0.8, run: 5.0, nimble: 5.0, grazes: true, wolf: false },
+    Spec { kind: Kind::Cow, huntable: false, walk: 0.9, run: 4.5, nimble: 3.0, grazes: true, wolf: false },
+    Spec { kind: Kind::Chicken, huntable: false, walk: 0.45, run: 2.8, nimble: 9.0, grazes: true, wolf: false },
+    Spec { kind: Kind::Pig, huntable: false, walk: 0.75, run: 4.2, nimble: 4.5, grazes: true, wolf: false },
+    Spec { kind: Kind::Dog, huntable: false, walk: 1.15, run: 6.5, nimble: 7.0, grazes: false, wolf: false },
+    Spec { kind: Kind::Cat, huntable: false, walk: 0.7, run: 7.0, nimble: 8.0, grazes: false, wolf: false },
 ];
 
 /// The dog or the cat of the house that stands here, if it has one.
@@ -221,509 +81,21 @@ fn pet_of(x: f32, z: f32) -> Option<usize> {
 /// The most dogs, and the most cats, of the player's village and of another one.
 const PETS: [usize; 2] = [7, 3];
 
-/// How far a dog or a cat leans back when it sits, and the turn of its hind legs then.
-const SITS: f32 = 0.5;
-
-/// How much lower the whole animal is when it sits like that, and how its front and hind legs turn, so that all feet
-/// stay on the ground.
-fn seated(legs: &[[f32; 3]]) -> (f32, f32, f32) {
-    let ([_, long, front], (sin, cos)) = (legs[0], SITS.sin_cos());
-    let low = long - 2.0 * front * sin;
-    (long * cos + front * sin - long, -SITS, (low / long).clamp(0.0, 1.0).acos() - SITS)
-}
-
-// ---- the models (animalmodels.ts) -------------------------------------------------------------
-
-fn v(x: f32, y: f32, z: f32) -> Vec3 {
-    Vec3::new(x, y, z)
-}
-
-fn ellipsoid(size: [f32; 3], hex: u32, at: [f32; 3]) -> Geo {
-    Geo::ellipsoid(Vec3::from(size), hex, Vec3::from(at), 0.0, 1)
-}
-
-fn pitched(size: [f32; 3], hex: u32, at: [f32; 3], pitch: f32, detail: u32) -> Geo {
-    Geo::ellipsoid(Vec3::from(size), hex, Vec3::from(at), pitch, detail)
-}
-
-fn taper(from: [f32; 3], to: [f32; 3], foot: f32, tip: f32, hex: u32) -> Geo {
-    Geo::taper(Vec3::from(from), Vec3::from(to), foot, tip, hex)
-}
-
-fn eyes(x: f32, y: f32, z: f32, r: f32, googly: bool) -> Geo {
-    if googly {
-        // One bigger than the other, each looking its own way (the browser's `eyes`).
-        return both(|side| {
-            let size = r * if side < 0.0 { 2.2 } else { 2.85 };
-            let ball = Vec3::new(
-                side * (x + size * 0.25),
-                y + side * size * 0.32,
-                z + size * 0.33,
-            );
-            let pupil = ball + Vec3::new(side * 0.52, -side * 0.41, 0.64) * size;
-            let glint = pupil + Vec3::new(0.09, 0.13, 0.31) * size;
-            ellipsoid([size * 0.92, size, size * 0.83], 0xfff8e8, ball.into())
-                .with(ellipsoid([size * 0.46, size * 0.46, size * 0.34], 0x151318, pupil.into()))
-                .with(ellipsoid([size * 0.14, size * 0.15, size * 0.09], 0xffffff, glint.into()))
-        });
-    }
-    pitched([r * 0.66, r, r], BLACK, [x, y, z], 0.0, 0).with(pitched(
-        [r * 0.66, r, r],
-        BLACK,
-        [-x, y, z],
-        0.0,
-        0,
-    ))
-}
-
-fn both(f: impl Fn(f32) -> Geo) -> Geo {
-    f(-1.0).with(f(1.0))
-}
-
-fn leg(w: f32, length: f32, hex: u32, hoof: u32) -> Geo {
-    taper(
-        [0.0, 0.012, 0.0],
-        [0.0, -length, 0.0],
-        w * 0.67,
-        w * 0.39,
-        hex,
-    )
-    .with(Geo::boxed(
-        v(w * 1.02, length * 0.11, w * 1.35),
-        hoof,
-        v(0.0, -length * 0.95, w * 0.13),
-    ))
-}
-
-fn body(species: usize) -> Geo {
-    match species {
-        DOG => pitched([0.108, 0.135, 0.31], 0xd9b98f, [0.0, 0.50, -0.03], 0.0, 2)
-            .coat(0xd9b98f, 0xf6ead2, |p| (0.47 - p.y) * 7.0)
-            .with(ellipsoid([0.118, 0.155, 0.155], 0xd9b98f, [0.0, 0.505, 0.17]))
-            .with(taper([0.0, 0.55, -0.30], [0.0, 0.67, -0.44], 0.034, 0.024, 0xc7a47a))
-            .with(taper([0.0, 0.67, -0.44], [0.0, 0.80, -0.45], 0.024, 0.010, 0xe6d2b0)),
-        CAT => pitched([0.066, 0.076, 0.185], 0xe0d6c8, [0.0, 0.235, -0.01], 0.0, 2)
-            .coat(0xe0d6c8, 0x8d8478, |p| (p.y - 0.2) * 5.0 * (0.4 + (p.z * 58.0).sin().max(0.0)))
-            .with(taper([0.0, 0.27, -0.17], [0.0, 0.36, -0.27], 0.021, 0.018, 0xb9af9f))
-            .with(taper([0.0, 0.36, -0.27], [0.0, 0.50, -0.25], 0.018, 0.012, 0xa39887)),
-        DEER => pitched([0.25, 0.28, 0.62], 0xb07b42, [0.0, 1.02, -0.03], 0.0, 2)
-            .coat(0xb07b42, 0xf0dbb5, |p| {
-                (0.99 - p.y) * 2.8 + if p.z < -0.47 { 0.65 } else { 0.0 }
-            })
-            .with(pitched(
-                [0.085, 0.086, 0.15],
-                0xe6d1a9,
-                [0.0, 1.09, -0.6],
-                -0.38,
-                0,
-            )),
-        BOAR => pitched([0.29, 0.31, 0.57], 0x715544, [0.0, 0.67, 0.0], 0.12, 2)
-            .coat(0x715544, 0x332722, |p| {
-                (p.y - 0.7) * 3.8 + (13.0 * p.z + p.x * 6.0).sin().abs() * 0.23
-            })
-            .with(pitched(
-                [0.094, 0.12, 0.42],
-                0x44332a,
-                [0.0, 0.9, 0.12],
-                0.06,
-                1,
-            ))
-            .with(taper(
-                [0.0, 0.75, -0.46],
-                [0.0, 0.66, -0.66],
-                0.038,
-                0.014,
-                0x4d3a30,
-            )),
-        RABBIT => ellipsoid([0.165, 0.165, 0.25], 0xab9176, [0.0, 0.194, -0.035])
-            .shaded(|p| 0.8 + 0.15 * (p.y * 17.0 + p.z * 21.0).cos())
-            .with(ellipsoid(
-                [0.073, 0.073, 0.082],
-                0xf0e2cd,
-                [0.0, 0.22, -0.269],
-            ))
-            .with(both(|s| {
-                ellipsoid([0.066, 0.05, 0.16], 0x8f795f, [s * 0.106, 0.067, -0.085])
-            })),
-        WOLF => pitched([0.211, 0.25, 0.57], 0x888883, [0.0, 0.89, 0.0], 0.0, 2)
-            .coat(0x888883, 0x454b4b, |p| {
-                (p.y - 0.72) * 2.7 + 0.12 * (p.z * 21.0).cos()
-            })
-            .with(pitched(
-                [0.104, 0.113, 0.34],
-                0x535652,
-                [0.0, 0.765, -0.636],
-                -0.52,
-                1,
-            )),
-        SHEEP => pitched([0.36, 0.33, 0.48], 0xf4efdb, [0.0, 0.63, -0.027], 0.0, 2)
-            .coat(0xf4efdb, 0xb6ad99, |p| {
-                (0.7 - p.y) * 1.85 + 0.19 * (37.0 * p.x + 23.0 * p.z).sin()
-            })
-            .with(ellipsoid([0.25, 0.24, 0.28], 0xebe4d1, [0.0, 0.71, 0.205]))
-            .with(pitched(
-                [0.085, 0.12, 0.1],
-                0xe5dbca,
-                [0.0, 0.64, -0.46],
-                -0.4,
-                1,
-            )),
-        COW => pitched([0.33, 0.42, 0.72], 0xe9e0ca, [0.0, 0.95, -0.035], 0.0, 2)
-            .coat(0xe9e0ca, 0x805438, |p| {
-                0.13 + 1.5
-                    * (5.0 * p.x + 12.0 * p.z + (8.0 * p.y).sin()).cos()
-                    * (5.0 * p.y - 3.0 * p.z).sin()
-            })
-            .with(taper(
-                [0.0, 0.98, -0.673],
-                [0.0, 0.57, -0.716],
-                0.031,
-                0.02,
-                0xb5a084,
-            ))
-            .with(ellipsoid(
-                [0.049, 0.074, 0.041],
-                0x6c4a36,
-                [0.0, 0.55, -0.727],
-            )),
-        CHICKEN => ellipsoid([0.132, 0.132, 0.194], 0xc59458, [0.0, 0.255, -0.011])
-            .with(both(|s| {
-                pitched(
-                    [0.057, 0.092, 0.135],
-                    0x9d673d,
-                    [s * 0.102, 0.25, -0.039],
-                    -0.17,
-                    1,
-                )
-            }))
-            .with(taper(
-                [-0.027, 0.276, -0.126],
-                [-0.071, 0.433, -0.256],
-                0.05,
-                0.006,
-                0x805637,
-            ))
-            .with(taper(
-                [0.0, 0.276, -0.126],
-                [0.0, 0.433, -0.256],
-                0.05,
-                0.006,
-                0x805637,
-            ))
-            .with(taper(
-                [0.027, 0.276, -0.126],
-                [0.071, 0.433, -0.256],
-                0.05,
-                0.006,
-                0x805637,
-            )),
-        _ => pitched([0.30, 0.30, 0.53], 0xe9a491, [0.0, 0.64, -0.08], 0.0, 2)
-            .coat(0xe9a491, 0x9c7867, |p| {
-                ((p.z * 7.0 + p.x * 9.0).sin() + (p.y * 13.0).cos() - 1.3).max(0.0) * 0.8
-            })
-            // the curly tail (the browser's torus), as two short bends
-            .with(taper(
-                [0.0, 0.7, -0.58],
-                [0.06, 0.74, -0.64],
-                0.025,
-                0.02,
-                0xbb756d,
-            ))
-            .with(taper(
-                [0.06, 0.74, -0.64],
-                [0.02, 0.69, -0.68],
-                0.02,
-                0.012,
-                0xbb756d,
-            )),
-    }
-}
-
-fn head(species: usize, googly: bool) -> Geo {
-    match species {
-        DOG => taper([0.0, -0.09, -0.08], [0.0, 0.12, 0.06], 0.092, 0.072, 0xd9b98f)
-            .with(ellipsoid([0.082, 0.078, 0.105], 0xd9b98f, [0.0, 0.155, 0.085]))
-            .with(ellipsoid([0.046, 0.042, 0.088], 0xf1e2c6, [0.0, 0.125, 0.195]))
-            .with(ellipsoid([0.022, 0.018, 0.018], BLACK, [0.0, 0.142, 0.278]))
-            .with(eyes(0.046, 0.180, 0.160, 0.014, googly))
-            .with(both(|s| {
-                taper([s * 0.068, 0.205, 0.055], [s * 0.112, 0.085, 0.075], 0.042, 0.020, 0xa98559)
-            })),
-        CAT => taper([0.0, -0.02, -0.04], [0.0, 0.045, 0.03], 0.045, 0.043, 0xe0d6c8)
-            .with(ellipsoid([0.060, 0.053, 0.056], 0xe0d6c8, [0.0, 0.055, 0.042]))
-            .with(ellipsoid([0.030, 0.021, 0.024], 0xfaf4e8, [0.0, 0.038, 0.090]))
-            .with(ellipsoid([0.008, 0.006, 0.006], 0xb0706a, [0.0, 0.048, 0.113]))
-            .with(eyes(0.029, 0.064, 0.086, 0.010, googly))
-            .with(both(|s| {
-                taper([s * 0.036, 0.092, 0.036], [s * 0.046, 0.146, 0.030], 0.024, 0.002, 0xb9af9f)
-            })),
-        DEER => taper([0.0, -0.22, -0.1], [0.0, 0.51, 0.25], 0.16, 0.082, 0xa17142)
-            .with(pitched(
-                [0.108, 0.123, 0.236],
-                0xa47444,
-                [0.0, 0.49, 0.33],
-                0.31,
-                1,
-            ))
-            .with(ellipsoid([0.071, 0.048, 0.075], BLACK, [0.0, 0.435, 0.526]))
-            .with(eyes(0.088, 0.525, 0.396, 0.028, googly))
-            .with(both(|s| {
-                taper(
-                    [s * 0.046, 0.52, 0.229],
-                    [s * 0.21, 0.67, 0.19],
-                    0.057,
-                    0.009,
-                    0xb18a64,
-                )
-                .with(taper(
-                    [s * 0.061, 0.58, 0.29],
-                    [s * 0.18, 0.93, 0.13],
-                    0.028,
-                    0.012,
-                    HORN,
-                ))
-                .with(taper(
-                    [s * 0.18, 0.93, 0.13],
-                    [s * 0.21, 1.05, 0.07],
-                    0.014,
-                    0.002,
-                    HORN,
-                ))
-                .with(taper(
-                    [s * 0.13, 0.79, 0.196],
-                    [s * 0.092, 0.97, 0.32],
-                    0.015,
-                    0.002,
-                    HORN,
-                ))
-            })),
-        BOAR => pitched([0.235, 0.225, 0.36], 0x5d4739, [0.0, 0.027, 0.22], 0.28, 1)
-            .with(ellipsoid(
-                [0.128, 0.08, 0.205],
-                0x5d4438,
-                [0.0, -0.068, 0.444],
-            ))
-            .with(ellipsoid(
-                [0.12, 0.082, 0.054],
-                0x8c6558,
-                [0.0, -0.071, 0.625],
-            ))
-            .with(eyes(0.196, 0.079, 0.342, 0.036, googly))
-            .with(both(|s| {
-                taper(
-                    [s * 0.15, 0.154, 0.105],
-                    [s * 0.24, 0.313, 0.122],
-                    0.073,
-                    0.006,
-                    0x724f41,
-                )
-                .with(taper(
-                    [s * 0.104, -0.112, 0.47],
-                    [s * 0.164, 0.022, 0.557],
-                    0.041,
-                    0.005,
-                    HORN,
-                ))
-            })),
-        RABBIT => ellipsoid([0.104, 0.112, 0.142], 0xaa8d73, [0.0, 0.012, 0.044])
-            .with(ellipsoid(
-                [0.057, 0.038, 0.054],
-                0xd5b9a0,
-                [0.0, -0.026, 0.144],
-            ))
-            .with(eyes(0.083, 0.03, 0.104, 0.025, googly))
-            .with(both(|s| {
-                pitched(
-                    [0.044, 0.138, 0.035],
-                    0xa3886f,
-                    [s * 0.053, 0.189, 0.0],
-                    -0.19,
-                    1,
-                )
-                .with(pitched(
-                    [0.027, 0.103, 0.012],
-                    0xc29089,
-                    [s * 0.053, 0.204, 0.03],
-                    -0.19,
-                    1,
-                ))
-            })),
-        WOLF => pitched(
-            [0.184, 0.195, 0.32],
-            0x6d6f69,
-            [0.0, -0.049, 0.052],
-            -0.32,
-            1,
-        )
-        .with(ellipsoid(
-            [0.142, 0.147, 0.21],
-            0x8a8b81,
-            [0.0, 0.015, 0.211],
-        ))
-        .with(ellipsoid(
-            [0.095, 0.084, 0.183],
-            0xa09a8c,
-            [0.0, -0.055, 0.38],
-        ))
-        .with(ellipsoid(
-            [0.076, 0.057, 0.053],
-            0x2d2d2a,
-            [0.0, -0.038, 0.531],
-        ))
-        .with(eyes(0.116, 0.043, 0.287, 0.025, googly))
-        .with(both(|s| {
-            taper(
-                [s * 0.085, 0.096, 0.149],
-                [s * 0.118, 0.28, 0.077],
-                0.063,
-                0.004,
-                0x71726a,
-            )
-        })),
-        SHEEP => pitched(
-            [0.124, 0.135, 0.165],
-            0x524e48,
-            [0.0, -0.018, 0.094],
-            0.32,
-            1,
-        )
-        .with(ellipsoid(
-            [0.131, 0.074, 0.116],
-            0xe2d8c1,
-            [0.0, 0.088, 0.042],
-        ))
-        .with(eyes(0.098, 0.005, 0.152, 0.024, googly))
-        .with(both(|s| {
-            taper(
-                [s * 0.075, 0.045, 0.046],
-                [s * 0.22, 0.019, 0.0],
-                0.046,
-                0.009,
-                0x635d53,
-            )
-        })),
-        COW => pitched(
-            [0.231, 0.245, 0.305],
-            0xb79573,
-            [0.0, -0.052, 0.009],
-            0.52,
-            1,
-        )
-        .with(pitched(
-            [0.18, 0.211, 0.274],
-            0xdaccad,
-            [0.0, -0.045, 0.187],
-            0.31,
-            1,
-        ))
-        .with(ellipsoid(
-            [0.163, 0.091, 0.107],
-            0xb98980,
-            [0.0, -0.139, 0.395],
-        ))
-        .with(eyes(0.154, 0.022, 0.276, 0.037, googly))
-        .with(both(|s| {
-            taper(
-                [s * 0.118, 0.045, 0.136],
-                [s * 0.298, 0.069, 0.063],
-                0.077,
-                0.018,
-                0x9c714e,
-            )
-            .with(taper(
-                [s * 0.112, 0.094, 0.161],
-                [s * 0.179, 0.251, 0.133],
-                0.041,
-                0.005,
-                HORN,
-            ))
-        })),
-        CHICKEN => ellipsoid([0.08, 0.106, 0.086], 0xe1b170, [0.0, 0.022, 0.034])
-            .with(taper(
-                [0.0, 0.031, 0.101],
-                [0.0, 0.017, 0.179],
-                0.042,
-                0.002,
-                0xebb14b,
-            ))
-            .with(pitched(
-                [0.021, 0.062, 0.06],
-                0xb74436,
-                [0.0, 0.119, 0.032],
-                0.1,
-                1,
-            ))
-            .with(ellipsoid(
-                [0.023, 0.041, 0.033],
-                0xa63d31,
-                [0.0, -0.026, 0.093],
-            ))
-            .with(eyes(0.065, 0.051, 0.069, 0.019, googly)),
-        _ => ellipsoid([0.225, 0.207, 0.26], 0xe3a18e, [0.0, 0.033, 0.16])
-            .with(ellipsoid(
-                [0.158, 0.11, 0.17],
-                0xc97973,
-                [0.0, -0.042, 0.321],
-            ))
-            .with(ellipsoid(
-                [0.143, 0.083, 0.044],
-                0xf2ada3,
-                [0.0, -0.041, 0.466],
-            ))
-            .with(eyes(0.169, 0.094, 0.26, 0.029, googly))
-            .with(both(|s| {
-                pitched(
-                    [0.027, 0.022, 0.012],
-                    0x743d3c,
-                    [s * 0.049, -0.039, 0.505],
-                    0.0,
-                    0,
-                )
-                .with(taper(
-                    [s * 0.128, 0.145, 0.055],
-                    [s * 0.249, 0.32, 0.102],
-                    0.083,
-                    0.006,
-                    0xd98683,
-                ))
-            })),
-    }
-}
-
-fn limb(species: usize) -> Option<Geo> {
-    Some(match species {
-        DEER => leg(0.1, 0.91, 0x805737, BLACK),
-        BOAR => leg(0.105, 0.46, 0x594539, BLACK),
-        RABBIT => return None,
-        WOLF => leg(0.09, 0.79, 0x74746b, BLACK),
-        SHEEP => leg(0.069, 0.42, 0x625a4e, BLACK),
-        COW => leg(0.13, 0.77, 0xd1bd9e, BLACK),
-        CHICKEN => leg(0.029, 0.2, 0xd09b44, 0xb67c36),
-        DOG => leg(0.058, 0.42, 0xe3cba4, 0xf1e2c6),
-        CAT => leg(0.034, 0.2, 0xd2c7b8, 0xfaf4e8),
-        _ => leg(0.11, 0.41, 0xcc8a7a, 0x583636),
-    })
-}
-
 /// What besiegers throw when the player wants dead animals for stones.
 pub(crate) const THROWN: [usize; 4] = [SHEEP, PIG, COW, CHICKEN];
 
 /// A dead animal with stiff legs and its head hanging, its middle at zero, and half its size.
 pub(crate) fn carcass(species: usize, googly: bool) -> (Geo, Vec3) {
-    let spec = &SPECIES[species];
-    let hangs = Quat::from_euler(EulerRot::YXZ, 0.35, if species == CHICKEN { 1.3 } else { 0.6 }, 0.3);
-    let mut all = body(species).with(head(species, googly).turned(hangs).moved(spec.neck));
-    for (k, &hip) in spec.legs.iter().enumerate() {
-        let Some(leg) = limb(species) else { break };
-        let ahead = if hip[2] > 0.0 { -1.0 } else { 1.0 };
-        let stiff = Quat::from_rotation_z(hip[0].signum() * (0.12 + 0.05 * k as f32))
-            * Quat::from_rotation_x(ahead * (0.42 + 0.13 * (k % 3) as f32));
-        all = all.with(leg.turned(stiff).moved(Vec3::from(hip)));
-    }
     // (a calf: a whole cow is too much for the arm)
-    let all = all.scaled(Vec3::splat(if species == COW { 0.7 } else { 1.0 }));
+    let size = if species == COW { 0.7 } else { 1.0 };
+    let all = beasts::limp(SPECIES[species].kind, 0, false, googly).scaled(Vec3::splat(size));
     let (low, high) = all.bounds();
     (all.moved((low + high) * -0.5), (high - low) * 0.5)
+}
+
+/// A pig in one piece, its legs drawn up a little (`jests.rs`).
+pub(crate) fn whole_pig() -> Geo {
+    beasts::limp(Kind::Pig, 0, true, false)
 }
 
 // ---- the animals ------------------------------------------------------------------------------
@@ -760,7 +132,10 @@ struct Animal {
     id: u32,
     pace: f32,
     speed: f32,
-    gait: f32,
+    /// How fast it really went just now: not when something is in its way.
+    went: f32,
+    /// How many strides it has made.
+    strides: f32,
     head_clock: f32,
     dead_for: f32,
     /// How long a dog still walks along with whoever is near.
@@ -787,6 +162,51 @@ impl Animal {
         }
         let ease = ((self.head_clock * 0.23 + self.seed).sin() * 5.0 + 1.5).clamp(0.0, 1.0);
         ease * (1.0 - self.speed / 0.15).max(0.0)
+    }
+
+    /// How large it is for its kind.
+    fn size(&self) -> f32 {
+        if self.pet() {
+            0.92 + (self.seed % 10.0) * 0.022
+        } else if self.domestic() {
+            0.94 + (self.seed % 10.0) * 0.012
+        } else {
+            0.95 + (self.seed % 10.0) * 0.012
+        }
+    }
+
+    /// Which of the coats of its kind it has.
+    fn coat(&self) -> usize {
+        let any = self.id as usize;
+        match self.species {
+            // some stags among the hinds
+            DEER => usize::from(any % 3 != 0),
+            // a black sheep now and then
+            SHEEP => usize::from(any % 9 == 0),
+            COW => any % 3,
+            // a cock for every few hens
+            CHICKEN => if any % 6 == 0 { 3 } else { any % 3 },
+            PIG => any % 3,
+            DOG | CAT => self.seed as usize % 4,
+            _ => 0,
+        }
+    }
+
+    fn mood(&self) -> Mood {
+        let sits = self.sitting();
+        match self.state {
+            State::Dead | State::Gone => Mood::Dead(self.dead_for, if self.seed > 50.0 { 1.0 } else { -1.0 }),
+            _ if sits > 0.0 => Mood::Sits(sits),
+            _ if self.along > 0.0 => Mood::Glad,
+            State::Flee if !SPECIES[self.species].wolf => Mood::Afraid,
+            State::Graze if SPECIES[self.species].grazes => Mood::Grazes,
+            _ => Mood::Calm,
+        }
+    }
+
+    /// Whether it takes a step or two while it grazes.
+    fn ambles(&self, time: f32) -> bool {
+        SPECIES[self.species].grazes && (time * 0.45 + self.seed).sin() > 0.35
     }
 
     /// How much room it needs before its nose.
@@ -836,6 +256,8 @@ pub(crate) struct Wildlife {
     spawned: Option<u32>,
     /// Whether the animals were made with googly eyes.
     googly: bool,
+    /// How long the last step took.
+    step: f32,
 }
 
 impl Wildlife {
@@ -895,7 +317,8 @@ impl Wildlife {
             yard: Yard::default(),
             pace: 0.75 + self.random() * 0.55,
             speed: 0.0,
-            gait: self.random() * std::f32::consts::TAU,
+            went: 0.0,
+            strides: self.random(),
             head_clock: self.random() * 10.0,
             dead_for: 0.0,
             along: 0.0,
@@ -973,6 +396,27 @@ impl Wildlife {
                     animal.y = y;
                     self.animals.push(animal);
                 }
+            }
+        }
+    }
+
+    fn parade(&mut self, middle: Vec2, ground: &dyn Fn(Vec2) -> Option<f32>) {
+        self.generation += 1;
+        self.animals.clear();
+        for species in 0..SPECIES.len() {
+            for row in 0..4 {
+                let at = middle + Vec2::new(species as f32 * 2.6 - 11.7, row as f32 * 3.0 - 4.5);
+                let mut animal = self.make(species, at, at, 6.0, None);
+                animal.y = ground(at).unwrap_or(0.0);
+                // (each row does something else: they graze, stand and look round, walk, and run)
+                animal.yaw = 1.1;
+                animal.timer = f32::MAX;
+                animal.pace = 1.0;
+                if row > 1 {
+                    animal.state = if row == 2 { State::Walk } else { State::Flee };
+                    animal.target = at + Vec2::from_angle(0.4) * 300.0;
+                }
+                self.animals.push(animal);
             }
         }
     }
@@ -1120,6 +564,7 @@ impl Wildlife {
         ground: &dyn Fn(Vec2) -> Option<f32>,
     ) {
         self.time += dt;
+        self.step = dt;
         let wolves: Vec<Vec2> = self
             .animals
             .iter()
@@ -1247,7 +692,9 @@ impl Wildlife {
                 }
             }
             // speed up to the wanted pace, turn smoothly, and move the gait on with the ground covered
+            let flees = a.state == State::Flee;
             let mut want = match a.state {
+                State::Graze if a.ambles(self.time) => spec.walk * 0.24,
                 State::Walk => {
                     spec.walk * hurry * a.pace * (0.8 + 0.4 * (a.seed * 3.1 + self.time * 0.2).sin())
                 }
@@ -1275,31 +722,44 @@ impl Wildlife {
                 a.timer = 3.0 + self.random() * 9.0;
                 want = 0.0;
             }
-            a.speed += (want - a.speed) * (dt * if want > a.speed { 3.5 } else { 6.0 }).min(1.0);
-            if a.speed > 0.05 {
-                let wanted = to.x.atan2(to.y);
-                let turn = (wanted - a.yaw + std::f32::consts::PI)
-                    .rem_euclid(std::f32::consts::TAU)
-                    - std::f32::consts::PI;
-                a.yaw += turn * (dt * if a.state == State::Flee { 8.0 } else { 3.5 }).min(1.0);
+            // it turns no faster than its feet hold, and slows down for a sharp turn
+            let wanted = if a.state == State::Graze {
+                a.yaw + 0.5 * (self.time * 0.31 + a.seed * 1.7).sin()
+            } else {
+                to.x.atan2(to.y)
+            };
+            let turn = (wanted - a.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            let (nimble, grip) = if flees { (spec.nimble, 11.0) } else { (spec.nimble * 0.5, 3.0) };
+            want *= 1.0 - 0.8 * ((turn.abs() - 0.5) / 1.4).clamp(0.0, 1.0);
+            // it takes a few steps to get up to speed, and to stop
+            let gains = if flees { spec.run * 0.9 } else { spec.walk * 1.8 };
+            let stops = if flees { spec.run * 1.4 } else { 2.0 + a.speed * 2.0 };
+            a.speed += ((want - a.speed) * 5.0).clamp(-stops, gains) * dt;
+            let before = a.at;
+            if a.speed > 0.03 || want > 0.0 {
+                let most = nimble.min(grip / a.speed.max(0.1));
+                a.yaw += (turn * if flees { 8.0 } else { 3.5 }).clamp(-most, most) * dt;
                 let mut step = a.speed * dt;
                 let forward = Vec2::new(a.yaw.sin(), a.yaw.cos());
                 if free && self.barriers.block(a.at + forward * (step + a.length()), 0.2) {
                     // a wall or a building: it turns away from it before it goes on
                     step = 0.0;
-                    if a.state != State::Flee {
+                    if a.state == State::Graze {
+                        a.speed = 0.0;
+                    } else if a.state != State::Flee {
                         a.state = State::Graze;
                         a.timer = 0.5 + self.random() * 2.0;
                         a.speed = 0.0;
-                    } else if a.detour.is_none()
-                        && let Some(way) = a.way_round(to.normalize_or(forward), &self.barriers)
-                    {
-                        a.detour = Some((way, 0.9));
+                    } else {
+                        a.speed = a.speed.min(spec.run * 0.25);
+                        if a.detour.is_none()
+                            && let Some(way) = a.way_round(to.normalize_or(forward), &self.barriers)
+                        {
+                            a.detour = Some((way, 0.9));
+                        }
                     }
                 }
                 a.at += forward * step;
-                a.gait += std::f32::consts::TAU * step
-                    / (spec.stride * (1.0 + 0.12 * a.speed / spec.walk));
                 if ground(a.at).is_none_or(|h| h < 0.7) {
                     // not into the water
                     a.at -= forward * step * 2.0;
@@ -1318,6 +778,11 @@ impl Wildlife {
                 }
             }
             a.y = ground(a.at).unwrap_or(a.y);
+            if dt > 0.0 {
+                a.went = (a.at.distance(before) / dt).min(spec.run * 1.4);
+                let size = a.size();
+                a.strides += a.went * dt / (beasts::stride(beasts::bones(spec.kind).height, a.went / size) * size);
+            }
             a.head_clock += dt;
             self.animals[i] = a;
         }
@@ -1326,37 +791,17 @@ impl Wildlife {
 
 // ---- drawing ------------------------------------------------------------------------------------
 
-/// A pig in one piece, its legs drawn up a little (`jests.rs`).
-pub(crate) fn whole_pig() -> Geo {
-    let spec = &SPECIES[PIG];
-    let whole = body(PIG).with(head(PIG, false).moved(spec.neck));
-    let Some(leg) = limb(PIG) else { return whole };
-    spec.legs.iter().fold(whole, |pig, at| {
-        pig.with(leg.clone().turned(Quat::from_rotation_x(0.9)).moved(Vec3::from(*at)))
-    })
-}
+/// For pictures (`--panel animals`): some of every kind in rows where the camera looks.
+#[derive(Resource, Default)]
+pub(crate) struct Parade(Option<Vec2>);
 
+/// What the animals are drawn with: their colours are in their skins.
 #[derive(Resource)]
-struct Parts {
-    bodies: Vec<Handle<Mesh>>,
-    /// By species, with their own eyes and with googly ones.
-    heads: [Vec<Handle<Mesh>>; 2],
-    legs: Vec<Option<Handle<Mesh>>>,
-    material: Handle<StandardMaterial>,
-    coats: [Handle<StandardMaterial>; 7],
-    /// What the light coats of dogs and cats are coloured with.
-    pets: [[Handle<StandardMaterial>; 4]; 2],
-}
+struct Hide(Handle<StandardMaterial>);
 
-impl Parts {
-    fn material(&self, a: &Animal) -> &Handle<StandardMaterial> {
-        if a.pet() { &self.pets[a.species - DOG][a.seed as usize % 4] } else { &self.material }
-    }
-}
-
-/// The animal an entity draws: its place in the list, its number, and its finer model when near.
+/// The animal an entity draws: its place in the list, its number, and all its bones when it is near.
 #[derive(Component)]
-struct Body(usize, u32, Option<Actor>);
+struct Body(usize, u32, Option<Beast>);
 
 #[derive(Component)]
 struct Head;
@@ -1374,55 +819,16 @@ impl Plugin for WildlifePlugin {
     }
 }
 
-fn prepare(
-    mut commands: Commands,
-    session: Option<NonSend<Session>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    if session.is_none() {
-        return;
+fn prepare(mut commands: Commands, session: Option<NonSend<Session>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    if session.is_some() {
+        let hide = StandardMaterial { perceptual_roughness: 0.88, ..default() };
+        commands.insert_resource(Hide(materials.add(hide)));
     }
-    commands.insert_resource(Parts {
-        bodies: (0..SPECIES.len())
-            .map(|s| meshes.add(body(s).mesh()))
-            .collect(),
-        heads: [false, true].map(|googly| {
-            (0..SPECIES.len())
-                .map(|s| meshes.add(head(s, googly).mesh()))
-                .collect()
-        }),
-        legs: (0..SPECIES.len())
-            .map(|s| limb(s).map(|g| meshes.add(g.mesh())))
-            .collect(),
-        material: materials.add(StandardMaterial {
-            perceptual_roughness: 0.92,
-            ..default()
-        }),
-        pets: [[0xffffff, 0x8a6a52, 0x7d7a78, 0xc98f5c], [0xe89a55, 0x77757a, 0xffffff, 0x4a4644]].map(|coats| {
-            coats.map(|rgb: u32| {
-                materials.add(StandardMaterial {
-                    base_color: Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
-                    perceptual_roughness: 0.92,
-                    ..default()
-                })
-            })
-        }),
-        coats: [
-            0xd7cab0, 0x846347, 0x9b5630, 0xd7927b, 0x4c3428, 0xe9aa5d, 0x32221d,
-        ]
-        .map(|rgb| {
-            materials.add(StandardMaterial {
-                base_color: Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
-                perceptual_roughness: 0.9,
-                ..default()
-            })
-        }),
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
 fn live(
+    parade: Option<ResMut<Parade>>,
     time: Res<Time>,
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
@@ -1494,6 +900,12 @@ fn live(
             }
         }
     }
+    if let Some(mut parade) = parade
+        && parade.0.is_none_or(|at| at.distance(centre) > 40.0)
+    {
+        parade.0 = Some(centre);
+        wildlife.parade(centre, &height);
+    }
     let dt = if session.is_running() {
         time.delta_secs().min(0.1)
     } else {
@@ -1507,33 +919,44 @@ fn live(
 const NEW_A_FRAME: usize = 8;
 const CHANGES_A_FRAME: usize = 3;
 
+/// How finely an animal at this distance is drawn: with all its bones close by (0) and a little further off (1), or as
+/// a few stiff pieces. One that is drawn finely already stays so a little longer.
+fn level(tier: Quality, distance: f32, has: Option<usize>) -> Option<usize> {
+    let (near, far) = match tier {
+        Quality::Low => (0.0, 24.0),
+        Quality::Medium => (19.0, 48.0),
+        _ => (34.0, 105.0),
+    };
+    let more = if has.is_some() { 6.0 } else { 0.0 };
+    let more_near = if has == Some(0) { 4.0 } else { 0.0 };
+    (distance < far + more).then_some(usize::from(distance >= near + more_near))
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     mut commands: Commands,
-    (prefs, jests): (Res<crate::settings::Prefs>, Res<crate::jests::Jests>),
-    parts: Option<Res<Parts>>,
+    (prefs, jests, scene): (Res<crate::settings::Prefs>, Res<crate::jests::Jests>, Res<WorldScene>),
+    hide: Option<Res<Hide>>,
+    beasts: Res<Beasts>,
     orbit: Option<Single<&Orbit>>,
     mut wildlife: ResMut<Wildlife>,
-    art: Res<CharacterArt>,
     quality: Res<Quality>,
     graphics: Res<crate::scene::Graphics>,
     options: Res<crate::renderer_options::RendererOptions>,
-    mut players: Query<&mut AnimationPlayer>,
     mut bodies: Query<
-        (
-            Entity,
-            &mut Body,
-            &mut Transform,
-            &mut Visibility,
-            &Children,
-        ),
-        (Without<Head>, Without<Leg>),
+        (Entity, &mut Body, &mut Transform, &mut Visibility, &Children),
+        (Without<Head>, Without<Leg>, Without<Joint>),
     >,
-    mut heads: Query<&mut Transform, (With<Head>, Without<Body>, Without<Leg>)>,
-    mut legs: Query<(&Leg, &mut Transform), (Without<Body>, Without<Head>)>,
+    mut heads: Query<&mut Transform, (With<Head>, Without<Body>, Without<Leg>, Without<Joint>)>,
+    mut legs: Query<(&Leg, &mut Transform), (Without<Body>, Without<Head>, Without<Joint>)>,
+    mut joints: Query<&mut Transform, With<Joint>>,
+    seen: Query<&ViewVisibility>,
+    mut frame: Local<u32>,
 ) {
-    let (Some(parts), Some(orbit)) = (parts, orbit) else {
+    let (Some(hide), Some(orbit)) = (hide, orbit) else {
         return;
     };
+    let material = &hide.0;
     // the animals' entities follow the herds: who stayed keeps the one it has
     let googly = prefs.googly_eyes || jests.googly();
     let eyes_changed = googly != wildlife.googly;
@@ -1552,49 +975,60 @@ fn draw(
                 }
             }
         }
-        let all = unseen.len() <= NEW_A_FRAME;
-        for i in unseen.into_values().take(NEW_A_FRAME) {
+        // (those whose model is not ready yet come later)
+        let mut all = true;
+        let mut left = NEW_A_FRAME;
+        for i in unseen.into_values() {
             let a = &wildlife.animals[i];
-            let spec = &SPECIES[a.species];
+            let kind = SPECIES[a.species].kind;
+            let Some(model) = beasts.get(kind).filter(|_| left > 0) else {
+                all = false;
+                continue;
+            };
+            left -= 1;
+            let bones = beasts::bones(kind);
+            let far = &model.afar[a.coat()];
             commands
                 .spawn((
                     Body(i, a.id, None),
-                    Mesh3d(parts.bodies[a.species].clone()),
-                    MeshMaterial3d(parts.material(a).clone()),
-                    Transform::from_xyz(a.at.x, a.y, a.at.y)
-                        .with_rotation(Quat::from_rotation_y(a.yaw)),
+                    Mesh3d(far.trunk.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_xyz(a.at.x, a.y, a.at.y).with_rotation(Quat::from_rotation_y(a.yaw)),
                     Visibility::Hidden,
                 ))
                 .with_children(|animal| {
-                    animal.spawn((
-                        Head,
-                        Mesh3d(parts.heads[usize::from(googly)][a.species].clone()),
-                        MeshMaterial3d(parts.material(a).clone()),
-                        Transform::from_translation(spec.neck),
-                    ));
-                    if let Some(leg) = &parts.legs[a.species] {
-                        for k in 0..spec.legs.len() {
-                            animal.spawn((
-                                Leg(k),
-                                Mesh3d(leg.clone()),
-                                MeshMaterial3d(parts.material(a).clone()),
-                                Transform::from_translation(Vec3::from(spec.legs[k])),
-                                NotShadowCaster,
-                            ));
-                        }
+                    let place = Transform::from_translation(bones.neck());
+                    let mut head =
+                        animal.spawn((Head, Mesh3d(far.head.clone()), MeshMaterial3d(material.clone()), place));
+                    if googly {
+                        let eyes = (Mesh3d(model.googly[1].clone()), MeshMaterial3d(material.clone()), NotShadowCaster);
+                        head.with_child(eyes);
+                    }
+                    for (k, leg) in far.legs.iter().enumerate().skip(if kind == Kind::Chicken { 2 } else { 0 }) {
+                        animal.spawn((
+                            Leg(k),
+                            Mesh3d(leg.clone()),
+                            MeshMaterial3d(material.clone()),
+                            Transform::from_translation(bones.leg(k).at[0]),
+                            NotShadowCaster,
+                        ));
                     }
                 });
         }
         wildlife.spawned = all.then_some(wildlife.generation);
         wildlife.googly = googly;
     }
+    *frame = frame.wrapping_add(1);
     let centre = orbit.centre().xz();
+    let ground = scene.ground();
+    let height = |at: Vec2| ground.height_afar(at);
+    let tier = options.resolve(*quality, &graphics, crate::renderer_options::Group::People);
     let mut changes = CHANGES_A_FRAME;
     for (entity, mut body, mut transform, mut visibility, children) in &mut bodies {
         let Some(a) = wildlife.animals.get(body.0) else {
             continue;
         };
-        let spec = &SPECIES[a.species];
+        let kind = SPECIES[a.species].kind;
         let dead = a.state == State::Dead;
         // a body lies until it rots away (the browser's DECAY: drawn for 35 seconds)
         if !prefs.figures
@@ -1602,229 +1036,72 @@ fn draw(
             || (dead && a.dead_for >= 35.0)
             || a.at.distance_squared(centre) > RANGE * RANGE
         {
-            *visibility = Visibility::Hidden;
+            visibility.set_if_neq(Visibility::Hidden);
             continue;
         }
-        *visibility = Visibility::Inherited;
-        let moving = a.speed > 0.15;
-        let ratio = a.speed / spec.walk;
-        let gallop = spec.gait == Gait::Quad && ratio > 3.6;
-        let trot = spec.gait == Gait::Quad && ratio > 1.7 && !gallop;
-        let phase = a.gait;
-        let (mut bob, mut pitch) = (0.0, 0.0);
-        if spec.gait == Gait::Hop {
-            let hop = if moving {
-                (phase * 0.5).sin().abs()
-            } else {
-                0.0
-            };
-            bob = hop * (0.1 + 0.05 * ratio);
-            pitch = if moving {
-                (phase * 0.5).cos() * 0.35
-            } else {
-                0.0
-            };
-        } else if moving {
-            bob = phase.sin().abs()
-                * if gallop {
-                    0.12
-                } else if trot {
-                    0.05
-                } else {
-                    0.025
-                };
-            pitch = phase.sin() * if gallop { 0.09 } else { 0.03 };
-        }
-        let sits = a.sitting();
-        let (lower, front, hind) = if sits > 0.0 { seated(spec.legs) } else { default() };
-        if sits > 0.0 {
-            (bob, pitch) = (-lower * sits, -SITS * sits);
-        }
-        let side = if a.seed > 50.0 { 1.0 } else { -1.0 };
-        let size = if a.pet() {
-            0.92 + (a.seed % 10.0) * 0.022
-        } else if a.domestic() {
-            1.0
-        } else {
-            0.95 + (a.seed % 10.0) * 0.012
+        visibility.set_if_neq(Visibility::Inherited);
+        let now = Moment {
+            at: Vec3::new(a.at.x, a.y, a.at.y),
+            yaw: a.yaw,
+            speed: a.went,
+            size: a.size() * jests.size(a.id),
+            mood: a.mood(),
+            seed: a.seed,
+            ridden: None,
         };
-        *transform = if dead {
-            // rolled onto its side about its feet
-            let rot = ((a.dead_for - 12.0) / 23.0).clamp(0.0, 1.0);
-            Transform::from_xyz(a.at.x, a.y + 0.28 - rot * 0.15, a.at.y).with_rotation(
-                Quat::from_euler(
-                    EulerRot::YXZ,
-                    a.yaw,
-                    0.0,
-                    std::f32::consts::FRAC_PI_2 * side,
-                ),
-            )
-        } else {
-            Transform::from_xyz(a.at.x, a.y + bob, a.at.y).with_rotation(Quat::from_euler(
-                EulerRot::YXZ,
-                a.yaw,
-                pitch,
-                0.0,
-            ))
-        }
-        .with_scale(Vec3::splat(size * jests.size(a.id)));
-        let native = match a.species {
-            DEER => ("deer", 0),
-            BOAR => ("boar", 0),
-            RABBIT => ("rabbit", 0),
-            WOLF => ("wolf", 0),
-            SHEEP => ("sheep", 0),
-            COW => ("ox", 1),
-            CHICKEN => ("chicken", 2),
-            PIG => ("pig", 3),
-            // (these have no finer model)
-            DOG | CAT => ("", 0),
-            _ => unreachable!("wildlife species has a model"),
-        };
-        let tier = options.resolve(*quality, &graphics, crate::renderer_options::Group::People);
+        // (a body sinks away in the end)
+        let sunk = if dead { ((a.dead_for - 20.0) / 15.0).clamp(0.0, 1.0) * 0.25 } else { 0.0 };
+        let stands = Transform::from_translation(now.at - Vec3::Y * sunk)
+            .with_rotation(Quat::from_rotation_y(a.yaw))
+            .with_scale(Vec3::splat(now.size));
         let distance = a.at.distance(centre);
-        let margin = if body.2.is_some() { 7.0 } else { 0.0 };
-        let skinned_range = if tier == Quality::Medium { 48.0 } else { 105.0 };
-        // Googly eyes are part of the browser's animals, so those stand in for the finer ones.
-        let mut wanted = if tier != Quality::Low && !googly && distance < skinned_range + margin {
-            let level = if distance < 19.0 || tier != Quality::Medium && distance < 29.0 {
-                0
-            } else if distance < 40.0 || tier != Quality::Medium && distance < 75.0 {
-                1
-            } else {
-                2
-            };
-            art.animals
-                .get(native.0)
-                .map(|model| (model, native.1, level))
-        } else {
-            None
-        };
-        let has = body.2.as_ref().map(|actor| actor.level);
-        if has != wanted.as_ref().map(|(_, _, level)| *level) && changes == 0 {
+        let has = body.2.as_ref().map(|beast| beast.level);
+        let mut wanted = beasts.get(kind).and_then(|model| Some((model, level(tier, distance, has)?)));
+        if has != wanted.map(|(_, level)| level) && changes == 0 {
             // (it keeps the looks it has until its turn)
-            wanted = has.and_then(|level| art.animals.get(native.0).map(|model| (model, native.1, level)));
+            wanted = has.and_then(|level| Some((beasts.get(kind)?, level)));
         }
-        if has != wanted.as_ref().map(|(_, _, level)| *level) {
-            changes = changes.saturating_sub(1);
-            if let Some(actor) = body.2.take() {
-                commands.entity(actor.root).despawn();
+        if has != wanted.map(|(_, level)| level) {
+            changes -= 1;
+            let old = body.2.take();
+            if let Some(beast) = &old {
+                commands.entity(beast.root).despawn();
             }
-            if let Some((model, coat, level)) = wanted {
-                let actor = model.spawn(&mut commands, entity, level);
-                for &(part, fabric) in &actor.parts {
-                    let color = match fabric {
-                        Fabric::Linen | Fabric::Hose | Fabric::Trim | Fabric::Plate => coat,
-                        Fabric::Skin if a.species != PIG => 5,
-                        Fabric::Skin => 3,
-                        Fabric::Eyes | Fabric::Sclera => 6,
-                        Fabric::Leather | Fabric::Hair => 4,
-                    };
-                    let material = if art.animals.contains_key("deer") {
-                        &parts.material
-                    } else {
-                        &parts.coats[color]
-                    };
-                    commands
-                        .entity(part)
-                        .insert(MeshMaterial3d(material.clone()));
-                }
-                body.2 = Some(actor);
+            if let Some((model, level)) = wanted {
+                body.2 = Some(model.spawn(&mut commands, entity, (a.coat(), level), material, googly, old));
                 commands.entity(entity).remove::<Mesh3d>();
-            } else {
-                commands
-                    .entity(entity)
-                    .insert(Mesh3d(parts.bodies[a.species].clone()));
+            } else if let Some(model) = beasts.get(kind) {
+                commands.entity(entity).insert(Mesh3d(model.afar[a.coat()].trunk.clone()));
             }
-            for child in children {
-                if heads.contains(*child) || legs.contains(*child) {
-                    commands.entity(*child).insert(if wanted.is_some() {
-                        Visibility::Hidden
-                    } else {
-                        Visibility::Inherited
-                    });
-                }
+            let pieces = if wanted.is_some() { Visibility::Hidden } else { Visibility::Inherited };
+            for child in children.iter().filter(|child| heads.contains(*child) || legs.contains(*child)) {
+                commands.entity(child).insert(pieces);
             }
         }
-        if let Some((model, _, _)) = wanted {
-            if let Some(actor) = &mut body.2
-                && let Ok(mut player) = players.get_mut(actor.root)
-            {
-                model.animate_animal(actor, &mut player, a.speed, phase, a.head_clock, dead);
-            }
+        if let Some(beast) = &mut body.2 {
+            transform.set_if_neq(stands);
+            // further off every other frame will do, and hardly ever where nobody looks
+            let turn = frame.wrapping_add(a.id);
+            let rests = if seen.get(beast.skin).is_ok_and(|seen| !seen.get()) {
+                !turn.is_multiple_of(8)
+            } else {
+                distance > 26.0 && !turn.is_multiple_of(2)
+            };
+            beast.go(now, wildlife.step, rests, &height, |joint, place| {
+                if let Ok(mut transform) = joints.get_mut(joint) {
+                    *transform = place;
+                }
+            });
             continue;
         }
-        // head: grazers drop it to the ground and chew, walkers nod, the startled raise it
-        let t = a.head_clock;
-        let (mut head_pitch, mut head_yaw) = (0.0, 0.0);
-        if dead {
-            head_pitch = 0.4;
-        } else if a.pet() && a.state == State::Graze {
-            // it looks about, and up at whoever it walks with
-            head_pitch = SITS * sits + (t * 0.7 + a.seed).sin() * 0.12 - if a.along > 0.0 { 0.25 } else { 0.0 };
-            head_yaw = (t * 0.45 + a.seed).sin() * 0.6;
-        } else if a.state == State::Graze {
-            let low = if a.domestic() || spec.gait == Gait::Biped {
-                1.0
-            } else {
-                0.85
-            };
-            head_pitch = if spec.gait == Gait::Biped {
-                (t * 5.0 + a.seed).sin().max(0.0) * 1.1
-            } else {
-                (0.75 + (t * 2.2).sin() * 0.08)
-                    * low
-                    * if (t * 0.35 + a.seed).sin() > -0.55 {
-                        1.0
-                    } else {
-                        -0.1
-                    }
-            };
-            head_yaw = (t * 0.5 + a.seed).sin() * 0.25;
-        } else if a.state == State::Flee {
-            head_pitch = -0.15;
-        } else if moving {
-            head_pitch = (phase + 0.6).sin() * if spec.gait == Gait::Biped { 0.5 } else { 0.1 };
-        }
-        let offsets: &[f32] = if spec.gait == Gait::Biped {
-            &[0.0, std::f32::consts::PI]
-        } else if gallop {
-            &[0.0, 0.3, 2.4, 2.7]
-        } else if trot {
-            &[0.0, std::f32::consts::PI, std::f32::consts::PI, 0.0]
-        } else {
-            &[
-                0.0,
-                std::f32::consts::PI,
-                std::f32::consts::FRAC_PI_2,
-                std::f32::consts::PI * 1.5,
-            ]
-        };
-        let amplitude = if !moving {
-            0.0
-        } else if spec.gait == Gait::Biped {
-            0.7
-        } else if gallop {
-            0.95
-        } else if trot {
-            0.6
-        } else {
-            0.38
-        };
+        let bones = beasts::bones(kind);
+        let (trunk, neck, swings) = beasts::afar(kind, bones, &now, a.strides, a.head_clock + a.seed * 7.3);
+        transform.set_if_neq(stands * trunk);
         for child in children {
             if let Ok(mut head) = heads.get_mut(*child) {
-                head.rotation = Quat::from_euler(EulerRot::YXZ, head_yaw, head_pitch, 0.0);
-            } else if let Ok((leg, mut leg_transform)) = legs.get_mut(*child) {
-                let k = leg.0;
-                let swing = if dead {
-                    if k % 2 == 1 { 0.7 } else { -0.5 }
-                } else if sits > 0.0 {
-                    sits * if k < 2 { front } else { hind }
-                } else {
-                    amplitude * (phase + offsets[k % offsets.len()]).sin()
-                };
-                leg_transform.rotation =
-                    Quat::from_euler(EulerRot::XYZ, -swing, 0.0, if dead { 0.3 } else { 0.0 });
+                head.rotation = neck;
+            } else if let Ok((leg, mut place)) = legs.get_mut(*child) {
+                place.rotation = swings[leg.0];
             }
         }
     }
@@ -1833,19 +1110,6 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_animal_stands_on_its_feet() {
-        for species in 0..SPECIES.len() {
-            let spec = &SPECIES[species];
-            let Some(leg) = limb(species) else { continue };
-            let (low, _) = leg.bounds();
-            for hip in spec.legs {
-                let foot = hip[1] + low.y;
-                assert!(foot.abs() < 0.08, "species {species}: feet at {foot}");
-            }
-        }
-    }
 
     #[test]
     fn farm_animals_follow_their_buildings() {
@@ -1893,21 +1157,6 @@ mod tests {
         let before = herd(&life);
         life.sync_domestic(OWN, &buildings, Vec2::ZERO, &[], &|_| Some(1.0));
         assert_eq!((count(&life, CHICKEN), herd(&life)), (2, before));
-    }
-
-    #[test]
-    fn a_dog_or_a_cat_sits_with_its_feet_on_the_ground() {
-        for species in [DOG, CAT] {
-            let legs = SPECIES[species].legs;
-            let (lower, front, hind) = seated(legs);
-            for (k, hip) in legs.iter().enumerate() {
-                let body = Transform::from_xyz(0.0, -lower, 0.0).with_rotation(Quat::from_rotation_x(-SITS));
-                let leg = Transform::from_translation(Vec3::from(*hip))
-                    .with_rotation(Quat::from_rotation_x(-if k < 2 { front } else { hind }));
-                let foot = body.mul_transform(leg).transform_point(Vec3::NEG_Y * hip[1]);
-                assert!(foot.y.abs() < 0.01, "species {species}, leg {k}: {foot}");
-            }
-        }
     }
 
     #[test]
@@ -1993,5 +1242,55 @@ mod tests {
             life.update(0.05, &[], Vec2::ZERO, &|_| Some(5.0));
         }
         assert!(!life.barriers.block(life.animals[0].at, 0.1), "{}", life.animals[0].at);
+    }
+
+    #[test]
+    fn a_startled_deer_gets_up_to_speed_in_a_few_strides_and_turns_in_a_curve() {
+        let mut life = Wildlife::default();
+        let mut deer = life.make(DEER, Vec2::ZERO, Vec2::ZERO, 12.0, None);
+        deer.yaw = 0.0;
+        life.animals.push(deer);
+        let (mut last, mut speeds) = (life.animals[0].clone(), Vec::new());
+        for _ in 0..180 {
+            let hunter = life.animals[0].at + Vec2::new(5.0, 0.0);
+            life.update(1.0 / 60.0, &[hunter], Vec2::ZERO, &|_| Some(5.0));
+            let a = &life.animals[0];
+            assert!((a.speed - last.speed).abs() * 60.0 < 16.0, "{} after {}", a.speed, last.speed);
+            assert!((a.yaw - last.yaw).abs() * 60.0 < 4.6, "it turned {} at once", a.yaw - last.yaw);
+            speeds.push(a.speed);
+            last = a.clone();
+        }
+        assert!(speeds[12] < 4.0 && speeds[179] > 8.5, "{} {}", speeds[12], speeds[179]);
+    }
+
+    #[test]
+    fn animals_that_graze_take_a_step_now_and_then() {
+        let mut life = Wildlife::default();
+        for i in 0..6 {
+            let at = Vec2::new(i as f32 * 10.0, 0.0);
+            let mut sheep = life.make(SHEEP, at, at, 5.0, Some(OWN));
+            sheep.timer = 1000.0;
+            life.animals.push(sheep);
+        }
+        for _ in 0..600 {
+            life.update(0.05, &[], Vec2::ZERO, &|_| Some(5.0));
+        }
+        for (i, a) in life.animals.iter().enumerate() {
+            let far = a.at.distance(Vec2::new(i as f32 * 10.0, 0.0));
+            assert!(a.state == State::Graze && (0.3..7.0).contains(&far), "sheep {i} went {far} m");
+        }
+    }
+
+    #[test]
+    fn an_animal_is_drawn_finer_the_nearer_it_is_and_does_not_flicker() {
+        assert_eq!([5.0, 30.0, 60.0].map(|far| level(Quality::Medium, far, None)), [Some(0), Some(1), None]);
+        assert_eq!([5.0, 30.0].map(|far| level(Quality::Low, far, None)), [Some(1), None]);
+        for tier in [Quality::Low, Quality::Medium, Quality::High] {
+            for tenth in 0..1300 {
+                let at = tenth as f32 / 10.0;
+                let first = level(tier, at, None);
+                assert_eq!(level(tier, at + 0.5, first), first, "{at}");
+            }
+        }
     }
 }
