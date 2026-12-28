@@ -179,7 +179,7 @@ fn draw(
             .as_ref()
             .and_then(|sheet| crate::building_pictures::small(sheet, kind))
             .map(|picture| (picture, true))
-            .unwrap_or_else(|| (icon_node(&atlas.0, usize::from(kind), 1.0).0, false))
+            .unwrap_or_else(|| (icon_node(&atlas.0, crate::construction::building_icon(kind), 1.0).0, false))
     };
     commands
         .spawn((

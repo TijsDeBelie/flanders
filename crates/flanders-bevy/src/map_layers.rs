@@ -522,6 +522,7 @@ fn full_map(
 const HOME_VIEW: f32 = 75.0;
 pub(crate) const NEIGHBOUR_VIEW: f32 = 80.0;
 const CITY_VIEW: f32 = 260.0;
+const DEN_VIEW: f32 = 105.0;
 
 pub(crate) fn visit_city(city: &game_core::World, scene: &WorldScene, orbit: &mut Orbit) {
     let at = Vec2::new(city.origin_x() as f32, city.origin_y() as f32) - scene.ground().origin();

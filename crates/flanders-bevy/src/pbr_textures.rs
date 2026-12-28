@@ -674,6 +674,13 @@ fn name_painted(
     }
 }
 
+/// The materials of a file of models that have a painted texture and no colour of their own, by the texture's name.
+pub(crate) fn painted_sources(gltf: &Gltf, path: &Path, materials: &Assets<bevy::gltf::GltfMaterial>) -> HashMap<String, Handle<bevy::gltf::GltfMaterial>> {
+    let mut sets = PhotoSets::default();
+    name_painted(gltf, path, materials, &mut sets);
+    sets.plain
+}
+
 /// The `name` of each texture in a binary glTF file, by index.
 fn texture_names(path: &Path) -> Result<Vec<String>, String> {
     let mut file = File::open(path).map_err(|error| error.to_string())?;

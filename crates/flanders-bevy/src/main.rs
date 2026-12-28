@@ -130,6 +130,7 @@ mod royal_siege;
 mod ruins;
 mod contact;
 mod gpu_profile;
+mod prison;
 mod props;
 mod scatter;
 mod scenery;

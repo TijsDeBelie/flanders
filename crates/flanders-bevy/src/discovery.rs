@@ -584,7 +584,7 @@ mod tests {
     #[test]
     fn every_building_has_one_step() {
         let kinds: BTreeSet<u8> = STEPS.iter().map(|step| step.kind).collect();
-        let all: BTreeSet<u8> = (0..BUILDINGS.len() as u8).filter(|&kind| kind != HALL).collect();
+        let all: BTreeSet<u8> = (0..BUILDINGS.len() as u8).filter(|&kind| kind != HALL && kind != game_core::SITE).collect();
         assert_eq!(kinds, all);
         assert_eq!(STEPS.len(), all.len());
     }

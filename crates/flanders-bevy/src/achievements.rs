@@ -135,6 +135,9 @@ impl Facts {
             voyages: world.sea().sailed,
             hunts: world.sea().hunts,
             guild: world.sea().rank() as u32,
+            caught: world.crime().caught,
+            hanged: world.crime().hanged,
+            dens: world.crime().raids,
             kinds,
         }
     }
@@ -166,7 +169,7 @@ const fn feat(
     Feat { id, title, text, icon, need, have }
 }
 
-const FEATS: [Feat; 43] = [
+const FEATS: [Feat; 46] = [
     feat("first-house", "Hearth and home", "Build a house for your people.", 0, 1, |f| f.n(0)),
     feat("people-20", "Twenty souls", "Have 20 villagers.", 16, 20, |f| f.people),
     feat("people-50", "A market town", "Have 50 villagers.", 28, 50, |f| f.people),
@@ -213,7 +216,7 @@ const FEATS: [Feat; 43] = [
     feat("voyage-25", "Salt in the hair", "Have your ships make 25 voyages.", 35, 25, |f| f.voyages),
     feat("pirates", "Pirate hunter", "Beat the pirates three times with a galley.", 35, 3, |f| f.hunts),
     feat("guild", "Alderman", "Reach the highest rank in the guild of the harbour.", 35, 3, |f| f.guild),
-    feat("thief-10", "Behind bars", "Catch ten thieves.", 53, 10, |f| f.caught),
+    feat("thief-10", "Behind bars", "Catch ten thieves.", 95, 10, |f| f.caught),
     feat("den", "Into the lion's den", "Raid the den of the thieves.", 21, 1, |f| f.dens),
     feat("hanged-5", "The hanging judge", "Have five people hanged.", 40, 5, |f| f.hanged),
     feat("crown", "The crown is yours", "Take the royal city and wear the crown.", 14, 1, |f| u32::from(f.king)),

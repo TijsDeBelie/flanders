@@ -225,6 +225,8 @@ pub(super) struct Facts {
     halls: Vec<String>,
     /// The tournament, at the stable.
     tourney: Option<Tournament>,
+    /// The prison: who sit in it, how many can, and the chance that a thief is caught.
+    prison: Option<(usize, usize, i32)>,
     /// The barracks' lord: none yet, or (name, `hero_flat`).
     hero: Option<Option<(String, Vec<u32>)>>,
 }
@@ -601,6 +603,7 @@ fn gather(
             .flatten(),
         halls: if kind == EMBASSY { session.neighbour_names() } else { Vec::new() },
         tourney: None,
+        prison: (kind == game_core::PRISON).then(|| (world.crime().prisoners.len(), world.cells() as usize, world.catch_chance() as i32)),
         hero: (kind == BARRACKS).then(|| {
             let hero = world.hero_flat();
             (hero.len() >= 4).then(|| (world.hero_name(), hero))
@@ -1139,6 +1142,11 @@ pub(super) fn update_details(
             if let Some(tourney) = &facts.tourney {
                 tournament_part(body, &fonts, tourney);
             }
+        }
+        if let Some((held, cells, caught)) = facts.prison {
+            button_row(body, |row| act(row, "Prisoners and thieves", Some(Action::ThievesPage), true));
+            stat_row(body, &[(format!("{held} / {cells}"), "Places taken"), (format!("{caught}%"), "Thief is caught")]);
+            muted(body, "Guards catch more thieves, and crime falls. A larger prison holds more of them.");
         }
         if let Some([out, most, caravans, room]) = facts.parties {
             embassy(body, &fonts, facts, [out, most, caravans, room]);

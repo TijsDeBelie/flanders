@@ -725,7 +725,7 @@ fn chain_row(body: &mut ChildSpawnerCommands, icons: &Handle<Image>, definition:
             };
             goods(row, inputs, JustifyContent::End);
             arrow(row);
-            row.spawn(icon_node(icons, usize::from(definition.id), 18.0));
+            row.spawn(icon_node(icons, super::building_icon(definition.id), 18.0));
             row.spawn((
                 Text::new(definition.name.clone()),
                 TextFont::from_font_size(14.5),
@@ -2092,7 +2092,7 @@ fn work_sheet(
                         ..default()
                     })
                     .with_children(|title| {
-                        title.spawn(icon_node(icons, group.kind as usize, 18.0));
+                        title.spawn(icon_node(icons, super::building_icon(group.kind as u8), 18.0));
                         title.spawn((
                             Text::new(name.clone()),
                             TextFont::from_font_size(15.5).with_font(fonts.roman.clone()),

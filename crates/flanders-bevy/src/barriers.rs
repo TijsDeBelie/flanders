@@ -117,6 +117,12 @@ impl Barriers {
                 }
                 continue;
             }
+            if kind == game_core::PRISON {
+                for (at, half) in crate::prison::solid(tier) {
+                    self.add(Barrier::Block(middle + Vec2::from_angle(-turn).rotate(at), turn, half));
+                }
+                continue;
+            }
             let bought = (0..8).filter(|bit| options[i] & (1 << bit) != 0).map(Some);
             for shape in std::iter::once(None).chain(bought).filter_map(|option| building_shapes::shape(kind, tier, option)) {
                 self.add(Barrier::Building(middle, turn, b[5], shape));

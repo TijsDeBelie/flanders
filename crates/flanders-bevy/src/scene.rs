@@ -34,6 +34,7 @@ impl Plugin for ScenePlugin {
                     update_lod,
                     preview_pad,
                     crate::terrain::cast_shadows,
+                    add_prison,
                     load_native_buildings,
                     spawn_authored_buildings,
                     walls::update,
@@ -1510,6 +1511,31 @@ fn put_right(models: &Gltf, scenes: &mut Assets<WorldAsset>) {
             let mut tops = world.query_filtered::<&mut Transform, Without<ChildOf>>();
             tops.iter_mut(world).for_each(|mut place| place.translation += ASTRAY.1);
         }
+    }
+}
+
+/// Puts the prison into each file of models, before anything is taken from it.
+fn add_prison(
+    directory: Res<crate::pbr_textures::AssetDirectory>,
+    early: Option<Res<crate::opening::EarlyModels>>,
+    (models, native): (Option<Res<PendingModels>>, Option<Res<PendingNativeBuildings>>),
+    mut files: ResMut<Assets<Gltf>>,
+    known: Res<Assets<GltfMaterial>>,
+    mut scenes: ResMut<Assets<WorldAsset>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut done: Local<BTreeSet<AssetId<Gltf>>>,
+) {
+    let early = early.as_ref();
+    for (file, path) in [
+        (models.map(|file| file.0.id()).or(early.and_then(|early| Some(early.models.as_ref()?.id()))), MODEL_LIBRARY),
+        (native.map(|file| file.0.id()).or(early.and_then(|early| Some(early.buildings.as_ref()?.id()))), NATIVE_BUILDINGS),
+    ] {
+        let Some(file) = file.filter(|file| !done.contains(file)) else { continue };
+        let Some(model) = files.get_mut_untracked(file) else { continue };
+        done.insert(file);
+        let sources = crate::pbr_textures::painted_sources(model, &directory.0.join(path), &known);
+        crate::prison::join(model, &sources, &known, path == NATIVE_BUILDINGS, (&mut scenes, &mut meshes, &mut materials));
     }
 }
 

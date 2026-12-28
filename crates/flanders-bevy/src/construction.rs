@@ -1696,9 +1696,13 @@ fn flag_button(
     ));
 }
 
-/// (The prison has the picture of the last place of the sheet: `building_icon`.)
 const BUILDING_ICONS: usize = 52;
 const HUD_ICONS: usize = BUILDING_ICONS + RESOURCES.len();
+
+/// The place of a building's picture in the sheet. (The prison came after the goods had theirs: it has the last one.)
+pub(crate) fn building_icon(kind: u8) -> usize {
+    if kind == game_core::PRISON { 95 } else { usize::from(kind) }
+}
 
 pub(crate) fn icon_node(icons: &Handle<Image>, index: usize, size: f32) -> (ImageNode, Node) {
     let at = Vec2::new((index % 12) as f32, (index / 12) as f32) * 32.0;
@@ -1784,7 +1788,7 @@ fn building_card(
                 };
                 match picture {
                     Some(picture) => badge.spawn((picture, whole)),
-                    None => badge.spawn(icon_node(icons, definition.id as usize, 26.0)),
+                    None => badge.spawn(icon_node(icons, building_icon(definition.id as u8), 26.0)),
                 };
             });
             row.spawn((Node {
@@ -2354,7 +2358,7 @@ fn layout(
 
 /// Everything can be built from the menu but the town hall (ui.ts `BUILDABLE`).
 fn available(id: u8) -> bool {
-    id != 15
+    id != 15 && id != game_core::SITE
 }
 
 fn input(

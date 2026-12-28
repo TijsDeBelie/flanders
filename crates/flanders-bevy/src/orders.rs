@@ -958,7 +958,7 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
     };
     let valid = match &order.order {
         Order::Place { kind, x, y, rot, h } => {
-            *kind < 52
+            (*kind < game_core::SITE || *kind == game_core::PRISON)
                 && x.unsigned_abs() <= 3000
                 && y.unsigned_abs() <= 3000
                 && *rot < 8

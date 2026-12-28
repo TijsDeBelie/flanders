@@ -115,7 +115,7 @@ impl Campaign {
             None => {
                 let loot = player.visited(job, tag);
                 self.rivals[index].world.crime_loot(loot.res, loot.amount);
-                self.hold_back(now);
+                // (a thief is a small matter: nobody puts off a war for him)
             }
             Some(at) => {
                 let other = &mut self.rivals[at];
@@ -176,10 +176,13 @@ mod tests {
         let mut campaign = Campaign::new(1337, &mut player, "flanders", "player");
         let tag = campaign.rivals[0].tag;
         grown(&mut player, 20);
+        // (there must be something that can burn)
+        assert!(player.place(0, 14, 6, 0) >= 0);
         grown(&mut campaign.rivals[0].world, 20);
         for _ in 0..DAY / 2 {
             campaign.rivals[0].world.step();
         }
+        player.take_events();
         player.declare_war(tag);
         campaign.pace.quiet = 0;
         let robbed = (0..80).any(|_| {
@@ -189,8 +192,9 @@ mod tests {
             player.visit_refusal() != 0
         });
         assert!(robbed);
-        assert!(player.take_events().chunks(4).any(|event| event[0] == game_core::EV_CRIME));
-        assert!(campaign.pace.quiet > player.tick(), "the others leave the player alone for a while");
+        let heard = player.take_events();
+        assert!(heard.chunks(4).any(|event| event[0] == game_core::EV_CRIME), "{heard:?}");
+        assert_eq!(campaign.pace.quiet, 0, "the wars go on");
     }
 
     #[test]

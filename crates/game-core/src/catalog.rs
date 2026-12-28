@@ -153,7 +153,7 @@ const DEF_TABLE: [Def; 54] = [
     Def { name: "Fire Station", cat: 5, r: 3.8, weight: 2, cost: &[(PL, 20), (ST, 15), (W, 10)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "A staffed fire brigade with its own water cart and ladders. Within its reach it fights any fire with or without a well, douses burning buildings faster and wets down the neighbours so sparks rarely take. Two stations in reach work together, and a staffed station beats back forest fires in its reach. A better station has more firefighters and reaches farther." },
     Def { name: "Library", cat: 5, r: 4.4, weight: 3, cost: &[(ST, 40), (PL, 30), (GD, 20)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "Scholars and scribes: every study of the village is made here, the armoury's and the library's own. A better library opens deeper studies (crop rotation, masonry, longbows, ballistics...)." },
     Def { name: "Construction site", cat: u8::MAX, r: 0.0, weight: 0, cost: &[], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.0, pad: true, desc: "The village's builders are working here." },
-    Def { name: "Prison", cat: 5, r: 4.6, weight: 3, cost: &[(ST, 45), (PL, 20), (GD, 15)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "Guards, cells, a pillory and a gallows. With guards in it there is less crime, and thieves are caught more often: you decide what becomes of them. Room for 3 prisoners at each tier." },
+    Def { name: "Prison", cat: 5, r: 5.2, weight: 3, cost: &[(ST, 45), (PL, 20), (GD, 15)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "Guards, cells, a pillory and a gallows. With guards in it there is less crime, and thieves are caught more often: you decide what becomes of them. Room for 3 prisoners at each tier." },
 ];
 
 /// Resources needed to upgrade to `new_tier` (1..=3).
@@ -285,7 +285,7 @@ fn options_json(kind: u8) -> String {
 
 pub fn catalog_json() -> String {
     let amt = |a: &[Amount]| a.iter().map(|(r, n)| format!("[{},{}]", r, n)).collect::<Vec<_>>().join(",");
-    let items: Vec<String> = DEFS[..SITE as usize].iter().enumerate().map(|(i, d)| {
+    let items: Vec<String> = DEFS.iter().enumerate().map(|(i, d)| {
         let alternate = match i as u8 {
             SMOKEHOUSE => format!(",\"alternateRecipe\":{{\"inputs\":[{}],\"outputs\":[{}]}}", amt(crate::SMOKE_MEAT_IN), amt(crate::SMOKE_MEAT_OUT)),
             PASTURE => format!(",\"winterRecipe\":{{\"inputs\":[{}],\"outputs\":[{}]}}", amt(crate::estate::WINTER_PASTURE_FEED), amt(d.outputs)),

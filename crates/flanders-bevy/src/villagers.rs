@@ -53,6 +53,7 @@ fn trade(kind: u8) -> Option<(Option<u8>, u8, Wear, u32, &'static [u32])> {
         28 => (Some(hat::CHAPERON), 0, Wear::Plain, 0, &[0x5d5668, 0x65574b, 0x674141]),
         PASTURE => (Some(hat::HOOD), tool::STAFF, Wear::Cloak, 0, &[0x83807c, 0x7f6555, 0x686e59]),
         PIGSTY => (Some(hat::CAP), tool::BUCKET, Wear::Apron, 0, &[0x7f6555, 0x65574b, 0x7b7964]),
+        game_core::PRISON => (Some(hat::HOOD), tool::STAFF, Wear::Jerkin, 0, &[0x484542, 0x4a4038, 0x58534d]),
         _ => return None,
     })
 }
@@ -90,7 +91,7 @@ pub(crate) fn variants() -> Vec<(Look, crate::figure::Pose, f32)> {
         (woman(66, GOWNS[1], SKINS[3], None, Wear::Plain), Pose::Walk, 1.0),
         (Look { young: true, ..man(7, DYES[2], SKINS[3], None, Wear::Plain) }, Pose::Walk, 0.68),
     ];
-    for kind in 0..52u8 {
+    for kind in 0..=game_core::PRISON {
         let seed = f32::from(kind);
         if let Some(look) = worker(kind, wardrobe::someone(seed), |k| hash(seed, k)) {
             out.push((look, if look.tool == 0 { Pose::Idle } else { Pose::Work }, 1.0));

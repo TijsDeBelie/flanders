@@ -173,6 +173,7 @@ fn hall_label(
             let grade = match hall.tier {
                 CATHEDRAL => "CATHEDRAL".into(),
                 SEAPORT => "SEAPORT".into(),
+                TOWER => "HIDEOUT".into(),
                 tier => crate::village_report::tier_name(HALL, tier).to_uppercase(),
             };
             for (_, mut text) in tiers.iter_mut().filter(|(label, _)| label.0 == index) {
@@ -192,6 +193,7 @@ fn hall_label(
                 let high = match hall.tier {
                     CATHEDRAL => 62.0,
                     SEAPORT => 34.0,
+                    TOWER => 36.0,
                     tier => 7.0 + f32::from(tier) * 3.5,
                 };
                 let y = ground.height_afar(local).unwrap_or(0.0) + high;
