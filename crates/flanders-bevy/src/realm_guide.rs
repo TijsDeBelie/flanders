@@ -9,9 +9,9 @@ use super::{
 };
 use crate::{session::Session, storage::replace_snapshot, ui_fonts::UiFonts};
 
-const CHAPTERS: [&str; 8] = ["manor", "crown", "homage", "fiefs", "siege", "harbour", "thieves", "town"];
+const CHAPTERS: [&str; 9] = ["manor", "crown", "homage", "fiefs", "siege", "harbour", "thieves", "town", "fair"];
 /// The chapters on their tabs.
-const TABS: [&str; 8] = ["Manor", "Crown", "Homage", "Church", "Siege", "Harbour", "Thieves", "Town"];
+const TABS: [&str; 9] = ["Manor", "Crown", "Homage", "Church", "Siege", "Harbour", "Thieves", "Town", "Fair"];
 pub(super) const MANOR_CHAPTER: usize = 0;
 pub(super) const CROWN_CHAPTER: usize = 1;
 pub(super) const CHURCH_CHAPTER: usize = 3;
@@ -19,8 +19,9 @@ pub(super) const SIEGE_CHAPTER: usize = 4;
 pub(super) const HARBOUR_CHAPTER: usize = 5;
 pub(super) const THIEVES_CHAPTER: usize = 6;
 pub(super) const TOWN_CHAPTER: usize = 7;
+pub(super) const FAIR_CHAPTER: usize = 8;
 /// In what order they stand.
-const TAB_ORDER: [usize; 8] = [MANOR_CHAPTER, TOWN_CHAPTER, CROWN_CHAPTER, 2, CHURCH_CHAPTER, HARBOUR_CHAPTER, THIEVES_CHAPTER, SIEGE_CHAPTER];
+const TAB_ORDER: [usize; 9] = [MANOR_CHAPTER, TOWN_CHAPTER, CROWN_CHAPTER, 2, CHURCH_CHAPTER, FAIR_CHAPTER, HARBOUR_CHAPTER, THIEVES_CHAPTER, SIEGE_CHAPTER];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum SiegeOrder {
@@ -255,6 +256,11 @@ impl Guide {
     /// An order to do with the cloth town. (Its page is always open.)
     pub(super) fn town(&mut self, session: &mut Session, order: crate::session::town::TownOrder) {
         self.notice = session.town_order(order);
+    }
+
+    /// An order at the Great Fair. (Its page is always open.)
+    pub(super) fn fair(&mut self, session: &mut Session, order: crate::session::fair::FairOrder) {
+        self.notice = session.fair_order(order);
     }
 
     pub(super) fn chart(&mut self, session: &Session, pick: super::harbour_page::Pick) {
@@ -585,7 +591,7 @@ fn chapter(guide: &Guide, session: &Session, roster: &crate::villagers::Roster) 
     let lesson = &guide.lessons[guide.chapter];
     let tabs = TAB_ORDER.map(|chapter| (TABS[chapter].to_string(), Action::Lesson(chapter), chapter == guide.chapter)).into();
     let mut out = vec![Block::Choice(tabs), Block::Heading("Your realm", lesson.title.clone())];
-    let early = guide.chapter == CHURCH_CHAPTER && world.faith().begun || matches!(guide.chapter, HARBOUR_CHAPTER | THIEVES_CHAPTER | TOWN_CHAPTER);
+    let early = guide.chapter == CHURCH_CHAPTER && world.faith().begun || matches!(guide.chapter, HARBOUR_CHAPTER | THIEVES_CHAPTER | TOWN_CHAPTER | FAIR_CHAPTER);
     if !early && !guide.unlocked(guide.chapter, world.tick()) {
         out.push(Block::Text(format!("This chapter opens on day {}. What it will be about:", lesson.day)));
         out.push(Block::Muted(lesson.text.replace('\u{2019}', "'")));
@@ -603,6 +609,7 @@ fn chapter(guide: &Guide, session: &Session, roster: &crate::villagers::Roster) 
         HARBOUR_CHAPTER => super::harbour_page::page(session, guide.chart),
         THIEVES_CHAPTER => super::den_page::page(session, guide.aim),
         TOWN_CHAPTER => super::town_page::page(session),
+        FAIR_CHAPTER => super::fair_page::page(session),
         _ => super::church_page::page(session, guide.aim).into_iter().chain(bishop(session)).collect(),
     });
     out

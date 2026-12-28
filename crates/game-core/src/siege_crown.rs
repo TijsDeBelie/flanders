@@ -507,7 +507,7 @@ impl World {
     /// Every tick: the punitive army arrives and attacks (as soon as no other fight is on).
     pub(crate) fn crown_punitive_step(&mut self) {
         let Some(p) = self.crown_siege.punitive else { return };
-        if self.tick < p.arrive || self.battle.is_some() { return; }
+        if self.tick < p.arrive || self.battle.is_some() || self.fair_peace() { return; }   // (it waits until a fair is over: fair.rs)
         let m = terrain::march(self.seed);
         let angle = (m.head.1 - self.oy as f32).atan2(m.head.0 - self.ox as f32);
         if !self.begin_battle(p.units, angle, CROWN) { return; }

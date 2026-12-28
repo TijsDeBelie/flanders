@@ -169,7 +169,7 @@ impl World {
         let lairs = list.iter().enumerate().filter(|(i, n)| n.0 == 3 && self.neutral_done.get(*i).copied().unwrap_or(false)).count() as u32;
         let shafts = self.wilds.shafts.iter().filter(|s| s.garrison.iter().sum::<u32>() > 0).count() as u32;
         let hall = self.buildings.first().map_or(0, |b| b.tier as u32);
-        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + SHIRE_RENOWN * self.shires_in_peace() + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts + self.tourney_renown() + self.vassal_renown() + self.town_renown()
+        self.population + 30 * hall + 25 * camps + 60 * lairs + 40 * shafts + SHIRE_RENOWN * self.shires_in_peace() + 20 * (self.year() - 1) + crate::crown::FEAST_RENOWN * self.crown.feasts + self.tourney_renown() + self.vassal_renown() + self.town_renown() + self.fair_renown()
     }
     pub(crate) fn title_of(renown: u32) -> u8 { TITLES.iter().filter(|&&t| renown >= t).count() as u8 }
 

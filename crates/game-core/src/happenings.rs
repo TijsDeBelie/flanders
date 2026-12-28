@@ -98,6 +98,10 @@ impl World {
     pub fn tourneys_held(&self) -> u32 { self.happenings.held }
     /// How many days until the ship is due that the village has a share in, and the coins put into it.
     pub fn ship_out(&self) -> Option<(u64, i32)> { self.happenings.ship.map(|(due, coins)| (due.saturating_sub(self.tick).div_ceil(DAY), coins)) }
+    /// A master mason stays for so many days.
+    pub(crate) fn mason_stays(&mut self, days: u64) { self.happenings.mason_until = self.happenings.mason_until.max(self.tick + days * DAY); }
+    /// How long the master mason still stays, in ticks.
+    pub fn mason_stays_for(&self) -> u64 { self.happenings.mason_until.saturating_sub(self.tick) }
     pub(crate) fn mason_here(&self) -> bool { self.tick < self.happenings.mason_until }
     pub(crate) fn tourney_renown(&self) -> u32 { TOURNEY_RENOWN * self.happenings.held.min(TOURNEYS_COUNT) }
 

@@ -64,6 +64,8 @@ mod gpu_effects;
 mod graphics;
 mod grass;
 mod great_harbour;
+mod great_fair;
+mod fair_art;
 mod thieves_den;
 mod hall_label;
 mod idle;
@@ -242,6 +244,8 @@ struct Options {
     /// How far up or down who walks looks.
     look: f32,
     tourney: bool,
+    fair: Option<u32>,
+    shoot: bool,
     /// Started again after the graphics card gave up.
     came_back: bool,
     /// The game was started again with plainer graphics, as the graphics card had no memory left.
@@ -348,6 +352,10 @@ impl Options {
                     options.walk = true;
                 }
                 "--tourney" => options.tourney = true,
+                "--fair" => {
+                    options.fair = Some(args.next().and_then(|ticks| ticks.parse().ok()).ok_or("--fair needs how many ticks ago it opened")?);
+                }
+                "--shoot" => options.shoot = true,
                 "--came-back" => options.came_back = true,
                 "--less-memory" => options.less_memory = true,
                 "--gore" => options.gore = true,
@@ -1000,6 +1008,12 @@ fn run() -> Result<(), String> {
     }
     let titled = launch.is_some();
     app.insert_resource(launch.map(opening::Opening::new).unwrap_or_default());
+    if options.shoot {
+        app.insert_resource(great_fair::Popinjay { alone: true, ..default() });
+    }
+    if let Some(ticks) = options.fair {
+        app.insert_resource(great_fair::Staged(ticks));
+    }
     if options.tourney {
         app.insert_resource(tourney::Staged);
     }
@@ -1035,6 +1049,7 @@ fn run() -> Result<(), String> {
             aboard: options.aboard,
             glide: options.glide,
             look: options.look,
+            shoots: options.shoot,
         })
         .insert_resource(options.panel.unwrap_or_default())
         .insert_resource(ghost::GhostPreview(options.ghost))
@@ -1179,6 +1194,7 @@ fn run() -> Result<(), String> {
                 selection_box::SelectionBoxPlugin,
                 field::FieldPlugin,
                 tourney::TourneyPlugin,
+                great_fair::GreatFairPlugin,
                 garrison::GarrisonPlugin,
                 roadside::RoadsidePlugin,
                 (scene::lands::LandsPlugin, fight::FightPlugin, lands_people::LandsPeoplePlugin),

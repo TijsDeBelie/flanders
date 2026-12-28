@@ -62,6 +62,9 @@ impl Session {
         if !self.may_take_land_of(taken.tag) {
             return Err(format!("{who} holds {name}. Only in a war can it be taken."));
         }
+        if self.world.fair_peace() {
+            return Err(crate::campaign::fair::peace_words(&self.world));
+        }
         if self.campaign.as_ref().is_some_and(|campaign| campaign.is_storming(j)) {
             return Err(format!("Your soldiers are fighting for {name} already."));
         }

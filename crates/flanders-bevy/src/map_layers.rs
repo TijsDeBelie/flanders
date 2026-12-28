@@ -523,6 +523,7 @@ const HOME_VIEW: f32 = 75.0;
 pub(crate) const NEIGHBOUR_VIEW: f32 = 80.0;
 const CITY_VIEW: f32 = 260.0;
 const DEN_VIEW: f32 = 105.0;
+const FAIR_VIEW: f32 = 105.0;
 
 pub(crate) fn visit_city(city: &game_core::World, scene: &WorldScene, orbit: &mut Orbit) {
     let at = Vec2::new(city.origin_x() as f32, city.origin_y() as f32) - scene.ground().origin();
@@ -533,6 +534,12 @@ pub(crate) fn visit_city(city: &game_core::World, scene: &WorldScene, orbit: &mu
 pub(crate) fn visit_den(den: &game_core::World, scene: &WorldScene, orbit: &mut Orbit) {
     let at = Vec2::new(den.origin_x() as f32, den.origin_y() as f32) - scene.ground().origin();
     orbit.visit(at, DEN_VIEW, scene.ground());
+}
+
+/// Looks at the field of the next fair, or of the one that is held now.
+pub(crate) fn visit_fair(world: &game_core::World, scene: &WorldScene, orbit: &mut Orbit) {
+    let at = Vec2::from(world.fairground(world.fair_next().town)) - scene.ground().origin();
+    orbit.visit(at, FAIR_VIEW, scene.ground());
 }
 
 fn travel(
@@ -594,6 +601,7 @@ fn travel(
                 Some(den) => visit_den(den, &scene, &mut orbit),
                 None => return,
             },
+            Destination::Fair => visit_fair(session.world(), &scene, &mut orbit),
             Destination::Territory(shire) => {
                 session.choose_territory(shire);
                 if let Some(at) = session.selected_place().map(|place| place.at) {

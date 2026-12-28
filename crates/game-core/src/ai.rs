@@ -848,7 +848,7 @@ impl Ai {
         self.serve_church(w);
         self.keep_the_peace(w);
         self.trade_at_sea(w);
-        self.run_town(w);
+        self.run_town(w); self.visit_fair(w);
         // the manor (manor.rs): a computer lord grants commutation after a plague and meets a revolt's demands (it never raises dues above custom)
         match w.choice_flat().first().map(|&k| k as u8) { Some(CH_COMMUTATION) | Some(CH_REVOLT) => { w.choose(0); } _ => {} }
         let left = w.realm.title as usize - w.realm.charters.len();
@@ -961,6 +961,26 @@ impl Ai {
             else if self.aggr == 2 && w.break_refusal(g) == 0 { w.town_act(6, g as i32); }
         }
         if self.aggr == 0 && w.letter_refusal() == 0 { w.town_act(8, 0); }
+    }
+
+    /// The Great Fair (fair.rs): the lord sells what fills his stores, buys what he is short of, and sends his men to the contests.
+    pub(crate) fn visit_fair(&mut self, w: &mut World) {
+        if w.fair_now().is_none() { return; }
+        let cap = w.storage_cap();
+        for (k, s) in w.stalls().into_iter().enumerate() {
+            let has = w.stock[s.res as usize];
+            if s.wants && has > cap / 2 { w.fair_act(2, k as i32, has - cap / 2); }
+            else if !s.wants && has < cap / 8 && w.stock[GD as usize] > 150 { w.fair_act(2, k as i32, (cap / 8 - has).min((w.stock[GD as usize] - 100) * 100 / s.x100)); }
+        }
+        if w.fair().shot.is_none() { w.fair_act(3, -1, 0); }
+        for contest in [crate::fair::C_WRESTLE, crate::fair::C_JOUST] { if w.stock[GD as usize] > 120 && w.bout_refusal(contest) == 0 { let own = self.rng.range(3) as i32; w.fair_act(4, contest as i32, own); } }
+    }
+    /// He bids on what is on the block, as far as his purse goes. (Only a lord whose game shares its fair with others does so: see the native game's together/computers.rs. The lords round a player
+    /// bid at the player's fair instead.)
+    pub fn bid_at_fair(&mut self, w: &mut World) {
+        let Some(lot) = w.lot_now() else { return };
+        let price = w.bid_least();
+        if w.fair_purse(w.fair().no, lot.i) >= price && w.bid_refusal(price) == 0 { w.fair_act(1, lot.i as i32, price); }
     }
 
     /// The job that this lord hires the guild for against a village he is at war with or cannot stand (`feels`: what he thinks of it).

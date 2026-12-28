@@ -255,6 +255,11 @@
     "meaning": "A man who sells letters of forgiveness. The Church lives well of it."
   },
   {
+    "term": "Peace of the fair",
+    "aliases": "great fair market war truce army",
+    "meaning": "While a fair lasts nobody sends out an army, so that merchants can travel in safety. Lords who broke it lost their trade."
+  },
+  {
     "term": "Penance",
     "aliases": "excommunication bishop Church",
     "meaning": "A payment to the bishop that ends excommunication. The bishop’s panel shows when it is available."
@@ -263,6 +268,11 @@
     "term": "Pillory",
     "aliases": "",
     "meaning": "A wooden frame on the square that holds head and hands. Whoever stands in it is laughed at, and has cabbages thrown at them."
+  },
+  {
+    "term": "Popinjay",
+    "aliases": "bird shooting crossbow archery guild fair contest",
+    "meaning": "A wooden bird on a tall mast that archers and crossbowmen shoot at. Who brings it down is king of the guild for a year."
   },
   {
     "term": "Reeve",

@@ -266,6 +266,9 @@ impl Lord {
             self.ai.refused(&mut self.world, &units);
         }
         let now = self.world.tick();
+        if now.is_multiple_of(5) {
+            self.ai.bid_at_fair(&mut self.world);
+        }
         if now.is_multiple_of(10) {
             self.campaign.decide(&mut self.world, say);
         }
@@ -291,7 +294,7 @@ impl Lord {
     /// Whether its soldiers may take land from this village now.
     fn may_fight(&self, tag: i32) -> bool {
         let rivals = &self.campaign.rivals;
-        rivals.iter().position(|rival| rival.tag == tag && !rival.is_away()).is_some_and(|i| self.campaign.standing(&self.world, i).may_fight())
+        !self.world.fair_peace() && rivals.iter().position(|rival| rival.tag == tag && !rival.is_away()).is_some_and(|i| self.campaign.standing(&self.world, i).may_fight())
     }
 
     /// War and peace.
@@ -310,7 +313,7 @@ impl Lord {
         let temper = self.ai.personality().min(2) as usize;
         let standing = self.campaign.standing(&self.world, index);
         let friends = standing.peace || standing.alliance || standing.married || self.campaign.is_ally(&self.world, index);
-        if friends || self.world.battle_active() || now < self.next_war || now / DAY < [26, 16, 10][temper] {
+        if friends || self.world.battle_active() || self.world.fair_peace() || now < self.next_war || now / DAY < [26, 16, 10][temper] {
             return;
         }
         // (a gift now and then keeps even the fiercest of them away)
@@ -663,7 +666,7 @@ impl Voice {
         }
         let whole = here.clone().any(|guest| !guest.hello.changes);
         let wanted = here.any(|guest| !guest.hello.have.contains(&self.me));
-        let every = match (wanted, lord.world.battle_active()) {
+        let every = match (wanted || lord.world.leads_a_lot(), lord.world.battle_active()) {
             (_, true) => VILLAGE_IN_BATTLE,
             (true, _) => VILLAGE_WANTED,
             _ => VILLAGE_EVERY,

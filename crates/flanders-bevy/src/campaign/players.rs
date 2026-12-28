@@ -341,6 +341,7 @@ impl Campaign {
                 if rival.origin() != origin {
                     return Err("not where their village was");
                 }
+                Self::hear_bids(player, &world, rival.tag, mine);
                 // The clock in our copy may be a little ahead: it does not go back for the eye.
                 let goal = rival.world.tick().min(peer.tick.saturating_add(LEAD));
                 for _ in 0..goal.saturating_sub(world.tick()).min(2 * LEAD) {

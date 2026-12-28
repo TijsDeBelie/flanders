@@ -87,6 +87,13 @@ struct Facts {
     dragon: bool,
     taken: bool,
     free: bool,
+    /// At the Great Fair: lots bought, contests won, fairs where the village shot best, birds down at this fair, and
+    /// treasures.
+    lots: u32,
+    prizes: u32,
+    kings: u32,
+    birds: u32,
+    treasures: u32,
 }
 
 impl Facts {
@@ -145,6 +152,11 @@ impl Facts {
             dragon: world.belfry() == Some(3),
             taken: world.town().stolen,
             free: world.town().free,
+            lots: world.fair().bought,
+            prizes: world.fair().prizes,
+            kings: world.fair().kings,
+            birds: world.fair().shot.map_or(0, u32::from),
+            treasures: world.fair().treasures.count_ones(),
             kinds,
         }
     }
@@ -176,7 +188,7 @@ const fn feat(
     Feat { id, title, text, icon, need, have }
 }
 
-const FEATS: [Feat; 50] = [
+const FEATS: [Feat; 55] = [
     feat("first-house", "Hearth and home", "Build a house for your people.", 0, 1, |f| f.n(0)),
     feat("people-20", "Twenty souls", "Have 20 villagers.", 16, 20, |f| f.people),
     feat("people-50", "A market town", "Have 50 villagers.", 28, 50, |f| f.people),
@@ -230,6 +242,11 @@ const FEATS: [Feat; 50] = [
     feat("dragon", "Here be a dragon", "Set the golden dragon on your belfry.", 94, 1, |f| u32::from(f.dragon)),
     feat("dragon-taken", "Dragon hunter", "Bring home the golden dragon of another town.", 94, 1, |f| u32::from(f.taken)),
     feat("free-city", "Town air", "Make your village a free city.", 94, 1, |f| u32::from(f.free)),
+    feat("fair-lot", "Going, going, gone", "Buy something at the auction of the Great Fair.", 28, 1, |f| f.lots),
+    feat("fair-king", "King of the popinjay", "Shoot better than everybody else at the Great Fair.", 19, 1, |f| f.kings),
+    feat("fair-birds", "Not a feather left", "Shoot down all five birds at one fair.", 19, 5, |f| f.birds),
+    feat("fair-prizes", "Champion of the fairs", "Win five contests at the Great Fair.", 27, 5, |f| f.prizes),
+    feat("treasures", "A cabinet of wonders", "Own the relic, the tapestry and the lion.", 60, 3, |f| f.treasures),
     feat("crown", "The crown is yours", "Take the royal city and wear the crown.", 14, 1, |f| u32::from(f.king)),
     feat("secret-1", "Curious", "Find something that no guide tells you about.", 36, 1, |f| f.secrets),
     feat("secret-4", "Nosy", "Find four of the village's secrets.", 29, 4, |f| f.secrets),

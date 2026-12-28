@@ -46,7 +46,11 @@
       "The Cloth Hall, the first great building in your own village. Sheep in your pastures give wool, weavers make cloth of it, and the hall sells it, or your ships do for more.",
       "Its belfry grows in stages: a tower that warns of raiders, a bell that calls the guilds to arms, and a golden dragon on top. Whoever plunders your village takes the dragon home, and you can do the same.",
       "Freedoms and guilds (Realm, Town). Grant your town freedoms, each with its price. Weavers, butchers, smiths and masons ask for things, go on strike when they are angry, and fight for you when they are not.",
-      "A new way to win: a free city. Buy the king's letter, or ring the bell and beat the army that he sends. Computer lords and other players can do it too."
+      "A new way to win: a free city. Buy the king's letter, or ring the bell and beat the army that he sends. Computer lords and other players can do it too.",
+      "The Great Fair. From the second season on merchants meet for two days, each season in another town: Torhout, Bruges, Ypres, Lille or Messines. Its page is in Realm, Fair, and its field is on the map.",
+      "Four lots come under the hammer at every fair: horses, a siege engine, a master mason, a relic, a lion in a cage and more. Merchants, computer lords and other players bid against you.",
+      "Three contests at the fair. Take a crossbow and shoot the wooden birds from their mast yourself, or enter the wrestling and the joust.",
+      "No army sets out while a fair lasts: not yours, not the raiders and not the Crown's."
     ],
     "changed": [
       "The game has a new name: Belfry. Flanders is still the land you build in. Your villages, settings and updates stay, and an old shortcut goes on working.",
@@ -123,7 +127,8 @@
       "Rivers far away run on without gaps, and no longer turn white in the sun when you look down from high up.",
       "Ponds and lakes inland no longer have a broad white edge. Surf is for the coast.",
       "A room that everybody left is found again another day, also on a network without internet. A connection that drops for a moment comes back by itself, and nobody \"has left\" within twenty seconds.",
-      "Two friends who arrive in a room shortly after each other no longer get the same place for their village."
+      "Two friends who arrive in a room shortly after each other no longer get the same place for their village.",
+      "On foot and from above, the ground is trodden down in army camps far from your village and in the lists of a tournament too."
     ]
   },
   {

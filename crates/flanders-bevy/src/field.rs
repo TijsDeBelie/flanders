@@ -272,6 +272,8 @@ pub(crate) struct Camps {
     pub version: u32,
     /// The lists of a tournament.
     pub lists: Option<Camp>,
+    /// The Great Fair: its street, and what else is trodden there.
+    pub fair: Vec<Camp>,
 }
 
 fn whole(value: f32) -> usize {
@@ -846,8 +848,8 @@ fn advance(
         let hosts = std::iter::once(&field.own).chain(field.others.values().map(|(host, _)| host));
         hosts.flat_map(|host| host.armies.values()).filter(|army| !army.away).filter_map(|army| army.layout.as_ref())
     };
-    if !laid().chain(&camps.lists).eq(&camps.grounds) {
-        camps.grounds = laid().chain(&camps.lists).cloned().collect();
+    if !laid().chain(&camps.lists).chain(&camps.fair).eq(&camps.grounds) {
+        camps.grounds = laid().chain(&camps.lists).chain(&camps.fair).cloned().collect();
         camps.version += 1;
     }
     let ground = |at: Vec2| {

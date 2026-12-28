@@ -231,13 +231,15 @@ pub(crate) struct Standing {
     pub holy: Barriers,
     /// The tower and the ring wall of the thieves' den, and its gallery.
     pub den: crate::thieves_den::DenWalk,
+    /// The stalls and the platform of the Great Fair.
+    pub fair: crate::great_fair::FairWalk,
     /// Counts the changes.
     pub changes: u32,
 }
 
 impl Standing {
-    fn all(&self) -> [&Barriers; 4] {
-        [&self.rocks, &self.wild, &self.holy, &self.den.walls]
+    fn all(&self) -> [&Barriers; 5] {
+        [&self.rocks, &self.wild, &self.holy, &self.den.walls, &self.fair.walls]
     }
 
     pub(crate) fn block(&self, at: Vec2, room: f32) -> bool {
@@ -245,7 +247,7 @@ impl Standing {
     }
 
     pub(crate) fn floor(&self, at: Vec2) -> Option<f32> {
-        [self.holy.floor(at), self.den.floor(at)].into_iter().flatten().reduce(f32::max)
+        [self.holy.floor(at), self.den.floor(at), self.fair.floor(at)].into_iter().flatten().reduce(f32::max)
     }
 
     /// Adds what stands within `reach` of here.

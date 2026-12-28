@@ -84,6 +84,17 @@ impl Joinery {
         self.indices.extend(indices.iter().map(|i| i + first));
     }
 
+    /// Adds all of another piece of work here.
+    pub(crate) fn join(&mut self, other: Self, place: Transform) {
+        let first = self.positions.len() as u32;
+        self.positions.extend(other.positions.iter().map(|&at| place.transform_point(at.into()).to_array()));
+        self.normals.extend(other.normals.iter().map(|&n| (place.rotation * Vec3::from(n)).to_array()));
+        self.uvs.extend(other.uvs);
+        self.colours.extend(other.colours);
+        self.indices.extend(other.indices.iter().map(|i| i + first));
+        self.boards += other.boards;
+    }
+
     /// A box; `uv` gives the place on the texture of a point of it, on the face across this axis.
     fn solid(
         &mut self,

@@ -60,7 +60,7 @@ impl Gait {
 
 pub(super) fn draw(close: Res<CloseCamera>, time: Res<Time>, mut crowd: ResMut<Crowd>, mut gait: Local<Gait>) {
     // (from the camera that glides down one would see somebody without a head)
-    let there = close.view == View::Walk && !close.riding.on && !close.arriving && close.glide.as_ref().is_none_or(super::Glide::lands);
+    let there = close.view == View::Walk && !close.riding.on && !close.shooting.on && !close.arriving && close.glide.as_ref().is_none_or(super::Glide::lands);
     if !there {
         *gait = Gait::default();
         return;

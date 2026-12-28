@@ -3,6 +3,7 @@
 //! taken once leaves nothing, while the way between the houses and the well wears in over a few
 //! minutes and grows back when it is not used. The ground shader reads it. Only a look: nothing here
 //! is part of the game, and a loaded game starts with fresh grass.
+//! Far from the village there is a second map, laid where the camera looks at a camp or a fair.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -22,6 +23,8 @@ const CELL: f32 = 2.5;
 /// What a second of walking adds to a cell, and how much is left of the wear after a second.
 const TREAD: f32 = 0.1;
 const FADE: f32 = 0.998;
+/// Half of the side of the map.
+const HALF: f32 = CELL * SIDE as f32 * 0.5;
 
 pub(crate) struct WearPlugin;
 
@@ -46,6 +49,11 @@ impl Wear {
             since: 0.0,
             image,
         }
+    }
+
+    /// Whether all of a camp lies on this map.
+    fn holds(&self, camp: &Camp) -> bool {
+        (camp.middle - self.corner - HALF).abs().max_element() + camp.radius < HALF
     }
 
     /// Someone walks at this place on the map for `dt` seconds.
@@ -102,14 +110,15 @@ fn tread(
     camps: Res<Camps>,
     mut images: ResMut<Assets<Image>>,
     mut grounds: ResMut<Assets<GroundMaterial>>,
-    mut wear: Local<Option<Wear>>,
+    eyes: Single<&Transform, With<crate::camera::Orbit>>,
+    mut maps: Local<Maps>,
 ) {
     let (Some(_), Some(village)) = (session, village) else {
         return;
     };
     let centre = scene.ground().origin();
-    let corner = (centre - CELL * SIDE as f32 * 0.5).round();
-    if wear.as_ref().is_none_or(|wear| wear.corner != corner) {
+    let corner = (centre - HALF).round();
+    let mut lay = |centre: Vec2| {
         let mut image = Image::new_fill(
             Extent3d {
                 width: SIDE as u32,
@@ -122,14 +131,39 @@ fn tread(
             RenderAssetUsages::default(),
         );
         image.sampler = ImageSampler::linear();
-        let image = images.add(image);
-        let grid = Vec4::new(corner.x, corner.y, 1.0 / (CELL * SIDE as f32), 1.0);
-        for (_, ground) in grounds.iter_mut() {
-            ground.extension.set_wear(image.clone(), grid);
-        }
-        *wear = Some(Wear::new(centre, image));
+        Wear::new(centre, images.add(image))
+    };
+    if maps.home.as_ref().is_none_or(|home| home.corner != corner) {
+        *maps = Maps { home: Some(lay(centre)), ..default() };
     }
-    let Some(wear) = wear.as_mut() else { return };
+    let eyes = eyes.translation.xz() + centre;
+    let seen = far_camp(&camps.grounds, eyes, centre);
+    if let Some(camp) = seen.filter(|camp| maps.away.as_ref().is_none_or(|away| !away.holds(camp))) {
+        let mut away = lay(camp.middle);
+        // (they have been there for a while)
+        for camp in &camps.grounds {
+            away.camp(camp, 10.0);
+        }
+        away.since = 1.0;
+        if let Some(bytes) = away.update(0.0)
+            && let Some(mut image) = images.get_mut(&away.image)
+        {
+            image.data = Some(bytes);
+        }
+        (maps.away, maps.shown) = (Some(away), None);
+    }
+    let shows = seen.is_some();
+    let Maps { home, away, shown } = &mut *maps;
+    if *shown != Some(shows)
+        && let Some(map) = if shows { away.as_ref() } else { home.as_ref() }
+    {
+        let grid = Vec4::new(map.corner.x, map.corner.y, 0.5 / HALF, 1.0);
+        for (_, ground) in grounds.iter_mut() {
+            ground.extension.set_wear(map.image.clone(), grid);
+        }
+        *shown = Some(shows);
+    }
+    let Some(wear) = home.as_mut() else { return };
     let dt = clock.delta_secs().min(0.25);
     if dt <= 0.0 {
         return;
@@ -137,14 +171,31 @@ fn tread(
     for at in village.walkers() {
         wear.tread(at, dt);
     }
-    for camp in &camps.grounds {
-        wear.camp(camp, dt);
+    for wear in [Some(wear), away.as_mut().filter(|_| shows)].into_iter().flatten() {
+        for camp in &camps.grounds {
+            wear.camp(camp, dt);
+        }
+        if let Some(bytes) = wear.update(dt)
+            && let Some(mut image) = images.get_mut(&wear.image)
+        {
+            image.data = Some(bytes);
+        }
     }
-    if let Some(bytes) = wear.update(dt)
-        && let Some(mut image) = images.get_mut(&wear.image)
-    {
-        image.data = Some(bytes);
-    }
+}
+
+/// The maps, and which of them the ground shows: that of the village, or the one far off.
+#[derive(Default)]
+struct Maps {
+    home: Option<Wear>,
+    away: Option<Wear>,
+    shown: Option<bool>,
+}
+
+/// The trodden ground nearest to the camera, if that is far from the village and the ground is not on its map.
+fn far_camp(grounds: &[Camp], eyes: Vec2, centre: Vec2) -> Option<&Camp> {
+    let near = grounds.iter().min_by(|a, b| a.middle.distance(eyes).total_cmp(&b.middle.distance(eyes)))?;
+    let off = (near.middle - centre).abs().max_element() + near.radius;
+    (off > HALF && near.middle.distance(eyes) < 400.0).then_some(near)
 }
 
 #[cfg(test)]
@@ -169,6 +220,19 @@ mod tests {
         let before = wear.worn.clone();
         wear.camp(&Camp::lay(Vec2::new(4000.0, 0.0), 0.0, 40, 0, 0).unwrap(), 1.0);
         assert_eq!(before, wear.worn);
+    }
+
+    #[test]
+    fn far_from_the_village_the_ground_of_a_camp_has_a_map_of_its_own() {
+        let yard = |x: f32, z: f32| Camp::trampled([[-30.0, -4.0], [30.0, -4.0], [30.0, 4.0], [-30.0, 4.0]].map(|at| Vec2::from(at) + Vec2::new(x, z)));
+        let grounds = [yard(50.0, 0.0), yard(-800.0, 300.0), yard(-790.0, 330.0)];
+        let seen = |x: f32, z: f32| far_camp(&grounds, Vec2::new(x, z), Vec2::ZERO).map(|camp| camp.middle);
+        assert_eq!((seen(0.0, 0.0), seen(-800.0, 290.0)), (None, Some(Vec2::new(-800.0, 300.0))));
+        assert_eq!(seen(-2000.0, 290.0), None, "it is too far off to be seen");
+        let mut away = Wear::new(grounds[1].middle, Handle::default());
+        assert!(away.holds(&grounds[2]) && !away.holds(&grounds[0]));
+        away.camp(&grounds[1], 10.0);
+        assert!(away.worn.iter().any(|&worn| worn > 0.6));
     }
 
     #[test]

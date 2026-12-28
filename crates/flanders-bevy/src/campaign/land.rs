@@ -98,7 +98,7 @@ impl Campaign {
     /// The soldiers of this village attack those who hold a territory of the player's: how many of these fall when they
     /// are driven off, or how many men it would take (0: it cannot be attacked now).
     fn attacked(&self, player: &World, index: usize, shire: u16, men: u32) -> Result<u32, u32> {
-        let may_fight = self.standing(player, index).may_fight() && men > 0;
+        let may_fight = self.standing(player, index).may_fight() && men > 0 && !player.fair_peace();
         let held = player.shires_for_others(self.my_tag).into_iter().find(|held| held.shire == shire && !held.lived);
         let (need, fallen) = held.filter(|_| may_fight).map(|held| held.storming()).ok_or(0u32)?;
         if men < need { Err(need) } else { Ok(fallen) }

@@ -195,6 +195,11 @@ impl Clearance {
                 radius: radius + 2.0,
             });
         }
+        // (the towns keep the fields of their fairs open)
+        for &(x, z) in game_core::fair::fairgrounds(world.map_seed()).iter() {
+            let centre = Vec2::new(x, z);
+            masks.add(Mask { a: centre, b: centre, radius: game_core::fair::FIELD + 2.0 });
+        }
         // (the boundary stones stand in a glade, to be seen from above)
         for stone in crate::territories::stones(world) {
             masks.add(Mask { a: stone, b: stone, radius: 9.0 });
