@@ -159,6 +159,8 @@ pub(crate) struct StartWalking {
     pub look: f32,
     /// `--aboard`, or the button on the page of the harbour.
     pub aboard: Option<Boarding>,
+    /// The button of the popinjay on the page of the fair.
+    pub shoots: bool,
 }
 
 /// `--ride still|go|behind|beside`: on horseback at once, standing, going straight on, that seen from behind, or standing

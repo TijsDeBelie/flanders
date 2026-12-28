@@ -20,6 +20,7 @@ use crate::news::Tone;
 
 mod arrivals;
 mod belfries;
+pub(crate) mod fair;
 pub(crate) mod land;
 mod players;
 mod turns;
@@ -676,7 +677,8 @@ impl Campaign {
     /// Lets a computer lord look round before its turn; false for a village without one.
     fn look_round(&mut self, index: usize, player: &World) -> bool {
         let my_tag = self.my_tag;
-        let may_march = self.may_march(index, player.tick());
+        // (in the days of the fair he keeps still too)
+        let may_march = self.may_march(index, player.tick()) && !player.fair_peace();
         let (tick, hall) = (self.rivals[index].world.tick(), self.rivals[index].origin());
         // (now and then he hears how far the others have come)
         let near = tick.is_multiple_of(20).then(|| self.neighbours_of(hall, Some(index), Some(player)));
@@ -754,6 +756,7 @@ impl Campaign {
             }
         }
         self.battle_report(player);
+        self.bidders(player);
         self.errands_arrived(player, now, say);
         self.armies_arrived(player, say);
         self.attend(player, now, say);
@@ -781,7 +784,7 @@ impl Campaign {
         }
         for units in raid_requests(&asked) {
             let tech = self.rivals[index].world.military_tech();
-            let sent = now >= self.pace.quiet && self.raid(index, player, units, tech, say);
+            let sent = now >= self.pace.quiet && !player.fair_peace() && self.raid(index, player, units, tech, say);
             if sent {
                 self.hold_back(now);
             }
@@ -1642,6 +1645,7 @@ impl Campaign {
                 rival.name
             ));
         }
+        self.keeps_the_peace(player, index)?;
         self.march_to_neighbour(player, army, index, MarchPurpose::Attack)
     }
 

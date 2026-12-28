@@ -192,6 +192,12 @@ enum Order {
         kind: u8,
         idx: i32,
     },
+    /// The Great Fair (game-core's `fair_act`): `idx` is the lot, the stall or the contest, `x` the price, how much or the move.
+    Fair {
+        kind: u8,
+        idx: i32,
+        x: i32,
+    },
     Realm {
         kind: Option<u8>,
         idx: Option<i32>,
@@ -580,6 +586,9 @@ impl Order {
             }
             Self::Town { kind, idx } => {
                 world.town_act(kind, idx);
+            }
+            Self::Fair { kind, idx, x } => {
+                world.fair_act(kind, idx, x);
             }
             Self::Fief { kind, idx } => {
                 world.fief_act(kind, idx);

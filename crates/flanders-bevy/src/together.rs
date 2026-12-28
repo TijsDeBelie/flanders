@@ -762,7 +762,8 @@ fn speak(
         .values()
         .any(|player| player.here && player.fits && !player.hello.have.iter().any(|id| id == me));
     let state = (life, session.revision());
-    let every = match (wanted, session.world().battle_active()) {
+    // (the others hear a bid at the fair before the hammer falls)
+    let every = match (wanted || session.world().leads_a_lot(), session.world().battle_active()) {
         (_, true) => VILLAGE_IN_BATTLE,
         (true, _) => VILLAGE_WANTED,
         _ => VILLAGE_EVERY,

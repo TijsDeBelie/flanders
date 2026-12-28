@@ -46,5 +46,11 @@
     "title": "The cloth town",
     "where": "Realm, Town",
     "text": "Wool, cloth and a cloth hall make your village rich. Its belfry grows in four stages, and its chest holds the freedoms you grant. The guilds want something in return, and one day the town may be free."
+  },
+  "fair": {
+    "day": 9,
+    "title": "The Great Fair",
+    "where": "Realm, Fair",
+    "text": "Once a season merchants meet for two days, each time in another town. Bid at the auction, trade at the stalls and enter the contests. While the fair lasts, no army sets out."
   }
 }

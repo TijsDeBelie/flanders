@@ -1035,6 +1035,7 @@ fn run() -> Result<(), String> {
             aboard: options.aboard,
             glide: options.glide,
             look: options.look,
+            shoots: false,
         })
         .insert_resource(options.panel.unwrap_or_default())
         .insert_resource(ghost::GhostPreview(options.ghost))

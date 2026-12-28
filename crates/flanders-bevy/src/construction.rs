@@ -40,6 +40,8 @@ mod church_page;
 mod den_page;
 #[path = "town_page.rs"]
 mod town_page;
+#[path = "fair_page.rs"]
+mod fair_page;
 #[path = "harbour_page.rs"]
 mod harbour_page;
 #[path = "crown_page.rs"]
@@ -628,6 +630,7 @@ impl StartPanel {
             "thieves",
             "town",
             "free-city",
+            "fair",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -766,6 +769,12 @@ fn open_start_panel(
     if panel == 77 {
         session.show_town();
         menu.guide.choose(realm_guide::TOWN_CHAPTER);
+        menu.show(Pane::Realm, &mut session);
+        return;
+    }
+    if panel == 79 {
+        session.show_fair();
+        menu.guide.choose(realm_guide::FAIR_CHAPTER);
         menu.show(Pane::Realm, &mut session);
         return;
     }
@@ -1337,6 +1346,10 @@ enum Action {
     /// An order to do with the cloth town, and its page.
     Town(crate::session::town::TownOrder),
     TownPage,
+    /// An order at the Great Fair, its page, and the player's own turn at the popinjay.
+    Fair(crate::session::fair::FairOrder),
+    FairPage,
+    Popinjay,
     FiefOrder(u8, u32),
     /// A cart to the king: `amount` of `good`, for `want` (gold, a good or the licence).
     CrownCart {
@@ -1362,6 +1375,7 @@ enum Action {
     VisitHolyCity,
     VisitHarbour,
     VisitDen,
+    VisitFair,
     /// Walks about on the own ship with this number of a name.
     Board(u16),
     Pane(Pane),
@@ -1526,6 +1540,8 @@ fn tip_of(action: &Action) -> Option<&'static str> {
         Action::VisitHolyCity => "Fly to the Holy City, on its isle in the west",
         Action::VisitHarbour => "Fly to the Great Harbour, on the west coast",
         Action::VisitDen => "Fly to the den of the thieves, in the woods at the edge of the land",
+        Action::VisitFair => "Fly to the field where the fair is held",
+        Action::Popinjay => "Take a crossbow and stand under the mast. You have five shots",
         Action::Board(_) => "Walk about on her deck",
         Action::NextBehind(_) => "Look at the next building that makes or uses it",
         Action::HideLedger => "Hide the panel (H)",
@@ -2892,6 +2908,12 @@ fn input(
             Some(Action::Chart(pick)) => menu.guide.chart(session, *pick),
             Some(Action::Thieves(order)) => menu.guide.thieves(session, *order),
             Some(Action::Town(order)) => menu.guide.town(session, *order),
+            Some(Action::Fair(order)) => menu.guide.fair(session, *order),
+            Some(Action::Popinjay) => start_walking.shoots = true,
+            Some(Action::FairPage) => {
+                menu.guide.choose(realm_guide::FAIR_CHAPTER);
+                menu.show(Pane::Realm, session);
+            }
             Some(Action::TownPage) => {
                 menu.guide.choose(realm_guide::TOWN_CHAPTER);
                 menu.show(Pane::Realm, session);
@@ -2950,6 +2972,11 @@ fn input(
             Some(Action::VisitDen) => {
                 if let (Some(den), Some(camera)) = (session.thieves_den(), camera.as_mut()) {
                     crate::map_layers::visit_den(den, &scene, camera);
+                }
+            }
+            Some(Action::VisitFair) => {
+                if let Some(camera) = camera.as_mut() {
+                    crate::map_layers::visit_fair(session.world(), &scene, camera);
                 }
             }
             Some(Action::Board(name)) => start_walking.aboard = Some(crate::close_camera::Boarding::Own(u32::from(*name))),

@@ -261,6 +261,8 @@ impl World {
         let calm = lot.until - LOT_TIME + UNHURRIED;
         Some(if b.who == ME { b.at + HAMMER } else { calm.max(b.at + HAMMER) }.min(lot.until - 1))
     }
+    /// Whether the last bid on what is on the block is this village's.
+    pub fn leads_a_lot(&self) -> bool { self.lot_now().is_some_and(|l| self.fair.bids[l.i].who == ME) }
     /// The least that this village has to bid now.
     pub fn bid_least(&self) -> i32 { self.lot_now().map_or(0, |l| next_bid(lot_worth(self.seed, self.fair.no, l.i), self.fair.bids[l.i].price)) }
     /// Whether the village can bid `price`: 0 yes, -2 there is no fair, -3 nothing is on the block, -4 its own bid is the highest, -6 not enough gold, -7 it has that treasure already, -8 too little.
@@ -316,11 +318,14 @@ impl World {
         }
     }
 
-    /// Another village bids at this fair too, as its game says (`fair_no`: at which): `sold` when the hammer has fallen there. Whether it was a new bid here.
-    pub fn fair_heard(&mut self, fair_no: u64, i: usize, tag: i32, price: i32, sold: bool) -> bool {
-        if fair_no != self.fair.no || i >= LOTS || self.fair.sold[i] || tag <= 0 || tag == ME || !(1..=100_000).contains(&price) { return false; }
+    /// Another village bids at this fair too, as its game says (`fair_no`: at which): `sold` when the hammer has fallen there; `first` if it goes before this one when both bid the same.
+    /// Whether that changed anything here.
+    pub fn fair_heard(&mut self, fair_no: u64, i: usize, tag: i32, price: i32, sold: bool, first: bool) -> bool {
+        // (nobody gets a lot for less than what it opens at, whatever another game says)
+        if fair_no != self.fair.no || i >= LOTS || self.fair.sold[i] || tag <= 0 || tag == ME || !(next_bid(lot_worth(self.seed, fair_no, i), 0)..=100_000).contains(&price) { return false; }
         if sold { self.outbid(i, tag, price); self.knock_down(i); return true; }
-        if self.lot_now().is_none_or(|l| l.i != i) || price <= self.fair.bids[i].price { return false; }
+        let bid = self.fair.bids[i];
+        if self.lot_now().is_none_or(|l| l.i != i) || price < bid.price || price == bid.price && !(first && bid.who == ME) { return false; }
         self.outbid(i, tag, price); true
     }
     /// What this village (a computer lord's) would pay at most for lot `i` of another village's fair.
@@ -330,13 +335,15 @@ impl World {
         let keen = 45 + (terrain::h01(self.seed ^ 0xB1D ^ fair_no.wrapping_mul(31) ^ (i as u64) << 40, self.ox, self.oy) * 95.0) as i32;
         (lot_worth(self.seed, fair_no, i) * keen / 100).min(self.stock[GD as usize] * 2 / 5)
     }
-    /// It bought that lot: it pays and has it. Nothing happens the second time it is told so.
-    pub fn fair_guest_buys(&mut self, fair_no: u64, i: usize, price: i32) {
-        let lot = fair_no * LOTS as u64 + i.min(LOTS - 1) as u64 + 1;
-        if self.fair.guest >= lot { return; }
+    /// It bought that lot: it pays and has it, unless its gold has gone elsewhere meanwhile. Nothing happens the second time it is told so.
+    pub fn fair_guest_buys(&mut self, fair_no: u64, i: usize, price: i32) -> bool {
+        if i >= LOTS { return false; }
+        let lot = fair_no * LOTS as u64 + i as u64 + 1;
+        if self.fair.guest >= lot { return false; }
         self.fair.guest = lot;
-        let price = price.clamp(0, self.stock[GD as usize]); self.fair_pay(price);
-        self.take_lot(fair_lots(self.seed, fair_no)[i.min(LOTS - 1)], fair_no);
+        let kind = fair_lots(self.seed, fair_no)[i];
+        if price <= 0 || price > self.stock[GD as usize] || self.fair.has(treasure_of(kind)) { return false; }
+        self.fair_pay(price); self.take_lot(kind, fair_no); true
     }
 
     /// The four stalls: two that want something and two that sell. Nothing outside the days of the fair.
@@ -536,12 +543,12 @@ mod tests {
         let price = w.bid_least(); assert_eq!(w.bid_refusal(price - 1), -8); w.stock[GD as usize] = price - 1; assert_eq!(w.fair_act(1, 0, price), -6); w.stock[GD as usize] = 1000;
         assert_eq!((w.fair_act(1, 2, price), w.fair_act(1, 0, price)), (-3, 0)); told(&mut w);
         // another village goes higher, and then says it is sold
-        let no = w.fair.no; assert!(!w.fair_heard(no + 1, 0, 77, 500, false) && !w.fair_heard(no, 0, 77, price, false) && !w.fair_heard(no, 1, 77, 500, false));
-        assert!(w.fair_heard(no, 0, 77, price + 20, false)); assert_eq!((w.stock[GD as usize], w.fair.bids[0].who), (1000, 77)); assert_eq!(told(&mut w), [(FA_OUTBID, 0)]);
-        assert!(w.fair_heard(no, 0, 77, price + 20, true)); assert_eq!((w.fair.sold[0], w.lot_now(), told(&mut w)), (true, None, vec![(FA_LOST, 0)])); assert!(!w.fair_heard(no, 0, 88, 900, false)); same(&w);
+        let no = w.fair.no; assert!(!w.fair_heard(no + 1, 0, 77, 500, false, true) && !w.fair_heard(no, 0, 77, price, false, false) && !w.fair_heard(no, 1, 77, 500, false, true) && !w.fair_heard(no, 1, 77, 5, true, true));
+        assert!(w.clone().fair_heard(no, 0, 77, price, false, true), "the same, but they go first"); assert!(w.fair_heard(no, 0, 77, price + 20, false, false)); assert_eq!((w.stock[GD as usize], w.fair.bids[0].who), (1000, 77)); assert_eq!(told(&mut w), [(FA_OUTBID, 0)]);
+        assert!(w.fair_heard(no, 0, 77, price + 20, true, false)); assert_eq!((w.fair.sold[0], w.lot_now(), told(&mut w)), (true, None, vec![(FA_LOST, 0)])); assert!(!w.fair_heard(no, 0, 88, 900, false, true)); same(&w);
         // the village bids on the second and is beaten by somebody who was quicker: its gold comes back too
         while w.lot_now().is_none() { pass(&mut w, 1); }
-        let price = w.bid_least(); w.stock[GD as usize] = 1000; assert_eq!(w.fair_act(1, 1, price), 0); assert!(w.fair_heard(no, 1, 88, price - 5, true)); assert_eq!((w.stock[GD as usize], w.fair.bids[1].who), (1000, 88));
+        let price = w.bid_least(); w.stock[GD as usize] = 1000; assert_eq!(w.fair_act(1, 1, price), 0); assert!(w.fair_heard(no, 1, 88, price, true, false)); assert_eq!((w.stock[GD as usize], w.fair.bids[1].who), (1000, 88));
         // nobody bids on the third: a merchant has it when its time is up
         while !w.fair.sold[2] { pass(&mut w, 1); } assert!((-MERCHANTS..0).contains(&w.fair.bids[2].who)); assert_eq!(w.fair.bought, 0);
     }
@@ -567,8 +574,8 @@ mod tests {
     fn a_lord_pays_once_for_what_he_bought_at_the_fair_of_another() {
         let mut lord = village(); let no = 3; let kinds = fair_lots(1337, no);
         assert!((1..=400).contains(&lord.fair_purse(no, 0)));
-        lord.fair_guest_buys(no, 0, 120); let after = lord.clone().state_hash(); lord.fair_guest_buys(no, 0, 120); assert_eq!((lord.state_hash(), lord.stock[GD as usize]), (after, 880)); same(&lord);
-        lord.fair_guest_buys(no, 2, 5000); assert_eq!(lord.stock[GD as usize], 0); assert_eq!(lord.fair.treasures, treasure_of(kinds[0]) | treasure_of(kinds[2])); assert_eq!(lord.fair_purse(no, 1), 0, "his chest is empty");
+        assert!(lord.fair_guest_buys(no, 0, 120)); let after = lord.clone().state_hash(); assert!(!lord.fair_guest_buys(no, 0, 120)); assert_eq!((lord.state_hash(), lord.stock[GD as usize]), (after, 880)); same(&lord);
+        assert!(!lord.fair_guest_buys(no, 1, 5000), "more than he has"); assert_eq!(lord.stock[GD as usize], 880); assert!(lord.fair_guest_buys(no, 2, 880)); assert_eq!(lord.fair.treasures, treasure_of(kinds[0]) | treasure_of(kinds[2])); assert_eq!(lord.fair_purse(no, 3), 0, "his chest is empty");
     }
 
     #[test]

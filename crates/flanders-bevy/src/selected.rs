@@ -104,6 +104,7 @@ const MANOR: u8 = 27;
 const PIGSTY: u8 = 39;
 const PASTURE: u8 = 40;
 const BRIDGE: u8 = 38;
+const MARKET: u8 = 28;
 const STABLE: u8 = 47;
 const FORESTER: u8 = 48;
 const EMBASSY: u8 = 49;
@@ -1154,6 +1155,9 @@ pub(super) fn update_details(
         if facts.kind == game_core::CLOTH_HALL {
             button_row(body, |row| act(row, "Guilds and freedoms", Some(Action::TownPage), true));
             muted(body, "Every stage of the belfry gives something: the tower warns of raiders, the bell calls the guilds to arms, and the golden dragon makes people proud.");
+        }
+        if facts.kind == MARKET {
+            button_row(body, |row| act(row, "The Great Fair", Some(Action::FairPage), true));
         }
         if let Some([out, most, caravans, room]) = facts.parties {
             embassy(body, &fonts, facts, [out, most, caravans, room]);

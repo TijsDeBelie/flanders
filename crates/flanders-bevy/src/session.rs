@@ -153,6 +153,7 @@ pub(crate) mod faith;
 mod patrol;
 mod territories;
 pub(crate) mod town;
+pub(crate) mod fair;
 pub(crate) mod voyages;
 pub(crate) use territories::pays;
 
@@ -313,6 +314,7 @@ impl Session {
         self.hear_of_ships(&mut events);
         self.hear_of_crime(&mut events);
         self.hear_of_town(&mut events);
+        self.hear_of_the_fair(&mut events);
         self.discovery.hear(&events);
         self.events.extend(events);
         if self.world.tick().is_multiple_of(crate::discovery::EVERY) {
@@ -973,6 +975,9 @@ impl Session {
         }) else {
             return Err("Form and select an army in the Military pane first.".into());
         };
+        if self.world.fair_peace() {
+            return Err(crate::campaign::fair::peace_words(&self.world));
+        }
         let result = campaign.royal.march(&mut self.world, army, confirmed);
         self.revision += 1;
         result
