@@ -313,7 +313,9 @@ fn weather(
     state.autumn = autumn(tick);
     let wet_rate = if rain > state.wetness { 0.35 } else { 0.02 };
     state.wetness += (rain - state.wetness) * (time.delta_secs() * wet_rate).clamp(0.0, 1.0);
-    if !physical.is_changed()
+    // (settings that were just applied put the camera back to broad daylight, also when time stands still at night)
+    let anew = physical.is_changed() || grade.iter_mut().any(|grade| grade.is_changed()) || exposure.iter_mut().any(|exposure| exposure.is_changed());
+    if !anew
         && state
             .phase
             .is_some_and(|previous| (previous - phase).abs() < 0.0008)

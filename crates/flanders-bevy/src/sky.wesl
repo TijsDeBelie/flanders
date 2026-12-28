@@ -215,12 +215,17 @@ fn physical_clouds(direction: vec3<f32>) -> vec4<f32> {
     // like a white diffuse surface, with a silver lining toward the sun.
     let incoming = light.clouds.rgb * air_transmission(toward_light.y + 0.02);
     let direct = incoming * (shade + silver * mask * (1.0 - mask) * 1.6) * (0.9 / 3.14159);
-    // Skylight on the shaded undersides, and grey rain cloud.
-    let ambient = light.clouds.rgb * vec3(0.10, 0.12, 0.15) * (1.0 - 0.5 * cover);
+    // Skylight on the shaded undersides, and grey rain cloud. The sky dims long before the light that crosses it does: with the
+    // sky of noon the clouds of the evening glared.
+    let skylight = clamp((toward_light.y + 0.02) / 0.5, 0.02, 1.0);
+    let ambient = light.clouds.rgb * vec3(0.10, 0.12, 0.15) * skylight * (1.0 - 0.5 * cover);
     let colour = mix(direct + ambient, (direct + ambient) * 0.35, cover);
     // Far clouds sink into the haze at the horizon.
     let haze = 1.0 - smoothstep(0.0, 0.3, direction.y);
-    return vec4(colour, alpha * (1.0 - 0.7 * haze));
+    // The camera's exposure, as for everything else in this light. A cloud is no white wall: most of the light goes on through it,
+    // and what the moon lights stays dim beside it.
+    let seen = view.exposure * mix(0.10, 0.42, smoothstep(-0.12, 0.05, sun.y));
+    return vec4(colour * seen, alpha * (1.0 - 0.7 * haze));
 }
 
 fn starlight(input: Fragment) -> vec3<f32> {
