@@ -447,7 +447,6 @@ impl Geo {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn bounds(&self) -> (Vec3, Vec3) {
         self.positions.iter().fold(
             (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),

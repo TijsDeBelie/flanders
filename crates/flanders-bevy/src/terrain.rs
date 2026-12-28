@@ -220,6 +220,11 @@ impl Ground {
         Self::height_on(&self.heights, (point + self.origin - self.corner) / self.step)
     }
 
+    /// Where the first corner of its triangles is, and how far apart they are.
+    pub(crate) fn squares(&self) -> (Vec2, f32) {
+        (self.corner - self.origin, self.step)
+    }
+
     /// The ground's height at `point`, also on the far ground around the detailed part.
     pub(crate) fn height_afar(&self, point: Vec2) -> Option<f32> {
         self.height(point)

@@ -513,7 +513,7 @@ pub(super) fn spawn_rings(
         MeshMaterial3d(materials.add(StandardMaterial {
             unlit: true,
             alpha_mode: AlphaMode::Blend,
-            depth_bias: 40.0,
+            depth_bias: crate::ghost::NEARER,
             double_sided: true,
             cull_mode: None,
             ..default()

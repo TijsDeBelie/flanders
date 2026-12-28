@@ -243,8 +243,10 @@ fn freeze(commands: &mut Commands, entity: Entity) {
     commands.entity(entity).remove::<(RigidBody, Collider)>();
 }
 
-const FLOOR_TILE: f32 = 12.0;
-const FLOOR_SAMPLES: usize = 7;
+/// Five of the ground's own squares (2.5 to a side), each measured at its corners and halfway: so the floor goes up and
+/// down exactly where the ground does, and nothing floats on a bank.
+const FLOOR_TILE: f32 = 12.5;
+const FLOOR_SAMPLES: usize = 11;
 
 fn floors(
     mut commands: Commands,
@@ -263,9 +265,10 @@ fn floors(
         }
         *revision = Some(version);
     }
+    let first = ground.squares().0;
     let mut needed = BTreeSet::new();
     for body in &bodies {
-        let p = body.translation.xz();
+        let p = body.translation.xz() - first;
         let lower = ((p - Vec2::splat(1.4)) / FLOOR_TILE).floor().as_ivec2();
         let upper = ((p + Vec2::splat(1.4)) / FLOOR_TILE).floor().as_ivec2();
         for x in lower.x..=upper.x {
@@ -284,7 +287,7 @@ fn floors(
     let spacing = FLOOR_TILE / (FLOOR_SAMPLES as f32 - 1.0);
     for (x, z) in needed {
         tiles.entry((x, z)).or_insert_with(|| {
-            let start = Vec2::new(x as f32, z as f32) * FLOOR_TILE;
+            let start = first + Vec2::new(x as f32, z as f32) * FLOOR_TILE;
             // Parry flattens each X column in order, with successive Z samples.
             let heights = (0..FLOOR_SAMPLES)
                 .map(|column| {
@@ -370,14 +373,15 @@ mod tests {
         app.finish();
         app.cleanup();
         app.world_mut().spawn((
-            Collider::heightfield(vec![vec![0.0; 3]; 3], Vec3::new(8.0, 1.0, 8.0)),
+            // (a ridge along z, so that a floor laid the wrong way round shows)
+            Collider::heightfield(vec![vec![0.0; 3], vec![1.0; 3], vec![1.0; 3]], Vec3::new(8.0, 1.0, 8.0)),
             RigidBody::Static,
             Transform::IDENTITY,
         ));
         let body = app
             .world_mut()
             .spawn((
-                Transform::from_xyz(0.0, 4.0, 0.0),
+                Transform::from_xyz(2.0, 4.0, -2.0),
                 dynamic(Collider::sphere(0.32), Vec3::ZERO, Vec3::ZERO, 0.18),
             ))
             .id();
@@ -385,6 +389,6 @@ mod tests {
             app.update();
         }
         let y = app.world().get::<Transform>(body).unwrap().translation.y;
-        assert!((0.27..0.40).contains(&y), "settled sphere height {y}");
+        assert!((1.27..1.40).contains(&y), "settled sphere height {y}");
     }
 }

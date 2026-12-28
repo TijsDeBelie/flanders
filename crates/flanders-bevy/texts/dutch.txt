@@ -740,6 +740,7 @@ Castle town	Kasteelstad
 Catapults	Katapulten
 Catapults fire farther and recover faster between shots.	Katapulten schieten verder en zijn sneller weer geladen.
 Catapults need spearmen or swordsmen with them to cut a way through the forest.	Katapulten hebben speerdragers of zwaardvechters bij zich nodig om een weg door het bos te hakken.
+Catapults throw dead sheep, pigs, calves and hens instead of stones. Only what you see changes.	Katapulten gooien dode schapen, varkens, kalveren en kippen in plaats van stenen. Alleen wat je ziet verandert.
 Cathedral	Kathedraal
 Cattle Pasture	Koeienweide
 Cavalry tack	Beter zadeltuig
@@ -937,6 +938,8 @@ Day {} · {} · {}	Dag {0} · {1} · {2}
 Day {} · {} · {}:{}	Dag {0} · {1} · {2}:{3}
 Day {} · {} · {}\n{}	Dag {0} · {1} · {2}\n{3}
 Days of food in store	Dagen eten op voorraad
+Dead animals for catapults	Dode dieren voor katapulten
+Dead animals for catapults (Settings, World): sheep, pigs, calves and hens fly instead of stones. Only what you see changes.	Dode dieren voor katapulten (Instellingen, Wereld): er vliegen schapen, varkens, kalveren en kippen in plaats van stenen. Alleen wat je ziet verandert.
 Deaths	Overleden
 Deaths: {} of old age, {} plague, {} hunger, {} cold, {} in battle. {} have been laid to rest. {}	Gestorven: {0} van ouderdom, {1} van de pest, {2} van de honger, {3} van de kou, {4} in gevechten. {5} zijn te ruste gelegd. {6}
 Decide today	Beslis vandaag
@@ -2427,6 +2430,7 @@ Road stretch	Stuk weg
 Road stretch design updated	Uitzicht van het stuk weg aangepast
 Road stretch resurfaced	Stuk weg opnieuw verhard
 Roads	Wegen
+Roads flow into each other where they meet, with round corners and one surface, instead of lying on top of each other.	Wegen lopen in elkaar over waar ze samenkomen, met ronde hoeken en één oppervlak, in plaats van over elkaar heen te liggen.
 Roads in the royal city no longer run through walls and slopes, and guns and hoardings on the walls point outwards.	Wegen in de koninklijke stad lopen niet meer door muren en hellingen, en kanonnen en houten galerijen op de muren wijzen naar buiten.
 Robbers waylaid a caravan: {} {} lost.	Rovers overvielen een karavaan: {0} {1} verloren.
 Roof	Dak
@@ -3110,6 +3114,7 @@ The rest is yours	De rest is aan jou
 The revolt is crushed. Fear quiets half the grievances, for now.	De opstand is neergeslagen. De angst doet de helft van de klachten voorlopig zwijgen.
 The revolt is crushed: {} rebel{} fell. Fear quiets half the grievances, for now.	De opstand is neergeslagen: {0} {1?opstandeling|opstandelingen} {1?sneuvelde|sneuvelden}. De angst doet de helft van de klachten voorlopig zwijgen.
 The ringer has gone for a lie-down. Kindly leave the rope alone.	De klokkenluider is even gaan liggen. Laat het touw alstublieft met rust.
+The rings for reach, building and planting follow the ground and no longer sink into it. What falls on a slope lies on it, and does not float above it.	De ringen voor bereik, bouwen en planten volgen de grond en zakken er niet meer in weg. Wat op een helling valt, ligt erop en zweeft er niet boven.
 The road could not be laid all the way ({}). Finish it with the road tool.	De weg kon niet helemaal aangelegd worden ({0}). Maak hem af met het wegengereedschap.
 The road to hell	De weg naar de hel
 The road to the mineshaft is laid: its ore now comes home every day.	De weg naar de mijnschacht ligt er: het erts komt nu elke dag naar huis.

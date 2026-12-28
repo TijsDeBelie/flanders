@@ -201,7 +201,7 @@ fn setup(
             base_color: Color::WHITE,
             alpha_mode: AlphaMode::Blend,
             unlit: true,
-            depth_bias: 30.0,
+            depth_bias: crate::ghost::NEARER,
             double_sided: true,
             cull_mode: None,
             ..default()

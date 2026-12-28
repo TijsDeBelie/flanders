@@ -242,6 +242,8 @@ struct Options {
     less_memory: bool,
     /// Stages a plague and unburied dead in the blood and gore mode, for pictures.
     gore: bool,
+    /// Lets dead animals fly in before the camera, for pictures.
+    carcasses: bool,
     skip_start_screen: bool,
     trace_replay: bool,
     quality: Option<graphics::Quality>,
@@ -343,6 +345,7 @@ impl Options {
                 "--came-back" => options.came_back = true,
                 "--less-memory" => options.less_memory = true,
                 "--gore" => options.gore = true,
+                "--carcasses" => options.carcasses = true,
                 "--skip-start-screen" => options.skip_start_screen = true,
                 "--trace-replay" => options.trace_replay = true,
                 "--graphics" => {
@@ -996,6 +999,9 @@ fn run() -> Result<(), String> {
     }
     if options.gore {
         app.insert_resource(gore::Staged);
+    }
+    if options.carcasses {
+        app.insert_resource(projectiles::Staged);
     }
     if let Some(script) = options.title_script.take() {
         app.insert_resource(script);

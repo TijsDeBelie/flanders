@@ -705,6 +705,27 @@ fn limb(species: usize) -> Option<Geo> {
     })
 }
 
+/// What besiegers throw when the player wants dead animals for stones.
+pub(crate) const THROWN: [usize; 4] = [SHEEP, PIG, COW, CHICKEN];
+
+/// A dead animal with stiff legs and its head hanging, its middle at zero, and half its size.
+pub(crate) fn carcass(species: usize, googly: bool) -> (Geo, Vec3) {
+    let spec = &SPECIES[species];
+    let hangs = Quat::from_euler(EulerRot::YXZ, 0.35, if species == CHICKEN { 1.3 } else { 0.6 }, 0.3);
+    let mut all = body(species).with(head(species, googly).turned(hangs).moved(spec.neck));
+    for (k, &hip) in spec.legs.iter().enumerate() {
+        let Some(leg) = limb(species) else { break };
+        let ahead = if hip[2] > 0.0 { -1.0 } else { 1.0 };
+        let stiff = Quat::from_rotation_z(hip[0].signum() * (0.12 + 0.05 * k as f32))
+            * Quat::from_rotation_x(ahead * (0.42 + 0.13 * (k % 3) as f32));
+        all = all.with(leg.turned(stiff).moved(Vec3::from(hip)));
+    }
+    // (a calf: a whole cow is too much for the arm)
+    let all = all.scaled(Vec3::splat(if species == COW { 0.7 } else { 1.0 }));
+    let (low, high) = all.bounds();
+    (all.moved((low + high) * -0.5), (high - low) * 0.5)
+}
+
 // ---- the animals ------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Debug)]

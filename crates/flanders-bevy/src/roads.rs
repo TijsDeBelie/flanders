@@ -24,7 +24,6 @@ use crate::{
 
 const HALF: f32 = 1.3;
 const EDGE: f32 = HALF * 1.3;
-const TRANSITION: f32 = 4.5;
 type PositionKey = (u32, u32);
 type BatchKey = (i32, i32);
 
@@ -210,18 +209,12 @@ fn join(mut lines: Vec<Line>) -> Vec<Line> {
     joined
 }
 
-#[derive(Clone, Copy)]
-struct Vertex {
-    at: Vec2,
-    uv: [f32; 2],
-    road: [f32; 4],
-}
-
 #[derive(Default)]
 struct MeshBuilder {
     positions: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
     uv: Vec<[f32; 2]>,
+    shared: Vec<[f32; 2]>,
     indices: Vec<u32>,
 }
 
@@ -233,27 +226,12 @@ fn road_height(ground: &Ground, at: Vec2) -> Option<f32> {
 }
 
 impl MeshBuilder {
-    fn face<const N: usize>(&mut self, ground: &Ground, vertices: [Vertex; N]) {
-        let points = vertices.map(|point| road_height(ground, point.at));
-        if points.iter().any(Option::is_none) {
-            return;
-        }
-        let first = self.positions.len() as u32;
-        for (point, level) in vertices.into_iter().zip(points) {
-            self.positions
-                .push([point.at.x, level.unwrap(), point.at.y]);
-            self.uv.push(point.uv);
-            self.colors.push(point.road);
-        }
-        let reverse =
-            (vertices[1].at - vertices[0].at).perp_dot(vertices[2].at - vertices[0].at) > 0.0;
-        for i in 1..N as u32 - 1 {
-            self.indices.extend(if reverse {
-                [first, first + i + 1, first + i]
-            } else {
-                [first, first + i, first + i + 1]
-            });
-        }
+    fn vertex(&mut self, at: Vec3, paved: &Paved) -> u32 {
+        self.positions.push(at.to_array());
+        self.colors.push([paved.birth, paved.along, paved.tier, paved.edge * 0.95]);
+        self.uv.push(paved.uv);
+        self.shared.push([paved.shared, 0.0]);
+        self.positions.len() as u32 - 1
     }
 
     fn mesh(self) -> Option<Mesh> {
@@ -269,6 +247,7 @@ impl MeshBuilder {
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.shared)
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
             .with_inserted_indices(Indices::U32(self.indices)),
         )
@@ -280,150 +259,248 @@ fn batch_key(at: Vec2) -> BatchKey {
     (at.x, at.y)
 }
 
-fn cross_section(points: &[Vec2], i: usize) -> [Vec2; 3] {
-    let at = points[i];
-    let prev = points[i.saturating_sub(1)];
-    let next = points[(i + 1).min(points.len() - 1)];
-    let tangent = (next - prev).normalize_or_zero();
-    let normal = tangent.perp();
-    let a = at - prev;
-    let b = next - at;
-    let angle = a.normalize_or_zero().angle_to(b.normalize_or_zero());
-    let mut widths = [EDGE; 2];
-    if i > 0 && i + 1 < points.len() && angle.abs() > 0.001 {
-        let wide = (1.0 / (0.5 * angle).cos().max(0.3)).min(1.6);
-        let narrow = (0.4 * a.length().min(b.length()) / angle.sin().abs().max(0.1)).min(EDGE);
-        widths = if angle > 0.0 {
-            [narrow, EDGE * wide]
-        } else {
-            [EDGE * wide, narrow]
-        };
-    }
-    [at + normal * widths[0], at, at - normal * widths[1]]
-}
-
-fn soften(distance: f32) -> f32 {
-    let t = (1.0 - distance / TRANSITION).clamp(0.0, 1.0);
+fn smooth(from: f32, to: f32, at: f32) -> f32 {
+    let t = ((at - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-fn build_meshes(flat: &[f32], ground: &Ground) -> Vec<Mesh> {
-    let lines = join(parse(flat, ground.origin()));
-    let nodes = junctions(&lines);
-    let mut batches = BTreeMap::<BatchKey, MeshBuilder>::new();
-    for line in &lines {
-        let points = &line.points;
-        let last = points.len() - 1;
-        let ends = [&nodes[&key(points[0])], &nodes[&key(points[last])]];
-        let own = match line.kind {
-            0 => ends[1].tier,
-            2 => (ends[0].tier + ends[1].tier) * 0.5,
-            _ => line.tier,
-        };
-        let mut lengths = vec![0.0];
-        for pair in points.windows(2) {
-            lengths.push(lengths.last().unwrap() + pair[0].distance(pair[1]));
-        }
-        let length = lengths[last];
-        if length < 0.3 {
-            continue;
-        }
-        let row = |positions: [Vec2; 3], distance: f32| -> [Vertex; 3] {
-            let tier = (own
-                + (ends[0].tier.max(own) - own) * soften(distance)
-                + (ends[1].tier.max(own) - own) * soften(length - distance))
-            .clamp(0.0, 3.0);
-            std::array::from_fn(|i| Vertex {
-                at: positions[i],
-                uv: [i as f32 * 0.5, distance * 0.25],
-                road: [
-                    line.birth,
-                    distance / length,
-                    tier,
-                    if i == 1 { 0.95 } else { 0.0 },
-                ],
-            })
-        };
-        for i in 0..last {
-            let before = cross_section(points, i);
-            let after = cross_section(points, i + 1);
-            // Project long sections in short steps so a ribbon follows the triangles of the ground.
-            let parts = ((lengths[i + 1] - lengths[i]) / 1.25).ceil().max(1.0) as usize;
-            let sample = |part| {
-                let t = part as f32 / parts as f32;
-                row(
-                    std::array::from_fn(|k| before[k].lerp(after[k], t)),
-                    lengths[i] + (lengths[i + 1] - lengths[i]) * t,
-                )
-            };
-            for part in 0..parts {
-                let (a, b) = (sample(part), sample(part + 1));
-                let at = (a[1].at + b[1].at) * 0.5;
-                let batch = batches.entry(batch_key(at)).or_default();
-                for k in 0..2 {
-                    batch.face(ground, [a[k], a[k + 1], b[k + 1], b[k]]);
-                }
-            }
-        }
-        // Round off an isolated endpoint. Junction disks are emitted once for each shared node.
-        for (index, node) in [(0, ends[0]), (last, ends[1])] {
-            if node.ends.len() == 1 {
-                disc(
-                    &mut batches,
-                    ground,
-                    points[index],
-                    line.birth,
-                    index as f32 / last as f32,
-                    own,
-                );
-            }
-        }
-    }
-    for node in nodes.values().filter(|node| node.ends.len() > 1) {
-        let (index, end) = node.ends[0];
-        let line = &lines[index];
-        let at = if end {
-            *line.points.last().unwrap()
-        } else {
-            line.points[0]
-        };
-        let born = node
-            .ends
-            .iter()
-            .map(|(i, _)| lines[*i].birth)
-            .fold(f32::NEG_INFINITY, f32::max);
-        disc(&mut batches, ground, at, born, 0.5, node.tier);
-    }
-    batches
-        .into_values()
-        .filter_map(MeshBuilder::mesh)
-        .collect()
+/// One road on its way through the paving.
+struct Arm<'a> {
+    points: &'a [Vec2],
+    lengths: Vec<f32>,
+    birth: f32,
+    tier: f32,
 }
 
-fn disc(
-    batches: &mut BTreeMap<BatchKey, MeshBuilder>,
-    ground: &Ground,
-    at: Vec2,
+impl Arm<'_> {
+    fn length(&self) -> f32 {
+        *self.lengths.last().unwrap()
+    }
+
+    fn passes(&self, at: Vec2, reach: f32) -> bool {
+        self.points.windows(2).any(|pair| {
+            let along = pair[1] - pair[0];
+            let t = ((at - pair[0]).dot(along) / along.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            (pair[0] + along * t).distance_squared(at) < reach * reach
+        })
+    }
+}
+
+/// How a road lies by a place: how far off its middle is, and how far along the road that is.
+#[derive(Clone, Copy)]
+struct Beside {
+    arm: usize,
+    away: f32,
+    distance: f32,
+    /// The same two for its stones, which go straight on past the end of a road, and right or left of it.
+    aside: f32,
+    stones: f32,
+    /// From the middle of the road to the place.
+    out: Vec2,
+}
+
+impl Beside {
+    /// 1 in the middle of the road, 0 at its edge, and less beside it.
+    fn cover(&self) -> f32 {
+        1.0 - self.away / EDGE
+    }
+
+    fn part(&self, arms: &[Arm]) -> f32 {
+        self.distance / arms[self.arm].length()
+    }
+}
+
+/// The paving at a place.
+#[derive(Clone, Copy)]
+struct Paved {
+    /// 1 in the middle of a road, 0 at the edge.
+    edge: f32,
+    uv: [f32; 2],
+    /// From 0 on a road by itself to 1 where roads meet: there the stones lie by the compass, not along a road.
+    shared: f32,
     birth: f32,
     along: f32,
     tier: f32,
-) {
-    let batch = batches.entry(batch_key(at)).or_default();
-    let make = |offset: Vec2, opacity| Vertex {
-        at: at + offset,
-        uv: (Vec2::splat(0.5) + offset / (EDGE * 2.0)).to_array(),
-        road: [birth, along, tier, opacity],
-    };
-    let corner = |i| {
-        make(
-            Vec2::from_angle(std::f32::consts::TAU * i as f32 / 10.0) * EDGE,
-            0.0,
-        )
-    };
-    for i in 0..10 {
-        batch.face(ground, [make(Vec2::ZERO, 0.95), corner(i), corner(i + 1)]);
-    }
 }
+
+/// Roads meet with rounded corners: so far apart they already flow together.
+const ROUNDED: f32 = 1.5;
+/// How far from its middle a road can still matter, in the corner between two.
+const REACH: f32 = EDGE * 1.45;
+
+/// All roads by a place, `near` it, as one surface.
+fn pave(arms: &[Arm], near: &mut [Beside]) -> Option<Paved> {
+    near.sort_unstable_by(|a, b| a.away.total_cmp(&b.away).then(a.arm.cmp(&b.arm)));
+    let first = near.first()?;
+    let mut edge = first.cover();
+    for (i, a) in near.iter().enumerate() {
+        for b in &near[i + 1..] {
+            // (a road that runs on into the next one gets no broader there)
+            let round = ROUNDED * (1.0 - a.out.dot(b.out)).clamp(0.0, 1.0);
+            let part = (round - (a.cover() - b.cover()).abs()).max(0.0);
+            if part > 0.0 {
+                edge = edge.max(a.cover().max(b.cover()) + part * part / round * 0.25);
+            }
+        }
+    }
+    // The oldest road here was laid first: a new one that joins it does not make it fade in again.
+    let oldest = near
+        .iter()
+        .filter(|road| road.away < EDGE)
+        .min_by(|a, b| arms[a.arm].birth.total_cmp(&arms[b.arm].birth).then(a.part(arms).total_cmp(&b.part(arms))))
+        .unwrap_or(first);
+    let (mut tier, mut all) = (0.0, 0.0);
+    for road in near.iter() {
+        let weight = (road.cover() + 0.45).max(0.001).powi(2);
+        tier += arms[road.arm].tier * weight;
+        all += weight;
+    }
+    tier /= all;
+    // The better road keeps its stones up to its edge, and the other begins there.
+    let better = near.iter().map(|road| tier + (arms[road.arm].tier - tier) * smooth(-0.15, 0.25, road.cover()));
+    let tier = better.fold(tier, f32::max);
+    let second = near.get(1).map_or(f32::NEG_INFINITY, Beside::cover);
+    let apart = smooth(0.6, 1.2, first.cover() - second);
+    Some(Paved {
+        edge: edge.min(1.0),
+        uv: [0.5 + first.aside / (EDGE * 2.0), first.stones * 0.25],
+        shared: 1.0 - apart,
+        birth: arms[oldest.arm].birth,
+        along: oldest.part(arms),
+        tier,
+    })
+}
+
+/// A short road of which everything lies under a better one is no road to see.
+const STUB: f32 = 9.0;
+
+fn hidden(arms: &[Arm], i: usize) -> bool {
+    let arm = &arms[i];
+    let mut left: Vec<Vec2> = arm
+        .points
+        .windows(2)
+        .flat_map(|pair| (0..=4).map(|k| pair[0].lerp(pair[1], k as f32 / 4.0)))
+        .collect();
+    if arm.length() < STUB {
+        for (j, other) in arms.iter().enumerate() {
+            if j != i && (other.tier, other.length(), j) > (arm.tier, arm.length(), i) {
+                left.retain(|&at| !other.passes(at, EDGE));
+            }
+        }
+    }
+    left.is_empty()
+}
+
+/// Squares of the ground that are paved together.
+const BLOCK: i32 = 8;
+
+/// All roads as one surface, on squares that fit in those of the ground: `parts` to a side of it. (Ribbons that lie over
+/// each other showed every junction as a patch.)
+fn build_meshes(flat: &[f32], ground: &Ground, parts: f32) -> Vec<Mesh> {
+    let lines = join(parse(flat, ground.origin()));
+    let nodes = junctions(&lines);
+    let mut arms: Vec<Arm> = lines
+        .iter()
+        .filter_map(|line| {
+            let points = &line.points[..];
+            let ends = [points[0], points[points.len() - 1]].map(|at| nodes[&key(at)].tier);
+            let tier = match line.kind {
+                0 => ends[1],
+                2 => (ends[0] + ends[1]) * 0.5,
+                _ => line.tier,
+            };
+            let mut lengths = vec![0.0];
+            for pair in points.windows(2) {
+                lengths.push(lengths.last().unwrap() + pair[0].distance(pair[1]));
+            }
+            (*lengths.last().unwrap() >= 0.3).then_some(Arm { points, lengths, birth: line.birth, tier })
+        })
+        .collect();
+    let seen: Vec<bool> = (0..arms.len()).map(|i| !hidden(&arms, i)).collect();
+    let mut seen = seen.into_iter();
+    arms.retain(|_| seen.next().unwrap());
+    let (corner, step) = ground.squares();
+    let side = step / parts;
+    let place = |x: i32, z: i32| corner + Vec2::new(x as f32, z as f32) * side;
+    // which stretches of road matter in which block
+    let mut blocks = BTreeMap::<(i32, i32), Vec<(usize, usize)>>::new();
+    let wide = side * BLOCK as f32;
+    for (i, arm) in arms.iter().enumerate() {
+        for (k, pair) in arm.points.windows(2).enumerate() {
+            let from = ((pair[0].min(pair[1]) - REACH - corner) / wide).floor().as_ivec2();
+            let to = ((pair[0].max(pair[1]) + REACH - corner) / wide).floor().as_ivec2();
+            for z in from.y..=to.y {
+                for x in from.x..=to.x {
+                    blocks.entry((x, z)).or_default().push((i, k));
+                }
+            }
+        }
+    }
+    let mut batches = BTreeMap::<BatchKey, MeshBuilder>::new();
+    let mut near = Vec::<Beside>::new();
+    const ROW: usize = BLOCK as usize + 1;
+    for ((x, z), stretches) in blocks {
+        let mut paved = [None::<Paved>; ROW * ROW];
+        for (i, paved) in paved.iter_mut().enumerate() {
+            let at = place(x * BLOCK + (i % ROW) as i32, z * BLOCK + (i / ROW) as i32);
+            near.clear();
+            for &(arm, k) in &stretches {
+                let (a, b) = (arms[arm].points[k], arms[arm].points[k + 1]);
+                let along = b - a;
+                let free = (at - a).dot(along) / along.length_squared().max(1e-9);
+                let t = free.clamp(0.0, 1.0);
+                let out = at - (a + along * t);
+                let away = out.length();
+                let last = near.last().filter(|last| last.arm == arm).map(|last| last.away);
+                if away > REACH || last.is_some_and(|last| last <= away) {
+                    continue;
+                }
+                if last.is_some() {
+                    near.pop();
+                }
+                let (start, long) = (arms[arm].lengths[k], arms[arm].lengths[k + 1] - arms[arm].lengths[k]);
+                let past = (k == 0 && free < 0.0) || (k + 2 == arms[arm].points.len() && free > 1.0);
+                let across = -along.perp_dot(out);
+                near.push(Beside {
+                    arm,
+                    away,
+                    aside: if past { across / long.max(1e-6) } else { away.copysign(across) },
+                    distance: start + long * t,
+                    stones: start + long * if past { free } else { t },
+                    out: out / away.max(1e-6),
+                });
+            }
+            *paved = pave(&arms, &mut near);
+        }
+        let mut built = [None::<u32>; ROW * ROW];
+        let batch = batches.entry(batch_key(place(x * BLOCK + BLOCK / 2, z * BLOCK + BLOCK / 2))).or_default();
+        for i in (0..ROW * ROW - ROW).filter(|i| i % ROW + 1 < ROW) {
+            let corners = [i, i + 1, i + ROW + 1, i + ROW];
+            if !corners.iter().any(|&k| paved[k].is_some_and(|paved| paved.edge > 0.0)) {
+                continue;
+            }
+            // (where no road is near at all: just as far off as matters)
+            let square = corners.map(|k| {
+                built[k].or_else(|| {
+                    let at = place(x * BLOCK + (k % ROW) as i32, z * BLOCK + (k / ROW) as i32);
+                    let known = corners.iter().find_map(|&k| paved[k].filter(|paved| paved.edge > 0.0))?;
+                    let here = paved[k].unwrap_or(Paved { edge: 1.0 - REACH / EDGE, ..known });
+                    built[k] = Some(batch.vertex(Vec3::new(at.x, road_height(ground, at)?, at.y), &here));
+                    built[k]
+                })
+            });
+            let [Some(a), Some(b), Some(c), Some(d)] = square else { continue };
+            // (cut across as the ground is)
+            let [ha, hb, hc, hd] = [a, b, c, d].map(|k| batch.positions[k as usize][1]);
+            batch.indices.extend(if (ha - hc).abs() <= (hb - hd).abs() { [a, d, c, a, c, b] } else { [a, d, b, b, d, c] });
+        }
+    }
+    batches.into_values().filter_map(MeshBuilder::mesh).collect()
+}
+
+/// So many squares of paving to a side of a square of the ground: in the own village, and in the others.
+const FINE: f32 = 5.0;
+const COARSE: f32 = 3.0;
 
 #[derive(Resource)]
 pub struct RoadViews {
@@ -442,7 +519,7 @@ pub struct PreparedRoads {
 impl PreparedRoads {
     pub fn from_world(world: &World, ground: &Ground) -> Self {
         Self {
-            meshes: build_meshes(&world.road_lines_flat(), ground),
+            meshes: build_meshes(&world.road_lines_flat(), ground, FINE),
             signature: world.road_render_revision(),
         }
     }
@@ -477,7 +554,7 @@ pub(crate) fn finished_meshes(world: &World, ground: &Ground) -> Vec<Mesh> {
         at += 5 + 2 * flat[at + 4] as usize;
     }
     through_gates(&mut flat, &world.buildings_flat());
-    build_meshes(&flat, ground)
+    build_meshes(&flat, ground, COARSE)
 }
 
 /// How far from a gate a road may end for its paving to run on through the doorway.
@@ -690,7 +767,7 @@ mod tests {
     fn road_vertices_follow_the_rendered_terrain_and_keep_transparent_verges() {
         let world = World::new(1337, 0, 0);
         let ground = Ground::new(&world, Vec2::ZERO);
-        let roads = build_meshes(&[1.0, 0.0, 2.0, 0.0, 2.0, 6.0, 6.0, 18.0, 13.0], &ground);
+        let roads = build_meshes(&[1.0, 0.0, 2.0, 0.0, 2.0, 6.0, 6.0, 18.0, 13.0], &ground, FINE);
         assert!(!roads.is_empty());
         for mesh in roads {
             let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -707,9 +784,84 @@ mod tests {
             else {
                 panic!("road mesh needs paving and opacity");
             };
-            assert!(colors.iter().all(|color| color[2] == 2.0));
-            assert!(colors.iter().any(|color| color[3] == 0.0));
-            assert!(colors.iter().any(|color| color[3] > 0.9));
+            assert!(colors.iter().all(|color| (color[2] - 2.0).abs() < 1e-4));
+            assert!(colors.iter().any(|color| color[3] <= 0.0));
+            assert!(colors.iter().any(|color| color[3] > 0.7));
         }
+    }
+
+    /// What lies at a place where these roads pass, without the ground.
+    fn paving(roads: &[&[Vec2]], at: Vec2) -> Option<Paved> {
+        let arms: Vec<Arm> = roads
+            .iter()
+            .map(|points| Arm { points, lengths: vec![0.0, points[0].distance(points[1])], birth: 0.0, tier: 1.0 })
+            .collect();
+        let mut near: Vec<Beside> = roads
+            .iter()
+            .enumerate()
+            .map(|(arm, points)| {
+                let along = points[1] - points[0];
+                let t = ((at - points[0]).dot(along) / along.length_squared()).clamp(0.0, 1.0);
+                let out = at - (points[0] + along * t);
+                let distance = t * along.length();
+                Beside { arm, away: out.length(), aside: out.length(), stones: distance, distance, out: out.normalize_or_zero() }
+            })
+            .filter(|road| road.away <= REACH)
+            .collect();
+        pave(&arms, &mut near)
+    }
+
+    #[test]
+    fn roads_flow_together_in_the_corners_and_stay_as_wide_where_they_run_on() {
+        let v = Vec2::new;
+        let main: &[Vec2] = &[v(-20.0, 0.0), v(20.0, 0.0)];
+        let side: &[Vec2] = &[v(0.0, 0.0), v(0.0, 20.0)];
+        // a rounded corner on both sides of the road that comes in
+        for x in [-1.9, 1.9] {
+            assert!(paving(&[main], v(x, 1.9)).is_none_or(|paved| paved.edge < 0.0));
+            assert!(paving(&[main, side], v(x, 1.9)).unwrap().edge > 0.1);
+        }
+        // nothing sticks out on the other side of the main road, nor where one road becomes the next
+        assert!(paving(&[main, side], v(0.0, -1.7)).unwrap().edge < 0.01);
+        let (west, east): (&[Vec2], &[Vec2]) = (&[v(-20.0, 0.0), v(0.0, 0.0)], &[v(0.0, 0.0), v(20.0, 0.0)]);
+        for x in [-1.0, -0.3, 0.0, 0.3, 1.0] {
+            let paved = paving(&[west, east], v(x, 1.3)).unwrap();
+            assert!((paved.edge - (1.0 - 1.3 / EDGE)).abs() < 0.12, "{x}: {}", paved.edge);
+        }
+        // the stones lie by the compass only where the roads meet
+        assert_eq!(paving(&[main, side], v(0.3, 0.6)).unwrap().shared, 1.0);
+        assert_eq!(paving(&[main, side], v(4.0, 0.0)).unwrap().shared, 0.0);
+    }
+
+    #[test]
+    fn a_stub_under_a_better_road_is_not_drawn() {
+        let arm = |points: &'static [Vec2], tier| Arm { points, lengths: vec![0.0, points[0].distance(points[1])], birth: 0.0, tier };
+        const MAIN: &[Vec2] = &[Vec2::new(1.6, 23.0), Vec2::new(1.6, 35.0)];
+        const STUB: &[Vec2] = &[Vec2::new(0.0, 31.0), Vec2::new(1.6, 34.5)];
+        const PATH: &[Vec2] = &[Vec2::new(-4.0, 31.0), Vec2::new(1.6, 34.5)];
+        let arms = [arm(MAIN, 3.0), arm(STUB, 0.0), arm(PATH, 0.0), arm(STUB, 0.0)];
+        assert_eq!([0, 1, 2, 3].map(|i| hidden(&arms, i)), [false, true, false, true]);
+        assert!(!hidden(&[arm(&[Vec2::ZERO, Vec2::X], 0.0)], 0));
+        // (two of the same: one of them stays)
+        let twins = [arm(STUB, 0.0), arm(STUB, 0.0)];
+        assert_eq!([0, 1].map(|i| hidden(&twins, i)), [true, false]);
+    }
+
+    #[test]
+    fn paving_does_not_lie_twice_anywhere() {
+        let world = World::new(1337, 0, 0);
+        let ground = Ground::new(&world, Vec2::ZERO);
+        let road = |points: [f32; 4]| [vec![1.0, 0.0, 2.0, 0.0, 2.0], points.to_vec()].concat();
+        let flat = [road([0.0, 0.0, 20.0, 0.0]), road([20.0, 0.0, 40.0, 3.0]), road([20.0, 0.0, 22.0, 20.0])].concat();
+        let mut seen = std::collections::BTreeSet::new();
+        for mesh in build_meshes(&flat, &ground, FINE) {
+            let Some(VertexAttributeValues::Float32x3(at)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+            let Some(Indices::U32(indices)) = mesh.indices() else { panic!() };
+            for square in indices.chunks_exact(6) {
+                let middle = square.iter().map(|&i| Vec2::new(at[i as usize][0], at[i as usize][2])).sum::<Vec2>() / 6.0;
+                assert!(seen.insert(((middle.x * 4.0).round() as i32, (middle.y * 4.0).round() as i32)), "twice at {middle}");
+            }
+        }
+        assert!(seen.len() > 300, "{}", seen.len());
     }
 }

@@ -1,3 +1,5 @@
+use std::f32::consts::FRAC_PI_2;
+
 use avian3d::prelude::Collider;
 use bevy::{light::NotShadowCaster, prelude::*};
 
@@ -7,6 +9,7 @@ use crate::{
     physics_motion::{Debris, dynamic},
     scene::{Graphics, WorldScene},
     session::Session,
+    wildlife::THROWN,
 };
 
 /// How near the view must be to hear a lord's slam or horn, or a wall come down.
@@ -19,7 +22,16 @@ impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, prepare)
             .init_resource::<Volley>()
-            .add_systems(Update, (launch.after(crate::figure::FillCrowd), loose, animate).chain());
+            .add_systems(
+                Update,
+                (
+                    launch.after(crate::figure::FillCrowd),
+                    loose,
+                    stage.run_if(resource_exists::<Staged>),
+                    animate,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -35,6 +47,75 @@ struct Artwork {
     flame: Handle<StandardMaterial>,
 }
 
+/// Dead animals, which catapults throw in place of stones when the player wants that.
+#[derive(Resource)]
+pub(crate) struct Carcasses {
+    /// By `THROWN`, with their own eyes and with googly ones.
+    meshes: [[Handle<Mesh>; 4]; 2],
+    halves: [Vec3; 4],
+    pub hide: Handle<StandardMaterial>,
+    /// What lies ready at each catapult, on the map.
+    ready: Vec<(Vec2, usize)>,
+}
+
+impl Carcasses {
+    pub(crate) fn mesh(&self, animal: usize, googly: bool) -> Handle<Mesh> {
+        self.meshes[usize::from(googly)][animal].clone()
+    }
+
+    /// On its side in the cup of a catapult.
+    pub(crate) fn in_cup(&self, animal: usize) -> Transform {
+        Transform::from_xyz(0.0, self.halves[animal].x - 0.2, 0.0)
+            .with_rotation(Quat::from_rotation_y(0.4) * Quat::from_rotation_z(FRAC_PI_2))
+    }
+
+    fn at(&mut self, place: Vec2) -> &mut (Vec2, usize) {
+        let near = |ready: &(Vec2, usize)| ready.0.distance_squared(place);
+        let found = (0..self.ready.len()).min_by(|&a, &b| near(&self.ready[a]).total_cmp(&near(&self.ready[b])));
+        let i = match found.filter(|&i| near(&self.ready[i]) < 9.0) {
+            Some(i) => i,
+            None => {
+                if self.ready.len() >= 64 {
+                    self.ready.remove(0);
+                }
+                let first = (place.x * 0.7 + place.y * 1.3).abs() as usize % THROWN.len();
+                self.ready.push((place, first));
+                self.ready.len() - 1
+            }
+        };
+        self.ready[i].0 = place;
+        &mut self.ready[i]
+    }
+
+    /// What the catapult that stands here throws next.
+    pub(crate) fn next(&mut self, place: Vec2) -> usize {
+        self.at(place).1
+    }
+
+    /// Throws that, and lays another one ready.
+    fn throw(&mut self, place: Vec2) -> usize {
+        let ready = self.at(place);
+        let animal = ready.1;
+        ready.1 = (animal + 1) % THROWN.len();
+        animal
+    }
+}
+
+/// A dead animal's body, with its legs as one narrow edge under it: it cannot come to rest on its feet.
+fn limp(half: Vec3) -> Collider {
+    let (along, round) = (Quat::from_rotation_x(FRAC_PI_2), half.x * 0.85);
+    let body = Collider::capsule(round, (half.z * 1.5 - round * 2.0).max(0.05));
+    let legs = Collider::capsule(0.04, half.z);
+    Collider::compound(vec![
+        (Vec3::Y * half.y * 0.25, along, body),
+        (Vec3::Y * (0.06 - half.y), along, legs),
+    ])
+}
+
+/// For pictures: dead animals fly in before the camera all the time.
+#[derive(Resource)]
+pub(crate) struct Staged;
+
 #[derive(Component)]
 struct Stuck;
 
@@ -47,6 +128,8 @@ struct Flight {
     age: f32,
     duration: f32,
     stone: bool,
+    /// The dead animal it is in place of a stone.
+    animal: Option<usize>,
     fire: bool,
     /// A crossbow bolt: sparks where it strikes.
     bolt: bool,
@@ -88,6 +171,14 @@ fn prepare(
         stone,
         flame,
     });
+    let dead = [false, true].map(|googly| THROWN.map(|species| crate::wildlife::carcass(species, googly)));
+    let halves = [0, 1, 2, 3].map(|i| dead[0][i].1);
+    commands.insert_resource(Carcasses {
+        meshes: dead.map(|all| all.map(|(shape, _)| meshes.add(shape.mesh()))),
+        halves,
+        hide: materials.add(StandardMaterial { perceptual_roughness: 0.92, ..default() }),
+        ready: Vec::new(),
+    });
 }
 
 /// How large the stone of a catapult is.
@@ -128,6 +219,7 @@ fn loose(mut commands: Commands, art: Option<Res<Artwork>>, mut volley: ResMut<V
                 age: 0.0,
                 duration: (distance / 30.0).max(0.3),
                 stone: false,
+                animal: None,
                 fire: false,
                 bolt: false,
                 trail: 0.0,
@@ -140,6 +232,43 @@ fn loose(mut commands: Commands, art: Option<Res<Artwork>>, mut volley: ResMut<V
     }
 }
 
+fn stage(
+    mut commands: Commands,
+    mut prefs: ResMut<crate::settings::Prefs>,
+    carcasses: Option<Res<Carcasses>>,
+    (scene, orbit): (Res<WorldScene>, Option<Single<&crate::camera::Orbit>>),
+    time: Res<crate::simclock::SimClock>,
+    (mut wait, mut thrown): (Local<f32>, Local<usize>),
+) {
+    prefs.carcasses = true;
+    let (Some(carcasses), Some(orbit)) = (carcasses, orbit) else { return };
+    *wait -= time.delta_secs();
+    if *wait > 0.0 {
+        return;
+    }
+    *wait = 0.35;
+    let animal = *thrown % THROWN.len();
+    let to = orbit.centre().xz() + Vec2::new((*thrown % 7) as f32 * 1.6 - 5.0, (*thrown % 5) as f32 - 2.0);
+    let Some(ground) = scene.ground().height_afar(to) else { return };
+    let b = Vec3::new(to.x, ground + 0.4, to.y);
+    *thrown += 1;
+    let flight = Flight {
+        a: b + Vec3::new(-22.0, 2.0, -6.0),
+        b,
+        arc: 7.0,
+        embedded: false,
+        age: 0.0,
+        duration: 1.6,
+        stone: true,
+        animal: Some(animal),
+        fire: false,
+        bolt: false,
+        trail: 0.0,
+    };
+    let (mesh, hide) = (Mesh3d(carcasses.mesh(animal, false)), MeshMaterial3d(carcasses.hide.clone()));
+    commands.spawn((flight, mesh, hide, Transform::from_translation(b), Visibility::Hidden));
+}
+
 fn launch(
     mut commands: Commands,
     session: Option<NonSendMut<Session>>,
@@ -149,6 +278,7 @@ fn launch(
     mut effects: ResMut<crate::effects::Effects>,
     (high, ticks): (Res<crate::fight::High>, Res<Time<Fixed>>),
     (mut sound, orbit): (Option<ResMut<crate::audio::Sound>>, Option<Single<&crate::camera::Orbit>>),
+    (prefs, jests, mut carcasses): (Res<crate::settings::Prefs>, Res<crate::jests::Jests>, Option<ResMut<Carcasses>>),
 ) {
     let (Some(mut session), Some(art)) = (session, art) else {
         return;
@@ -216,6 +346,13 @@ fn launch(
         let embedded = buildings.contains(&(s[3].to_bits(), s[4].to_bits()));
         let b = Vec3::new(b.x, y1 + if stone { 0.4 } else { 1.1 }, b.y);
         let distance = a.distance(b);
+        let dead = carcasses.as_mut().filter(|_| stone && prefs.carcasses);
+        let dead = dead.map(|dead| {
+            let animal = dead.throw(Vec2::new(s[1], s[2]));
+            (animal, dead.mesh(animal, prefs.googly_eyes || jests.googly()), dead.hide.clone())
+        });
+        let animal = dead.as_ref().map(|dead| dead.0);
+        let (mesh, material) = dead.map_or_else(|| (mesh.clone(), material.clone()), |(_, mesh, hide)| (mesh, hide));
         commands.spawn((
             Flight {
                 a,
@@ -225,12 +362,13 @@ fn launch(
                 age: -crate::fight::loosed_after(s, tick),
                 duration: (distance / speed).max(minimum),
                 stone,
+                animal,
                 fire,
                 bolt,
                 trail: 0.0,
             },
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
+            Mesh3d(mesh),
+            MeshMaterial3d(material),
             Transform::from_translation(a),
             Visibility::Hidden,
             NotShadowCaster,
@@ -245,7 +383,7 @@ fn animate(
     options: Res<crate::renderer_options::RendererOptions>,
     art: Option<Res<Artwork>>,
     stuck: Query<(), With<Stuck>>,
-
+    (prefs, carcasses): (Res<crate::settings::Prefs>, Option<Res<Carcasses>>),
     time: Res<crate::simclock::SimClock>,
     mut effects: ResMut<crate::effects::Effects>,
     mut flights: Query<(Entity, &mut Flight, &mut Transform, &mut Visibility)>,
@@ -272,7 +410,37 @@ fn animate(
             }
             let approach = flight.b - flight.a;
             let roll = Vec3::new(approach.x, 0.0, approach.z).normalize_or_zero();
-            if flight.stone && physics {
+            if let Some((animal, half)) =
+                flight.animal.and_then(|animal| Some((animal, carcasses.as_ref()?.halves[animal])))
+            {
+                if prefs.gore {
+                    effects.hit(flight.b, true);
+                }
+                // (it falls down before the wall it hits, not inside it)
+                let at = flight.b - roll * if flight.embedded { 1.9 + half.z } else { 0.0 };
+                let back = if flight.embedded { -0.4 } else { 1.0 };
+                let mut dead = commands.entity(entity);
+                dead.remove::<(Flight, NotShadowCaster)>();
+                if physics {
+                    dead.insert((
+                        Transform::from_translation(at + Vec3::Y * half.x).with_rotation(transform.rotation),
+                        Debris::new(now, 3.5, 20.0),
+                        dynamic(
+                            limp(half),
+                            roll * 3.2 * back + Vec3::Y * 1.4,
+                            Vec3::Y.cross(roll) * 3.5 * back + roll * (animal as f32 - 1.5),
+                            0.12,
+                        ),
+                    ));
+                } else {
+                    let turn = Quat::from_rotation_y(flight.b.x * 3.0 + flight.b.z * 5.0);
+                    dead.insert((
+                        Transform::from_translation(at + Vec3::Y * (half.x * 0.9 - 0.4))
+                            .with_rotation(turn * Quat::from_rotation_z(FRAC_PI_2)),
+                        Debris::new(now, 0.0, 14.0),
+                    ));
+                }
+            } else if flight.stone && physics {
                 let mut stone = commands.entity(entity);
                 stone.remove::<Flight>().insert((
                     Transform::from_translation(flight.b),
@@ -324,17 +492,104 @@ fn animate(
         }
         let altitude = 4.0 * flight.arc * fraction * (1.0 - fraction);
         transform.translation = flight.a.lerp(flight.b, fraction) + Vec3::Y * altitude;
-        if (flight.stone || flight.fire) && flight.age >= flight.trail {
+        if (flight.stone && flight.animal.is_none() || flight.fire) && flight.age >= flight.trail {
             flight.trail = flight.age + 1.0 / 30.0;
             effects.trail(transform.translation, flight.fire);
         }
-        if flight.stone {
+        if let Some(animal) = flight.animal {
+            // (head over heels, each in its own way)
+            let way = (flight.b.x - flight.a.x).atan2(flight.b.z - flight.a.z);
+            let lean = flight.age * (1.1 + 0.5 * animal as f32) + flight.b.x;
+            transform.rotation = Quat::from_rotation_y(way + 0.5)
+                * Quat::from_rotation_x(flight.age * 5.0)
+                * Quat::from_rotation_z(lean);
+        } else if flight.stone {
             transform.rotation = Quat::from_rotation_x(flight.age * 8.0);
         } else {
             let tangent =
                 flight.b - flight.a + Vec3::Y * (4.0 * flight.arc * (1.0 - 2.0 * fraction));
             if let Some(direction) = tangent.try_normalize() {
                 transform.rotation = Quat::from_rotation_arc(Vec3::Z, direction);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn carcasses() -> Carcasses {
+        let halves = THROWN.map(|species| crate::wildlife::carcass(species, false).1);
+        Carcasses { meshes: default(), halves, hide: default(), ready: Vec::new() }
+    }
+
+    #[test]
+    fn a_catapult_throws_the_animal_that_lay_ready_and_then_another() {
+        let mut dead = carcasses();
+        let (one, other) = (Vec2::new(10.0, 4.0), Vec2::new(60.0, -30.0));
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 0..4 {
+            // (it rolls on a little between two throws)
+            let at = one + Vec2::X * step as f32;
+            let (ready, beside) = (dead.next(at), dead.next(other));
+            assert_eq!(dead.throw(at), ready);
+            assert_ne!(dead.next(at), ready);
+            assert_eq!(dead.next(other), beside);
+            seen.insert(ready);
+        }
+        assert_eq!(seen.len(), THROWN.len());
+        assert_eq!(dead.ready.len(), 2);
+        for far in 0..200 {
+            dead.next(Vec2::splat(far as f32 * 50.0));
+        }
+        assert!(dead.ready.len() <= 64);
+    }
+
+    #[test]
+    fn no_dead_animal_comes_to_rest_on_its_feet() {
+        use avian3d::prelude::{PhysicsPlugins, RigidBody};
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+            PhysicsPlugins::new(PostUpdate),
+        ))
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+        app.finish();
+        app.cleanup();
+        let floor = Collider::heightfield(vec![vec![0.0; 3]; 3], Vec3::new(80.0, 1.0, 80.0));
+        app.world_mut().spawn((floor, RigidBody::Static, Transform::IDENTITY));
+        let dead = carcasses();
+        let bodies: Vec<(Entity, Vec3)> = (0..24)
+            .map(|i| {
+                let half = dead.halves[i % 4];
+                let turn = Quat::from_rotation_z(i as f32 * 0.27);
+                let at = Transform::from_xyz((i % 6) as f32 * 5.0 - 13.0, half.y + 0.4, (i / 6) as f32 * 5.0 - 8.0);
+                let falls = dynamic(limp(half), Vec3::X * 2.0, Vec3::new(0.4, 0.0, -1.0), 0.12);
+                (app.world_mut().spawn((at.with_rotation(turn), falls)).id(), half)
+            })
+            .collect();
+        for _ in 0..210 {
+            app.update();
+        }
+        for (i, (body, half)) in bodies.into_iter().enumerate() {
+            let at = app.world().get::<Transform>(body).unwrap();
+            let up = (at.rotation * Vec3::Y).y;
+            assert!(up < 0.8, "animal {i} stands: {up}");
+            assert!(at.translation.y > 0.0 && at.translation.y < half.y + 0.1, "animal {i} at {}", at.translation.y);
+        }
+    }
+
+    #[test]
+    fn thrown_animals_are_whole_and_turn_about_their_middle() {
+        for googly in [false, true] {
+            for species in THROWN {
+                let (shape, half) = crate::wildlife::carcass(species, googly);
+                let (low, high) = shape.bounds();
+                assert!((low + high).length() < 0.01, "{species}: {low} {high}");
+                assert!(half.max_element() < 0.95 && half.min_element() > 0.05, "{species}: {half}");
             }
         }
     }

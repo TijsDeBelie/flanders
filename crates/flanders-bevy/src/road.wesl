@@ -39,6 +39,10 @@ fn noise_layers(at: vec2<f32>) -> f32 {
         + noise(at * 11.7 + vec2(3.3)) * 0.2;
 }
 
+fn laid(uv: vec2<f32>, tier: i32) -> vec3<f32> {
+    return textureSample(paving, paving_sampler, uv, min(tier, 3)).rgb;
+}
+
 @fragment
 fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(vertex, front);
@@ -47,9 +51,13 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let floor_tier = i32(floor(tier));
     let fraction = fract(tier);
     let weight = select(0.0, smoothstep(0.30, 0.70, fraction + (noise_layers(at) - 0.5) * 0.62), fraction > 0.001);
-    let first = textureSample(paving, paving_sampler, vertex.uv, floor_tier).rgb;
-    let second = textureSample(paving, paving_sampler, vertex.uv, min(floor_tier + 1, 3)).rgb;
-    let surface = mix(first, second, weight);
+    let along = mix(laid(vertex.uv, floor_tier), laid(vertex.uv, floor_tier + 1), weight);
+    // Where roads meet, the stones lie by the compass. (Earth and gravel have tracks: those cross each other there.)
+    let across = at * vec2(0.296, 0.25);
+    let other = vec2(across.y, -across.x) + vec2(0.37, 0.21);
+    let crossed = mix(laid(across, floor_tier), laid(across, floor_tier + 1), weight);
+    let twice = mix(crossed, laid(other, min(floor_tier, 1)), 0.5 * (1.0 - smoothstep(0.7, 1.3, tier)));
+    let surface = mix(along, twice, smoothstep(0.0, 1.0, vertex.uv_b.x));
     let edge = clamp(vertex.color.a / 0.95, 0.0, 1.0);
     let broad = noise_layers(at * 0.9 + vec2(11.0));
     let fine = noise(at * 7.0 + vec2(3.0));
