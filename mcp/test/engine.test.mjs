@@ -20,7 +20,7 @@ function opening(g) {
 test('a new game opens with a compact status and goals', () => {
   const g = new Game({ world: 'test-a' });
   const s = g.status();
-  assert.ok(s.pop >= 2 && s.stock.length === 17 && s.next?.length > 0);
+  assert.ok(s.pop >= 2 && s.stock.length === 19 && s.next?.length > 0);
   assert.ok(size(s) < 900, `status is ${size(s)} characters`);
 });
 
@@ -30,6 +30,8 @@ test('static data is small and on demand', () => {
   const one = g.info(6, true);
   assert.equal(one.name, 'Quarry'); assert.ok(size(one) < 700);
   assert.ok(g.info(999).e);
+  // every good has a short name: one that has none reads NaN
+  assert.equal(g.info(54, true).in, 'wo4'); assert.ok(!Array.from({ length: 80 }, (_, kind) => JSON.stringify(g.info(kind, true))).join().includes('NaN'));
   assert.ok(size(g.unitTable()) < 400);
 });
 
