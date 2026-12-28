@@ -8,6 +8,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use game_core::World;
 
 use crate::{
+    barriers::{Barriers, Cuts, Standing},
     camera::Orbit,
     effects::Effects,
     figure::{Crowd, Draw, FillCrowd, Geo, Look, Pose, hat, tool},
@@ -249,6 +250,8 @@ struct Shown {
     seed: f64,
     fate: Fate,
     smoke: f32,
+    /// Its walls, tents and trunks as somebody on foot meets them.
+    cuts: Vec<(Layer, Cuts)>,
 }
 
 #[derive(Resource, Default)]
@@ -268,7 +271,7 @@ fn sync(
     scene: Res<WorldScene>,
     art: Res<WildArt>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut view: ResMut<WildView>,
+    (mut view, mut standing): (ResMut<WildView>, ResMut<Standing>),
     mut visibility: Query<&mut Visibility>,
 ) {
     let ground = scene.ground();
@@ -311,11 +314,13 @@ fn sync(
         };
         wanted.insert((kind, at.x.to_bits(), at.y.to_bits()), (site, fate));
     }
+    let mut changed = false;
     view.places.retain(|place| {
         let key = (place.site.kind, place.site.at.x.to_bits(), place.site.at.y.to_bits());
         let keep = wanted.get(&key).is_some_and(|(site, _)| *site == place.site);
         if !keep {
             commands.entity(place.root).despawn();
+            changed = true;
         }
         keep
     });
@@ -328,6 +333,7 @@ fn sync(
             continue;
         }
         place.fate = fate;
+        changed = true;
         let mut show = |entity: Entity, on: bool| {
             if let Ok(mut shown) = visibility.get_mut(entity) {
                 shown.set_if_neq(seen(on));
@@ -346,6 +352,16 @@ fn sync(
     for (_, (site, fate)) in wanted {
         let place = put_up(&mut commands, &mut meshes, &art, &scene, site, fate);
         view.places.push(place);
+        changed = true;
+    }
+    if changed {
+        let mut solid = Barriers::default();
+        for place in &view.places {
+            let there = place.cuts.iter().filter(|(layer, _)| layer.shown(place.fate));
+            there.for_each(|(_, cuts)| cuts.put(&mut solid, place.site.at - origin));
+        }
+        standing.wild = solid;
+        standing.changes += 1;
     }
 }
 
@@ -373,6 +389,14 @@ fn put_up(
             .map_or(0.0, |height| height - site.height)
     };
     let model = wild_art::build(site.kind, site.at, site.status, &land);
+    let cuts = model.layers.iter().map(|(layer, piece)| {
+        let (positions, _, _, indices) = piece.raw();
+        let mut cuts = Cuts::default();
+        cuts.add_faces(positions, indices, &land);
+        cuts.fill();
+        (*layer, cuts)
+    });
+    let cuts = cuts.collect();
     let root = commands
         .spawn((
             Transform::from_xyz(local.x, site.height, local.y),
@@ -453,6 +477,7 @@ fn put_up(
         seed: model.seed,
         fate,
         smoke: 0.0,
+        cuts,
     }
 }
 

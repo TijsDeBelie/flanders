@@ -7,7 +7,7 @@ use bevy::{
 use game_core::{WallPiece, WallSegment, World};
 
 use crate::{
-    barriers::Barriers,
+    barriers::{Barriers, Standing},
     camera::Orbit,
     forest::Forest,
     photo::Photo,
@@ -30,7 +30,9 @@ pub(crate) struct CloseCameraPlugin;
 
 impl Plugin for CloseCameraPlugin {
     fn build(&self, app: &mut App) {
+        crate::building_shapes::prepare();
         app.init_resource::<CloseCamera>()
+            .init_resource::<Standing>()
             .init_resource::<StartWalking>()
             .add_systems(
                 PreUpdate,
@@ -496,6 +498,8 @@ const TREE_ROOM: f32 = 0.6;
 /// On horseback one needs more, but the horse wades.
 const HORSE_ROOM: [f32; 4] = [0.75, 0.3, 0.7, 1.0];
 const FORD: f32 = 0.45;
+/// Who has pushed against something for this long may be shut in, in seconds.
+const SHUT_IN: f32 = 1.2;
 /// How far round the walker the villages are looked at.
 const NEAR: f32 = 60.0;
 /// Which ways are tried when the straight one is barred, so that one slides along a wall instead of standing still at it.
@@ -538,7 +542,7 @@ impl Obstacles {
             self.walls.wall(*from, *to, 0.15);
         }
         for (place, (_, world)) in near.iter().enumerate() {
-            self.houses.add_houses(world, origin);
+            self.houses.add_buildings(world, origin);
             let (walls, doors) = world.wall_geometry();
             self.add_walls(world, (walls, world.wall_pieces()), origin, place == 0);
             let shut = &self.of[place].2;
@@ -578,6 +582,10 @@ struct Ways<'a> {
     riding: bool,
     /// The quays and walls of the Great Harbour.
     harbour: Option<&'a crate::great_harbour::HarbourWalk>,
+    /// The stair and walls of the cathedral.
+    cathedral: Option<&'a crate::cathedral::CathedralWalk>,
+    /// Rocks, wild places and roadside churches.
+    standing: Option<&'a Standing>,
 }
 
 impl<'a> Ways<'a> {
@@ -589,13 +597,23 @@ impl<'a> Ways<'a> {
     ) -> Self {
         obstacles.look(&near, ground.origin());
         let bridges = near.iter().flat_map(|(_, world)| crate::scene::spans(world)).collect();
-        Self { ground, near, bridges, forest, obstacles, riding: false, harbour: None }
+        Self { ground, near, bridges, forest, obstacles, riding: false, harbour: None, cathedral: None, standing: None }
     }
 
     /// How high the ground is here, or the pavement that lies on it.
     fn ground_at(&self, at: Vec2) -> f32 {
         let ground = crate::scene::drawn_walk_ground(self.ground, self.near[0].1, &self.bridges, at + self.ground.origin());
-        self.harbour.and_then(|harbour| harbour.floor(at)).map_or(ground, |floor| floor.max(ground))
+        let harbour = self.harbour.and_then(|harbour| harbour.floor(at));
+        let stair = self.cathedral.and_then(|cathedral| cathedral.floor(at));
+        let church = self.standing.and_then(|standing| standing.floor(at));
+        [harbour, stair, church, self.obstacles.houses.floor(at)].into_iter().flatten().fold(ground, f32::max)
+    }
+
+    /// Whether the harbour, the cathedral or something out in the land stands in the way here.
+    fn masonry(&self, at: Vec2, room: f32) -> bool {
+        self.harbour.is_some_and(|harbour| harbour.walls.block(at, room))
+            || self.cathedral.is_some_and(|cathedral| cathedral.walls.block(at, room))
+            || self.standing.is_some_and(|standing| standing.block(at, room))
     }
 
     /// The height at which somebody stands at `to` who comes from `from`; nothing when something is in the way.
@@ -627,7 +645,7 @@ impl<'a> Ways<'a> {
             && !(y - ground < 1.60 && walls.block(to, wall_room))
             && !blocked.gates.block(to, gate_room)
             && !blocked.houses.block(to, house_room)
-            && self.harbour.is_none_or(|harbour| !harbour.walls.block(to, wall_room))
+            && !self.masonry(to, wall_room)
             && self.forest.is_none_or(|forest| forest.trees_near(to, tree_room).is_empty());
         free.then_some(y)
     }
@@ -649,6 +667,42 @@ impl<'a> Ways<'a> {
         self.stand(at.xz(), at).is_none() || !around(12).any(|way| self.stand(at.xz() + way * 0.4, at).is_some())
     }
 
+    /// Straight on to a place close by, in steps as small as somebody takes.
+    fn go(&self, from: Vec3, to: Vec2) -> Option<Vec3> {
+        const PARTS: u8 = 4;
+        (1..=PARTS).try_fold(from, |at, part| {
+            let next = from.xz().lerp(to, f32::from(part) / f32::from(PARTS));
+            self.stand(next, at).map(|y| Vec3::new(next.x, y, next.y))
+        })
+    }
+
+    /// Whether one gets out of here at all: a yard may have a fence all round it, or lie between houses and a wall.
+    fn leads_away(&self, from: Vec3) -> bool {
+        const STEP: f32 = 0.4;
+        const FAR: i32 = 15;
+        let mut heights = std::collections::HashMap::from([(IVec2::ZERO, from.y)]);
+        // (outwards first: in the open that is a few steps)
+        let mut next = std::collections::BTreeSet::from([(0, 0, 0)]);
+        while let Some((far, x, z)) = next.pop_last() {
+            if far > FAR * FAR {
+                return true;
+            }
+            let cell = IVec2::new(x, z);
+            let here = (from.xz() + cell.as_vec2() * STEP).extend(heights[&cell]).xzy();
+            for way in [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y] {
+                let to = cell + way;
+                if heights.contains_key(&to) {
+                    continue;
+                }
+                if let Some(there) = self.go(here, from.xz() + to.as_vec2() * STEP) {
+                    heights.insert(to, there.y);
+                    next.insert((to.length_squared(), to.x, to.y));
+                }
+            }
+        }
+        false
+    }
+
     /// How much of the way from somebody's head back to the camera is clear, from 0 to 1.
     fn clear_behind(&self, head: Vec3, eye: Vec3) -> f32 {
         const STEPS: u8 = 14;
@@ -659,7 +713,7 @@ impl<'a> Ways<'a> {
             // (the first bit is the person: whoever leans against a wall or comes out of a door)
             let room = if *step < 3 { 0.05 } else { ROOM };
             blocked.houses.block(at, room)
-                || self.harbour.is_some_and(|harbour| harbour.walls.block(at, room))
+                || self.masonry(at, room)
                 || blocked.walls.block(at, room)
                 || blocked.gates.block(at, room)
                 || self.forest.is_some_and(|forest| !forest.trees_near(at, room + 0.3).is_empty())
@@ -680,7 +734,7 @@ impl<'a> Ways<'a> {
         };
         [room, 0.4].into_iter().find_map(|room| {
             std::iter::once(at).chain(rings()).find_map(|to| {
-                place(to).filter(|spot| around(8).all(|way| self.stand(to + way * room, *spot).is_some()))
+                place(to).filter(|spot| around(8).all(|way| self.stand(to + way * room, *spot).is_some()) && self.leads_away(*spot))
             })
         })
     }
@@ -717,7 +771,7 @@ fn travel(
     mut close: ResMut<CloseCamera>,
     mut camera: Single<(&mut Orbit, &mut Transform), With<Camera3d>>,
     (mut obstacles, lists): (Local<Obstacles>, Res<crate::tourney::Lists>),
-    (vessels, harbour): (Res<crate::ships::vessels::Vessels>, Option<Res<crate::great_harbour::HarbourWalk>>),
+    (vessels, standing, harbour, cathedral): (Res<crate::ships::vessels::Vessels>, Res<Standing>, Option<Res<crate::great_harbour::HarbourWalk>>, Option<Res<crate::cathedral::CathedralWalk>>),
     mut sound: Option<ResMut<crate::audio::Sound>>,
 ) {
     let Some(session) = session else {
@@ -734,6 +788,8 @@ fn travel(
     obstacles.add_lists(&lists.fences);
     let mut ways = Ways::new(ground, near, forest.as_deref(), &mut obstacles);
     ways.harbour = harbour.as_deref();
+    ways.cathedral = cathedral.as_deref();
+    ways.standing = Some(&standing);
     if close.subject.is_none() {
         aboard::arrive(close, &vessels, &ways);
     }
@@ -887,6 +943,12 @@ fn travel(
                 close.pushing = 0.0;
             } else if ways.obstacles.gates.block(location.xz() + wish * 0.6, GATE_ROOM) {
                 close.note = Some((SHUT, NOTE));
+            } else if close.pushing > SHUT_IN {
+                // (now and then: it takes a look all round)
+                close.pushing = 0.3;
+                if !ways.leads_away(location) {
+                    location = ways.free_near(location.xz(), 0.4).unwrap_or(location);
+                }
             }
         }
     }
@@ -1045,6 +1107,97 @@ mod tests {
         for way in around(8) {
             assert!(walk(&ways, free, way, 40).xz().distance(free.xz()) > 1.0, "every way is open: {way}");
         }
+    }
+
+    /// The places within `reach` of here where one can go but from where one cannot come back.
+    pub(super) fn traps(ways: &Ways, start: Vec3, reach: f32) -> Vec<Vec3> {
+        const STEP: f32 = 0.35;
+        const BESIDE: [IVec2; 8] =
+            [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y, IVec2::ONE, IVec2::NEG_ONE, IVec2::new(1, -1), IVec2::new(-1, 1)];
+        // (one stands on a wall as well as beside it, so a height belongs to a place)
+        let place = |cell: IVec2| start.xz() + cell.as_vec2() * STEP;
+        let level = |y: f32| (y * 4.0).round() as i32;
+        let first = (IVec2::ZERO, level(start.y));
+        let mut heights = std::collections::HashMap::from([(first, start.y)]);
+        let mut back: std::collections::HashMap<_, Vec<_>> = Default::default();
+        let mut next = vec![first];
+        while let Some(here) = next.pop() {
+            let from = place(here.0).extend(heights[&here]).xzy();
+            for beside in BESIDE {
+                let to = here.0 + beside;
+                if place(to).distance(start.xz()) > reach {
+                    continue;
+                }
+                if let Some(Vec3 { y, .. }) = ways.go(from, place(to)) {
+                    let there = (to, level(y));
+                    back.entry(there).or_default().push(here);
+                    if heights.insert(there, y).is_none() {
+                        next.push(there);
+                    }
+                }
+            }
+        }
+        let mut home = std::collections::HashSet::from([first]);
+        let mut next = vec![first];
+        while let Some(here) = next.pop() {
+            for &from in back.get(&here).into_iter().flatten() {
+                if home.insert(from) {
+                    next.push(from);
+                }
+            }
+        }
+        heights.iter().filter(|(cell, _)| !home.contains(cell)).map(|(cell, &y)| place(cell.0).extend(y).xzy()).collect()
+    }
+
+    #[test]
+    fn wherever_one_goes_one_can_come_back_from() {
+        let middle = |world: &World| Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
+        // a village with nearly everything that can be built, close together
+        let mut world = World::new(1337, 0, 0);
+        world.flatten(70, 9.0);
+        for (what, how) in [(16, 1), (3, 0)] {
+            world.cheat(what, how, 0);
+        }
+        let mut built = 0;
+        for kind in 0..game_core::SITE {
+            let at = IVec2::new(i32::from(kind % 8) * 10 - 35, i32::from(kind / 8) * 10 - 30);
+            built += i32::from(at.length_squared() > 200 && world.place(kind, at.x, at.y, kind % 8) >= 0);
+        }
+        assert!(built > 20, "{built} buildings");
+        let look = |world: &World, origin: Vec2, start: Vec2, great: (Option<crate::great_harbour::HarbourWalk>, Option<crate::cathedral::CathedralWalk>)| {
+            let ground = Ground::new(world, origin);
+            let standing = Standing { rocks: crate::deposits::solid(world, origin), ..default() };
+            let mut obstacles = Obstacles::default();
+            let mut ways = Ways::new(&ground, vec![(0, world)], None, &mut obstacles);
+            ways.standing = Some(&standing);
+            (ways.harbour, ways.cathedral) = (great.0.as_ref(), great.1.as_ref());
+            let start = ways.free_near(start, 1.5).expect("a place to stand");
+            assert!(ways.leads_away(start));
+            let traps = traps(&ways, start, 42.0);
+            assert!(traps.is_empty(), "{} places, one at {}", traps.len(), traps[0]);
+        };
+        look(&world, middle(&world), Vec2::ZERO, (None, None));
+        let holy = World::holy_city(1337);
+        let church = Vec3::Y * holy.height_at(middle(&holy).x, middle(&holy).y);
+        look(&holy, middle(&holy), Vec2::new(66.0, 0.0), (None, Some(crate::cathedral::CathedralWalk::whole(church))));
+        let quay = Vec2::from(game_core::harbour(1337).quay);
+        look(&World::harbour_city(1337), quay, Vec2::new(8.0, 10.0), (Some(crate::great_harbour::HarbourWalk::whole(Vec2::ZERO)), None));
+    }
+
+    #[test]
+    fn nobody_comes_down_in_a_yard_without_a_way_out() {
+        let (world, ground) = village();
+        let mut obstacles = Obstacles::default();
+        Ways::new(&ground, vec![(0, &world)], None, &mut obstacles);
+        let yard = Vec2::new(24.0, -24.0);
+        let corners = [(-2.8, -2.8), (2.8, -2.8), (2.8, 2.8), (-2.8, 2.8)].map(|at| yard + Vec2::from(at));
+        for k in 0..4 {
+            obstacles.walls.wall(corners[k], corners[(k + 1) % 4], 0.2);
+        }
+        let ways = Ways::new(&ground, vec![(0, &world)], None, &mut obstacles);
+        assert!(!ways.leads_away(spot(&ground, yard)));
+        let down = ways.free_near(yard, 0.4).unwrap();
+        assert!(ways.leads_away(down) && (2.8..8.0).contains(&down.xz().distance(yard)), "{down}");
     }
 
     #[test]

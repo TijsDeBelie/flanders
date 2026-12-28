@@ -16,6 +16,7 @@ mod birds;
 mod blocks;
 mod building_lod;
 mod building_pictures;
+mod building_shapes;
 mod building_surfaces;
 mod building_textures;
 mod building_work;

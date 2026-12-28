@@ -209,6 +209,28 @@ fn drill(army: &[u32], yard: Vec2, yaw: f32) -> Vec<(u8, Vec2, usize)> {
     out
 }
 
+/// Where the army can stand in rows without anybody standing in a rock or a house: where it belongs, or as near to that as
+/// can be. Where there is no such place, those who have no room stay indoors.
+fn parade(army: &[u32], yard: Vec2, yaw: f32, stands: impl Fn(u8, Vec2) -> bool) -> Vec<(u8, Vec2, usize)> {
+    const STEP: f32 = 1.5;
+    const REACH: i32 = 16;
+    let mut places: Vec<IVec2> = (-REACH..=REACH).flat_map(|x| (-REACH..=REACH).map(move |y| IVec2::new(x, y))).collect();
+    places.sort_unstable_by_key(|at| (at.length_squared(), at.x, at.y));
+    let mut best: (usize, Vec<_>) = (0, Vec::new());
+    for place in places {
+        let mut rows = drill(army, yard + place.as_vec2() * STEP, yaw);
+        let all = rows.len();
+        rows.retain(|&(kind, at, _)| stands(kind, at));
+        if rows.len() == all {
+            return rows;
+        }
+        if rows.len() > best.0 {
+            best = (rows.len(), rows);
+        }
+    }
+    best.1
+}
+
 /// The way a wall piece runs: towards its nearest neighbour within 7, else its own rotation.
 fn wall_along(rows: &[&[f32]], own: &[f32]) -> Vec2 {
     rows.iter()
@@ -309,7 +331,12 @@ impl Garrison {
         for entity in self.engines.drain(..) {
             stage.commands.entity(entity).despawn();
         }
-        for (kind, at, row) in drill(&army, yard, yaw) {
+        let mut solid = crate::deposits::solid(world, Vec2::ZERO);
+        solid.add_village(world, Vec2::ZERO);
+        solid.add_buildings(world, Vec2::ZERO);
+        let dry = |at: Vec2| world.height_at(at.x, at.y) > world.walk_water_level(at.x, at.y) + 0.2;
+        let stands = |kind: u8, at: Vec2| !solid.block(at, if kind < 4 { 0.45 } else { 1.7 }) && dry(at);
+        for (kind, at, row) in parade(&army, yard, yaw, stands) {
             if kind < 4 {
                 post(kind, at, 0.0, yaw, Duty::Drill(row));
                 continue;
@@ -735,6 +762,22 @@ mod tests {
         let men = posts.iter().filter(|p| p.0 < 4).map(|p| p.1.y).fold(0.0, f32::max);
         assert!(posts.iter().filter(|p| p.0 >= 4).all(|p| p.1.y > men + 2.0));
         assert!(drill(&[0; 6], Vec2::ZERO, 0.0).is_empty());
+    }
+
+    #[test]
+    fn the_parade_moves_aside_for_a_rock() {
+        let army = [40, 20, 0, 0, 2, 0];
+        let rock = Vec2::new(1.0, 1.0);
+        let clear = |_: u8, at: Vec2| at.distance(rock) > 2.0;
+        let all = drill(&army, Vec2::ZERO, 0.4);
+        let moved = parade(&army, Vec2::ZERO, 0.4, clear);
+        assert_eq!(moved.len(), all.len());
+        assert!(moved.iter().all(|post| clear(0, post.1)));
+        assert!(moved[0].1.distance(all[0].1) < 12.0);
+        assert_eq!(parade(&army, Vec2::ZERO, 0.4, |_, _| true)[0].1, all[0].1);
+        // (in a crowded town those who have no room stay indoors)
+        let few = parade(&army, Vec2::ZERO, 0.4, |_, at| at.x > 0.0 && at.x < 3.0);
+        assert!(!few.is_empty() && few.len() < all.len());
     }
 
     #[test]

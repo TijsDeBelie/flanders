@@ -11,6 +11,7 @@ use game_core::World;
 
 use crate::{
     atmosphere::SceneMotion,
+    barriers::{Barriers, Standing},
     building_surfaces::{self, BuildingMaterial},
     scene::WorldScene,
     session::Session,
@@ -143,6 +144,13 @@ impl DepositLayout {
         }
     }
 
+    /// What of the deposits stands in the way of somebody on foot.
+    fn stands(&self, origin: Vec2) -> Barriers {
+        let mut solid = Barriers::default();
+        self.tiles.values().flatten().for_each(|deposit| deposit.stands(origin, &mut solid));
+        solid
+    }
+
     pub(crate) fn spawn(
         self,
         ground: &Ground,
@@ -180,6 +188,11 @@ impl DepositLayout {
     }
 }
 
+/// The rocks and mine hills that belong to the land of this village, seen from `origin`.
+pub(crate) fn solid(world: &World, origin: Vec2) -> Barriers {
+    DepositLayout::from_world(world).stands(origin)
+}
+
 /// What a tile has of stone and of clay.
 type Rocks = [Option<Entity>; WET_CLAY];
 
@@ -199,6 +212,7 @@ fn refresh(
     session: Option<NonSend<Session>>,
     views: Option<ResMut<DepositViews>>,
     scene: Res<WorldScene>,
+    mut standing: ResMut<Standing>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut changes: MessageReader<GroundHeightChange>,
 ) {
@@ -210,9 +224,13 @@ fn refresh(
     if views.revision == Some(revision) && edits.is_empty() {
         return;
     }
-    views.revision = Some(revision);
+    let first = views.revision.replace(revision).is_none();
     let world = session.world();
     let next = DepositLayout::from_world(world);
+    if first || next != views.layout {
+        standing.rocks = next.stands(scene.ground().origin());
+        standing.changes += 1;
+    }
     if next == views.layout && edits.is_empty() {
         return;
     }
@@ -619,7 +637,60 @@ fn meshes_for(
     batches
 }
 
+/// A boulder of a deposit, or the pit in the middle of the clay.
+struct Lies {
+    pit: bool,
+    size: f32,
+    angle: f32,
+    at: Vec2,
+    proportions: Vec3,
+    surface: usize,
+}
+
 impl Deposit {
+    fn count(&self) -> usize {
+        if self.kind == 1 { 8 } else { 6 }
+    }
+
+    /// Where the boulder with this number lies, unless a hill lies over it.
+    fn lies(&self, k: usize) -> Option<Lies> {
+        let seed = self.index * 5;
+        let noise = |n| random(n as f64);
+        let clay = self.kind == 1;
+        let pit = clay && k == 0;
+        let (size, angle, reach, proportions, surface) = if pit {
+            (2.3, noise(seed) * TAU_APPROX, 0.0, Vec3::new(2.3, 0.1, 2.3), WET_CLAY)
+        } else if clay {
+            let size = 0.55 + noise(seed * 3 + k) * 0.5;
+            let angle = (k - 1) as f32 / 7.0 * TAU_APPROX + noise(seed + k) * 0.4;
+            (size, angle, 2.4 + noise(seed + k * 11) * 0.7, Vec3::new(1.5, 0.5, 1.1) * size, CLAY)
+        } else {
+            let size = 0.9 + noise(seed * 3 + k) * 1.4;
+            let reach = if k == 0 { 0.0 } else { 1.3 + noise(seed + k * 11) * 1.6 };
+            (size, noise(seed + k * 7) * TAU_APPROX, reach, Vec3::splat(size), STONE)
+        };
+        let at = self.at + Vec2::from_angle(angle) * reach * self.scale;
+        let buried = self.work.is_some_and(|work| work.buries(self.kind, at, proportions.x * self.scale));
+        (!buried).then_some(Lies { pit, size, angle, at, proportions, surface })
+    }
+
+    /// What of it stands in the way of somebody on foot.
+    fn stands(&self, origin: Vec2, solid: &mut Barriers) {
+        for rock in (0..self.count()).filter_map(|k| self.lies(k)) {
+            let half = rock.proportions * self.scale;
+            // (one steps over a lump that comes no higher than the knee)
+            if !rock.pit && half.y > 0.42 {
+                solid.round(rock.at - origin, half.x.min(half.z) * 0.82);
+            }
+        }
+        if let Some(work) = self.work.filter(|_| self.kind != 1) {
+            let (front, depth) = work.lies(self);
+            let half = Vec2::new(work.width(self.kind) * 0.86, depth * 0.4);
+            let turn = (-work.inward.x).atan2(-work.inward.y);
+            solid.block_of(front + work.inward * (half.y + 0.35) - origin, turn, half);
+        }
+    }
+
     fn rocks(
         &self,
         shapes: &Shapes,
@@ -628,51 +699,10 @@ impl Deposit {
         batches: &mut [Geometry; SURFACES],
     ) {
         let seed = self.index * 5;
-        let clay = self.kind == 1;
-        let count = if clay { 8 } else { 6 };
-        for k in 0..count {
+        for k in 0..self.count() {
             let noise = |n| random(n as f64);
-            let pit = clay && k == 0;
-            let (size, angle, reach, proportions, surface) = if pit {
-                (
-                    2.3,
-                    noise(seed) * TAU_APPROX,
-                    0.0,
-                    Vec3::new(2.3, 0.1, 2.3),
-                    WET_CLAY,
-                )
-            } else if clay {
-                let size = 0.55 + noise(seed * 3 + k) * 0.5;
-                (
-                    size,
-                    (k - 1) as f32 / 7.0 * TAU_APPROX + noise(seed + k) * 0.4,
-                    2.4 + noise(seed + k * 11) * 0.7,
-                    Vec3::new(1.5, 0.5, 1.1) * size,
-                    CLAY,
-                )
-            } else {
-                let size = 0.9 + noise(seed * 3 + k) * 1.4;
-                let reach = if k == 0 {
-                    0.0
-                } else {
-                    1.3 + noise(seed + k * 11) * 1.6
-                };
-                (
-                    size,
-                    noise(seed + k * 7) * TAU_APPROX,
-                    reach,
-                    Vec3::splat(size),
-                    STONE,
-                )
-            };
-            let at = self.at + Vec2::from_angle(angle) * reach * self.scale;
+            let Some(Lies { pit, size, angle, at, proportions, surface }) = self.lies(k) else { continue };
             let dimensions = proportions * self.scale;
-            if self
-                .work
-                .is_some_and(|work| work.buries(self.kind, at, dimensions.x))
-            {
-                continue;
-            }
             let offset = dimensions.x * 0.6;
             let seat = [Vec2::ZERO, Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y]
                 .map(|direction| height(at + direction * offset))
@@ -764,12 +794,22 @@ impl Work {
         self.at + self.inward * if kind == 0 { 3.3 } else { 2.05 }
     }
 
+    fn width(self, kind: usize) -> f32 {
+        if kind == 0 { 5.2 } else { 4.6 }
+    }
+
+    /// Where the foot of its hill is, and how far back it goes.
+    fn lies(self, deposit: &Deposit) -> (Vec2, f32) {
+        let front = self.face(deposit.kind);
+        (front, ((deposit.at - front).dot(self.inward) + 4.2).max(5.0))
+    }
+
     fn buries(self, kind: usize, rock: Vec2, radius: f32) -> bool {
         if kind == 1 {
             return false;
         }
         let from_face = rock - self.face(kind);
-        let width = if kind == 0 { 5.2 } else { 4.6 };
+        let width = self.width(kind);
         let lip = if kind == 0 { 1.2 } else { 0.5 };
         from_face.dot(self.inward) - radius * 0.6 < lip
             && from_face.perp_dot(self.inward).abs() < width * 0.8
@@ -810,10 +850,9 @@ impl Work {
     ) {
         let kind = deposit.kind;
         let quarry = kind == 0;
-        let front = self.face(kind);
-        let depth = ((deposit.at - front).dot(self.inward) + 4.2).max(5.0);
+        let (front, depth) = self.lies(deposit);
         let across = self.inward.perp();
-        let (width, rise) = if quarry { (5.2, 3.7) } else { (4.6, 4.3) };
+        let (width, rise) = (self.width(kind), if quarry { 3.7 } else { 4.3 });
         let mut rows = if quarry {
             vec![
                 (0.0, -1.0),

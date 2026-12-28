@@ -103,6 +103,18 @@ fn from_display(display: vec3<f32>) -> vec3<f32> {
     return restore_neutral(linear) / light.exposure;
 }
 
+/// The sky while the sun is low or just below the horizon, as it is seen: rose and lilac over the land away from the sun, gold
+/// beneath it, deep blue overhead. (The scattering above lets only green and brown through there.)
+fn twilight(height: f32, angle: f32, veil: f32) -> vec3<f32> {
+    let rim = smoothstep(0.0, 0.20, height);
+    let away = mix(vec3(0.74, 0.58, 0.60), vec3(0.47, 0.50, 0.65), rim);
+    let gold = mix(vec3(1.0, 0.70, 0.38), vec3(0.82, 0.66, 0.62), rim);
+    let low = mix(away, gold, smoothstep(-0.1, 0.95, angle));
+    let high = mix(vec3(0.19, 0.29, 0.50), vec3(0.34, 0.46, 0.66), smoothstep(0.1, 0.95, angle));
+    let clear = mix(low, high, smoothstep(0.08, 0.72, height));
+    return mix(clear, mix(vec3(0.70, 0.52, 0.56), vec3(1.0, 0.76, 0.56), smoothstep(-0.2, 0.9, angle)), vec3(veil * 0.75));
+}
+
 fn sky(direction: vec3<f32>) -> vec3<f32> {
     let night = light.moon.w;
     let horizon = pow(max(direction.y, 0.0), 0.35);
@@ -126,6 +138,7 @@ fn sky(direction: vec3<f32>) -> vec3<f32> {
         * mix(vec3(1.0), sqrt(scattering * transmission), vec3(warm));
     let air_glow = 0.1 * transmission;
     let sun_disc = clamp((angle - 0.99995668) * 50000.0, 0.0, 1.0);
+    var veil = 0.0;
     var color = (air_light + air_glow) * 0.04 + dark_blue
         + (760.0 * sun_disc) * min(light.sun.w * transmission, vec3(80.0));
     if direction.y > 0.0 && light.sun.w > 0.0 && light.overcast.w < 0.85 {
@@ -148,11 +161,18 @@ fn sky(direction: vec3<f32>) -> vec3<f32> {
             * max(smoothstep(-0.08, 0.3, sun.y), 0.03);
         color -= air_glow * 0.04 * cloud_alpha;
         color = mix(color, cloud_color, transmission * cloud_alpha);
+        veil = cloud_alpha;
     }
     let cover = light.overcast.w;
-    if night > 0.0 || cover > 0.0 {
+    let dusk = (1.0 - smoothstep(0.06, 0.30, sun.y)) * smoothstep(-0.24, -0.02, sun.y);
+    if night > 0.0 || cover > 0.0 || dusk > 0.0 {
+        // (round the sun its own glow stays, and where it went down the light lasts longest)
+        let share = dusk * (1.0 - 0.55 * smoothstep(0.55, 0.99, angle) * smoothstep(-0.03, 0.05, sun.y));
+        let last = 0.06 * smoothstep(-0.1, 0.95, angle);
+        let bright = mix(0.05, 1.0, smoothstep(-0.20 - last, 0.07 - last, sun.y));
+        let air = mix(to_display(color), twilight(elevation, angle, veil) * bright, vec3(share));
         // WebGL adds the glow and blends the overcast over the tone-mapped sky.
-        let display = clamp(to_display(color) + night_glow, vec3(0.0), vec3(1.0));
+        let display = clamp(air + night_glow, vec3(0.0), vec3(1.0));
         return from_display(mix(display, to_display(light.overcast.rgb), vec3(cover)));
     }
     return color;

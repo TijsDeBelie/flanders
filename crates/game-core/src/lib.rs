@@ -90,6 +90,7 @@ mod feudal;
 mod crown;
 pub use terrain::{harbour, Harbour, HOLY_ISLE, X_MIN};
 pub use terrain::harbour_land as harbour_ground;
+pub use terrain::holy_isle::{terraced as holy_ground, TERRACES as HOLY_TERRACES};
 mod holy_city;
 mod harbour_city;
 pub use harbour_city::{HALL as HARBOUR_HALL, STORES as HARBOUR_STORES};

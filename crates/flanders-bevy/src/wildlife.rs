@@ -1428,7 +1428,7 @@ fn live(
     scene: Res<WorldScene>,
     forest: Option<Res<crate::forest::Forest>>,
     orbit: Option<Single<&Orbit>>,
-    (crowd, close): (Res<Crowd>, Option<Res<crate::close_camera::CloseCamera>>),
+    (crowd, close, standing): (Res<Crowd>, Option<Res<crate::close_camera::CloseCamera>>, Res<crate::barriers::Standing>),
     clock: Res<Time<Real>>,
     mut looked: Local<Option<f32>>,
     (mut followed, mut built): (Local<Option<u64>>, Local<Vec<(i32, u64)>>),
@@ -1449,14 +1449,17 @@ fn live(
     if look || *followed != Some(session.revision()) {
         let near = session.places_near(centre + origin, RANGE);
         // (only when something was built or has fallen)
+        let there = (i32::MIN, u64::from(standing.changes));
         let sign: Vec<(i32, u64)> =
-            near.iter().map(|&(tag, place)| (tag, place.march_revision())).collect();
+            near.iter().map(|&(tag, place)| (tag, place.march_revision())).chain([there]).collect();
         if *built != sign {
             *built = sign;
             let mut barriers = Barriers::default();
             for (_, place) in near {
                 barriers.add_village(place, origin);
+                barriers.add_buildings(place, origin);
             }
+            standing.join_to(&mut barriers, centre, RANGE * 2.0);
             wildlife.barriers = barriers;
         }
     }

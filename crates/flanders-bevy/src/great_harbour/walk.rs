@@ -1,16 +1,12 @@
-//! The Great Harbour on foot: how high its pavements lie, and what stands in the way. The walls come from the harbour as it is
-//! drawn: a cut through everything at the height of somebody's knees and of their chest.
-
-use std::collections::HashSet;
+//! The Great Harbour on foot: how high its pavements lie, and what stands in the way.
 
 use bevy::prelude::*;
 use game_core::harbour_ground::{DOCK, NORTH_MOLE, SLIP, SOUTH_MOLE, TOP, WIDE};
 
 use super::{BROAD, FACE, PIER, QUAY, STEP, STEPS, WATER, bridge_top, points};
-use crate::{barriers::Barriers, masonry::Shape};
+use crate::barriers::{Barriers, Cuts};
 
-/// How thick a wall is taken at least, and how close to the edge of a pavement one can stand.
-const THIN: f32 = 0.05;
+/// How close to the edge of a pavement one can stand.
 const EDGE: f32 = 0.35;
 /// The bridge over the dock: between its parapets, and half its length.
 const SPAN: (f32, f32) = (5.05, 10.95);
@@ -51,15 +47,25 @@ pub(crate) struct HarbourWalk {
 }
 
 impl HarbourWalk {
-    pub(super) fn new(quay: Vec2, cuts: Vec<[Vec2; 2]>) -> Self {
-        let mut walls = Barriers::default();
-        for [a, b] in cuts {
-            walls.wall(a + quay, b + quay, THIN);
-        }
+    pub(super) fn new(quay: Vec2, cuts: &Cuts) -> Self {
+        let mut walls = cuts.walls(quay);
         for e in [SPAN.0 - 0.2, SPAN.1 + 0.2] {
             walls.wall(quay + Vec2::new(e, -HALF + 0.5), quay + Vec2::new(e, HALF - 0.5), 0.2);
         }
         Self { quay, walls }
+    }
+
+    /// The harbour with all that stands in it.
+    #[cfg(test)]
+    pub(crate) fn whole(quay: Vec2) -> Self {
+        let mut cuts = Cuts::default();
+        for part in super::PARTS {
+            let mut b = super::Build::new(true);
+            part.3(&mut b);
+            b.parts.iter().for_each(|shape| cuts.add(shape, ground));
+        }
+        cuts.fill();
+        Self::new(quay, &cuts)
     }
 
     /// Pavements without anything on them.
@@ -74,44 +80,19 @@ impl HarbourWalk {
     }
 }
 
-/// Where this shape is cut at two heights over the ground there, in the harbour's own axes.
-pub(super) fn cut(shape: &Shape, cuts: &mut HashSet<[IVec2; 2]>) {
-    const GRID: f32 = 20.0;
-    for face in shape.indices.chunks_exact(3) {
-        let corners = [face[0], face[1], face[2]].map(|k| Vec3::from(shape.positions[k as usize]));
-        let middle = (corners[0] + corners[1] + corners[2]) / 3.0;
-        let ground = pavement(middle.xz()).unwrap_or(if middle.x < FACE { PIER } else { TOP });
-        for height in [0.55, 1.2] {
-            let level = ground + height;
-            let mut ends = [0, 1, 2].into_iter().filter_map(|k| {
-                let (a, b) = (corners[k], corners[(k + 1) % 3]);
-                ((a.y < level) != (b.y < level)).then(|| a.lerp(b, (level - a.y) / (b.y - a.y)).xz())
-            });
-            if let (Some(a), Some(b)) = (ends.next(), ends.next()) {
-                let (a, b) = ((a * GRID).round().as_ivec2(), (b * GRID).round().as_ivec2());
-                cuts.insert(if (a.x, a.y) < (b.x, b.y) { [a, b] } else { [b, a] });
-            }
-        }
-    }
-}
-
-/// The cuts as lines.
-pub(super) fn lines(cuts: HashSet<[IVec2; 2]>) -> Vec<[Vec2; 2]> {
-    cuts.into_iter().map(|line| line.map(|at| at.as_vec2() / 20.0)).collect()
+/// How high one stands at a place in the harbour's own axes.
+pub(super) fn ground(at: Vec2) -> f32 {
+    pavement(at).unwrap_or(if at.x < FACE { PIER } else { TOP })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     fn harbour() -> HarbourWalk {
-        let mut cuts = HashSet::new();
-        for part in super::super::PARTS {
-            let mut b = super::super::Build::new(true);
-            part.3(&mut b);
-            b.parts.iter().for_each(|shape| cut(shape, &mut cuts));
-        }
-        HarbourWalk::new(Vec2::ZERO, lines(cuts))
+        HarbourWalk::whole(Vec2::ZERO)
     }
 
     /// Whether one can walk between these two places over the pavements of the quay and the bridge.

@@ -78,21 +78,28 @@ fn isle_uncached(seed: u64) -> Isle {
 
 fn from_middle(x: f32, y: f32) -> f32 { hypot(x - HOLY_ISLE.0, y - HOLY_ISLE.1) }
 
-/// The height of the rock and its sand at (x, y), as if there were no causeway.
-fn rock(seed: u64, x: f32, y: f32) -> f32 {
-    let d = from_middle(x, y);
-    let rough = fbm(seed + 311, x * 0.05, y * 0.05, 3) - 0.5;
+/// The height of the terraces and the stair, this far east and south of the middle of the rock.
+pub fn terraced(east: f32, south: f32) -> f32 {
+    let d = hypot(east, south);
     let mut h = TERRACES[0].1;
     for (k, &(from, to)) in SLOPES.iter().enumerate() {
         // (a wall holds up each terrace: native cathedral.rs)
         h = lerp(h, TERRACES[k + 1].1, smoothstep(from, to, d));
     }
-    if x > HOLY_ISLE.0 && d < STAIR.1 + 4.0 {
-        let even = lerp(TERRACES[0].1, TERRACES[1].1, ((x - HOLY_ISLE.0 - STAIR.0) / (STAIR.1 - STAIR.0)).clamp(0.0, 1.0));
-        h = lerp(even, h, smoothstep(STAIR.2, STAIR.2 + 2.5, (y - HOLY_ISLE.1).abs()));
+    if east > 0.0 && d < STAIR.1 + 4.0 {
+        let even = lerp(TERRACES[0].1, TERRACES[1].1, ((east - STAIR.0) / (STAIR.1 - STAIR.0)).clamp(0.0, 1.0));
+        h = lerp(even, h, smoothstep(STAIR.2, STAIR.2 + 2.5, south.abs()));
     }
+    h
+}
+
+/// The height of the rock and its sand at (x, y), as if there were no causeway.
+fn rock(seed: u64, x: f32, y: f32) -> f32 {
+    let d = from_middle(x, y);
+    let rough = fbm(seed + 311, x * 0.05, y * 0.05, 3) - 0.5;
+    let h = terraced(x - HOLY_ISLE.0, y - HOLY_ISLE.1);
     let wide = fbm(seed + 312, x * 0.011, y * 0.011, 3) - 0.5;
-    h = lerp(h, 0.75 + rough * 0.5, smoothstep(SHORE.0, SHORE.1, d + wide * 10.0));
+    let h = lerp(h, 0.75 + rough * 0.5, smoothstep(SHORE.0, SHORE.1, d + wide * 10.0));
     lerp(h, -9.0, smoothstep(FLATS.0, FLATS.1, d + wide * 90.0))
 }
 

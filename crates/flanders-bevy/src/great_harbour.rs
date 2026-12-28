@@ -1021,7 +1021,7 @@ struct Lights {
     last: f32,
 }
 
-type Forms = (Vec<[Vec<Option<Mesh>>; 2]>, Vec<[Vec2; 2]>);
+type Forms = (Vec<[Vec<Option<Mesh>>; 2]>, crate::barriers::Cuts);
 
 #[allow(clippy::too_many_arguments)]
 fn raise(
@@ -1048,16 +1048,17 @@ fn raise(
     }
     let task = job.get_or_insert_with(|| {
         bevy::tasks::AsyncComputeTaskPool::get().spawn(async {
-            let mut cuts = std::collections::HashSet::new();
+            let mut cuts = crate::barriers::Cuts::default();
             let forms = PARTS.iter().map(|part| [true, false].map(|fine| {
                 let mut b = Build::new(fine);
                 part.3(&mut b);
                 if fine {
-                    b.parts.iter().for_each(|shape| walk::cut(shape, &mut cuts));
+                    b.parts.iter().for_each(|shape| cuts.add(shape, walk::ground));
                 }
                 b.parts.into_iter().map(|part| (!part.indices.is_empty()).then(|| part.mesh())).collect()
             })).collect();
-            (forms, walk::lines(cuts))
+            cuts.fill();
+            (forms, cuts)
         })
     });
     let Some((shapes, cuts)) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else { return };
@@ -1065,7 +1066,7 @@ fn raise(
     let origin = scene.ground().origin();
     let harbour = game_core::harbour(session.world().map_seed());
     let quay = Vec3::new(harbour.quay.0 - origin.x, 0.0, harbour.quay.1 - origin.y);
-    commands.insert_resource(walk::HarbourWalk::new(quay.xz(), cuts));
+    commands.insert_resource(walk::HarbourWalk::new(quay.xz(), &cuts));
     let solid = masonry::materials(&sets, &gltf_materials, &mut materials, origin, &motion);
     let picture = images.add(panes());
     let glass = plain.add(StandardMaterial {

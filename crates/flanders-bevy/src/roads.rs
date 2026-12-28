@@ -270,9 +270,21 @@ struct Arm<'a> {
     lengths: Vec<f32>,
     birth: f32,
     tier: f32,
+    /// Whether nothing follows at its beginning and at its end: there it runs out in a point.
+    loose: [bool; 2],
 }
 
+/// Over how much of its length a road that leads nowhere runs out, and by how much of its breadth.
+const TAPER: (f32, f32) = (2.0, 0.4);
+
 impl Arm<'_> {
+    /// How much narrower the road is here than elsewhere.
+    fn narrows(&self, distance: f32) -> f32 {
+        let ends = [distance, self.length() - distance];
+        let near = |(loose, away): (bool, f32)| if loose { 1.0 - smooth(0.0, TAPER.0, away) } else { 0.0 };
+        self.loose.into_iter().zip(ends).map(near).fold(0.0, f32::max) * TAPER.1
+    }
+
     fn length(&self) -> f32 {
         *self.lengths.last().unwrap()
     }
@@ -297,12 +309,14 @@ struct Beside {
     stones: f32,
     /// From the middle of the road to the place.
     out: Vec2,
+    /// By how much the road is narrower here.
+    narrows: f32,
 }
 
 impl Beside {
     /// 1 in the middle of the road, 0 at its edge, and less beside it.
     fn cover(&self) -> f32 {
-        1.0 - self.away / EDGE
+        1.0 - self.away / EDGE - self.narrows
     }
 
     fn part(&self, arms: &[Arm]) -> f32 {
@@ -413,7 +427,10 @@ fn build_meshes(flat: &[f32], ground: &Ground, parts: f32) -> Vec<Mesh> {
             for pair in points.windows(2) {
                 lengths.push(lengths.last().unwrap() + pair[0].distance(pair[1]));
             }
-            (*lengths.last().unwrap() >= 0.3).then_some(Arm { points, lengths, birth: line.birth, tier })
+            let alone = |at: Vec2| nodes[&key(at)].ends.len() < 2;
+            // (a path begins at a door)
+            let loose = [line.kind == 1 && alone(points[0]), line.kind < 2 && alone(points[points.len() - 1])];
+            (*lengths.last().unwrap() >= 0.3).then_some(Arm { points, lengths, birth: line.birth, tier, loose })
         })
         .collect();
     let seen: Vec<bool> = (0..arms.len()).map(|i| !hidden(&arms, i)).collect();
@@ -468,6 +485,7 @@ fn build_meshes(flat: &[f32], ground: &Ground, parts: f32) -> Vec<Mesh> {
                     distance: start + long * t,
                     stones: start + long * if past { free } else { t },
                     out: out / away.max(1e-6),
+                    narrows: arms[arm].narrows(start + long * t),
                 });
             }
             *paved = pave(&arms, &mut near);
@@ -794,7 +812,7 @@ mod tests {
     fn paving(roads: &[&[Vec2]], at: Vec2) -> Option<Paved> {
         let arms: Vec<Arm> = roads
             .iter()
-            .map(|points| Arm { points, lengths: vec![0.0, points[0].distance(points[1])], birth: 0.0, tier: 1.0 })
+            .map(|points| Arm { points, lengths: vec![0.0, points[0].distance(points[1])], birth: 0.0, tier: 1.0, loose: [false; 2] })
             .collect();
         let mut near: Vec<Beside> = roads
             .iter()
@@ -804,7 +822,7 @@ mod tests {
                 let t = ((at - points[0]).dot(along) / along.length_squared()).clamp(0.0, 1.0);
                 let out = at - (points[0] + along * t);
                 let distance = t * along.length();
-                Beside { arm, away: out.length(), aside: out.length(), stones: distance, distance, out: out.normalize_or_zero() }
+                Beside { arm, away: out.length(), aside: out.length(), stones: distance, distance, out: out.normalize_or_zero(), narrows: 0.0 }
             })
             .filter(|road| road.away <= REACH)
             .collect();
@@ -835,7 +853,7 @@ mod tests {
 
     #[test]
     fn a_stub_under_a_better_road_is_not_drawn() {
-        let arm = |points: &'static [Vec2], tier| Arm { points, lengths: vec![0.0, points[0].distance(points[1])], birth: 0.0, tier };
+        let arm = |points: &'static [Vec2], tier| Arm { points, lengths: vec![0.0, points[0].distance(points[1])], birth: 0.0, tier, loose: [false; 2] };
         const MAIN: &[Vec2] = &[Vec2::new(1.6, 23.0), Vec2::new(1.6, 35.0)];
         const STUB: &[Vec2] = &[Vec2::new(0.0, 31.0), Vec2::new(1.6, 34.5)];
         const PATH: &[Vec2] = &[Vec2::new(-4.0, 31.0), Vec2::new(1.6, 34.5)];

@@ -987,6 +987,7 @@ Digs the ground away. Dig deep enough and it fills with water.	Graaft de grond w
 Diplomacy	Diplomatie
 Dirt Track	Aarden weg
 Dirt dug from clay banks. Fired into bricks.	Aarde uit kleibanken. Wordt tot bakstenen gebakken.
+Dirt roads are cart tracks now, with worn ruts, grass in between and a few stones. A road that leads nowhere ends in a point.	Zandwegen zijn nu karrensporen, met uitgesleten geulen, gras ertussen en hier en daar een steen. Een weg die nergens heen gaat, loopt uit in een punt.
 Display	Beeld
 Display, sound and camera choices on this screen.	De keuzes voor beeld, geluid en camera op dit scherm.
 Display, sound, controls, your data (F10)	Beeld, geluid, bediening, je gegevens (F10)
@@ -1979,6 +1980,7 @@ Nobody builds on somebody else's land any more. Where two villages meet, the bor
 Nobody by that name or workplace among {} villagers.	Niemand met die naam of werkplaats onder {0} dorpelingen.
 Nobody else is in the room yet.	Er is nog niemand anders in de kamer.
 Nobody else lives here yet. The villages of the other players in your room come here: invite them under Play together.	Hier woont nog niemand anders. De dorpen van de andere spelers in je kamer komen hier: nodig hen uit bij Samen spelen.
+Nobody gets stuck on foot in a closed yard or inside a house any more.	Niemand raakt te voet nog vast op een afgesloten erf of in een huis.
 Nobody here is awake enough to know what that is.	Niemand is hier wakker genoeg om te weten wat dat is.
 Nobody is ill.	Niemand is ziek.
 Nobody is left	Er is niemand meer over
@@ -1987,6 +1989,7 @@ Nobody rebuilt it after the fire. A watchtower sees raiders coming, archers in t
 Nobody works here until you say so	Hier werkt niemand tot jij het zegt
 Nobody works in any building of this kind	Niemand werkt in een gebouw van deze soort
 Not today	Vandaag niet
+On foot you can go everywhere a person could: into yards, up steps and up the stair of the cathedral. Walls, fences, rocks, camps and roadside churches stop you, and no longer let you through.	Te voet kun je overal komen waar een mens kan komen: op erven, over treden en op de trap van de kathedraal. Muren, hekken, rotsen, kampen en kerkjes langs de weg houden je tegen en laten je niet meer door.
 On foot, on horseback and aboard you see your own body when you look down, and your own shadow.	Te voet, te paard en aan boord zie je je eigen lichaam als je naar beneden kijkt, en je eigen schaduw.
 On the {}   ·   {} move   ·   {} go ashore   ·   {} exit	Op de {0}   ·   {1} bewegen   ·   {2} aan land gaan   ·   {3} stoppen
 nobody's	van niemand
@@ -2657,6 +2660,7 @@ Soldiers eat grain.	Soldaten eten graan.
 Soldiers eating	Soldaten die eten
 Soldiers fight 15% harder for 3 days. {}	Soldaten vechten 3 dagen lang 15% harder. {0}
 Soldiers leave the barracks and take the field.	Soldaten verlaten de kazerne en trekken te velde.
+Soldiers on parade no longer stand in rocks or houses.	Soldaten op het exercitieveld staan niet meer in rotsen of huizen.
 Soldiers' pay	Soldij
 Some are talking of leaving.	Er zijn er die over vertrekken praten.
 Somebody	Iemand
@@ -2980,6 +2984,7 @@ The downloaded update does not match its signed manifest: removed.	De opgehaalde
 The embassy has all its caravans out: upgrade it to send more at once.	Alle karavanen van de ambassade zijn onderweg: verbeter ze om er meer tegelijk te sturen.
 The embassy has all its parties out: wait for one to arrive, or upgrade the embassy.	Alle gezelschappen van de ambassade zijn onderweg: wacht tot er een aankomt, of verbeter de ambassade.
 The enemy	De vijand
+The evening sky is rose, gold and deep blue. Before, it could turn green.	De avondlucht is roze, goud en diepblauw. Eerst kon ze groen worden.
 The feast of the Golden Spurs! The guilds are in no mood to be told anything.	Het feest van de Gulden Sporen! De gilden laten zich vandaag niets vertellen.
 The feudal chapters (all five at once or one by one as the days pass) are set in the Realm pane of the ledger.	De hoofdstukken over het leenstelsel (alle vijf tegelijk, of een voor een met de dagen) stel je in op de pagina Rijk van het register.
 The field	De akker
