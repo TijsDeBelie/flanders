@@ -128,7 +128,7 @@ impl Build {
     }
 
     /// A gable that goes up in steps, as on every merchant's house in Flanders. `at`: on the wall under it.
-    fn stepped(&mut self, of: Of, at: Transform, half: f32, (eaves, ridge): (f32, f32), steps: usize, tint: [f32; 3]) {
+    pub(crate) fn stepped(&mut self, of: Of, at: Transform, half: f32, (eaves, ridge): (f32, f32), steps: usize, tint: [f32; 3]) {
         let high = (ridge - eaves + 1.1) / steps as f32;
         let part = half / steps as f32;
         for k in 0..steps {

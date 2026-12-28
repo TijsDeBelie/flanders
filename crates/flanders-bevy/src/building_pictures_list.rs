@@ -53,5 +53,7 @@ const SHEETS: &[(u8, &[u8])] = &[
     (50, include_bytes!("../assets/portraits/50.jpg")),
     (51, include_bytes!("../assets/portraits/51.jpg")),
     (53, include_bytes!("../assets/portraits/53.jpg")),
+    (54, include_bytes!("../assets/portraits/54.jpg")),
+    (55, include_bytes!("../assets/portraits/55.jpg")),
 ];
 const SMALL: &[u8] = include_bytes!("../assets/portraits/small.jpg");

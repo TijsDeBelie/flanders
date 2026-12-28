@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use bevy::{prelude::*, ui::FocusPolicy};
 
 use super::{
-    Action, BUILDING_ICONS, CATEGORIES, ConstructionMenu, PAPER_EDGE, PAPER_INK, WorkerOrder,
+    Action, CATEGORIES, ConstructionMenu, PAPER_EDGE, PAPER_INK, WorkerOrder,
     icon_node, ledger, wild_page,
 };
 use crate::{session::Session, terms::said, ui_fonts::UiFonts, village_report};
@@ -23,7 +23,7 @@ const GOOD: Color = Color::srgb_u8(63, 122, 46);
 const FADED: Color = Color::srgba_u8(56, 40, 26, 110);
 
 /// The browser's `STATUS` (data.ts): what a workplace is doing.
-const STATUS: [&str; 9] = [
+const STATUS: [&str; 10] = [
     "Working",
     "Waiting for materials",
     "Resource exhausted",
@@ -33,6 +33,7 @@ const STATUS: [&str; 9] = [
     "Lowered for an army",
     "Deposit dormant",
     "Waiting for stock above reserve",
+    "Its guild is not at work",
 ];
 
 impl ConstructionMenu {
@@ -291,6 +292,8 @@ fn problems(world: &game_core::World, index: u32, definitions: &[super::Definiti
                 7 => "No usable deposit nearby. Check the deposit or build beside another vein.".into(),
                 8 => "The deposit is dormant. Production resumes when it has regrown.".into(),
                 9 => "No road to the castle: it works at half pace. Lay a road from this building's node to the castle (or to a road that reaches it).".into(),
+                10 => "Its guild does not work today: a strike, or a day of rest. See the page of the town (Realm tab).".into(),
+                11 => "The cloth is kept for the ships. The page of the town (Realm tab) lets the hall sell it.".into(),
                 _ => String::new(),
             };
             let makes = |definition: &&super::Definition| {
@@ -1147,6 +1150,10 @@ pub(super) fn update_details(
             button_row(body, |row| act(row, "Prisoners and thieves", Some(Action::ThievesPage), true));
             stat_row(body, &[(format!("{held} / {cells}"), "Places taken"), (format!("{caught}%"), "Thief is caught")]);
             muted(body, "Guards catch more thieves, and crime falls. A larger prison holds more of them.");
+        }
+        if facts.kind == game_core::CLOTH_HALL {
+            button_row(body, |row| act(row, "Guilds and freedoms", Some(Action::TownPage), true));
+            muted(body, "Every stage of the belfry gives something: the tower warns of raiders, the bell calls the guilds to arms, and the golden dragon makes people proud.");
         }
         if let Some([out, most, caravans, room]) = facts.parties {
             embassy(body, &fonts, facts, [out, most, caravans, room]);
@@ -2093,7 +2100,7 @@ pub(super) fn price_row(
                     BorderColor::all(if missing.is_some() { BAD } else { PAPER_EDGE }),
                 ))
                 .with_children(|item| {
-                    item.spawn(icon_node(icons, BUILDING_ICONS + resource, 17.0));
+                    item.spawn(icon_node(icons, super::good_icon(resource), 17.0));
                     item.spawn((
                         Text::new(format!(
                             "{count} {}",
@@ -2296,7 +2303,7 @@ pub(super) fn cost_row(parent: &mut ChildSpawnerCommands, icons: &Handle<Image>,
                     ..default()
                 })
                 .with_children(|item| {
-                    item.spawn(icon_node(icons, BUILDING_ICONS + resource, 16.0));
+                    item.spawn(icon_node(icons, super::good_icon(resource), 16.0));
                     item.spawn((
                         Text::new(format!(
                             "{count} {}",

@@ -1045,7 +1045,7 @@ fn bells(
     let previous = last.replace(phase);
     if let Some(previous) = previous
         && [0.25f32, 0.5, 0.75].into_iter().any(|hour| crossed(previous, phase, hour))
-        && let Some(at) = nearest_chapel(&world, camera.centre())
+        && let Some(at) = nearest_bell(&world, camera.centre())
     {
         for stroke in 0..3 {
             strokes.push((stroke as f32 * 1.9, at));
@@ -1126,14 +1126,16 @@ fn crossed(previous: f32, now: f32, hour: f32) -> bool {
 }
 
 /// The nearest finished chapel to `centre`, in scene coordinates, raised to the height of its belfry.
-fn nearest_chapel(world: &game_core::World, centre: Vec3) -> Option<Vec3> {
+/// Where the bell rings that is nearest to the camera.
+fn nearest_bell(world: &game_core::World, centre: Vec3) -> Option<Vec3> {
     let origin = Vec2::new(world.origin_x() as f32, world.origin_y() as f32);
     world
         .buildings_flat()
         .chunks_exact(10)
         // kind 17 is the chapel; a finished building has no work left (b[6] is its construction state)
-        .filter(|b| b[0] as u8 == 17 && b[6] == 0.0)
-        .map(|b| Vec3::new(b[2] - origin.x, b[5] + 9.0, b[3] - origin.y))
+        // (and the belfry has a bell of its own from its third stage on)
+        .filter(|b| b[0] as u8 == 17 && b[6] == 0.0 || b[0] as u8 == game_core::CLOTH_HALL && b[1] >= 2.0)
+        .map(|b| Vec3::new(b[2] - origin.x, b[5] + if b[0] as u8 == 17 { 9.0 } else { 24.0 }, b[3] - origin.y))
         .min_by(|a, b| a.distance_squared(centre).total_cmp(&b.distance_squared(centre)))
 }
 

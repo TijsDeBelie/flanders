@@ -243,7 +243,7 @@ impl RoyalSiege {
             return;
         }
         let survivors: Vec<u32> = report[6..12].iter().map(|&n| n.max(0) as u32).collect();
-        player.return_army_from(SIEGE_TAG, &survivors, &[0; 17]);
+        player.return_army_from(SIEGE_TAG, &survivors, &[]);
         let back: u32 = survivors.iter().sum();
         say(
             format!(

@@ -117,8 +117,9 @@ impl Barriers {
                 }
                 continue;
             }
-            if kind == game_core::PRISON {
-                for (at, half) in crate::prison::solid(tier) {
+            if matches!(kind, game_core::PRISON | game_core::WEAVER | game_core::CLOTH_HALL) {
+                let solid = if kind == game_core::PRISON { crate::prison::solid(tier) } else { crate::cloth_hall::solid(kind, tier) };
+                for (at, half) in solid {
                     self.add(Barrier::Block(middle + Vec2::from_angle(-turn).rotate(at), turn, half));
                 }
                 continue;

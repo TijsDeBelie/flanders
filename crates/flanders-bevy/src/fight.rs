@@ -20,7 +20,7 @@ use crate::{
     figure::{Crowd, Draw, FillCrowd, Geo, Look, Pose, mix},
     joinery::{FRAME, Joinery, SAWN},
     scene::{ModelLibrary, ScenePalette, WorldScene},
-    session::{Session, SideColours, soldier_look},
+    session::{Session, SideColours, guildsman_look, soldier_look},
     simclock::SimClock,
     terrain::Ground,
 };
@@ -250,6 +250,8 @@ impl Spot {
 struct Man {
     side: u8,
     kind: u8,
+    /// One of a guild, whom the bell of the belfry called.
+    guild: bool,
     /// His kind (from 1) and name, whether he is enraged and whether his horn sounds.
     boss: Option<(u8, i32, bool, bool)>,
     /// How many he stands for.
@@ -286,6 +288,7 @@ impl Man {
         Self {
             side: u[0] as u8,
             kind: u[1] as u8,
+            guild: u[0] == 0.0 && game_core::cloth::guildsman(u[1] as u8, u[5]),
             boss: None,
             men: 1,
             health: u[4],
@@ -325,6 +328,7 @@ impl Man {
     fn look(&self, colours: SideColours, now: f32, gore: bool) -> Look {
         let mut look = match self.boss {
             Some((kind, _, enraged, _)) => boss_look(kind, enraged, now),
+            None if self.guild => guildsman_look(self.seed, colours),
             None => soldier_look(self.side, self.kind, self.seed, colours),
         };
         if self.hurt > 0.0 {

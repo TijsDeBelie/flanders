@@ -83,6 +83,10 @@ struct Facts {
     caught: u32,
     hanged: u32,
     dens: u32,
+    /// The golden dragon stands on the belfry; it came from another town; the village is a free city.
+    dragon: bool,
+    taken: bool,
+    free: bool,
 }
 
 impl Facts {
@@ -138,6 +142,9 @@ impl Facts {
             caught: world.crime().caught,
             hanged: world.crime().hanged,
             dens: world.crime().raids,
+            dragon: world.belfry() == Some(3),
+            taken: world.town().stolen,
+            free: world.town().free,
             kinds,
         }
     }
@@ -169,7 +176,7 @@ const fn feat(
     Feat { id, title, text, icon, need, have }
 }
 
-const FEATS: [Feat; 46] = [
+const FEATS: [Feat; 50] = [
     feat("first-house", "Hearth and home", "Build a house for your people.", 0, 1, |f| f.n(0)),
     feat("people-20", "Twenty souls", "Have 20 villagers.", 16, 20, |f| f.people),
     feat("people-50", "A market town", "Have 50 villagers.", 28, 50, |f| f.people),
@@ -219,6 +226,10 @@ const FEATS: [Feat; 46] = [
     feat("thief-10", "Behind bars", "Catch ten thieves.", 95, 10, |f| f.caught),
     feat("den", "Into the lion's den", "Raid the den of the thieves.", 21, 1, |f| f.dens),
     feat("hanged-5", "The hanging judge", "Have five people hanged.", 40, 5, |f| f.hanged),
+    feat("cloth-hall", "Cut from good cloth", "Build a cloth hall.", 94, 1, |f| f.n(55)),
+    feat("dragon", "Here be a dragon", "Set the golden dragon on your belfry.", 94, 1, |f| u32::from(f.dragon)),
+    feat("dragon-taken", "Dragon hunter", "Bring home the golden dragon of another town.", 94, 1, |f| u32::from(f.taken)),
+    feat("free-city", "Town air", "Make your village a free city.", 94, 1, |f| u32::from(f.free)),
     feat("crown", "The crown is yours", "Take the royal city and wear the crown.", 14, 1, |f| u32::from(f.king)),
     feat("secret-1", "Curious", "Find something that no guide tells you about.", 36, 1, |f| f.secrets),
     feat("secret-4", "Nosy", "Find four of the village's secrets.", 29, 4, |f| f.secrets),

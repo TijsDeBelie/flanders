@@ -155,6 +155,7 @@ fn pools_of(rows: &[f32], origin: Vec2, lanterns: impl Iterator<Item = Vec3>, fi
             TOWN_HALL | KEEP => (6.5 + tier, 0.8, true),
             GATE => (5.0, 0.8, true),
             8 | 12 | 13 | MARKET | 43 if occupied => (5.0, 0.7, false),
+            game_core::CLOTH_HALL if occupied => (9.0, 0.7, false),
             WALL | 1 | 21 | 23 | 24 | 30..=34 | 37 | 38 | 44 | 52 => continue,
             _ if occupied => (3.2, 0.45, false),
             _ => continue,
@@ -179,33 +180,43 @@ fn pools_of(rows: &[f32], origin: Vec2, lanterns: impl Iterator<Item = Vec3>, fi
     pools
 }
 
+/// How bright a pool is, so far out from its middle.
+fn fading(out: f32) -> f32 {
+    const FADES: [(f32, f32); 4] = [(0.0, 1.0), (0.36, 0.72), (0.7, 0.24), (1.0, 0.0)];
+    let to = FADES.iter().position(|(at, _)| *at >= out).unwrap_or(3).max(1);
+    let ((from, high), (to, low)) = (FADES[to - 1], FADES[to]);
+    high + (low - high) * (out - from) / (to - from)
+}
+
 /// One flat mesh with every pool: full in the middle, nothing at the rim.
 fn pool_mesh(pools: &[Pool], height: &dyn Fn(Vec2) -> Option<f32>) -> Mesh {
-    const STEPS: u32 = 12;
-    const RINGS: [(f32, f32); 3] = [(0.36, 0.72), (0.7, 0.24), (1.0, 0.0)];
     let (mut positions, mut colours, mut indices) = (Vec::new(), Vec::new(), Vec::new());
     for pool in pools {
         let Some(level) = height(pool.at) else { continue };
+        // (a wide one follows the ground in more steps, or the grass comes through it)
+        let wide = pool.size.max_element();
+        let (rings, steps, above) = if wide > 5.5 { (wide.ceil() as u32, 36, 0.16) } else { (3, 12, 0.09) };
         let start = positions.len() as u32;
         let across = pool.toward.perp();
         let mut point = |at: Vec2, share: f32| {
-            let y = height(at).unwrap_or(level) + 0.09;
+            let y = height(at).unwrap_or(level) + above;
             positions.push([at.x, y, at.y]);
             colours.push([1.0, 1.0, 1.0, pool.strength * share]);
         };
         point(pool.at, 1.0);
-        for (out, share) in RINGS {
-            for step in 0..STEPS {
-                let turn = Vec2::from_angle(step as f32 / STEPS as f32 * std::f32::consts::TAU);
+        for ring in 1..=rings {
+            let out = if rings == 3 { [0.36, 0.7, 1.0][ring as usize - 1] } else { ring as f32 / rings as f32 };
+            for step in 0..steps {
+                let turn = Vec2::from_angle(step as f32 / steps as f32 * std::f32::consts::TAU);
                 let to = across * turn.x * pool.size.x + pool.toward * turn.y * pool.size.y;
-                point(pool.at + to * out, share);
+                point(pool.at + to * out, fading(out));
             }
         }
-        for step in 0..STEPS {
-            let next = (step + 1) % STEPS;
+        for step in 0..steps {
+            let next = (step + 1) % steps;
             indices.extend([start, start + 1 + next, start + 1 + step]);
-            for ring in 0..RINGS.len() as u32 - 1 {
-                let (a, b) = (start + 1 + ring * STEPS, start + 1 + (ring + 1) * STEPS);
+            for ring in 0..rings - 1 {
+                let (a, b) = (start + 1 + ring * steps, start + 1 + (ring + 1) * steps);
                 indices.extend([a + step, a + next, b + step, b + step, a + next, b + next]);
             }
         }

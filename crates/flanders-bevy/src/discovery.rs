@@ -99,7 +99,7 @@ const fn step(
 }
 
 /// In the order in which they are shown.
-pub(crate) const STEPS: [Step; 52] = [
+pub(crate) const STEPS: [Step; 54] = [
     // homes and people
     step(HOUSE, 0, 0, &[], &[], 1),
     step(30, 0, 1, &[Built(HOUSE, 1), Built(WOODCUTTER, 1)], &[Need::Sorrow], 2), // garden
@@ -158,6 +158,8 @@ pub(crate) const STEPS: [Step; 52] = [
     step(47, 5, 4, &[Built(MARKET, 1), Built(BARRACKS, 1), People(24)], &[], 9), // stable
     step(35, 5, 4, &[Built(MARKET, 1), Hall(1)], &[], 9), // port
     step(49, 5, 4, &[Built(MARKET, 1), Hall(1)], &[], 10), // embassy
+    step(game_core::WEAVER, 5, 3, &[Built(MARKET, 1), Built(PASTURE, 1)], &[], 8),
+    step(game_core::CLOTH_HALL, 5, 4, &[Built(game_core::WEAVER, 1)], &[], 9),
 ];
 
 pub(crate) fn step_of(kind: u8) -> Option<&'static Step> {
@@ -524,7 +526,7 @@ impl Discovery {
 }
 
 /// What a village is founded with (`World::new`): more of a good than this was found or made.
-const FOUNDING: [i32; 17] = [160, 20, 70, 0, 0, 0, 0, 0, 30, 0, 360, 6, 0, 0, 0, 0, 0];
+const FOUNDING: [i32; game_core::GOODS] = [160, 20, 70, 0, 0, 0, 0, 0, 30, 0, 360, 6, 0, 0, 0, 0, 0, 0, 0];
 
 /// What was discovered is kept beside the save, with this suffix.
 pub(crate) fn path_beside(save: &Path) -> PathBuf {

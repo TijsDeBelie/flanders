@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use super::{
-    Action, BUILDING_ICONS, ConstructionMenu, PAPER_INK, RESOURCES, icon_node, ledger,
+    Action, ConstructionMenu, PAPER_INK, RESOURCES, icon_node, ledger,
     page::{Look, card, chips, small},
     selected::muted,
 };
@@ -123,7 +123,7 @@ fn rows(body: &mut ChildSpawnerCommands, icons: &Handle<Image>, facts: &Facts) {
             ..default()
         })
         .with_children(|row| {
-            row.spawn(icon_node(icons, BUILDING_ICONS + deal.good.max(0) as usize, 18.0));
+            row.spawn(icon_node(icons, super::good_icon(deal.good.max(0) as usize), 18.0));
             row.spawn((
                 Text::new(format!(
                     "{name}: {} at {}.{:02} ({} more today)",

@@ -38,6 +38,8 @@ mod crown_market;
 mod church_page;
 #[path = "den_page.rs"]
 mod den_page;
+#[path = "town_page.rs"]
+mod town_page;
 #[path = "harbour_page.rs"]
 mod harbour_page;
 #[path = "crown_page.rs"]
@@ -94,7 +96,7 @@ fn point_at_upgrade(buttons: Query<(&Action, &Interaction)>, mut pointed: ResMut
     }
 }
 
-pub(crate) const RESOURCES: [&str; 17] = [
+pub(crate) const RESOURCES: [&str; game_core::GOODS] = [
     "Wood",
     "Planks",
     "Stone",
@@ -112,6 +114,8 @@ pub(crate) const RESOURCES: [&str; 17] = [
     "Bread",
     "Meat",
     "Smoked meat",
+    "Wool",
+    "Cloth",
 ];
 const CATEGORIES: [&str; 8] = [
     "Housing",
@@ -622,6 +626,8 @@ impl StartPanel {
             "harbour-page",
             "den",
             "thieves",
+            "town",
+            "free-city",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -750,6 +756,16 @@ fn open_start_panel(
     if panel == 76 {
         session.show_crime();
         menu.guide.choose(realm_guide::THIEVES_CHAPTER);
+        menu.show(Pane::Realm, &mut session);
+        return;
+    }
+    if panel == 78 {
+        ending.announce(crate::ending::End::Free);
+        return;
+    }
+    if panel == 77 {
+        session.show_town();
+        menu.guide.choose(realm_guide::TOWN_CHAPTER);
         menu.show(Pane::Realm, &mut session);
         return;
     }
@@ -1318,6 +1334,9 @@ enum Action {
     /// An order to do with thieves, and their page.
     Thieves(crate::session::crime::ThiefOrder),
     ThievesPage,
+    /// An order to do with the cloth town, and its page.
+    Town(crate::session::town::TownOrder),
+    TownPage,
     FiefOrder(u8, u32),
     /// A cart to the king: `amount` of `good`, for `want` (gold, a good or the licence).
     CrownCart {
@@ -1551,6 +1570,21 @@ fn tip_of(action: &Action) -> Option<&'static str> {
         Action::Harbour(crate::session::voyages::HarbourOrder::Repair(_)) => "A ship with a weak hull may sink in a storm",
         Action::Harbour(crate::session::voyages::HarbourOrder::Sell(_)) => "She is gone for good",
         Action::ThievesPage => "Crime, who sits in your prison, and the guild of thieves",
+        Action::TownPage => "The guilds, their freedoms, and the way to a free city",
+        Action::Town(order) => {
+            use crate::session::town::TownOrder;
+            match order {
+                TownOrder::Grant(_) => "Every guild likes you better for it",
+                TownOrder::Revoke(_) => "Every guild loses 25 goodwill, and people are unhappy for days",
+                TownOrder::Give => "The guild's goodwill rises",
+                TownOrder::Refuse => "Costs 10 goodwill, but less than letting the days pass",
+                TownOrder::Pay(_) => "They go back to work at once",
+                TownOrder::Break(_) => "They go back to work at once, but every guild and the people hold it against you",
+                TownOrder::Keep(_) => "Ports over the sea pay more for cloth than your own hall",
+                TownOrder::Letter => "The Crown asks nothing of you any more, and it stays your friend",
+                TownOrder::Declare => "Beat the army that comes and you are free. Lose, and one freedom is torn up",
+            }
+        }
         Action::Thieves(order) => {
             use crate::session::crime::ThiefOrder;
             use game_core::crime::{V_FINE, V_FREE, V_PILLORY, V_WORK};
@@ -1696,11 +1730,22 @@ fn flag_button(
 }
 
 const BUILDING_ICONS: usize = 52;
-const HUD_ICONS: usize = BUILDING_ICONS + RESOURCES.len();
+/// The first goods have their pictures in a row; those of the pasture and the loom came later (see [`good_icon`]).
+const HUD_ICONS: usize = BUILDING_ICONS + 17;
 
-/// The place of a building's picture in the sheet. (The prison came after the goods had theirs: it has the last one.)
+/// The place of a good's picture in the sheet.
+pub(crate) fn good_icon(good: usize) -> usize {
+    if good < 17 { BUILDING_ICONS + good } else { 91 + good - 17 }
+}
+
+/// The place of a building's picture in the sheet. (Those that came after the goods had theirs have the last ones.)
 pub(crate) fn building_icon(kind: u8) -> usize {
-    if kind == game_core::PRISON { 95 } else { usize::from(kind) }
+    match kind {
+        game_core::PRISON => 95,
+        game_core::WEAVER => 93,
+        game_core::CLOTH_HALL => 94,
+        _ => usize::from(kind),
+    }
 }
 
 pub(crate) fn icon_node(icons: &Handle<Image>, index: usize, size: f32) -> (ImageNode, Node) {
@@ -1943,7 +1988,7 @@ fn amount(parent: &mut ChildSpawnerCommands, icons: &Handle<Image>, resource: us
             ..default()
         })
         .with_children(|pair| {
-            pair.spawn(icon_node(icons, BUILDING_ICONS + resource, 15.0));
+            pair.spawn(icon_node(icons, good_icon(resource), 15.0));
             pair.spawn((
                 Text::new(count.to_string()),
                 TextFont::from_font_size(13.5),
@@ -2845,6 +2890,11 @@ fn input(
             Some(Action::Harbour(order)) => menu.guide.harbour(session, *order),
             Some(Action::Chart(pick)) => menu.guide.chart(session, *pick),
             Some(Action::Thieves(order)) => menu.guide.thieves(session, *order),
+            Some(Action::Town(order)) => menu.guide.town(session, *order),
+            Some(Action::TownPage) => {
+                menu.guide.choose(realm_guide::TOWN_CHAPTER);
+                menu.show(Pane::Realm, session);
+            }
             Some(Action::ThievesPage) => {
                 menu.guide.choose(realm_guide::THIEVES_CHAPTER);
                 menu.show(Pane::Realm, session);

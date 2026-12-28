@@ -21,8 +21,8 @@ use crate::{
 /// The place after the resources stands for all the foods together.
 pub(super) const FOOD: usize = RESOURCES.len();
 /// The stores along the bar, the foods in one: what keeps people alive, what buildings are made
-/// of, metal and tools, and gold.
-pub(super) const STORES: [&[usize]; 4] = [&[FOOD, 0, 9], &[1, 2, 3, 4], &[5, 6, 11], &[7, 8]];
+/// of, metal and tools, wool and cloth, and gold.
+pub(super) const STORES: [&[usize]; 5] = [&[FOOD, 0, 9], &[1, 2, 3, 4], &[5, 6, 11], &[17, 18], &[7, 8]];
 const BREAD: usize = 14;
 const MAX_RINGS: usize = 96;
 /// The people who are ill are counted from this building on, or when somebody is.
@@ -51,6 +51,8 @@ const HINTS: [&str; RESOURCES.len()] = [
     "Baked from grain in a bakery. Fills twice as much as raw grain.",
     "Raised in pastures or brought in by hunters. Feeds the village, or smoke it for more.",
     "Meat smoked in a smokehouse set to meat. Cooked food fills half as much again as raw.",
+    "Shorn from the sheep in your pastures. Weavers make cloth of it.",
+    "Woven from wool. A cloth hall sells it, and ships get more for it.",
 ];
 
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
@@ -132,7 +134,7 @@ pub(super) fn name_of(store: usize) -> &'static str {
 }
 
 pub(super) fn icon_of(store: usize) -> usize {
-    BUILDING_ICONS + if store == FOOD { BREAD } else { store }
+    super::good_icon(if store == FOOD { BREAD } else { store })
 }
 
 /// The resources a store stands for, each with how filling it is: quarter meals, or one of itself.
@@ -689,12 +691,14 @@ pub(super) fn pill(
         StockStrip::Sick => Some("Sick"),
         _ => Some(label),
     };
+    // (the goods stand closer together: all of them fit in one row)
+    let (least, side, gap, size) = if matches!(strip, StockStrip::Resource(_)) { (40.0, 1.0, 2.0, 16.5) } else { (48.0, 2.0, 3.0, 18.0) };
     let mut pill = row.spawn((
         Node {
-            min_width: Val::Px(48.0),
+            min_width: Val::Px(least),
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
-            padding: UiRect::new(Val::Px(2.0), Val::Px(2.0), Val::Px(1.0), Val::Px(2.0)),
+            padding: UiRect::new(Val::Px(side), Val::Px(side), Val::Px(1.0), Val::Px(2.0)),
             border: UiRect::all(Val::Px(1.0)),
             border_radius: BorderRadius::all(Val::Px(3.0)),
             ..default()
@@ -712,12 +716,12 @@ pub(super) fn pill(
     }
     pill.with_children(|pill| {
         pill.spawn(Node {
-            column_gap: Val::Px(3.0),
+            column_gap: Val::Px(gap),
             align_items: AlignItems::Center,
             ..default()
         })
         .with_children(|pill| {
-        pill.spawn(icon_node(icons, icon, 18.0));
+        pill.spawn(icon_node(icons, icon, size));
         let mut number = pill.spawn((
             strip,
             Text::new(""),
@@ -733,14 +737,19 @@ pub(super) fn pill(
                 Action::NextBehind(store),
                 crate::audio::ClickSound,
             ));
+        }
+        });
+        // (under the number, where the others have their name: so all goods fit in one row)
+        if let StockStrip::Resource(store) = strip {
             pill.spawn((
                 StockStrip::Rate(store),
                 Text::new(""),
-                TextFont::from_font_size(11.5),
+                TextFont::from_font_size(11.0),
                 TextColor(INK),
+                TextLayout::no_wrap(),
+                Node { min_height: Val::Px(14.0), ..default() },
             ));
         }
-        });
         // (the scale stands where the others have their name: the chapel says what it is)
         if strip == StockStrip::Faith {
             pill.spawn((

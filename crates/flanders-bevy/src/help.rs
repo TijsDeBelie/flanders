@@ -414,7 +414,7 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
-/// The numbers of the words that fit, those with it in their name first.
+/// The numbers of the words that fit: the word itself first, and then those with it in their name.
 fn search(entries: &[IndexedEntry], query: &str) -> Vec<usize> {
     let query = fold(query);
     let words: Vec<_> = query
@@ -425,7 +425,7 @@ fn search(entries: &[IndexedEntry], query: &str) -> Vec<usize> {
         .iter()
         .filter(|entry| words.iter().all(|word| entry.content.contains(word)))
         .collect();
-    matched.sort_by_key(|entry| !words.iter().all(|word| entry.term.contains(word)));
+    matched.sort_by_key(|entry| (entry.term != query, !words.iter().all(|word| entry.term.contains(word))));
     matched.into_iter().map(|indexed| indexed.entry).collect()
 }
 

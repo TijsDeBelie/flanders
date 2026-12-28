@@ -76,6 +76,10 @@ pub mod faith;
 pub use faith::CHURCH;
 pub mod voyages;
 pub use voyages::HARBOUR;
+/// How many kinds of buildings there are, the building site among them.
+pub const KINDS: usize = DEFS.len();
+/// How many kinds of goods there are.
+pub const GOODS: usize = N_RES;
 pub mod cloth;
 pub mod crime;
 pub use crime::GUILD;

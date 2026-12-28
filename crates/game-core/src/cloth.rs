@@ -142,7 +142,9 @@ pub fn guild_of(kind: u8) -> Option<u8> {
     })
 }
 /// A villager of a guild who came with his goedendag.
-pub(crate) fn is_guildsman(u: &Unit) -> bool { u.kind == MILITIA && u.maxhp > UNITS[MILITIA as usize].hp + 0.01 }
+pub(crate) fn is_guildsman(u: &Unit) -> bool { guildsman(u.kind, u.maxhp) }
+/// Whether a fighter of this kind with this much health at most is one of a guild, and not just a villager.
+pub fn guildsman(kind: u8, maxhp: f32) -> bool { kind == MILITIA && maxhp > UNITS[MILITIA as usize].hp + 0.01 }
 
 impl World {
     pub fn town(&self) -> &Town { &self.town }

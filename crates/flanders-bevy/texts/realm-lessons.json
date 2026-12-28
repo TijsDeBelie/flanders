@@ -40,5 +40,11 @@
     "title": "Thieves",
     "where": "Realm, Thieves",
     "text": "From day 8 thieves steal goods at night and make people unhappy. Soldiers, a courthouse and a prison with guards keep them in check. Whoever is caught waits for your verdict."
+  },
+  "town": {
+    "day": 8,
+    "title": "The cloth town",
+    "where": "Realm, Town",
+    "text": "Wool, cloth and a cloth hall make your village rich. Its belfry grows in four stages, and its chest holds the freedoms you grant. The guilds want something in return, and one day the town may be free."
   }
 }

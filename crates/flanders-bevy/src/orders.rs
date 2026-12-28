@@ -187,6 +187,11 @@ enum Order {
         idx: i32,
         x: i32,
     },
+    /// The cloth town (game-core's `town_act`): `idx` is the freedom, the guild or a yes.
+    Town {
+        kind: u8,
+        idx: i32,
+    },
     Realm {
         kind: Option<u8>,
         idx: Option<i32>,
@@ -573,6 +578,9 @@ impl Order {
             Self::Crime { kind, idx, x } => {
                 world.crime_act(kind, idx, x);
             }
+            Self::Town { kind, idx } => {
+                world.town_act(kind, idx);
+            }
             Self::Fief { kind, idx } => {
                 world.fief_act(kind, idx);
             }
@@ -958,7 +966,7 @@ pub(crate) fn parse_peer(text: &str, position: usize) -> Result<Entry, String> {
     };
     let valid = match &order.order {
         Order::Place { kind, x, y, rot, h } => {
-            (*kind < game_core::SITE || *kind == game_core::PRISON)
+            (*kind != game_core::SITE && usize::from(*kind) < game_core::KINDS)
                 && x.unsigned_abs() <= 3000
                 && y.unsigned_abs() <= 3000
                 && *rot < 8

@@ -132,6 +132,8 @@ mod ruins;
 mod contact;
 mod gpu_profile;
 mod prison;
+mod code_models;
+mod cloth_hall;
 mod props;
 mod scatter;
 mod scenery;

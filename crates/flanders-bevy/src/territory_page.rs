@@ -121,7 +121,7 @@ pub(super) fn list(body: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Han
                 ..default()
             };
             lines.spawn((line, BorderColor::all(PAPER_EDGE), super::bell::Leads::to(of.land))).with_children(|line| {
-                line.spawn(icon_node(icons, BUILDING_ICONS + of.good.0, 20.0));
+                line.spawn(icon_node(icons, super::good_icon(of.good.0), 20.0));
                 line.spawn((Text::new(of.name.clone()), TextFont::from_font_size(15.0), TextColor(PAPER_INK), Node { flex_grow: 1.0, ..default() }));
                 let (word, ink) = match &of.revolt {
                     Some((word, well)) => (word.clone(), if *well { GOOD } else { BAD }),
@@ -158,7 +158,7 @@ fn pay(body: &mut ChildSpawnerCommands, icons: &Handle<Image>, of: &Facts) {
     let resting = of.revolt.is_some();
     body.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() }).with_children(|line| {
         let ink = if resting { INK_SOFT } else { PAPER_INK };
-        for (icon, amount) in [(COIN, PAY), (BUILDING_ICONS + of.good.0, of.good.1)] {
+        for (icon, amount) in [(COIN, PAY), (super::good_icon(of.good.0), of.good.1)] {
             line.spawn(icon_node(icons, icon, 18.0));
             line.spawn((Text::new(format!("+{amount}")), TextFont::from_font_size(16.0), TextColor(ink), Node { margin: UiRect::right(Val::Px(8.0)), ..default() }));
         }
