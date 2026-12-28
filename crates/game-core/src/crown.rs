@@ -177,6 +177,7 @@ impl World {
     /// The tribute one season asks of this village now.
     pub(crate) fn tribute_due_now(&self) -> [i32; 3] {
         let t = TRIBUTE[(self.realm.title as usize).min(3)];
+        let t = if self.freedom(crate::cloth::F_TOLL) { t.map(|n| n * 5 / 4) } else { t };   // (a town without toll costs the Crown money)
         if self.crown_opinion() < 0 { t.map(|n| n * 5 / 4) } else { t }
     }
     /// Tribute goods already on the road to the Crown.
@@ -223,7 +224,7 @@ impl World {
         let now = self.tick; let day = now / DAY; if day == 0 { return; }
         // a king pays himself the royal city's income; a ransomed Crown keeps quiet for a year (siege_crown.rs)
         if self.crown_war_day() { self.crown_service_home(); return; }
-        if self.liege_tag() != CROWN { self.crown_service_home(); return; }
+        if self.liege_tag() != CROWN || self.town().free { self.crown_service_home(); return; }   // (a free city owes nobody anything: cloth.rs)
         // tribute: every season
         if day % SEASON_DAYS == 0 {
             let t = self.tribute_due_now();

@@ -21,7 +21,7 @@ pub mod borders;
 mod bribe;
 mod build_time;
 mod catalog;
-pub use catalog::{PRISON, SITE, max_tier};
+pub use catalog::{CLOTH_HALL, PRISON, SITE, WEAVER, max_tier};
 mod lend;
 mod ledger;
 mod market;
@@ -76,6 +76,11 @@ pub mod faith;
 pub use faith::CHURCH;
 pub mod voyages;
 pub use voyages::HARBOUR;
+/// How many kinds of buildings there are, the building site among them.
+pub const KINDS: usize = DEFS.len();
+/// How many kinds of goods there are.
+pub const GOODS: usize = N_RES;
+pub mod cloth;
 pub mod crime;
 pub use crime::GUILD;
 mod thieves_den;
@@ -270,6 +275,7 @@ const EV_BUILT: i32 = 33;
 pub const EV_HAPPENED: i32 = 35;  // what came of something that came along (happenings.rs): a = what (see happenings::HAP_*), b = a number
 pub const EV_FAITH: i32 = 36;  // the Church (faith.rs): a = what (see faith::FA_*), b = a number
 pub const EV_SEA: i32 = 37;  // the Great Harbour (voyages.rs): a = what (see voyages::SE_*), b = a number
+pub const EV_TOWN: i32 = 39;  // the cloth hall, its guilds and freedoms (cloth.rs): a = what (see cloth::TO_*), b = a number
 pub const EV_CRIME: i32 = 38;  // thieves and their guild (crime.rs): a = what (see crime::CR_*), b = a number
 pub const EV_SHIRE: i32 = 34;  // a territory (shires.rs): a = what (see shires::SHIRE_*), b = which
 /// Causes of death, for the village's ledger.
@@ -380,7 +386,7 @@ const WINTER_DEATH_STEP: u32 = 15;
 const WINTER_DEATH_MAX: u32 = 60;
 /// What a unit of each resource is worth in gold coins (a merchant pays 80% of it). Gold ore is worth 2: at 6 a ship paid nearly five coins for an ore the mint struck
 /// into one, so the mint was a loss next to the port (audit, gold economy). The mint now strikes three coins an ore, and ore sells for 1.6.
-const PRICE: [i32; N_RES] = [1, 2, 2, 1, 3, 2, 5, 2, 1, 2, 1, 6, 1, 2, 2, 2, 3];
+const PRICE: [i32; N_RES] = [1, 2, 2, 1, 3, 2, 5, 2, 1, 2, 1, 6, 1, 2, 2, 2, 3, 1, 7];
 
 /// Added to a resource number to make a caravan a gift: `GIFT_FLAG + res` carries `res` for nothing, to warm the other village's feelings. The flag travels with the caravan
 /// (in commands, notices and the awaiting list), so nothing else about the wire format changes.
@@ -424,7 +430,7 @@ pub struct World {
     rng: Rng,
     buildings: Vec<Building>,
     deposits: Vec<Deposit>,
-    stock: [i32; N_RES],
+    #[serde(with = "cloth::first_goods")] stock: [i32; N_RES],
     population: u32,
     sick: u32,
     children: u32, // of the population: under age
@@ -470,7 +476,7 @@ pub struct World {
     jobs: u32,
     events: Vec<i32>,
     sites: Vec<(f32, f32)>,
-    flow: [i32; N_RES],
+    #[serde(with = "cloth::first_goods")] flow: [i32; N_RES],
     meal_credit: i32,             // ration units left over from the last item eaten
     #[serde(skip)] estate: estate::Estate,
     #[serde(skip)] build_time: build_time::BuildTime,
@@ -528,6 +534,8 @@ pub struct World {
     #[serde(skip)] shires_found: Vec<u16>,   // and those where it has looked for what there is to find (saved and hashed with them)
     #[serde(skip)] faith: faith::Faith,   // the Church, priests, heaven and hell (faith.rs; saved in layout R, hashed)
     #[serde(skip)] sea: voyages::Sea,   // ships, voyages and the guild of the Great Harbour (voyages.rs; saved in layout S, hashed)
+    #[serde(skip)] town: cloth::Town,   // the cloth hall, its freedoms and guilds (cloth.rs; saved in layout U, hashed)
+    #[serde(skip)] belfry_now: Option<u8>,   // the stage of its belfry (derived in `staffing`)
     #[serde(skip)] crime: crime::Crime,   // thieves, the prison and the guild (crime.rs; saved in layout T, hashed)
     #[serde(skip)] happenings: happenings::Happenings,   // what came along, a share in a ship, a tournament (happenings.rs; saved in layout Q, hashed)
     #[serde(skip)] shires_taken: Vec<shires::Taken>,   // those of others, as the game that holds them all tells it: no part of the state
@@ -574,6 +582,8 @@ const FAITH_SNAP_MAGIC: &[u8; 8] = b"FLWORLDR";
 const SEA_SNAP_MAGIC: &[u8; 8] = b"FLWORLDS";
 /// Layout T: a layout N to S body, then a block with thieves, prisoners and the dealings with the guild (crime.rs) and the letter of the layout under it, then that block's length. Only written when there are any.
 const CRIME_SNAP_MAGIC: &[u8; 8] = b"FLWORLDT";
+/// + the cloth town, and how much there is of the goods that came after the first seventeen (cloth.rs), over any of the layouts below it (which one is written in its block).
+const CLOTH_SNAP_MAGIC: &[u8; 8] = b"FLWORLDU";
 const MANOR_SNAP_MAGIC: &[u8; 8] = b"FLWORLDM";   // + the manor: villeins, demesne, dues, custom, grievances, runaways, the revolt (manor.rs)
 const SIEGE_CROWN_SNAP_MAGIC: &[u8; 8] = b"FLWORLDL";   // + the war with the Crown, the royal city's siege and the weighted soldiers (siege_crown.rs)
 const CROWN_SNAP_MAGIC: &[u8; 8] = b"FLWORLDK";   // + the Crown's dealings with the village (crown.rs)
@@ -601,7 +611,7 @@ const LEGACY_SNAP_MAGIC: &[u8; 8] = b"FLWORLD2";
 #[cfg(test)]
 fn snapshot_at_layout(bytes: &[u8], layout: &[u8; 8]) -> Vec<u8> {
     let mut end = bytes.len(); let mut from = bytes[7];
-    while matches!(from, b'Q' | b'R' | b'S' | b'T') { from = bytes[end - 5]; end -= 4 + u32::from_le_bytes(bytes[end - 4..end].try_into().unwrap()) as usize; }
+    while matches!(from, b'Q' | b'R' | b'S' | b'T' | b'U') { from = bytes[end - 5]; end -= 4 + u32::from_le_bytes(bytes[end - 4..end].try_into().unwrap()) as usize; }
     for _ in layout[7]..from {
         let n = u32::from_le_bytes(bytes[end - 4..end].try_into().unwrap()) as usize;
         end -= 4 + n;
@@ -621,7 +631,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
         w.crown = crown::Crown { licence: w.crenellated(), ..Default::default() };   // (the stone walls it built under the old rules are licensed)
         w.ruin_extra = vec![RUIN_PLAIN; w.ruins.len()];
         w.wilds = wilds::Wilds::new(w.seed);
-        w.ledger.ensure_kinds(SITE as usize);
+        w.ledger.ensure_kinds(DEFS.len());
         w.moat_water = w.compute_moat_water();
         if !w.restorable() { return None; }
         w.derive_road_tiers();
@@ -659,6 +669,14 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
     let mut faith = faith::Faith::default();
     let mut sea = voyages::Sea::default();
     let mut crime = crime::Crime::default();
+    let mut town = (cloth::Town::default(), [0i32; N_RES - cloth::FIRST_GOODS]);
+    let (magic, payload) = if magic == CLOTH_SNAP_MAGIC {
+        let (rest, len) = payload.split_at_checked(payload.len().checked_sub(4)?)?;
+        let (body, block) = rest.split_at_checked(rest.len().checked_sub(u32::from_le_bytes(len.try_into().ok()?) as usize)?)?;
+        let under;
+        (town.0, town.1, under) = bincode::deserialize::<(cloth::Town, [i32; N_RES - cloth::FIRST_GOODS], u8)>(block).ok()?;
+        (match under { b'T' => CRIME_SNAP_MAGIC, b'S' => SEA_SNAP_MAGIC, b'R' => FAITH_SNAP_MAGIC, b'Q' => HAPPENINGS_SNAP_MAGIC, b'P' => SHIRES_SNAP_MAGIC, b'O' => BUILD_TIME_SNAP_MAGIC, b'N' => HOMAGE_SNAP_MAGIC, _ => return None } as &[u8], body)
+    } else { (magic, payload) };
     let (magic, payload) = if magic == CRIME_SNAP_MAGIC {
         let (rest, len) = payload.split_at_checked(payload.len().checked_sub(4)?)?;
         let (body, block) = rest.split_at_checked(rest.len().checked_sub(u32::from_le_bytes(len.try_into().ok()?) as usize)?)?;
@@ -857,6 +875,8 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
     w.sea = sea;
     if !crime.valid(w.tick) { return None; }
     w.crime = crime;
+    if !town.0.valid(w.tick) || town.1.iter().any(|&n| !(0..=100_000_000).contains(&n)) { return None; }
+    w.town = town.0; w.stock[cloth::FIRST_GOODS..].copy_from_slice(&town.1); w.ledger.amend(&w.stock);
     if let Some(state) = homage_state {
         if !state.valid(w.tick, w.seed) { return None; }
         w.homage = state;
@@ -867,7 +887,8 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
     }
     w.build_time = construction;
     if !w.restorable() { return None; }
-    w.ledger.ensure_kinds(SITE as usize);
+    w.ledger.ensure_kinds(DEFS.len());
+    w.see_belfry();
     w.derive_road_tiers();
     Some(w)
 }
@@ -915,7 +936,7 @@ impl World {
         if self.planted.iter().any(|p| !on_map(p.0, p.1)) || self.plague_camp.is_some_and(|c| !on_map(c.x, c.y)) { return false; }
         if self.dets.iter().any(|d| !on_map(d.x, d.y) || !on_map(d.sx, d.sy) || d.path.iter().any(|w| !on_map(w.x, w.y))
             || d.grp.iter().any(|g| !on_map(g.x, g.y) || g.path.iter().any(|w| !on_map(w.x, w.y)))) { return false; }
-        if !self.ledger.sound(SITE as usize) { self.ledger = ledger::Ledger::new(SITE as usize); }
+        if !self.ledger.sound(DEFS.len()) { self.ledger = ledger::Ledger::new(DEFS.len()); }
         self.widen_fog();
         if self.explored.len() != (FOG_NX * FOG_NY) as usize { return false; }
         let places = terrain::neutrals(self.seed).len();
@@ -1157,6 +1178,13 @@ impl World {
             v.extend(&t); v.extend((t.len() as u32).to_le_bytes());
             v[..8].copy_from_slice(CRIME_SNAP_MAGIC);
         }
+        let later = &self.stock[cloth::FIRST_GOODS..];
+        if self.town != cloth::Town::default() || later.iter().any(|&n| n != 0) {
+            let later: [i32; N_RES - cloth::FIRST_GOODS] = later.try_into().expect("the later goods");
+            let u = bincode::serialize(&(&self.town, later, v[7])).expect("a world can be written");
+            v.extend(&u); v.extend((u.len() as u32).to_le_bytes());
+            v[..8].copy_from_slice(CLOTH_SNAP_MAGIC);
+        }
         v
     }
 
@@ -1165,8 +1193,8 @@ impl World {
         let mut w = World {
             seed, ox, oy, tick: 0, rng: Rng(seed ^ 0x9E3779B97F4A7C15 ^ ((ox as i64 as u64) << 20) ^ (oy as i64 as u64)),
             buildings: vec![], deposits: terrain::deposits(seed), stock: [0; N_RES], population: 10, sick: 0, children: 3, elders: 0, born: 0, arrived: 0, enlisted: 0, left: 0, died: [0; 5], unburied: 0, buried: 0, graves_used: 0, devotion: 0, old_relations: vec![], opinions: vec![], honour: feudal::HONOUR_START, defied: vec![], wars: vec![], crown: crown::Crown::default(), crown_siege: Default::default(), royal: None, homage: Default::default(), manor: manor::Manor::default(), married: vec![], last_envoy: vec![], market_sold: [0; market::MARKET_GOODS.len()], style: 0, hero: None, open_range: false, defer_roads: false, neutral_done: vec![], explored: vec![0; (FOG_NX * FOG_NY) as usize], choice: None, mood: 0, mood_until: 0, quarantine_until: 0, plague_start: 0, plague_end: 0, plague_camp: None, share_until: 0, caravans: vec![], journeys: vec![], arrivals: vec![], awaiting: vec![], delivered: vec![], treaties: vec![], warm: true, cold_days: 0, eff: 100, eff_first: 100, eff_rest: 100, jobs: 0,
-            events: vec![], sites: terrain::sites(seed), flow: [0; N_RES], meal_credit: 0, emergency_tools: [0; 2], estate: estate::Estate { active: true, ..Default::default() }, build_time: Default::default(), ledger: ledger::Ledger::new(SITE as usize), levels: vec![], flats: vec![], roads: vec![], road_links: vec![], road_tier: vec![], road_conn: vec![], military_tech: 0, auto_bridge: false, rally: [None; 2], vets: [0; NK], train_acc: [0; NK], last_battle_frame: vec![], wilds: wilds::Wilds::default(), realm: realm::Realm::default(),
-            army: [0; NK], queue: [0; NK], train_prog: 0, away: [0; NK], away_to: vec![], battle: None, raid_warning_ticks: 0, raid_warning_angle: 0.0, raid_warning_rf: 0.0, raid_warning_boss: false, raid_warning_name: 0, wildfires: vec![], craters: vec![], scorch: vec![], ruins: vec![], ruin_extra: vec![], shots: vec![], terrain_ver: 0, report: vec![], report_seq: 0, report_bought: false, greed: 0, dets: vec![], next_det: 0, felled: vec![], paints: vec![], paint_ver: 0, planted: vec![], groves: vec![], ov_cache: Default::default(), march_heights: Default::default(), march_routes: Default::default(), mem_cache: Default::default(), deposit_layout: Default::default(), links: vec![], moat_water: vec![], bridges: vec![], db_want: vec![], map_ver: 0, road_sig: 0, net_base: Default::default(), neighbours: vec![], shires_held: vec![], shires_found: vec![], faith: Default::default(), sea: Default::default(), crime: Default::default(), happenings: Default::default(), shires_taken: vec![], links_ahead: None, link_stamp: Default::default(), ground_cache: Default::default(), tree_memo: Default::default(), terrain_box: no_box(), terrain_box_n: 0, height_cache: Default::default(), battle_heights: Default::default(),
+            events: vec![], sites: terrain::sites(seed), flow: [0; N_RES], meal_credit: 0, emergency_tools: [0; 2], estate: estate::Estate { active: true, ..Default::default() }, build_time: Default::default(), ledger: ledger::Ledger::new(DEFS.len()), levels: vec![], flats: vec![], roads: vec![], road_links: vec![], road_tier: vec![], road_conn: vec![], military_tech: 0, auto_bridge: false, rally: [None; 2], vets: [0; NK], train_acc: [0; NK], last_battle_frame: vec![], wilds: wilds::Wilds::default(), realm: realm::Realm::default(),
+            army: [0; NK], queue: [0; NK], train_prog: 0, away: [0; NK], away_to: vec![], battle: None, raid_warning_ticks: 0, raid_warning_angle: 0.0, raid_warning_rf: 0.0, raid_warning_boss: false, raid_warning_name: 0, wildfires: vec![], craters: vec![], scorch: vec![], ruins: vec![], ruin_extra: vec![], shots: vec![], terrain_ver: 0, report: vec![], report_seq: 0, report_bought: false, greed: 0, dets: vec![], next_det: 0, felled: vec![], paints: vec![], paint_ver: 0, planted: vec![], groves: vec![], ov_cache: Default::default(), march_heights: Default::default(), march_routes: Default::default(), mem_cache: Default::default(), deposit_layout: Default::default(), links: vec![], moat_water: vec![], bridges: vec![], db_want: vec![], map_ver: 0, road_sig: 0, net_base: Default::default(), neighbours: vec![], shires_held: vec![], shires_found: vec![], faith: Default::default(), sea: Default::default(), crime: Default::default(), town: Default::default(), belfry_now: None, happenings: Default::default(), shires_taken: vec![], links_ahead: None, link_stamp: Default::default(), ground_cache: Default::default(), tree_memo: Default::default(), terrain_box: no_box(), terrain_box_n: 0, height_cache: Default::default(), battle_heights: Default::default(),
         };
         w.stock[W as usize] = 160;
         w.stock[PL as usize] = 20;
@@ -1596,6 +1624,7 @@ impl World {
 
     /// Workforce efficiency, and how villagers are spread over workplaces and homes.
     fn staffing(&mut self) {
+        self.see_belfry();
         self.jobs = self.buildings.iter().map(|b| DEFS[b.kind as usize].jobs * (b.tier as u32 + 1)).sum();
         self.children = self.children.min(self.population); self.elders = self.elders.min(self.population - self.children);
         let available = self.adults().saturating_sub(self.sick) * 7 / 10;
@@ -1961,6 +1990,7 @@ impl World {
         if kind == SITE { return -1; }
         if matches!(kind, PASTURE | PIGSTY | STABLE) && !self.estate.active { return -1; }
         if kind == TOWN_HALL { return -9; }
+        if kind == CLOTH_HALL && self.buildings.iter().enumerate().any(|(i, b)| Some(i) != skip && b.size_kind() == CLOTH_HALL) { return -33; }   // (one belfry in a village: cloth.rs)
         let allowed = if matches!(kind, ROAD | BRIDGE | DRAWBRIDGE | MOAT | PORT) {
             Self::infrastructure_in_bounds(x, y)
         } else {
@@ -2503,6 +2533,7 @@ impl World {
         // a bigger building clears the trees that stand in the room it now takes (the felled ring is drawn as cleared ground and the woodcutters no longer count those trees)
         let fp = footprint(k, t);
         if fp > footprint(k, t - 1) { self.felled.push([bx, by, fp + 2.0]); self.map_ver += 1; if DEFS[k as usize].req != 1 { self.clear_deposits_within(bx, by, fp + 1.0); } }
+        if k == CLOTH_HALL { self.see_belfry(); }
         if k == FARM { self.terrain_ver += 1; }   // a bigger farm works more fields: the ground is levelled under them too, so everything standing near must be fitted to it again
     }
 
@@ -2671,7 +2702,7 @@ impl World {
             let need = d.cycle * 100;
             let ob = self.buildings[i].opts;
             let road_pace = if self.road_served(i, &reach) { 100 } else { self.unroaded_pace() };
-            let boost = self.work_boost(i) * self.realm_pace(kind, hap_now) / 100 * self.faith_pace(kind) / 100;   // (happiness, decrees, focus and charters: see realm.rs)
+            let boost = self.work_boost(i) * self.realm_pace(kind, hap_now) / 100 * self.faith_pace(kind) / 100 * self.guild_pace(kind) / 100;   // (happiness, decrees, focus and charters: see realm.rs)
             // a better building employs more people and works its recipe faster (`TIER_PACE`): the recipe itself never changes, so nothing is rounded away and every tier
             // makes more for each worker than the one before (100%, 125%, 133%, 150%). It used to make bigger batches, rounded: some tiers made less than the one below.
             let mut p = self.buildings[i].progress + self.buildings[i].beff * boost as u32 / 100 * road_pace / 100 * TIER_PACE[(tier as usize).min(3)] / 100;
@@ -2681,6 +2712,8 @@ impl World {
             let seasonal = if kind == FARM && season == 3 && ob & 2 != 0 { WINTER_GRAIN_HAYSTACKS } else { GRAIN_BY_SEASON[season as usize] };   // haystacks keep winter fields worth working
             let yield_of = |r: u8, n: i32| { let q = scale(n); if r == GR { (q * seasonal * soil / 100_000).max(1) } else { q } };
             let mut status = self.buildings[i].status;
+            if self.idle_guild(kind) { status = cloth::STATUS_STRIKE; } else if status == cloth::STATUS_STRIKE { status = 0; }
+            if kind == CLOTH_HALL && self.town.keeps { status = 4; p = p.min(need - 1); } else if kind == CLOTH_HALL && status == 4 { status = 0; }   // (the cloth waits for the ships)
             while p >= need {
                 if kind == FARM {   // soil: a resting field makes nothing and recovers; a sown one wears the soil down (see FERT_*)
                     let m = self.buildings[i].mode;
@@ -2707,6 +2740,7 @@ impl World {
                 let (inputs, outputs) = match kind {
                     SMOKEHOUSE if self.buildings[i].mode == 1 => (SMOKE_MEAT_IN, SMOKE_MEAT_OUT),
                     PASTURE if season == 3 => (estate::WINTER_PASTURE_FEED, d.outputs),
+                    CLOTH_HALL if self.freedom(cloth::F_TOLL) => (d.inputs, cloth::SALE_FREE),
                     _ => (d.inputs, d.outputs),
                 };
                 if inputs.iter().any(|&(r, n)| self.stock[r as usize] < scale(n)) { status = 1; p = need; break; }
@@ -2714,6 +2748,7 @@ impl World {
                 if outputs.iter().any(|&(r, n)| self.stock[r as usize] + yield_of(r, n) > cap) { status = 3; p = need; break; }
                 for &(r, n) in inputs { self.stock[r as usize] -= scale(n); self.ledger.note(kind as usize, r as usize, -scale(n)); }
                 for &(r, n) in outputs { self.stock[r as usize] += yield_of(r, n); self.ledger.note(kind as usize, r as usize, yield_of(r, n)); }
+                if kind == PASTURE { let wool = cloth::WOOL.min((cap - self.stock[WL as usize]).max(0)); self.stock[WL as usize] += wool; self.ledger.note(kind as usize, WL as usize, wool); }   // (a full store of wool never stops the herders)
                 if let Some(di) = dep_idx {
                     let out: i32 = outputs.iter().map(|&(_, n)| scale(n)).sum();   // ore taken from the ground does not depend on the season
                     let dd = &mut self.deposits[di]; dd.rem = (dd.rem - out).max(0);
@@ -2811,7 +2846,7 @@ impl World {
             let rf = self.rng.range(1000) as f32 / 1000.0; self.raid_warning_rf = self.raid_roll(rf, self.wilds.raid_from);
             self.raid_warning_boss = self.boss_due();
             self.raid_warning_name = if self.raid_warning_boss { self.rng.range(4) as u8 } else { 0 };
-            self.raid_warning_ticks = RAID_WARNING_TICKS;
+            self.raid_warning_ticks = RAID_WARNING_TICKS + if self.belfry_from(1) { cloth::WATCH } else { 0 };   // (a watchman on the tower sees them sooner)
         }
         if self.rng.range(320) == 0 {
             let g = 20 + self.rng.range(40) as i32;
@@ -3046,6 +3081,7 @@ impl World {
         self.faith_day();
         self.sea_day();
         self.crime_day();
+        self.town_day();
         // the Crown's day: tribute, suspicion, soldiers home from service, its demands (crown.rs)
         self.crown_day();
         let take = |rng: &mut Rng, n: u32, per: u32| -> u32 { let mut k = n / per; if rng.range(per) < n % per { k += 1; } k.min(n) };
@@ -3531,6 +3567,7 @@ impl World {
         for k in 0..NK { self.away[k] -= sent[k]; self.army[k] = self.army[k].saturating_add(survivors.get(k).copied().unwrap_or(0).min(sent[k])).min(ARMY_MAX); }
         let cap = self.storage_cap(); let most = cap / 100 * 35;
         for r in 0..N_RES.min(loot.len()) { self.stock[r] = Self::add_capped(self.stock[r], loot[r].clamp(0, most), cap); }
+        if loot.get(N_RES) == Some(&1) { self.win_dragon(); }   // (the dragon of the belfry they plundered: cloth.rs)
     }
     /// A refused contingent sent to village `tag` comes home (0: an older command, see `return_refused_army`).
     pub fn return_refused_army_from(&mut self, tag: i32, counts: &[u32]) {
@@ -4152,7 +4189,7 @@ impl World {
     }
 
     /// Current production blockers as [reason, resource, needed, available] records.
-    /// Reasons: 1 input, 2 reserve, 3 storage, 4 paused, 5 workers, 6 fallow, 7 deposit, 8 dormant, 9 no road to the castle (works at half pace).
+    /// Reasons: 1 input, 2 reserve, 3 storage, 4 paused, 5 workers, 6 fallow, 7 deposit, 8 dormant, 9 no road to the castle (works at half pace), 10 its guild does not work today, 11 the cloth is kept for the ships.
     pub fn production_problems_flat(&self, idx: u32) -> Vec<i32> {
         let Some(b) = self.buildings.get(idx as usize) else { return vec![] };
         let d = &DEFS[b.kind as usize];
@@ -4165,9 +4202,12 @@ impl World {
             return vec![if dormant { 8 } else { 7 }, -1, 0, 0];
         }
         if !self.site_requirement_met(idx as usize) { return vec![7, -1, 0, 0]; }
+        if self.idle_guild(b.kind) { return vec![10, -1, 0, 0]; }
+        if b.kind == CLOTH_HALL && self.town.keeps { return vec![11, -1, 0, 0]; }
         let season = self.season();
         let (inputs, outputs) = match b.kind {
             SMOKEHOUSE if b.mode == 1 => (SMOKE_MEAT_IN, SMOKE_MEAT_OUT),
+            CLOTH_HALL if self.freedom(cloth::F_TOLL) => (d.inputs, cloth::SALE_FREE),
             PASTURE if season == 3 => (estate::WINTER_PASTURE_FEED, d.outputs),
             _ => (d.inputs, d.outputs),
         };
@@ -4219,7 +4259,7 @@ impl World {
         h -= (self.unburied as i32 * 2).min(20);   // the dead lie unburied
         h += self.devotion / 10 + (2 * count(GRAVEYARD)).min(4) + (3 * self.buildings.iter().filter(|b| b.kind == HOSPITAL && b.staff > 0).count() as i32).min(6);
         h += self.perks().happy;
-        h += self.realm_happy() + self.faith_happy() + self.crime_happy();
+        h += self.realm_happy() + self.faith_happy() + self.crime_happy() + self.town_happy();
         if self.tick < self.mood_until { h += self.mood; }
         h.clamp(0, 100) as u32
     }
@@ -4325,7 +4365,7 @@ impl World {
                 for p in &self.planted { mix(p.0.to_bits() as u64); mix(p.1.to_bits() as u64); mix(p.2); }
                 if !self.paints.is_empty() { mix(self.paints.len() as u64); for p in &self.paints { for v in p { mix(v.to_bits() as u64); } } }   // (nothing when unpainted: the hash of a village that never painted is as before)
                 for b in &self.bridges { for v in b { mix(v.to_bits() as u64); } }
-                self.happenings.mix(&mut *mix); self.faith.mix(&mut *mix); self.sea.mix(&mut *mix); self.crime.mix(&mut *mix);
+                self.happenings.mix(&mut *mix); self.faith.mix(&mut *mix); self.sea.mix(&mut *mix); self.crime.mix(&mut *mix); self.town.mix(&mut *mix);
                 for h in &self.shires_held { mix(h.shire as u64 + 1); mix(h.since); mix(h.seen); mix(h.unrest as u64); mix(h.won as u64 * 2 + h.supplied as u64); for n in h.garrison { mix(n as u64); } } for &j in &self.shires_found { mix(j as u64 + 1); }
                 for l in &self.levels { for v in l { mix(v.to_bits() as u64); } } for l in &self.flats { for v in l { mix(v.to_bits() as u64); } } for c in &self.craters { mix(c[0].to_bits() as u64); mix(c[1].to_bits() as u64); }
                 mix(self.scorch.len() as u64); mix(self.ruins.len() as u64); for e in &self.ruin_extra { for &v in e { mix(v as u32 as u64); } }
@@ -4371,8 +4411,8 @@ pub fn state_hash_part_names() -> String { HASH_PART_NAMES.to_string() }
 /// Two builds that would play the same log differently give different fingerprints, so players on different versions are told apart from players whose copies merely drifted.
 /// Cheap once the navigation grid of `seed` has been built (see `warm_navigation`).
 /// Moved by hand when a rule changes that the scripted village of `rules_fingerprint` never meets (a repair in a battle, the mint, a burning building pulled down...),
-/// so that builds which would replay a history differently still tell each other apart. 1: the fixes of the audit of 29 November 2026, second round; 2: the tier balance; 3: crossbow and gun batteries, ramparts; 4: the library and its studies, the armoury's among them (docs/archive/AUDIT-FIXES.md); 5: crossbowmen on stone walls (their bolts, pace and armour, the walk's height, crossbows handed back), and the archers posted in towers and on walls eat; 10: opinion with reasons, honour and defiance (feudal.rs), and high ground in battle (bows reach farther downhill, blows up a slope are weaker, climbing in a fight is slower); 11: the Crown without the map (crown.rs): titles granted by the Crown, tribute, summons, aids, the royal progress, trade by cart, the licence to crenellate; 12: the Royal March (phase 2b): the map runs east to x = 3000, carts to the Crown travel the real way to the royal city, the navigation grid and the fog of war cover the March; 12 also: a tower standing in the line of a wall joins its run (wallnet.rs); 13: the siege of the Crown (phase 2c, siege_crown.rs): a refusal below -50 after a warning sends the royal punitive army, weighted soldiers, the Crown's war and its outcomes; 14: the manor (phase 3, manor.rs): villeins and free tenants, demesne, boon-work, dues, the custom of the manor and grievances, the manor court and manumission, flight to chartered towns, the labourers after a plague, the peasants' revolt; 20: the royal city's closed walls, its castle ramp and the king's road square to its gates; 22: what soldiers and the keep cost (docs/BALANCE.md); 23: nothing is built on the land of a neighbour (borders.rs); 24: territories (shires.rs).; 27: faith, the powers of the Church, and the bishop is not won by chapels alone (faith.rs); 28: trade over sea and the guild of the Great Harbour (voyages.rs); 29: thieves, the prison and their guild (crime.rs)
-const RULES_REVISION: u64 = 29;
+/// so that builds which would replay a history differently still tell each other apart. 1: the fixes of the audit of 29 November 2026, second round; 2: the tier balance; 3: crossbow and gun batteries, ramparts; 4: the library and its studies, the armoury's among them (docs/archive/AUDIT-FIXES.md); 5: crossbowmen on stone walls (their bolts, pace and armour, the walk's height, crossbows handed back), and the archers posted in towers and on walls eat; 10: opinion with reasons, honour and defiance (feudal.rs), and high ground in battle (bows reach farther downhill, blows up a slope are weaker, climbing in a fight is slower); 11: the Crown without the map (crown.rs): titles granted by the Crown, tribute, summons, aids, the royal progress, trade by cart, the licence to crenellate; 12: the Royal March (phase 2b): the map runs east to x = 3000, carts to the Crown travel the real way to the royal city, the navigation grid and the fog of war cover the March; 12 also: a tower standing in the line of a wall joins its run (wallnet.rs); 13: the siege of the Crown (phase 2c, siege_crown.rs): a refusal below -50 after a warning sends the royal punitive army, weighted soldiers, the Crown's war and its outcomes; 14: the manor (phase 3, manor.rs): villeins and free tenants, demesne, boon-work, dues, the custom of the manor and grievances, the manor court and manumission, flight to chartered towns, the labourers after a plague, the peasants' revolt; 20: the royal city's closed walls, its castle ramp and the king's road square to its gates; 22: what soldiers and the keep cost (docs/BALANCE.md); 23: nothing is built on the land of a neighbour (borders.rs); 24: territories (shires.rs).; 27: faith, the powers of the Church, and the bishop is not won by chapels alone (faith.rs); 28: trade over sea and the guild of the Great Harbour (voyages.rs); 29: thieves, the prison and their guild (crime.rs); 30: wool, cloth and the cloth hall with its freedoms and guilds (cloth.rs)
+const RULES_REVISION: u64 = 30;
 
 #[wasm_bindgen]
 pub fn rules_fingerprint(seed: u64) -> String {

@@ -367,8 +367,8 @@ mod tests {
 
     #[test]
     fn a_village_without_any_of_this_is_saved_as_before() {
-        let w = village(); assert!(w.snapshot()[7] < b'Q');
-        let mut w = village(); w.happenings.mason_until = 40; let saved = w.snapshot();
+        let mut w = village(); w.stock[cloth::FIRST_GOODS..].fill(0); assert!(w.snapshot()[7] < b'Q');
+        w.happenings.mason_until = 40; let saved = w.snapshot();
         assert_eq!(saved[7], b'Q');
         assert_eq!(world_restore(&saved).unwrap().happenings, w.happenings);
         w.happenings.mason_until = u64::MAX; assert!(world_restore(&w.snapshot()).is_none());

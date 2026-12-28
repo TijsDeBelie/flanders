@@ -386,6 +386,7 @@ impl Campaign {
                     born: 0,
                     failing: None,
                     fallen: None,
+                    tower: None,
                 });
                 self.founded = self.rivals.len();
                 // (what an older save of ours still has with them is not theirs any more)
@@ -523,7 +524,7 @@ impl Campaign {
             }
             Deed::Report { lost, survivors, loot, upto } => {
                 let (there, coming) = peer.settle(upto);
-                if there.is_some() && loot.len() == RESOURCES {
+                if there.is_some() && loot.len() == RESOURCES + 1 {
                     player.return_army_from(tag, &sum([survivors, coming].iter()), &loot);
                     attack_over(name, lost, loot[8], say);
                 } else {
@@ -942,6 +943,7 @@ impl Campaign {
                 born: 0,
                 failing: None,
                 fallen: None,
+                tower: None,
             });
         }
         if let Some(world) = royal {

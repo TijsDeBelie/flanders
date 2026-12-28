@@ -1,18 +1,13 @@
-//! The prison, from a lock-up of logs to a dungeon with towers, with a pillory and a gallows in its yard. It came to the
-//! game after the models were drawn, so it is made in code, of the same stone, wood and tiles, and joins the models when
-//! they are read: from then on it is a building like the others.
+//! The prison, from a lock-up of logs to a dungeon with towers, with a pillory and a gallows in its yard. It is
+//! made in code (see code_models.rs).
 
-use std::{collections::HashMap, f32::consts::{PI, TAU}};
+use std::f32::consts::{PI, TAU};
 
-use bevy::{
-    asset::RenderAssetUsages,
-    gltf::{Gltf, GltfMaterial},
-    prelude::*,
-    world_serialization::WorldAsset,
-};
+use bevy::prelude::*;
 use game_core::PRISON;
 
 use crate::{
+    code_models::Kit,
     great_harbour::{DEAL, OAK, WORN, chance, facing},
     masonry::{Build, Of, PLAIN},
 };
@@ -377,31 +372,7 @@ fn names(part: usize) -> &'static [&'static str] {
     }
 }
 
-/// Adds the prison to a file of models that was just read. `sources`: its materials by the name of their painted texture.
-pub(crate) fn join(models: &mut Gltf, sources: &HashMap<String, Handle<GltfMaterial>>, known: &Assets<GltfMaterial>, native: bool, (scenes, meshes, materials): (&mut Assets<WorldAsset>, &mut Assets<Mesh>, &mut Assets<StandardMaterial>)) {
-    let look: Vec<Handle<StandardMaterial>> = (0..crate::masonry::SOLIDS).map(|part| {
-        let painted = names(part).iter().find_map(|name| known.get(sources.get(*name)?));
-        materials.add(painted.map_or_else(|| StandardMaterial { base_color: Color::srgb(0.1, 0.1, 0.11), metallic: 0.5, perceptual_roughness: 0.6, ..default() }, bevy::pbr::gltf::standard_material_from_gltf_material))
-    }).collect();
-    let levels: &[(&str, bool)] = if native { &[("-kit-0", true), ("-kit-1", true)] } else { &[("", true), ("-lod", false)] };
-    for tier in 0..TIERS {
-        for &(level, fine) in levels {
-            let mut world = World::new();
-            let root = world.spawn((Transform::IDENTITY, Visibility::default())).id();
-            for (part, shape) in raise(tier, fine).parts.into_iter().enumerate() {
-                let Some(material) = look.get(part).filter(|_| !shape.indices.is_empty()) else { continue };
-                let mut mesh = shape.mesh();
-                // (like the other models: it waits in ordinary memory until something shows it)
-                mesh.asset_usage = if native { RenderAssetUsages::MAIN_WORLD } else { RenderAssetUsages::default() };
-                world.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone()), Transform::IDENTITY, Visibility::default(), ChildOf(root)));
-            }
-            if let Some(chimney) = [None, Some(Vec3::new(1.78, 5.3, -2.7)), Some(Vec3::new(2.2, 7.9, -2.67)), None][tier] {
-                world.spawn((Name::new("smoke"), Transform::from_translation(chimney), Visibility::default(), ChildOf(root)));
-            }
-            models.named_scenes.insert(format!("building-{PRISON}-{tier}-0-0-0{level}").into(), scenes.add(WorldAsset::new(world)));
-        }
-    }
-}
+pub(crate) const KIT: Kit = Kit { kind: PRISON, tiers: TIERS, raise, names, smoke: |tier| [None, Some(Vec3::new(1.78, 5.3, -2.7)), Some(Vec3::new(2.2, 7.9, -2.67)), None][tier] };
 
 #[cfg(test)]
 mod tests {

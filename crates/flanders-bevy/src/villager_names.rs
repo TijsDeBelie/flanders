@@ -110,6 +110,8 @@ pub(crate) fn trade(workplace_kind: u8) -> Option<&'static str> {
         46 => "swineherd",
         47 => "stable hand",
         game_core::PRISON => "jailer",
+        game_core::WEAVER => "weaver",
+        game_core::CLOTH_HALL => "cloth merchant",
         48 => "forester",
         49 => "envoy",
         50 => "fire warden",

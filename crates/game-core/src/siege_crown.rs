@@ -333,7 +333,7 @@ impl World {
         self.report_seq += 1;
         self.report = vec![self.report_seq as i32, held as i32, tag, alive.iter().sum::<u32>() as i32, rs.lost.min(i32::MAX as u32) as i32, rs.bld_lost as i32];
         self.report.extend(surv.iter().map(|&x| x as i32));
-        self.report.extend([0i32; N_RES]);   // (no plunder: what the Crown pays is the ransom, chosen afterwards)
+        self.report.extend([0i32; N_RES + 1]);   // (no plunder: what the Crown pays is the ransom, chosen afterwards)
         self.report.extend([0, 0, 0, 0, fled as i32, 0]);
         self.report_bought = false;
         rs.fled = [0; NK]; rs.lost = 0; rs.bld_lost = 0; rs.waves = 0; rs.tag = 0; rs.tech = 0; rs.touched = self.tick;
@@ -628,6 +628,7 @@ impl World {
         self.crown.owed = [0; 3]; self.crown.due = 0;
         self.opinions.retain(|o| !(o.tag == CROWN && o.reason == OP_TRIBUTE_LATE));
         self.push_event(EV_CROWN, CR_TURNED_BACK, p.price[2]);
+        self.town_fought_crown(false);   // (a town that had declared itself free has thought better of it)
         0
     }
     pub fn crown_is_king(&self) -> bool { self.crown_siege.king }

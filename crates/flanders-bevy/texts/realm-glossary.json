@@ -15,6 +15,11 @@
     "meaning": "A lord’s officer. Send one from the Manor panel to ask a chartered town to return runaway villeins."
   },
   {
+    "term": "Belfry",
+    "aliases": "tower bell dragon town",
+    "meaning": "The bell tower of a town. The bell called people to work, to a fire and to arms, and the letters with the town's freedoms lay in a chest in the tower."
+  },
+  {
     "term": "Bishop",
     "aliases": "Church piety ecclesiastical",
     "meaning": "The Church’s authority. Chapels, abbey tithes and the piety charter improve his opinion. A village with a piety charter and good standing can offer him homage."
@@ -45,6 +50,11 @@
     "meaning": "A privilege granted by a ruler. A higher title lets you grant more charters. A market charter lets your village shelter runaways as free tenants."
   },
   {
+    "term": "Cloth hall",
+    "aliases": "lakenhal wool weavers",
+    "meaning": "The hall where a town had its cloth looked over, sealed and sold. That of Ypres was one of the largest buildings of its time."
+  },
+  {
     "term": "Cog",
     "aliases": "ship trade harbour",
     "meaning": "A broad ship with one mast that carries much for little money. Most of the trade of the northern seas went in cogs."
@@ -53,6 +63,11 @@
     "term": "Commutation",
     "aliases": "labor labour statute plague",
     "meaning": "Changing labour service into rent. After a plague, tenants may ask to commute their duties or raise wages."
+  },
+  {
+    "term": "Craft guild",
+    "aliases": "weavers butchers smiths masons strike",
+    "meaning": "All masters of one craft in a town together. A guild looked after its people, watched over their work, and stood in line with its own banner in a war."
   },
   {
     "term": "Crown",
@@ -125,6 +140,11 @@
     "meaning": "Land held from a lord. After clearing a camp, a Manor House provides grain or a Tower House watches the area. A lord may grant a holding to a vassal."
   },
   {
+    "term": "Free city",
+    "aliases": "town freedom king",
+    "meaning": "A town that no lord owns. It has its own judges, its own seal and its own soldiers."
+  },
+  {
     "term": "Free tenant",
     "aliases": "freeman villein rent",
     "meaning": "A villager who pays rent and is free to leave. A villein can become a free tenant through manumission."
@@ -133,6 +153,11 @@
     "term": "Galley",
     "aliases": "ship pirates harbour",
     "meaning": "A long ship with sails and rowers, from Venice. With so many men on board it fears no pirates."
+  },
+  {
+    "term": "Goedendag",
+    "aliases": "militia spear club 1302",
+    "meaning": "A heavy club with an iron point. With it the men of the guilds beat the French knights near Kortrijk in 1302."
   },
   {
     "term": "Grievances",
@@ -273,6 +298,11 @@
     "term": "Scutage",
     "aliases": "shield money summons military service",
     "meaning": "Gold paid instead of sending soldiers to serve a summons. It travels by cart and can be robbed on the road."
+  },
+  {
+    "term": "Staple",
+    "aliases": "wool trade right market",
+    "meaning": "The right to have all of one kind of goods brought to one town and sold there first. Bruges had it for English wool."
   },
   {
     "term": "Summons",

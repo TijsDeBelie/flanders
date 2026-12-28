@@ -517,7 +517,9 @@ pub(crate) fn portrait(world: &mut World, kind: u8, tier: u8) -> Option<Vec2> {
     if !stays_put(kind) && kind != TOWN_HALL && tier == 0 {
         for index in (1..api.world.building_count()).rev() {
             let (x, y) = api.at(index);
-            if (x - PLOT.0).hypot(y - PLOT.1) < PLOT_ROOM {
+            // (a village has one cloth hall: that of the lineup makes way)
+            let same = kind == game_core::CLOTH_HALL && api.world.buildings_flat()[index as usize * 10] == f32::from(kind);
+            if same || (x - PLOT.0).hypot(y - PLOT.1) < PLOT_ROOM {
                 api.world.demolish(index);
             }
         }

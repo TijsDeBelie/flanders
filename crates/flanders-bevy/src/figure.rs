@@ -88,6 +88,8 @@ pub(crate) mod tool {
     pub const LANCE: u8 = 17;
     /// What is left of one.
     pub const STUMP: u8 = 18;
+    /// Of the guilds: a heavy staff, thicker at its head, with an iron point on it.
+    pub const GOEDENDAG: u8 = 19;
 
     pub fn carried(tool: u8) -> bool {
         matches!(tool, BUCKET | SACK | LOG | BASKET)
@@ -1185,7 +1187,7 @@ fn rig(d: &Draw) -> Rig {
     let mut ul = -stride * 0.85 * s;
     let mut er = -(0.2 + 0.1 * speed + 0.3 * positive(ur));
     let mut el = -(0.2 + 0.1 * speed + 0.3 * positive(ul));
-    let long = matches!(t, tool::SPEAR | tool::FORK | tool::STAFF | tool::HOE);
+    let long = matches!(t, tool::SPEAR | tool::FORK | tool::STAFF | tool::HOE | tool::GOEDENDAG);
     // how far the tool leans forward from upright, unless it just hangs from the hand
     let mut aim = match t {
         tool::AXE | tool::PICK | tool::HAMMER | tool::CLUB => None,
@@ -2317,6 +2319,7 @@ mod tests {
                 (tool::HOE, Pose::Work),
                 (tool::FORK, Pose::Work),
                 (tool::SPEAR, Pose::Fight),
+                (tool::GOEDENDAG, Pose::Fight),
                 (tool::CROSSBOW, Pose::Fight),
             ] {
                 let (points, [left, right]) = with_tool(tool, pose, phase, Some(step as f32 / 24.0));
@@ -2329,7 +2332,7 @@ mod tests {
         let (points, _) = with_tool(tool::HOE, Pose::Walk, 0.7, None);
         assert!(points.y > 0.3 && points.z < -0.6, "{points}");
         assert!(with_tool(tool::HOE, Pose::Idle, 0.7, None).0.y < -0.95);
-        for tool in [tool::SPEAR, tool::FORK, tool::STAFF, tool::SWORD] {
+        for tool in [tool::SPEAR, tool::FORK, tool::STAFF, tool::SWORD, tool::GOEDENDAG] {
             for pose in [Pose::Idle, Pose::Walk] {
                 assert!(with_tool(tool, pose, 0.7, None).0.y > 0.9, "{tool} is carried upright");
             }
@@ -2406,11 +2409,11 @@ mod tests {
                     points.extend((0..steps).map(|step| a.lerp(b, step as f32 / steps as f32)));
                 }
             }
-            let mut poses = if number >= tool::LANCE { vec![(Pose::Joust, 6.0)] } else { vec![(Pose::Idle, 0.0), (Pose::Walk, 1.3), (Pose::Walk, 4.0)] };
+            let mut poses = if matches!(number, tool::LANCE | tool::STUMP) { vec![(Pose::Joust, 6.0)] } else { vec![(Pose::Idle, 0.0), (Pose::Walk, 1.3), (Pose::Walk, 4.0)] };
             if matches!(number, tool::AXE | tool::PICK | tool::HAMMER | tool::FORK | tool::HOE | tool::BOW | tool::CROSSBOW | tool::STAFF | tool::BUCKET) {
                 poses.push((Pose::Work, 0.0));
             }
-            if matches!(number, tool::AXE | tool::FORK | tool::SPEAR | tool::BOW | tool::SWORD | tool::CLUB | tool::CROSSBOW) {
+            if matches!(number, tool::AXE | tool::FORK | tool::SPEAR | tool::BOW | tool::SWORD | tool::CLUB | tool::CROSSBOW | tool::GOEDENDAG) {
                 poses.push((Pose::Fight, 0.0));
             }
             if shield {

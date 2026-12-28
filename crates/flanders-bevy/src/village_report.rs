@@ -373,6 +373,7 @@ impl WorkRow {
             3 => "store full",
             7 => "dormant",
             8 => "stock reserved",
+            9 => "guild not at work",
             4 => "idle",
             _ => "working",
         }
@@ -384,7 +385,7 @@ impl WorkRow {
                 self.understaffed()
                     || matches!(
                         self.verdict(produces),
-                        "no input" | "store full" | "no deposit" | "unstaffed" | "stock reserved"
+                        "no input" | "store full" | "no deposit" | "unstaffed" | "stock reserved" | "guild not at work"
                     )
             }
             2 => self.understaffed(),
@@ -686,6 +687,8 @@ pub(crate) fn tier_name(kind: u8, tier: u8) -> &'static str {
         ],
         51 => &["Scriptorium", "Library", "Great Library", "University"],
         53 => &["Lock-up", "Jail", "Prison", "Dungeon"],
+        54 => &["Weaver", "Weavers' House", "Weaving Hall", "Weavers' Guild"],
+        55 => &["Cloth Hall", "Cloth Hall with Tower", "Belfry", "Belfry of the Golden Dragon"],
         _ => GENERIC,
     };
     names

@@ -287,6 +287,7 @@ mod tests {
     #[test]
     fn construction_round_trips_and_cancellation_refunds_all_materials() {
         let mut world = village();
+        world.stock[cloth::FIRST_GOODS..].fill(0);   // (those make a layout of their own: cloth.rs)
         let before = world.stock[W as usize];
         let first = world.place(HOUSE, 26, 12, 0) as u32;
         let second = world.place(HOUSE, -26, 12, 0) as u32;

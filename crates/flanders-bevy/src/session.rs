@@ -152,6 +152,7 @@ pub(crate) mod crime;
 pub(crate) mod faith;
 mod patrol;
 mod territories;
+pub(crate) mod town;
 pub(crate) mod voyages;
 pub(crate) use territories::pays;
 
@@ -311,6 +312,7 @@ impl Session {
         self.hear_of_faith(&mut events);
         self.hear_of_ships(&mut events);
         self.hear_of_crime(&mut events);
+        self.hear_of_town(&mut events);
         self.discovery.hear(&events);
         self.events.extend(events);
         if self.world.tick().is_multiple_of(crate::discovery::EVERY) {
@@ -4403,6 +4405,7 @@ pub(crate) fn refusal(kind: u8, code: i32) -> &'static str {
         -19 if kind == 38 => "Too wide for a footbridge: bridges of better tiers span more",
         -20 => "A gate must stand in a wall: click a wall piece",
         -27 => "Too far out. Lay a road here first.",
+        -33 => "One village has one cloth hall",
         -41 if matches!(kind, 37 | 38) => "A neighbour has built there",
         -41 => "That land belongs to a neighbour",
         -104 => "Building is paused during battle",
@@ -5081,6 +5084,13 @@ pub(crate) fn soldier_look(side: u8, kind: u8, seed: f32, colours: SideColours) 
     }
 }
 
+/// One of a guild in arms: a padded coat in the colours of the town, a kettle hat and a goedendag.
+pub(crate) fn guildsman_look(seed: f32, colours: SideColours) -> crate::figure::Look {
+    use crate::{figure::tool, wardrobe};
+    let look = wardrobe::soldier(0, colours.friend, colours.arms[0], wardrobe::someone(seed));
+    crate::figure::Look { tool: tool::GOEDENDAG, shield: None, ..look }
+}
+
 /// The `figures` start panel: villagers and every kind of soldier of both sides in rows where the
 /// camera looked when they came, facing it, and before them everything that people do, seen from
 /// the side.
@@ -5121,6 +5131,7 @@ fn draw_lineup(
         }
     }
     soldiers.push((soldier_look(0, 0, 4.1, colours), Pose::Walk, 1.0));
+    soldiers.extend([(5.3, Pose::Idle), (6.9, Pose::Fight), (8.1, Pose::Walk)].map(|(seed, pose)| (guildsman_look(seed, colours), pose, 1.0)));
     soldiers.push((soldier_look(1, 2, 2.7, colours), Pose::Fight, 1.0));
     let t = time.elapsed_secs();
     for (row, depth) in [(villagers, 0.0f32), (soldiers, 4.0)] {

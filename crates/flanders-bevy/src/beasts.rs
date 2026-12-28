@@ -300,7 +300,8 @@ impl Model {
                 .map(|(trunk, head, legs)| Afar {
                     trunk: meshes.add(trunk),
                     head: meshes.add(head),
-                    legs: legs.map(|leg| meshes.add(leg)),
+                    // (a chicken has two of them)
+                    legs: legs.map(|leg| if leg.count_vertices() > 0 { meshes.add(leg) } else { Handle::default() }),
                 })
                 .collect(),
             googly: shapes.googly.map(|eyes| meshes.add(eyes)),

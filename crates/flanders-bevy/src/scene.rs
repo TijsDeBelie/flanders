@@ -34,7 +34,7 @@ impl Plugin for ScenePlugin {
                     update_lod,
                     preview_pad,
                     crate::terrain::cast_shadows,
-                    add_prison,
+                    add_code_models,
                     load_native_buildings,
                     spawn_authored_buildings,
                     walls::update,
@@ -1514,8 +1514,8 @@ fn put_right(models: &Gltf, scenes: &mut Assets<WorldAsset>) {
     }
 }
 
-/// Puts the prison into each file of models, before anything is taken from it.
-fn add_prison(
+/// Puts the buildings made in code into each file of models, before anything is taken from it.
+fn add_code_models(
     directory: Res<crate::pbr_textures::AssetDirectory>,
     early: Option<Res<crate::opening::EarlyModels>>,
     (models, native): (Option<Res<PendingModels>>, Option<Res<PendingNativeBuildings>>),
@@ -1535,7 +1535,9 @@ fn add_prison(
         let Some(model) = files.get_mut_untracked(file) else { continue };
         done.insert(file);
         let sources = crate::pbr_textures::painted_sources(model, &directory.0.join(path), &known);
-        crate::prison::join(model, &sources, &known, path == NATIVE_BUILDINGS, (&mut scenes, &mut meshes, &mut materials));
+        for kit in [&crate::prison::KIT, &crate::cloth_hall::HALL, &crate::cloth_hall::HOUSE] {
+            crate::code_models::join(kit, model, &sources, &known, path == NATIVE_BUILDINGS, (&mut scenes, &mut meshes, &mut materials));
+        }
     }
 }
 

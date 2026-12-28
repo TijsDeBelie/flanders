@@ -287,3 +287,23 @@ fn a_stronghold_holds_what_an_open_village_does_not() {
     let (open, strong) = std::thread::scope(|s| { let a = s.spawn(|| sacked(9)); let b = s.spawn(|| sacked(18)); (a.join().unwrap(), b.join().unwrap()) });
     assert!(open >= 75 && strong <= 25, "60 men sack {open}% of the time against {strong}%");
 }
+
+#[test]
+#[ignore]   // (a look at how the cloth towns of computer lords come along: `--ignored --nocapture cloth_towns`)
+fn cloth_towns_of_computer_lords() {
+    let all: Vec<_> = (0..12u32).map(|layout| std::thread::spawn(move || {
+        let mut w = World::new(1337, 0, 0); let mut ai = Ai::new(1337, layout, layout, 1); let mut said = format!("layout {layout}:"); let mut stage = None;
+        for t in 0..60 * DAY {
+            w.step(); ai.step(&mut w);
+            if t % DAY == DAY - 1 {
+                if w.belfry() != stage { stage = w.belfry(); said += &format!(" day {} stage {stage:?},", t / DAY); }
+                if t / DAY == 59 {
+                    let flat = w.ledger_flat(); let gold: Vec<_> = flat[3..].chunks_exact(4).filter(|l| l[1] == GD as i32 && l[2] > 0).map(|l| (l[0], l[2])).collect();
+                    said += &format!(" at last {} people, {} gold, wool {} cloth {}, gold from {gold:?}, {:?}", w.population, w.stock[GD as usize], w.stock[catalog::WL as usize], w.stock[catalog::LK as usize], w.town());
+                }
+            }
+        }
+        said
+    })).collect();
+    for one in all { println!("{}", one.join().unwrap()); }
+}

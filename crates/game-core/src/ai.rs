@@ -343,6 +343,8 @@ impl Ai {
         want(pop >= 20 && n(STOREHOUSE) < 1 + pop / 30, STOREHOUSE);
         want(pop >= 16 && n(MARKET) < 1 && w.stock[PL as usize] >= 20, MARKET);
         want(pop >= 28 && n(CHAPEL) < 1, CHAPEL);
+        // the cloth town (cloth.rs): sheep, a weaver and the hall, once there is bread to spare for them; merchants begin sooner
+        let cloth = barracks_ok && fed && if self.has(Gift::Merchants) { day >= 14 && pop >= 40 } else { day >= 21 && pop >= 50 };
         want(barracks_ok && pop >= 30 && day >= 8 && n(LIBRARY) < 1, LIBRARY);   // the armoury's studies are made there
         want(barracks_ok && pop >= 35 && w.crime().level >= 12 && n(PRISON) < 1, PRISON);   // (crime.rs)
         want(pop >= 40 && day >= 12 && n(BLACKSMITH_KIND) < 1, BLACKSMITH_KIND);
@@ -356,7 +358,11 @@ impl Ai {
         let garden = plots(self.layout).iter().filter(|p| matches!(p.kind, PARK | GARDEN)).count() as u32;
         want(pop >= 30 && n(PARK) + n(GARDEN) < garden && w.stock[W as usize] > 120, if n(PARK) < garden / 2 { PARK } else { GARDEN });
         want(garden >= 6 && pop >= 40 && n(HOSPITAL) < 1, HOSPITAL);
+        // (the hall is the largest building there is: it comes first, while there is still room for it)
+        want(cloth && n(CLOTH_HALL) < 1 && affordable(w, CLOTH_HALL), CLOTH_HALL);
         want(pop + 12 > cap && cap < max_pop + 10 && fed && w.stock[W as usize] > 100, HOUSE);
+        want(cloth && n(CLOTH_HALL) > 0 && n(PASTURE) < 1 + pop / 90, PASTURE);
+        want(cloth && n(CLOTH_HALL) > 0 && n(PASTURE) > 0 && n(WEAVER) < 1 + pop / 120, WEAVER);
         v
     }
 
@@ -528,6 +534,7 @@ impl Ai {
                 FARM => step(day >= 8) + step(day >= 24),
                 BARRACKS => step(day >= 7) + step(day >= 16) + step(day >= 30),
                 PRISON => step(day >= 22 && w.crime().level >= 25),
+                CLOTH_HALL => step(day >= 26) + step(day >= 34) + step(day >= 44),
                 LIBRARY => step(day >= 14) + step(day >= 24) + step(day >= 36),
                 TOWER => step(day >= 12) + step(day >= 26),
                 WALL => step(day >= 30),
@@ -841,6 +848,7 @@ impl Ai {
         self.serve_church(w);
         self.keep_the_peace(w);
         self.trade_at_sea(w);
+        self.run_town(w);
         // the manor (manor.rs): a computer lord grants commutation after a plague and meets a revolt's demands (it never raises dues above custom)
         match w.choice_flat().first().map(|&k| k as u8) { Some(CH_COMMUTATION) | Some(CH_REVOLT) => { w.choose(0); } _ => {} }
         let left = w.realm.title as usize - w.realm.charters.len();
@@ -933,6 +941,28 @@ impl Ai {
         if self.aggr == 2 && level >= 30 && w.army.iter().sum::<u32>() >= 45 && w.raid_refusal() == 0 && w.tick % DAY < PLAN_EVERY && self.rng.range(6) == 0 { w.crime_act(4, 0, 0); }
     }
 
+    /// The cloth town (cloth.rs): the lord grants the freedoms that suit him, gives the guilds what he can spare and pays strikers (a harsh one sends soldiers). A peaceful one buys the letter of a free city.
+    pub(crate) fn run_town(&mut self, w: &mut World) {
+        use crate::cloth::{A_GOODS, F_AIR, F_ALDERMEN, F_ARMS, F_STAPLE, F_TOLL, N_GUILDS};
+        let Some(stage) = w.belfry() else { return };
+        // bricks for the tower come by the cartload from a town that bakes them, at twice their price (his own land seldom has the clay)
+        if stage == 0 && w.stock[BR as usize] < 160 && w.stock[GD as usize] >= 400 && w.tick % (DAY / 2) < PLAN_EVERY { let n = 40; w.stock[GD as usize] -= n * crate::PRICE[BR as usize] * 2; w.stock[BR as usize] += n; }
+        if !w.town().begun { return; }
+        let order: [u8; 5] = match self.aggr { 2 => [F_ARMS, F_ALDERMEN, F_STAPLE, F_TOLL, F_AIR], 1 => [F_STAPLE, F_TOLL, F_ARMS, F_ALDERMEN, F_AIR], _ => [F_TOLL, F_AIR, F_STAPLE, F_ALDERMEN, F_ARMS] };
+        if w.free_slots() > 0 { if let Some(&f) = order.iter().find(|&&f| !w.town().has(f)) { w.town_act(1, f as i32); } }
+        if let Some(a) = w.town().ask {
+            let late = a.until.saturating_sub(w.tick) <= DAY;
+            let spare = a.kind != A_GOODS || w.stock[a.res as usize] >= a.amount * if late { 1 } else { 3 } + if a.res == GD { 40 } else { 0 };
+            if spare && w.give_refusal() == 0 { w.town_act(3, 0); }
+        }
+        for g in 0..N_GUILDS as u8 {
+            if !w.on_strike(g) { continue; }
+            if w.stock[GD as usize] >= w.strike_price() * 2 { w.town_act(5, g as i32); }
+            else if self.aggr == 2 && w.break_refusal(g) == 0 { w.town_act(6, g as i32); }
+        }
+        if self.aggr == 0 && w.letter_refusal() == 0 { w.town_act(8, 0); }
+    }
+
     /// The job that this lord hires the guild for against a village he is at war with or cannot stand (`feels`: what he thinks of it).
     pub fn wants_thieves(&mut self, w: &World, feels: i32, at_war: bool) -> Option<u8> {
         if w.tick < 14 * DAY || w.tick % DAY != DAY / 2 || !(at_war || feels <= [-60, -40, -25][self.aggr.min(2) as usize]) { return None; }
@@ -954,7 +984,7 @@ impl Ai {
             if w.sea().ships[i].hull < 40 { continue; }
             // (only what fills more than half of the stores)
             let mut best: Option<(i32, Plan)> = None;
-            for port in 0..N_PORTS as u8 { for (out, _) in PORTS[port as usize].wants {
+            for port in 0..N_PORTS as u8 { for &(out, _) in PORTS[port as usize].wants {
                 let quarters = ((w.stock[out as usize] - cap / 2) * 4 / HULLS[ship.kind as usize].hold).min(4); if quarters < 2 { continue; }
                 let back = PORTS[port as usize].sells.iter().map(|s| s.0).find(|&r| w.stock[r as usize] < cap / 8).unwrap_or(GD);
                 let plan = Plan { port, out, back, quarters: quarters as u8, insured: true };

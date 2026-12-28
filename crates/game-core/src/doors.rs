@@ -37,6 +37,8 @@ pub fn door_local(kind: u8, tier: u8) -> ((f32, f32), (f32, f32)) {
         EMBASSY => ((0.0, -9.07), fwd),
         PARK => ((0.0, 1.3), fwd),                                        // along the gravel cross
         MARKET => ((0.0, 5.0), fwd),
+        WEAVER => ((-0.9, 1.75), fwd),
+        CLOTH_HALL => ((0.0, 4.6), fwd),                                  // the arch under the tower
         PRISON => ((0.95, 3.5), fwd),                                     // the gate of its yard
         _ => ((0.0, solid_radius(kind, tier) * 0.9), fwd),
     }

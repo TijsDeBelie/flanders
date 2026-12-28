@@ -42,7 +42,11 @@
       "Thieves. From day 8 a village of 25 people or more has crime: it costs happiness, and at night goods disappear. Hunger, high tax, idle hands and a full chest make it worse; soldiers, watchtowers and a courthouse keep it down.",
       "A prison, in four tiers from a lock-up to a dungeon. With guards in it there is less crime and thieves are caught more often. You decide what becomes of them: let go, a fine, the pillory, work, or the gallows.",
       "The Guild of Thieves lives in a ruined castle at the edge of the map (Realm, Thieves). Pay it to leave you alone, hire it to rob another village, set a fire or poison a well, or raid its den with your soldiers. You can walk around there, and up the tower.",
-      "Computer lords and other players have thieves too, and can send them to you. A hired thief who is caught tells who sent him."
+      "Computer lords and other players have thieves too, and can send them to you. A hired thief who is caught tells who sent him.",
+      "The Cloth Hall, the first great building in your own village. Sheep in your pastures give wool, weavers make cloth of it, and the hall sells it, or your ships do for more.",
+      "Its belfry grows in stages: a tower that warns of raiders, a bell that calls the guilds to arms, and a golden dragon on top. Whoever plunders your village takes the dragon home, and you can do the same.",
+      "Freedoms and guilds (Realm, Town). Grant your town freedoms, each with its price. Weavers, butchers, smiths and masons ask for things, go on strike when they are angry, and fight for you when they are not.",
+      "A new way to win: a free city. Buy the king's letter, or ring the bell and beat the army that he sends. Computer lords and other players can do it too."
     ],
     "changed": [
       "Messages wait behind a bell instead of covering the picture. The goods at the top stand in groups, tell their names when you point at them, and turn red when one runs out.",
@@ -81,7 +85,8 @@
       "Playing together connects much faster. A friend is called at once, a place for your village is found in half the time, and the network gets ready while you are still in the menu.",
       "Between players only what changed in a village is sent. Behind a strict firewall chat, trade and battles no longer wait for it.",
       "All animals are new: deer, boars, rabbits, wolves, sheep, cows, hens, pigs, dogs, cats and horses have real shapes, coats and eyes.",
-      "Animals walk, trot and gallop as they do in nature, each at its own speed. Their feet stay where they step, and they pick up speed and turn gradually."
+      "Animals walk, trot and gallop as they do in nature, each at its own speed. Their feet stay where they step, and they pick up speed and turn gradually.",
+      "The goods at the top of the screen show what they gain or lose under the number, so they take less room."
     ],
     "fixed": [
       "On foot you no longer get stuck: not on trees that were felled long ago, not inside a house or a gate, and not at a neighbour or in the royal city. Along a wall you slide on.",

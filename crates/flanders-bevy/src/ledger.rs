@@ -669,7 +669,7 @@ fn stock_row(table: &mut ChildSpawnerCommands, fonts: &UiFonts, icons: &Handle<I
             BackgroundColor(Color::NONE),
         ))
         .with_children(|row| {
-            row.spawn(icon_node(icons, BUILDING_ICONS + index, 18.0));
+            row.spawn(icon_node(icons, super::good_icon(index), 18.0));
             row.spawn((
                 Text::new(RESOURCES[index]),
                 TextFont::from_font_size(16.0).with_font(fonts.roman.clone()),
@@ -1356,7 +1356,7 @@ pub(super) fn update_sheets(
                                 ..default()
                             })
                             .with_children(|row| {
-                                row.spawn(icon_node(&icons, BUILDING_ICONS + resource, 18.0));
+                                row.spawn(icon_node(&icons, super::good_icon(resource), 18.0));
                                 row.spawn((
                                     Text::new(format!("{name} kept: {kept}")),
                                     TextFont::from_font_size(15.0).with_font(fonts.roman.clone()),
@@ -2118,7 +2118,7 @@ fn work_sheet(
                             }),
                         ));
                         for &(resource, per_day) in made.iter().take(3) {
-                            title.spawn(icon_node(icons, BUILDING_ICONS + resource, 14.0));
+                            title.spawn(icon_node(icons, super::good_icon(resource), 14.0));
                             title.spawn((
                                 Text::new(format!("+{per_day}/day")),
                                 TextFont::from_font_size(13.0),

@@ -464,6 +464,12 @@ pub(crate) fn tools() -> Vec<Geo> {
         lance(3.1).with(Geo::cylinder(0.05, 0.03, 0.09, 8, IRON).moved(Vec3::Y * 3.14)),
         // 18 what is left of it
         lance(0.95).with(Geo::cone(0.05, 0.30, 5, 0xd2b283).moved(at(0.012, 1.06, 0.0))).with(Geo::cone(0.03, 0.42, 4, 0xc49f6c).moved(at(-0.02, 1.10, 0.01))),
+        // 19 a goedendag: a staff that grows thicker, bound with iron, and a point on it
+        Geo::lathe(&[&[(0.0, -0.62), (0.014, -0.60), (0.0155, 0.10), (0.020, 0.50), (0.033, 0.84), (0.034, 0.90), (0.0, 0.905)]], 10, 0x8a6238)
+            .shaded(|p| 0.88 + 0.12 * (p.x.atan2(p.z) * 3.0 + p.y * 9.0).sin())
+            .with(Geo::cylinder(0.0375, 0.0360, 0.060, 10, IRON).moved(Vec3::Y * 0.880))
+            .with(Geo::cylinder(0.0320, 0.0305, 0.022, 10, IRON).moved(Vec3::Y * 0.770))
+            .with(Geo::cone(0.0155, 0.22, 4, 0xc4cad1).moved(Vec3::Y * 1.015)),
     ]
 }
 

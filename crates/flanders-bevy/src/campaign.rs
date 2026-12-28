@@ -19,6 +19,7 @@ use game_core::{World, ai::Ai, borders::Neighbour, spots::village_spots};
 use crate::news::Tone;
 
 mod arrivals;
+mod belfries;
 pub(crate) mod land;
 mod players;
 mod turns;
@@ -75,7 +76,7 @@ const JK_MARRIAGE: i32 = 4;
 const JK_WAR: i32 = 5;
 const JK_DEFY: i32 = 7;
 const JK_RECLAIM: i32 = 10;
-const RESOURCES: usize = 17;
+const RESOURCES: usize = game_core::GOODS;
 const RIVALS_MAGIC: &[u8; 8] = b"FLRIVAL3";
 /// The same with the villages that fell and came after.
 const RIVALS_MAGIC_FATES: &[u8; 8] = b"FLRIVAL4";
@@ -185,6 +186,8 @@ pub struct Rival {
     /// Since when it has looked hopeless, and when it fell, on the player's calendar.
     failing: Option<u64>,
     fallen: Option<u64>,
+    /// What was last seen of its town (campaign/belfries.rs); none until the first look.
+    tower: Option<belfries::Seen>,
 }
 
 impl Rival {
@@ -547,6 +550,7 @@ impl Campaign {
             born,
             failing: None,
             fallen: None,
+            tower: None,
         }
     }
 
@@ -762,6 +766,7 @@ impl Campaign {
             self.place_runaways(player, say);
             self.fates(player, now, say);
             self.arrivals(player, now, say);
+            self.belfries(say);
         }
         self.royal.step(player, say);
     }
@@ -1903,11 +1908,11 @@ impl Campaign {
             return;
         }
         rival.report_seq = seq;
-        if report.len() < 12 + RESOURCES || report[2] != my_tag {
+        if report.len() < 13 + RESOURCES || report[2] != my_tag {
             return;
         }
         let survivors: Vec<u32> = report[6..12].iter().map(|&n| n.max(0) as u32).collect();
-        let loot = &report[12..12 + RESOURCES];
+        let loot = &report[12..13 + RESOURCES];   // (the last: the dragon of their belfry)
         player.return_army_from(rival.tag, &survivors, loot);
         attack_over(rival.name, report[1] != 0, loot[8], say);
     }
@@ -1977,12 +1982,12 @@ impl Campaign {
             return;
         }
         self.report_seq = Some(seq);
-        if report.len() < 12 + RESOURCES || report[2] == 0 {
+        if report.len() < 13 + RESOURCES || report[2] == 0 {
             return;
         }
         if let Some(rival) = self.rivals.iter_mut().find(|r| r.tag == report[2]) {
             let survivors: Vec<u32> = report[6..12].iter().map(|&n| n.max(0) as u32).collect();
-            let loot = &report[12..12 + RESOURCES];
+            let loot = &report[12..13 + RESOURCES];
             match &mut rival.lord {
                 Lord::Computer(ai) => ai.returned(&mut rival.world, &survivors, loot),
                 Lord::Player(them) => them.report(report[1] != 0, &survivors, loot),
@@ -2178,6 +2183,7 @@ impl Campaign {
                     born: life.1,
                     failing: life.2,
                     fallen: life.3,
+                    tower: None,
                 }
             })
             .collect();
@@ -2207,6 +2213,8 @@ pub(crate) const RESOURCE_NAMES: [&str; RESOURCES] = [
     "bread",
     "meat",
     "smoked meat",
+    "wool",
+    "cloth",
 ];
 
 /// Tells that goods from `name` stand at our gate; `paid` below 0: we sent them back.

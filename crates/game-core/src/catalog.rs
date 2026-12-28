@@ -17,7 +17,9 @@ pub const SF: u8 = 13; // smoked fish (food: eaten before grain)
 pub const BD: u8 = 14; // bread (food: baked from grain)
 pub const ME: u8 = 15; // game meat (food: from the hunter's lodge)
 pub const SM: u8 = 16; // smoked meat (food: smoked in a smokehouse set to meat)
-pub const N_RES: usize = 17;
+pub const WL: u8 = 17; // wool (a pasture gives it beside its meat)
+pub const LK: u8 = 18; // cloth (Flemish: laken)
+pub const N_RES: usize = 19;
 
 pub type Amount = (u8, i32);
 
@@ -87,6 +89,8 @@ pub const LIBRARY: u8 = 51;
 pub const SITE: u8 = 52;
 /// (After the site: its number is in every saved village.)
 pub const PRISON: u8 = 53;
+pub const WEAVER: u8 = 54;
+pub const CLOTH_HALL: u8 = 55;
 
 /// Highest upgrade tier of a building: simple fences, drawbridges and moats do not upgrade.
 pub fn max_tier(kind: u8) -> u8 { match kind { FENCE | DRAWBRIDGE | MOAT | RIVER | RAISE | LOWER | PLAZA | STABLE | SITE => 0, PASTURE | PIGSTY => 2, _ => 3 } }   // (a road has its four surfaces: dirt, gravel, cobbles, flagstones)
@@ -95,11 +99,11 @@ pub fn max_tier(kind: u8) -> u8 { match kind { FENCE | DRAWBRIDGE | MOAT | RIVER
 pub fn is_edit(kind: u8) -> bool { matches!(kind, MOAT | RIVER | RAISE | LOWER) }
 
 #[cfg(not(feature = "tuning"))]
-pub static DEFS: [Def; 54] = DEF_TABLE;
+pub static DEFS: [Def; 56] = DEF_TABLE;
 /// (The balancing tool tries other prices: see tuning.rs. The game never does.)
 #[cfg(feature = "tuning")]
-pub static DEFS: std::sync::LazyLock<[Def; 54]> = std::sync::LazyLock::new(|| { let mut t = DEF_TABLE; for (i, d) in t.iter_mut().enumerate() { if let Some(cost) = crate::tuning::price(false, i) { d.cost = cost; } } t });
-const DEF_TABLE: [Def; 54] = [
+pub static DEFS: std::sync::LazyLock<[Def; 56]> = std::sync::LazyLock::new(|| { let mut t = DEF_TABLE; for (i, d) in t.iter_mut().enumerate() { if let Some(cost) = crate::tuning::price(false, i) { d.cost = cost; } } t });
+const DEF_TABLE: [Def; 56] = [
     Def { name: "House", cat: 0, r: 3.2, weight: 1, cost: &[(W, 12)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 5, max_slope: 0.35, pad: true, desc: "Homes for your villagers: 5, then 12, 20 and 30 at each better tier." },
     Def { name: "Farm", cat: 1, r: 6.5, weight: 2, cost: &[(W, 25)], jobs: 2, inputs: &[], outputs: &[(GR, 10)], cycle: 8, req: 0, req_arg: 0, housing: 0, max_slope: 0.22, pad: true, desc: "Grows grain to feed the village. Needs flat ground." },
     Def { name: "Wall", cat: 4, r: 2.4, weight: 1, cost: &[(ST, 5)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 2.4, pad: true, desc: "A wall segment. Rotate with R and chain them into a curtain wall." },
@@ -145,7 +149,7 @@ const DEF_TABLE: [Def; 54] = [
     Def { name: "Smokehouse", cat: 3, r: 3.4, weight: 1, cost: &[(W, 25), (ST, 10)], jobs: 1, inputs: &[(FI, 3), (W, 1)], outputs: &[(SF, 3)], cycle: 8, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "Uses a slow wood fire to smoke fish, or meat when set to meat. Smoked fish feeds more villagers than raw fish; smoked meat, like meat, lifts the mood but is not a meal." },
     Def { name: "Bakery", cat: 1, r: 3.4, weight: 1, cost: &[(W, 25), (ST, 10)], jobs: 1, inputs: &[(GR, 3), (W, 1)], outputs: &[(BD, 4)], cycle: 8, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "A brick oven and a trough for kneading: grain is milled and baked into bread. Raw grain only half-fills; bread is twice as filling, so build a bakery beside your farms." },
     Def { name: "Plaza", cat: 5, r: 5.0, weight: 1, cost: &[(ST, 25)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "A paved square. It has four connection nodes, one on each side, where roads you lay snap on; people cross it on the way. Choose its design: benches, trees, a fountain, lanterns." },
-    Def { name: "Pasture", cat: 1, r: 7.0, weight: 2, cost: &[(W, 30), (PL, 6)], jobs: 2, inputs: &[], outputs: &[(ME, 7)], cycle: 12, req: 0, req_arg: 0, housing: 0, max_slope: 0.29, pad: true, desc: "Herders raise sheep and cattle for meat, a treat that lifts the mood (it is not a meal). Livestock graze during the warmer seasons and need grain in winter. The grain reserve protects your larder from winter feed use." },
+    Def { name: "Pasture", cat: 1, r: 7.0, weight: 2, cost: &[(W, 30), (PL, 6)], jobs: 2, inputs: &[], outputs: &[(ME, 7)], cycle: 12, req: 0, req_arg: 0, housing: 0, max_slope: 0.29, pad: true, desc: "Herders raise sheep and cattle for meat, a treat that lifts the mood (it is not a meal), and shear the sheep for wool. Livestock graze during the warmer seasons and need grain in winter. The grain reserve protects your larder from winter feed use." },
     Def { name: "Pigsty", cat: 1, r: 7.0, weight: 2, cost: &[(W, 24), (PL, 6)], jobs: 2, inputs: &[(GR, 2)], outputs: &[(ME, 8)], cycle: 12, req: 0, req_arg: 0, housing: 0, max_slope: 0.29, pad: true, desc: "Pig keepers feed grain to pigs and produce meat year-round. Meat lifts the mood but feeds nobody, so the grain the pigs eat is food the village does not get. Feeding leaves your grain reserve for the village." },
     Def { name: "Stable", cat: 5, r: 5.2, weight: 0, cost: &[(W, 20), (PL, 8)], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.35, pad: true, desc: "Houses the village's horses. Its upgrades make caravans, riders and knights quicker: each one counts once across the village, however many stables you build." },
     Def { name: "Forester", cat: 2, r: 3.2, weight: 1, cost: &[(W, 20), (PL, 4)], jobs: 1, inputs: &[], outputs: &[], cycle: 10, req: 0, req_arg: 0, housing: 0, max_slope: 0.6, pad: true, desc: "Plants young trees over time in an area you choose, so a forest grows back where woodcutters and hunters work. Trees take a day and a half to grow; a woodcutter fells grown planted trees before the wild forest. Select it and pick Plant zone to choose the area. It also lets felled woodland in its zone grow back. A better forester plants faster and wider." },
@@ -154,6 +158,8 @@ const DEF_TABLE: [Def; 54] = [
     Def { name: "Library", cat: 5, r: 4.4, weight: 3, cost: &[(ST, 40), (PL, 30), (GD, 20)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "Scholars and scribes: every study of the village is made here, the armoury's and the library's own. A better library opens deeper studies (crop rotation, masonry, longbows, ballistics...)." },
     Def { name: "Construction site", cat: u8::MAX, r: 0.0, weight: 0, cost: &[], jobs: 0, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.0, pad: true, desc: "The village's builders are working here." },
     Def { name: "Prison", cat: 5, r: 5.2, weight: 3, cost: &[(ST, 45), (PL, 20), (GD, 15)], jobs: 2, inputs: &[], outputs: &[], cycle: 0, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "Guards, cells, a pillory and a gallows. With guards in it there is less crime, and thieves are caught more often: you decide what becomes of them. Room for 3 prisoners at each tier." },
+    Def { name: "Weaver", cat: 3, r: 4.0, weight: 2, cost: &[(PL, 20), (W, 20), (ST, 10), (TL, 2)], jobs: 3, inputs: &[(WL, 4)], outputs: &[(LK, 1)], cycle: 12, req: 0, req_arg: 0, housing: 0, max_slope: 0.3, pad: true, desc: "Spins wool and weaves it into cloth. The wool comes from the sheep in your pastures. A cloth hall sells the cloth; ships get more for it." },
+    Def { name: "Cloth Hall", cat: 5, r: 9.0, weight: 6, cost: &[(ST, 140), (PL, 80), (GD, 80), (TL, 4)], jobs: 4, inputs: &[(LK, 2)], outputs: crate::cloth::SALE, cycle: 12, req: 0, req_arg: 0, housing: 0, max_slope: 0.25, pad: true, desc: "The pride of a Flemish town: it sells your cloth, and the guilds meet here. Raise it in stages: first the hall, then the tower, the bell and the golden dragon. In the tower stands the chest with the freedoms of your town. One in each village." },
 ];
 
 /// Resources needed to upgrade to `new_tier` (1..=3).
@@ -169,6 +175,8 @@ pub fn upgrade_cost(weight: u32, new_tier: u8) -> Vec<Amount> {
 /// Upgrade cost for a particular building: the weight-based cost, plus tools for the Iron Mine (its first level needs none, so a village can start on iron without tools).
 pub fn upgrade_cost_for(kind: u8, new_tier: u8) -> Vec<Amount> {
     if kind == ROAD { return road_upgrade_cost(new_tier); }
+    // the stages of the belfry: the tower, the bell, the golden dragon (cloth.rs)
+    if kind == CLOTH_HALL { return match new_tier { 1 => vec![(ST, 160), (BR, 120), (PL, 40), (GD, 60)], 2 => vec![(GD, 90), (IR, 40), (CH, 30)], _ => vec![(GD, 200), (LK, 30), (IR, 10)] }; }
     let d = &DEFS[kind as usize];
     let mut v = upgrade_cost(d.weight, new_tier);
     if d.name == "Iron Mine" { v.push((TL, 1 + new_tier as i32)); }

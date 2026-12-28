@@ -20,7 +20,7 @@ pub enum Tone {
     Info,
 }
 
-const RESOURCES: [&str; 17] = [
+const RESOURCES: [&str; game_core::GOODS] = [
     "wood",
     "planks",
     "stone",
@@ -38,6 +38,8 @@ const RESOURCES: [&str; 17] = [
     "bread",
     "meat",
     "smoked meat",
+    "wool",
+    "cloth",
 ];
 
 const HEROES: [&str; 12] = [

@@ -251,7 +251,7 @@ fn as_layout_k(bytes: &[u8]) -> Vec<u8> {
 
 #[test]
 fn a_snapshot_from_before_the_siege_still_loads() {
-    let mut w = rebel(); w.realm.title = 1; w.rel_add(CROWN, -30); w.crown.owed = [5, 0, 10];
+    let mut w = rebel(); w.realm.title = 1; w.rel_add(CROWN, -30); w.crown.owed = [5, 0, 10]; w.stock[cloth::FIRST_GOODS..].fill(0);
     let back = world_restore(&as_layout_k(&w.snapshot())).expect("an older snapshot restores");
     assert_eq!(back.crown_siege, siege_crown::CrownWar::default()); assert_eq!(back.crown, w.crown); assert_eq!(back.relation(CROWN), w.relation(CROWN));
     assert_eq!(back.state_hash(), w.state_hash(), "a village that never fought its liege hashes as before");

@@ -414,6 +414,8 @@ impl World {
         }
         let militia = (self.population / 5).min(14) * self.militia_pct() / 100 + self.perks().militia;   // (a muster or the war focus calls up more: see realm.rs)   // beacons, turrets and guard huts call more villagers to arms
         for i in 0..militia { let a = i as f32 * 0.9; let mut u = Unit::new(0, MILITIA, hall.0 + a.cos() * 8.0, hall.1 + a.sin() * 8.0, 0.0); u.hx = hall.0 + a.cos() * 9.0; u.hy = hall.1 + a.sin() * 9.0; u.cd = 1.0; units.push(u); }
+        // the bell calls the guilds: better armed than the rest of the militia, and good against riders (cloth.rs)
+        for i in 0..self.guildsmen() { let a = i as f32 * 0.8; let r = 10.0 + (i / 8) as f32 * 1.2; let mut u = Unit::new(0, MILITIA, hall.0 + a.cos() * r, hall.1 + a.sin() * r, 0.0); u.hx = u.x; u.hy = u.y; u.maxhp = cloth::GUILDSMAN_HP; u.hp = u.maxhp; u.cd = 0.8; units.push(u); }
         // defenders run to the walls and defences on the side the attackers come from, and stand on top of them where there is a walkway
         {
             let (ax, ay) = (cx + dx * dist, cy + dy * dist);
@@ -630,7 +632,7 @@ impl World {
     }
 
     /// How many villagers rush to fight a fire (one in six, at most eight). They only help if a well is near the blaze.
-    pub(crate) fn firefighters(&self) -> u32 { (self.population.saturating_sub(self.sick) / 6).min(8) }
+    pub(crate) fn firefighters(&self) -> u32 { let able = self.population.saturating_sub(self.sick); if self.belfry_from(2) { (able / 4).min(12) } else { (able / 6).min(8) } }   // (a bell brings more of them: cloth.rs)
 
     /// Remove buildings with no hit points left and leave ruins behind.
     pub(crate) fn collect_destroyed(&mut self) {
@@ -964,6 +966,7 @@ impl World {
                     if b.units[i].cd <= 0.0 {
                         let charge = if u.charge && !tactics::braced_against(&b, &b.units[best], &u) { if tech & tactics::CAVALRY_TACK != 0 { 2.0 } else { 1.7 } } else { 1.0 };
                         let weapon = match u.kind {
+                            MILITIA if cloth::is_guildsman(&u) => if b.units[best].kind == 3 { 2.5 } else { 1.5 },   // (a goedendag: made for riders)
                             0 if b.units[best].kind == 3 => if tech & tactics::SPEAR_DRILL != 0 { 1.75 } else { 1.25 },
                             1 if tech & tactics::FIRE_ARROWS != 0 => 1.20,
                             2 if tech & tactics::TEMPERED_BLADES != 0 => 1.25,
@@ -1569,7 +1572,7 @@ impl World {
         true
     }
 
-    fn check_battle_end(&mut self) {
+    pub(crate) fn check_battle_end(&mut self) {
         if self.royal.is_some() { self.royal_check_end(); return; }   // (the royal city's assault is fought ring by ring: siege_crown.rs)
         let Some(b) = self.battle.as_mut() else { return };
         let atk = b.units.iter().filter(|u| u.side == 1 && u.alive).count();
@@ -1644,10 +1647,12 @@ impl World {
         self.report = vec![self.report_seq as i32, won as i32, b.tag, atk_alive as i32, b.def_dead as i32, b.bld_lost as i32];
         self.report.extend(surv.iter().map(|&x| x as i32));
         self.report.extend(loot.iter());
+        let dragon = !won && b.pillage > 0.0 && !lair && b.tag > 0 && self.lose_dragon(b.tag);
+        self.report.push(dragon as i32);   // whether they took the dragon off the belfry (cloth.rs)
         self.report.extend([b.boss as i32, b.bname as i32, boss_down as i32, lair as i32]);   // the boss that led the raid, its name, whether it fell, and whether this was a lair (see docs/BOSSES.md)
         self.report.extend([b.fled[1] as i32, b.fled[0] as i32]);   // attackers and defenders who ran away
         self.report_bought = b.bought;   // the raiders were paid to leave (see bribe.rs): not a victory, not a defeat (kept apart from `report`, whose fields are read from its end)
-        if b.tag == CROWN { self.loyalist_result(won && !b.bought); }
+        if b.tag == CROWN { self.loyalist_result(won && !b.bought); self.town_fought_crown(won && !b.bought); }
         if self.manor.revolt.is_some() { self.manor_battle_over(b.bought, b.atk_dead, !won && b.pillage > 0.0); }   // (a peasants' revolt ends with its battle: manor.rs)
         if !lair && !b.bought { let ev = if won { EV_REPELLED } else { EV_RAID }; self.push_event(ev, loot[GD as usize], b.def_dead as i32); }
         // the lord learns from a defence, and may fall in a defeat

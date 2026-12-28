@@ -58,6 +58,8 @@ pub(crate) enum End {
     Crown,
     /// Every bandit camp and lair near the village is cleared.
     Peace,
+    /// The village belongs to no lord any more: a free city.
+    Free,
     Fallen(Cause),
 }
 
@@ -67,6 +69,7 @@ struct Look {
     tick: u64,
     king: bool,
     peace: bool,
+    free: bool,
     fallen: bool,
 }
 
@@ -76,6 +79,7 @@ impl Look {
             tick: world.tick(),
             king: world.crown_is_king(),
             peace: world.raiders_broken(),
+            free: world.town().free,
             fallen: has_fallen(world),
         }
     }
@@ -123,6 +127,7 @@ struct Watch {
 enum Turn {
     Crown,
     Peace,
+    Free,
     Fallen,
 }
 
@@ -142,6 +147,9 @@ impl Watch {
             }
             if now.peace && !last.peace {
                 return Some(Turn::Peace);
+            }
+            if now.free && !last.free {
+                return Some(Turn::Free);
             }
         }
         if now.fallen && !self.told {
@@ -190,7 +198,7 @@ impl End {
     /// The buttons from left to right, the main one first.
     fn deeds(self) -> &'static [(Deed, &'static str)] {
         match self {
-            Self::Crown | Self::Peace => &[(Deed::Stay, "Rule on"), (Deed::Leave, "To the start screen")],
+            Self::Crown | Self::Peace | Self::Free => &[(Deed::Stay, "Rule on"), (Deed::Leave, "To the start screen")],
             Self::Fallen(_) => &[
                 (Deed::Again, "Begin again on this land"),
                 (Deed::Stay, "Stay and rebuild"),
@@ -203,6 +211,7 @@ impl End {
         match self {
             Self::Crown => "The crown is yours",
             Self::Peace => "The land is at peace",
+            Self::Free => "Your village is a free city",
             Self::Fallen(_) => "Your village has fallen",
         }
     }
@@ -214,6 +223,9 @@ impl End {
                 .into(),
             Self::Peace => "Every bandit camp and lair near your village is cleared, and the raiders are broken. Some may \
                 still come from far away, and outlaws move back into a camp that nobody watches."
+                .into(),
+            Self::Free => "The bell rings over the roofs, and the golden dragon looks down on a town that no lord owns. Your judges sit \
+                in your own hall, your guilds guard the walls, and the Crown asks nothing of you any more."
                 .into(),
             Self::Fallen(cause) => {
                 let people = match world.population() {
@@ -298,6 +310,8 @@ fn watch(session: Option<NonSendMut<Session>>, mut ending: ResMut<Ending>, mut s
             session.report("Every bandit camp and lair near your village is cleared: the raiders are broken. You have won — but raiders still come, and the village carries on.".into(), Tone::Good);
             ending.announce(End::Peace);
         }
+        // (the news of the town has told it: `Session::hear_of_town`)
+        Some(Turn::Free) => ending.announce(End::Free),
         Some(Turn::Fallen) => {
             let cause = cause(world);
             session.report("Your village has fallen: too few people are left to keep it.".into(), Tone::Bad);
@@ -637,7 +651,7 @@ mod tests {
     use super::*;
 
     fn look(tick: u64) -> Look {
-        Look { tick, king: false, peace: false, fallen: false }
+        Look { tick, king: false, peace: false, free: false, fallen: false }
     }
 
     #[test]
@@ -654,6 +668,11 @@ mod tests {
         // started again on the same ground: everything can be won again
         assert!(watch.see(look(0)).is_none());
         assert!(matches!(watch.see(Look { king: true, ..look(60) }), Some(Turn::Crown)));
+        let mut watch = Watch::default();
+        assert!(watch.see(Look { free: true, ..look(0) }).is_none(), "it was free when it was opened");
+        let mut watch = Watch::default();
+        watch.see(look(0));
+        assert!(matches!(watch.see(Look { free: true, ..look(60) }), Some(Turn::Free)));
     }
 
     #[test]
@@ -697,7 +716,7 @@ mod tests {
     #[test]
     fn every_ending_has_a_way_on() {
         let world = World::new(1337, 0, 0);
-        for end in [End::Crown, End::Peace, End::Fallen(Cause::War)] {
+        for end in [End::Crown, End::Peace, End::Free, End::Fallen(Cause::War)] {
             assert!(end.deeds().iter().any(|(deed, _)| *deed == Deed::Stay));
             assert!(end.deeds().iter().any(|(deed, _)| *deed == Deed::Leave));
             assert!(end.story(&world).len() > 60 && !end.title().is_empty());
