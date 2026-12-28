@@ -601,6 +601,7 @@ fn travel(
                 Some(den) => visit_den(den, &scene, &mut orbit),
                 None => return,
             },
+            Destination::Fair => visit_fair(session.world(), &scene, &mut orbit),
             Destination::Territory(shire) => {
                 session.choose_territory(shire);
                 if let Some(at) = session.selected_place().map(|place| place.at) {

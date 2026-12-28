@@ -25,6 +25,7 @@ pub(crate) use aboard::Boarding;
 mod aboard;
 mod body;
 mod riding;
+mod shooting;
 
 pub(crate) struct CloseCameraPlugin;
 
@@ -50,6 +51,7 @@ impl Plugin for CloseCameraPlugin {
                     .after(crate::camera::orbit)
                     .before(crate::camera::sample_benchmark),
             )
+            .add_systems(Update, (shooting::settle, shooting::draw).chain().after(glide).after(travel))
             .add_systems(Update, (body::draw, riding::draw).chain().in_set(crate::figure::FillCrowd).after(travel));
     }
 }
@@ -135,6 +137,9 @@ pub(crate) struct CloseCamera {
     previous_cursor: Option<(CursorGrabMode, bool)>,
     riding: riding::Riding,
     aboard: aboard::Aboard,
+    shooting: shooting::Shooting,
+    /// The shooting at the popinjay begins now.
+    shoots_first: bool,
     glide: Option<Glide>,
     /// (for a picture of it)
     held: Option<f32>,
@@ -243,6 +248,7 @@ struct WalkUi;
 /// How far off somebody may be to be followed, at least.
 const COMPANY: f32 = 150.0;
 const NOBODY: &str = "Nobody is near enough to follow.";
+const NO_MAST: &str = "There is no room for the mast of the popinjay. Send an archer instead.";
 const SHUT: &str = "This gate is shut. You can open it from above.";
 /// How long a note stays, in seconds.
 const NOTE: f32 = 4.0;
@@ -286,6 +292,7 @@ fn mode(
     mut cursor: Option<Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>>,
     mut start_walking: ResMut<StartWalking>,
     mut edges: Query<&mut crate::colour_grade::Edges, With<Camera3d>>,
+    popinjay: Res<crate::great_fair::Popinjay>,
 ) {
     let Some(mut session) = session else {
         return;
@@ -303,6 +310,16 @@ fn mode(
     if let Some(ship) = start_walking.aboard.take() {
         close.view = View::Walk;
         close.aboard.wanted = Some(ship);
+    }
+    // (the fair is put up once one comes near)
+    if start_walking.shoots && (popinjay.place.is_some() || popinjay.no_room) {
+        start_walking.shoots = false;
+        if popinjay.no_room {
+            session.tell(NO_MAST.into(), crate::news::Tone::Info);
+        } else {
+            close.view = View::Walk;
+            close.shoots_first = true;
+        }
     }
     let ends = photo.on || gallery.is_some() || windows.open() || keys.just_pressed(KeyCode::Escape);
     if ends {
@@ -356,6 +373,8 @@ fn mode(
     if close.view != View::Walk {
         close.riding.leave();
         close.aboard.leave();
+        close.shooting.leave();
+        close.shoots_first = false;
     }
     if photo.on
         && let (Some(glide), Projection::Perspective(lens)) = (close.glide.take(), &mut *camera.2)
@@ -772,7 +791,13 @@ fn travel(
     mut roster: ResMut<Roster>,
     mut close: ResMut<CloseCamera>,
     mut camera: Single<(&mut Orbit, &mut Transform), With<Camera3d>>,
-    (mut obstacles, lists): (Local<Obstacles>, Res<crate::tourney::Lists>),
+    (mut obstacles, lists, fair, mut popinjay, buttons): (
+        Local<Obstacles>,
+        Res<crate::tourney::Lists>,
+        Res<crate::great_fair::GreatFair>,
+        ResMut<crate::great_fair::Popinjay>,
+        Res<ButtonInput<MouseButton>>,
+    ),
     (vessels, standing, harbour, cathedral): (Res<crate::ships::vessels::Vessels>, Res<Standing>, Option<Res<crate::great_harbour::HarbourWalk>>, Option<Res<crate::cathedral::CathedralWalk>>),
     mut sound: Option<ResMut<crate::audio::Sound>>,
 ) {
@@ -787,7 +812,7 @@ fn travel(
     let ground = scene.ground();
     let origin = ground.origin();
     let near = session.places_near(close.floor.xz() + origin, NEAR);
-    obstacles.add_lists(&lists.fences);
+    obstacles.add_lists(&[&lists.fences, fair.fences()].concat());
     let mut ways = Ways::new(ground, near, forest.as_deref(), &mut obstacles);
     ways.harbour = harbour.as_deref();
     ways.cathedral = cathedral.as_deref();
@@ -884,6 +909,14 @@ fn travel(
         close.let_go(&mut roster);
         close.view = View::Walk;
         close.arriving = true;
+        return;
+    }
+    let shoots = buttons.just_pressed(MouseButton::Left);
+    if (close.shoots_first || close.shooting.on)
+        && let Some(eyes) = shooting::aim(close, &mut popinjay, shoots, sound.as_deref_mut(), dt)
+    {
+        camera.0.set_view_centre(close.floor);
+        *camera.1 = eyes;
         return;
     }
     let along =
@@ -987,6 +1020,7 @@ fn show_bar(
             lines.push(format!("Time stands still. {} lets it go on.", label(KeyCode::Space)));
         }
         lines.extend(close.note.map(|(note, _)| note.to_string()));
+        lines.extend(close.shooting.words().map(str::to_string));
         let who = match close.subject {
             Some(Subject::Soldier(_)) => "a soldier",
             _ => roster.following().unwrap_or("a villager"),
@@ -997,6 +1031,10 @@ fn show_bar(
                 "Through the eyes of {who}   ·   Mouse look   ·   Shift+{0} from behind   ·   {0} exit",
                 label(KeyCode::KeyF)
             ),
+            _ if close.shooting.on => {
+                let (left, birds) = close.shooting.counts();
+                format!("Popinjay   ·   Mouse aim   ·   Click shoot   ·   Bolts left: {left}   ·   Birds down: {birds}   ·   {} exit", label(KeyCode::KeyF))
+            }
             _ if close.riding.on => {
                 let keys = [crate::key_bindings::movement_label(&prefs.key_bindings, ""), label(KeyCode::KeyR), label(KeyCode::KeyF)];
                 let [ways, ride, view] = keys;

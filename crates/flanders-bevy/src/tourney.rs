@@ -44,8 +44,8 @@ const WALK: f32 = 2.1;
 const SPLINTERS: usize = 14;
 const PENNANTS: usize = 8;
 /// Darker than this nobody rides.
-const DARK: f32 = 0.45;
-const CREAM: u32 = 0xe9dfc6;
+pub(crate) const DARK: f32 = 0.45;
+pub(crate) const CREAM: u32 = 0xe9dfc6;
 
 /// The guests who can win (`game_core::happenings::GUESTS`), and what colours they ride in.
 pub(crate) const GUESTS: [(&str, [u32; 2]); game_core::happenings::GUESTS as usize] = [
@@ -74,8 +74,8 @@ pub(crate) struct Staged;
 /// Where the lists stand, on the map.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Place {
-    middle: Vec2,
-    along: Vec2,
+    pub middle: Vec2,
+    pub along: Vec2,
 }
 
 impl Place {
@@ -84,7 +84,12 @@ impl Place {
         self.middle + self.along * spot.x + self.along.perp() * spot.y
     }
 
-    fn yaw(&self, way: Vec2) -> f32 {
+    /// The ground between the fences.
+    pub(crate) fn trodden(&self) -> Camp {
+        Camp::trampled([(-21.0, -FENCE), (21.0, -FENCE), (21.0, FENCE), (-21.0, FENCE)].map(|(x, z)| self.at(Vec2::new(x, z))))
+    }
+
+    pub(crate) fn yaw(&self, way: Vec2) -> f32 {
         let way = self.along * way.x + self.along.perp() * way.y;
         way.x.atan2(way.y)
     }
@@ -156,7 +161,7 @@ struct Show {
     splinters: Vec<(Vec3, Vec3)>,
 }
 
-fn dice(a: u32, b: u32, c: u32) -> u32 {
+pub(crate) fn dice(a: u32, b: u32, c: u32) -> u32 {
     let mut x = a.wrapping_mul(0x9e37_79b1) ^ b.wrapping_mul(0x85eb_ca77) ^ c.wrapping_mul(0xc2b2_ae3d);
     x ^= x >> 15;
     x = x.wrapping_mul(0x2c1b_3c6d);
@@ -356,6 +361,14 @@ impl<'a> Land<'a> {
         })
     }
 
+    /// Whether nothing stands within `room` of this place on the map, and it is dry.
+    pub(crate) fn clear(&self, at: Vec2, room: f32) -> bool {
+        self.taken.iter().all(|(middle, own)| middle.distance(at) > own + room)
+            && !self.solid.block(at, room.min(2.2))
+            && self.forest.trees_near(at - self.origin, room).is_empty()
+            && self.world.height_at(at.x, at.y) > self.world.walk_water_level(at.x, at.y).max(0.25) + 0.15
+    }
+
     /// The nearest free place to here of this size, half of it to each side.
     pub(crate) fn near(&self, near: Vec2, half: Vec2) -> Option<Place> {
         (2..22).find_map(|ring| {
@@ -528,7 +541,7 @@ fn knight(who: Option<u32>, own: u32) -> Look {
 }
 
 /// Somebody who watches, always the same one at the same place.
-fn watcher(i: u32) -> (Look, f32) {
+pub(crate) fn watcher(i: u32) -> (Look, f32) {
     let small = dice(i, 2, 11) % 7 == 0;
     let who = 1 + (dice(i, 7, 11) % 255) as u8;
     let look = wardrobe::townsfolk(dice(i, 1, 11) % 5 < 2, small, who, |k| (dice(i, 20 + k as u32, 11) & 0xffff) as f32 / 65536.0);
@@ -584,117 +597,181 @@ fn hold(
         lists.of = Some(of);
     }
     let Some(place) = lists.place else { return };
-    let own = friend_colour(world);
-    let bridges: &[f32] = &[];
-    let spot = |x: f32, z: f32| {
-        let at = place.at(Vec2::new(x, z));
-        let local = at - origin;
-        Vec3::new(local.x, drawn_walk_ground(scene.ground(), world, bridges, at), local.y)
-    };
-    let built = lists.built.get_or_insert_with(|| {
-        let corner = |x: f32, z: f32| place.at(Vec2::new(x, z));
+    if lists.built.is_none() {
         camps.version += 1;
-        camps.lists = Some(Camp::trampled([corner(-21.0, -FENCE), corner(21.0, -FENCE), corner(21.0, FENCE), corner(-21.0, FENCE)]));
-        let flat = |x: f32, z: f32| corner(x, z) - origin;
-        lists.fences = vec![[flat(-BARRIER, 0.0), flat(BARRIER, 0.0)]];
-        lists.fences.extend([-1.0, 1.0].map(|side| [flat(-START - 1.0, side * FENCE), flat(START + 1.0, side * FENCE)]));
-        lists.fences.push([flat(-4.0, -7.6), flat(4.0, -7.6)]);
-        put_up(place, own, tourney.luck, &art, &mut materials, &mut stage, &spot)
-    });
-
-    // Everybody goes home when it gets dark.
-    let light = climate.night() < DARK;
-    let dt = clock.delta_secs().clamp(0.0, 0.1);
-    let show = &mut lists.show;
+        camps.lists = Some(place.trodden());
+    }
     // (in its last sixth the winner of the day has to win)
     let champion = world.tourney_champion().filter(|_| tourney.until.saturating_sub(world.tick()) < game_core::happenings::TOURNEY_TIME / 6);
-    let moment = if light || show.rest <= 0.0 { show.step(dt, tourney.luck, champion) } else { None };
-    if let (Some(moment), Some(sound)) = (moment, sound.as_mut()) {
-        let middle = spot(0.0, 0.0) + Vec3::Y;
-        match moment {
-            Moment::Ready => sound.play_at(Sfx::Fanfare, middle),
-            Moment::Hit { splinters, fell } => {
-                sound.play_at(if splinters { Sfx::Lance } else { Sfx::Clash }, middle);
-                sound.play_at(Sfx::Cheer, middle + Vec3::Y * 2.0);
-                if fell {
-                    sound.play_at(Sfx::Slam, middle);
+    let day = Day {
+        own: friend_colour(world),
+        luck: tourney.luck,
+        champion,
+        // Everybody goes home when it gets dark.
+        light: climate.night() < DARK,
+        many: (world.population() * 2 / 3).clamp(10, 30),
+        dt: clock.delta_secs().clamp(0.0, 0.1),
+    };
+    let ground = |at: Vec2| drawn_walk_ground(scene.ground(), world, &[], at);
+    lists.go_on(place, &day, origin, ground, &art, &mut materials, &mut stage, &mut crowd, sound.as_deref_mut());
+}
+
+/// How it goes in the lists at this moment.
+pub(crate) struct Day {
+    /// The colour of who holds the tournament.
+    pub own: u32,
+    pub luck: u32,
+    /// Who has to win now.
+    pub champion: Option<Option<u32>>,
+    pub light: bool,
+    /// How many people watch.
+    pub many: u32,
+    pub dt: f32,
+}
+
+impl Lists {
+    /// Puts up what is not there yet and lets the riders and those who watch go on.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn go_on(
+        &mut self,
+        place: Place,
+        day: &Day,
+        origin: Vec2,
+        ground: impl Fn(Vec2) -> f32,
+        art: &FieldArt,
+        materials: &mut Assets<StandardMaterial>,
+        stage: &mut Stage,
+        crowd: &mut Crowd,
+        mut sound: Option<&mut Sound>,
+    ) {
+        let lists = self;
+        let &Day { own, luck, champion, light, many, dt } = day;
+        let spot = |x: f32, z: f32| {
+            let at = place.at(Vec2::new(x, z));
+            let local = at - origin;
+            Vec3::new(local.x, ground(at), local.y)
+        };
+        let built = lists.built.get_or_insert_with(|| {
+            let flat = |x: f32, z: f32| place.at(Vec2::new(x, z)) - origin;
+            lists.fences = vec![[flat(-BARRIER, 0.0), flat(BARRIER, 0.0)]];
+            lists.fences.extend([-1.0, 1.0].map(|side| [flat(-START - 1.0, side * FENCE), flat(START + 1.0, side * FENCE)]));
+            lists.fences.push([flat(-4.0, -7.6), flat(4.0, -7.6)]);
+            put_up(place, own, luck, art, materials, stage, &spot)
+        });
+
+        let show = &mut lists.show;
+        let moment = if light || show.rest <= 0.0 { show.step(dt, luck, champion) } else { None };
+        if let (Some(moment), Some(sound)) = (moment, sound.as_mut()) {
+            let middle = spot(0.0, 0.0) + Vec3::Y;
+            match moment {
+                Moment::Ready => sound.play_at(Sfx::Fanfare, middle),
+                Moment::Hit { splinters, fell } => {
+                    sound.play_at(if splinters { Sfx::Lance } else { Sfx::Clash }, middle);
+                    sound.play_at(Sfx::Cheer, middle + Vec3::Y * 2.0);
+                    if fell {
+                        sound.play_at(Sfx::Slam, middle);
+                    }
                 }
             }
         }
-    }
-    for (i, &pennant) in built.pennants.iter().enumerate() {
-        let way = 0.8 + 0.35 * (show.t * 1.3 + i as f32).sin() + 0.14 * (show.t * 5.1 + i as f32 * 2.0).sin();
-        stage.turn(pennant, Quat::from_rotation_y(way));
-    }
-    for (i, &splinter) in built.splinters.iter().enumerate() {
-        let flying = show.splinters.get(i).filter(|_| light);
-        stage.show(splinter, flying.is_some());
-        if let Some((at, speed)) = flying {
-            let on = spot(at.x, at.z);
-            let spin = if *speed == Vec3::ZERO { i as f32 } else { show.t * (9.0 + i as f32) };
-            stage.place(splinter, Transform::from_translation(on + Vec3::Y * at.y).with_rotation(Quat::from_euler(EulerRot::YXZ, i as f32, spin, 0.0)));
+        for (i, &pennant) in built.pennants.iter().enumerate() {
+            let way = 0.8 + 0.35 * (show.t * 1.3 + i as f32).sin() + 0.14 * (show.t * 5.1 + i as f32 * 2.0).sin();
+            stage.turn(pennant, Quat::from_rotation_y(way));
         }
-    }
-    let riding = light || show.rest <= 0.0;
-    for (i, rider) in show.riders.iter().enumerate() {
-        stage.show(built.cloths[i], riding);
-        if built.worn[i] != Some(rider.who) {
-            built.worn[i] = Some(rider.who);
-            let mesh = stage.meshes.add(horse_cloth(colours_of(rider.who, own)).mesh());
-            stage.commands.entity(built.cloths[i]).insert(Mesh3d(mesh));
+        for (i, &splinter) in built.splinters.iter().enumerate() {
+            let flying = show.splinters.get(i).filter(|_| light);
+            stage.show(splinter, flying.is_some());
+            if let Some((at, speed)) = flying {
+                let on = spot(at.x, at.z);
+                let spin = if *speed == Vec3::ZERO { i as f32 } else { show.t * (9.0 + i as f32) };
+                stage.place(splinter, Transform::from_translation(on + Vec3::Y * at.y).with_rotation(Quat::from_euler(EulerRot::YXZ, i as f32, spin, 0.0)));
+            }
         }
-        if !riding {
-            continue;
+        let riding = light || show.rest <= 0.0;
+        for (i, rider) in show.riders.iter().enumerate() {
+            stage.show(built.cloths[i], riding);
+            if built.worn[i] != Some(rider.who) {
+                built.worn[i] = Some(rider.who);
+                let mesh = stage.meshes.add(horse_cloth(colours_of(rider.who, own)).mesh());
+                stage.commands.entity(built.cloths[i]).insert(Mesh3d(mesh));
+            }
+            if !riding {
+                continue;
+            }
+            let at = track(rider.end, rider.gone);
+            // The lance comes down as they near each other, and goes up again after.
+            let level = smooth(START - 10.5, START - 2.0, rider.gone) * (1.0 - smooth(START + 1.0, START + 5.0, rider.gone));
+            let look = Look { mounted: true, coat: [0x5a4030, 0x8d8578][i], tool: if rider.broken { tool::STUMP } else { tool::LANCE }, ..knight(rider.who, own) };
+            let mut draw = Draw {
+                at: spot(at.x, at.y),
+                yaw: place.yaw(Vec2::from_angle(rider.yaw)),
+                pose: Pose::Joust,
+                phase: rider.phase,
+                speed: rider.speed,
+                look,
+                scale: 1.0,
+                swing: Some(level),
+            };
+            if let Some((from, since)) = rider.fell {
+                draw.look = Look { riderless: true, ..look };
+                crowd.people.push(fallen(rider, from, since, knight(rider.who, own), &place, &spot));
+            }
+            stage.place(built.cloths[i], horse_back(&draw));
+            crowd.people.push(draw);
         }
-        let at = track(rider.end, rider.gone);
-        // The lance comes down as they near each other, and goes up again after.
-        let level = smooth(START - 10.5, START - 2.0, rider.gone) * (1.0 - smooth(START + 1.0, START + 5.0, rider.gone));
-        let look = Look { mounted: true, coat: [0x5a4030, 0x8d8578][i], tool: if rider.broken { tool::STUMP } else { tool::LANCE }, ..knight(rider.who, own) };
-        let mut draw = Draw {
-            at: spot(at.x, at.y),
-            yaw: place.yaw(Vec2::from_angle(rider.yaw)),
-            pose: Pose::Joust,
-            phase: rider.phase,
-            speed: rider.speed,
-            look,
-            scale: 1.0,
-            swing: Some(level),
+        if !light {
+            return;
+        }
+        let cheers = show.cheer;
+        let mut watch = |i: u32, at: Vec3, to: f32, (look, scale): (Look, f32), sits: bool| {
+            // (not all at once, and not all of them)
+            let mine = cheers > 0.0 && dice(i, 8, show.bout) % 4 != 0 && cheers > (dice(i, 9, 1) % 10) as f32 * 0.09;
+            let pose = if mine && !sits { Pose::Cheer } else if sits { Pose::Sit } else { Pose::Idle };
+            crowd.people.push(Draw { at, yaw: to, pose, phase: show.t + i as f32 * 1.7, look, scale, ..default() });
         };
-        if let Some((from, since)) = rider.fell {
-            draw.look = Look { riderless: true, ..look };
-            crowd.people.push(fallen(rider, from, since, knight(rider.who, own), &place, &spot));
+        for i in 0..many {
+            let part = |k: u32| (dice(i, k, 5) & 0xffff) as f32 / 65535.0;
+            let side = if i % 5 < 3 { 1.0 } else { -1.0 };
+            let share = (i as f32 + 0.6 * part(1)) / many as f32;
+            let x = if side > 0.0 { -13.0 + 26.0 * share } else { let x = -8.0 + 16.0 * share; x + 5.5 * x.signum() };
+            let z = side * (FENCE + 0.7 + 1.5 * part(2));
+            watch(i, spot(x, z), place.yaw(Vec2::new((part(3) - 0.5) * 0.7, -side)), watcher(i), false);
         }
-        stage.place(built.cloths[i], horse_back(&draw));
-        crowd.people.push(draw);
+        let floor = (0..5).map(|i| spot(-4.0 + 2.0 * i as f32, -7.6).y).fold(f32::MIN, f32::max) + STAND_HIGH;
+        for i in 0..6 {
+            let robe = GUESTS[(luck as usize + i as usize) % GUESTS.len()].1[0];
+            let look = Look { body: robe, legs: robe, skin: 0xe8c4a0, hat: Some(if i % 2 == 0 { hat::CHAPERON } else { hat::COIF }), dress: i % 2 == 1, wear: if i % 2 == 0 { Wear::Cloak } else { Wear::Plain }, who: 40 + i as u8 * 7, ..default() };
+            watch(100 + i, spot(-3.0 + 1.2 * i as f32, -7.6).with_y(floor), place.yaw(Vec2::Y), (look, 1.0), true);
+        }
+        // The herald stands at the fence with his staff.
+        let herald = Look { body: own, legs: CREAM, skin: 0xd9a877, hat: Some(hat::CAP), tool: tool::STAFF, who: 11, ..default() };
+        watch(200, spot(0.0, -FENCE + 0.7), place.yaw(Vec2::Y), (herald, 1.0), false);
     }
-    if !light {
-        return;
+
+    /// Starts anew here.
+    pub(crate) fn open(&mut self, place: Place, luck: u32) {
+        self.place = Some(place);
+        self.show.begin(luck);
     }
-    let cheers = show.cheer;
-    let mut watch = |i: u32, at: Vec3, to: f32, (look, scale): (Look, f32), sits: bool| {
-        // (not all at once, and not all of them)
-        let mine = cheers > 0.0 && dice(i, 8, show.bout) % 4 != 0 && cheers > (dice(i, 9, 1) % 10) as f32 * 0.09;
-        let pose = if mine && !sits { Pose::Cheer } else if sits { Pose::Sit } else { Pose::Idle };
-        crowd.people.push(Draw { at, yaw: to, pose, phase: show.t + i as f32 * 1.7, look, scale, ..default() });
-    };
-    let many = (world.population() * 2 / 3).clamp(10, 30);
-    for i in 0..many {
-        let part = |k: u32| (dice(i, k, 5) & 0xffff) as f32 / 65535.0;
-        let side = if i % 5 < 3 { 1.0 } else { -1.0 };
-        let share = (i as f32 + 0.6 * part(1)) / many as f32;
-        let x = if side > 0.0 { -13.0 + 26.0 * share } else { let x = -8.0 + 16.0 * share; x + 5.5 * x.signum() };
-        let z = side * (FENCE + 0.7 + 1.5 * part(2));
-        watch(i, spot(x, z), place.yaw(Vec2::new((part(3) - 0.5) * 0.7, -side)), watcher(i), false);
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.place.is_some()
     }
-    let floor = (0..5).map(|i| spot(-4.0 + 2.0 * i as f32, -7.6).y).fold(f32::MIN, f32::max) + STAND_HIGH;
-    for i in 0..6 {
-        let robe = GUESTS[(tourney.luck as usize + i as usize) % GUESTS.len()].1[0];
-        let look = Look { body: robe, legs: robe, skin: 0xe8c4a0, hat: Some(if i % 2 == 0 { hat::CHAPERON } else { hat::COIF }), dress: i % 2 == 1, wear: if i % 2 == 0 { Wear::Cloak } else { Wear::Plain }, who: 40 + i as u8 * 7, ..default() };
-        watch(100 + i, spot(-3.0 + 1.2 * i as f32, -7.6).with_y(floor), place.yaw(Vec2::Y), (look, 1.0), true);
+
+    /// Puts everything up again, on ground that is drawn at another height now; the jousting goes on.
+    pub(crate) fn again(&mut self, stage: &mut Stage) {
+        for root in self.built.take().into_iter().flat_map(|built| built.roots) {
+            stage.drop(root);
+        }
     }
-    // The herald stands at the fence with his staff.
-    let herald = Look { body: own, legs: CREAM, skin: 0xd9a877, hat: Some(hat::CAP), tool: tool::STAFF, who: 11, ..default() };
-    watch(200, spot(0.0, -FENCE + 0.7), place.yaw(Vec2::Y), (herald, 1.0), false);
+
+    /// Takes everything away.
+    pub(crate) fn close(&mut self, stage: &mut Stage) {
+        for root in self.built.take().into_iter().flat_map(|built| built.roots) {
+            stage.drop(root);
+        }
+        *self = Self::default();
+    }
 }
 
 /// Who was unhorsed: flies off backwards, sits there, gets up and walks to the fence and out.
@@ -760,12 +837,7 @@ fn put_up(
 }
 
 fn take_down(lists: &mut Lists, camps: &mut Camps, stage: &mut Stage) {
-    if let Some(built) = lists.built.take() {
-        for root in built.roots {
-            stage.drop(root);
-        }
-    }
-    *lists = Lists::default();
+    lists.close(stage);
     if camps.lists.take().is_some() {
         camps.version += 1;
     }

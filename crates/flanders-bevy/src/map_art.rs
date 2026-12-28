@@ -16,6 +16,7 @@ pub(crate) const CROWN: Rgb = [232, 195, 74];
 pub(crate) const CHURCH: Rgb = [236, 230, 246];
 pub(crate) const HARBOUR: Rgb = [104, 200, 196];
 pub(crate) const THIEVES: Rgb = [196, 120, 150];
+const FAIR: Rgb = [246, 176, 96];
 const RAIDERS: Rgb = [255, 45, 26];
 const DARK: Rgb = [14, 11, 8];
 const PALE: Rgb = [255, 233, 168];
@@ -87,6 +88,14 @@ impl Canvas<'_> {
         let shape = |p: Vec2| (p.x.abs() + p.y.abs() - reach) * 0.707;
         self.fill(middle, reach + 1.5, DARK, 0.85, |p| shape(p) - 1.0);
         self.fill(middle, reach, colour, 1.0, shape);
+    }
+
+    /// A little tent.
+    fn tent(&mut self, at: Vec2, reach: f32, colour: Rgb) {
+        let middle = self.pixel(at);
+        let shape = |p: Vec2| ((p.x.abs() * 1.5 - p.y - reach) * 0.55).max(p.y - reach * 0.75);
+        self.fill(middle, reach * 1.6, DARK, 0.9, |p| shape(p) - 1.2);
+        self.fill(middle, reach * 1.6, colour, 1.0, shape);
     }
 
     /// A village: how far its land reaches and a box for every building, seen from above.
@@ -317,6 +326,9 @@ pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, land: &Land, de
         let at = Vec2::new(place[1], place[2]);
         canvas.sign(at, place[0] as u8, place[3] != 0.0, size * 0.8, seen(at));
     }
+    if let Some(at) = fair_place(world) {
+        canvas.tent(at, 3.4 * size, FAIR);
+    }
     for (village, colour) in session
         .rivals()
         .iter()
@@ -334,6 +346,12 @@ pub(crate) fn draw_realm(canvas: &mut Canvas, session: &Session, land: &Land, de
         let at = foes.clamp(canvas.corner + rim, canvas.corner + reach - rim);
         canvas.diamond(at, 3.8 * size, RAIDERS);
     }
+}
+
+/// Where the Great Fair is, while it is open and on the day before.
+pub(crate) fn fair_place(world: &World) -> Option<Vec2> {
+    let next = world.fair_next();
+    (next.no > 0 && world.tick() + game_core::DAY >= next.from).then(|| world.fairground(next.town).into())
 }
 
 /// Where the camera is while it looks at a place outside the map: an arrow at the rim, on that side.

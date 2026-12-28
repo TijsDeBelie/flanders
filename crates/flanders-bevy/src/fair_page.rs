@@ -206,7 +206,7 @@ mod tests {
         for part in ["The next fair: ", "day 16", "Pays well for: ", "# Under the hammer there", "[Go to the fairground]"] {
             assert!(text.contains(part), "{part}: {text}");
         }
-        session.show_fair();
+        session.show_fair(12);
         let text = words(&page(&session));
         for part in ["closes in", "# The auction", "by you.", "comes later", "# The stalls", "Buys ", "[Shoot yourself]", "[Send an archer]", "Your ", "[Lean aside]", "They say he likes this best"] {
             assert!(text.contains(part), "{part}: {text}");
@@ -218,7 +218,7 @@ mod tests {
         let mut session = Session::new(World::new(1337, 0, 0), None);
         let mut said = texts(&page(&session));
         for turn in 0..6u8 {
-            session.show_fair();
+            session.show_fair(12);
             for step in 0..24u8 {
                 said.extend(texts(&page(&session)));
                 let world = session.world();

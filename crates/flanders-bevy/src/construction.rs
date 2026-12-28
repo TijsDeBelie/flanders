@@ -773,7 +773,7 @@ fn open_start_panel(
         return;
     }
     if panel == 79 {
-        session.show_fair();
+        session.show_fair(12);
         menu.guide.choose(realm_guide::FAIR_CHAPTER);
         menu.show(Pane::Realm, &mut session);
         return;
@@ -2909,7 +2909,12 @@ fn input(
             Some(Action::Thieves(order)) => menu.guide.thieves(session, *order),
             Some(Action::Town(order)) => menu.guide.town(session, *order),
             Some(Action::Fair(order)) => menu.guide.fair(session, *order),
-            Some(Action::Popinjay) => start_walking.shoots = true,
+            Some(Action::Popinjay) => {
+                start_walking.shoots = true;
+                if let Some(camera) = camera.as_mut() {
+                    crate::map_layers::visit_fair(session.world(), &scene, camera);
+                }
+            }
             Some(Action::FairPage) => {
                 menu.guide.choose(realm_guide::FAIR_CHAPTER);
                 menu.show(Pane::Realm, session);

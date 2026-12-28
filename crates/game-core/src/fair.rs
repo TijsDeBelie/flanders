@@ -132,6 +132,7 @@ impl Fair {
     pub(crate) fn valid(&self, tick: u64) -> bool {
         self.no <= tick / (SEASON_DAYS * DAY) + 1 && self.tried < 1 << LOTS && self.treasures < 8 && self.guest < u64::MAX / 2
             && self.bids.iter().all(|b| (0..=100_000).contains(&b.price) && b.at <= tick && (b.who == NOBODY || b.price > 0) && b.who >= -MERCHANTS)
+            && (0..LOTS).all(|i| !self.sold[i] && self.bids[i].who == NOBODY || on_the_block_by(self.no, i, tick))
             && self.traded.iter().all(|n| (0..=1_000_000).contains(n)) && self.shot.is_none_or(|n| n <= ARROWS)
             && self.bouts.iter().all(|b| b.ours <= BOUTS && b.theirs <= BOUTS && b.last.0 < 3 && b.last.1 < 3)
     }
@@ -167,6 +168,9 @@ pub fn fair_lots(seed: u64, no: u64) -> [u8; LOTS] {
 
 /// What a lot is worth at this fair.
 pub fn lot_worth(seed: u64, no: u64, i: usize) -> i32 { WORTH[fair_lots(seed, no)[i.min(LOTS - 1)] as usize] * (85 + roll(seed, no, 20 + i as i32) as i32 % 31) / 100 }
+
+/// Whether a lot's turn has come at this moment, or nearly: the clocks of two games are never quite the same.
+fn on_the_block_by(no: u64, i: usize, tick: u64) -> bool { tick + 2 * HAMMER >= (no * SEASON_DAYS + OPENS) * DAY + i as u64 * LOT_TIME }
 
 fn fives(n: i32) -> i32 { (n + 4) / 5 * 5 }
 /// The least that has to be bid after a bid of `price` (0: nobody has bid).
@@ -323,9 +327,11 @@ impl World {
     pub fn fair_heard(&mut self, fair_no: u64, i: usize, tag: i32, price: i32, sold: bool, first: bool) -> bool {
         // (nobody gets a lot for less than what it opens at, whatever another game says)
         if fair_no != self.fair.no || i >= LOTS || self.fair.sold[i] || tag <= 0 || tag == ME || !(next_bid(lot_worth(self.seed, fair_no, i), 0)..=100_000).contains(&price) { return false; }
-        if sold { self.outbid(i, tag, price); self.knock_down(i); return true; }
         let bid = self.fair.bids[i];
-        if self.lot_now().is_none_or(|l| l.i != i) || price < bid.price || price == bid.price && !(first && bid.who == ME) { return false; }
+        // (nor before its turn, nor over a higher bid of this village)
+        if !on_the_block_by(self.fair.no, i, self.tick) || price < bid.price || price == bid.price && !(sold || first && bid.who == ME) { return false; }
+        if sold { self.outbid(i, tag, price); self.knock_down(i); return true; }
+        if self.lot_now().is_none_or(|l| l.i != i) { return false; }
         self.outbid(i, tag, price); true
     }
     /// What this village (a computer lord's) would pay at most for lot `i` of another village's fair.
@@ -548,7 +554,10 @@ mod tests {
         assert!(w.fair_heard(no, 0, 77, price + 20, true, false)); assert_eq!((w.fair.sold[0], w.lot_now(), told(&mut w)), (true, None, vec![(FA_LOST, 0)])); assert!(!w.fair_heard(no, 0, 88, 900, false, true)); same(&w);
         // the village bids on the second and is beaten by somebody who was quicker: its gold comes back too
         while w.lot_now().is_none() { pass(&mut w, 1); }
-        let price = w.bid_least(); w.stock[GD as usize] = 1000; assert_eq!(w.fair_act(1, 1, price), 0); assert!(w.fair_heard(no, 1, 88, price, true, false)); assert_eq!((w.stock[GD as usize], w.fair.bids[1].who), (1000, 88));
+        let price = w.bid_least(); w.stock[GD as usize] = 1000; assert_eq!(w.fair_act(1, 1, price), 0);
+        // (nobody is sold it for less than the village bids, and nothing before its turn)
+        assert!(!w.fair_heard(no, 1, 88, price - 5, true, true) && !w.fair_heard(no, 3, 88, 5000, true, true));
+        assert!(w.fair_heard(no, 1, 88, price, true, false)); assert_eq!((w.stock[GD as usize], w.fair.bids[1].who), (1000, 88));
         // nobody bids on the third: a merchant has it when its time is up
         while !w.fair.sold[2] { pass(&mut w, 1); } assert!((-MERCHANTS..0).contains(&w.fair.bids[2].who)); assert_eq!(w.fair.bought, 0);
     }

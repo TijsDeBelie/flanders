@@ -122,7 +122,8 @@ fn guards_for(troops: usize) -> usize {
 impl Camp {
     /// Only trodden ground between these corners: the lists of a tournament.
     pub(crate) fn trampled(corners: [Vec2; 4]) -> Self {
-        Self { patrol: corners.to_vec(), ..default() }
+        let middle = corners[0].midpoint(corners[2]);
+        Self { patrol: corners.to_vec(), middle, radius: middle.distance(corners[0]) + 1.0, ..default() }
     }
 
     /// `troops` soldiers and riders, `horses` of them shown at the trough (at most 6) and

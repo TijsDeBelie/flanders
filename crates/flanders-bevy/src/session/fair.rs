@@ -181,17 +181,18 @@ impl Session {
         })
     }
 
-    /// The first hours of a fair, with a bid and a treasure (for pictures).
-    pub(crate) fn show_fair(&mut self) {
+    /// The next fair, so many ticks after it opened, with a bid and a bout (for pictures).
+    pub(crate) fn show_fair(&mut self, ticks: u32) {
         self.world.cheat(3, 0, 0);
         self.world.cheat(2, 3, 2);
         self.world.fair_set(0);
-        for _ in 0..12 {
+        for _ in 0..ticks {
             self.world.step();
         }
         self.world.take_events();
         let price = self.world.bid_least();
-        self.world.fair_act(1, 0, price);
+        let lot = self.world.lot_now().map_or(0, |lot| lot.i as i32);
+        self.world.fair_act(1, lot, price);
         self.world.fair_act(4, 1, i32::from((self.world.favourite(C_WRESTLE) + 2) % 3));
         self.revision += 1;
     }
@@ -206,7 +207,7 @@ mod tests {
         let mut session = Session::new(game_core::World::new(1337, 0, 0), None);
         let mut said: Vec<String> = vec![session.fair_order(FairOrder::Archer)];
         for turn in 0..6 {
-            session.show_fair();
+            session.show_fair(12);
             for what in 1..=7 {
                 for b in 0..5 {
                     said.extend(session.tidings_of_the_fair(what, b).map(|(text, _)| text));
@@ -239,7 +240,7 @@ mod tests {
     #[test]
     fn what_is_bought_comes_home_and_is_told() {
         let mut session = Session::new(game_core::World::new(1337, 0, 0), None);
-        session.show_fair();
+        session.show_fair(12);
         session.notes.clear();
         let gold = session.world.stocks()[8];
         for _ in 0..fair::LOT_TIME {

@@ -37,6 +37,7 @@ const CROWN: [u8; 3] = [241, 202, 102];
 const CHURCH: [u8; 3] = [236, 230, 246];
 const HARBOUR: [u8; 3] = [140, 218, 212];
 const THIEVES: [u8; 3] = [226, 160, 186];
+const FAIR: [u8; 3] = [246, 196, 128];
 
 #[derive(Component)]
 pub(crate) struct RegionSurface;
@@ -49,6 +50,7 @@ pub(crate) enum Destination {
     Church,
     Harbour,
     Den,
+    Fair,
     Territory(usize),
 }
 
@@ -174,7 +176,7 @@ pub(crate) fn render(
     if let Some(den) = session.thieves_den() {
         villages.push((den, "Thieves' den", Destination::Den, THIEVES));
     }
-    let pins: Vec<_> = villages
+    let mut pins: Vec<_> = villages
         .iter()
         .map(|&(village, name, destination, color)| Pin {
             at: Vec2::new(village.origin_x() as f32, village.origin_y() as f32),
@@ -183,6 +185,9 @@ pub(crate) fn render(
             color,
         })
         .collect();
+    if let Some(at) = map_art::fair_place(world) {
+        pins.push(Pin { at, name: "The Great Fair", destination: Destination::Fair, color: FAIR });
+    }
     let labels = labels(world, &held, &explored, &pins);
     if cache.pins != pins || cache.labels != labels {
         commands

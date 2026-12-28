@@ -143,6 +143,16 @@ impl Piece {
         self.plain = std::mem::take(&mut self.plain).with(geo.turned(at.rotation).moved(at.translation));
     }
 
+    /// Adds all of another piece here.
+    pub(crate) fn join(&mut self, other: Self, at: Transform) {
+        let turn = |geo: Geo| geo.turned(at.rotation).moved(at.translation);
+        self.canvas = std::mem::take(&mut self.canvas).with(turn(other.canvas));
+        self.dyed = std::mem::take(&mut self.dyed).with(turn(other.dyed));
+        self.plain = std::mem::take(&mut self.plain).with(turn(other.plain));
+        self.inside = std::mem::take(&mut self.inside).with(turn(other.inside));
+        self.wood.join(other.wood, at);
+    }
+
     /// A tight rope to a peg in the ground.
     fn rope(&mut self, at: Transform, from: Vec3, peg: Vec3) {
         self.add_plain(at, Geo::taper(peg, from, 0.013, 0.013, ROPE));

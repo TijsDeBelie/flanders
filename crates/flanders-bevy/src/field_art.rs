@@ -544,6 +544,11 @@ impl Stage<'_, '_> {
         }
     }
 
+    /// Where something is now.
+    pub(crate) fn whereabouts(&self, entity: Entity) -> Vec3 {
+        self.transforms.get(entity).map_or(Vec3::ZERO, |at| at.translation)
+    }
+
     pub(crate) fn turn(&mut self, entity: Entity, to: Quat) {
         if let Ok(mut transform) = self.transforms.get_mut(entity)
             && transform.rotation != to
