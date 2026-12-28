@@ -248,6 +248,8 @@ pub struct Campaign {
     pub harbour: World,
     /// The den of the thieves' guild, at the edge of the old land: nor there.
     pub den: World,
+    /// The fortress of the free companies.
+    pub fort: World,
     seed: u64,
     world_name: String,
     /// What a room with other players needs; a game alone has none.
@@ -473,6 +475,7 @@ impl Campaign {
             holy: World::holy_city(seed),
             harbour: World::harbour_city(seed),
             den: World::thieves_den(seed),
+            fort: World::mercenary_fort(seed),
             seed,
             world_name: world_name.into(),
             room: None,

@@ -221,6 +221,7 @@ impl Campaign {
             holy: World::holy_city(seed),
             harbour: World::harbour_city(seed),
             den: World::thieves_den(seed),
+            fort: World::mercenary_fort(seed),
             seed,
             world_name: world_name.into(),
             room: Some(Room { life: random(), ..Default::default() }),

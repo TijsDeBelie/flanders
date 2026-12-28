@@ -6,14 +6,13 @@
 
 use std::f32::consts::{PI, TAU};
 
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::prelude::*;
 use game_core::DEN_RING;
 
 use crate::{
-    atmosphere::SceneMotion,
     barriers::{Barriers, Cuts},
-    building_surfaces::BuildingMaterial,
-    great_harbour::{DEAL, OAK, WORN, chance, facing, halo, panes},
+    great_harbour::{DEAL, OAK, WORN, chance, facing},
+    great_place::{Forms, Part, Raising, make},
     masonry::{self, AGED, Build, Of, PALE, PLAIN},
     scene::WorldScene,
     session::Session,
@@ -488,8 +487,7 @@ fn stands(round: Round, at: Vec2) -> f32 {
     gallery(round, at).unwrap_or(0.0)
 }
 
-type Part = (&'static str, Vec3, fn(&mut Build, Round));
-const PARTS: [Part; 2] = [("The thieves' tower", Vec3::new(0.0, 12.0, 0.0), tower), ("The thieves' ring wall", Vec3::new(0.0, 4.0, 0.0), ring)];
+const PARTS: [Part<Round>; 2] = [("The thieves' tower", Vec3::new(0.0, 12.0, 0.0), tower), ("The thieves' ring wall", Vec3::new(0.0, 4.0, 0.0), ring)];
 
 /// What walks and halts somebody in the den of this world.
 #[derive(Default)]
@@ -540,45 +538,21 @@ pub(crate) struct ThievesDenPlugin;
 
 impl Plugin for ThievesDenPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (raise, show, burn).chain());
+        app.add_systems(Update, raise);
     }
 }
 
-#[derive(Component)]
-struct Section {
-    fine: bool,
-    /// Where its middle is in the scene.
-    at: Vec3,
-}
+const NAME: &str = "The thieves' den";
 
-#[derive(Component)]
-enum Blaze {
-    Flame(f32, f32),
-    Glow,
-}
-
-#[derive(Resource)]
-struct Lights {
-    glass: Handle<StandardMaterial>,
-    glow: Handle<StandardMaterial>,
-    last: f32,
-}
-
-type Forms = (Vec<[Vec<Option<Mesh>>; 2]>, Cuts);
-
-#[allow(clippy::too_many_arguments)]
 fn raise(
-    mut commands: Commands,
+    mut raising: Raising,
     session: Option<NonSend<Session>>,
     scene: Option<Res<WorldScene>>,
-    there: Query<(), With<Section>>,
-    paint: masonry::Paint,
-    (mut meshes, mut materials, mut plain, mut images): (ResMut<Assets<Mesh>>, ResMut<Assets<BuildingMaterial>>, ResMut<Assets<StandardMaterial>>, ResMut<Assets<Image>>),
     mut standing: ResMut<crate::barriers::Standing>,
     time: Res<Time<Real>>,
     (mut since, mut job): (Local<f32>, Local<Option<bevy::tasks::Task<Forms>>>),
 ) {
-    if !there.is_empty() {
+    if raising.stands(NAME) {
         *since = 0.0;
         return;
     }
@@ -587,25 +561,13 @@ fn raise(
         return;
     }
     *since += time.delta_secs();
-    if paint.is_awaited(*since) {
+    if raising.paint.is_awaited(*since) {
         return;
     }
     let den = game_core::thieves_den(session.world().map_seed());
     let round = Round { gate: den.gate };
     let task = job.get_or_insert_with(|| {
-        bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-            let mut cuts = Cuts::default();
-            let forms = PARTS.iter().map(|part| [true, false].map(|fine| {
-                let mut b = Build::new(fine);
-                part.2(&mut b, round);
-                if fine {
-                    b.parts.iter().for_each(|shape| cuts.add(shape, |at| stands(round, at)));
-                }
-                b.parts.into_iter().map(|part| (!part.indices.is_empty()).then(|| part.mesh())).collect()
-            })).collect();
-            cuts.fill();
-            (forms, cuts)
-        })
+        bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { make(&PARTS, &[true; 2], round, |at| stands(round, at)) })
     });
     let Some((shapes, cuts)) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else { return };
     *job = None;
@@ -613,109 +575,8 @@ fn raise(
     let middle = Vec3::new(den.at.0 - origin.x, den.floor, den.at.1 - origin.y);
     standing.den = DenWalk::new(middle.xz(), den.floor, den.gate, &cuts);
     standing.changes += 1;
-    let solid = paint.materials(&mut materials, origin);
-    let picture = images.add(panes());
-    let glass = plain.add(StandardMaterial {
-        base_color_texture: Some(picture.clone()),
-        emissive_texture: Some(picture),
-        perceptual_roughness: 0.3,
-        ..default()
-    });
-    for (&(name, high, _), forms) in PARTS.iter().zip(shapes) {
-        for (fine, parts) in [true, false].into_iter().zip(forms) {
-            let root = commands.spawn((Name::new(name), Section { fine, at: middle + high }, Transform::from_translation(middle), Visibility::Hidden)).id();
-            for (index, mesh) in parts.into_iter().enumerate() {
-                let Some(mesh) = mesh else { continue };
-                let part = (Mesh3d(meshes.add(mesh)), ChildOf(root));
-                match solid.get(index) {
-                    Some(material) => commands.spawn((part, material.clone())),
-                    None => commands.spawn((part, MeshMaterial3d(glass.clone()), NotShadowCaster)),
-                };
-            }
-        }
-    }
-    let flame = plain.add(StandardMaterial {
-        base_color: Color::linear_rgb(5.2, 4.2, 3.4),
-        unlit: true,
-        alpha_mode: AlphaMode::Blend,
-        double_sided: true,
-        cull_mode: None,
-        ..default()
-    });
-    let glow = plain.add(StandardMaterial {
-        base_color: Color::BLACK,
-        base_color_texture: Some(images.add(halo())),
-        unlit: true,
-        alpha_mode: AlphaMode::Add,
-        fog_enabled: false,
-        double_sided: true,
-        cull_mode: None,
-        ..default()
-    });
-    let (tongues, disc) = (meshes.add(crate::camp_art::flame()), meshes.add(Rectangle::new(1.0, 1.0)));
-    for (k, &(a, far, y, size)) in FIRES.iter().enumerate() {
-        let at = middle + round.at(a, far, y);
-        commands.spawn((Blaze::Flame(k as f32 * 2.3, size), Mesh3d(tongues.clone()), MeshMaterial3d(flame.clone()), Transform::from_translation(at), NotShadowCaster));
-        commands.spawn((Blaze::Glow, Mesh3d(disc.clone()), MeshMaterial3d(glow.clone()), Transform::from_translation(at + Vec3::Y * size * 0.5).with_scale(Vec3::splat(size * 9.0)), NotShadowCaster));
-    }
-    commands.insert_resource(Lights { glass, glow, last: -1.0 });
-}
-
-fn show(
-    camera: Single<&Transform, With<Camera3d>>,
-    mut forms: Query<(&Section, &mut Visibility), Without<Blaze>>,
-    mut fires: Query<(&Transform, &mut Visibility), (With<Blaze>, Without<Camera3d>)>,
-) {
-    for (form, mut visibility) in &mut forms {
-        let away = camera.translation.distance(form.at);
-        let shown = away < SIGHT && (away < NEAR) == form.fine;
-        visibility.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
-    }
-    for (place, mut visibility) in &mut fires {
-        let shown = camera.translation.distance(place.translation) < SIGHT * 0.6;
-        visibility.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
-    }
-}
-
-/// The fires leap, and at night they and the windows give light.
-fn burn(
-    motion: Res<SceneMotion>,
-    camera: Single<&Transform, (With<Camera3d>, Without<Blaze>)>,
-    lights: Option<ResMut<Lights>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut fires: Query<(&Blaze, &mut Transform, &Visibility)>,
-) {
-    let Some(mut lights) = lights else { return };
-    let t = motion.elapsed_seconds();
-    for (blaze, mut place, visible) in &mut fires {
-        if *visible == Visibility::Hidden {
-            continue;
-        }
-        match blaze {
-            Blaze::Flame(own, size) => {
-                let leap = 0.9 + 0.16 * (t * 8.0 + own).sin() * (t * 5.1 + own * 3.0).sin();
-                place.scale = Vec3::new(*size, size * 1.3 * leap, *size);
-                place.rotation = Quat::from_rotation_y(own + 0.5 * (t * 1.3 + own).sin());
-            }
-            Blaze::Glow => {
-                let facing = Transform::from_translation(place.translation).looking_at(camera.translation, Vec3::Y).rotation;
-                place.set_if_neq(Transform { rotation: facing, ..*place });
-            }
-        }
-    }
-    let night = motion.night();
-    if (lights.last - night).abs() < 0.02 {
-        return;
-    }
-    lights.last = night;
-    let glow = 0.02 + night * 2.0;
-    if let Some(mut material) = materials.get_mut(&lights.glass) {
-        material.emissive = LinearRgba::rgb(glow, glow * 0.55, glow * 0.22);
-    }
-    if let Some(mut material) = materials.get_mut(&lights.glow) {
-        let level = night * 0.8;
-        material.base_color = LinearRgba::rgb(level, level * 0.48, level * 0.17).into();
-    }
+    let fires = FIRES.map(|(a, far, y, size)| (round.at(a, far, y), size));
+    raising.put_up(NAME, (middle, origin), &PARTS, shapes, &fires, (SIGHT, NEAR));
 }
 
 #[cfg(test)]

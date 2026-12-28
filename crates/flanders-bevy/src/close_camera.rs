@@ -986,6 +986,12 @@ fn travel(
                 }
             }
         }
+    } else if let Some(y) = ways.stand(location.xz(), location) {
+        // (the ground may be dug away, or a hill arrive that somebody has cut level)
+        location.y = y;
+    } else if ways.ground.height_afar(location.xz()).is_some_and(|ground| ground > location.y + 0.6) {
+        // (or be heaped up over somebody's head)
+        location = ways.free_near(location.xz(), 0.4).unwrap_or(location);
     }
     let moved = location.xz().distance(close.floor.xz());
     close.gait += moved * 10.0;

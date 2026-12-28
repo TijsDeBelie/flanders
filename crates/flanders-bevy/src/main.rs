@@ -66,6 +66,8 @@ mod grass;
 mod great_harbour;
 mod great_fair;
 mod fair_art;
+mod great_place;
+mod mercenary_fort;
 mod thieves_den;
 mod hall_label;
 mod idle;
@@ -1118,7 +1120,7 @@ fn run() -> Result<(), String> {
     // The game itself: with a title screen all of it waits for a village.
     app.add_plugins(simclock::SimClockPlugin)
         .add_plugins((render_scale::RenderScalePlugin, refused_picture::RefusedPicturePlugin))
-        .add_plugins((landmarks::LandmarkPlugin, cathedral::CathedralPlugin, great_harbour::GreatHarbourPlugin, thieves_den::ThievesDenPlugin, masonry::MasonryPlugin))
+        .add_plugins((landmarks::LandmarkPlugin, cathedral::CathedralPlugin, great_harbour::GreatHarbourPlugin, thieves_den::ThievesDenPlugin, mercenary_fort::MercenaryFortPlugin, great_place::GreatPlacePlugin, masonry::MasonryPlugin))
         .add_plugins((
             ultra_render::UltraRenderPlugin,
             picture_format::PictureFormatPlugin,

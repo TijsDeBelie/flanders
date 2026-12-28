@@ -631,6 +631,8 @@ impl StartPanel {
             "town",
             "free-city",
             "fair",
+            "fortress",
+            "captains",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -865,6 +867,12 @@ fn open_start_panel(
             let local = stone - scene.ground().origin();
             let y = scene.ground().height_afar(local).unwrap_or(scene.centre_height());
             camera.into_inner().recenter(Vec3::new(local.x, y, local.y));
+        }
+        return;
+    }
+    if panel == 80 {
+        if let (Some(fort), Some(camera)) = (session.fortress(), camera) {
+            crate::map_layers::visit_fort(fort, &scene, &mut camera.into_inner());
         }
         return;
     }
@@ -1375,6 +1383,7 @@ enum Action {
     VisitHolyCity,
     VisitHarbour,
     VisitDen,
+    VisitFort,
     VisitFair,
     /// Walks about on the own ship with this number of a name.
     Board(u16),
@@ -1540,6 +1549,7 @@ fn tip_of(action: &Action) -> Option<&'static str> {
         Action::VisitHolyCity => "Fly to the Holy City, on its isle in the west",
         Action::VisitHarbour => "Fly to the Great Harbour, on the west coast",
         Action::VisitDen => "Fly to the den of the thieves, in the woods at the edge of the land",
+        Action::VisitFort => "Fly to the fortress of the free companies, in the hills",
         Action::VisitFair => "Fly to the field where the fair is held",
         Action::Popinjay => "Take a crossbow and stand under the mast. You have five shots",
         Action::Board(_) => "Walk about on her deck",
@@ -2977,6 +2987,11 @@ fn input(
             Some(Action::VisitDen) => {
                 if let (Some(den), Some(camera)) = (session.thieves_den(), camera.as_mut()) {
                     crate::map_layers::visit_den(den, &scene, camera);
+                }
+            }
+            Some(Action::VisitFort) => {
+                if let (Some(fort), Some(camera)) = (session.fortress(), camera.as_mut()) {
+                    crate::map_layers::visit_fort(fort, &scene, camera);
                 }
             }
             Some(Action::VisitFair) => {

@@ -524,6 +524,7 @@ pub(crate) const NEIGHBOUR_VIEW: f32 = 80.0;
 const CITY_VIEW: f32 = 260.0;
 const DEN_VIEW: f32 = 105.0;
 const FAIR_VIEW: f32 = 105.0;
+const FORT_VIEW: f32 = 150.0;
 
 pub(crate) fn visit_city(city: &game_core::World, scene: &WorldScene, orbit: &mut Orbit) {
     let at = Vec2::new(city.origin_x() as f32, city.origin_y() as f32) - scene.ground().origin();
@@ -534,6 +535,11 @@ pub(crate) fn visit_city(city: &game_core::World, scene: &WorldScene, orbit: &mu
 pub(crate) fn visit_den(den: &game_core::World, scene: &WorldScene, orbit: &mut Orbit) {
     let at = Vec2::new(den.origin_x() as f32, den.origin_y() as f32) - scene.ground().origin();
     orbit.visit(at, DEN_VIEW, scene.ground());
+}
+
+pub(crate) fn visit_fort(fort: &game_core::World, scene: &WorldScene, orbit: &mut Orbit) {
+    let at = Vec2::new(fort.origin_x() as f32, fort.origin_y() as f32) - scene.ground().origin();
+    orbit.visit(at, FORT_VIEW, scene.ground());
 }
 
 /// Looks at the field of the next fair, or of the one that is held now.
@@ -599,6 +605,10 @@ fn travel(
             },
             Destination::Den => match session.thieves_den() {
                 Some(den) => visit_den(den, &scene, &mut orbit),
+                None => return,
+            },
+            Destination::Fort => match session.fortress() {
+                Some(fort) => visit_fort(fort, &scene, &mut orbit),
                 None => return,
             },
             Destination::Fair => visit_fair(session.world(), &scene, &mut orbit),

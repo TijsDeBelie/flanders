@@ -37,6 +37,7 @@ const CROWN: [u8; 3] = [241, 202, 102];
 const CHURCH: [u8; 3] = [236, 230, 246];
 const HARBOUR: [u8; 3] = [140, 218, 212];
 const THIEVES: [u8; 3] = [226, 160, 186];
+const COMPANIES: [u8; 3] = [240, 158, 112];
 const FAIR: [u8; 3] = [246, 196, 128];
 
 #[derive(Component)]
@@ -50,6 +51,7 @@ pub(crate) enum Destination {
     Church,
     Harbour,
     Den,
+    Fort,
     Fair,
     Territory(usize),
 }
@@ -175,6 +177,9 @@ pub(crate) fn render(
     }
     if let Some(den) = session.thieves_den() {
         villages.push((den, "Thieves' den", Destination::Den, THIEVES));
+    }
+    if let Some(fort) = session.fortress() {
+        villages.push((fort, "Free Companies", Destination::Fort, COMPANIES));
     }
     let mut pins: Vec<_> = villages
         .iter()

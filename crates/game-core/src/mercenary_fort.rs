@@ -51,6 +51,16 @@ pub fn mercenary_fort(seed: u64) -> Rc<Fort> {
     })
 }
 
+/// The rocks with ore that stood on its hilltop, on its road and where its houses stand are gone, in the world of everybody on this map.
+/// (Ore lies so thickly that hardly a hill is free of it.) `used`: somebody works there, in a village older than the fortress.
+pub(crate) fn clear_rocks(seed: u64, deposits: &mut [terrain::Deposit], used: impl Fn(usize) -> bool) {
+    let f = mercenary_fort(seed);
+    let on = |x: f32, y: f32| hypot(x - f.at.0, y - f.at.1) < FORT_FLOOR + 4.0 || hypot(x - f.foot.0, y - f.foot.1) < FORT_HOUSES + 4.0 || f.road.iter().any(|p| hypot(x - p.0, y - p.1) < 9.0);
+    for (i, d) in deposits.iter_mut().enumerate() {
+        if d.max > 0 && on(d.x, d.y) && !used(i) { d.rem = 0; d.max = 0; d.asleep = false; }
+    }
+}
+
 /// A hill to build on: how good it is (less is better), and how high its top will be cut.
 struct Hill { cost: f32, floor: f32, x: f32, y: f32 }
 
@@ -75,10 +85,10 @@ fn survey(seed: u64) -> Fort {
         let outer = ring(x, y, 50.0, 18); if outer.0 < dry { return None; }
         let (inner, wide) = (ring(x, y, 26.0, 12), ring(x, y, 80.0, 24)); if wide.0 < dry * 0.4 { return None; }
         let floor = (mid + 2.0 * inner.2 + 3.0 * outer.2) / 6.0;
-        let ore = ores.iter().filter(|d| hypot(d.x - x, d.y - y) < FORT_FLOOR).count() as f32;
+        let ore = ores.iter().filter(|d| hypot(d.x - x, d.y - y) < FORT_FLOOR).count() as f32;   // (they are cleared away, but ore is worth something)
         // high, above what lies round it, and not too uneven to be cut level
         let cost = 0.6 * (outer.1 - outer.0).max(inner.1 - inner.0) + 0.5 * (wide.1 - floor).max(0.0) + 0.3 * (floor - outer.0) - 0.9 * floor.min(36.0) + 1.3 * (24.0 - floor).max(0.0)
-            - (0.8 * (floor - wide.2)).min(10.0) + 1.5 * ore + 0.004 * hypot(x, y);
+            - (0.8 * (floor - wide.2)).min(10.0) + 0.8 * ore + 0.004 * hypot(x, y);
         Some(Hill { cost, floor, x, y })
     };
     let mut hills: Vec<Hill> = vec![];
@@ -153,6 +163,10 @@ impl World {
         }
         { let a = fort.gate + 1.9; w.royal_put(WELL, fx + cos(a) * 5.0, fy + sin(a) * 5.0, 0, 1, 0); }
         w.royal_road(&line, 1);
+        // no tree grows where somebody could creep up to the walls, nor on the road
+        w.felled.push([cx, cy, FORT_FLOOR + 14.0]);
+        w.felled.extend(fort.road.iter().map(|p| [p.0, p.1, 6.0]));
+        w.map_ver += 1;
         // trodden ground within the walls
         w.paints = vec![[cx, cy, 30.0, 0.0, 0.0, 3.0], [fx, fy, 9.0, 0.0, 0.0, 3.0]];
         w.paint_ver += 1;
@@ -196,6 +210,7 @@ mod tests {
         for seed in SEEDS {
             let w = World::mercenary_fort(seed); let f = mercenary_fort(seed); let (cx, cy) = f.at;
             assert!(w.is_mercenary_fort() && !World::new(seed, 0, 0).is_mercenary_fort());
+            for w in [&w, &World::new(seed, 0, 0)] { assert!(w.deposits.iter().all(|d| d.max == 0 || hypot(d.x - cx, d.y - cy) > FORT_FLOOR), "seed {seed}: ore in its walls"); }
             let count = |kind: u8| w.buildings.iter().filter(|b| b.kind == kind).count();
             eprintln!("seed {seed}: {} houses, {} markets, {} roads", count(HOUSE), count(MARKET), count(ROAD));
             assert!(count(HOUSE) >= 5 && count(ROAD) >= 8, "seed {seed}");

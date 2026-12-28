@@ -168,8 +168,8 @@ fn worlds(session: &Session, group: usize) -> Vec<&World> {
     match group {
         CITY => session.royal_city().into_iter().collect(),
         HOLY => session.holy_city().into_iter().chain(session.harbour_city()).collect(),
-        // (the thieves' den lies on the old land too; it is always the first)
-        _ => session.thieves_den().into_iter().chain(session.rivals().iter().map(|rival| &*rival.world)).collect(),
+        // (the thieves' den and the mercenaries' fortress lie on the old land too; they are always the first)
+        _ => session.thieves_den().into_iter().chain(session.fortress()).chain(session.rivals().iter().map(|rival| &*rival.world)).collect(),
     }
 }
 

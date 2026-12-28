@@ -981,6 +981,9 @@ impl World {
             if b.siege.towers.iter().any(|t| !on_map(t.x, t.y) || !fin(t.face) || !fin(t.load)) || b.siege.saps.iter().any(|q| !on_map(q.x, q.y) || !fin(q.face) || !fin(q.done)) { return false; }
             if !lie(&b.spots, on_map) || !lie(&b.sites, on_map) || !lie(&b.bridges, on_map) || !lie(&b.fixed, on_map) || !lie(&[b.spawn, b.lair_at], on_map) { return false; }
         }
+        // (a village from before the fortress of the free companies has rocks on that hill)
+        let used: Vec<bool> = (0..self.deposits.len()).map(|i| self.deposits[i].max > 0 && self.deposit_in_use(i)).collect();
+        mercenary_fort::clear_rocks(self.seed, &mut self.deposits, |i| used[i]);
         true
     }
 }
@@ -1238,6 +1241,7 @@ impl World {
             events: vec![], sites: terrain::sites(seed), flow: [0; N_RES], meal_credit: 0, emergency_tools: [0; 2], estate: estate::Estate { active: true, ..Default::default() }, build_time: Default::default(), ledger: ledger::Ledger::new(DEFS.len()), levels: vec![], flats: vec![], roads: vec![], road_links: vec![], road_tier: vec![], road_conn: vec![], military_tech: 0, auto_bridge: false, rally: [None; 2], vets: [0; NK], train_acc: [0; NK], last_battle_frame: vec![], wilds: wilds::Wilds::default(), realm: realm::Realm::default(),
             army: [0; NK], queue: [0; NK], train_prog: 0, away: [0; NK], away_to: vec![], battle: None, raid_warning_ticks: 0, raid_warning_angle: 0.0, raid_warning_rf: 0.0, raid_warning_boss: false, raid_warning_name: 0, wildfires: vec![], craters: vec![], scorch: vec![], ruins: vec![], ruin_extra: vec![], shots: vec![], terrain_ver: 0, report: vec![], report_seq: 0, report_bought: false, greed: 0, dets: vec![], next_det: 0, felled: vec![], paints: vec![], paint_ver: 0, planted: vec![], groves: vec![], ov_cache: Default::default(), march_heights: Default::default(), march_routes: Default::default(), mem_cache: Default::default(), deposit_layout: Default::default(), links: vec![], moat_water: vec![], bridges: vec![], db_want: vec![], map_ver: 0, road_sig: 0, net_base: Default::default(), neighbours: vec![], shires_held: vec![], shires_found: vec![], faith: Default::default(), sea: Default::default(), crime: Default::default(), town: Default::default(), fair: Default::default(), mercs: Default::default(), belfry_now: None, happenings: Default::default(), shires_taken: vec![], links_ahead: None, link_stamp: Default::default(), ground_cache: Default::default(), tree_memo: Default::default(), terrain_box: no_box(), terrain_box_n: 0, height_cache: Default::default(), battle_heights: Default::default(),
         };
+        mercenary_fort::clear_rocks(seed, &mut w.deposits, |_| false);
         w.stock[W as usize] = 160;
         w.stock[PL as usize] = 20;
         w.stock[ST as usize] = 70;
