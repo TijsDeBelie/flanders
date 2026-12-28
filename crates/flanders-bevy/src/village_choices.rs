@@ -194,9 +194,10 @@ pub(super) fn update(
         1 => "1 day to decide".into(),
         days => format!("{days} days to decide"),
     };
-    // (how many strangers, how much grain)
+    // (how many strangers, how much grain, and what the man with the cart has)
     let about = world.choice_about().to_string();
-    let counted = |text: &str| text.replace("{n}", &about);
+    let good = RESOURCES.get(usize::from(world.fence_offer().0)).copied().unwrap_or("goods");
+    let counted = |text: &str| text.replace("{n}", &about).replace("{good}", good);
     for (part, mut text) in &mut text {
         text.text = match part {
             DecisionText::Title => definition.title.clone(),

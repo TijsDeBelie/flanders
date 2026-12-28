@@ -89,6 +89,10 @@ pub(crate) enum Deed {
     Wrath { power: u8 },
     /// How yours went here: 0 it struck, 1 holy protection turned it away, below 0 heaven spared us.
     Struck { power: u8, how: i32 },
+    /// A man of the thieves' guild whom we paid comes to your village (a job of game-core's crime.rs).
+    Thief { job: u8 },
+    /// How yours did here: 0 his job is done (with what he took), 1 he was caught, below 0 he never got in.
+    Robbed { job: u8, how: i32, res: u8, amount: i32 },
 }
 
 /// The deeds between us and one other player, in order and each of them once.

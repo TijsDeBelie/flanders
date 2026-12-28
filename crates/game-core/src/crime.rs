@@ -201,6 +201,8 @@ impl World {
     /// Where crime is heading.
     pub fn crime_heading(&self) -> i32 { self.crime_causes().iter().sum::<i32>().clamp(0, 100) }
     pub(crate) fn crime_happy(&self) -> i32 { -(self.crime.level / GLOOM) }
+    /// The happiness that crime costs (0 or below).
+    pub fn crime_gloom(&self) -> i32 { self.crime_happy() }
     /// The chance in percent that a day brings a theft.
     pub fn theft_chance(&self) -> i32 {
         let c = &self.crime;

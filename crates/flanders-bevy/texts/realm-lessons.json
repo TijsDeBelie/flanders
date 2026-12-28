@@ -34,5 +34,11 @@
     "title": "The Great Harbour",
     "where": "Your market",
     "text": "Ships carry your goods to ports that pay well for them, and bring gold or goods home. Storms and pirates take their share. Every voyage raises you in the guild."
+  },
+  "thieves": {
+    "day": 7,
+    "title": "Thieves",
+    "where": "Realm, Thieves",
+    "text": "From day 8 thieves steal goods at night and make people unhappy. Soldiers, a courthouse and a prison with guards keep them in check. Whoever is caught waits for your verdict."
   }
 }

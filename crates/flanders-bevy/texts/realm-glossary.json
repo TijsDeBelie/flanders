@@ -115,6 +115,11 @@
     "meaning": "A grave breach of fealty can give the lord grounds to revoke a title. Repeated refusals of service or breaches of a ruling can qualify."
   },
   {
+    "term": "Fence",
+    "aliases": "",
+    "meaning": "Somebody who buys and sells stolen goods."
+  },
+  {
     "term": "Fief",
     "aliases": "manor house tower house holding land",
     "meaning": "Land held from a lord. After clearing a camp, a Manor House provides grain or a Tower House watches the area. A lord may grant a holding to a vassal."
@@ -228,6 +233,11 @@
     "term": "Penance",
     "aliases": "excommunication bishop Church",
     "meaning": "A payment to the bishop that ends excommunication. The bishop’s panel shows when it is available."
+  },
+  {
+    "term": "Pillory",
+    "aliases": "",
+    "meaning": "A wooden frame on the square that holds head and hands. Whoever stands in it is laughed at, and has cabbages thrown at them."
   },
   {
     "term": "Reeve",

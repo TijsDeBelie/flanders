@@ -106,8 +106,8 @@ impl Barriers {
         let options = world.options_flat();
         for (i, b) in world.buildings_flat().chunks_exact(10).enumerate() {
             let (kind, tier) = (b[0] as u8, b[1] as u8);
-            if kind == 15 && (world.is_holy_city() || world.is_harbour_city()) {
-                continue; // (the cathedral and the toll house have walls of their own)
+            if kind == 15 && world.is_great_place() {
+                continue; // (the cathedral, the toll house and the thieves' tower have walls of their own)
             }
             let (middle, turn) = (Vec2::new(b[2], b[3]) - origin, b[4] * std::f32::consts::FRAC_PI_4);
             if kind == game_core::SITE {
@@ -222,13 +222,15 @@ pub(crate) struct Standing {
     pub rocks: Barriers,
     pub wild: Barriers,
     pub holy: Barriers,
+    /// The tower and the ring wall of the thieves' den, and its gallery.
+    pub den: crate::thieves_den::DenWalk,
     /// Counts the changes.
     pub changes: u32,
 }
 
 impl Standing {
-    fn all(&self) -> [&Barriers; 3] {
-        [&self.rocks, &self.wild, &self.holy]
+    fn all(&self) -> [&Barriers; 4] {
+        [&self.rocks, &self.wild, &self.holy, &self.den.walls]
     }
 
     pub(crate) fn block(&self, at: Vec2, room: f32) -> bool {
@@ -236,7 +238,7 @@ impl Standing {
     }
 
     pub(crate) fn floor(&self, at: Vec2) -> Option<f32> {
-        self.holy.floor(at)
+        [self.holy.floor(at), self.den.floor(at)].into_iter().flatten().reduce(f32::max)
     }
 
     /// Adds what stands within `reach` of here.

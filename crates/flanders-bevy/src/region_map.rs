@@ -36,6 +36,7 @@ const RIVAL: [u8; 3] = [248, 145, 127];
 const CROWN: [u8; 3] = [241, 202, 102];
 const CHURCH: [u8; 3] = [236, 230, 246];
 const HARBOUR: [u8; 3] = [140, 218, 212];
+const THIEVES: [u8; 3] = [226, 160, 186];
 
 #[derive(Component)]
 pub(crate) struct RegionSurface;
@@ -47,6 +48,7 @@ pub(crate) enum Destination {
     Crown,
     Church,
     Harbour,
+    Den,
     Territory(usize),
 }
 
@@ -168,6 +170,9 @@ pub(crate) fn render(
     }
     if let Some(harbour) = session.harbour_city() {
         villages.push((harbour, "Great Harbour", Destination::Harbour, HARBOUR));
+    }
+    if let Some(den) = session.thieves_den() {
+        villages.push((den, "Thieves' den", Destination::Den, THIEVES));
     }
     let pins: Vec<_> = villages
         .iter()

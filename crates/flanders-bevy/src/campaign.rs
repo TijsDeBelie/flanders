@@ -22,6 +22,7 @@ mod arrivals;
 pub(crate) mod land;
 mod players;
 mod turns;
+pub(crate) mod thieves;
 pub(crate) mod wrath;
 
 pub use arrivals::{MOST_LORDS, focus_words, gift_words, grade_words};
@@ -241,6 +242,8 @@ pub struct Campaign {
     pub holy: World,
     /// The Great Harbour on the west coast: nor there.
     pub harbour: World,
+    /// The den of the thieves' guild, at the edge of the old land: nor there.
+    pub den: World,
     seed: u64,
     world_name: String,
     /// What a room with other players needs; a game alone has none.
@@ -465,6 +468,7 @@ impl Campaign {
             royal: crate::royal_siege::RoyalSiege::new(seed, player, Self::local_tag()),
             holy: World::holy_city(seed),
             harbour: World::harbour_city(seed),
+            den: World::thieves_den(seed),
             seed,
             world_name: world_name.into(),
             room: None,
@@ -782,6 +786,7 @@ impl Campaign {
             }
         }
         self.wrath_of_lords(index, player, say);
+        self.thieves_of_lords(index, player, say);
         self.away_report(index, player, say);
     }
 

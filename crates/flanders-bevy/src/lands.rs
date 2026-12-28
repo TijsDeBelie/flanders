@@ -73,7 +73,7 @@ impl OtherClearings {
 
 #[derive(Resource, Default)]
 pub(crate) struct Lands {
-    /// The neighbours share the land between them; the royal city and that of the Church have their own.
+    /// The neighbours and the thieves' den share the land between them; the royal city and that of the Church have their own.
     groups: [Group; 3],
 }
 
@@ -168,7 +168,8 @@ fn worlds(session: &Session, group: usize) -> Vec<&World> {
     match group {
         CITY => session.royal_city().into_iter().collect(),
         HOLY => session.holy_city().into_iter().chain(session.harbour_city()).collect(),
-        _ => session.rivals().iter().map(|rival| &*rival.world).collect(),
+        // (the thieves' den lies on the old land too; it is always the first)
+        _ => session.thieves_den().into_iter().chain(session.rivals().iter().map(|rival| &*rival.world)).collect(),
     }
 }
 

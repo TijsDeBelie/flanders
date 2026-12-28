@@ -528,6 +528,12 @@ pub(crate) fn visit_city(city: &game_core::World, scene: &WorldScene, orbit: &mu
     orbit.visit(at, CITY_VIEW, scene.ground());
 }
 
+/// (It is smaller than a city, and stands among trees.)
+pub(crate) fn visit_den(den: &game_core::World, scene: &WorldScene, orbit: &mut Orbit) {
+    let at = Vec2::new(den.origin_x() as f32, den.origin_y() as f32) - scene.ground().origin();
+    orbit.visit(at, DEN_VIEW, scene.ground());
+}
+
 fn travel(
     mouse: Res<ButtonInput<MouseButton>>,
     maps: Query<(&RelativeCursorPosition, &Interaction, Has<RegionSurface>), Or<(With<FullMapImage>, With<RegionSurface>)>>,
@@ -581,6 +587,10 @@ fn travel(
             },
             Destination::Harbour => match session.harbour_city() {
                 Some(city) => visit_city(city, &scene, &mut orbit),
+                None => return,
+            },
+            Destination::Den => match session.thieves_den() {
+                Some(den) => visit_den(den, &scene, &mut orbit),
                 None => return,
             },
             Destination::Territory(shire) => {

@@ -30,9 +30,9 @@ const SIGHT: f32 = 1700.0;
 const REDS: [[f32; 3]; 4] = [[1.0, 0.94, 0.9], [1.12, 1.0, 0.9], [0.86, 0.8, 0.8], [1.05, 0.88, 0.8]];
 
 /// Wood in the open: oak beams, planks of pine, and planks that have seen some winters.
-const OAK: [f32; 3] = [2.0, 1.82, 1.6];
-const DEAL: [f32; 3] = [1.75, 1.6, 1.4];
-const WORN: [f32; 3] = [1.35, 1.28, 1.2];
+pub(crate) const OAK: [f32; 3] = [2.0, 1.82, 1.6];
+pub(crate) const DEAL: [f32; 3] = [1.75, 1.6, 1.4];
+pub(crate) const WORN: [f32; 3] = [1.35, 1.28, 1.2];
 
 /// How high the quay is with its coping, and how far its wall stands out into the water.
 pub(crate) const QUAY: f32 = TOP + 0.24;
@@ -50,7 +50,7 @@ const STEPS: usize = 3;
 const STEP: (f32, f32) = (0.42, 0.19);
 
 /// A place on a wall that looks to `out`: x along it, y up, z out of it. (Unlike `masonry::on_wall` this holds for every side.)
-fn facing(at: Vec3, out: Vec3) -> Transform {
+pub(crate) fn facing(at: Vec3, out: Vec3) -> Transform {
     Transform::from_translation(at).with_rotation(Quat::from_rotation_y(out.x.atan2(out.z)))
 }
 
@@ -66,7 +66,7 @@ fn bow(half: f32, spring: f32, rise: f32, steps: usize) -> Vec<Vec2> {
 }
 
 /// A number from 0 to 1 that is always the same for the same two.
-fn chance(k: usize, what: u32) -> f32 {
+pub(crate) fn chance(k: usize, what: u32) -> f32 {
     let mut h = (k as u32).wrapping_mul(0x9e37_79b9) ^ what.wrapping_mul(0x85eb_ca6b);
     h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
     h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
@@ -89,7 +89,7 @@ fn ground(p: Vec2, y: f32) -> Vec3 {
 
 impl Build {
     /// A beam from here to there, with an underside.
-    fn beam(&mut self, of: Of, from: Vec3, to: Vec3, (wide, tall): (f32, f32), tint: [f32; 3]) {
+    pub(crate) fn beam(&mut self, of: Of, from: Vec3, to: Vec3, (wide, tall): (f32, f32), tint: [f32; 3]) {
         let along = (to - from).normalize_or(Vec3::X);
         let side = along.cross(Vec3::Y).normalize_or(Vec3::X);
         let up = side.cross(along).normalize();
@@ -105,7 +105,7 @@ impl Build {
     }
 
     /// A wall in the plane of `at`, `thick` in all, with an opening whose edge follows `line` from foot to foot.
-    fn pierced(&mut self, of: Of, at: Transform, (x0, x1): (f32, f32), top: f32, line: &[Vec2], thick: f32, tint: [f32; 3]) {
+    pub(crate) fn pierced(&mut self, of: Of, at: Transform, (x0, x1): (f32, f32), top: f32, line: &[Vec2], thick: f32, tint: [f32; 3]) {
         let t = thick * 0.5;
         let p = |x: f32, y: f32, z: f32| at.transform_point(Vec3::new(x, y, z));
         let (first, last) = (line[0], line[line.len() - 1]);
@@ -146,7 +146,7 @@ impl Build {
     }
 
     /// The two slopes of a roof along x, without gables.
-    fn slopes(&mut self, of: Of, at: Transform, (x0, x1): (f32, f32), half: f32, (eaves, ridge): (f32, f32)) {
+    pub(crate) fn slopes(&mut self, of: Of, at: Transform, (x0, x1): (f32, f32), half: f32, (eaves, ridge): (f32, f32)) {
         let p = |x: f32, y: f32, z: f32| at.transform_point(Vec3::new(x, y, z));
         let over = 0.35;
         let low = eaves - over * (ridge - eaves) / half;
@@ -160,7 +160,7 @@ impl Build {
     }
 
     /// A window with small panes in lead and a cross of stone. `at` is the middle of its sill.
-    fn light(&mut self, at: Transform, wide: f32, high: f32) {
+    pub(crate) fn light(&mut self, at: Transform, wide: f32, high: f32) {
         let half = wide * 0.5;
         let corners = [(-half, 0.0), (half, 0.0), (half, high), (-half, high)].map(|(x, y)| at.transform_point(Vec3::new(x, y, 0.03)));
         let (u, v) = ((wide / 0.9).round().max(1.0), (high / 0.9).round().max(1.0));
@@ -182,7 +182,7 @@ impl Build {
     }
 
     /// A flat top to walk on, round.
-    fn floor(&mut self, of: Of, at: Vec3, radius: f32, sides: usize, tint: [f32; 3]) {
+    pub(crate) fn floor(&mut self, of: Of, at: Vec3, radius: f32, sides: usize, tint: [f32; 3]) {
         let rim: Vec<Vec3> = (0..sides).map(|k| {
             let a = TAU * k as f32 / sides as f32;
             at + Vec3::new(a.cos() * radius, 0.0, a.sin() * radius)
@@ -201,7 +201,7 @@ impl Build {
     }
 
     /// An iron basket on a post, for a fire.
-    fn cresset(&mut self, at: Vec3, high: f32) {
+    pub(crate) fn cresset(&mut self, at: Vec3, high: f32) {
         self.block(Of::Wood, Transform::from_translation(at), Vec3::new(-0.09, 0.0, -0.09), Vec3::new(0.09, high, 0.09), OAK);
         self.drum(Of::Iron, at + Vec3::Y * high, (0.16, 0.34), (0.0, 0.42), (if self.fine { 8 } else { 4 }, 0.0, TAU), PLAIN);
     }
@@ -970,7 +970,7 @@ const PARTS: [Part; 9] = [
 ];
 
 /// Small panes in lead, of glass that was blown and is never quite clear. Not all of them are lit alike at night.
-fn panes() -> Image {
+pub(crate) fn panes() -> Image {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     const SIZE: u32 = 64;
     let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
@@ -1118,7 +1118,7 @@ fn raise(
 }
 
 /// Light that spreads through the damp air round a fire.
-fn halo() -> Image {
+pub(crate) fn halo() -> Image {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     const SIZE: u32 = 128;
     let data = (0..SIZE * SIZE).flat_map(|i| {
