@@ -310,7 +310,26 @@ struct Growth {
     camps: u32,
     /// The painted ground it grows on, and whether the flowers are out.
     season: (u32, bool),
+    /// Whether somebody walks here.
+    on_foot: bool,
 }
+
+impl Growth {
+    /// How far the grass reaches and how far apart its tufts are. Round who walks it is short and close together; beyond it
+    /// the ground alone looks like grass from that low.
+    fn field(&self) -> (f32, f32) {
+        let (radius, most, apart) = self.quality.grass_budget();
+        if !self.on_foot {
+            return (radius, apart);
+        }
+        // (so close that all the tufts of this quality are used where not quite half of the places have one)
+        (NEAR, NEAR * (std::f32::consts::PI * 0.45 / most as f32).sqrt())
+    }
+}
+
+/// How far the grass reaches from who walks through it, and how tall it is compared with that for the view from above.
+const NEAR: f32 = 34.0;
+const SHORT: f32 = 0.5;
 
 /// The grass round the middle of the view: the same few meshes for every tuft, and a list of where the tufts are. The
 /// list is half a megabyte; all the blades one by one were 14, and that came every 23 metres of a flight.
@@ -371,6 +390,7 @@ pub(crate) fn draw_grass(
         Res<crate::paint_map::PaintMap>,
         Res<crate::field::Camps>,
     ),
+    walker: Res<crate::close_camera::CloseCamera>,
 ) {
     if graphics.software {
         return;
@@ -380,7 +400,7 @@ pub(crate) fn draw_grass(
         &graphics,
         crate::renderer_options::Group::Vegetation,
     );
-    let (radius, most, _) = quality.grass_budget();
+    let (_, most, _) = quality.grass_budget();
     if session
         .as_ref()
         .is_some_and(|session| atmosphere::snow(session.world().tick()) > 0.4)
@@ -403,7 +423,9 @@ pub(crate) fn draw_grass(
         gallery: gallery.as_ref().map(|view| view.grass_patch()),
         camps: camps.version,
         season: (paint.grown, blooming),
+        on_foot: walker.active(),
     };
+    let (radius, _) = growth.field();
     let patch = &mut *patch;
     let another_world = scene.is_changed();
     if another_world {
@@ -418,7 +440,7 @@ pub(crate) fn draw_grass(
             patch.live_clearance = session.as_ref().map(|session| Clearance::with_camps(session.world(), &camps));
         }
         (patch.focus, patch.growth) = (Some(focus), Some(growth));
-        let row = rows(focus + scene.ground().origin(), quality).0;
+        let row = rows(focus + scene.ground().origin(), growth.field()).0;
         patch.growing = Some(Growing { focus, growth, row, tufts: Vec::new() });
     }
     let Some(mut growing) = patch.growing.take() else { return };
@@ -479,8 +501,7 @@ fn seen(index: usize, count: usize) -> Visibility {
 }
 
 /// The first and last row of the field round this spot of the map.
-fn rows(focus: Vec2, quality: crate::graphics::Quality) -> (i32, i32) {
-    let (radius, _, cell_size) = quality.grass_budget();
+fn rows(focus: Vec2, (radius, cell_size): (f32, f32)) -> (i32, i32) {
     (((focus.y - radius) / cell_size).floor() as i32, ((focus.y + radius) / cell_size).ceil() as i32)
 }
 
@@ -493,12 +514,12 @@ impl Growing {
         paint: &crate::paint_map::PaintMap,
         steps: i32,
     ) -> bool {
-        let Growth { quality, gallery, season: (_, blooming), .. } = self.growth;
-        let (radius, _, cell_size) = quality.grass_budget();
+        let Growth { gallery, season: (_, blooming), on_foot, .. } = self.growth;
+        let (radius, cell_size) = self.growth.field();
         let ground = scene.ground();
         let origin = ground.origin();
         let focus = self.focus + origin;
-        let (first, last) = rows(focus, quality);
+        let (first, last) = rows(focus, self.growth.field());
         let end = (self.row + (last - first) / steps + 1).min(last + 1);
         let low = ((focus.x - radius) / cell_size).floor() as i32;
         let high = ((focus.x + radius) / cell_size).ceil() as i32;
@@ -546,12 +567,13 @@ impl Growing {
                     continue;
                 }
                 let fade = 1.0 - ((distance - radius * 0.75) / (radius * 0.25)).max(0.0);
-                let tall = height_of * (0.7 + random(4) * 0.6) * fade;
-                let wide = 0.8 + random(6) * 0.7;
+                let tall = height_of * (0.7 + random(4) * 0.6) * fade * if on_foot { SHORT } else { 1.0 };
+                // (less than nothing for who walks here: `grass.wesl` draws fine blades then)
+                let wide = (0.8 + random(6) * 0.7) * if on_foot { -1.0 } else { 1.0 };
                 let angle = random(5) * std::f32::consts::TAU;
                 let root = Vec3::new(local.x, height - 0.05, local.y);
-                let grey = ground_color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-                let color = ground_color.lerp(Vec3::splat(grey), 0.18) * (0.9 + random(7) * 0.16);
+                // (the light of the sky makes a blade that stands up bluer than the ground it stands on)
+                let color = ground_color * Vec3::new(0.97, 1.0, 0.58) * (0.9 + random(7) * 0.16);
                 // Here and there a tuft with flowers; close together in a painted flower meadow.
                 let share = match kind {
                     6 => 0.62,
@@ -559,6 +581,8 @@ impl Growing {
                     7 => 0.0,
                     _ => 0.085 * atmosphere::smooth(0.35, 0.7, drift),
                 };
+                // (not every one of so many more)
+                let share = if on_foot { share * 0.3 } else { share };
                 let bloom = (blooming && distance < BLOOM_REACH && random(8) < share)
                     .then(|| BLOOMS[(random(9) * BLOOMS.len() as f32) as usize % BLOOMS.len()]);
                 let petals = bloom.map_or(0.0, packed);

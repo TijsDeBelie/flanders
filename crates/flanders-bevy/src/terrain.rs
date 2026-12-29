@@ -100,6 +100,33 @@ fn relief_weight(pads: &[[f32; 3]], point: Vec2) -> f32 {
     })
 }
 
+/// How wide a strip of unchanged ground between changed ground is still filled up, to both sides.
+const FILLED: f32 = 7.5;
+
+/// How much the ground was dug off or raised at each point of a grid `width` wide. A hill made flat has spots where the
+/// new height happens to be the old one. No grass is left there either, so small gaps get what is around them: the
+/// highest of the neighbours, and of that the lowest.
+fn turned(mut changed: Vec<f32>, width: usize, reach: usize) -> Vec<f32> {
+    if reach == 0 || changed.is_empty() {
+        return changed;
+    }
+    let height = changed.len() / width;
+    let mut line = Vec::new();
+    for most in [true, false] {
+        for (lines, length, next, step) in [(height, width, width, 1), (width, height, 1, width)] {
+            for start in (0..lines).map(|line| line * next) {
+                line.clear();
+                line.extend((0..length).map(|i| changed[start + i * step]));
+                for i in 0..length {
+                    let near = line[i.saturating_sub(reach)..(i + reach + 1).min(length)].iter().copied();
+                    changed[start + i * step] = if most { near.fold(0.0, f32::max) } else { near.fold(f32::MAX, f32::min) };
+                }
+            }
+        }
+    }
+    changed
+}
+
 /// The deepest spot of a river among these samples of the land.
 fn riverbed(samples: &[[f32; 2]]) -> Option<[f32; 2]> {
     let depth = |land: &[f32; 2]| if land[1] > 0.0 { land[1] - land[0] } else { f32::MIN };
@@ -141,6 +168,8 @@ impl Ground {
         let paint = PaintIndex::beyond_map(&world.paints_flat(), origin);
         let scorch = world.scorch_flat();
         let palette = Palette::new();
+        let changed = heights.iter().zip(&natural).map(|(height, land)| (height - land[0]).abs()).collect();
+        let changed = turned(changed, GRID, (FILLED / step).round() as usize);
         let colors = heights
             .iter()
             .enumerate()
@@ -152,7 +181,7 @@ impl Ground {
                     at,
                     *h,
                     1.0 - normal.y,
-                    (*h - natural[i][0]).abs(),
+                    changed[i],
                     &paint,
                     &scorch,
                 )
@@ -354,8 +383,19 @@ impl Ground {
             }
         }
         // Normals and slope colors also depend on adjacent height samples.
-        let first = start.saturating_sub(UVec2::ONE);
-        let last = (end + UVec2::ONE).min(UVec2::splat((GRID - 1) as u32));
+        // How far the ground was turned depends on what is twice `reach` away.
+        let reach = (FILLED / STEP).round() as u32;
+        let around = |start: UVec2, end: UVec2, by: u32| {
+            (start.saturating_sub(UVec2::splat(by)), (end + by).min(UVec2::splat((GRID - 1) as u32)))
+        };
+        let (first, last) = around(start, end, 2 * reach);
+        let (low, high) = around(first, last, 2 * reach);
+        let width = (high.x - low.x + 1) as usize;
+        let changed = (low.y..=high.y)
+            .flat_map(|z| (low.x..=high.x).map(move |x| z as usize * GRID + x as usize))
+            .map(|i| (self.heights[i] - self.base_heights[i]).abs())
+            .collect();
+        let changed = turned(changed, width, reach as usize);
         let paint = PaintIndex::beyond_map(&world.paints_flat(), self.origin);
         let scorch = world.scorch_flat();
         let palette = Palette::new();
@@ -370,7 +410,7 @@ impl Ground {
                     point,
                     self.heights[i],
                     1.0 - ground_normal(&self.heights, STEP, x, z).y,
-                    (self.heights[i] - self.base_heights[i]).abs(),
+                    changed[(z - low.y as usize) * width + x - low.x as usize],
                     &paint,
                     &scorch,
                 );
@@ -795,6 +835,25 @@ mod tests {
         // The other way round, or flat ground, keeps the original fold.
         assert!(!follows_falling_diagonal(0.0, 0.0, 0.0, -3.0));
         assert!(!follows_falling_diagonal(1.0, 1.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn no_grass_stays_where_a_hill_made_flat_keeps_its_old_height() {
+        // A slope levelled at the height of its middle, with untouched ground round it.
+        let width = 24;
+        let changed = |i: usize| {
+            let (x, z) = (i % width, i / width);
+            let level = (6..18).contains(&x) && (6..18).contains(&z);
+            if level { (x as f32 - 12.0).abs() * 0.5 } else { 0.0 }
+        };
+        let before: Vec<f32> = (0..width * width).map(changed).collect();
+        let after = turned(before.clone(), width, 3);
+        assert_eq!(before[12 * width + 12], 0.0);
+        assert!(after[12 * width + 12] >= 1.0, "{}", after[12 * width + 12]);
+        // Round it nothing changes, and it stays as it was where nothing was levelled.
+        assert!((0..width).all(|x| after[3 * width + x] == 0.0 && after[21 * width + x] == 0.0));
+        assert!((0..width).all(|z| after[z * width + 3] == 0.0 && after[z * width + 20] == 0.0));
+        assert_eq!(turned(before.clone(), width, 0), before);
     }
 
     #[test]
