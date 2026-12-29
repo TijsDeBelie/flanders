@@ -170,7 +170,8 @@ impl World {
             let Some(wi) = self.buildings.iter().position(|w| w.kind == WALL && w.hp > 0.0 && (w.x - s.x).hypot(w.y - s.y) < 0.5) else { s.state = S_FILLED; b.siege.saps[si] = s; continue; };   // the wall is gone already
             let crew = b.units.iter().filter(|u| u.side == 1 && u.alive && !u.wading && u.boss == 0 && matches!(u.kind, 0 | 2) && u.climb <= 0.0 && (u.x - s.x).hypot(u.y - s.y) <= SAP_CREW_REACH + 2.6).count() as u32;
             let sally = b.units.iter().filter(|u| u.side == 0 && u.alive && !u.wading && u.elev <= 0.0 && u.climb <= 0.0 && u.kind != 4 && (u.x - s.x).hypot(u.y - s.y) <= SAP_SALLY_REACH + 2.6).count() as f32;
-            if !deploying && crew > 0 { s.done += dt * (0.5 + 0.25 * crew.min(SAP_CREW_MAX) as f32) * 0.8; }
+            let tools = if self.works.miners > 0 { works::MINER_SPEED } else { 1.0 };   // (dug with a miner's set from home: works.rs)
+            if !deploying && crew > 0 { s.done += dt * (0.5 + 0.25 * crew.min(SAP_CREW_MAX) as f32) * 0.8 * tools; }
             s.done -= dt * SAP_SALLY_RATE * sally;
             if s.done < 0.0 && sally > 0.0 { s.state = S_FILLED; b.siege.saps[si] = s; continue; }
             s.done = s.done.max(0.0);

@@ -1138,6 +1138,14 @@ fn show(camera: Single<&Transform, With<Camera3d>>, mut forms: Query<(&Section, 
     }
 }
 
+/// Panes with a lamp behind them, as warm as the windows of the houses (night.rs). The glass itself goes dark: in the
+/// moonlight its pale green made the lamps look white.
+pub(crate) fn lamplight(glass: &mut StandardMaterial, night: f32) {
+    let glow = 0.05 + night * 5.4;
+    glass.emissive = LinearRgba::rgb(glow, glow * 0.27, glow * 0.07);
+    glass.base_color = LinearRgba::gray(1.0 - 0.85 * night).into();
+}
+
 /// The fire leaps, and at night it and the windows give light.
 fn burn(
     motion: Res<SceneMotion>,
@@ -1166,9 +1174,8 @@ fn burn(
         return;
     }
     lights.last = night;
-    let glow = 0.02 + night * 2.2;
     if let Some(mut material) = materials.get_mut(&lights.glass) {
-        material.emissive = LinearRgba::rgb(glow, glow * 0.6, glow * 0.27);
+        lamplight(&mut material, night);
     }
     if let Some(mut material) = materials.get_mut(&lights.glow) {
         let level = night * 0.9;

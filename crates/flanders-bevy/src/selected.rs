@@ -73,9 +73,20 @@ impl ConstructionMenu {
                 facts.push(format!("{} of {} villagers", row[9], game_core::beds_of(key.kind, tier)));
             }
             facts.extend(crate::reach::words(world, index, key.kind, tier));
+            facts.extend(soil_words(&world.field_info(index), world.season() == 3));
         }
         Some(format!("{}\n{}", village_report::tier_name(key.kind, tier), facts.join(" · ")))
     }
+}
+
+/// How rich a farm's soil is, and what it does now; winter gives it more rest.
+fn soil_words(field: &[i32], winter: bool) -> Option<String> {
+    let &[soil, _, resting] = field else { return None };
+    Some(match (resting != 0, winter) {
+        (false, _) => format!("soil {soil}% rich"),
+        (true, false) => format!("soil {soil}% rich, at rest"),
+        (true, true) => format!("soil {soil}% rich, at rest (twice as good in winter)"),
+    })
 }
 
 /// Why a drawbridge stands as it does, from its `status` (main.ts, defence.ts `DB_*`).

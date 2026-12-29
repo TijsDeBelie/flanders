@@ -10,7 +10,7 @@ use crate::cities::{city, plots, polar, walls, City, Gift, Grade, Plot};
 pub use crate::cities::LAYOUTS;
 use crate::{battle, tactics, terrain, wilds, realm};
 use crate::military::*;
-use crate::{Rng, World, DAY, JK_ENVOY, TREATY_TRADE, TREATY_PEACE, TREATY_ALLIANCE, CH_TRIBUTE, CH_SUMMONS, CH_AID, CH_PROGRESS, CH_COMMUTATION, CH_REVOLT};
+use crate::{Rng, World, DAY, GIFT_FLAG, JK_ENVOY, TREATY_TRADE, TREATY_PEACE, TREATY_ALLIANCE, CH_TRIBUTE, CH_SUMMONS, CH_AID, CH_PROGRESS, CH_COMMUTATION, CH_REVOLT};
 use wasm_bindgen::prelude::*;
 
 pub(crate) mod focus;
@@ -133,7 +133,12 @@ impl Ai {
         let mut out = vec![];
         self.army_step(w, &mut out);
         if w.tick % PLAN_EVERY != self.tag as u64 % PLAN_EVERY { return out; }
-        if w.battle.is_some() { Self::buy_off(w); return out; }
+        if w.battle.is_some() {
+            Self::buy_off(w);
+            // (the timid stay behind their walls)
+            if let Some((who, at)) = w.sally_wise().filter(|_| self.aggr > 0) { w.sally(who, at); }
+            return out;
+        }
         // what goes on by itself: supplies, hands, posts, letters and the king's demands
         self.provide(w);
         self.hurry(w);
@@ -628,6 +633,10 @@ impl Ai {
 
     /// Siege engines, once the barracks can build them: one for every eight soldiers (rams first for gates, then catapults for stone), so raids can break more than timber.
     fn engine(&mut self, w: &mut World) -> bool {
+        // (a tower, then a miner's set, for whoever is rich enough: they come along when the enemy has stone walls)
+        if w.tick >= 14 * DAY && w.stock[PL as usize] >= 130 && w.stock[W as usize] >= 100 {
+            for kind in [crate::works::GEAR_TOWER, crate::works::GEAR_MINER] { if w.works().gear[kind as usize] == 0 && w.gear_build(kind) == 0 { return true; } }
+        }
         let best = w.buildings.iter().filter(|b| b.kind == BARRACKS).map(|b| b.tier).max().unwrap_or(0);
         let engines = w.army[4] + w.army[5] + w.queue[4] + w.queue[5];
         if w.tick < 12 * DAY || engines >= Self::force(w) / 8 || w.queue.iter().sum::<u32>() >= 5 { return false; }
@@ -671,6 +680,29 @@ impl Ai {
             if w.stock[GR as usize] > reserve + 120 { let amount = ((w.stock[GR as usize] - reserve) / 3).clamp(20, 200); w.caravan_send(GR, amount, tag, dist, 0); }
             else if w.stock[ST as usize] > 220 { w.caravan_send(ST, 60, tag, dist, 0); }
         }
+    }
+
+    /// A gift to the village with this tag, at this distance, with these goods in store and so many people: help in need from whoever does not dislike it, and now and then a present from a
+    /// friend. Asked once a day; no more than one gift at a time is on the road. Whether something set out.
+    pub fn give(&mut self, w: &mut World, tag: i32, distance: f32, theirs: &[i32], people: u32) -> bool {
+        if tag == 0 || tag == self.tag || theirs.len() < N_RES || w.battle.is_some() || w.raid_warning_ticks > 0 { return false; }
+        if w.caravans.iter().any(|c| c.to == tag && c.res & GIFT_FLAG != 0) { return false; }
+        let (day, rel, temper) = (w.tick / DAY + self.tag.unsigned_abs() as u64, w.relation(tag), self.aggr.min(2) as usize);
+        let at_home = (w.population + Self::force(w)) as i32;
+        // what it can miss of a good: a third of all above what its own people need
+        let spare = |good: u8| {
+            let keep = match good { GR => at_home * 6 + 80, W => 150, ST => 120, PL => 90, _ => 60 };
+            ((w.stock[good as usize] - keep) / 3).min(40)
+        };
+        let food: i64 = FOODS_LIST.iter().map(|&r| theirs[r as usize].max(0) as i64).sum();
+        let need = if food < people as i64 * 2 { Some(GR) } else if theirs[W as usize] < people as i32 / 2 { Some(W) } else { None };
+        let good = match need {
+            Some(good) if day % 3 == 0 && rel >= [0, 10, 30][temper] => good,
+            _ if day % 8 == 0 && rel >= [30, 40, 60][temper] => *[GR, W, ST, PL, BR, WL, LK].iter().max_by_key(|&&g| (spare(g), std::cmp::Reverse(g))).unwrap_or(&GR),
+            _ => return false,
+        };
+        let amount = spare(good);
+        amount >= 10 && w.caravan_send(good | GIFT_FLAG, amount, tag, distance, 0) == 0
     }
 
     // ------------------------------------------------------------------------------------------------ raids

@@ -53,7 +53,11 @@
       "No army sets out while a fair lasts: not yours, not the raiders and not the Crown's.",
       "The fortress of the free companies, on a hill: five towers, a keep, and walls that you can walk along all the way round. Five captains live there with their soldiers.",
       "Hire a captain (Realm, Captains) and his soldiers join your army. Each is good at something: more loot, faster training, faster marches. Computer lords and other players can offer him more, and so can you.",
-      "Pay your captains every morning. Whoever is not paid twice takes what the soldiers can carry, sets a house on fire and leaves."
+      "Pay your captains every morning. Whoever is not paid twice takes what the soldiers can carry, sets a house on fire and leaves.",
+      "Build a siege tower or a miner's set at the barracks (Army page). Your next attack on stone walls takes them along, so a small army can take a walled village too.",
+      "When you are besieged, send the garrison out of the gate: at the nearest enemy, the diggers under your wall, the siege tower or the engines. They walk back when it is done.",
+      "Watch a fight again from the walls that were attacked: your attack on a neighbour, or theirs on you. The last four are on the Army page.",
+      "Neighbours that like you send gifts, and food or wood when you are short of it."
     ],
     "changed": [
       "The game has a new name: Belfry. Flanders is still the land you build in. Your villages, settings and updates stay, and an old shortcut goes on working.",
@@ -98,7 +102,11 @@
       "All animals are new: deer, boars, rabbits, wolves, sheep, cows, hens, pigs, dogs, cats and horses have real shapes, coats and eyes.",
       "Animals walk, trot and gallop as they do in nature, each at its own speed. Their feet stay where they step, and they pick up speed and turn gradually.",
       "The goods at the top of the screen show what they gain or lose under the number, so they take less room.",
-      "The menu behind Esc is short: go on, settings, achievements, or leave. Your village is saved by itself. Saves, sound, pictures and updates are in the settings, and you begin a new village from the main menu."
+      "The menu behind Esc is short: go on, settings, achievements, or leave. Your village is saved by itself. Saves, sound, pictures and updates are in the settings, and you begin a new village from the main menu.",
+      "The trade form shows what a neighbour thinks of you, and how much each gift warms them.",
+      "Mule trains from your mines walk the road where you can see them, and outlaws can rob them. Extra soldiers at a mine walk along as guards.",
+      "Point at a farm to see how rich its soil is.",
+      "Large villages take less work to draw: people far away, trees, and pages out of view."
     ],
     "fixed": [
       "The names of villages far away no longer cover each other and can be read against the sky, and no labels peep out from behind the bars at the top.",
@@ -144,7 +152,8 @@
       "Soldiers on guard stand on the walk of their wall, on its towers and on its gatehouse, and no longer beside it in the air.",
       "Siege towers roll smoothly to the wall, and arrows are slender close by.",
       "Villagers step aside for each other and for soldiers on the road.",
-      "Trees no longer pop when you come closer: they change gradually. Haystacks on farms look like hay."
+      "Trees no longer pop when you come closer: they change gradually. Haystacks on farms look like hay.",
+      "A river becomes the sea by degrees, without a line across the water."
     ]
   },
   {

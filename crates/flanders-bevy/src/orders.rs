@@ -198,6 +198,15 @@ enum Order {
         idx: i32,
         x: i32,
     },
+    /// Siege gear (game-core's works.rs): 0 a tower, 1 a miner's set, 2 armies take it along, 3 they leave it.
+    Gear {
+        kind: u8,
+    },
+    /// Soldiers of the garrison go out (game-core's `sally`): `kind` who, `idx` at what.
+    Sally {
+        kind: u8,
+        idx: u8,
+    },
     /// The Great Fair (game-core's `fair_act`): `idx` is the lot, the stall or the contest, `x` the price, how much or the move.
     Fair {
         kind: u8,
@@ -595,6 +604,17 @@ impl Order {
             }
             Self::Captain { kind, idx, x } => {
                 world.captain_act(kind, idx, x);
+            }
+            Self::Gear { kind } => {
+                match kind {
+                    0 | 1 => {
+                        world.gear_build(kind);
+                    }
+                    _ => world.gear_goes(kind == 2),
+                }
+            }
+            Self::Sally { kind, idx } => {
+                world.sally(kind, idx);
             }
             Self::Fair { kind, idx, x } => {
                 world.fair_act(kind, idx, x);

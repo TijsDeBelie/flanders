@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use game_core::World;
 
 use super::{
     Action, RESOURCES,
@@ -240,12 +241,23 @@ fn war(n: &NeighbourView) -> Block {
     Block::Card("War", card)
 }
 
-fn caravan(gift: bool) -> Block {
+/// What their feelings mean for our caravans.
+fn trade_words(name: &str, relation: i32) -> Block {
+    let words = format!("What {name} thinks of you: {relation:+}, {}.", relation_word(relation).to_lowercase());
+    if relation <= game_core::HOSTILE_REL {
+        Block::Warning(format!("{words} They turn your caravans away."))
+    } else {
+        Block::Text(words)
+    }
+}
+
+fn caravan(name: &str, relation: i32, gift: bool) -> Block {
     let mut goods: Vec<_> = CARAVAN_GOODS.to_vec();
     goods.push((GOLD, 50));
     Block::Card(
         "Send a caravan",
         vec![
+            trade_words(name, relation),
             Block::Choice(vec![
                 ("To sell".into(), Action::Neighbour(NeighbourAction::Gift(false)), !gift),
                 ("As a gift".into(), Action::Neighbour(NeighbourAction::Gift(true)), gift),
@@ -257,12 +269,14 @@ fn caravan(gift: bool) -> Block {
                     .map(|(res, amount)| {
                         let name = RESOURCES[usize::from(res)].to_lowercase();
                         let action = Action::Neighbour(NeighbourAction::Goods(res, amount));
-                        (format!("{amount} {name}"), Some(action), Look::Plain)
+                        let warmth = if gift { World::gift_warmth(res, amount) } else { 0 };
+                        let label = if warmth > 0 { format!("{amount} {name} (+{warmth})") } else { format!("{amount} {name}") };
+                        (label, Some(action), Look::Plain)
                     })
                     .collect(),
             ),
             Block::Muted(if gift {
-                "A gift asks nothing and warms relations.".into()
+                "A gift asks nothing and warms relations, by the number behind it.".into()
             } else {
                 "They pay in gold, if they have any.".into()
             }),
@@ -381,7 +395,7 @@ fn page(session: &Session, guide: &super::realm_guide::Guide, menu: &NeighboursM
     if session.is_ally(index) {
         out.push(alliance());
     }
-    out.extend([friendship(n), caravan(menu.gift), fealty(session, guide, index)]);
+    out.extend([friendship(n), caravan(n.name, n.feelings.relation, menu.gift), fealty(session, guide, index)]);
     let here = session.rivals().get(index).map(|rival| rival.tag);
     let runaways: i32 = session
         .world()

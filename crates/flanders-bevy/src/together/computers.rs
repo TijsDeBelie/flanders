@@ -275,10 +275,21 @@ impl Lord {
         if now.is_multiple_of(COUNSEL) {
             self.counsel();
         }
+        if now.is_multiple_of(DAY) {
+            self.present();
+        }
         if now.is_multiple_of(60) {
             self.mourn();
             self.let_go();
         }
+    }
+
+    /// A gift for the neighbour it deals with now, if they are friends.
+    fn present(&mut self) {
+        let Some(index) = self.focus() else { return };
+        let road = self.campaign.road_to(&self.world, index).min(2900.0);
+        let rival = &self.campaign.rivals[index];
+        self.ai.give(&mut self.world, rival.tag, road, &rival.world.stocks(), rival.world.population());
     }
 
     /// The neighbour it deals with now: whoever it is at war with, or else each of them for some days.

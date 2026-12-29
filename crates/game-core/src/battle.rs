@@ -673,6 +673,8 @@ impl World {
         let objective = b.objective.filter(|o| !o.lost);
         let raid_gate = objective.filter(|o| o.kind == raid_objective::Kind::Gate).and_then(|o| self.gate_objective_index(o));
         Self::battle_strikes(&mut b);
+        self.sally_step(&b);
+        let sally = self.works.sally;
         let n = b.units.len();
         let mut impacts: Vec<(f32, f32)> = vec![];
         let mut ignites: Vec<usize> = vec![];
@@ -709,7 +711,11 @@ impl World {
             }
             if !b.units[i].alive { continue; }
             if b.units[i].climb <= 0.0 && !b.units[i].wading { start = Some((b.units[i].x, b.units[i].y)); }
-            let u = b.units[i].clone();
+            let mut u = b.units[i].clone();
+            // out in a sally: he is off his wall and goes where the others go (works.rs), unless his own company was told something else
+            let out = sally.takes(&u) && b.tactics.company_of(&u).is_none_or(|c| c.mode == 0);
+            if out { u.held = false; u.pelev = 0.0; u.elev = 0.0; b.units[i].elev = 0.0; }
+            let u = u;
             let tech = b.tactics.tech_for(&u);
             let mut stats = unit_stat(&u);
             if u.kind == ARCHER && !u.held { stats.range += 2.5; }
@@ -803,7 +809,7 @@ impl World {
             // nearest enemy
             let tower_guard = tower_guards[i];
             let (from_x, from_y) = if tower_guard { (u.hx, u.hy) } else { (u.x, u.y) };
-            let order = b.tactics.order_for(&u, tower_guard);
+            let order = if out { tactics::Order { mode: tactics::FOCUS, x: sally.x, y: sally.y } } else { b.tactics.order_for(&u, tower_guard) };
             let slot = plan.get(i).copied().flatten();
             // a soldier in a formed company holds (or falls back to) his own place in the ranks; one told to attack goes for the foes near the company's point
             let order = match slot { Some(s) if order.mode != tactics::FOCUS => tactics::Order { mode: order.mode, x: s.0, y: s.1 }, _ => order };
@@ -908,7 +914,9 @@ impl World {
             }
             let siege = u.kind == 4;
             if u.held && u.pelev > 0.0 && !bars.iter().any(|q| (q.1 - u.hx).powi(2) + (q.2 - u.hy).powi(2) < 3.2 * 3.2) { b.units[i].pelev = 0.0; b.units[i].elev = 0.0; }   // the wall they stood on is gone
-            let u = b.units[i].clone();
+            let mut u = b.units[i].clone();
+            if out { u.held = false; u.pelev = 0.0; }
+            let u = u;
             if u.held && u.pelev > 0.0 { let (dx, dy) = (u.hx - u.x, u.hy - u.y); b.units[i].elev = if (dx * dx + dy * dy).sqrt() < 1.8 { u.pelev } else { 0.0 }; }
             let rng = if tower_guard && u.kind == ARCHER { radii::TOWER_RANGE } else if b.units[i].elev > 0.0 { ud.range * radii::WALL_HEIGHT_RANGE } else { ud.range };
             let rng = if is_ranged(u.kind) && best != usize::MAX {   // a bow reaches farther down a hill and less far up it
@@ -921,7 +929,7 @@ impl World {
             let move_to_order = match order.mode {
                 tactics::FALL_BACK => distance_to_order > 5.0,
                 tactics::HOLD => distance_to_order > 6.0 && d_enemy > rng,
-                tactics::FOCUS => distance_to_order > 5.0 && d_enemy > rng,
+                tactics::FOCUS => distance_to_order > if out { 2.5 } else { 5.0 } && d_enemy > rng,   // (a siege tower is hurt from close by only)
                 tactics::FLANK => distance_to_order > 6.0 && d_enemy > 3.2,
                 _ => false,
             };
@@ -1352,6 +1360,11 @@ impl World {
                 }
                 if matches!(kind, 0 | 2) && !big {   // spearmen and swordsmen climb (a boss is too big for a ladder)
                     if bk == FENCE { b.units[i].climb = 1.2; return; }
+                    // whoever has a miner's set digs under a stone wall at once; those who do not fit round the dig take the ladders
+                    if self.works.miners > 0 && bk == WALL && is_stone(bk, self.buildings[k].tier) {
+                        let crew = b.units.iter().filter(|q| q.side == 1 && q.alive && matches!(q.kind, 0 | 2) && (q.x - bx).hypot(q.y - by) < siege::SAP_CREW_REACH + 2.6).count() as u32;
+                        if crew <= siege::SAP_CREW_MAX + 2 && self.try_sap(b, k, ang) { return; }
+                    }
                     let secs = 3.0 + 1.5 * self.buildings[k].tier as f32;
                     if let Some(si) = b.spots.iter().position(|s| (s[0] - bx).powi(2) + (s[1] - by).powi(2) < 3.3 * 3.3 && s[3] == 0.0) { b.spots[si][3] = 1.0; b.units[i].spot = si as i32; b.units[i].climb = secs; return; }
                     if b.ladders_used < b.ladders { b.ladders_used += 1; b.spots.push([bx + ang.cos() * (r + 0.4), by + ang.sin() * (r + 0.4), ang, 0.0]); return; }
@@ -1590,6 +1603,7 @@ impl World {
     fn finish_battle(&mut self) {
         self.last_battle_frame = self.battle_units_flat();
         let Some(b) = self.battle.take() else { return };
+        self.works_battle_over();
         let before = self.soldiers_near();
         // field armies that fought come out of it with the soldiers who survived
         for d in self.dets.iter_mut().filter(|d| d.state == march::S_FIGHT) {

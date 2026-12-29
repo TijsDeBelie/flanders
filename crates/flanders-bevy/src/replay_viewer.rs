@@ -23,7 +23,7 @@ const MAX_SNAPSHOT: usize = 64 * 1024 * 1024;
 const MAX_FRAMES: usize = 30_000;
 
 pub(crate) struct Recording {
-    sender: Option<SyncSender<(u64, Vec<u8>)>>,
+    sender: Option<SyncSender<Box<game_core::World>>>,
     worker: Option<JoinHandle<Result<PathBuf, String>>>,
     recorded: Option<u64>,
     last_frame: std::time::Instant,
@@ -31,14 +31,20 @@ pub(crate) struct Recording {
 
 impl Recording {
     pub(crate) fn start() -> Result<Self, String> {
-        let (path, draft, file) = new_replay_file()?;
-        let (sender, receiver) = mpsc::sync_channel::<(u64, Vec<u8>)>(2);
+        Self::begin(&replay_directory()?, "village")
+    }
+
+    /// A recording in this folder; the name gets the time behind its first word.
+    pub(crate) fn begin(directory: &Path, name: &str) -> Result<Self, String> {
+        let (path, draft, file) = new_replay_file(directory, name)?;
+        // (a copy of the village is sooner made than its saved form: that is left to the other thread)
+        let (sender, receiver) = mpsc::sync_channel::<Box<game_core::World>>(2);
         let worker = std::thread::spawn(move || {
             let write = || -> std::io::Result<()> {
                 let mut file = BufWriter::new(file);
                 file.write_all(MAGIC)?;
-                for (tick, snapshot) in receiver.into_iter().take(MAX_FRAMES) {
-                    write_frame(&mut file, tick, &snapshot)?;
+                for world in receiver.into_iter().take(MAX_FRAMES) {
+                    write_frame(&mut file, world.tick(), &world.snapshot())?;
                 }
                 file.flush()?;
                 file.get_ref().sync_all()?;
@@ -68,11 +74,20 @@ impl Recording {
             return;
         }
         if let Some(sender) = &self.sender
-            && sender.try_send((world.tick(), world.snapshot())).is_ok()
+            && sender.try_send(Box::new(world.clone())).is_ok()
         {
             self.recorded = Some(revision);
             self.last_frame = std::time::Instant::now();
         }
+    }
+
+    /// Nothing more to record: the file is finished off on its own (`is_done`).
+    pub(crate) fn close(&mut self) {
+        self.sender.take();
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.worker.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
     pub(crate) fn finish(mut self) -> Result<PathBuf, String> {
@@ -92,7 +107,7 @@ impl Recording {
         if self.recorded != Some(revision)
             && let Some(sender) = &self.sender
         {
-            let _ = sender.send((world.tick(), world.snapshot()));
+            let _ = sender.send(Box::new(world.clone()));
         }
         self.finish()
     }
@@ -123,6 +138,90 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
+    #[test]
+    fn fights_are_kept_by_name_and_the_oldest_forgotten() {
+        let folder = std::env::temp_dir().join(format!("flanders-fights-{}", std::process::id()));
+        let world = game_core::World::new(1337, 0, 0);
+        let mut made = Vec::new();
+        for (day, name) in [(3, "Ghent"), (5, ""), (6, "St. Omer/2"), (8, "Ypres"), (9, "Lille")] {
+            let mut recording = Recording::begin(&folder, &Fight::file_name(1337, day, name)).unwrap();
+            recording.capture(&world, 1);
+            recording.close();
+            made.push(recording.finish().unwrap());
+        }
+        assert!(fights(&folder, 7).is_empty(), "the fights of another land");
+        let titles: Vec<_> = fights(&folder, 1337).into_iter().map(|fight| fight.title).collect();
+        assert_eq!(titles, [
+            "Your attack on Lille, day 9",
+            "Your attack on Ypres, day 8",
+            "Your attack on St Omer2, day 6",
+            "The attack on your village, day 5",
+        ]);
+        forget_old_fights(&folder);
+        assert!(!made[0].exists() && made[1..].iter().all(|path| path.exists()));
+        assert_eq!(Tape::open(&made[4]).unwrap().title, "Your attack on Lille, day 9");
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+/// How many fights are kept to watch again.
+pub(crate) const FIGHTS: usize = 4;
+
+/// A fight that can be watched again.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Fight {
+    pub title: String,
+    pub path: PathBuf,
+}
+
+impl Fight {
+    /// What the file of a fight is called: the land it was in, the day, and whom we attacked (nobody: they attacked us).
+    pub(crate) fn file_name(seed: u64, day: u64, name: &str) -> String {
+        let name: String = name.chars().filter(|c| c.is_alphanumeric() || *c == ' ').take(40).collect();
+        format!("fight-{seed:x}-{day}-{name}")
+    }
+
+    /// Reads that name again, if the path has one: the time it was made, the land, and the fight.
+    fn read(path: &Path) -> Option<(u128, u64, Self)> {
+        if path.extension()? != "flanders-replay" {
+            return None;
+        }
+        let mut parts = path.file_stem()?.to_str()?.splitn(5, '-');
+        if parts.next()? != "fight" {
+            return None;
+        }
+        let stamp = parts.next()?.parse().ok()?;
+        let seed = u64::from_str_radix(parts.next()?, 16).ok()?;
+        let day: u64 = parts.next()?.parse().ok()?;
+        let title = match parts.next()? {
+            "" => format!("The attack on your village, day {day}"),
+            name => format!("Your attack on {name}, day {day}"),
+        };
+        Some((stamp, seed, Self { title, path: path.to_owned() }))
+    }
+}
+
+/// Every fight in this folder, the last one first.
+fn all_fights(directory: &Path) -> Vec<(u128, u64, Fight)> {
+    let mut all: Vec<_> = fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Fight::read(&entry.ok()?.path()))
+        .collect();
+    all.sort_by_key(|fight| std::cmp::Reverse(fight.0));
+    all
+}
+
+/// The last fights in this land, the last one first.
+pub(crate) fn fights(directory: &Path, seed: u64) -> Vec<Fight> {
+    all_fights(directory).into_iter().filter(|fight| fight.1 == seed).map(|fight| fight.2).take(FIGHTS).collect()
+}
+
+/// Only the last few fights are kept: they take room on the disk.
+pub(crate) fn forget_old_fights(directory: &Path) {
+    for (_, _, fight) in all_fights(directory).into_iter().skip(FIGHTS) {
+        let _ = fs::remove_file(fight.path);
+    }
 }
 
 fn replay_directory() -> Result<PathBuf, String> {
@@ -131,14 +230,14 @@ fn replay_directory() -> Result<PathBuf, String> {
         .ok_or_else(|| "The game could not find its replay directory.".into())
 }
 
-fn new_replay_file() -> Result<(PathBuf, PathBuf, File), String> {
-    let directory = replay_directory()?;
-    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+fn new_replay_file(directory: &Path, name: &str) -> Result<(PathBuf, PathBuf, File), String> {
+    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let path = directory.join(format!("village-{stamp}.flanders-replay"));
+    let (kind, rest) = name.split_once('-').map_or((name, String::new()), |(kind, rest)| (kind, format!("-{rest}")));
+    let path = directory.join(format!("{kind}-{stamp}{rest}.flanders-replay"));
     let draft = path.with_extension("partial");
     let file = OpenOptions::new()
         .create_new(true)
@@ -150,7 +249,7 @@ fn new_replay_file() -> Result<(PathBuf, PathBuf, File), String> {
 
 pub(crate) fn convert_browser(history: &Path, selected: Option<&str>) -> Result<PathBuf, String> {
     let (mut world, end, entries) = crate::backup::replay_source(history, selected)?;
-    let (path, draft, file) = new_replay_file()?;
+    let (path, draft, file) = new_replay_file(&replay_directory()?, "village")?;
     let result = (|| {
         let mut file = BufWriter::new(file);
         file.write_all(MAGIC).map_err(|error| error.to_string())?;
@@ -191,6 +290,11 @@ pub(crate) fn open_latest() -> Result<(), String> {
         .filter(|path| path.extension().is_some_and(|ext| ext == "flanders-replay"))
         .max()
         .ok_or("There are no recorded replays yet.")?;
+    open(&path)
+}
+
+/// Plays a recording in a window of its own.
+pub(crate) fn open(path: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     std::process::Command::new(exe)
         .arg("--watch-replay")
@@ -229,7 +333,9 @@ pub(crate) struct Tape {
     frames: Vec<Frame>,
     position: usize,
     playing: bool,
-    delay: f32,
+    /// How many times as fast as the village lives.
+    speed: u8,
+    title: String,
     error: Option<String>,
 }
 
@@ -273,7 +379,8 @@ impl Tape {
                 frames,
                 position: 0,
                 playing: false,
-                delay: 0.0,
+                speed: 1,
+                title: Fight::read(path).map_or_else(|| "Replay".into(), |fight| fight.2.title),
                 error: None,
             })
         };
@@ -311,6 +418,7 @@ enum Control {
     Previous,
     Toggle,
     Next,
+    Speed,
     Seek,
     Close,
 }
@@ -320,6 +428,9 @@ struct PositionText;
 
 #[derive(Component)]
 struct PlayText;
+
+#[derive(Component)]
+struct SpeedText;
 
 fn layout(mut commands: Commands) {
     commands
@@ -374,6 +485,7 @@ fn layout(mut commands: Commands) {
                     replay_button(row, Control::Previous, "Previous");
                     replay_button(row, Control::Toggle, "Play");
                     replay_button(row, Control::Next, "Next");
+                    replay_button(row, Control::Speed, "1×");
                     replay_button(row, Control::Close, "Close replay");
                 });
         });
@@ -400,19 +512,23 @@ fn replay_button(parent: &mut ChildSpawnerCommands, action: Control, label: &'st
             if matches!(action, Control::Toggle) {
                 text.insert(PlayText);
             }
+            if matches!(action, Control::Speed) {
+                text.insert(SpeedText);
+            }
         });
 }
 
 fn playback(
     mut tape: ResMut<Tape>,
     session: Option<NonSendMut<Session>>,
-    time: Res<Time>,
+    mut clock: ResMut<Time<Fixed>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut exit: MessageWriter<AppExit>,
     controls: Query<(&Control, &RelativeCursorPosition)>,
-    mut label: Single<&mut Text, (With<PositionText>, Without<PlayText>)>,
-    mut play: Single<&mut Text, With<PlayText>>,
+    mut label: Single<&mut Text, (With<PositionText>, Without<PlayText>, Without<SpeedText>)>,
+    mut play: Single<&mut Text, (With<PlayText>, Without<SpeedText>)>,
+    mut pace: Single<&mut Text, With<SpeedText>>,
     mut fill: Single<&mut Node, With<PositionFill>>,
 ) {
     let Some(mut session) = session else { return };
@@ -458,6 +574,10 @@ fn playback(
                     target = 0;
                 }
             }
+            Control::Speed => {
+                tape.speed = if tape.speed >= 4 { 1 } else { tape.speed * 2 };
+                clock.set_timestep_hz(crate::session::TICKS_PER_SECOND * f64::from(tape.speed));
+            }
             Control::Seek => {
                 if let Some(point) = cursor.normalized {
                     target = ((point.x + 0.5).clamp(0.0, 1.0) * last as f32).round() as usize;
@@ -470,46 +590,45 @@ fn playback(
             }
         }
     }
-    if tape.playing && target == tape.position {
-        tape.delay -= time.delta_secs();
-        if tape.delay <= 0.0 && target < last {
+    // The recording moves on with the ticks of the village, so that everybody walks as they did.
+    let due = session.take_replay_ticks();
+    let mut plays_on = false;
+    if tape.playing && target == tape.position && due > 0 {
+        let until = tape.frames[target].tick + due;
+        while target < last && (tape.frames[target + 1].tick <= until || target == tape.position) {
             target += 1;
         }
+        plays_on = true;
     }
     if target != tape.position {
         let result = tape
             .snapshot(target)
-            .and_then(|bytes| session.seek_replay(&bytes));
+            .and_then(|bytes| session.seek_replay(&bytes, plays_on));
         if let Err(error) = result {
             tape.error = Some(error);
             tape.playing = false;
         } else {
             tape.position = target;
-            let next_tick = tape
-                .frames
-                .get(target + 1)
-                .map_or(0, |next| next.tick.saturating_sub(tape.frames[target].tick));
-            tape.delay = (next_tick as f32 * 2.0).clamp(0.25, 2.0);
             tape.error = None;
         }
     }
     if tape.position == last {
         tape.playing = false;
     }
-    let text = tape.error.clone().unwrap_or_else(|| {
-        format!(
-            "Replay · tick {} · frame {} of {}",
-            tape.frames[tape.position].tick,
-            tape.position + 1,
-            tape.frames.len()
-        )
-    });
+    if session.is_running() != tape.playing {
+        session.set_running(tape.playing);
+    }
+    let text = tape.error.clone().unwrap_or_else(|| format!("{} · {} of {}", tape.title, tape.position + 1, tape.frames.len()));
     if label.0 != text {
         label.0 = text;
     }
     let button = if tape.playing { "Pause" } else { "Play" };
     if play.0 != button {
         play.0 = button.into();
+    }
+    let speed = format!("{}×", tape.speed);
+    if pace.0 != speed {
+        pace.0 = speed;
     }
     let progress = Val::Percent(100.0 * tape.position as f32 / last.max(1) as f32);
     if fill.width != progress {

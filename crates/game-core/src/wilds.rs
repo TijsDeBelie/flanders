@@ -68,6 +68,9 @@ pub const WILD_DESERTED: i32 = 6;
 pub const WILD_CART_ROBBED: i32 = 7;
 /// The chance a day that outlaws from a live camp within `OUTLAW_REACH` of a mule train's way (the middle of it) rob it.
 pub const CART_ROB: f32 = 0.12;
+/// Of a shaft's garrison everybody above this many walks with the mule train, and each of them takes this share off the chance that it is robbed.
+pub const CART_STAY: u32 = 4;
+pub const CART_GUARD: f32 = 0.2;
 
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
 pub struct PlaceState {
@@ -85,6 +88,10 @@ pub struct Shaft {
     pub cart: i32,        // ore on its way home by mule train
     pub cart_due: u64,    // the tick the mule train arrives (0: none on the road)
 }
+
+/// A mule train on its way home (see `World::mule_trains`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MuleTrain { pub shaft: usize, pub x: f32, pub y: f32, pub good: u8, pub amount: i32, pub start: u64, pub due: u64, pub guards: u32 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
 pub struct Wilds {
@@ -200,7 +207,7 @@ impl World {
             let sh = self.wilds.shafts[j];
             if sh.cart_due > 0 && self.tick < sh.cart_due {   // a mule train on its way: outlaws near the way may rob it
                 let (hx, hy) = self.buildings.first().map_or((x, y), |h| (h.x, h.y));
-                if self.nearest_live_camp((x + hx) / 2.0, (y + hy) / 2.0) < OUTLAW_REACH && roll(self.seed, 4, j, day) < CART_ROB {
+                if self.nearest_live_camp((x + hx) / 2.0, (y + hy) / 2.0) < OUTLAW_REACH && roll(self.seed, 4, j, day) < Self::cart_risk(sh.garrison.iter().sum()) {
                     let s = &mut self.wilds.shafts[j]; let lost = s.cart; s.cart = 0; s.cart_due = 0;
                     self.push_event(EV_WILD, WILD_CART_ROBBED, lost);
                 }
@@ -242,6 +249,29 @@ impl World {
     }
     /// How far (x, y) is from the castle.
     pub(crate) fn home_distance(&self, x: f32, y: f32) -> f32 { self.buildings.first().map_or(0.0, |h| (h.x - x).hypot(h.y - y)) }
+    /// How many of a garrison walk with the mule train, and the chance a day that outlaws near its way rob it.
+    pub fn cart_guards(garrison: u32) -> u32 { garrison.saturating_sub(CART_STAY) }
+    pub fn cart_risk(garrison: u32) -> f32 { CART_ROB * (1.0 - CART_GUARD * Self::cart_guards(garrison) as f32).max(0.1) }
+    /// The mule trains on the road: the shaft and where it is, the ore (its number and how much), when they set out and arrive, and the guards with them.
+    pub fn mule_trains(&self) -> Vec<MuleTrain> {
+        terrain::mineshafts(self.seed).iter().zip(&self.wilds.shafts).enumerate().filter(|(_, (_, s))| s.cart_due > self.tick && s.cart > 0).map(|(j, (&(ore, x, y), s))| MuleTrain {
+            shaft: j, x, y, good: if ore == 0 { IO } else { GO }, amount: s.cart,
+            start: s.cart_due.saturating_sub(Self::cart_days(self.home_distance(x, y)) * DAY), due: s.cart_due, guards: Self::cart_guards(s.garrison.iter().sum()),
+        }).collect()
+    }
+    /// The shafts from which mule trains may be on their way: which one, and where.
+    pub fn mule_shafts(&self) -> Vec<(usize, f32, f32)> {
+        terrain::mineshafts(self.seed).iter().zip(&self.wilds.shafts).enumerate().filter(|(_, (_, s))| s.cart > 0 || s.garrison.iter().sum::<u32>() > 0).map(|(j, (&(_, x, y), _))| (j, x, y)).collect()
+    }
+    /// The way of the mule trains of shaft `j`, from its mouth to the castle's gate: points (x, y). Straight on when there is no dry way.
+    pub fn mule_way(&self, j: usize) -> Vec<f32> {
+        let Some(&(_, mx, my)) = terrain::mineshafts(self.seed).get(j) else { return vec![] };
+        let Some(hall) = self.buildings.first() else { return vec![] };
+        let (_, (sx, sy)) = doors::door_world(hall);
+        let route = self.walk_route_inner(sx, sy, mx, my);
+        if route.len() < 5 { return vec![mx, my, sx, sy]; }
+        route[1..].chunks_exact(2).rev().flatten().copied().collect()
+    }
     /// Days a mule train takes from a shaft this far away.
     pub(crate) fn cart_days(dist: f32) -> u64 { ((dist / CART_SPEED).ceil() as u64).clamp(CART_MIN_DAYS, CART_MAX_DAYS) }
     /// A road of yours, joined to the castle, ends within `SHAFT_ROAD` of (x, y).

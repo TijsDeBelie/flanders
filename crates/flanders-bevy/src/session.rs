@@ -100,6 +100,9 @@ pub struct Session {
     journal: Option<Journal>,
     replay_recording: Option<crate::replay_viewer::Recording>,
     replay_only: bool,
+    /// Ticks that went by in a replay since it was asked (`take_replay_ticks`).
+    replay_ticks: u64,
+    fights: fights::Fights,
     /// The shots of the last tick, wherever they were fired.
     loosed: Vec<f32>,
     /// What came down from heaven and was not drawn yet.
@@ -155,6 +158,8 @@ mod territories;
 pub(crate) mod town;
 pub(crate) mod fair;
 pub(crate) mod mercenaries;
+pub(crate) mod works;
+mod fights;
 pub(crate) mod voyages;
 pub(crate) use territories::pays;
 
@@ -213,6 +218,8 @@ impl Session {
             journal: None,
             replay_recording: None,
             replay_only: false,
+            replay_ticks: 0,
+            fights: fights::Fights::default(),
             loosed: Vec::new(),
             signs: Vec::new(),
             ended: Vec::new(),
@@ -264,6 +271,7 @@ impl Session {
 
     fn step(&mut self) {
         if self.replay_only {
+            self.replay_ticks += 1;
             return;
         }
         self.install_navigation();
@@ -317,6 +325,7 @@ impl Session {
         self.hear_of_town(&mut events);
         self.hear_of_the_fair(&mut events);
         self.hear_of_the_captains(&mut events);
+        self.hear_of_the_works(&mut events);
         self.discovery.hear(&events);
         self.events.extend(events);
         if self.world.tick().is_multiple_of(crate::discovery::EVERY) {
@@ -463,7 +472,12 @@ impl Session {
         self.loaded_events.clear();
     }
 
-    pub(crate) fn seek_replay(&mut self, bytes: &[u8]) -> Result<(), String> {
+    pub(crate) fn take_replay_ticks(&mut self) -> u64 {
+        std::mem::take(&mut self.replay_ticks)
+    }
+
+    /// Shows another moment of the replay. When it plays on, what was shot on the way there flies too.
+    pub(crate) fn seek_replay(&mut self, bytes: &[u8], plays_on: bool) -> Result<(), String> {
         let mut world = game_core::world_restore(bytes).ok_or("The replay frame is invalid.")?;
         if !self.replay_only || world.map_seed() != self.world.map_seed()
             || world.origin_x() != self.world.origin_x() || world.origin_y() != self.world.origin_y()
@@ -474,9 +488,21 @@ impl Session {
             || world.paint_version() != self.world.paint_version();
         world.take_terrain_box();
         world.take_events();
+        self.projectiles.clear();
+        self.loosed.clear();
+        if plays_on && self.world.battle_active() && world.tick() == self.world.tick() + 1 {
+            // (a recording has no arrows in the air: the old moment lives through its tick once more)
+            self.world.step();
+            self.loosed = self.world.take_shots();
+            let room = (crate::projectiles::CAPACITY * 7).min(self.loosed.len());
+            self.projectiles.extend_from_slice(&self.loosed[..room]);
+            let (tag, frame) = (self.my_tag(), self.world.take_last_battle_frame());
+            if !frame.is_empty() {
+                self.ended = vec![(tag, world.tick(), frame)];
+            }
+        }
         self.world = world;
         self.paths = None;
-        self.projectiles.clear();
         self.revision += 1;
         if redraw_ground {
             self.ground_changed_everywhere();
@@ -723,6 +749,9 @@ impl Session {
                 -35 => "Build a Library good enough first",
                 _ => "This cannot be studied now",
             },
+            ArmyAction::Gear(kind) => self.build_gear(kind),
+            ArmyAction::GearAlong => self.turn_gear(),
+            ArmyAction::Watch(fight) => self.watch_fight(fight),
             ArmyAction::Bridges => {
                 let on = !self.world.army_bridge_shortcuts();
                 self.world.army_set_bridge_shortcuts(on);
@@ -4439,6 +4468,7 @@ fn poll_background_jobs(
         if let Some(recording) = &mut session.replay_recording {
             recording.capture(&session.world, session.revision);
         }
+        session.film_the_fights();
         session.install_navigation();
         session.look_ahead();
         session.breathe();

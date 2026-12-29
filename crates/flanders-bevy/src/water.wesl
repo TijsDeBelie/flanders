@@ -197,10 +197,12 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     }
     let river = vertex.color.g > 0.5;
     let channel = vertex.color.b > 0.5;
+    // At its mouth a river becomes the sea by degrees, as its level does: a line across the water would give it away.
+    let salt = select(select(1.0, 1.0 - smoothstep(0.0, 1.2, vertex.color.a), river), 0.0, channel);
     let sea = !river && !channel;
     let time = clock.x;
     let world = pos.xz + map_origin.xy;
-    let drift = select(vec2(0.0045, 0.0031), -0.16 * vertex.uv, !sea);
+    let drift = mix(-0.16 * vertex.uv, vec2(0.0045, 0.0031), salt);
     let flow = select(vec2(0.0), drift * time, map_origin.w > 0.5);
     let uv_a = world * 0.16 + flow;
     let uv_b = mat2x2(vec2(0.8, -0.6), vec2(0.6, 0.8)) * world * 0.43
@@ -211,12 +213,12 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         wave_b = textureSample(ripples, ripple_sampler, uv_b).xyz;
     }
     let coverage = smoothstep(0.01, 0.09, depth);
-    let water_depth = depth * select(2.4, 1.0, sea);
+    let water_depth = depth * mix(2.4, 1.0, salt);
     let shallow = exp(-water_depth * 0.62);
     // Rivers carry the brown and green of the land; the sea is a colder grey-blue.
-    let deep = select(vec3(0.030, 0.088, 0.092), vec3(0.028, 0.105, 0.150), sea);
-    let middle = select(vec3(0.060, 0.140, 0.130), vec3(0.050, 0.165, 0.200), sea);
-    let shore = select(vec3(0.150, 0.210, 0.160), vec3(0.170, 0.300, 0.290), sea);
+    let deep = mix(vec3(0.030, 0.088, 0.092), vec3(0.028, 0.105, 0.150), salt);
+    let middle = mix(vec3(0.060, 0.140, 0.130), vec3(0.050, 0.165, 0.200), salt);
+    let shore = mix(vec3(0.150, 0.210, 0.160), vec3(0.170, 0.300, 0.290), salt);
     var color = mix(mix(deep, middle, 1.0 - smoothstep(1.2, 5.0, water_depth)), shore, shallow * 0.85);
     let coast_uv = world * select(0.11, 0.09, sea) + flow * 0.7;
     let coast = textureSample(ripples, ripple_sampler, coast_uv).g;
@@ -233,10 +235,8 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let known = select(0.0, smoothstep(0.0, 60.0, min(to_edge.x, to_edge.y)), shore_grid.z > 0.0);
     let measured = abs(textureSample(shore_distance, shore_sampler, shore_uv).r - 0.5) * 12.0;
     let bank_distance = mix(guessed, measured, known);
-    if !sea {
-        let bank = 1.0 - smoothstep(0.02, 0.22, depth + (coast - 0.5) * 0.12);
-        color = mix(color, vec3(0.30, 0.34, 0.27), bank * 0.4);
-    }
+    let bank = 1.0 - smoothstep(0.02, 0.22, depth + (coast - 0.5) * 0.12);
+    color = mix(color, vec3(0.30, 0.34, 0.27), bank * 0.4 * (1.0 - salt));
     let toward_view = normalize(view.world_position - pos.xyz);
     let reflection = pow(1.0 - clamp(toward_view.y, 0.0, 1.0), 4.0);
     let traced_reflections = map_origin.z > 0.5;

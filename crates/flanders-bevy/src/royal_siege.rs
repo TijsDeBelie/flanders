@@ -199,12 +199,10 @@ impl RoyalSiege {
         if !units.iter().any(|&n| n > 0) {
             return;
         }
-        let code = self.world.royal_assault(
-            &units,
-            self.mine,
-            player.military_tech(),
-        );
+        let kit = player.army_kit(&units, self.world.stone_walls());
+        let code = self.world.royal_assault_with(&units, self.mine, kit);
         if code < 0 {
+            player.kit_back(kit);
             player.return_refused_army_from(SIEGE_TAG, &units);
             say(
                 if code == -2 {

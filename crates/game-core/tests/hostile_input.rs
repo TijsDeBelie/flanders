@@ -40,7 +40,7 @@ fn no_command_panics_on_hostile_arguments() {
         let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ seed.wrapping_mul(0x1234_5678_9ABC_DEF1));
         let mut w = village();
         for round in 0..4000 {
-            let op = r.next() % 50; if std::env::var("TRACE").is_ok() { eprintln!("seed {seed} round {round} op {op}"); }
+            let op = r.next() % 51; if std::env::var("TRACE").is_ok() { eprintln!("seed {seed} round {round} op {op}"); }
             let t0 = std::time::Instant::now();
             match op {
                 0 => { w.place(r.b(), r.i(), r.i(), r.b()); }
@@ -121,6 +121,13 @@ fn no_command_panics_on_hostile_arguments() {
                     let arg = r.i();
                     let _ = (w.homage_send(tag, kind, arg, r.f()), w.homage_receive(tag, r.i(), kind, arg));
                     let _ = (w.fief_act(kind, r.u()), w.bishop_act(kind), w.feudal_relatives(kind, &r.flat()));
+                }
+                50 => {   // siege gear, sallies and mule trains (works.rs, wilds.rs), in and out of a fight
+                    w.gear_build(r.b()); w.gear_goes(r.next() % 2 == 0); let units = r.units(); let kit = w.army_kit(&units, r.next() % 2 == 0);
+                    w.kit_back(r.pick(&[0u16, kit, 0x0f00, u16::MAX]));
+                    if r.next() % 4 == 0 { w.start_raid_with(r.f(), &units, r.i(), r.pick(&[0u16, 0x0f00, u16::MAX])); w.battle_reinforce_with(r.i(), &units, u16::MAX); }
+                    let _ = (w.sally(r.b(), r.b()), w.sally(3, r.pick(&[0u8, 1, 2, 3])), w.sally_choice(), w.sally_wise());
+                    let _ = (w.mule_trains(), w.mule_shafts(), w.mule_way(r.pick(&[0usize, 1, 5, usize::MAX])));
                 }
                 _ => { let n = r.pick(&[1, 2, 5]); for _ in 0..n { w.step(); } }
             }

@@ -257,6 +257,9 @@ pub(crate) struct Peer {
     pub mail: Mail,
     /// Our soldiers that are with them.
     pub out: Vec<Sent>,
+    /// What our attacks took along, by the number of the deed: it comes back with whoever is turned away.
+    #[serde(skip)]
+    pub kits: Vec<(u32, u16)>,
     /// Our goods that they did not answer for yet.
     pub owed: Vec<(u8, i32)>,
     /// The treaties we offered them that they did not answer yet: the kind, for how many days, and when.
@@ -355,6 +358,9 @@ impl Peer {
     /// Sends soldiers with a deed.
     pub(crate) fn dispatch(&mut self, units: Units, deed: Deed) {
         let aid = matches!(deed, Deed::Aid { .. });
+        if let Deed::Attack { tech, .. } = deed {
+            self.kits.push((self.mail.next(), tech));
+        }
         self.out.push(Sent { deed: self.mail.next(), units, aid });
         self.mail.send(deed);
     }
@@ -423,6 +429,13 @@ impl Peer {
     pub(crate) fn turned_away(&mut self, of: u32) -> Option<Units> {
         let at = self.out.iter().position(|sent| sent.deed == of)?;
         Some(self.out.remove(at).units)
+    }
+
+    /// What the army of our deed `of` took along.
+    pub(crate) fn kit(&mut self, of: u32) -> Option<u16> {
+        let kit = self.kits.iter().find(|(deed, _)| *deed == of).map(|(_, kit)| *kit);
+        self.kits.retain(|(deed, _)| *deed > of);
+        kit
     }
 
     /// Our soldiers do not wait for them any longer. Returns those who come home.

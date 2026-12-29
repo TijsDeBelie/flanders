@@ -330,6 +330,15 @@ fn shaft(
             ),
         );
         if place.done {
+            use game_core::CART_STAY;
+            muted(
+                body,
+                &match game_core::World::cart_guards(u32::try_from(place.a).unwrap_or(0)) {
+                    0 => format!("Outlaws near the way may rob it. Of a garrison above {CART_STAY} the others walk along as guards."),
+                    1 => "Outlaws near the way may rob it. 1 of the soldiers here walks along as a guard.".to_string(),
+                    guards => format!("Outlaws near the way may rob it. {guards} of the soldiers here walk along as guards."),
+                },
+            );
             match facts.road {
                 Some(wood) => {
                     let afford = facts.wood >= wood;

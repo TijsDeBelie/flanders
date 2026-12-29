@@ -9,6 +9,7 @@ enum C {
     Link(f32, f32), Bridge(u32, bool), Gate(u32, bool), Raid(f32, [u32; 5], i32), Batch(Vec<i32>), Split(u32, [u32; 5]), Defend(u32), Choose(u8),
     Buy(u8, i32), Road(Vec<i32>), Rel(i32, i32), Journey(u8, i32, i32, f32), Caravan(u8, i32, i32, f32, u32), Restart, Workers(u32, i32), Bribe,
     Level(i32, i32, i32, f32), Flatten(u32, f32), Paint(i32, i32, i32, i32, i32, i32), Crown(u8, i32, u8, i32), Licence, Realm(u8, i32),
+    Gear(u8), Sally(u8, u8), RaidWith(f32, [u32; 5], i32, u16),
 }
 
 fn apply(w: &mut World, c: &C) {
@@ -44,6 +45,9 @@ fn apply(w: &mut World, c: &C) {
         C::Crown(r, a, want, ask) => { w.crown_trade(*r, *a, *want, *ask, 0); }
         C::Licence => { w.buy_licence(); }
         C::Realm(a, v) => { w.realm_act(*a, *v); }
+        C::Gear(k) => { w.gear_build(*k); }
+        C::Sally(who, at) => { w.sally(*who, *at); }
+        C::RaidWith(a, u, t, kit) => { w.start_raid_with(*a, u, *t, *kit); }
     }
 }
 
@@ -376,4 +380,29 @@ fn a_bought_off_raid_replays_tick_by_tick() {
     let said = |what: &str, r: Option<(usize, usize)>| if let Some((t, c)) = r { panic!("bribe, replay ({what}) diverged at tick {t} after {c} of {} commands", log.len()) };
     said("silent", replay(seed, 0, 0, &log, &hashes, &mut |_, _| {}));
     said("drawn every tick", replay(seed, 0, 0, &log, &hashes, &mut |w, _| { look(w); let _ = (w.battle_units_flat(), w.bribe_price()); }));
+}
+
+/// An attack with siege gear on a village that builds some of its own and sends its garrison out: what is in store, who is out and where they go are part of the state.
+#[test]
+fn a_sally_against_siege_gear_replays_tick_by_tick() {
+    game_core::warm_navigation(1337);
+    let seed = 1337u64;
+    let script: Vec<(u64, C)> = vec![
+        (0, C::Cheat(3, 0, 0)), (1, C::Place(0, 14, 4, 0)), (1, C::Place(0, 18, 4, 0)), (2, C::Place(19, 0, 18, 0)), (3, C::Cheat(3, 0, 0)), (31, C::Upgrade(3)), (51, C::Upgrade(3)),
+        (71, C::Cheat(3, 0, 0)), (72, C::Gear(1)), (73, C::Cheat(2, 0, 20)), (74, C::Cheat(2, 3, 8)), (90, C::RaidWith(0.5, [20, 10, 6, 0, 0], 0, 0x0500)),
+        (104, C::Sally(3, 0)), (110, C::Sally(0, 0)), (114, C::Sally(1, 0)), (122, C::Sally(3, 1)), (200, C::Gear(0)),
+    ];
+    let mut w = World::new(seed, 0, 0); let mut log: Vec<(u64, C)> = vec![]; let mut hashes = vec![]; let mut i = 0;
+    let (mut out, mut fought) = (0, 0);
+    for _ in 0..320u64 {
+        while i < script.len() && script[i].0 <= w.tick() { apply(&mut w, &script[i].1); log.push((w.tick(), script[i].1.clone())); i += 1; }
+        w.step();
+        if w.works().sally.who != 0 { out += 1; } if w.battle_active() { fought += 1; }
+        hashes.push(w.state_hash());
+    }
+    assert!(fought > 10 && out > 3, "the script really sends them out ({out} ticks of {fought})");
+    let said = |what: &str, r: Option<(usize, usize)>| if let Some((t, c)) = r { panic!("sally, replay ({what}) diverged at tick {t} after {c} of {} commands", log.len()) };
+    said("silent", replay(seed, 0, 0, &log, &hashes, &mut |_, _| {}));
+    said("drawn every tick", replay(seed, 0, 0, &log, &hashes, &mut |w, _| { look(w); let _ = (w.battle_units_flat(), w.sally_choice(), w.sally_wise(), w.mule_trains()); }));
+    said("saved and opened again", replay(seed, 0, 0, &log, &hashes, &mut |w, t| if t % 37 == 5 { *w = game_core::world_restore(&w.snapshot()).expect("its own save"); }));
 }
