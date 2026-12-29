@@ -1,11 +1,12 @@
 //! The memory of the graphics card: how much there is, and what the game uses it for.
 //!
 //! A card with a gigabyte or two of its own cannot hold what High needs. Until somebody chooses, the game takes the
-//! preset that suits the card.
+//! preset that suits the card. It also leaves some for Windows and for the driver: what does not fit goes in the
+//! computer's memory, which is slower (see `allocate` in vendor/wgpu-hal/src/vulkan/device.rs).
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 
 use bevy::{
@@ -116,6 +117,10 @@ fn suit_the_card(
 ) {
     let kind = info.map_or(DeviceType::Other, |info| info.device_type);
     let memory = adapter.and_then(|adapter| own_memory(&adapter));
+    if let Some(ours) = ours(kind, memory) {
+        // (`--card-memory` has set it already)
+        let _ = wgpu::hal::vulkan::OWN_MEMORY.compare_exchange(u64::MAX, ours, Ordering::Relaxed, Ordering::Relaxed);
+    }
     let suited = suited(kind, memory);
     commands.insert_resource(Suited(suited));
     if waiting.is_some() {
@@ -135,6 +140,11 @@ fn suited(kind: DeviceType, memory: Option<u64>) -> Quality {
         (DeviceType::DiscreteGpu, Some(memory)) if memory >= PLENTY => Quality::High,
         _ => Quality::Medium,
     }
+}
+
+/// How much of a card's own memory the game may take. What has none of its own shares everything as it is.
+fn ours(kind: DeviceType, memory: Option<u64>) -> Option<u64> {
+    memory.filter(|_| kind == DeviceType::DiscreteGpu).map(|memory| memory / 4 * 3)
 }
 
 /// How much memory the card has of its own, in bytes. None where it does not say.
@@ -172,7 +182,8 @@ fn report(
         println!("memory: this card does not say");
         return;
     };
-    println!("memory {:4} MB used of {:4} MB claimed after {:.0} s", all.total_allocated_bytes >> 20, all.total_reserved_bytes >> 20, time.elapsed_secs());
+    let own = wgpu::hal::vulkan::OWN_MEMORY_CLAIMED.load(Ordering::Relaxed) >> 20;
+    println!("memory {:4} MB used of {:4} MB claimed after {:.0} s, {own} MB of it on the card", all.total_allocated_bytes >> 20, all.total_reserved_bytes >> 20, time.elapsed_secs());
     let mut names: BTreeMap<&str, (u32, u64)> = BTreeMap::new();
     for one in &all.allocations {
         // (blocks of the same kind are numbered)
@@ -224,5 +235,13 @@ mod tests {
         assert_eq!(suited(IntegratedGpu, gib(16)), Quality::Medium);
         assert_eq!(suited(Other, None), Quality::Medium);
         assert_eq!(suited(Cpu, None), Quality::Low);
+    }
+
+    #[test]
+    fn windows_and_the_driver_keep_some_of_the_card() {
+        use DeviceType::{DiscreteGpu, IntegratedGpu};
+        assert_eq!(ours(DiscreteGpu, Some(GIB)), Some(768 << 20));
+        assert_eq!(ours(DiscreteGpu, None), None);
+        assert_eq!(ours(IntegratedGpu, Some(16 * GIB)), None);
     }
 }

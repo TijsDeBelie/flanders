@@ -131,6 +131,8 @@ jobs:
 
           From rc.8 on a tester build also updates itself: it downloads a newer version while you play and installs it at the next start. Older builds cannot do that: install this one by hand. `flanders-windows-x86_64.tar.gz` is what those updates download.
 
+          New since rc.23: two causes of a game that closes are gone. With "Fire, smoke and dust" switched off in the settings, villages open again. When the memory of the graphics card is full, the game goes on with the memory of the computer, more slowly: on a card with 1 or 2 GB, choose Low.
+
           New since rc.16: you can ride. Build a stable, walk through your village (F) and press R to whistle for your horse; R gets on and off, Shift gallops and Shift+F shows yourself in the saddle. Soldiers pitch a new camp: canvas tents round their fires, awnings with stores, a covered wagon and torches that light it at night, with men sitting by the fire. Knights sit properly on their horses, and catapults and rams are made of heavier timber.
 
           New since rc.14: the land is divided into territories. Claim them with an army, build your way into them, or win them in a war, from each other too in a room. Bring a lord down and all their land is yours, but its people revolt until you have calmed them.
