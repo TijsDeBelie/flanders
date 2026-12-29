@@ -67,8 +67,12 @@ fn layout(mut commands: Commands, fonts: Res<UiFonts>) {
                     position_type: PositionType::Absolute,
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
+                    padding: UiRect::axes(Val::Px(7.0), Val::Px(2.0)),
+                    border_radius: BorderRadius::all(Val::Px(4.0)),
                     ..default()
                 },
+                // (white words on a white sky could not be read)
+                BackgroundColor(Color::srgba(0.13, 0.09, 0.05, 0.38)),
             ))
             .with_children(|label| {
                 label.spawn((
@@ -142,7 +146,7 @@ fn hall_label(
     time: Res<Time<Real>>,
     orbit: Single<&Orbit>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
-    mut labels: Query<(Entity, &HallLabel, &mut Afloat, &mut Visibility)>,
+    mut labels: Query<(Entity, &HallLabel, &mut Afloat, &mut Visibility, &ComputedNode)>,
     mut names: Query<(&HallName, &mut Text), Without<HallTier>>,
     mut tiers: Query<(&HallTier, &mut Text), Without<HallName>>,
     (mut commands, atlas, mut icons): (
@@ -187,8 +191,9 @@ fn hall_label(
         }
     }
     let (camera, transform) = camera.into_inner();
-    for (_, label, mut place, mut visibility) in &mut labels {
-        let screen = seen
+    let mut standing = Vec::new();
+    for (entity, label, _, mut visibility, node) in &mut labels {
+        let there = seen
             .1
             .get(label.0)
             .filter(|_| orbit.distance() > 28.0)
@@ -202,23 +207,87 @@ fn hall_label(
                     FORTRESS => 46.0,
                     tier => 7.0 + f32::from(tier) * 3.5,
                 };
-                let y = ground.height_afar(local).unwrap_or(0.0) + high;
-                camera.on_screen(transform, Vec3::new(local.x, y, local.y))
+                let at = Vec3::new(local.x, ground.height_afar(local).unwrap_or(0.0) + high, local.y);
+                Some((camera.on_screen(transform, at)? / ui_scale.0, at.distance(transform.translation())))
             })
-            .map(|screen| screen / ui_scale.0);
-        let Some(screen) = screen else {
+            .filter(|(screen, _)| screen.y > crate::travellers::UNDER_THE_BARS);
+        let Some((screen, far)) = there else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
         visibility.set_if_neq(Visibility::Inherited);
-        // Centred over the hall, standing on the point.
-        place.set_if_neq(Afloat::over(screen));
+        standing.push((entity, Standing { at: screen, size: node.size() * node.inverse_scale_factor(), far }));
     }
+    standing.sort_by(|a, b| a.1.far.total_cmp(&b.1.far));
+    let feet = apart(&Vec::from_iter(standing.iter().map(|(_, title)| *title)));
+    for ((entity, _), foot) in standing.into_iter().zip(feet) {
+        // Centred over the hall, standing on the point.
+        if let Ok((_, _, mut place, ..)) = labels.get_mut(entity) {
+            place.set_if_neq(Afloat::over(foot));
+        }
+    }
+}
+
+/// A title on the screen: the middle of its foot, how large it is and how far off its hall is.
+#[derive(Clone, Copy)]
+struct Standing {
+    at: Vec2,
+    size: Vec2,
+    far: f32,
+}
+
+/// Where the titles stand so that none covers another: from high above, the halls of a whole land are close together.
+/// The nearest come first and stay; one further off rises above them. It does so little by little, as the camera turns and
+/// it comes to stand behind them.
+fn apart(titles: &[Standing]) -> Vec<Vec2> {
+    const GAP: f32 = 4.0;
+    /// So far a title goes behind another, sideways, until it has risen above it.
+    const SLOPE: f32 = 24.0;
+    // (the lowest first: above one, a title may come to stand in the way of the next)
+    let mut placed: Vec<(Vec2, Vec2)> = Vec::with_capacity(titles.len());
+    let mut feet = Vec::with_capacity(titles.len());
+    for title in titles {
+        let mut foot = title.at;
+        for (there, size) in &placed {
+            let beside = (title.size.x + size.x) * 0.5 + GAP - (foot.x - there.x).abs();
+            let top = there.y - size.y - GAP;
+            if beside > 0.0 && foot.y > top && foot.y - title.size.y < there.y + GAP {
+                foot.y = top + (foot.y - top) * (1.0 - beside / SLOPE).max(0.0);
+            }
+        }
+        feet.push(foot);
+        placed.insert(placed.partition_point(|(there, _)| there.y > foot.y), (foot, title.size));
+    }
+    feet
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_far_away_stand_above_each_other() {
+        let title = |x: f32, y: f32| Standing { at: Vec2::new(x, y), size: Vec2::new(120.0, 50.0), far: 0.0 };
+        let clear = |titles: &[Standing], feet: &[Vec2]| {
+            (0..feet.len()).all(|i| (0..i).all(|j| {
+                let away = (feet[i] - feet[j]).abs();
+                away.x >= (titles[i].size.x + titles[j].size.x) * 0.5 || away.y >= titles[i].size.y.max(titles[j].size.y)
+            }))
+        };
+        let near = [title(400.0, 300.0), title(430.0, 290.0), title(380.0, 296.0), title(700.0, 300.0)];
+        let feet = apart(&near);
+        assert!(clear(&near, &feet), "{feet:?}");
+        assert_eq!((feet[0], feet[3]), (near[0].at, near[3].at), "the nearest and one beside them stay");
+        assert!(feet.iter().zip(&near).all(|(foot, title)| foot.x == title.at.x && foot.y <= title.at.y));
+        // (one that slides behind another does not jump)
+        let mut last: Option<f32> = None;
+        for step in 0..=300 {
+            let x = 250.0 + step as f32;
+            let now = apart(&[title(400.0, 300.0), title(x, 290.0)])[1].y;
+            assert!(last.is_none_or(|last| (last - now).abs() < 4.0), "at {x}: {last:?} to {now}");
+            last = Some(now);
+        }
+    }
 
     #[test]
     fn the_royal_city_has_a_title_over_its_hall() {

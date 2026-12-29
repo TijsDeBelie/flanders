@@ -1800,6 +1800,9 @@ fn draw(
     }
 }
 
+/// A label whose foot is no lower than this only peeps out from behind the bars at the top of the screen.
+pub(crate) const UNDER_THE_BARS: f32 = 74.0;
+
 fn captions(
     travellers: Res<Travellers>,
     ui_scale: Res<UiScale>,
@@ -1818,8 +1821,8 @@ fn captions(
     if let (true, Some(camera)) = (near, camera) {
         let (camera, transform) = camera.into_inner();
         for (at, text, robbed) in &travellers.captions {
-            if let Some(screen) = camera.on_screen(transform, *at) {
-                shown.push((screen / ui_scale.0, text, *robbed));
+            if let Some(screen) = camera.on_screen(transform, *at).map(|screen| screen / ui_scale.0).filter(|at| at.y > UNDER_THE_BARS) {
+                shown.push((screen, text, *robbed));
             }
         }
     }
