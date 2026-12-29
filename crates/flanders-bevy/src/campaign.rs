@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use game_core::{World, ai::Ai, borders::Neighbour, spots::village_spots};
+use game_core::{DAY, World, ai::Ai, borders::Neighbour, spots::village_spots};
 
 use crate::news::Tone;
 
@@ -788,19 +788,35 @@ impl Campaign {
             self.contest(index, player, army, land, say);
         }
         for units in raid_requests(&asked) {
-            let tech = self.rivals[index].world.military_tech();
-            let sent = now >= self.pace.quiet && !player.fair_peace() && self.raid(index, player, units, tech, say);
+            let kit = self.rivals[index].world.army_kit(&units, player.stone_walls());
+            let sent = now >= self.pace.quiet && !player.fair_peace() && self.raid(index, player, units, kit, say);
             if sent {
                 self.hold_back(now);
             }
             let rival = &mut self.rivals[index];
             if !sent && let Lord::Computer(ai) = &mut rival.lord {
+                rival.world.kit_back(kit);
                 ai.refused(&mut rival.world, &units);
             }
+        }
+        if now.is_multiple_of(DAY) {
+            self.present(index, player);
         }
         self.wrath_of_lords(index, player, say);
         self.thieves_of_lords(index, player, say);
         self.away_report(index, player, say);
+    }
+
+    /// A neighbour that thinks well of the player may send a gift (`Ai::give`).
+    fn present(&mut self, index: usize, player: &World) {
+        let road = self.road_to(player, index).min(2900.0);
+        let tag = self.my_tag;
+        let rival = &mut self.rivals[index];
+        if rival.fallen.is_none()
+            && let Lord::Computer(ai) = &mut rival.lord
+        {
+            ai.give(&mut rival.world, tag, road, &player.stocks(), player.population());
+        }
     }
 
     /// Runaway villeins find freedom in the nearest chartered town among the neighbours (main.ts `placeRunaways`).
@@ -1806,13 +1822,13 @@ impl Campaign {
             let home = (player.origin_x() as f32, player.origin_y() as f32);
             let (x, z) = rival.origin();
             let angle = (home.1 - z).atan2(home.0 - x);
-            let tech = player.military_tech();
+            let kit = player.army_kit(&sent, rival.world.stone_walls());
             if let Lord::Player(them) = &mut rival.lord {
-                them.attack(&sent, tech, player.tick());
+                them.attack(&sent, kit, player.tick());
                 say(format!("Your army stands before {}'s village and attacks!", rival.name), Tone::Good);
                 continue;
             }
-            if rival.world.start_raid_equipped(angle, &sent, my_tag, tech) {
+            if rival.world.start_raid_with(angle, &sent, my_tag, kit) {
                 say(
                     format!(
                         "Your army attacks {}'s village and its defences!",
@@ -1822,7 +1838,7 @@ impl Campaign {
                 );
             } else if rival.world.battle_active()
                 && rival.world.battle_tag() == my_tag
-                && rival.world.battle_reinforce_equipped(my_tag, &sent, tech)
+                && rival.world.battle_reinforce_with(my_tag, &sent, kit)
             {
                 say(
                     format!(
@@ -1833,6 +1849,7 @@ impl Campaign {
                 );
             } else {
                 player.return_refused_army_from(rival.tag, &sent);
+                player.kit_back(kit);
                 say(
                     format!(
                         "{}'s village cannot be attacked just now. Your army comes home.",
@@ -1963,15 +1980,15 @@ impl Campaign {
     }
 
     /// A neighbour's army stands at the border and attacks (main.ts `defendAgainst`). Whether it could.
-    fn raid(&mut self, index: usize, player: &mut World, units: [u32; 6], tech: u16, say: Say) -> bool {
+    fn raid(&mut self, index: usize, player: &mut World, units: [u32; 6], kit: u16, say: Say) -> bool {
         let rival = &self.rivals[index];
         let (x, z) = rival.origin();
         let angle = (z - player.origin_y() as f32).atan2(x - player.origin_x() as f32);
-        if player.start_raid_equipped(angle, &units, rival.tag, tech) {
+        if player.start_raid_with(angle, &units, rival.tag, kit) {
             say(format!("{} attacks your village!", rival.name), Tone::Bad);
         } else if player.battle_active()
             && player.battle_tag() == rival.tag
-            && player.battle_reinforce_equipped(rival.tag, &units, tech)
+            && player.battle_reinforce_with(rival.tag, &units, kit)
         {
             say(
                 format!("{} sends more soldiers into the fight!", rival.name),

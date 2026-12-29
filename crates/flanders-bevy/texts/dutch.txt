@@ -4770,6 +4770,7 @@ nobody	niemand
 shield	schild
 spices from the East	specerijen uit het Oosten
 the Crown asks a quarter more tribute	de Kroon vraagt een kwart meer schatting
+the mine	de mijn
 tithe	tiende
 tithes	tienden
 to the east	naar het oosten
@@ -5269,6 +5270,69 @@ your vassal	je leenman
 {} sends {} men to take {}. Your {} soldiers there can hold it.	{0} stuurt {1} man om {2} te veroveren. Je {3} soldaten daar kunnen standhouden.
 {} old soldiers in {} take up their spears again, for you.	{0} oude soldaten in {1} nemen hun speer weer op, voor jou.
 +{} gold every day	+{0} goud per dag
+A gift asks nothing and warms relations, by the number behind it.	Een geschenk vraagt niets terug en verbetert de band, met het getal erachter.
+After a fight you can see it here again, from the walls that were attacked.	Na een gevecht kun je het hier terugzien, vanaf de muren die werden aangevallen.
+Armies take it along	Legers nemen het mee
+Armies take the siege gear along	Legers nemen het belegeringstuig mee
+As an army	Als leger
+As it was seen from the walls that were attacked.	Zoals het te zien was vanaf de muren die werden aangevallen.
+At the diggers	Op de gravers
+At the engines	Op de werptuigen
+At the nearest	Op de dichtstbijzijnde
+At the siege tower	Op de belegeringstoren
+Back to the walls	Terug naar de muren
+For stone walls. Built at the barracks, and used up in the attack.	Voor stenen muren. Gebouwd bij de kazerne, en opgebruikt bij de aanval.
+Miner's set	Graaftuig
+Mule train from {}: {} {}	Muilezels uit {0}: {1} {2}
+Mule train from {}: {} {}, 1 guard	Muilezels uit {0}: {1} {2}, 1 bewaker
+Mule train from {}: {} {}, {} guards	Muilezels uit {0}: {1} {2}, {3} bewakers
+Mule train robbed by outlaws!	Muilezels beroofd door vogelvrijen!
+Nobody like that is standing at their post.	Zo iemand staat niet op zijn post.
+On foot	Te voet
+On foot and riders	Te voet en ruiters
+On: an army that attacks a village with stone walls takes what it can move, and leaves it there. Off: it all stays in store	Aan: een leger dat een dorp met stenen muren aanvalt neemt mee wat het kan verplaatsen, en laat het daar achter. Uit: alles blijft in voorraad
+One piece at a time	Eén stuk tegelijk
+Opens in a window of its own	Opent in een eigen venster
+Outlaws near the way may rob it. 1 of the soldiers here walks along as a guard.	Vogelvrijen langs de weg kunnen het beroven. 1 van de soldaten hier loopt mee als bewaker.
+Outlaws near the way may rob it. Of a garrison above {} the others walk along as guards.	Vogelvrijen langs de weg kunnen het beroven. Van een bezetting boven {0} lopen de anderen mee als bewakers.
+Outlaws near the way may rob it. {} of the soldiers here walk along as guards.	Vogelvrijen langs de weg kunnen het beroven. {0} van de soldaten hier lopen mee als bewakers.
+Siege gear	Belegeringstuig
+Siege tower	Belegeringstoren
+Soldiers dig under a stone wall until it falls, half as fast again. Six soldiers on foot bring it along	Soldaten graven onder een stenen muur tot die valt, anderhalf keer zo snel. Zes soldaten te voet nemen het mee
+Soldiers walk from it onto a stone wall. Six soldiers on foot bring it along	Soldaten lopen ervandaan op een stenen muur. Zes soldaten te voet nemen hem mee
+That is no longer there.	Dat is er niet meer.
+The attack on your village, day {}	De aanval op je dorp, dag {0}
+The diggers are gone. Your soldiers walk back to their posts.	De gravers zijn weg. Je soldaten lopen terug naar hun posten.
+The engines are silent. Your soldiers walk back to their posts.	De werptuigen zwijgen. Je soldaten lopen terug naar hun posten.
+The field is empty. Your soldiers walk back to their posts.	Het veld is leeg. Je soldaten lopen terug naar hun posten.
+The fight opens in a window of its own	Het gevecht opent in een eigen venster
+The gate opens and your soldiers march out!	De poort gaat open en je soldaten trekken eropuit!
+The gate opens and your soldiers ride out!	De poort gaat open en je soldaten rijden eropuit!
+The miner's set is ready. Your next army digs under stone walls with it.	Het graaftuig is klaar. Je volgende leger graaft er onder stenen muren mee.
+The siege gear stays at home	Het belegeringstuig blijft thuis
+The siege tower is down. Your soldiers walk back to their posts.	De belegeringstoren ligt neer. Je soldaten lopen terug naar hun posten.
+The siege tower is ready. Your next army takes it along to a village with stone walls.	De belegeringstoren is klaar. Je volgende leger neemt hem mee naar een dorp met stenen muren.
+There is no room for more of these	Hier is geen plaats voor meer van
+They are digging under your wall!	Ze graven onder je muur!
+They are digging under your wall! Drive them off with a sally, or the wall comes down.	Ze graven onder je muur! Verjaag ze met een uitval, of de muur stort in.
+This cannot be built now	Dit kan nu niet gebouwd worden
+This fight cannot be opened	Dit gevecht kan niet geopend worden
+To villages with stone walls	Naar dorpen met stenen muren
+Watch	Bekijken
+Watch a fight again	Een gevecht terugzien
+What {} thinks of you: {}, {}.	Wat {0} van je vindt: {1}, {2}.
+What {} thinks of you: {}, {}. They turn your caravans away.	Wat {0} van je vindt: {1}, {2}. Ze sturen je karavanen weg.
+You can watch the fight again on the Army page.	Je kunt het gevecht terugzien op de legerpagina.
+Your attack on {}, day {}	Je aanval op {0}, dag {1}
+Your carpenters begin a miner's set	Je timmerlieden beginnen aan graaftuig
+Your carpenters begin a siege tower	Je timmerlieden beginnen aan een belegeringstoren
+Your soldiers go back to their posts.	Je soldaten gaan terug naar hun posten.
+soil {}% rich	grond {0}% rijk
+soil {}% rich, at rest	grond {0}% rijk, rust uit
+soil {}% rich, at rest (twice as good in winter)	grond {0}% rijk, rust uit (dubbel zo goed in de winter)
+{} in store	{0} in voorraad
+{} of {} in store	{0} van {1} in voorraad
+{} of {} in store · one being built ({}%)	{0} van {1} in voorraad · één in aanbouw ({2}%)
 {} were driven off, and none of yours fell.	{0} zijn verjaagd, en niemand van je mannen sneuvelde.
 {} were driven off. One defender fell.	{0} zijn verjaagd. Er sneuvelde één verdediger.
 {} plundered the village, but every building still stands.	{0} hebben het dorp geplunderd, maar alle gebouwen staan er nog.

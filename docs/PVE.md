@@ -68,6 +68,16 @@ A save counts the plots of a plan, so the lists of plans 0 to 9 must stay as the
 * The army marches in the lord's own world to the border of the player, and then `start_raid_equipped` begins the fight in the player's world. The survivors go home with the loot (`Ai::returned`), or
   the army turns round when it cannot attack (`Ai::refused`).
 
+## Gifts
+
+`Ai::give`, asked once a day for the player (in a room: for the neighbour a lord deals with at that moment). No more than one gift is on the road, nothing is sent during a fight, and a lord only
+sends a third of what is above the needs of their own people, at most 40.
+
+* **Help in need** (less than two days of food, or hardly any wood): every third day, from a lord who does not dislike the village. A balanced lord wants a relation of 10, a warlike one 30.
+* **A present from a friend**: every eighth day, from a relation of 30, 40 or 60 by temper, of whatever they have most to spare.
+
+A gift warms relations on both sides like one the player sends. The trade form shows the relation, and what each gift adds to it.
+
 ## Saving and determinism
 
 * Everything a lord decides follows from the seed, their number, their own `World` and what they see of the player. The only chance is the lord's own `Rng`.

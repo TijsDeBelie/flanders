@@ -638,6 +638,7 @@ impl StartPanel {
             "fair",
             "fortress",
             "captains",
+            "sally",
         ]
         .iter()
         .position(|panel| !panel.is_empty() && *panel == name.to_ascii_lowercase())?;
@@ -693,6 +694,11 @@ fn open_start_panel(
         if let Some(question) = session.demolition_question() {
             confirm.ask(question);
         }
+        return;
+    }
+    if panel == 82 {
+        // The notice of a fight unfolded, with the choice of a sally.
+        commands.queue(crate::raid_alert::unfold);
         return;
     }
     if panel == 64 {
@@ -1172,7 +1178,7 @@ impl Plugin for ConstructionPlugin {
                 page::paint_arms,
                 open_start_panel,
                 army_menu::update,
-                army_menu::update_details,
+                (army_menu::update_details, army_menu::update_gear, army_menu::update_fights),
                 neighbours_menu::update,
                 village_choices::update,
                 (ledger::update_tabs, ledger::known_goods, ledger::scroll_to_section),
@@ -1597,6 +1603,10 @@ fn tip_of(action: &Action) -> Option<&'static str> {
             ArmyAction::SplitPace => "Riders, foot and engines each march at their own pace",
             ArmyAction::Merge => "Join the nearest other army; it marches over when that is far away",
             ArmyAction::Form => "Everyone in the barracks takes the field as one army",
+            ArmyAction::Gear(0) => "Soldiers walk from it onto a stone wall. Six soldiers on foot bring it along",
+            ArmyAction::Gear(_) => "Soldiers dig under a stone wall until it falls, half as fast again. Six soldiers on foot bring it along",
+            ArmyAction::Watch(_) => "Opens in a window of its own",
+            ArmyAction::GearAlong => "On: an army that attacks a village with stone walls takes what it can move, and leaves it there. Off: it all stays in store",
             ArmyAction::Cancel(_) => "Take one out of the queue and get its cost back",
             ArmyAction::Bridges => "On: armies may spend planks on a bridge that shortens their way across water. Off: they bridge only where no way over land or an existing bridge is left",
             _ => return None,

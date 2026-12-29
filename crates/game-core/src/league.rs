@@ -86,10 +86,11 @@ impl League {
                 if seat.world.tick() > 15 * DAY && seat.world.tick() % 60 == 0 && !seat.world.battle_active() && seat.is_over() { seat.fell = Some(seat.world.tick() / DAY); }
             }
             for (from, to, units) in raids {
-                let (at, tag, tech) = (self.seats[from].at(), self.seats[from].tag, self.seats[from].world.military_tech());
-                let ok = self.seats.iter_mut().find(|s| s.tag == to && s.alive()).is_some_and(|s| { let home = s.at(); s.world.start_raid_equipped((at.1 - home.1).atan2(at.0 - home.0), &units, tag, tech) });
+                let stone = self.seats.iter().any(|s| s.tag == to && s.world.stone_walls());
+                let (at, tag, kit) = (self.seats[from].at(), self.seats[from].tag, self.seats[from].world.army_kit(&units, stone));
+                let ok = self.seats.iter_mut().find(|s| s.tag == to && s.alive()).is_some_and(|s| { let home = s.at(); s.world.start_raid_with((at.1 - home.1).atan2(at.0 - home.0), &units, tag, kit) });
                 let seat = &mut self.seats[from];
-                if ok { seat.sent += 1; } else { seat.ai.refused(&mut seat.world, &units); }
+                if ok { seat.sent += 1; } else { seat.world.kit_back(kit); seat.ai.refused(&mut seat.world, &units); }
             }
             for i in 0..self.seats.len() {
                 let report = self.seats[i].world.last_report();

@@ -55,9 +55,13 @@ mod jk {
     pub const SUMMONS: i32 = 8;
     pub const PUNITIVE: i32 = 9;
     pub const RECLAIM: i32 = 10;
+    /// (not of the core: a mule train from a mine, see `World::mule_trains`)
+    pub const MULES: i32 = 90;
 }
 const STRIDE: usize = 7;
 const CROWN_TAG: i32 = -1;
+/// The mines have no tag of their own: the first is this, and the others count down from it.
+const SHAFT_TAG: i32 = i32::MIN + 1000;
 const CROWN_AT: Vec2 = Vec2::new(2300.0, 0.0);
 const ROYAL_COLOUR: u32 = 0xd4af37;
 /// The colour of each village's people on the road: yours, then the neighbours'.
@@ -252,6 +256,7 @@ enum Role {
     Guard,
     Herald,
     GiftHorse,
+    PackMule,
     Outrider,
     Carriage,
     WarRider,
@@ -286,6 +291,17 @@ fn carts_for(amount: i32) -> u32 {
 fn party(j: &Journey) -> Vec<Unit> {
     use Role::*;
     match j.kind {
+        jk::MULES => {
+            let mut u = vec![unit(WalkerStaff, 0.0, 0.9)];
+            let mules = (1 + j.b / 5).clamp(1, 4) as u32;
+            u.extend((0..mules).map(|n| Unit { n, ..unit(PackMule, 1.5 + n as f32 * 3.6, 0.0) }));
+            let tail = 1.5 + mules as f32 * 3.6;
+            u.extend((0..j.escort.clamp(0, 6) as u32).map(|n| Unit {
+                n,
+                ..unit(Soldier, if n < 2 { 2.0 } else { tail + (n / 2) as f32 * 1.6 }, if n % 2 == 0 { -1.6 } else { 1.6 })
+            }));
+            u
+        }
         jk::CARAVAN => {
             let mut u = Vec::new();
             if j.escort > 0 {
@@ -415,6 +431,15 @@ fn describe(j: &Journey, from: &str, to: &str) -> String {
                 .unwrap_or_else(|| "goods".into());
             format!("Caravan from {from} to {to}: {} {res}", j.b)
         }
+        jk::MULES => {
+            let ore = crate::campaign::RESOURCE_NAMES.get(j.a as usize).map_or_else(|| "ore".into(), |n| n.to_lowercase());
+            let guards = match j.escort {
+                0 => String::new(),
+                1 => ", 1 guard".into(),
+                n => format!(", {n} guards"),
+            };
+            format!("Mule train from {from}: {} {ore}{guards}", j.b)
+        }
         jk::TRADE => format!("Trade pact offered by {from} to {to}"),
         jk::PEACE => format!("Peace offered by {from} to {to}"),
         jk::ALLIANCE => format!("Alliance offered by {from} to {to}"),
@@ -511,6 +536,7 @@ impl Travellers {
             (jk::SUMMONS, 0),
             (jk::PUNITIVE, 0),
             (jk::RECLAIM, 0),
+            (jk::MULES, 3),
         ];
         let t = self.t;
         for (row, (kind, escort)) in kinds.into_iter().enumerate() {
@@ -520,12 +546,12 @@ impl Travellers {
                 let j = Journey {
                     kind,
                     to: if kind == jk::SUMMONS { CROWN_TAG } else { 1 },
-                    a: if kind == jk::CARAVAN {
-                        row as i32 * 3
-                    } else {
-                        60
+                    a: match kind {
+                        jk::CARAVAN => row as i32 * 3,
+                        jk::MULES => 5,
+                        _ => 60,
                     },
-                    b: 260,
+                    b: if kind == jk::MULES { 12 } else { 260 },
                     escort,
                     start: 0,
                     arrive: 1,
@@ -638,7 +664,7 @@ impl Travellers {
             let stepped = ticks
                 .get(life.from.as_str())
                 .is_some_and(|&t| t >= life.last_tick && t - life.last_tick <= 5);
-            if life.j.kind == jk::CARAVAN && life.p < 0.97 && life.p > 0.02 && stepped {
+            if matches!(life.j.kind, jk::CARAVAN | jk::MULES) && life.p < 0.97 && life.p > 0.02 && stepped {
                 let seed = self.ghosts.len() as u32;
                 self.ghosts.push(Ghost {
                     head: life.p * (life.road.len + life.span),
@@ -708,6 +734,23 @@ fn places(session: &Session) -> Vec<Place> {
             journeys: rival.world.journeys_flat(),
         });
     }
+    let trains = world.mule_trains();
+    for (shaft, x, z) in world.mule_shafts() {
+        out.push(Place {
+            key: format!("shaft{shaft}"),
+            tag: SHAFT_TAG - shaft as i32,
+            name: "the mine".into(),
+            at: Vec2::new(x, z),
+            radius: 6.0,
+            colour: MY_COLOUR,
+            tick: world.tick(),
+            journeys: trains
+                .iter()
+                .filter(|train| train.shaft == shaft)
+                .flat_map(|t| [jk::MULES, my_tag, i32::from(t.good), t.amount, t.guards as i32, t.start as i32, t.due as i32])
+                .collect(),
+        });
+    }
     out.push(Place {
         key: "crown".into(),
         tag: CROWN_TAG,
@@ -766,6 +809,9 @@ fn follow(time: Res<crate::simclock::SimClock>, session: Option<NonSend<Session>
             let mut pts = crown_road(b);
             pts.reverse();
             return pts;
+        }
+        if let Some(shaft) = a.key.strip_prefix("shaft").and_then(|shaft| shaft.parse().ok()) {
+            return flat_points(&session.world().mule_way(shaft));
         }
         let mut pts = world_of(a)
             .map(|w| flat_points(&w.link_points(b.at.x, b.at.y)))
@@ -1416,6 +1462,14 @@ fn procession(
                     Vec3::new(0.0, turn, 0.0),
                 );
             }
+            PackMule => {
+                paint.horse(f, k, s, speed, still, [0x5a4a3a, 0x7a6a58, 0x463a30][u.n as usize % 3], None);
+                let ore = GOODS.get(j.a as usize).copied().unwrap_or(0x9a7a4a);
+                for sx in [-0.55, 0.55] {
+                    paint.part(Prim::Box, f, k, [sx, 1.05, -0.05], [0.4, 0.5, 0.8], 0x8a6a44);
+                    paint.part(Prim::Box, f, k, [sx, 1.33, -0.05], [0.32, 0.12, 0.68], ore);
+                }
+            }
             GiftHorse => {
                 paint.horse(f, k, s, speed, still, 0xb09878, Some(colour));
                 for sx in [-0.62, 0.62] {
@@ -1781,7 +1835,7 @@ fn draw(
         let y = crate::scene::walk_ground(world, &[], hp) + 4.5;
         captions.push((
             (hp - origin).extend(y).xzy(),
-            "Caravan waylaid by robbers!".into(),
+            if g.j.kind == jk::MULES { "Mule train robbed by outlaws!" } else { "Caravan waylaid by robbers!" }.into(),
             true,
         ));
     }

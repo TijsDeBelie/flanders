@@ -7,7 +7,7 @@ use crate::{
     atmosphere::SceneMotion,
     barriers::Cuts,
     building_surfaces::BuildingMaterial,
-    great_harbour::{halo, panes},
+    great_harbour::{halo, lamplight, panes},
     masonry::{self, Build},
 };
 
@@ -170,10 +170,9 @@ fn burn(
         return;
     }
     lights.last = Some(night);
-    let shine = 0.02 + night * 2.0;
     for glass in &lights.glass {
         if let Some(mut material) = materials.get_mut(glass) {
-            material.emissive = LinearRgba::rgb(shine, shine * 0.55, shine * 0.22);
+            lamplight(&mut material, night);
         }
     }
     let level = night * 0.8;

@@ -4,7 +4,10 @@
 //! it on buttons.
 
 use bevy::{prelude::*, ui::FocusPolicy};
-use game_core::World;
+use game_core::{
+    World,
+    works::{AT_DIG, SALLY_FOOT, SALLY_RIDERS},
+};
 
 use crate::{
     audio::{Sfx, Sound},
@@ -14,7 +17,7 @@ use crate::{
     construction::ConstructionMenu,
     news::Tone,
     scene::WorldScene,
-    session::{Session, TICKS_PER_SECOND},
+    session::{Session, TICKS_PER_SECOND, works},
     settings::Prefs,
 };
 
@@ -22,7 +25,7 @@ pub(crate) struct RaidAlertPlugin;
 
 impl Plugin for RaidAlertPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(Folded(true)).add_systems(Startup, layout).add_systems(
+        app.insert_resource(Folded(true)).insert_resource(Choice { open: false, who: BOTH }).add_systems(Startup, layout).add_systems(
             Update,
             (announce, lent_bridges, refresh, make_room, press)
                 .chain()
@@ -44,7 +47,16 @@ enum Act {
     BattleView,
     Objective,
     SendArmies,
+    /// Whom to send out of the gate, and at what: opens and closes the choice.
     Sally,
+    /// On foot, riders, or both.
+    Who,
+    /// Out they go, at one of `AT_*`.
+    Out(u8),
+    /// Back to their posts.
+    Back,
+    /// Everybody at a post becomes an army of the field.
+    AsArmy,
     Military,
     ManTowers,
     Resume,
@@ -56,6 +68,21 @@ enum Act {
 /// Is the banner folded to a strip? It is, until the player wants to know more.
 #[derive(Resource)]
 struct Folded(bool);
+
+/// Shows all of the notice, with the choice of a sally (`--panel sally`).
+pub(crate) fn unfold(world: &mut bevy::prelude::World) {
+    world.insert_resource(Folded(false));
+    world.insert_resource(Choice { open: true, who: BOTH });
+}
+
+/// The choice of a sally: whether it is open, and who goes (`SALLY_*`).
+#[derive(Resource, Clone, Copy)]
+struct Choice {
+    open: bool,
+    who: u8,
+}
+
+const BOTH: u8 = SALLY_FOOT | SALLY_RIDERS;
 
 const WIDTH: f32 = 390.0;
 /// Where the strip begins: beside the goals and the guide.
@@ -144,7 +171,7 @@ impl Facts {
     /// what is about to be lost, and what cannot wait.
     fn folded(mut self, folded: bool) -> Self {
         if folded {
-            let urgent = |act: Act| matches!(act, Act::Look | Act::Resume | Act::Retreat);
+            let urgent = |act: Act| matches!(act, Act::Look | Act::Resume | Act::Retreat | Act::Back);
             self.title = std::mem::take(&mut self.brief);
             self.lines.clear();
             self.goal = self.goal.filter(|(_, danger)| *danger);
@@ -246,7 +273,32 @@ fn boss_of(world: &World) -> Option<(u8, i32, f32, bool, bool)> {
     (kind >= 1.0).then_some((kind as u8, name as i32, share, phase > 0.0, alive > 0.0))
 }
 
-fn in_the_fight(session: &Session, screen_open: bool) -> Facts {
+/// The buttons for a sally: one to open the choice, or the choice itself, or the way back.
+fn sally_buttons(world: &World, choice: Choice) -> Vec<(Act, String)> {
+    let [foot, riders, _, things] = world.sally_choice();
+    if world.works().sally.who != 0 {
+        return vec![(Act::Back, "Back to the walls".into())];
+    }
+    let standing: u32 = world.battle_standing().iter().sum();
+    if standing == 0 {
+        return Vec::new();
+    }
+    if !choice.open {
+        return vec![(Act::Sally, format!("Sally out ({standing})"))];
+    }
+    let mut buttons = Vec::new();
+    if foot > 0 && riders > 0 {
+        buttons.push((Act::Who, works::who_goes(choice.who).into()));
+    }
+    if foot + riders > 0 {
+        buttons.extend(works::targets(things).map(|(at, words)| (Act::Out(at), words.to_string())));
+    }
+    buttons.push((Act::AsArmy, "As an army".into()));
+    buttons.push((Act::Sally, "Not now".into()));
+    buttons
+}
+
+fn in_the_fight(session: &Session, screen_open: bool, choice: Choice) -> Facts {
     let world = session.world();
     let men = world.battle_men();
     let lair = !world.battle_lair().is_empty();
@@ -288,11 +340,15 @@ fn in_the_fight(session: &Session, screen_open: bool) -> Facts {
         if armies > 0 {
             buttons.push((Act::SendArmies, format!("Send armies out ({armies})")));
         }
-        let standing: u32 = world.battle_standing().iter().sum();
-        if standing > 0 {
-            buttons.push((Act::Sally, format!("Sally out ({standing})")));
+        let sally = sally_buttons(world, choice);
+        if choice.open && sally.len() > 1 {
+            buttons = sally;
+        } else {
+            buttons.extend(sally);
         }
     }
+    // (a wall that is dug under falls within a minute or two: this cannot wait)
+    let dug = !lair && world.sally_choice()[3] & 1 << AT_DIG != 0;
     Facts {
         title: if lair { "Battle at the lair" } else { "Battle at your village" }.into(),
         brief: "Battle".into(),
@@ -303,7 +359,10 @@ fn in_the_fight(session: &Session, screen_open: bool) -> Facts {
         )),
         lines: vec![text],
         boss,
-        goal: goal.map(|goal| objective_line(goal, deploying > 0.0)),
+        goal: goal
+            .map(|goal| objective_line(goal, deploying > 0.0))
+            .filter(|(_, danger)| *danger || !dug)
+            .or_else(|| dug.then(|| ("They are digging under your wall!".into(), true))),
         buttons,
         ..default()
     }
@@ -501,7 +560,7 @@ fn refresh(
     mut commands: Commands,
     session: Option<NonSend<Session>>,
     battle: Res<BattleControls>,
-    folded: Res<Folded>,
+    (folded, choice): (Res<Folded>, Res<Choice>),
     photo: Res<crate::photo::Photo>,
     banner: Single<(Entity, &mut Node), With<Banner>>,
     mut shown: Local<Option<Facts>>,
@@ -512,7 +571,7 @@ fn refresh(
         .and_then(|session| {
             let world = session.world();
             if world.battle_active() {
-                Some(in_the_fight(&session, battle.screen_open()))
+                Some(in_the_fight(&session, battle.screen_open(), *choice))
             } else {
                 (world.raid_warning_ticks() > 0 && world.raid_spotted())
                     .then(|| before_the_raid(&session))
@@ -760,7 +819,7 @@ fn buttons(row: &mut ChildSpawnerCommands, facts: &Facts) {
 #[allow(clippy::type_complexity)]
 fn press(
     session: Option<NonSendMut<Session>>,
-    mut folded: ResMut<Folded>,
+    (mut folded, mut choice): (ResMut<Folded>, ResMut<Choice>),
     mut menu: ResMut<ConstructionMenu>,
     mut battle: ResMut<BattleControls>,
     scene: Res<WorldScene>,
@@ -803,7 +862,23 @@ fn press(
                 let armies = session.free_armies();
                 session.defend_with(&armies);
             }
-            Act::Sally => {
+            Act::Sally => choice.open = !choice.open,
+            Act::Who => {
+                choice.who = match choice.who {
+                    BOTH => SALLY_FOOT,
+                    SALLY_FOOT => SALLY_RIDERS,
+                    _ => BOTH,
+                }
+            }
+            Act::Out(at) => {
+                choice.open = false;
+                let [foot, riders, ..] = session.world().sally_choice();
+                let who = if foot > 0 && riders > 0 { choice.who } else if riders > 0 { SALLY_RIDERS } else { SALLY_FOOT };
+                session.sally_at(who, *at);
+            }
+            Act::Back => session.sally_at(0, 0),
+            Act::AsArmy => {
+                choice.open = false;
                 if let Some(army) = session.sally() {
                     menu.select_armies(&mut session, &[army], false, false);
                 }

@@ -324,6 +324,12 @@ pub(crate) enum ArmyAction {
     Bridges,
     /// Make a study at the Library.
     Study(u8),
+    /// Build a siege tower (0) or a miner's set (1).
+    Gear(u8),
+    /// Whether armies take the siege gear along.
+    GearAlong,
+    /// Watch this one of the last fights again.
+    Watch(u8),
     Select,
     Recall,
     Halt,
@@ -381,6 +387,12 @@ pub(super) struct MusterCount(u8);
 /// The bridge-shortcut toggle's words.
 #[derive(Component)]
 pub(super) struct BridgeToggle;
+/// What there is of a piece of siege gear.
+#[derive(Component)]
+pub(super) struct GearState(u8);
+/// Whether armies take it along.
+#[derive(Component)]
+pub(super) struct GearToggle;
 /// A study's state line.
 #[derive(Component)]
 pub(super) struct StudyState(u8);
@@ -482,6 +494,8 @@ pub(super) fn layout(
                     small(row, "Muster everyone", Some(Action::Army(ArmyAction::Form)), Look::Plain, ());
                 });
             });
+            card(panel, fonts, "Siege gear", siege_gear);
+            card(panel, fonts, "Watch a fight again", past_fights);
             card(panel, fonts, "Army studies", |body| studies(body, army));
             card(panel, fonts, "Other villages", |body| {
                 muted(body, "Trade, treaties and marching on a neighbour.");
@@ -649,6 +663,155 @@ fn in_the_field(field: &mut ChildSpawnerCommands) {
         field,
         "Click an army to select it, or drag a box round several. Right-click the ground to march; with Ctrl they keep their spacing.",
     );
+}
+
+/// The last fights, each with a button to see it again.
+#[derive(Component)]
+pub(super) struct FightRow(u8);
+/// What a fight is called, and what is said when there are none.
+#[derive(Component)]
+pub(super) struct FightName(Option<u8>);
+
+fn past_fights(body: &mut ChildSpawnerCommands) {
+    body.spawn((
+        FightName(None),
+        Text::new(""),
+        TextFont::from_font_size(13.0),
+        TextColor(INK_SOFT),
+    ));
+    for index in 0..crate::replay_viewer::FIGHTS as u8 {
+        body.spawn((
+            FightRow(index),
+            Node {
+                display: Display::None,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                column_gap: Val::Px(8.0),
+                ..default()
+            },
+        ))
+        .with_children(|row| {
+            row.spawn((
+                FightName(Some(index)),
+                Text::new(""),
+                TextFont::from_font_size(15.0),
+                TextColor(PAPER_INK),
+                Node { flex_shrink: 1.0, ..default() },
+            ));
+            small(row, "Watch", Some(Action::Army(ArmyAction::Watch(index))), Look::Plain, ());
+        });
+    }
+}
+
+pub(super) fn update_fights(
+    session: Option<NonSend<Session>>,
+    menu: Res<super::ConstructionMenu>,
+    mut rows: Query<(&FightRow, &mut Node)>,
+    mut names: Query<(&FightName, &mut Text)>,
+) {
+    let Some(session) = session.filter(|_| menu.army.open) else { return };
+    let fights = session.fights();
+    for (row, mut node) in &mut rows {
+        let display = if usize::from(row.0) < fights.len() { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    for (name, mut text) in &mut names {
+        let words = match name.0 {
+            Some(index) => fights.get(usize::from(index)).map_or("", |fight| fight.title.as_str()),
+            None if fights.is_empty() => "After a fight you can see it here again, from the walls that were attacked.",
+            None => "As it was seen from the walls that were attacked.",
+        };
+        if text.0 != words {
+            text.0 = words.into();
+        }
+    }
+}
+
+fn siege_gear(body: &mut ChildSpawnerCommands) {
+    use game_core::works::{GEAR_COST, GEAR_KINDS, GEAR_TIME};
+    muted(body, "For stone walls. Built at the barracks, and used up in the attack.");
+    for kind in 0..GEAR_KINDS {
+        rule(body);
+        body.spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(8.0),
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                flex_basis: Val::ZERO,
+                min_width: Val::ZERO,
+                ..default()
+            })
+            .with_children(|words| {
+                words.spawn((
+                    Text::new(crate::session::works::GEAR_NAMES[kind]),
+                    TextFont::from_font_size(15.0),
+                    TextColor(PAPER_INK),
+                ));
+                let cost: Vec<_> = GEAR_COST[kind].iter().map(|&(good, count)| (usize::from(good), count)).collect();
+                let time = f64::from(GEAR_TIME[kind]) / crate::session::TICKS_PER_SECOND;
+                muted(words, &format!("{}, {time:.0} s", price(&cost)));
+                words.spawn((
+                    GearState(kind as u8),
+                    Text::new(""),
+                    TextFont::from_font_size(13.0),
+                    TextColor(PAPER_INK),
+                ));
+            });
+            small(row, "Build", Some(Action::Army(ArmyAction::Gear(kind as u8))), Look::Plain, ());
+        });
+    }
+    rule(body);
+    switch_row(
+        body,
+        "Armies take it along",
+        "To villages with stone walls",
+        true,
+        Action::Army(ArmyAction::GearAlong),
+        GearToggle,
+    );
+}
+
+/// What there is of a piece of siege gear, or why it cannot be built.
+fn gear_state(works: &game_core::works::Works, kind: u8, barracks: Option<i32>) -> String {
+    use game_core::works::{GEAR_BARRACKS, GEAR_MOST, GEAR_TIME};
+    let k = usize::from(kind).min(GEAR_TIME.len() - 1);
+    let stored = format!("{} of {GEAR_MOST} in store", works.gear[k]);
+    if works.making == kind + 1 {
+        let done = 100 - 100 * works.left / GEAR_TIME[k];
+        format!("{stored} · one being built ({done}%)")
+    } else if barracks.is_none_or(|tier| tier < i32::from(GEAR_BARRACKS)) {
+        "Needs a better barracks".into()
+    } else {
+        stored
+    }
+}
+
+/// The siege gear on the Army page.
+pub(super) fn update_gear(
+    session: Option<NonSend<Session>>,
+    menu: Res<super::ConstructionMenu>,
+    mut states: Query<(&GearState, &mut Text)>,
+    mut along: Query<&mut Switch, With<GearToggle>>,
+) {
+    let Some(session) = session.filter(|_| menu.army.open) else { return };
+    let world = session.world();
+    let works = world.works();
+    let barracks = world.buildings_flat().chunks_exact(10).filter(|b| b[0] as u8 == 19).map(|b| b[1] as i32).max();
+    for (state, mut text) in &mut states {
+        let line = gear_state(works, state.0, barracks);
+        if text.0 != line {
+            text.0 = line;
+        }
+    }
+    for mut switch in &mut along {
+        switch.set_if_neq(Switch(!works.stays));
+    }
 }
 
 fn studies(body: &mut ChildSpawnerCommands, army: &ArmyMenu) {
@@ -984,6 +1147,16 @@ mod study_tests {
         );
         assert!(study_state(mail, &all, 1, 2, &rich).1);
         assert_eq!(study_state(mail, &all, 1 | 2, 2, &rich).0, "Studied");
+    }
+
+    #[test]
+    fn siege_gear_says_what_there_is_of_it() {
+        let mut works = game_core::works::Works { gear: [1, 0], making: 2, left: 30, ..default() };
+        assert_eq!(gear_state(&works, 0, Some(3)), "1 of 3 in store");
+        assert_eq!(gear_state(&works, 1, Some(3)), "0 of 3 in store · one being built (75%)");
+        works.making = 0;
+        assert_eq!(gear_state(&works, 1, Some(1)), "Needs a better barracks");
+        assert_eq!(gear_state(&works, 1, None), "Needs a better barracks");
     }
 
     #[test]

@@ -560,6 +560,9 @@ impl Campaign {
             Deed::Refused { of } => {
                 if let Some(units) = peer.turned_away(of) {
                     player.return_refused_army_from(tag, &units);
+                    if let Some(kit) = peer.kit(of) {
+                        player.kit_back(kit);
+                    }
                     say(format!("{name}'s village cannot be entered just now. Your soldiers come home."), Tone::Info);
                 }
             }

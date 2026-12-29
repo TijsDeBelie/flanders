@@ -14,6 +14,8 @@ use crate::battle::{is_stone, max_hp};
 pub const TOWER_FROM: u32 = 16;
 pub const TOWER_PER: u32 = 16;
 pub const TOWER_MAX: u32 = 2;
+/// The most towers of one battle, with the wrecks: those of the raid and those that came later from home. A save is checked for it too.
+pub const TOWERS_MOST: usize = 8;
 pub const TOWER_HP: f32 = 420.0;
 pub const TOWER_SPEED: f32 = 1.5;
 /// The tower sits this far from a wall's middle beyond the wall's radius once docked.
@@ -62,7 +64,7 @@ pub struct Tower { pub x: f32, pub y: f32, pub face: f32, pub hp: f32, pub state
 pub struct Sap { pub x: f32, pub y: f32, pub face: f32, pub secs: f32, pub done: f32, pub state: u8 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct Siege { pub towers: Vec<Tower>, pub saps: Vec<Sap>, pub sap_allowed: u32 }
+pub struct Siege { /** At most `TOWERS_MOST`, wrecks too. */ pub towers: Vec<Tower>, pub saps: Vec<Sap>, pub sap_allowed: u32 }
 
 impl Siege {
     pub fn hash(&self, mix: &mut dyn FnMut(u64)) {
@@ -170,7 +172,8 @@ impl World {
             let Some(wi) = self.buildings.iter().position(|w| w.kind == WALL && w.hp > 0.0 && (w.x - s.x).hypot(w.y - s.y) < 0.5) else { s.state = S_FILLED; b.siege.saps[si] = s; continue; };   // the wall is gone already
             let crew = b.units.iter().filter(|u| u.side == 1 && u.alive && !u.wading && u.boss == 0 && matches!(u.kind, 0 | 2) && u.climb <= 0.0 && (u.x - s.x).hypot(u.y - s.y) <= SAP_CREW_REACH + 2.6).count() as u32;
             let sally = b.units.iter().filter(|u| u.side == 0 && u.alive && !u.wading && u.elev <= 0.0 && u.climb <= 0.0 && u.kind != 4 && (u.x - s.x).hypot(u.y - s.y) <= SAP_SALLY_REACH + 2.6).count() as f32;
-            if !deploying && crew > 0 { s.done += dt * (0.5 + 0.25 * crew.min(SAP_CREW_MAX) as f32) * 0.8; }
+            let tools = if self.works.miners > 0 { works::MINER_SPEED } else { 1.0 };   // (dug with a miner's set from home: works.rs)
+            if !deploying && crew > 0 { s.done += dt * (0.5 + 0.25 * crew.min(SAP_CREW_MAX) as f32) * 0.8 * tools; }
             s.done -= dt * SAP_SALLY_RATE * sally;
             if s.done < 0.0 && sally > 0.0 { s.state = S_FILLED; b.siege.saps[si] = s; continue; }
             s.done = s.done.max(0.0);
