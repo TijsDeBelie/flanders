@@ -858,7 +858,7 @@ pub fn world_restore(bytes: &[u8]) -> Option<World> {
         if let Some(sg) = siege {
             if w.battle.is_some() != sg.is_some() { return None; }
             if let Some((b, sg)) = w.battle.as_mut().zip(sg) {
-                if sg.towers.len() > 8 || sg.saps.len() > 4096 /* (older versions kept every shaft that was filled in) */ || sg.towers.iter().any(|t| !t.x.is_finite() || !t.y.is_finite() || !t.hp.is_finite()) || sg.saps.iter().any(|q| !q.x.is_finite() || !q.y.is_finite() || !q.secs.is_finite() || q.secs <= 0.0) { return None; }
+                if sg.towers.len() > siege::TOWERS_MOST || sg.saps.len() > 4096 /* (older versions kept every shaft that was filled in) */ || sg.towers.iter().any(|t| !t.x.is_finite() || !t.y.is_finite() || !t.hp.is_finite()) || sg.saps.iter().any(|q| !q.x.is_finite() || !q.y.is_finite() || !q.secs.is_finite() || q.secs <= 0.0) { return None; }
                 b.siege = sg;
             }
         }

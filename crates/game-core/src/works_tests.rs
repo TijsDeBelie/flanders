@@ -123,6 +123,20 @@ fn a_village_is_told_of_each_new_dig() {
     assert_eq!(w.works().told, 1);
 }
 
+/// Wave after wave brings towers along: the village can still be saved and opened.
+#[test]
+fn many_waves_with_towers_leave_a_village_that_opens_again() {
+    let mut w = besieged(24);
+    for wave in 0..20 {
+        w.gear_arrives(gear_pack([3, 3]));
+        // (they roll away from where they came, or are broken: there is room for the next ones)
+        for (k, t) in w.battle.as_mut().unwrap().siege.towers.iter_mut().enumerate() { t.x += 30.0 + k as f32; if wave % 2 == 0 { t.state = T_WRECK; t.hp = 0.0; } }
+        for t in &mut w.battle.as_mut().unwrap().siege.towers { t.x = t.x.min(200.0); }
+    }
+    assert_eq!(w.battle.as_ref().unwrap().siege.towers.len(), TOWERS_MOST);
+    assert_eq!(world_restore(&w.snapshot()).expect("it opens again").state_hash(), w.state_hash());
+}
+
 #[test]
 fn gear_and_a_sally_are_saved_and_checked() {
     let mut w = besieged(24);

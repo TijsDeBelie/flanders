@@ -14,6 +14,8 @@ use crate::battle::{is_stone, max_hp};
 pub const TOWER_FROM: u32 = 16;
 pub const TOWER_PER: u32 = 16;
 pub const TOWER_MAX: u32 = 2;
+/// The most towers of one battle, with the wrecks: those of the raid and those that came later from home. A save is checked for it too.
+pub const TOWERS_MOST: usize = 8;
 pub const TOWER_HP: f32 = 420.0;
 pub const TOWER_SPEED: f32 = 1.5;
 /// The tower sits this far from a wall's middle beyond the wall's radius once docked.
@@ -62,7 +64,7 @@ pub struct Tower { pub x: f32, pub y: f32, pub face: f32, pub hp: f32, pub state
 pub struct Sap { pub x: f32, pub y: f32, pub face: f32, pub secs: f32, pub done: f32, pub state: u8 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct Siege { pub towers: Vec<Tower>, pub saps: Vec<Sap>, pub sap_allowed: u32 }
+pub struct Siege { /** At most `TOWERS_MOST`, wrecks too. */ pub towers: Vec<Tower>, pub saps: Vec<Sap>, pub sap_allowed: u32 }
 
 impl Siege {
     pub fn hash(&self, mix: &mut dyn FnMut(u64)) {

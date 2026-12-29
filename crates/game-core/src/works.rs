@@ -154,13 +154,14 @@ impl World {
         let Some(b) = self.battle.as_mut().filter(|b| b.lair < 0) else { return };
         let (dx, dy) = (b.angle.cos(), b.angle.sin());
         for _ in 0..towers {
+            if b.siege.towers.len() >= siege::TOWERS_MOST { break; }   // (a save with more of them is not opened)
             let free = (0..12).map(|k| ((k + 1) / 2) as f32 * 6.0 * if k % 2 == 0 { 1.0 } else { -1.0 })
                 .map(|col| (b.spawn[0] - dx * 5.0 - dy * col, b.spawn[1] - dy * 5.0 + dx * col))
                 .find(|p| b.siege.towers.iter().all(|t| (t.x - p.0).hypot(t.y - p.1) > 11.0));
             let Some((x, y)) = free else { break };
             b.siege.towers.push(Tower { x, y, face: b.angle + std::f32::consts::PI, hp: TOWER_HP * TOWER_STRONG, state: T_ROLL, load: 0.0, carried: 0 });
         }
-        b.siege.sap_allowed += miners as u32;
+        b.siege.sap_allowed = b.siege.sap_allowed.saturating_add(miners as u32);
         self.works.miners = (self.works.miners + miners).min(2 * GEAR_MOST);
     }
 
