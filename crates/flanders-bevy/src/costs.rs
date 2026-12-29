@@ -2,11 +2,12 @@
 //!
 //! While the frames are timed the kinds are left out one after the other, each between two stretches with everything
 //! there. Two runs of the game differ by more than what most kinds cost, and the computer slows down as it gets warmer;
-//! neither matters here. Without the option none of this is in the game.
+//! neither matters here. With `--profile-gpu` it also tells how many points and corners the graphics card worked out for
+//! each kind in the main pass. Without the option none of this is in the game.
 
 use std::collections::HashMap;
 
-use bevy::{camera::visibility::RenderLayers, light::NotShadowCaster, prelude::*};
+use bevy::{camera::visibility::RenderLayers, diagnostic::DiagnosticsStore, light::NotShadowCaster, prelude::*};
 
 use crate::camera::Benchmark;
 
@@ -59,6 +60,8 @@ struct Costs {
     /// The time of the frames in every stretch, in milliseconds: with everything, without the first kind, with
     /// everything again, and so on.
     stretches: Vec<Vec<f64>>,
+    /// What the graphics card worked out in those frames, in millions: points and corners.
+    counted: [Vec<Vec<f64>>; 2],
 }
 
 /// What is out of the picture for its turn.
@@ -85,25 +88,52 @@ fn kind<M: Material>(app: &mut App, this: usize) {
     );
 }
 
-fn time(benchmark: Option<Res<Benchmark>>, time: Res<Time<Real>>, mut costs: ResMut<Costs>, mut told: Local<bool>) {
+/// What the graphics card counts in the main pass.
+const COUNTERS: [&str; 2] = ["fragment_shader_invocations", "vertex_shader_invocations"];
+
+fn time(
+    benchmark: Option<Res<Benchmark>>,
+    time: Res<Time<Real>>,
+    store: Option<Res<DiagnosticsStore>>,
+    mut costs: ResMut<Costs>,
+    mut told: Local<bool>,
+) {
     let Some(frame) = benchmark.and_then(|benchmark| benchmark.taken().checked_sub(1)) else { return };
     if frame < FRAMES {
         let stretch = frame / STRETCH;
         costs.left_out = (stretch % 2 == 1).then_some(stretch / 2 % KINDS.len());
         if frame % STRETCH == 0 {
             costs.stretches.push(Vec::new());
+            costs.counted.iter_mut().for_each(|counted| counted.push(Vec::new()));
         }
         if frame % STRETCH >= SETTLE
             && let Some(times) = costs.stretches.last_mut()
         {
             times.push(time.delta_secs_f64() * 1000.0);
+            for (counted, counter) in costs.counted.iter_mut().zip(COUNTERS) {
+                let sum = store.iter().flat_map(|store| store.iter()).filter(|one| {
+                    let path = one.path().as_str();
+                    path.contains("main_opaque_pass_3d") && path.ends_with(counter)
+                });
+                let sum: f64 = sum.filter_map(|one| Some(one.measurement()?.value)).sum();
+                if let Some(counts) = counted.last_mut() {
+                    counts.push(sum / 1e6);
+                }
+            }
         }
     }
     if frame + 1 >= FRAMES && !*told {
         *told = true;
         costs.left_out = None;
+        let counted = costs.counted.each_ref().map(|counted| table(counted));
         for (kind, cost, whole) in table(&costs.stretches) {
-            println!("costs {:<14} {cost:6.2} ms of {whole:.2}", KINDS[kind]);
+            let [points, corners] = counted.each_ref().map(|rows| {
+                rows.iter().find(|row| row.0 == kind).map_or((0.0, 0.0), |(_, cost, whole)| (*cost, *whole))
+            });
+            println!(
+                "costs {:<14} {cost:6.2} ms of {whole:.2}, {:6.2} of {:.2} million points, {:5.2} of {:.2} million corners",
+                KINDS[kind], points.0, points.1, corners.0, corners.1,
+            );
         }
     }
 }
