@@ -1237,6 +1237,8 @@ fn run() -> Result<(), String> {
         opening::hold(&mut app, &present);
     }
     let end = app.run();
+    // (a log that stops without this line is one of a game that was cut off)
+    info!("Belfry closed: {end:?}");
     if let Some(words) = refused_picture::last_words(&end) {
         if let Some(village) = refused_picture::left_off() {
             // (saved as the app closed)

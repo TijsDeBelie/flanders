@@ -1671,6 +1671,7 @@ fn map_pipeline_err(err: vk::Result) -> crate::DeviceError {
     // VK_PIPELINE_COMPILE_REQUIRED_EXT
     // We don't use VK_NV_glsl_shader
     // VK_ERROR_INVALID_SHADER_NV
+    log::warn!(target: "belfry::graphics_card", "The graphics card could not make a pipeline: {err:?}"); // (Belfry's own)
     map_host_device_oom_err(err)
 }
 
@@ -1679,6 +1680,10 @@ fn map_pipeline_err(err: vk::Result) -> crate::DeviceError {
 fn get_unexpected_err(_err: vk::Result) -> crate::DeviceError {
     #[cfg(feature = "internal_error_panic")]
     panic!("Unexpected Vulkan error: {_err:?}");
+
+    // (Belfry's own: the game ends after this, and without the name of the error nobody can tell why. It does not show
+    // what wgpu itself logs.)
+    log::error!(target: "belfry::graphics_card", "The graphics card gave an error that nobody expects: {_err:?}");
 
     #[allow(unreachable_code)]
     crate::DeviceError::Unexpected
