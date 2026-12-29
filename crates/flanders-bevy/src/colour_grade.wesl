@@ -10,13 +10,23 @@ struct Grade {
     /// How strong the edges are, how wide the clear middle is, and how soft they begin.
     edges: vec4<f32>,
     edge_colour: vec4<f32>,
+    /// How many pixels were drawn (in the corner of the picture), or zero where all of them were.
+    drawn: vec4<f32>,
 }
 @group(0) @binding(1) var<uniform> grade: Grade;
+@group(0) @binding(2) var between: sampler;
+
+/// How sharp a picture is made that was drawn smaller: 0.5 is the smooth curve through the pixels (Catmull-Rom), more
+/// brings out what is small.
+const SHARP = 0.6;
+
+fn last_pixel() -> vec2<i32> {
+    return select(vec2<i32>(textureDimensions(hdr)), vec2<i32>(grade.drawn.xy), grade.drawn.x > 0.0) - 1;
+}
 
 /// How bright a pixel of the picture looks once it is on the screen.
 fn shown(at: vec2<i32>) -> f32 {
-    let last = vec2<i32>(textureDimensions(hdr)) - 1;
-    return bright(textureLoad(hdr, clamp(at, vec2(0), last), 0).rgb);
+    return bright(textureLoad(hdr, clamp(at, vec2(0), last_pixel()), 0).rgb);
 }
 
 fn bright(color: vec3<f32>) -> f32 {
@@ -25,7 +35,8 @@ fn bright(color: vec3<f32>) -> f32 {
 
 /// Fast approximate anti-aliasing (FXAA): where a step in an edge is found, the pixel takes over as much of its
 /// neighbour across the edge as the slope there covers of it. Lone bright or dark pixels are toned down a little.
-fn smoothed(at: vec2<i32>, own: vec3<f32>) -> vec3<f32> {
+/// Tells how far towards which neighbour that is.
+fn smoothed(at: vec2<i32>, own: vec3<f32>) -> vec2<f32> {
     let m = bright(own);
     let n = shown(at + vec2(0, 1));
     let s = shown(at - vec2(0, 1));
@@ -34,7 +45,7 @@ fn smoothed(at: vec2<i32>, own: vec3<f32>) -> vec3<f32> {
     let high = max(m, max(max(n, s), max(e, w)));
     let range = high - min(m, min(min(n, s), min(e, w)));
     if range < max(0.05, high * 0.15) {
-        return own;
+        return vec2(0.0);
     }
     let ne = shown(at + vec2(1, 1));
     let nw = shown(at + vec2(-1, 1));
@@ -74,16 +85,59 @@ fn smoothed(at: vec2<i32>, own: vec3<f32>) -> vec3<f32> {
         share = 0.5 - ends[near] / (ends.x + ends.y);
     }
     share = max(share, lone * lone * 0.35);
-    let last = vec2<i32>(textureDimensions(hdr)) - 1;
-    return mix(own, textureLoad(hdr, clamp(at + across, vec2(0), last), 0).rgb, share);
+    return vec2<f32>(across) * share;
+}
+
+/// The colour at a place between the pixels, along a curve through the sixteen around it; the four in the corners hardly
+/// count and are left out. It stays near what the four closest have, or light edges would get a dark rim.
+fn enlarged(place: vec2<f32>) -> vec3<f32> {
+    let size = grade.drawn.xy;
+    let at = clamp(place, vec2(0.5), size - 0.5);
+    let first = floor(at - 0.5) + 0.5;
+    let f = at - first;
+    let w0 = SHARP * f * (f * (2.0 - f) - 1.0);
+    let w1 = 1.0 + f * f * ((SHARP - 3.0) + (2.0 - SHARP) * f);
+    let w2 = f * (SHARP + f * ((3.0 - 2.0 * SHARP) + (SHARP - 2.0) * f));
+    let w3 = SHARP * f * f * (f - 1.0);
+    let middle = w1 + w2;
+    let whole = vec2<f32>(textureDimensions(hdr));
+    let a = (max(first - 1.0, vec2(0.5))) / whole;
+    let b = (first + w2 / middle) / whole;
+    let c = (min(first + 2.0, size - 0.5)) / whole;
+    var sum = textureSampleLevel(hdr, between, b, 0.0).rgb * (middle.x * middle.y);
+    sum += textureSampleLevel(hdr, between, vec2(b.x, a.y), 0.0).rgb * (middle.x * w0.y);
+    sum += textureSampleLevel(hdr, between, vec2(a.x, b.y), 0.0).rgb * (w0.x * middle.y);
+    sum += textureSampleLevel(hdr, between, vec2(c.x, b.y), 0.0).rgb * (w3.x * middle.y);
+    sum += textureSampleLevel(hdr, between, vec2(b.x, c.y), 0.0).rgb * (middle.x * w3.y);
+    sum /= middle.x * middle.y + middle.x * (w0.y + w3.y) + middle.y * (w0.x + w3.x);
+    let corner = vec2<i32>(first);
+    let last = last_pixel();
+    let p = textureLoad(hdr, corner, 0).rgb;
+    let q = textureLoad(hdr, min(corner + vec2(1, 0), last), 0).rgb;
+    let r = textureLoad(hdr, min(corner + vec2(0, 1), last), 0).rgb;
+    let s = textureLoad(hdr, min(corner + vec2(1, 1), last), 0).rgb;
+    let low = min(min(p, q), min(r, s));
+    let high = max(max(p, q), max(r, s));
+    let room = (high - low) * 0.05;
+    return clamp(sum, max(low - room, vec3(0.0)), high + room);
 }
 
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let input = textureLoad(hdr, vec2<i32>(in.position.xy), 0);
+    let smaller = grade.drawn.x > 0.0;
+    let place = select(in.position.xy, in.uv * grade.drawn.xy, smaller);
+    let pixel = min(vec2<i32>(place), last_pixel());
+    let input = textureLoad(hdr, pixel, 0);
     var color = input.rgb;
+    var shift = vec2(0.0);
     if grade.smooth_edges != 0u {
-        color = smoothed(vec2<i32>(in.position.xy), color);
+        shift = smoothed(pixel, color);
+    }
+    if smaller {
+        color = enlarged(place + shift);
+    } else if any(shift != vec2(0.0)) {
+        let next = clamp(pixel + vec2<i32>(sign(shift)), vec2(0), last_pixel());
+        color = mix(color, textureLoad(hdr, next, 0).rgb, abs(shift.x) + abs(shift.y));
     }
     // The darker edges (Bevy's vignette, for a round one in the middle that fits the window).
     if grade.edges.x > 1e-4 {

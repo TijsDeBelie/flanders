@@ -223,6 +223,8 @@ pub(crate) struct ConstructionMenu {
     /// The Workers sheet's filter and order (`village_report::WORK_FILTERS`, `WORK_SORTS`).
     work_filter: u8,
     work_sort: u8,
+    /// Of which kinds of building the Workers sheet shows each one, though there are many.
+    work_open: std::collections::BTreeSet<u8>,
     guide: Guide,
     army: ArmyMenu,
     neighbours: NeighboursMenu,
@@ -263,6 +265,7 @@ impl ConstructionMenu {
             villager_typing: false,
             work_filter: 0,
             work_sort: 0,
+            work_open: default(),
             guide: Guide::load(),
             army: ArmyMenu::load(),
             neighbours: NeighboursMenu::new(),
@@ -1141,6 +1144,10 @@ impl Plugin for ConstructionPlugin {
         .init_resource::<crate::building_pictures::Sheets>()
         .add_systems(Update, (point_at_upgrade, keep_typed))
         .insert_resource(village_choices::Definitions::load())
+        .add_systems(
+            PostUpdate,
+            ledger::rest_out_of_view.after(UiSystems::PostLayout).before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+        )
         .add_systems(Startup, (layout, map_context_layout, topbar::spawn_rings))
         .add_systems(
             PreUpdate,
@@ -1304,6 +1311,8 @@ enum Action {
     /// The Workers sheet: a filter, an order, one building's workers, and looking at it.
     WorkFilter(u8),
     WorkSort(u8),
+    /// Shows each building of a kind on the Workers sheet, or only how they do together.
+    WorkOpen(u8),
     WorkRow(u32, WorkerOrder),
     WorkGo(u32),
     /// Add (true) or remove a design option of the selected building (main.ts `opt:`).
@@ -2832,6 +2841,11 @@ fn input(
             Some(Action::Workers(order)) => session.adjust_workers(*order),
             Some(Action::WorkFilter(filter)) => menu.work_filter = *filter,
             Some(Action::WorkSort(sort)) => menu.work_sort = *sort,
+            Some(Action::WorkOpen(kind)) => {
+                if !menu.work_open.remove(kind) {
+                    menu.work_open.insert(*kind);
+                }
+            }
             Some(Action::WorkRow(index, order)) => session.adjust_workers_at(*index, *order),
             Some(Action::WorkGo(index)) => {
                 if let Some(at) = session.select_index(*index) {

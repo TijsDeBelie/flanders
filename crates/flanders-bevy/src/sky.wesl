@@ -165,6 +165,10 @@ fn sky(direction: vec3<f32>) -> vec3<f32> {
     }
     let cover = light.overcast.w;
     let dusk = (1.0 - smoothstep(0.06, 0.30, sun.y)) * smoothstep(-0.24, -0.02, sun.y);
+    // The land far off is lost in the haze, and so is the sky right above it: seen from high up the map ended in a dark line
+    // against a white sky, and at night in a pale one against a black sky. (The light of the evening stays.)
+    let low = (1.0 - smoothstep(-0.04, 0.07, direction.y)) * (1.0 - dusk);
+    color = mix(color, light.overcast.rgb, low);
     if night > 0.0 || cover > 0.0 || dusk > 0.0 {
         // (round the sun its own glow stays, and where it went down the light lasts longest)
         let share = dusk * (1.0 - 0.55 * smoothstep(0.55, 0.99, angle) * smoothstep(-0.03, 0.05, sun.y));
@@ -172,7 +176,7 @@ fn sky(direction: vec3<f32>) -> vec3<f32> {
         let bright = mix(0.05, 1.0, smoothstep(-0.20 - last, 0.07 - last, sun.y));
         let air = mix(to_display(color), twilight(elevation, angle, veil) * bright, vec3(share));
         // WebGL adds the glow and blends the overcast over the tone-mapped sky.
-        let display = clamp(air + night_glow, vec3(0.0), vec3(1.0));
+        let display = clamp(air + night_glow * (1.0 - low), vec3(0.0), vec3(1.0));
         return from_display(mix(display, to_display(light.overcast.rgb), vec3(cover)));
     }
     return color;

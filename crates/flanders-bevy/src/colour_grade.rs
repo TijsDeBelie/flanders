@@ -1,3 +1,7 @@
+//! The last step for the picture: the colours, the darker edges, and below Ultra also smoothing the stairs along edges and
+//! making a picture larger that was drawn with fewer pixels. One go over the whole screen costs an integrated graphics
+//! card about as much as any other, so what can be done together is.
+
 use bevy::{
     anti_alias::{contrast_adaptive_sharpening::cas, fxaa::fxaa, smaa::smaa},
     asset::embedded_asset,
@@ -14,10 +18,10 @@ use bevy::{
             UniformComponentPlugin,
         },
         render_resource::{
-            binding_types::{texture_2d, uniform_buffer},
+            binding_types::{sampler, texture_2d, uniform_buffer},
             *,
         },
-        renderer::{RenderContext, ViewQuery},
+        renderer::{RenderContext, RenderDevice, ViewQuery},
         view::ViewTarget,
     },
     shader::load_shader_library,
@@ -34,6 +38,8 @@ pub(crate) struct SceneExposure {
     /// From `Edges`: how strong, how wide the clear middle, and how soft; and the colour.
     pub(crate) edges: Vec4,
     pub(crate) edge_colour: Vec4,
+    /// How many pixels were drawn, for a picture that is made larger in the same go; zero where all of them were.
+    pub(crate) drawn: Vec4,
 }
 
 /// The darker edges of the picture. Bevy's `Vignette` draws the whole screen once more for them; where the colours are
@@ -93,6 +99,7 @@ impl SceneExposure {
             smooth_edges: 0,
             edges: Vec4::ZERO,
             edge_colour: Vec4::ZERO,
+            drawn: Vec4::ZERO,
         }
     }
 }
@@ -133,6 +140,7 @@ pub(crate) struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     formats: crate::picture_format::Pipelines,
     template: RenderPipelineDescriptor,
+    sampler: Sampler,
 }
 
 impl Pipeline {
@@ -154,14 +162,16 @@ fn prepare(
     assets: Res<AssetServer>,
     fullscreen: Res<FullscreenShader>,
     pipelines: Res<PipelineCache>,
+    device: Res<RenderDevice>,
 ) {
     let layout = BindGroupLayoutDescriptor::new(
         "flanders_colour_grade",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (
-                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: true }),
                 uniform_buffer::<SceneExposure>(true),
+                sampler(SamplerBindingType::Filtering),
             ),
         ),
     );
@@ -178,7 +188,13 @@ fn prepare(
     let formats = crate::picture_format::Pipelines::new(|format| {
         pipelines.queue_render_pipeline(with_format(&template, format))
     });
-    commands.insert_resource(Pipeline { layout, formats, template });
+    let sampler = device.create_sampler(&SamplerDescriptor {
+        label: Some("flanders_colour_grade"),
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        ..default()
+    });
+    commands.insert_resource(Pipeline { layout, formats, template, sampler });
 }
 
 #[derive(Default)]
@@ -225,7 +241,7 @@ fn grade(
                 context.render_device().create_bind_group(
                     "flanders_colour_grade",
                     &pipelines.get_bind_group_layout(&pipeline.layout),
-                    &BindGroupEntries::sequential((texture, binding.clone())),
+                    &BindGroupEntries::sequential((texture, binding.clone(), &pipeline.sampler)),
                 ),
             ));
         }

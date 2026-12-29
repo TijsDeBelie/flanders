@@ -738,6 +738,40 @@ fn chain_row(body: &mut ChildSpawnerCommands, icons: &Handle<Image>, definition:
     }
 }
 
+/// How far outside its list an entry is hidden, in logical pixels: a list that scrolls has its entries ready.
+const BESIDE: f32 = 260.0;
+
+/// Hidden by `rest_out_of_view`, which also shows it again.
+#[derive(Component)]
+pub(super) struct OutOfView;
+
+/// Bevy prepares every letter of an open list for drawing in every frame, also of what is scrolled out of it. In the list
+/// of buildings that is nearly all, so what is out of view is hidden. It keeps its place.
+pub(super) fn rest_out_of_view(
+    mut commands: Commands,
+    lists: Query<(&ComputedNode, &UiGlobalTransform, &Children, &InheritedVisibility), With<LedgerScroll>>,
+    mut entries: Query<(&ComputedNode, &UiGlobalTransform, &mut Visibility, Has<OutOfView>), With<Node>>,
+) {
+    for (list, place, children, shown) in &lists {
+        if !shown.get() || list.is_empty() {
+            continue;
+        }
+        let reach = list.size().y * 0.5 + BESIDE / list.inverse_scale_factor();
+        for child in children {
+            let Ok((entry, at, mut visibility, resting)) = entries.get_mut(*child) else { continue };
+            let away = (at.translation.y - place.translation.y).abs() - entry.size().y * 0.5;
+            let out = !entry.is_empty() && away > reach;
+            if out && !resting && *visibility == Visibility::Inherited {
+                *visibility = Visibility::Hidden;
+                commands.entity(*child).insert(OutOfView);
+            } else if !out && resting {
+                *visibility = Visibility::Inherited;
+                commands.entity(*child).remove::<OutOfView>();
+            }
+        }
+    }
+}
+
 /// A folding sheet as a whole.
 #[derive(Component)]
 pub(super) struct SectionFrame(Section);
@@ -1477,7 +1511,12 @@ pub(super) fn update_sheets(
                     .iter()
                     .map(|(group, _)| crate::village_report::kind_outputs(&ledger, group.kind))
                     .collect();
-                let signature = format!("{totals:?}{groups:?}{outputs:?}{filter}{sort}");
+                // (with a filter somebody looks for certain ones: then they are all there)
+                let folded: Vec<Option<bool>> = groups
+                    .iter()
+                    .map(|(group, rows)| (filter == 0 && rows.len() > MANY_WORKPLACES).then(|| !menu.work_open.contains(&group.kind)))
+                    .collect();
+                let signature = format!("{totals:?}{groups:?}{outputs:?}{filter}{sort}{folded:?}");
                 if *slot == signature {
                     continue;
                 }
@@ -1509,7 +1548,7 @@ pub(super) fn update_sheets(
                             &groups,
                             &names,
                             &outputs,
-                            (any, &producing),
+                            (any, &producing, &folded),
                         );
                     });
             }
@@ -1954,6 +1993,9 @@ fn flow_sheet(
     ));
 }
 
+/// Of more buildings of one kind than this, the Workers sheet first shows only how they do together.
+const MANY_WORKPLACES: usize = 4;
+
 fn work_sheet(
     sheet: &mut ChildSpawnerCommands,
     fonts: &UiFonts,
@@ -1965,7 +2007,7 @@ fn work_sheet(
     )],
     names: &[String],
     outputs: &[Vec<(usize, i32)>],
-    (any, producing): (bool, &[bool]),
+    (any, producing, folded): (bool, &[bool], &[Option<bool>]),
 ) {
     let efficiency = if totals.jobs > 0 {
         format!("{}%", totals.efficiency)
@@ -2069,8 +2111,8 @@ fn work_sheet(
             TextColor(INK_SOFT),
         ));
     }
-    for ((((group, rows), name), made), &produces) in
-        groups.iter().zip(names).zip(outputs).zip(producing)
+    for (((((group, rows), name), made), &produces), &folded) in
+        groups.iter().zip(names).zip(outputs).zip(producing).zip(folded)
     {
         sheet
             .spawn((
@@ -2150,7 +2192,18 @@ fn work_sheet(
                                 },
                             );
                         }
+                        if let Some(folded) = folded {
+                            button(row, if folded { "Show each" } else { "Hide each" }.into(), Action::WorkOpen(group.kind));
+                        }
                     });
+                if folded == Some(true) {
+                    block.spawn((
+                        Text::new(crate::village_report::doing(rows, produces)),
+                        TextFont::from_font_size(13.0),
+                        TextColor(INK_SOFT),
+                    ));
+                    return;
+                }
                 for row in rows {
                     work_row(block, row, produces);
                 }
@@ -2369,7 +2422,30 @@ fn upgrade_sheet(
 
 #[cfg(test)]
 mod tests {
-    use super::steady_rates;
+    use super::*;
+
+    #[test]
+    fn entries_scrolled_out_of_the_list_rest_and_come_back() {
+        let mut app = App::new();
+        app.add_systems(Update, rest_out_of_view);
+        let sized = |height: f32| ComputedNode { size: Vec2::new(300.0, height), inverse_scale_factor: 1.0, ..default() };
+        let at = |y: f32| UiGlobalTransform::from(bevy::math::Affine2::from_translation(Vec2::new(0.0, y)));
+        let list = app.world_mut().spawn((LedgerScroll, Node::default(), sized(400.0), at(300.0), InheritedVisibility::VISIBLE)).id();
+        let entry = |app: &mut App, y: f32, seen: Visibility| app.world_mut().spawn((Node::default(), sized(60.0), at(y), seen, ChildOf(list))).id();
+        let near = entry(&mut app, 400.0, Visibility::Inherited);
+        let beside = entry(&mut app, 700.0, Visibility::Inherited);
+        let far = entry(&mut app, 1600.0, Visibility::Inherited);
+        // (something else hid this one: it is not ours to show)
+        let hidden = entry(&mut app, 1700.0, Visibility::Hidden);
+        app.update();
+        let seen = |app: &App, entry: Entity| *app.world().get::<Visibility>(entry).unwrap();
+        assert_eq!([near, beside, far, hidden].map(|entry| seen(&app, entry)), [Visibility::Inherited, Visibility::Inherited, Visibility::Hidden, Visibility::Hidden]);
+        for entry in [far, hidden] {
+            *app.world_mut().get_mut::<UiGlobalTransform>(entry).unwrap() = at(350.0);
+        }
+        app.update();
+        assert_eq!([seen(&app, far), seen(&app, hidden)], [Visibility::Inherited, Visibility::Hidden], "it is there again when it scrolls into view");
+    }
 
     #[test]
     fn steady_rates_leave_out_one_offs_and_scale_to_a_day() {

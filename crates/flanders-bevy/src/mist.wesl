@@ -48,8 +48,12 @@ fn fragment(at: MistFragment) -> @location(0) vec4<f32> {
     let away = length(at.world.xz - place.xy);
     let edge = 1.0 - smoothstep(place.z * 0.62, place.z * 0.97, away);
     // (nothing right before the camera, which would wipe out the picture)
-    let near = smoothstep(4.0, 26.0, length(at.world - view.world_position));
-    let most = colour.a * at.depth.x * edge * near * (0.3 - layer * 0.07);
+    let sight = at.world - view.world_position;
+    let far = length(sight);
+    let near = smoothstep(4.0, 26.0, far);
+    // (a sheet is flat: for who walks beside it, its side was a pale stripe with a hard edge over the houses)
+    let above = smoothstep(0.02, 0.14, abs(sight.y) / max(far, 0.001));
+    let most = colour.a * at.depth.x * edge * near * above * (0.3 - layer * 0.07);
     if most < 0.004 {
         discard;
     }

@@ -12,18 +12,78 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(100)
-var<uniform> seasons: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(101)
-var<uniform> sun: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(102)
-var<uniform> daylight: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(103)
-var<uniform> sky: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(104)
-var<uniform> map_origin: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(105)
-var<storage, read> climate: array<vec4<f32>, 2>;
+@if(BINDLESS)
+import bevy_render::bindless::{bindless_textures_2d, bindless_samplers_filtering};
+@if(BINDLESS)
+import bevy_pbr::render::mesh_bindings::mesh;
+@if(BINDLESS)
+import bevy_pbr::render::pbr_bindings::{material_array, material_indices};
+
+// `TreePlace` and `TreeLight` of the game: one of each per material, or shared by all where the card allows it.
+struct TreePlace {
+    kind: vec4<f32>,
+    origin: vec4<f32>,
+}
+
+@if(BINDLESS) {
+struct TreeBindings {
+    place: u32,
+    light: u32,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> tree_indices: array<TreeBindings>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> places: array<TreePlace>;
+}
+@else {
+@group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> place: TreePlace;
+@group(constants::MATERIAL_BIND_GROUP) @binding(51) var light_picture: texture_2d<f32>;
+}
+
+// Autumn, snow, whether its leaves turn, and whether it is lit in the simple way.
+var<private> seasons: vec4<f32>;
+var<private> map_origin: vec4<f32>;
+var<private> sun: vec4<f32>;
+var<private> daylight: vec4<f32>;
+var<private> sky: vec4<f32>;
+// The clock of the wind, daylight for the clouds' shade, and rain.
+var<private> elapsed: f32;
+var<private> cloud_light: f32;
+var<private> rainfall: f32;
+
+fn light_at(slot: u32, texel: i32) -> vec4<f32> {
+    @if(BINDLESS)
+    return textureLoad(bindless_textures_2d[tree_indices[slot].light], vec2(texel, 0), 0);
+    @else
+    return textureLoad(light_picture, vec2(texel, 0), 0);
+}
+
+fn slot_of(instance: u32) -> u32 {
+    @if(BINDLESS)
+    return mesh[instance].material_and_lightmap_bind_group_slot & 0xffffu;
+    @else
+    return 0u;
+}
+
+fn look_up(slot: u32) {
+    @if(BINDLESS)
+    let here = places[tree_indices[slot].place];
+    @else
+    let here = place;
+    map_origin = here.origin;
+    let air = light_at(slot, 0);
+    elapsed = air.x * 8.0 + air.y;
+    cloud_light = air.z;
+    rainfall = air.w;
+    seasons = vec4(0.0, 0.0, here.kind.xy);
+}
+
+// What only the points of a tree need, not its corners.
+fn look_up_light(slot: u32) {
+    sun = light_at(slot, 1);
+    daylight = light_at(slot, 2);
+    sky = light_at(slot, 3);
+    let turned = light_at(slot, 4);
+    seasons = vec4(turned.xy, seasons.zw);
+}
 
 fn hash3(p: vec3<f32>) -> f32 {
     var q = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -117,6 +177,7 @@ fn dissolved(point: vec2<f32>, packed: f32) -> f32 {
 @vertex
 fn vertex(input: Vertex) -> VertexOutput {
     let v = decompress_vertex(input, input.instance_index);
+    look_up(slot_of(input.instance_index));
     let world = mesh_functions::get_world_from_local(input.instance_index);
     var out: VertexOutput;
     var position = mesh_functions::mesh_position_local_to_world(world, vec4(v.position, 1.0)).xyz;
@@ -138,11 +199,10 @@ fn vertex(input: Vertex) -> VertexOutput {
         let right = normalize(select(vec3(1.0, 0.0, 0.0), axis, dot(axis, axis) > 1e-5));
         let upward = cross(direction, right);
         let horizontal = length(position.xz - centre.xz) * select(-1.0, 1.0, uv.x > 0.5);
-        let rise = sign(position.y - centre.y);
         position = centre + right * horizontal + upward * (position.y - centre.y);
         // (round like the crown it stands for: lit on the side of the sun, dark below)
-        let side = right * sign(horizontal) + upward * rise;
-        normal = normalize(direction * 0.75 + side * 0.9);
+        let side = right * (1.0 - 2.0 * uv.x) + upward * (1.0 - 2.0 * uv.y);
+        normal = (direction * 0.75 + side * 0.9) / 1.48;
         let tile = octahedral_frame(direction);
         uv = (tile + mix(vec2(0.009), vec2(0.991), uv)) * 0.25;
         color.a = 1.0;
@@ -156,13 +216,13 @@ fn vertex(input: Vertex) -> VertexOutput {
     if map_origin.w > 0.5 && map_origin.w < 1.5 && map_origin.z > 0.5 {
         let height = v.uv_b.x * length(world[1].xyz);
         let leaf = v.uv_b.y;
-        let time = climate[0].x;
+        let time = elapsed;
         let seed = color.a * 22.0;
         let wind = vec2(0.9257, 0.3787);
         let strength = pow(smoothstep(0.05, 7.0, height), 1.8);
         let gust = 0.45 + 0.55 * sin(time * 0.8 - dot(position.xz, wind) * 0.11);
         let near = 1.0 - smoothstep(25.0, 115.0, distance(view.world_position, position));
-        let rain = climate[1].z;
+        let rain = rainfall;
         let storm = smoothstep(0.55, 0.92, rain);
         let squall = 0.68 + 0.32 * sin(time * 1.65 + position.x * 0.037);
         let trunk = wind * strength * gust * (0.18 + rain * 0.3 + storm * squall * 0.43);
@@ -186,13 +246,30 @@ fn vertex(input: Vertex) -> VertexOutput {
     return out;
 }
 
+fn flags_of(slot: u32) -> u32 {
+    @if(BINDLESS)
+    return material_array[material_indices[slot].material].flags;
+    @else
+    return pbr_bindings::material.flags;
+}
+
 // The colour of a point of a tree, before its blossom and snow. Most points of a wood far off are holes in the picture of a
 // tree, or lie behind another tree: those are thrown out before anything else is worked out for them.
-fn plain_colour(vertex: VertexOutput) -> vec3<f32> {
-    let material = pbr_bindings::material;
-    var color = vertex.color * material.base_color;
+fn plain_colour(vertex: VertexOutput, slot: u32) -> vec3<f32> {
+    @if(BINDLESS)
+    let base = material_array[material_indices[slot].material].base_color;
+    @else
+    let base = pbr_bindings::material.base_color;
+    var color = vertex.color * base;
     @if(VERTEX_UVS_A)
-    if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+    if (flags_of(slot) & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+        @if(BINDLESS)
+        color *= textureSampleBias(
+            bindless_textures_2d[material_indices[slot].base_color_texture],
+            bindless_samplers_filtering[material_indices[slot].base_color_sampler],
+            vertex.uv, view.mip_bias,
+        );
+        @else
         color *= textureSampleBias(pbr_bindings::base_color_texture, pbr_bindings::base_color_sampler, vertex.uv, view.mip_bias);
     }
     if map_origin.w >= 1.5 && color.a < 0.35 {
@@ -257,17 +334,20 @@ fn in_season(plain: vec3<f32>, vertex: VertexOutput, up: f32) -> vec4<f32> {
 fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var output: FragmentOutput;
     var vertex = input;
+    let slot = slot_of(input.instance_index);
+    look_up(slot);
+    look_up_light(slot);
     vertex.color.a = dissolved(input.position.xy, input.color.a);
     // Low and Medium: light of its own, without the engine's lamps and shadows.
     if seasons.w > 0.5 {
-        let plain = plain_colour(vertex) * dapple(vertex);
+        let plain = plain_colour(vertex, slot) * dapple(vertex);
         let normal = normalize(vertex.world_normal);
         let color = in_season(plain, vertex, normal.y).rgb;
-        let shade = cloud_shade(vertex.world_position.xz + map_origin.xy, globals.time, climate[1].y);
+        let shade = cloud_shade(vertex.world_position.xz + map_origin.xy, globals.time, cloud_light);
         let facing_sun = max(dot(sun.xyz, normal), 0.0) * (1.0 - shade);
         let illumination = (sky.xyz + daylight.xyz * (0.22 + 0.66 * facing_sun)) * (1.0 - 0.5 * shade);
         var far = pbr_input_new();
-        far.material.flags = pbr_bindings::material.flags;
+        far.material.flags = flags_of(slot);
         far.frag_coord = vertex.position;
         far.world_position = vertex.world_position;
         output.color = main_pass_post_lighting_processing(far, vec4(color * illumination, 1.0));
@@ -298,7 +378,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> Fragment
         pbr.diffuse_occlusion *= mix(1.0, 0.55 + 0.45 * smoothstep(0.2, 0.7, h), detail);
     }
     pbr.material.base_color = vec4(color, 1.0);
-    let shade = cloud_shade(vertex.world_position.xz + map_origin.xy, globals.time, climate[1].y);
+    let shade = cloud_shade(vertex.world_position.xz + map_origin.xy, globals.time, cloud_light);
     output.color = main_pass_post_lighting_processing(pbr, cloud_lighting(apply_pbr_lighting(pbr), shade));
     return output;
 }

@@ -17,15 +17,15 @@ use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::{
-        render_resource::{AsBindGroup, PrimitiveTopology},
-        storage::ShaderBuffer,
+        render_resource::{AsBindGroup, PrimitiveTopology, ShaderType, TextureFormat},
     },
     shader::ShaderRef,
 };
 use game_core::{World, trees_in};
 
 use crate::{
-    atmosphere::SceneMotion,
+    atmosphere::{SceneMotion, TreeLight},
+    building_surfaces::Together,
     grass::{Clearance, Cleared},
     scene::{Graphics, ModelLibrary, WorldScene},
     session::Session,
@@ -35,6 +35,8 @@ use crate::{
 const TILE: f32 = 60.0;
 const MAP_EDGE: f32 = 1170.0;
 const MAX_DISTANCE: f32 = 1300.0;
+/// How far a tree's card can reach outside its tile when it turns to the camera.
+const TURNING: f32 = 6.0;
 
 #[derive(Resource)]
 pub(crate) struct Forest {
@@ -205,23 +207,36 @@ fn tree_seed(point: Vec2) -> f32 {
 
 pub struct ForestPlugin;
 
+/// The trees have some fifty materials: like those of the buildings they share their bindings where the graphics card
+/// allows it. What changes with the hour is in one picture for all (`TreeLight`), so that no material is made again for it.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-pub(crate) struct TreeSeasons {
-    #[uniform(100)]
-    factors: Vec4,
-    #[uniform(101)]
-    sun: Vec4,
-    #[uniform(102)]
-    daylight: Vec4,
-    #[uniform(103)]
-    sky: Vec4,
-    #[uniform(104)]
+#[data(50, TreePlace, binding_array(101))]
+#[bindless(index_table(range(50..52), binding(100)))]
+pub(crate) struct TreeKind {
+    /// Whether its leaves turn, and whether it is lit in the simple way (Low and Medium).
+    leafy: bool,
+    painted: bool,
+    /// The village's place on the map; 1 for the physical sky; 0 a tree of the kit, 1 a model of its own, 2 a card.
     origin: Vec4,
-    #[storage(105, read_only)]
-    climate: Handle<ShaderBuffer>,
+    /// `SceneMotion::trees`.
+    #[texture(51)]
+    light: Handle<Image>,
 }
 
-impl MaterialExtension for TreeSeasons {
+#[derive(Clone, Default, ShaderType)]
+struct TreePlace {
+    kind: Vec4,
+    origin: Vec4,
+}
+
+impl From<&TreeKind> for TreePlace {
+    fn from(tree: &TreeKind) -> Self {
+        let kind = Vec4::new(f32::from(u8::from(tree.leafy)), f32::from(u8::from(tree.painted)), 0.0, 0.0);
+        Self { kind, origin: tree.origin }
+    }
+}
+
+impl MaterialExtension for Together<TreeKind> {
     fn vertex_shader() -> ShaderRef {
         "embedded://flanders_bevy/forest.wesl".into()
     }
@@ -238,7 +253,7 @@ impl MaterialExtension for TreeSeasons {
     }
 }
 
-pub(crate) type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeSeasons>;
+pub(crate) type TreeMaterial = ExtendedMaterial<StandardMaterial, Together<TreeKind>>;
 
 impl Plugin for ForestPlugin {
     fn build(&self, app: &mut App) {
@@ -280,6 +295,9 @@ struct ForestViews {
     camera: Option<Vec3>,
     seasons: Option<Vec2>,
     lighting: Option<(f32, f32)>,
+    light: TreeLight,
+    /// The light in the trees' picture.
+    shown_light: Option<TreeLight>,
     clearance_versions: Option<(u32, u32, u32)>,
     gallery_centre: Option<Vec2>,
     /// The clearings of the other villages that were last drawn (`OtherClearings::version`).
@@ -495,7 +513,7 @@ fn draw_forest(
     gltf_nodes: Res<Assets<GltfNode>>,
     gltf_meshes: Res<Assets<GltfMesh>>,
     gltf_materials: Res<Assets<GltfMaterial>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut images): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>),
     mut materials: ResMut<Assets<TreeMaterial>>,
     mut views: Local<ForestViews>,
     (time, motion, physical, artwork, server, gallery): (
@@ -549,19 +567,12 @@ fn draw_forest(
                             reflectance: 0.18,
                             ..default()
                         },
-                        extension: TreeSeasons {
-                            factors: Vec4::new(
-                                0.0,
-                                0.0,
-                                (kind != 0) as u8 as f32,
-                                (level != 0) as u8 as f32,
-                            ),
-                            sun: Vec4::ZERO,
-                            daylight: Vec4::ZERO,
-                            sky: Vec4::ZERO,
+                        extension: Together(TreeKind {
+                            leafy: kind != 0,
+                            painted: level != 0,
                             origin: forest.origin.extend(0.0).extend(0.0),
-                            climate: motion.buffer.clone(),
-                        },
+                            light: motion.trees.clone(),
+                        }),
                     }),
                 });
             }
@@ -601,12 +612,19 @@ fn draw_forest(
                     // The simpler tree had not half the leaves of the one it takes the place of: the woods grew thin
                     // some way off, and full again when one came nearer.
                     let fuller = (level == 2 && !winter).then(|| meshes.get(&source.mesh).and_then(fuller_crown)).flatten();
-                    let handle = fuller.map_or_else(|| source.mesh.clone(), |mesh| meshes.add(mesh));
+                    let picture = texture.as_ref().filter(|_| card).and_then(|texture| images.get(texture));
+                    let cut = picture.and_then(|picture| cut_to_tree(meshes.get(&source.mesh)?, picture));
+                    if let Some(texture) = texture.as_ref().filter(|_| card)
+                        && let Some(mut picture) = images.get_mut(texture)
+                    {
+                        add_smaller_pictures(&mut picture);
+                    }
+                    let handle = fuller.or(cut).map_or_else(|| source.mesh.clone(), |mesh| meshes.add(mesh));
                     let material = materials.add(TreeMaterial {
                         base: StandardMaterial {
                             base_color_texture: texture,
                             alpha_mode: if card {
-                                AlphaMode::Mask(0.35)
+                                AlphaMode::Mask(SEEN)
                             } else {
                                 AlphaMode::Opaque
                             },
@@ -615,19 +633,17 @@ fn draw_forest(
                             reflectance: 0.16,
                             ..default()
                         },
-                        extension: TreeSeasons {
-                            factors: Vec4::new(0.0, 0.0, (kind >= 2) as u8 as f32, 0.0),
-                            sun: Vec4::ZERO,
-                            daylight: Vec4::ZERO,
-                            sky: Vec4::ZERO,
+                        extension: Together(TreeKind {
+                            leafy: kind >= 2,
+                            painted: false,
                             origin: Vec4::new(
                                 forest.origin.x,
                                 forest.origin.y,
                                 0.0,
                                 if card { 2.0 } else { 1.0 },
                             ),
-                            climate: motion.buffer.clone(),
-                        },
+                            light: motion.trees.clone(),
+                        }),
                     });
                     views.native.insert(
                         (kind, level, winter),
@@ -665,9 +681,9 @@ fn draw_forest(
                 if let Some(mut material) = materials.get_mut(&prototype.material) {
                     // (only Low's nearest trees take the lamps' light too: the finer ones were white with it at High)
                     let painted = !physical.0 && (native || prototype.level != 0);
-                    material.extension.factors.w = painted as u8 as f32;
+                    material.extension.0.painted = painted;
                     material.base.diffuse_transmission = if physical.0 { 0.32 } else { 0.0 };
-                    material.extension.origin.z = physical.0 as u8 as f32;
+                    material.extension.0.origin.z = physical.0 as u8 as f32;
                 }
             }
         }
@@ -685,9 +701,9 @@ fn draw_forest(
             crate::atmosphere::snow(tick),
         )
     });
-    let Some(prototypes) = views.prototypes.as_ref() else {
+    if views.prototypes.is_none() {
         return;
-    };
+    }
     let (phase, rain) = session.as_ref().map_or((0.5, 0.0), |session| {
         let tick = session.world().tick();
         let fraction = if session.is_running() {
@@ -718,17 +734,19 @@ fn draw_forest(
             crate::atmosphere::smooth(0.1, 2.0, day)
                 * (1.0 - crate::atmosphere::smooth(3.0, 6.0, day))
         });
-        for prototype in prototypes.iter().flatten().chain(views.native.values()) {
-            if let Some(mut material) = materials.get_mut(&prototype.material) {
-                material.extension.factors.x = seasons.x;
-                material.extension.factors.y = seasons.y;
-                material.extension.sun = sun.ray.extend(spring);
-                material.extension.daylight = daylight.extend(0.0);
-                material.extension.sky = sky.extend(0.0);
-            }
-        }
+        views.light = TreeLight { sun: sun.ray.extend(spring), daylight, sky, seasons, ..views.light };
         views.seasons = Some(seasons);
         views.lighting = Some((phase, rain));
+    }
+    // (only the models of High and Ultra sway)
+    let elapsed = if physical.0 { motion.elapsed_seconds() } else { 0.0 };
+    let light = TreeLight { elapsed, cloud_light: motion.cloud_light(), rain: motion.rain(), ..views.light };
+    if views.shown_light != Some(light)
+        && let Some(mut picture) = images.get_mut(&motion.trees)
+    {
+        picture.data = Some(light.bytes());
+        views.light = light;
+        views.shown_light = Some(light);
     }
     let active_versions = session
         .as_ref()
@@ -920,7 +938,11 @@ fn draw_forest(
             let Some(mesh) = meshes.get(source).and_then(|mesh| batch_mesh(mesh, standing, prototype.level == 3)) else {
                 continue;
             };
-            let piece = (Mesh3d(meshes.add(mesh)), MeshMaterial3d(prototype.material.clone()), Transform::IDENTITY);
+            // (the cards turn to the camera, out of the room they have in the mesh: a tree must not go before it is out of view)
+            let Some(mut bounds) = mesh.get_aabb() else { continue };
+            bounds.half_extents += Vec3A::splat(TURNING);
+            let shape = (Mesh3d(meshes.add(mesh)), bounds, NoAutoAabb);
+            let piece = (shape, MeshMaterial3d(prototype.material.clone()), Transform::IDENTITY);
             vec![commands.spawn(piece).id()]
         };
         if !(physical.0 && level < 2) {
@@ -1080,6 +1102,133 @@ fn rounded_crowns(source: &Mesh) -> Option<Mesh> {
     Some(mesh)
 }
 
+/// A far tree has a picture for each of four by four directions, all in one image (`bake-vegetation.py`).
+const VIEWS: usize = 4;
+/// What is thinner than this in such a picture is left out. (`forest.wesl` has the same number.)
+const SEEN: f32 = 0.35;
+
+/// How wide each picture of a far tree is, if it is an image of them.
+fn picture_side(image: &Image) -> Option<usize> {
+    let descriptor = &image.texture_descriptor;
+    let side = descriptor.size.width as usize;
+    let fits = descriptor.size.height as usize == side && side.is_multiple_of(VIEWS) && descriptor.mip_level_count == 1;
+    let bytes = image.data.as_ref().is_some_and(|data| data.len() == side * side * 4);
+    (fits && bytes && descriptor.format == TextureFormat::Rgba8UnormSrgb).then_some(side / VIEWS)
+}
+
+/// The card of a far tree, cut to an outline with eight corners that all its pictures fit in. Half of the square around
+/// them was empty, and the graphics card looked at every point of it.
+fn cut_to_tree(card: &Mesh, image: &Image) -> Option<Mesh> {
+    let Some(VertexAttributeValues::Float32x3(positions)) = card.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
+    let Some(VertexAttributeValues::Float32x2(uv)) = card.attribute(Mesh::ATTRIBUTE_UV_0) else { return None };
+    let corner = |place: Vec2| uv.iter().position(|uv| Vec2::from_array(*uv).distance(place) < 0.001).map(|i| Vec3::from_array(positions[i]));
+    let (start, right, down) = (corner(Vec2::ZERO)?, corner(Vec2::X)?, corner(Vec2::Y)?);
+    let outline = outline(image.data.as_ref()?, picture_side(image)?)?;
+    let places = outline.map(|at| (start + (right - start) * at.x + (down - start) * at.y).to_array());
+    // (it faces the same way as before)
+    let first: Vec<Vec2> = match card.indices() {
+        Some(corners) => corners.iter().take(3).map(|i| Vec2::from_array(uv[i])).collect(),
+        None => uv.iter().take(3).map(|uv| Vec2::from_array(*uv)).collect(),
+    };
+    let &[a, b, c] = first.as_slice() else { return None };
+    let turned = (b - a).perp_dot(c - a) < 0.0;
+    let normal = (down - start).cross(right - start).normalize_or(Vec3::Z).to_array();
+    Some(
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, places.to_vec())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![normal; 8])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, outline.map(|at| at.to_array()).to_vec())
+            .with_inserted_indices(Indices::U16((1..7).flat_map(|i| if turned { [0, i + 1, i] } else { [0, i, i + 1] }).collect())),
+    )
+}
+
+/// The corners of what is in any of the pictures, as shares of a picture from its top left.
+fn outline(pixels: &[u8], side: usize) -> Option<[Vec2; 8]> {
+    // (in pixels: they are smoothed into each other, and a picture is drawn slightly smaller than its card)
+    const ROOM: f32 = 1.5;
+    let filled = |x: usize, y: usize| (0..VIEWS * VIEWS).any(|view| {
+        let (x, y) = (x + view % VIEWS * side, y + view / VIEWS * side);
+        pixels[(y * side * VIEWS + x) * 4 + 3] > 25
+    });
+    let (mut low, mut high) = (Vec4::INFINITY, Vec4::NEG_INFINITY);
+    for (x, y) in (0..side * side).map(|i| (i % side, i / side)).filter(|&(x, y)| filled(x, y)) {
+        for (across, along) in [(-ROOM, -ROOM), (1.0 + ROOM, -ROOM), (-ROOM, 1.0 + ROOM), (1.0 + ROOM, 1.0 + ROOM)] {
+            let at = (Vec2::new(x as f32 + across, y as f32 + along) / side as f32).clamp(Vec2::ZERO, Vec2::ONE);
+            // (how far it reaches sideways, down and along both diagonals)
+            let reach = Vec4::new(at.x, at.y, at.x + at.y, at.x - at.y);
+            (low, high) = (low.min(reach), high.max(reach));
+        }
+    }
+    (low.x < high.x).then(|| {
+        [
+            Vec2::new(low.z - low.y, low.y),
+            Vec2::new(high.w + low.y, low.y),
+            Vec2::new(high.x, high.x - high.w),
+            Vec2::new(high.x, high.z - high.x),
+            Vec2::new(high.z - high.y, high.y),
+            Vec2::new(low.w + high.y, high.y),
+            Vec2::new(low.x, low.x - low.w),
+            Vec2::new(low.x, low.z - low.x),
+        ]
+    })
+}
+
+/// Gives the pictures of a far tree smaller versions, each as full of leaves as the large one. Without them a tree a few
+/// pixels high was drawn from as many of its thousands of points, others at every step: the woods sparkled.
+fn add_smaller_pictures(image: &mut Image) {
+    const SMALLEST: usize = 10;
+    let Some(mut side) = picture_side(image) else { return };
+    let Some(data) = image.data.as_mut() else { return };
+    let mut large: Vec<Vec4> = data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| Color::srgba_u8(r, g, b, a).to_linear().to_vec4())
+        .collect();
+    // How much of each picture is leaf or wood.
+    let share = |pixels: &[Vec4], side: usize, view: usize| of_view(side, view).filter(|&i| pixels[i].w >= SEEN).count() as f32 / (side * side) as f32;
+    let full = std::array::from_fn::<f32, { VIEWS * VIEWS }, _>(|view| share(&large, side, view));
+    while side / 2 >= SMALLEST {
+        let wide = side * VIEWS;
+        side /= 2;
+        let mut small: Vec<Vec4> = (0..(side * VIEWS).pow(2))
+            .map(|i| {
+                let (x, y) = (i % (side * VIEWS) * 2, i / (side * VIEWS) * 2);
+                let four = [y * wide + x, y * wide + x + 1, (y + 1) * wide + x, (y + 1) * wide + x + 1].map(|i| large[i]);
+                let leaf: f32 = four.iter().map(|pixel| pixel.w).sum();
+                let colour = four.iter().map(|pixel| pixel.truncate() * pixel.w).sum::<Vec3>() / leaf.max(1e-4);
+                colour.extend(leaf / 4.0)
+            })
+            .collect();
+        large.clone_from(&small);
+        for (view, share) in full.iter().enumerate() {
+            let mut thick: Vec<f32> = of_view(side, view).map(|i| small[i].w).collect();
+            thick.sort_by(|a, b| b.total_cmp(a));
+            let least = thick[((share * (side * side) as f32).round() as usize).clamp(1, thick.len()) - 1];
+            if least > 0.0 {
+                of_view(side, view).for_each(|i| small[i].w = (small[i].w * SEEN * 1.01 / least).min(1.0));
+            }
+        }
+        data.extend(small.iter().flat_map(|&pixel| Color::from(LinearRgba::from_vec4(pixel)).to_srgba().to_u8_array()));
+        image.texture_descriptor.mip_level_count += 1;
+    }
+}
+
+/// The pixels of one of the pictures of a far tree.
+fn of_view(side: usize, view: usize) -> impl Iterator<Item = usize> {
+    let start = view / VIEWS * side * side * VIEWS + view % VIEWS * side;
+    (0..side * side).map(move |i| start + i / side * side * VIEWS + i % side)
+}
+
+/// How high the middle of a far tree's picture is. The card may be cut to the outline of the tree, so its corners do not
+/// tell.
+fn middle_of_picture(positions: &[[f32; 3]], uv: &[[f32; 2]]) -> Option<f32> {
+    let corners = || uv.iter().map(|uv| uv[1]).zip(positions.iter().map(|position| position[1]));
+    let (top, high) = corners().min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let (bottom, low) = corners().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    (bottom > top).then(|| high + (low - high) * (0.5 - top) / (bottom - top))
+}
+
 fn batch_mesh<'a>(
     source: &Mesh,
     trees: impl Iterator<Item = &'a Tree>,
@@ -1110,16 +1259,7 @@ fn batch_mesh<'a>(
     let mut batch_uv: Vec<[f32; 2]> = Vec::new();
     let mut batch_wind: Vec<[f32; 2]> = Vec::new();
     let mut batch_indices = Vec::new();
-    let vertical_centre = if impostor {
-        let min = positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
-        let max = positions
-            .iter()
-            .map(|p| p[1])
-            .fold(f32::NEG_INFINITY, f32::max);
-        (min + max) * 0.5
-    } else {
-        0.0
-    };
+    let vertical_centre = if impostor { middle_of_picture(positions, uv?)? } else { 0.0 };
     for tree in trees {
         let offset = batch.len() as u32;
         let t = tree.transform;
@@ -1194,6 +1334,99 @@ mod tests {
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3])
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.2, 0.6, 0.1, 1.0]; 3])
             .with_inserted_indices(Indices::U32(vec![0, 1, 2]))
+    }
+
+    /// Sixteen pictures of 80 pixels wide: a round crown in most, and a wider one with gaps between its leaves in the last.
+    fn pictures_of_a_tree() -> Image {
+        const SIDE: usize = 80;
+        let wide = SIDE * VIEWS;
+        let mut pixels = vec![0u8; wide * wide * 4];
+        for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % wide, i / wide);
+            let last = x / SIDE == VIEWS - 1 && y / SIDE == VIEWS - 1;
+            let at = Vec2::new((x % SIDE) as f32 - 39.5, (y % SIDE) as f32 - 39.5);
+            if at.length() < if last { 30.0 } else { 20.0 } && (!last || (x / 5 * 31 + y / 5 * 17 + (x / 5) * (y / 5) * 7) % 5 > 1) {
+                *pixel = [40, 120, 30, 255];
+            }
+        }
+        let size = bevy::render::render_resource::Extent3d { width: wide as u32, height: wide as u32, ..default() };
+        let kind = bevy::render::render_resource::TextureDimension::D2;
+        Image::new(size, kind, pixels, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default())
+    }
+
+    /// The square card of a tree four high, as the asset pack has it.
+    fn card_of_a_tree() -> Mesh {
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[-2.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 4.0, 0.0], [-2.0, 4.0, 0.0]])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]])
+            .with_inserted_indices(Indices::U16(vec![0, 1, 2, 0, 2, 3]))
+    }
+
+    #[test]
+    fn the_card_of_a_far_tree_is_cut_round_all_its_pictures() {
+        let image = pictures_of_a_tree();
+        let corners = outline(image.data.as_ref().unwrap(), picture_side(&image).unwrap()).unwrap();
+        // Every leaf is inside, also those of the widest picture, and hardly more than that.
+        let inside = |at: Vec2| (0..8).all(|i| (corners[(i + 1) % 8] - corners[i]).perp_dot(at - corners[i]) >= 0.0);
+        for turn in 0..64 {
+            let out = Vec2::from_angle(turn as f32 / 64.0 * std::f32::consts::TAU);
+            assert!(inside(Vec2::splat(0.5) + out * 30.0 / 80.0), "{turn}");
+            assert!(!inside(Vec2::splat(0.5) + out * 36.0 / 80.0), "{turn}");
+        }
+        let area = (0..8).map(|i| corners[i].perp_dot(corners[(i + 1) % 8])).sum::<f32>() / 2.0;
+        assert!((0.44..0.58).contains(&area), "{area}");
+
+        let whole = card_of_a_tree();
+        let cut = cut_to_tree(&whole, &image).unwrap();
+        let parts = |mesh: &Mesh| match (mesh.attribute(Mesh::ATTRIBUTE_POSITION), mesh.attribute(Mesh::ATTRIBUTE_UV_0)) {
+            (Some(VertexAttributeValues::Float32x3(places)), Some(VertexAttributeValues::Float32x2(uv))) => (places.clone(), uv.clone()),
+            _ => panic!("a card without corners"),
+        };
+        let (places, uv) = parts(&cut);
+        assert_eq!((places.len(), cut.indices().unwrap().len()), (8, 18));
+        // The picture stays where it was on the card, and its middle is known from either.
+        for (place, uv) in places.iter().zip(&uv) {
+            assert!(Vec3::from_array(*place).distance(Vec3::new(uv[0] * 4.0 - 2.0, 4.0 - uv[1] * 4.0, 0.0)) < 1e-4);
+        }
+        let (square, corners) = parts(&whole);
+        assert!((middle_of_picture(&square, &corners).unwrap() - 2.0).abs() < 1e-4);
+        assert!((middle_of_picture(&places, &uv).unwrap() - 2.0).abs() < 1e-4);
+        // Both sides of it face the same way as before.
+        let facing = |mesh: &Mesh| {
+            let places = parts(mesh).0;
+            let [a, b, c] = std::array::from_fn(|i| Vec3::from_array(places[mesh.indices().unwrap().iter().nth(i).unwrap()]));
+            (b - a).cross(c - a).z > 0.0
+        };
+        assert_eq!(facing(&cut), facing(&whole));
+        assert!(include_str!("forest.wesl").contains(&SEEN.to_string()));
+    }
+
+    #[test]
+    fn smaller_pictures_of_a_tree_have_as_many_leaves() {
+        let mut image = pictures_of_a_tree();
+        let before = image.data.clone().unwrap();
+        add_smaller_pictures(&mut image);
+        assert_eq!(image.texture_descriptor.mip_level_count, 4);
+        let data = image.data.clone().unwrap();
+        let sizes = [80usize, 40, 20, 10].map(|side| (side * VIEWS).pow(2) * 4);
+        assert_eq!(data.len(), sizes.iter().sum::<usize>());
+        assert_eq!(data[..before.len()], before);
+        let share = |start: usize, side: usize, view: usize| {
+            let seen = of_view(side, view).filter(|i| f32::from(data[start + i * 4 + 3]) / 255.0 >= SEEN).count();
+            seen as f32 / (side * side) as f32
+        };
+        let mut start = 0;
+        for (side, size) in [80, 40, 20, 10].into_iter().zip(sizes) {
+            for view in [0, 5, 15] {
+                let (now, large) = (share(start, side, view), share(0, 80, view));
+                assert!((now - large).abs() < 0.06, "{side} wide, picture {view}: {now} of {large}");
+            }
+            start += size;
+        }
+        // An image of something else stays as it is, and so does one that has them already.
+        add_smaller_pictures(&mut image);
+        assert_eq!(image.data.unwrap().len(), data.len());
     }
 
     #[test]

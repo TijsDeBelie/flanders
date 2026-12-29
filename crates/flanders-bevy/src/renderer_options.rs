@@ -156,6 +156,7 @@ impl RendererOptions {
 
 pub(crate) struct RendererOptionsPlugin {
     pub(crate) force_preset: bool,
+    pub(crate) scale: Option<u8>,
 }
 impl Plugin for RendererOptionsPlugin {
     fn build(&self, app: &mut App) {
@@ -166,6 +167,9 @@ impl Plugin for RendererOptionsPlugin {
             app.world_mut()
                 .resource_mut::<RendererOptions>()
                 .use_preset();
+        }
+        if let Some(scale) = self.scale {
+            app.world_mut().resource_mut::<RendererOptions>().scale_percent = scale;
         }
     }
 }

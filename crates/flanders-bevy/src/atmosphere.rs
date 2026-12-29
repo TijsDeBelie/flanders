@@ -59,6 +59,8 @@ pub(crate) struct SceneMotion {
     /// Snow, wetness and daylight as a picture of one pixel, for materials that share their bindings
     /// (`BuildingWeather`).
     pub climate: Handle<Image>,
+    /// The light and the weather on the trees (`TreeLight`), in a picture for the same reason.
+    pub trees: Handle<Image>,
     elapsed: f32,
     snowfall: f32,
     conditions: [f32; 5],
@@ -86,9 +88,72 @@ impl SceneMotion {
         self.conditions[4]
     }
 
+    /// Daylight, as the clouds' shade takes it.
+    pub(crate) fn cloud_light(&self) -> f32 {
+        self.conditions[3]
+    }
+
     pub(crate) fn elapsed_seconds(&self) -> f32 {
         self.elapsed
     }
+}
+
+/// What all trees share: the clock of the wind, daylight for the clouds' shade and rain, the sun (with how far the spring
+/// is in its fourth part), its light, the sky's, and how far the leaves have turned and snow lies.
+#[derive(Default, PartialEq, Clone, Copy)]
+pub(crate) struct TreeLight {
+    pub elapsed: f32,
+    pub cloud_light: f32,
+    pub rain: f32,
+    pub sun: Vec4,
+    pub daylight: Vec3,
+    pub sky: Vec3,
+    pub seasons: Vec2,
+}
+
+impl TreeLight {
+    const TEXELS: u32 = 5;
+
+    /// The picture's bytes: five points of four half numbers. The clock is in two parts, or it would tick.
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        let turns = (self.elapsed / 8.0).floor();
+        [
+            Vec4::new(turns % 2048.0, self.elapsed - turns * 8.0, self.cloud_light, self.rain),
+            self.sun,
+            self.daylight.extend(0.0),
+            self.sky.extend(0.0),
+            self.seasons.extend(0.0).extend(0.0),
+        ]
+        .into_iter()
+        .flat_map(|point| point.to_array())
+        .flat_map(|value| half(value).to_le_bytes())
+        .collect()
+    }
+}
+
+/// A number in 16 bits, as graphics cards read them.
+fn half(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = (bits >> 16 & 0x8000) as u16;
+    match (bits >> 23 & 255) as i32 - 112 {
+        ..=0 => sign,
+        31.. => sign | 0x7bff,
+        power => sign | ((power as u32) << 10 | bits >> 13 & 1023) as u16 + (bits >> 12 & 1) as u16,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn half_numbers_keep_what_the_trees_need() {
+    let back = |half: u16| {
+        let (power, rest) = (i32::from(half >> 10 & 31), f32::from(half & 1023));
+        let size = if power == 0 { 0.0 } else { (1.0 + rest / 1024.0) * 2f32.powi(power - 15) };
+        if half >> 15 == 1 { -size } else { size }
+    };
+    for value in [0.0, 1.0, -1.0, 0.3333, -0.02, 7.996, 2047.0, 1e-9, 0.99999] {
+        assert!((back(half(value)) - value).abs() <= value.abs() / 2048.0 + 1e-6, "{value}");
+    }
+    assert_eq!(back(half(1e9)), 65504.0);
 }
 
 /// The pixel of `SceneMotion::climate`.
@@ -115,6 +180,13 @@ fn setup_scene_motion(
             TextureDimension::D2,
             climate(conditions).to_vec(),
             TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+        )),
+        trees: images.add(Image::new(
+            Extent3d { width: TreeLight::TEXELS, ..default() },
+            TextureDimension::D2,
+            TreeLight::default().bytes(),
+            TextureFormat::Rgba16Float,
             RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
         )),
         elapsed: 0.0,

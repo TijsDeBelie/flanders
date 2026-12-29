@@ -15,7 +15,7 @@ use bevy::{
 
 use crate::{
     colour_grade::SceneExposure,
-    scene::{Graphics, PendingModels, WorldScene},
+    scene::{PendingModels, WorldScene},
     terrain::Ground,
 };
 
@@ -241,7 +241,6 @@ pub struct StartZoom {
 fn spawn_camera(
     mut commands: Commands,
     scene: Res<WorldScene>,
-    graphics: Res<Graphics>,
     zoom: Res<StartZoom>,
 ) {
     let orbit = Orbit::new(
@@ -263,11 +262,8 @@ fn spawn_camera(
         Tonemapping::None,
         DebandDither::Disabled,
         SceneExposure::from_night(0.0),
-        if graphics.software {
-            Msaa::Off
-        } else {
-            Msaa::default()
-        },
+        // The edges are smoothed where the colours are graded, and by SMAA on Ultra.
+        Msaa::Off,
         crate::colour_grade::Edges::default(),
         DistanceFog {
             color: Color::srgb_u8(185, 205, 224),

@@ -19,7 +19,7 @@ var trail: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103)
 var trail_sampler: sampler;
 
-// Where a tuft stands and its turn; its colour and width; its spot on the map, its height and the colour of its petals.
+// Where a tuft stands and its turn; its colour and width (below nothing for who walks here); its spot on the map, its height and the colour of its petals.
 struct Tuft {
     root: vec4<f32>,
     color: vec4<f32>,
@@ -49,17 +49,18 @@ fn vertex(input: Vertex) -> VertexOutput {
         root = tuft.more.xy;
         tip = v.position.y;
         angle = tuft.root.w;
-        let wide = tuft.color.a;
+        let wide = abs(tuft.color.a);
+        let on_foot = tuft.color.a < 0.0;
         let petals = u32(tuft.more.w);
         // Flowers keep their size, whatever the grass round them does.
         let tall = select(tuft.more.z, 0.55 + tuft.more.z * 0.45, tag > (arrayLength(&tufts) - FLOWERS) / TUFTS);
-        var part = v.position * vec3(wide, tall, wide);
+        var part = v.position * vec3(wide, tall, wide) * select(vec3(1.0), vec3(0.4, 1.0, 0.4), on_foot);
         // A blade (`clump`): broad when seen from afar; thin, further apart and with more round it for who walks here.
         if v.uv_b.x > 5.0 {
             let more = v.uv_b.x > 20.0;
             let spine = vec2(v.uv_b.x - select(10.0, 30.0, more), v.uv_b.y);
             let near = 1.0 - smoothstep(8.0, 24.0, distance(view.world_position.xyz, tuft.root.xyz));
-            let blade = spine * (1.0 + 0.9 * near) + (v.position.xz - spine) * mix(1.0, 0.36, near);
+            let blade = spine * (1.0 + 0.9 * near) + (v.position.xz - spine) * mix(1.0, select(0.36, 0.13, on_foot), near);
             part = vec3(blade.x * wide, part.y, blade.y * wide) * select(1.0, near, more);
         }
         let turn = vec2(cos(angle), sin(angle));
