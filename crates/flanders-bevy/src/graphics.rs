@@ -517,9 +517,9 @@ fn apply_quality(
                 },
             ));
         }
-        // Sharpening offsets the softness of smoothed edges and of upscaling; a picture at full resolution
-        // does not need it, and the extra full-screen pass is costly on integrated GPUs.
-        if quality == Quality::Ultra || custom.scale() < 100 {
+        // Sharpening offsets the softness of smoothed edges and of upscaling. Below Ultra the last step does both, and an
+        // extra full-screen pass is costly on integrated GPUs.
+        if quality == Quality::Ultra {
             camera.insert(ContrastAdaptiveSharpening {
                 sharpening_strength: 0.35,
                 ..default()

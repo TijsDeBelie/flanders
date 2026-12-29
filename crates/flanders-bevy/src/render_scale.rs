@@ -5,7 +5,7 @@ use bevy::{
     core_pipeline::{Core3dSystems, FullscreenShader, schedule::Core3d},
     prelude::*,
     render::{
-        Extract, ExtractSchedule, RenderApp, RenderStartup,
+        Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems,
         diagnostic::RecordDiagnostics,
         render_resource::{
             binding_types::{texture_2d, uniform_buffer},
@@ -19,7 +19,7 @@ use bevy::{
 };
 
 use crate::{
-    graphics::Quality, photo::Photo, renderer_options::RendererOptions, ultra_render::Capabilities,
+    colour_grade::SceneExposure, graphics::Quality, photo::Photo, renderer_options::RendererOptions, ultra_render::Capabilities,
 };
 
 pub(crate) struct RenderScalePlugin;
@@ -31,6 +31,7 @@ impl Plugin for RenderScalePlugin {
         app.sub_app_mut(RenderApp)
             .add_systems(ExtractSchedule, scale_camera)
             .add_systems(RenderStartup, prepare)
+            .add_systems(Render, tell.after(RenderSystems::ExtractCommands).before(RenderSystems::PrepareResources))
             .add_systems(
                 Core3d,
                 upscale
@@ -153,7 +154,20 @@ impl Trial {
 }
 
 #[derive(Component)]
-struct ScaledView;
+struct ScaledView {
+    /// Made larger where the colours are graded, in the same go. On Ultra other steps need the large picture before that.
+    with_the_colours: bool,
+}
+
+/// Tells the last step how many pixels were drawn.
+fn tell(mut views: Query<(&mut SceneExposure, Option<(&ScaledView, &MainPassResolutionOverride)>)>) {
+    for (mut look, scaled) in &mut views {
+        look.drawn = match scaled {
+            Some((ScaledView { with_the_colours: true }, size)) => size.as_vec2().extend(0.0).extend(0.0),
+            _ => Vec4::ZERO,
+        };
+    }
+}
 
 fn scale_camera(
     mut commands: Commands,
@@ -178,9 +192,10 @@ fn scale_camera(
             .physical_viewport_size()
             .filter(|size| size.min_element() >= 32);
         if let Some(size) = size.filter(|_| scale < 100 && !photo.on && !dlss) {
-            commands
-                .entity(entity)
-                .insert((ScaledView, MainPassResolutionOverride(size * scale / 100)));
+            commands.entity(entity).insert((
+                ScaledView { with_the_colours: **quality != Quality::Ultra },
+                MainPassResolutionOverride(size * scale / 100),
+            ));
         } else if scaled.contains(entity) {
             commands.entity(entity).remove::<ScaledView>();
             if !dlss {
@@ -233,14 +248,17 @@ fn prepare(
 }
 
 fn upscale(
-    view: ViewQuery<(&ViewTarget, &MainPassResolutionOverride), With<ScaledView>>,
+    view: ViewQuery<(&ViewTarget, &MainPassResolutionOverride, &ScaledView)>,
     pipeline: Res<ScalePipeline>,
     cache: Res<PipelineCache>,
     queue: Res<RenderQueue>,
     mut context: RenderContext,
     mut size_uniform: Local<UniformBuffer<UVec2>>,
 ) {
-    let (target, size) = view.into_inner();
+    let (target, size, scaled) = view.into_inner();
+    if scaled.with_the_colours {
+        return;
+    }
     let id = pipeline.formats.of(target.main_texture_format());
     let Some(pso) = cache.get_render_pipeline(id) else {
         return;
@@ -281,6 +299,26 @@ fn upscale(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_step_knows_how_many_pixels_were_drawn() {
+        let mut app = App::new();
+        app.add_systems(Update, tell);
+        let size = UVec2::new(1440, 900);
+        let look = SceneExposure::from_night(0.0);
+        let whole = app.world_mut().spawn(look).id();
+        let [together, apart] = [true, false].map(|with_the_colours| {
+            app.world_mut().spawn((look, ScaledView { with_the_colours }, MainPassResolutionOverride(size))).id()
+        });
+        app.update();
+        let drawn = |app: &App, view| app.world().get::<SceneExposure>(view).unwrap().drawn;
+        assert_eq!(drawn(&app, whole), Vec4::ZERO);
+        assert_eq!(drawn(&app, together), Vec4::new(1440.0, 900.0, 0.0, 0.0));
+        assert_eq!(drawn(&app, apart), Vec4::ZERO, "Ultra makes it larger before the colours");
+        app.world_mut().entity_mut(together).remove::<ScaledView>();
+        app.update();
+        assert_eq!(drawn(&app, together), Vec4::ZERO);
+    }
 
     #[test]
     fn adaptive_scale_goes_for_sixty_and_respects_the_limits() {
