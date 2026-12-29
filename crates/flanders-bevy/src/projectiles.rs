@@ -34,6 +34,7 @@ impl Plugin for ProjectilePlugin {
                     loose,
                     stage.run_if(resource_exists::<Staged>),
                     animate,
+                    thicken,
                 )
                     .chain(),
             );
@@ -167,8 +168,8 @@ fn prepare(
         ..default()
     });
     commands.insert_resource(Artwork {
-        arrows: meshes.add(Cuboid::new(0.08, 0.08, 1.3)),
-        bolts: meshes.add(Cuboid::new(0.12, 0.12, 0.65)),
+        arrows: meshes.add(shaft(1.0, 0.11)),
+        bolts: meshes.add(shaft(0.65, 0.09)),
         flakes: meshes.add(Cuboid::new(0.20, 0.13, 0.16)),
         stones: meshes.add(stone_ball()),
         timber,
@@ -221,6 +222,54 @@ fn stone_ball() -> Mesh {
     mesh.duplicate_vertices();
     mesh.compute_flat_normals();
     mesh
+}
+
+/// How thick a shaft is, and how much thicker it is drawn far away, where it would be too thin to see.
+const SHAFT: f32 = 0.028;
+const FAR_OFF: f32 = 3.0;
+
+/// An arrow or a bolt that points along +z: a thin shaft with an iron head and pale feathers. (The colours make those of the
+/// material lighter.)
+fn shaft(long: f32, wide: f32) -> Mesh {
+    let part = |x: f32, y: f32, z: f32, at: f32, light: f32| {
+        let mesh = Mesh::from(Cuboid::new(x, y, z)).translated_by(Vec3::Z * at);
+        let corners = mesh.count_vertices();
+        mesh.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[light, light, light, 1.0]; corners])
+    };
+    let feathers = 0.15 - long * 0.5;
+    let mut mesh = part(SHAFT, SHAFT, long, 0.0, 1.5);
+    for other in [
+        part(SHAFT * 1.7, SHAFT * 1.7, 0.07, long * 0.5, 2.5),
+        part(wide, 0.006, 0.17, feathers, 9.0),
+        part(0.006, wide, 0.17, feathers, 9.0),
+    ] {
+        mesh.merge(&other).expect("all parts are made alike");
+    }
+    mesh
+}
+
+/// How much thicker than it is a shaft is drawn from this far.
+fn thicker(far: f32) -> f32 {
+    (far / 22.0).clamp(1.0, FAR_OFF)
+}
+
+type Shaft = Or<(With<Stuck>, With<Flight>)>;
+
+fn thicken(
+    eye: Option<Single<&GlobalTransform, With<crate::camera::Orbit>>>,
+    art: Option<Res<Artwork>>,
+    mut shafts: Query<(&Mesh3d, &mut Transform), Shaft>,
+) {
+    let (Some(eye), Some(art)) = (eye, art) else { return };
+    for (mesh, mut transform) in &mut shafts {
+        if mesh.0 != art.arrows && mesh.0 != art.bolts {
+            continue;
+        }
+        let thick = thicker(eye.translation().distance(transform.translation));
+        if (transform.scale.x - thick).abs() > 0.02 {
+            transform.scale = Vec3::new(thick, thick, 1.0);
+        }
+    }
 }
 
 /// Arrows shot outside a battle (a hunter at game), from and to in scene coordinates.
@@ -546,6 +595,21 @@ mod tests {
     fn carcasses() -> Carcasses {
         let halves = THROWN.map(|species| crate::wildlife::carcass(species, false).1);
         Carcasses { meshes: default(), halves, hide: default(), ready: Vec::new() }
+    }
+
+    #[test]
+    fn an_arrow_is_slender_near_the_eye_and_still_to_be_seen_from_afar() {
+        for (long, wide) in [(1.0, 0.11), (0.65, 0.09)] {
+            let half = shaft(long, wide)
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .and_then(|at| at.as_float3())
+                .unwrap()
+                .iter()
+                .fold(Vec3::ZERO, |most, at| most.max(Vec3::from(*at).abs()));
+            assert!(half.z >= long * 0.5 && half.z < long * 0.5 + 0.05 && half.x.max(half.y) <= wide * 0.5 + 1e-4, "{half}");
+        }
+        assert_eq!(thicker(3.0), 1.0);
+        assert!(SHAFT * thicker(80.0) >= 0.08);
     }
 
     #[test]

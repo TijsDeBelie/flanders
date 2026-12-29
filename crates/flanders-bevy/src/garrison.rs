@@ -361,6 +361,7 @@ impl Garrison {
             stage.model(engine, model);
             self.engines.push(engine);
         }
+        let tops = crate::walls::WallTops::of(world);
         for (row, &men) in rows.iter().zip(&garrison) {
             let (kind, tier, at) = (row[0] as u8, (row[1] as usize).min(3), place(row));
             let n = men as f32;
@@ -390,7 +391,9 @@ impl Garrison {
                 let floor = ground(at) + WALL_TOP[tier];
                 for j in 0..men {
                     let stand = at + along * (j as f32 - (n - 1.0) * 0.5) * POST_GAP;
-                    post(7, stand, floor - ground(stand), out.x.atan2(out.y), Duty::Watch);
+                    // (where a tower stands on the wall they keep watch from its top)
+                    let top = tops.stand(world, stand).unwrap_or(Vec3::new(stand.x, floor, stand.y));
+                    post(7, top.xz(), top.y - ground(top.xz()), out.x.atan2(out.y), Duty::Watch);
                 }
             }
         }

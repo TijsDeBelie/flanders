@@ -2,7 +2,7 @@
 //! long the computer takes to draw it. The pictures are written one after the other, three bytes a pixel, for a video encoder to read.
 //!
 //! PATH is a list of places with `;` between them, evenly spread over the film: `x=10 z=-5 up=2 zoom=60 pitch=20 yaw=140 hour=18 fov=40; zoom=30 yaw=170`. What a place leaves out stays as it was.
-//! `-` records what somebody on foot sees. The length is that of `--benchmark`, which also waits until everything has been loaded.
+//! `-` records what somebody on foot sees, and `- yaw=10 pitch=-3 hour=18; yaw=60` lets them turn their head from where they looked. The length is that of `--benchmark`, which also waits until everything has been loaded.
 
 use std::{
     collections::BTreeMap,
@@ -22,6 +22,7 @@ use bevy::{
 
 use crate::{
     camera::{Benchmark, Orbit},
+    close_camera::CloseCamera,
     photo::Photo,
     scene::WorldScene,
 };
@@ -77,11 +78,16 @@ impl Place {
     }
 }
 
-fn read_path(text: &str) -> Result<Vec<Place>, String> {
-    if text.trim() == "-" {
-        return Ok(vec![]);
+/// The path, and whether it is only that of the eyes of somebody on foot.
+fn read_path(text: &str) -> Result<(Vec<Place>, bool), String> {
+    let text = text.trim();
+    if let Some(looks) = text.strip_prefix('-').filter(|looks| looks.is_empty() || looks.starts_with(' ')) {
+        return if looks.trim().is_empty() { Ok((vec![], true)) } else { Ok((read_places(looks, Place { pitch: 0.0, ..Place::FIRST })?, true)) };
     }
-    let mut last = Place::FIRST;
+    Ok((read_places(text, Place::FIRST)?, false))
+}
+
+fn read_places(text: &str, mut last: Place) -> Result<Vec<Place>, String> {
     text.split(';').map(|place| Place::read(last, place).inspect(|place| last = *place)).collect()
 }
 
@@ -128,6 +134,8 @@ impl Reel {
 #[derive(Resource)]
 pub(crate) struct Film {
     path: Vec<Place>,
+    /// The path is that of the eyes of somebody on foot.
+    eyes: bool,
     frames: usize,
     taken: usize,
     reel: Arc<Mutex<Reel>>,
@@ -135,10 +143,10 @@ pub(crate) struct Film {
 
 impl Film {
     pub(crate) fn new(out: PathBuf, path: &str, frames: usize) -> Result<Self, String> {
-        let path = read_path(path)?;
+        let (path, eyes) = read_path(path)?;
         let file = File::create(&out).map_err(|error| format!("{}: {error}", out.display()))?;
         let reel = Reel { file: BufWriter::new(file), next: 0, waiting: BTreeMap::new() };
-        Ok(Self { path, frames, taken: 0, reel: Arc::new(Mutex::new(reel)) })
+        Ok(Self { path, eyes, frames, taken: 0, reel: Arc::new(Mutex::new(reel)) })
     }
 }
 
@@ -151,8 +159,14 @@ impl Plugin for FilmPlugin {
     }
 }
 
-fn fly(film: Res<Film>, scene: Option<Res<WorldScene>>, mut photo: ResMut<Photo>, mut cameras: Query<(&mut Orbit, &mut Transform, &mut Projection)>) {
+fn fly(film: Res<Film>, scene: Option<Res<WorldScene>>, mut photo: ResMut<Photo>, mut close: ResMut<CloseCamera>, mut cameras: Query<(&mut Orbit, &mut Transform, &mut Projection)>) {
     let (Some(scene), false) = (scene, film.path.is_empty()) else { return };
+    if film.eyes {
+        let place = along(&film.path, film.taken as f32 / (film.frames.max(2) - 1) as f32);
+        close.turn_head(place.yaw.to_radians(), place.pitch.to_radians());
+        crate::atmosphere::set_photo_phase(Some(place.hour.rem_euclid(24.0) / 24.0));
+        return;
+    }
     let Ok((mut orbit, mut transform, mut lens)) = cameras.single_mut() else { return };
     let ground = scene.ground();
     let part = film.taken as f32 / (film.frames.max(2) - 1) as f32;
@@ -210,7 +224,8 @@ mod tests {
 
     #[test]
     fn a_path_goes_through_its_places_and_keeps_what_is_left_out() {
-        let path = read_path("x=10 zoom=100 yaw=350; x=20 zoom=25; z=8 yaw=400").unwrap();
+        let (path, eyes) = read_path("x=10 zoom=100 yaw=350; x=20 zoom=25; z=8 yaw=400").unwrap();
+        assert!(!eyes);
         assert_eq!((path[1].yaw, path[2].x, path[2].zoom), (350.0, 20.0, 25.0));
         let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} {b}");
         for (part, place) in [(0.0, path[0]), (0.5, path[1]), (1.0, path[2])] {
@@ -220,12 +235,16 @@ mod tests {
             near(got.yaw, place.yaw);
         }
         // two places make a straight line, and the zoom goes by equal parts
-        let two = read_path("x=0 zoom=100; x=8 zoom=25").unwrap();
+        let two = read_path("x=0 zoom=100; x=8 zoom=25").unwrap().0;
         near(along(&two, 0.25).x, 2.0);
         near(along(&two, 0.5).zoom, 50.0);
-        let one = read_path("x=3").unwrap();
+        let one = read_path("x=3").unwrap().0;
         near(along(&one, 0.7).x, 3.0);
-        assert!(read_path("-").unwrap().is_empty());
+        assert_eq!(read_path("-").unwrap(), (vec![], true));
+        let (looks, eyes) = read_path("- yaw=-20 hour=18; yaw=35 pitch=-4").unwrap();
+        assert!(eyes && looks.len() == 2);
+        assert_eq!((looks[0].pitch, looks[1].yaw, looks[1].hour), (0.0, 35.0, 18.0));
+        assert!(!read_path("x=-3").unwrap().1);
         assert!(read_path("x=a").is_err() && read_path("q=1").is_err() && read_path("zoom=0").is_err());
     }
 

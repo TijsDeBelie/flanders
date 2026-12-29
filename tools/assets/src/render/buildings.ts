@@ -810,6 +810,34 @@ class B {
     const geo = new THREE.SphereGeometry(r, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2); geo.scale(1, sy, 1);
     return this.add(new THREE.Mesh(geo, mat), x, y, z);
   }
+  /** A haystack: straw built up in rounds against a pole, combed down to a point so that the rain runs off, with loose straw at its foot. */
+  haystack(x: number, z: number, seed: number) {
+    const m = M(), sides = 16, tall = 1.84 + .12 * Math.sin(seed * 2.3), turn = seed * 1.9;
+    // (how far out it stands at each height: each round of straw hangs a little over the one below)
+    const rounds: [number, number][] = [[.62, 0], [.71, .20], [.665, .215], [.755, .47], [.70, .485], [.735, .74], [.66, .76], [.645, 1.0], [.555, 1.02], [.48, 1.27], [.39, 1.29], [.27, 1.55], [.19, 1.57], [.05, tall]];
+    const stack = new THREE.LatheGeometry(rounds.map(([r, y]) => new THREE.Vector2(r, y)), sides), at = stack.attributes.position;
+    for (let i = 0; i < at.count; i++) {
+      const side = Math.floor(i / rounds.length) % sides, y = at.getY(i), a = side / sides * Math.PI * 2;
+      const uneven = 1 + .045 * Math.sin(a * 3 + seed * 5) + .035 * Math.sin(a * 7 + y * 9 + seed) + (side % 2 ? .022 : -.022);
+      const lean = .05 * y * y / tall;
+      at.setXYZ(i, at.getX(i) * uneven + lean * Math.cos(turn), y - (side % 2 && y > .1 && y < 1.5 ? .028 : 0), at.getZ(i) * uneven + lean * Math.sin(turn));
+    }
+    const uv = stack.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 4.4 / TILE, uv.getY(i) * 2.1 / TILE);
+    stack.computeVertexNormals(); this.add(new THREE.Mesh(stack, m.straw), x, 0, z);
+    const lean = .05 * tall;
+    this.cyl(.028, .036, .62, m.darkwood, x + lean * Math.cos(turn), tall - .30, z + lean * Math.sin(turn), 6);
+    this.cyl(.075, .115, .10, m.straw, x + lean * Math.cos(turn), tall - .055, z + lean * Math.sin(turn), 9);
+    // Ends of straw that stick out under the rounds, and what fell off beside it.
+    for (let i = 0; i < 22; i++) {
+      const a = i * 2.4 + seed, [r, y] = ([[.70, .23], [.74, .50], [.71, .77], [.60, 1.03], [.43, 1.30]] as const)[i % 5];
+      const tuft = this.cone(.036, .19 + .05 * Math.sin(i * 3.7), i % 3 ? m.straw : m.hay, x + Math.cos(a) * r, y - .13, z + Math.sin(a) * r, 3);
+      tuft.rotation.set(Math.PI + Math.sin(a) * -.55, 0, Math.cos(a) * .55);
+    }
+    for (let i = 0; i < 9; i++) {
+      const a = i * 1.7 + seed * 3, r = .74 + .17 * Math.abs(Math.sin(i * 2.9 + seed));
+      this.box(.26 + .10 * Math.sin(i * 1.3), .022, .034, i % 2 ? m.straw : m.hay, x + Math.cos(a) * r, .008, z + Math.sin(a) * r, a * 2.3);
+    }
+  }
   /** One of the forest's trees (0 conifer, 1 oak, 2 birch), `s` times its forest size (about 6.5 tall), turned by `ry`. */
   tree(type: number, s: number, x = 0, y = 0, z = 0, ry = 0) { const t = this.add(new THREE.Mesh(treeModel(type).clone(), M().foliage), x, y, z); t.scale.setScalar(s); t.rotation.y = ry; return t; }
   yew(x: number, z: number, seed: number, scale: number) {
@@ -6399,7 +6427,7 @@ function addOption(b: B, kind: number, bit: number, c: OptionCtx) {
     case 0: houseOption(b, bit, c); break;   // house: see houseOption
     case 1: // farm
       if (has(0)) { const p = spot(1.2, 1.2, 2.1, 0); if (p) { b.cyl(0.05, 0.05, 1.9, m.darkwood, p[0], 0, p[1], 6); const arm = b.box(1.2, 0.07, 0.07, m.darkwood, p[0], 1.45, p[1]); arm.rotation.y = 0.4; b.sphere(0.2, m.hay, p[0], 1.95, p[1]); b.pyramid(0.6, 0.6, 0.3, m.darkwood, p[0], 2.1, p[1]); } }
-      if (has(1)) for (let i = 0; i < 2; i++) { const p = spot(1.5, 1.5, 1.4); if (p) { b.dome(0.75, m.hay, p[0], 0, p[1], 1.3); b.cone(0.18, 0.5, m.hay, p[0], 0.95, p[1], 6); } }
+      if (has(1)) for (let i = 0; i < 2; i++) { const p = spot(1.5, 1.5, 1.4); if (p) b.haystack(p[0], p[1], seed + i * 2.7); }
       if (has(2)) { const f = farmFields(c.tier), fw = f.max.x - f.min.x, fx = (f.min.x + f.max.x) / 2, fz = f.max.z + 0.5, n = Math.ceil(fw / 0.9); for (let i = 0; i <= n; i++) b.box(0.1, 0.9, 0.1, m.darkwood, f.min.x + i * fw / n, 0, fz); b.box(fw, 0.08, 0.06, m.wood, fx, 0.55, fz); b.box(fw, 0.08, 0.06, m.wood, fx, 0.8, fz); }   // (along the front edge of the fields)
       if (has(3)) { const p = spot(3.4, 2.6, 3.4); if (p) { b.box(3.2, 2.0, 2.4, m.wood, p[0], 0, p[1]); b.gable(3.4, 2.6, 1.4, m.thatch, p[0], 2.0, p[1], 0.3); b.box(1.2, 1.6, 0.1, m.door, p[0], 0, p[1] + 1.22); } }
       // second tier: windmill, granary, orchard, bee skeps

@@ -175,7 +175,9 @@ impl Aboard {
 pub(super) fn arrive(close: &mut CloseCamera, vessels: &Vessels, ways: &Ways) {
     let harbour = ways.harbour;
     let at = if let Some(wanted) = &close.aboard.wanted {
-        let Some(vessel) = vessels.ships.iter().find(|vessel| wanted.fits(vessel)) else {
+        // (of more than one the nearest to where the walk would begin)
+        let away = |vessel: &&Vessel| vessel.at.translation.xz().distance_squared(close.floor.xz());
+        let Some(vessel) = vessels.ships.iter().filter(|vessel| wanted.fits(vessel)).min_by(|a, b| away(a).total_cmp(&away(b))) else {
             if matches!(wanted, Boarding::Own(_)) && let Some(spot) = ashore(ways, harbour, close.floor) {
                 close.aboard.wanted = None;
                 (close.floor, close.arriving) = (spot, false);
@@ -195,7 +197,7 @@ pub(super) fn arrive(close: &mut CloseCamera, vessels: &Vessels, ways: &Ways) {
     let Some((vessel, near)) = at else { return };
     close.aboard.stand(vessel, vessel.deck.nearest(near));
     close.arriving = false;
-    close.yaw = to_the_bow(vessel);
+    (close.yaw, close.turned) = (to_the_bow(vessel), 0.0);
 }
 
 /// The ship at anchor that somebody on the pavement of the harbour looks at.

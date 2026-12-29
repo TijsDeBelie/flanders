@@ -149,6 +149,8 @@ pub(crate) struct CloseCamera {
     eyes: f32,
     /// Started with `--walk`: the view also updates in a window that has no focus (captures).
     unattended: bool,
+    /// How far a film has turned the head (`turn_head`).
+    turned: f32,
 }
 
 /// `--walk`: start on foot at the middle of the village, or beside it by `offset` (`--focus-offset`), for captures and
@@ -206,6 +208,12 @@ impl CloseCamera {
 
     pub(crate) fn on_horseback(&self) -> bool {
         self.active() && self.riding.on
+    }
+
+    /// Looks so far to the left of where they looked at first, and so far up.
+    pub(crate) fn turn_head(&mut self, left: f32, up: f32) {
+        self.yaw += left - std::mem::replace(&mut self.turned, left);
+        self.pitch = up;
     }
 
     /// Where somebody stands on the deck of a ship, in the ship's own axes.

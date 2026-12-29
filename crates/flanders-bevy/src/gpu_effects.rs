@@ -539,10 +539,12 @@ fn sources(
         weather.autumn_leaves() * 32.0,
         wind,
     );
+    // (there is none over the open water)
+    let meadow = if ground.height_afar(focus).is_some_and(|y| y > -0.5) { 16.0 } else { 0.0 };
     add(
         Kind::Pollen,
         at + Vec3::Y * 1.8,
-        (1.0 - night) * (1.0 - storm) * (1.0 - snow) * 16.0,
+        (1.0 - night) * (1.0 - storm) * (1.0 - snow) * meadow,
         wind * 0.12,
     );
     if storm > 0.15 {

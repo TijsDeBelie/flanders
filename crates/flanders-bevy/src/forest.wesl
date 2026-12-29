@@ -6,6 +6,8 @@ import bevy_pbr::render::{
     mesh_functions::get_tag,
     mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
+    pbr_bindings,
+    pbr_types::{pbr_input_new, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -86,6 +88,32 @@ fn octahedral_frame(direction: vec3<f32>) -> vec2<f32> {
     return vec2(tile.x, 3.0 - tile.y);
 }
 
+// A tree that changes to a simpler one, or back, dissolves into it (`dissolving` of forest.rs). How far it has got goes
+// along with its season in the fourth part of the colour: 1 to 16 for one that comes, and below 0 for one that goes.
+fn dissolving(tag: u32, seed: f32) -> f32 {
+    let moment = (tag >> 23u) & 127u;
+    if moment == 0u {
+        return seed;
+    }
+    let since = (globals.time * 16.0 - f32(moment - 1u) + 127.0 * 512.0) % 127.0;
+    let part = clamp(since / 9.6, 0.0, 1.0);
+    let step = clamp(floor(part * 16.0) + 1.0, 1.0, 16.0);
+    return clamp(seed, 0.0, 1.0) + 0.5 + 2.0 * select(step, -step, ((tag >> 30u) & 1u) == 1u);
+}
+
+// Leaves out the points of a dissolving tree that belong to the other one, and gives back its season.
+fn dissolved(point: vec2<f32>, packed: f32) -> f32 {
+    if packed >= 0.0 && packed < 1.75 {
+        return packed;
+    }
+    let step = floor(packed * 0.5);
+    let grain = fract(52.9829189 * fract(dot(floor(point), vec2(0.06711056, 0.00583715))));
+    if (grain < abs(step) / 16.0) != (step > 0.0) {
+        discard;
+    }
+    return clamp(packed - 2.0 * step - 0.5, 0.0, 1.0);
+}
+
 @vertex
 fn vertex(input: Vertex) -> VertexOutput {
     let v = decompress_vertex(input, input.instance_index);
@@ -97,8 +125,8 @@ fn vertex(input: Vertex) -> VertexOutput {
     // A tree by itself has its tint and season in its tag (`Tree::tag`), those far away in their corners.
     let tag = get_tag(input.instance_index);
     if (tag >> 31u) == 1u {
-        let tint = vec3(f32(tag & 255u), f32((tag >> 8u) & 255u), f32((tag >> 16u) & 255u)) / 255.0;
-        color = vec4(color.rgb * (0.6 + 0.8 * tint), f32((tag >> 24u) & 127u) / 127.0);
+        let tint = vec3(f32(tag & 63u), f32((tag >> 6u) & 63u), f32((tag >> 12u) & 63u)) / 63.0;
+        color = vec4(color.rgb * (0.6 + 0.8 * tint), f32((tag >> 18u) & 31u) / 31.0);
     }
     @if(VERTEX_UVS_A)
     var uv = v.uv;
@@ -142,6 +170,7 @@ fn vertex(input: Vertex) -> VertexOutput {
             * near * strength * leaf * 0.045;
         position += vec3(trunk.x + flutter.x, flutter.y * 0.25, trunk.y + flutter.y);
     }
+    color.a = dissolving(tag, color.a);
     out.world_position = vec4(position, 1.0);
     out.position = position_world_to_clip(position);
     out.world_normal = normal;
@@ -157,15 +186,24 @@ fn vertex(input: Vertex) -> VertexOutput {
     return out;
 }
 
-@fragment
-fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
-    var pbr = pbr_input_from_standard_material(vertex, front);
-    if map_origin.w >= 1.5 && pbr.material.base_color.a < 0.35 {
+// The colour of a point of a tree, before its blossom and snow. Most points of a wood far off are holes in the picture of a
+// tree, or lie behind another tree: those are thrown out before anything else is worked out for them.
+fn plain_colour(vertex: VertexOutput) -> vec3<f32> {
+    let material = pbr_bindings::material;
+    var color = vertex.color * material.base_color;
+    @if(VERTEX_UVS_A)
+    if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+        color *= textureSampleBias(pbr_bindings::base_color_texture, pbr_bindings::base_color_sampler, vertex.uv, view.mip_bias);
+    }
+    if map_origin.w >= 1.5 && color.a < 0.35 {
         discard;
     }
-    // One leaf of a model is as large as a hand of leaves. Near by, its edge is bitten into and
-    // it gets light and dark spots, so that it reads as a tuft of small ones.
-    var dapple = 1.0;
+    return color.rgb;
+}
+
+// One leaf of a model is as large as a hand of leaves. Near by, its edge is bitten into and it gets light and dark spots, so
+// that it reads as a tuft of small ones.
+fn dapple(vertex: VertexOutput) -> f32 {
     @if(VERTEX_UVS_A && VERTEX_UVS_B)
     if map_origin.w > 0.5 && map_origin.w < 1.5 && vertex.uv_b.y > 0.5 {
         let near = 1.0 - smoothstep(70.0, 150.0, distance(vertex.world_position.xyz, view.world_position));
@@ -174,10 +212,15 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
             if tuft < 0.33 * near {
                 discard;
             }
-            dapple = mix(1.0, 0.66 + 0.62 * tuft, near);
+            return mix(1.0, 0.66 + 0.62 * tuft, near);
         }
     }
-    var color = pbr.material.base_color.rgb * dapple;
+    return 1.0;
+}
+
+// Blossom, the colours of autumn and snow: how much of it lies here is the fourth part.
+fn in_season(plain: vec3<f32>, vertex: VertexOutput, up: f32) -> vec4<f32> {
+    var color = plain;
     var seed = vertex.color.a;
     if map_origin.w >= 1.5 {
         let tint = max(vertex.color.rgb, vec3(0.01));
@@ -200,13 +243,43 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
         ) * luma;
         color = mix(color, turned, seasons.x * foliage * (0.55 + 0.45 * fract(seed * 7.13)));
     }
+    var cover = 0.0;
     if seasons.y > 0.001 {
         let flake = fract(seed * 15.83 + 0.31);
-        let cover = smoothstep(0.05, 0.6, pbr.N.y + (flake - 0.5) * 0.3)
+        cover = smoothstep(0.05, 0.6, up + (flake - 0.5) * 0.3)
             * smoothstep(0.0, 0.5, seasons.y - flake * 0.3) * 0.85;
         color = mix(color, vec3(0.93, 0.95, 0.98), cover);
-        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.7, cover);
     }
+    return vec4(color, cover);
+}
+
+@fragment
+fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    var output: FragmentOutput;
+    var vertex = input;
+    vertex.color.a = dissolved(input.position.xy, input.color.a);
+    // Low and Medium: light of its own, without the engine's lamps and shadows.
+    if seasons.w > 0.5 {
+        let plain = plain_colour(vertex) * dapple(vertex);
+        let normal = normalize(vertex.world_normal);
+        let color = in_season(plain, vertex, normal.y).rgb;
+        let shade = cloud_shade(vertex.world_position.xz + map_origin.xy, globals.time, climate[1].y);
+        let facing_sun = max(dot(sun.xyz, normal), 0.0) * (1.0 - shade);
+        let illumination = (sky.xyz + daylight.xyz * (0.22 + 0.66 * facing_sun)) * (1.0 - 0.5 * shade);
+        var far = pbr_input_new();
+        far.material.flags = pbr_bindings::material.flags;
+        far.frag_coord = vertex.position;
+        far.world_position = vertex.world_position;
+        output.color = main_pass_post_lighting_processing(far, vec4(color * illumination, 1.0));
+        return output;
+    }
+    var pbr = pbr_input_from_standard_material(vertex, front);
+    if map_origin.w >= 1.5 && pbr.material.base_color.a < 0.35 {
+        discard;
+    }
+    let dressed = in_season(pbr.material.base_color.rgb * dapple(vertex), vertex, pbr.N.y);
+    var color = dressed.rgb;
+    pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.7, dressed.a);
     if map_origin.z > 0.5 && color.g > color.r + 0.02 {
         // High and Ultra: break each flat crown face into lit and shaded leaf clumps.
         let p = vertex.world_position.xyz;
@@ -226,13 +299,6 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     }
     pbr.material.base_color = vec4(color, 1.0);
     let shade = cloud_shade(vertex.world_position.xz + map_origin.xy, globals.time, climate[1].y);
-    var output: FragmentOutput;
-    if seasons.w > 0.5 {
-        let facing_sun = max(dot(sun.xyz, normalize(vertex.world_normal)), 0.0) * (1.0 - shade);
-        let illumination = (sky.xyz + daylight.xyz * (0.22 + 0.66 * facing_sun)) * (1.0 - 0.5 * shade);
-        output.color = main_pass_post_lighting_processing(pbr, vec4(color * illumination, 1.0));
-    } else {
-        output.color = main_pass_post_lighting_processing(pbr, cloud_lighting(apply_pbr_lighting(pbr), shade));
-    }
+    output.color = main_pass_post_lighting_processing(pbr, cloud_lighting(apply_pbr_lighting(pbr), shade));
     return output;
 }

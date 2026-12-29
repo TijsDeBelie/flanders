@@ -547,6 +547,130 @@ pub(crate) fn guard_walks(world: &World) -> Vec<(Vec<Vec3>, usize)> {
     walks
 }
 
+/// Where soldiers stand on the walls: on the wall walk, and on top of the towers and gates in it. The rules
+/// of a battle only know that somebody is at the post by a piece of wall, a step or two to any side of it.
+#[derive(Default)]
+pub(crate) struct WallTops(Vec<WallTop>);
+
+struct WallTop {
+    at: Vec2,
+    kind: Top,
+    /// The height of the floor above the ground (of a gate: above the sea).
+    floor: f32,
+    /// How far from the middle of the walk or the roof there is room to stand.
+    room: f32,
+}
+
+enum Top {
+    /// The ways along the wall to the next pieces, and how far there is walk that way.
+    Walk(Vec<(Vec2, f32)>),
+    Tower,
+    /// The way along the wall.
+    Gate(Vec2),
+}
+
+/// How far the back foot of a man who fights is behind him.
+const LEG: f32 = 0.55;
+
+impl WallTops {
+    pub(crate) fn of(world: &World) -> Self {
+        Self::among(&world.wall_pieces(), |at| world.height_at(at.x, at.y).max(-0.3))
+    }
+
+    fn among(pieces: &[WallPiece], ground: impl Fn(Vec2) -> f32) -> Self {
+        let (_, adjacent) = link_wall_pieces(pieces);
+        let towers = curtain_towers(pieces, &adjacent);
+        let top = |i: usize| {
+            let (piece, level) = (pieces[i], tier(pieces[i]));
+            let at = point(piece);
+            let turned = Vec2::from_angle(-f32::from(piece.rot) * std::f32::consts::FRAC_PI_4);
+            let half = WIDTH[level] * if piece.options & RAMPART != 0 { 0.8 } else { 0.5 };
+            match piece.kind {
+                _ if level == 0 => None,
+                WALL if towers[i] || adjacent[i].is_empty() => {
+                    let floor = HEIGHT[level] + [0.35, 0.9, 0.9, 1.5][level] + 0.28;
+                    Some(WallTop { at, kind: Top::Tower, floor, room: (half + 0.4 - LEG).max(0.3) })
+                }
+                WALL => {
+                    let ways = adjacent[i].iter().map(|&next| {
+                        let to = point(pieces[next]) - at;
+                        let kept = match pieces[next].kind {
+                            GATE => GATE_HALF + 1.7,
+                            TOWER => TOWER_HALF[tier(pieces[next])] + 0.4,
+                            _ if towers[next] => WIDTH[tier(pieces[next])] * 0.8 + 0.7,
+                            _ => to.length() * 0.5,
+                        };
+                        (to.normalize_or_zero(), (to.length() - kept).max(0.0))
+                    });
+                    let room = (half - PARAPET_WIDTH - LEG).max(0.0);
+                    Some(WallTop { at, kind: Top::Walk(ways.collect()), floor: HEIGHT[level], room })
+                }
+                GATE => {
+                    let along = match adjacent[i].as_slice() {
+                        [a, b, ..] => (point(pieces[*b]) - point(pieces[*a])).normalize_or(turned),
+                        [a] => (point(pieces[*a]) - at).normalize_or(turned),
+                        [] => turned,
+                    };
+                    let ground = [at, at - along * GATE_HALF, at + along * GATE_HALF]
+                        .map(&ground)
+                        .into_iter()
+                        .fold(f32::MIN, f32::max);
+                    let half = (0.72 + level as f32 * 0.06).max(WIDTH[level] * 0.5 + 0.12);
+                    let floor = ground + (HEIGHT[level] + 1.5 + level as f32 * 0.25).max(5.4) - 0.08;
+                    Some(WallTop { at, kind: Top::Gate(along), floor, room: (half - LEG).max(0.0) })
+                }
+                _ => None,
+            }
+        };
+        Self((0..pieces.len()).filter_map(top).collect())
+    }
+
+    /// Where he stands whom the rules have at the post `at`, and how high.
+    pub(crate) fn stand(&self, world: &World, at: Vec2) -> Option<Vec3> {
+        self.stand_on(|at| world.height_at(at.x, at.y).max(-0.3), at)
+    }
+
+    fn stand_on(&self, ground: impl Fn(Vec2) -> f32, at: Vec2) -> Option<Vec3> {
+        let top = self
+            .0
+            .iter()
+            .map(|top| (top.at.distance_squared(at), top))
+            .filter(|(far, _)| *far < 4.5 * 4.5)
+            .min_by(|a, b| a.0.total_cmp(&b.0))?
+            .1;
+        let off = at - top.at;
+        // (beside the walk he stands as far along it as he was from the middle: those of one post keep their distance)
+        let along = |way: Vec2, most: f32| {
+            let (on, aside) = (off.dot(way), off.dot(way.perp()));
+            let on = if aside.abs() > top.room { off.length().copysign(on) } else { on };
+            top.at + way * on.clamp(-most, most) + way.perp() * aside.clamp(-top.room, top.room)
+        };
+        Some(match &top.kind {
+            Top::Tower => {
+                let stand = top.at + off.clamp_length_max(top.room);
+                vertex(stand, ground(top.at) + top.floor)
+            }
+            Top::Gate(way) => vertex(along(*way, GATE_HALF - 0.4), top.floor),
+            Top::Walk(ways) => {
+                let (way, most) = *ways.iter().max_by(|a, b| off.dot(a.0).total_cmp(&off.dot(b.0)))?;
+                let aside = off.dot(way.perp()).abs();
+                // (who is straight beside the middle can go either way, and goes where there is more room)
+                let longest = ways.iter().max_by(|a, b| a.1.total_cmp(&b.1)).filter(|longest| {
+                    aside > top.room && off.dot(way) < aside * 0.5 && most < off.length() && most < longest.1
+                });
+                let stand = longest.map_or_else(
+                    || along(way, most),
+                    |&(way, most)| {
+                        let aside = off.dot(way.perp()).clamp(-top.room, top.room);
+                        top.at + way * off.length().min(most) + way.perp() * aside
+                    },
+                );
+                vertex(stand, ground(stand) + top.floor)
+            }
+        })
+    }
+}
+
 fn point(piece: WallPiece) -> Vec2 {
     Vec2::new(piece.x, piece.y)
 }
@@ -1551,6 +1675,45 @@ fn shake_gates(
 mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn soldiers_on_a_wall_stand_on_its_walk_its_towers_and_its_gate() {
+        let piece = |i: usize, x: f32, kind: u8| WallPiece { b: i, x, y: 0.0, kind, rot: 0, tier: 2, options: 0 };
+        let pieces: Vec<_> = [WALL, WALL, WALL, GATE, WALL, WALL, WALL]
+            .into_iter()
+            .enumerate()
+            .map(|(i, kind)| piece(i, i as f32 * 6.0, kind))
+            .collect();
+        let tops = WallTops::among(&pieces, |_| 1.0);
+        let (_, adjacent) = link_wall_pieces(&pieces);
+        let towers = curtain_towers(&pieces, &adjacent);
+        assert!(towers[0] && towers[6] && !towers[1], "{towers:?}");
+        let half = WIDTH[2] * 0.5;
+        for (i, piece) in pieces.iter().enumerate() {
+            let mut stood: Vec<Vec3> = Vec::new();
+            // the rules put them round the middle of the piece, 1.2 and 1.8 from it
+            for (k, far) in [(0.5_f32, 1.2), (3.1, 1.2), (1.6, 1.8)] {
+                let stand = tops.stand_on(|_| 1.0, point(*piece) + Vec2::from_angle(k) * far).unwrap();
+                let up = stand.y - 1.0;
+                if piece.kind == GATE {
+                    // (the beam over the doorway ends 0.08 below the tops of its pillars)
+                    let beam = HEIGHT[2] + 1.5 + 0.5 - 0.08;
+                    assert!((up - beam).abs() < 1e-3 && stand.z.abs() < half, "{i}: {stand}");
+                } else if towers[i] {
+                    assert!((HEIGHT[2] + 1.1..HEIGHT[2] + 1.3).contains(&up), "{i}: {stand}");
+                    assert!(stand.xz().distance(point(*piece)) < half + 0.3, "{i}: {stand}");
+                } else {
+                    assert!((up - HEIGHT[2]).abs() < 1e-3, "{i}: {stand}");
+                    assert!(stand.z.abs() <= half - PARAPET_WIDTH - 0.25, "{i}: {stand}");
+                }
+                assert!(stood.iter().all(|other| other.distance(stand) > 0.45), "{i}: {stood:?} {stand}");
+                stood.push(stand);
+            }
+        }
+        // who stands on the walk already stays there, and nobody is lifted onto a wall far away
+        assert_eq!(tops.stand_on(|_| 1.0, Vec2::new(7.4, 0.3)).unwrap().xz(), Vec2::new(7.4, 0.3));
+        assert_eq!(tops.stand_on(|_| 1.0, Vec2::new(9.0, 9.0)), None);
+    }
 
     #[test]
     fn only_a_tower_joined_to_a_wall_run_uses_the_masonry_base() {

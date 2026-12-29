@@ -158,7 +158,8 @@ impl Plugin for VillagersPlugin {
             .add_systems(
                 Update,
                 (walk.in_set(crate::figure::FillCrowd), draw_carts, follow, overhear, tell_of_homes).chain(),
-            );
+            )
+            .add_systems(Update, make_way.after(crate::figure::FillCrowd).after(draw_carts));
     }
 }
 
@@ -213,6 +214,9 @@ struct Agent {
     prey: Option<usize>,
     /// The village (`Routes::layout`) in which there is no dry way to where they want to go.
     stuck: Option<u64>,
+    /// How far they have stepped off their way to let others pass, and whether they are doing so now.
+    aside: Vec2,
+    stepping: bool,
 }
 
 impl Agent {
@@ -251,6 +255,8 @@ struct People {
     bridges: Vec<f32>,
     clock: f32,
     synced: f32,
+    /// Where the first of them is in this picture's crowd.
+    first: usize,
 }
 
 impl People {
@@ -402,6 +408,8 @@ impl People {
                     shift: 0.0,
                     prey: None,
                     stuck: None,
+                    aside: Vec2::ZERO,
+                    stepping: false,
                 });
             }
             let places = &self.places;
@@ -893,9 +901,12 @@ impl People {
                 && a.look.tool != tool::BOW
             {
                 Pose::Work
+            } else if a.stepping {
+                Pose::Walk
             } else {
                 Pose::Idle
             };
+            let at = a.at + a.aside;
             let mut look = a.look;
             // (never the children)
             let ill = a.scale > 0.85 && self.ill.0.contains(&a.id);
@@ -927,10 +938,10 @@ impl People {
                 look.tool = tool;
             }
             out.push(Draw {
-                at: (a.at - origin).extend(ground(a.at)).xzy(),
+                at: (at - origin).extend(ground(at)).xzy(),
                 yaw,
                 pose,
-                phase: if walking { a.gait } else { t + a.seed },
+                phase: if walking { a.gait } else if pose == Pose::Walk { t * 5.0 } else { t + a.seed },
                 speed: if walking { a.pace } else { 0.0 },
                 look,
                 scale: a.scale,
@@ -1339,6 +1350,7 @@ pub(crate) fn walk(
             );
         }
     }
+    people.first = crowd.people.len();
     people.draws(world, scene.ground().origin(), &mut crowd.people);
     let target = roster.follow.and_then(|id| {
         let a = people.agents.iter().find(|a| a.id == id)?;
@@ -1348,6 +1360,113 @@ pub(crate) fn walk(
     roster.at = target.map(|(at, _)| at);
     if let Some((_, yaw)) = target {
         roster.yaw = yaw;
+    }
+}
+
+/// How much room there is between the middles of two people who pass each other, how far somebody steps aside for it at
+/// most, how far ahead they look, and how fast they do it, in metres and seconds.
+const ROOM: f32 = 0.85;
+const ASIDE: f32 = 1.1;
+const AHEAD: f32 = 3.2;
+const STEP_ASIDE: f32 = 1.3;
+
+/// Somebody near: where they are, which way they walk (zero: they stand) and whether they are a villager, who steps aside
+/// as well.
+#[derive(Clone, Copy)]
+struct Passer {
+    at: Vec2,
+    way: Vec2,
+    villager: bool,
+}
+
+/// How far somebody whose way leads over `at` has to step aside. `now` is how far they have already.
+fn step_aside(at: Vec2, way: Vec2, now: Vec2, others: impl Iterator<Item = Passer>) -> Vec2 {
+    let mut most = Vec2::ZERO;
+    for other in others {
+        // seen along the way of whoever walks
+        let (along, ahead, side) = if way != Vec2::ZERO {
+            let to = other.at - at;
+            (way, to.dot(way), to.dot(way.perp()))
+        } else if other.way != Vec2::ZERO && !other.villager {
+            let to = at - other.at;
+            (other.way, to.dot(other.way), -to.dot(other.way.perp()))
+        } else {
+            continue;
+        };
+        if !(-ROOM..AHEAD).contains(&ahead) || side.abs() > ROOM {
+            continue;
+        }
+        let already = now.dot(along.perp());
+        let right = if already.abs() > 0.08 {
+            already > 0.0
+        } else if way != Vec2::ZERO && other.way.dot(way) < -0.3 {
+            // both step to their own right
+            true
+        } else {
+            side <= 0.0
+        };
+        let far = if right { side + ROOM } else { side - ROOM }.clamp(-ASIDE, ASIDE);
+        if far.abs() > most.length() {
+            most = along.perp() * far;
+        }
+    }
+    most
+}
+
+/// Villagers do not walk through each other or through soldiers: they step aside, as long as there is room.
+fn make_way(
+    time: Res<crate::simclock::SimClock>,
+    session: Option<NonSend<Session>>,
+    scene: Res<WorldScene>,
+    crowd: Res<Crowd>,
+    village: Option<ResMut<Village>>,
+    mut order: Local<Vec<(f32, u32)>>,
+) {
+    let (Some(session), Some(mut village)) = (session, village) else {
+        return;
+    };
+    let (world, people, dt) = (session.world(), &mut village.0, time.delta_secs().min(0.1));
+    let own = people.first..people.first + people.agents.len();
+    if dt <= 0.0 || world.battle_active() || own.end > crowd.people.len() {
+        return;
+    }
+    let origin = scene.ground().origin();
+    let height = |at: Vec2| crate::scene::walk_ground(world, &people.bridges, at);
+    // everyone from west to east, to find those who are near quickly
+    order.clear();
+    order.extend(crowd.people.iter().zip(0..).filter(|(draw, _)| draw.pose != Pose::Lie).map(|(draw, i)| (draw.at.x, i)));
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    for (i, a) in people.agents.iter_mut().enumerate() {
+        let me = own.start + i;
+        let (at, feet) = (a.at - origin, crowd.people[me].at.y);
+        let way = if a.pace > 0.0 { Vec2::new(a.yaw.sin(), a.yaw.cos()) } else { Vec2::ZERO };
+        let first = order.partition_point(|&(x, _)| x < at.x - AHEAD);
+        let near = order[first..].iter().take_while(|(x, _)| *x <= at.x + AHEAD).filter_map(|&(_, j)| {
+            let (j, draw) = (j as usize, &crowd.people[j as usize]);
+            let close = j != me && (draw.at.z - at.y).abs() <= AHEAD && (draw.at.y - feet).abs() < 1.2;
+            close.then(|| Passer {
+                at: draw.at.xz(),
+                way: if draw.speed > 0.0 { Vec2::new(draw.yaw.sin(), draw.yaw.cos()) } else { Vec2::ZERO },
+                villager: own.contains(&j),
+            })
+        });
+        // (who is busy at a fire or on a building stays where the work is, but walks there as anyone does)
+        let free = a.duty == Duty::None || way != Vec2::ZERO;
+        let mut want = if free { step_aside(at, way, a.aside, near) } else { Vec2::ZERO };
+        if want != Vec2::ZERO {
+            // not into a building, off a bridge or into the water
+            let to = a.at + want;
+            let into = people.places.iter().any(|place| {
+                let far = to.distance_squared(place.at);
+                far < place.radius * place.radius && far < a.at.distance_squared(place.at)
+            });
+            if into || (height(to) - height(a.at)).abs() > 0.5 {
+                want = Vec2::ZERO;
+            }
+        }
+        let step = (want - a.aside).clamp_length_max(STEP_ASIDE * dt);
+        a.stepping = a.pace <= 0.0 && step.length() > STEP_ASIDE * dt * 0.5;
+        a.aside += step;
     }
 }
 
@@ -1555,7 +1674,7 @@ fn draw_carts(
             - std::f32::consts::PI;
         a.cart_yaw += turn * 0.12;
         let back = Vec2::new(a.cart_yaw.sin(), a.cart_yaw.cos());
-        let at = a.at - back * 2.1;
+        let at = a.at + a.aside - back * 2.1;
         let colour = places.get(a.work).and_then(|p| load(p.kind)).unwrap_or(0x9a7a4a);
         if shown == pool.len() {
             let load = commands
@@ -1657,6 +1776,46 @@ mod tests {
     }
 
     #[test]
+    fn people_who_meet_step_aside_and_go_on_where_they_were_going() {
+        // somebody walks north to south over a soldier who stands there, or who comes the other way, or from the side
+        for (soldier, march) in [
+            (Vec2::ZERO, Vec2::ZERO),
+            (Vec2::new(0.3, 0.0), Vec2::ZERO),
+            (Vec2::new(-0.3, 0.0), Vec2::ZERO),
+            (Vec2::new(0.0, 6.0), Vec2::new(0.0, -1.4)),
+            (Vec2::new(0.2, 6.0), Vec2::new(0.0, -1.4)),
+        ] {
+            let (mut aside, mut nearest, mut most) = (Vec2::ZERO, f32::MAX, 0.0_f32);
+            for frame in 0..600 {
+                let t = frame as f32 / 60.0;
+                let at = Vec2::new(0.0, -6.0 + 1.3 * t);
+                let other = Passer { at: soldier + march * t, way: march.normalize_or_zero(), villager: false };
+                nearest = nearest.min((at + aside).distance(other.at));
+                let step = (step_aside(at, Vec2::Y, aside, [other].into_iter()) - aside).clamp_length_max(STEP_ASIDE / 60.0);
+                aside += step;
+                most = most.max(aside.length());
+            }
+            assert!(nearest > 0.6, "{soldier} {march}: {nearest}");
+            assert!(most <= ASIDE + 0.01 && aside.length() < 0.01, "{soldier} {march}: {most} {aside}");
+        }
+    }
+
+    #[test]
+    fn who_stands_in_the_way_of_soldiers_steps_aside() {
+        let soldier = |at: Vec2| Passer { at, way: Vec2::Y, villager: false };
+        for side in [-0.4, -0.1, 0.1, 0.4] {
+            let at = Vec2::new(side, 0.0);
+            let far = step_aside(at, Vec2::ZERO, Vec2::ZERO, [soldier(Vec2::new(0.0, -2.0))].into_iter());
+            assert!((at + far).x.abs() > ROOM - 0.01, "{side}: {far}");
+            assert_eq!(far.x.signum(), side.signum());
+        }
+        // (not for one who has passed, and not for another villager, who does it)
+        assert_eq!(step_aside(Vec2::ZERO, Vec2::ZERO, Vec2::ZERO, [soldier(Vec2::new(0.0, 2.0))].into_iter()), Vec2::ZERO);
+        let villager = Passer { villager: true, ..soldier(Vec2::new(0.0, -2.0)) };
+        assert_eq!(step_aside(Vec2::ZERO, Vec2::ZERO, Vec2::ZERO, [villager].into_iter()), Vec2::ZERO);
+    }
+
+    #[test]
     fn residents_of_the_same_hall_start_apart() {
         let mut world = World::new(1337, 0, 0);
         world.flatten(18, 5.0);
@@ -1722,6 +1881,8 @@ mod tests {
             shift: 0.0,
             prey: None,
             stuck: None,
+            aside: Vec2::ZERO,
+            stepping: false,
         };
         dress(&mut agent, 4);
         assert_eq!(agent.look.tool, tool::AXE, "a woodcutter carries an axe");

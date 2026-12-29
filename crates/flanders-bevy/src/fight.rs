@@ -23,6 +23,7 @@ use crate::{
     session::{Session, SideColours, guildsman_look, soldier_look},
     simclock::SimClock,
     terrain::Ground,
+    walls::WallTops,
 };
 
 /// How far from the eye a soldier is drawn.
@@ -208,6 +209,8 @@ struct Tower {
 #[derive(Clone, Copy, Debug)]
 struct Spot {
     at: Vec2,
+    /// Where he is drawn: up on a wall that is on the wall walk, not beside it.
+    stand: Vec2,
     yaw: f32,
     /// The height of his feet, and how much of that is the wall under them.
     feet: f32,
@@ -219,12 +222,15 @@ struct Spot {
 }
 
 impl Spot {
-    fn of(u: &[f32], world: &World, bridges: &[f32], towers: &[Tower]) -> Self {
+    fn of(u: &[f32], world: &World, bridges: &[f32], towers: &[Tower], tops: &WallTops) -> Self {
         let at = Vec2::new(u[2], u[3]);
-        let ground = crate::scene::walk_ground(world, bridges, at);
         // (for attackers the core's number is the depth of the water they wade through)
         let water = (u[0] == 1.0 && u[9] > 0.02).then(|| world.height_at(at.x, at.y) + u[9] - 0.12);
-        let wall = if water.is_some() { 0.0 } else { u[9] };
+        let up = if water.is_some() { 0.0 } else { u[9] };
+        let top = (up > 0.5).then(|| tops.stand(world, at)).flatten();
+        let stand = top.map_or(at, |top| top.xz());
+        let ground = crate::scene::walk_ground(world, bridges, stand);
+        let wall = top.map_or(up, |top| top.y - ground);
         let archer = u[0] == 0.0 && u[1] == 1.0;
         let tower = towers
             .iter()
@@ -238,6 +244,7 @@ impl Spot {
         });
         Self {
             at,
+            stand,
             yaw: FRAC_PI_2 - u[8],
             feet: water.map_or(ground, |surface| surface.max(ground)) + wall,
             wall,
@@ -295,7 +302,7 @@ impl Man {
             share: 1.0,
             from: to,
             to,
-            at: Vec3::new(to.at.x - origin.x, to.feet, to.at.y - origin.y),
+            at: Vec3::new(to.stand.x - origin.x, to.feet, to.stand.y - origin.y),
             yaw: to.yaw,
             seed,
             gait: seed.abs() * 2.0,
@@ -405,8 +412,8 @@ impl Man {
 
     /// Moves him `share` of the way from one tick to the next. Returns whether he is afloat.
     fn walk(&mut self, share: f32, tick: f32, dt: f32, field: &Field) -> bool {
-        let at = self.from.at.lerp(self.to.at, share);
-        let mut way = self.from.at.distance(self.to.at) / tick;
+        let at = self.from.stand.lerp(self.to.stand, share);
+        let mut way = self.from.stand.distance(self.to.stand) / tick;
         if share >= 1.0 {
             way = 0.0;
         }
@@ -559,6 +566,8 @@ pub(crate) struct Fight {
     quiet: u8,
     men: Vec<Option<Man>>,
     bridges: Vec<f32>,
+    /// Where one stands on the walls, and the walls that was for.
+    tops: (Option<crate::walls::Layout>, WallTops),
     /// Engines and rafts nobody uses any more.
     left: Vec<Entity>,
 }
@@ -607,6 +616,12 @@ impl Fight {
         } else {
             Vec::new()
         };
+        if units.chunks_exact(14).any(|u| u[0] == 0.0 && u[9] > 0.5) {
+            let layout = crate::walls::Layout::from_world(world);
+            if self.tops.0.as_ref() != Some(&layout) {
+                self.tops = (Some(layout), WallTops::of(world));
+            }
+        }
         let weights = world.battle_weights();
         let listed = units.len() / 14;
         let gone = self.men.drain(listed.min(self.men.len())..).flatten();
@@ -616,7 +631,7 @@ impl Fight {
             let old = slot
                 .take()
                 .filter(|man| (man.side, man.kind) == (u[0] as u8, u[1] as u8));
-            let to = Spot::of(u, world, &self.bridges, &towers);
+            let to = Spot::of(u, world, &self.bridges, &towers, &self.tops.1);
             if u[6] == 0.0 {
                 // (who still has health has run from the field)
                 *slot = match old {
@@ -1011,7 +1026,7 @@ mod tests {
     use super::*;
 
     fn spot(x: f32, yaw: f32) -> Spot {
-        Spot { at: Vec2::new(x, 0.0), yaw, feet: 0.0, wall: 0.0, water: None, roof: None }
+        Spot { at: Vec2::new(x, 0.0), stand: Vec2::new(x, 0.0), yaw, feet: 0.0, wall: 0.0, water: None, roof: None }
     }
 
     /// side, kind, x, y, health, most, alive, blow, face, height, boss, phase, name, aura

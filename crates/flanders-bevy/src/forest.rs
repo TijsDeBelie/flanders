@@ -13,7 +13,7 @@ use bevy::{
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
     light::NotShadowCaster,
     math::Vec3A,
-    mesh::{Indices, MeshTag, VertexAttributeValues},
+    mesh::{Indices, MeshTag, MeshVertexAttribute, VertexAttributeValues},
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::{
@@ -58,13 +58,27 @@ struct Tree {
 /// The tints of trees lie between these.
 const TINTS: (f32, f32) = (0.6, 1.4);
 
+/// A tree and the simpler one that takes its place farther off dissolve into each other in this time, in seconds. When it
+/// began is told in parts of a second, and starts again after so many of them (as in `forest.wesl`).
+const DISSOLVE: f32 = 0.6;
+const MOMENTS: f32 = 16.0;
+const ROUND: u32 = 127;
+/// Farther than this between two pictures the camera did not fly there.
+const JUMP: f32 = 60.0;
+
+/// The part of a tag that tells that a tree has been coming or going since `now`.
+fn dissolving(now: f32, going: bool) -> u32 {
+    let moment = (now * MOMENTS) as u32 % ROUND + 1;
+    (going as u32) << 30 | moment << 23
+}
+
 impl Tree {
     /// Its tint and season for `forest.wesl`, marked as a tree by itself.
     fn tag(&self) -> MeshTag {
         let part = |value: f32, most: f32| (value.clamp(0.0, 1.0) * most).round() as u32;
         let [red, green, blue] =
-            self.tint.to_array().map(|tint| part((tint - TINTS.0) / (TINTS.1 - TINTS.0), 255.0));
-        MeshTag::new(1 << 31 | part(self.seasonal_seed, 127.0) << 24 | blue << 16 | green << 8 | red)
+            self.tint.to_array().map(|tint| part((tint - TINTS.0) / (TINTS.1 - TINTS.0), 63.0));
+        MeshTag::new(1 << 31 | part(self.seasonal_seed, 31.0) << 18 | blue << 12 | green << 6 | red)
     }
 }
 
@@ -272,6 +286,8 @@ struct ForestViews {
     others: Option<u32>,
     planted: PlantedView,
     style: Option<(bool, bool, bool)>,
+    /// The trees that are dissolving, until when, and what they are after it: their tag, or gone.
+    dissolving: Vec<(f32, Entity, Option<u32>)>,
 }
 
 struct Prototype {
@@ -314,6 +330,8 @@ impl Model {
 struct TileView {
     /// The trees one by one, or all of them in one piece.
     trees: Vec<Entity>,
+    /// They are drawn one by one.
+    alone: bool,
     level: (usize, bool),
     drawn: Vec<usize>,
 }
@@ -323,6 +341,12 @@ impl TileView {
         for tree in self.trees {
             commands.entity(tree).despawn();
         }
+    }
+
+    /// Each piece and its tag: a tree by itself has one of its own.
+    fn tags<'a>(&'a self, trees: &'a [Tree]) -> impl Iterator<Item = (Entity, u32)> + 'a {
+        let alone = self.alone;
+        self.trees.iter().enumerate().map(move |(i, &tree)| (tree, if alone { trees[self.drawn[i]].tag().value } else { 0 }))
     }
 }
 
@@ -474,7 +498,8 @@ fn draw_forest(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TreeMaterial>>,
     mut views: Local<ForestViews>,
-    (motion, physical, artwork, server, gallery): (
+    (time, motion, physical, artwork, server, gallery): (
+        Res<Time>,
         Res<SceneMotion>,
         Res<crate::graphics::PhysicalSky>,
         Res<TreeArtwork>,
@@ -573,7 +598,10 @@ fn draw_forest(
                     if card && texture.is_none() {
                         continue;
                     }
-                    let handle = source.mesh.clone();
+                    // The simpler tree had not half the leaves of the one it takes the place of: the woods grew thin
+                    // some way off, and full again when one came nearer.
+                    let fuller = (level == 2 && !winter).then(|| meshes.get(&source.mesh).and_then(fuller_crown)).flatten();
+                    let handle = fuller.map_or_else(|| source.mesh.clone(), |mesh| meshes.add(mesh));
                     let material = materials.add(TreeMaterial {
                         base: StandardMaterial {
                             base_color_texture: texture,
@@ -744,6 +772,20 @@ fn draw_forest(
             (&mut views.models, &mut meshes),
         );
     }
+    let now = time.elapsed_secs_wrapped();
+    views.dissolving.retain(|&(until, tree, after)| {
+        // (the clock of the graphics card starts again after an hour)
+        let over = now >= until || until - now > 60.0;
+        if over && let Ok(mut tree) = commands.get_entity(tree) {
+            match after {
+                Some(tag) => {
+                    tree.try_insert(MeshTag::new(tag));
+                }
+                None => tree.try_despawn(),
+            }
+        }
+        !over
+    });
     let at = camera.translation;
     let gallery_centre = gallery.as_ref().map(|view| view.centre.xz());
     if gallery_centre != views.gallery_centre {
@@ -763,7 +805,7 @@ fn draw_forest(
         let (eye, target, _) = view.camera_pose();
         (view.centre.xz(), eye.xz(), target.xz() - eye.xz())
     });
-    views.camera = Some(at);
+    let flown = views.camera.replace(at).is_some_and(|last| last.distance(at) < JUMP) && gallery.is_none();
     let prototypes = views
         .prototypes
         .as_ref()
@@ -868,7 +910,8 @@ fn draw_forest(
         };
         let standing = drawn.iter().map(|&id| &trees[id]);
         // Far away there are thousands, of a few corners each: those are one piece for a whole tile.
-        let entities: Vec<Entity> = if level < if native { 3 } else { 2 } {
+        let alone = level < if native { 3 } else { 2 };
+        let entities: Vec<Entity> = if alone {
             let Some(model) = Model::of(source, &mut views.models, &mut meshes) else {
                 continue;
             };
@@ -885,9 +928,23 @@ fn draw_forest(
                 commands.entity(tree).insert(NotShadowCaster);
             }
         }
-        let view = TileView { trees: entities, level: (level, thin), drawn };
-        if let Some(old) = views.tiles.insert(*key, view) {
-            old.leave(&mut commands);
+        let view = TileView { trees: entities, alone, level: (level, thin), drawn };
+        let dissolve = flown && existing.is_some() && !same_level;
+        if dissolve {
+            for (tree, tag) in view.tags(trees) {
+                commands.entity(tree).insert(MeshTag::new(tag | dissolving(now, false)));
+                views.dissolving.push((now + DISSOLVE, tree, Some(tag)));
+            }
+        }
+        match views.tiles.insert(*key, view) {
+            Some(old) if dissolve => {
+                for (tree, tag) in old.tags(trees) {
+                    commands.entity(tree).insert(MeshTag::new(tag | dissolving(now, true)));
+                    views.dissolving.push((now + DISSOLVE, tree, None));
+                }
+            }
+            Some(old) => old.leave(&mut commands),
+            None => {}
         }
     }
 }
@@ -899,6 +956,52 @@ fn native_species(x: i32, z: i32, kind: usize) -> usize {
     } else {
         2 + (seed * 4.0) as usize
     }
+}
+
+/// The same tree with every leaf once more, turned round the trunk.
+fn fuller_crown(source: &Mesh) -> Option<Mesh> {
+    let triple = |name: MeshVertexAttribute| match source.attribute(name) {
+        Some(VertexAttributeValues::Float32x3(values)) => Some(values.clone()),
+        _ => None,
+    };
+    let (mut positions, mut normals) = (triple(Mesh::ATTRIBUTE_POSITION)?, triple(Mesh::ATTRIBUTE_NORMAL)?);
+    let Some(VertexAttributeValues::Float32x4(colors)) = source.attribute(Mesh::ATTRIBUTE_COLOR) else { return None };
+    let mut colors = colors.clone();
+    let mut indices: Vec<u32> = source.indices()?.iter().map(|i| i as u32).collect();
+    let turn = Quat::from_rotation_y(2.1);
+    let leaf = |i: u32| colors[i as usize][1] > colors[i as usize][0] * 1.12;
+    let leaves: Vec<u32> = indices.chunks_exact(3).filter(|corners| corners.iter().all(|&i| leaf(i))).flatten().copied().collect();
+    let mut copies = HashMap::<u32, u32>::new();
+    for old in leaves {
+        let new = *copies.entry(old).or_insert_with(|| {
+            let i = old as usize;
+            let at = turn * Vec3::from_array(positions[i]) * Vec3::new(0.94, 0.985, 0.94);
+            positions.push(at.to_array());
+            normals.push((turn * Vec3::from_array(normals[i])).to_array());
+            colors.push(colors[i]);
+            positions.len() as u32 - 1
+        });
+        indices.push(new);
+    }
+    let uv = match source.attribute(Mesh::ATTRIBUTE_UV_0) {
+        Some(VertexAttributeValues::Float32x2(uv)) => {
+            let mut all = uv.clone();
+            let mut added: Vec<(u32, u32)> = copies.into_iter().map(|(old, new)| (new, old)).collect();
+            added.sort_unstable();
+            all.extend(added.into_iter().map(|(_, old)| uv[old as usize]));
+            Some(all)
+        }
+        _ => None,
+    };
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(indices));
+    if let Some(uv) = uv {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    }
+    Some(mesh)
 }
 
 /// Rounds the normals of a low-poly tree's crowns: each foliage vertex leans its
@@ -1099,11 +1202,35 @@ mod tests {
             let tag = Tree { transform: Transform::IDENTITY, tint, seasonal_seed: season, thinned: false }.tag().value;
             assert_eq!(tag >> 31, 1, "a tree by itself");
             // as `forest.wesl` reads it
-            let part = |shift: u32| 0.6 + 0.8 * ((tag >> shift) & 255) as f32 / 255.0;
-            assert!((Vec3::new(part(0), part(8), part(16)) - tint).abs().max_element() < 0.002, "{tint}");
-            assert!((((tag >> 24) & 127) as f32 / 127.0 - season).abs() < 0.005);
+            let part = |shift: u32| 0.6 + 0.8 * ((tag >> shift) & 63) as f32 / 63.0;
+            assert!((Vec3::new(part(0), part(6), part(12)) - tint).abs().max_element() < 0.0065, "{tint}");
+            assert!((((tag >> 18) & 31) as f32 / 31.0 - season).abs() < 0.017);
+            // (it stands still: there is room beside it for one that dissolves)
+            assert_eq!(tag >> 23 & 255, 0);
+            for (now, going) in [(0.0, false), (3.7, true), (3599.9, false)] {
+                let both = tag | dissolving(now, going);
+                assert_eq!((both >> 31, both & 0x7f_ffff), (1, tag & 0x7f_ffff));
+                assert_eq!((both >> 30 & 1 == 1, (both >> 23 & 127) - 1), (going, (now * MOMENTS) as u32 % ROUND));
+            }
         }
         assert!(include_str!("forest.wesl").contains("color.rgb * (0.6 + 0.8 * tint)"));
+    }
+
+    #[test]
+    fn a_fuller_crown_has_every_leaf_twice_and_one_trunk() {
+        let brown = [0.4, 0.3, 0.2, 1.0];
+        let green = [0.2, 0.6, 0.1, 1.0];
+        let tree = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [0.1, 2.0, 0.0], [0.0, 2.0, 0.1], [1.0, 3.0, 0.0], [1.4, 3.2, 0.0], [1.0, 3.2, 0.4]])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 6])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![brown, brown, brown, green, green, green])
+            .with_inserted_indices(Indices::U32(vec![0, 1, 2, 3, 4, 5]));
+        let fuller = fuller_crown(&tree).unwrap();
+        assert_eq!(fuller.indices().unwrap().iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        let positions = fuller.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+        assert_eq!(positions.len(), 9);
+        let (old, new) = (Vec3::from_array(positions[3]), Vec3::from_array(positions[6]));
+        assert!(old.distance(new) > 1.0 && (old.xz().length() * 0.94 - new.xz().length()).abs() < 1e-4);
     }
 
     #[test]
