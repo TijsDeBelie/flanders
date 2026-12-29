@@ -426,7 +426,7 @@ fn apply_quality(
                 .insert((
                     ColorGrading::default(),
                     SceneExposure {
-                        smooth_edges: u32::from(quality == Quality::High),
+                        smooth_edges: u32::from(quality != Quality::Ultra && !graphics.software),
                         ..SceneExposure::from_night(0.0)
                     },
                     Tonemapping::None,
@@ -453,7 +453,6 @@ fn apply_quality(
                     .insert(ShadowFilteringMethod::Hardware2x2);
             }
             camera.insert((
-                Msaa::Off,
                 ScreenSpaceAmbientOcclusion {
                     quality_level: if quality == Quality::Ultra {
                         ScreenSpaceAmbientOcclusionQualityLevel::High
@@ -502,15 +501,15 @@ fn apply_quality(
                     DepthPrepass,
                     NormalPrepass,
                 )>()
-                // 2x is enough here and costs far less on integrated GPUs than 4x over a dense forest. The shadow maps
-                // are sharp enough to do without the soft filter, which takes nine samples for each pixel.
-                .insert((Msaa::Sample2, ShadowFilteringMethod::Hardware2x2));
+                // The edges are smoothed where the colours are graded, as on High. Two samples a pixel took two
+                // milliseconds more over a large village on an integrated GPU, and flickered more in flight. The shadow
+                // maps are sharp enough to do without the soft filter, which takes nine samples for each pixel.
+                .insert(ShadowFilteringMethod::Hardware2x2);
         }
         // (No `OcclusionCulling`: with it buildings in plain sight were missing for seconds after a village opened, and it
         // saved half a millisecond.)
         if water_quality.enhanced() && !quality.enhanced() {
-            camera.remove::<Msaa>().insert((
-                Msaa::Off,
+            camera.insert((
                 DepthPrepass,
                 ScreenSpaceTransmission {
                     steps: 1,
@@ -518,7 +517,7 @@ fn apply_quality(
                 },
             ));
         }
-        // Sharpening offsets the softness of smoothed edges and of upscaling; a full-resolution MSAA image
+        // Sharpening offsets the softness of smoothed edges and of upscaling; a picture at full resolution
         // does not need it, and the extra full-screen pass is costly on integrated GPUs.
         if quality == Quality::Ultra || custom.scale() < 100 {
             camera.insert(ContrastAdaptiveSharpening {

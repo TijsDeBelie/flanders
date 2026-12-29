@@ -95,7 +95,6 @@ mod net;
 mod news;
 mod night;
 mod mesh_memory;
-mod one_pass;
 mod to_window;
 mod opening;
 mod orders;
@@ -1148,7 +1147,7 @@ fn run() -> Result<(), String> {
             afloat::AfloatPlugin,
             building_lod::BuildingLodPlugin,
             covered::CoveredPlugin,
-            (one_pass::OnePassPlugin, mirror::MirrorPlugin, to_window::ToWindowPlugin, mesh_memory::MeshMemoryPlugin),
+            (mirror::MirrorPlugin, to_window::ToWindowPlugin, mesh_memory::MeshMemoryPlugin),
             raid_alert::RaidAlertPlugin,
             portraits::PortraitsPlugin,
             replay_viewer::ReplayViewerPlugin,
