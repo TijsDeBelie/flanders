@@ -447,6 +447,39 @@ struct BattleArt {
 struct Works {
     pool: HashMap<Piece, Vec<Entity>>,
     drawn: Option<(u64, Vec<u64>)>,
+    /// How the siege towers and their gangways roll on, in the order of the pool.
+    rolling: HashMap<(Piece, usize), Roll>,
+}
+
+/// A siege tower goes on at every tick, and those are seconds apart: in between it is drawn on its way.
+#[derive(Clone, Copy)]
+struct Roll {
+    from: Vec3,
+    to: Vec3,
+    since: f32,
+    takes: f32,
+}
+
+impl Roll {
+    /// Farther than this it did not roll there: it is another tower.
+    const FAR: f32 = 6.0;
+
+    fn standing(at: Vec3) -> Self {
+        Self { from: at, to: at, since: 0.0, takes: 1.0 }
+    }
+
+    fn at(&self, now: f32) -> Vec3 {
+        self.from.lerp(self.to, ((now - self.since) / self.takes).clamp(0.0, 1.0))
+    }
+
+    /// From where it is drawn now on to the next place, in the time a tick takes.
+    fn on(&mut self, to: Vec3, now: f32, takes: f32) {
+        if self.to == to {
+            return;
+        }
+        let from = self.at(now);
+        *self = if from.distance(to) > Self::FAR { Self::standing(to) } else { Self { from, to, since: now, takes } };
+    }
 }
 
 #[derive(Component)]
@@ -600,9 +633,11 @@ fn siege_works(
     session: Option<NonSend<Session>>,
     scene: Res<WorldScene>,
     (art, palette): (Res<BattleArt>, Res<ScenePalette>),
+    (clock, ticks): (Res<SimClock>, Res<Time<Fixed>>),
     mut works: ResMut<Works>,
     mut shown: Query<(&mut Transform, &mut Visibility), With<WorkPiece>>,
 ) {
+    let time = clock.elapsed_secs();
     // the player's village and every other place where there is fighting
     let mut fields: Vec<&game_core::World> = Vec::new();
     if let Some(session) = &session {
@@ -613,9 +648,18 @@ fn siege_works(
     let now = session.as_ref().filter(|_| !fields.is_empty()).map(|session| {
         (session.revision(), fields.iter().map(|world| world.tick()).collect())
     });
+    let works = &mut *works;
     if works.drawn == now {
+        for (&(piece, index), roll) in works.rolling.iter().filter(|(_, roll)| roll.from != roll.to) {
+            if let Some(&entity) = works.pool.get(&piece).and_then(|all| all.get(index))
+                && let Ok((mut transform, _)) = shown.get_mut(entity)
+            {
+                transform.translation = roll.at(time);
+            }
+        }
         return;
     }
+    let takes = ticks.timestep().as_secs_f32().max(1e-3);
     works.drawn = now;
     let ground = scene.ground();
     let origin = ground.origin();
@@ -629,8 +673,13 @@ fn siege_works(
         )
     });
     let mut used = HashMap::<Piece, usize>::new();
-    for (piece, place) in wanted {
+    for (piece, mut place) in wanted {
         let next = used.entry(piece).or_default();
+        if matches!(piece, Piece::Tower | Piece::Gangway) {
+            let roll = works.rolling.entry((piece, *next)).or_insert(Roll::standing(place.translation));
+            roll.on(place.translation, time, takes);
+            place.translation = roll.at(time);
+        }
         let entities = works.pool.entry(piece).or_default();
         if let Some((mut transform, mut visibility)) = entities
             .get(*next)
@@ -652,6 +701,7 @@ fn siege_works(
         }
         *next += 1;
     }
+    works.rolling.retain(|(piece, index), _| *index < used.get(piece).copied().unwrap_or(0));
     for (piece, entities) in &works.pool {
         let used = used.get(piece).copied().unwrap_or(0);
         for entity in entities.iter().skip(used) {
@@ -1164,6 +1214,26 @@ mod tests {
         assert_eq!(boss_title(2, 5), "Thokk, the Ogre of the Marches");
         assert_eq!(boss_title(0, 0), "A boss");
         assert_eq!(boss_title(99, 0), "A boss");
+    }
+
+    #[test]
+    fn a_siege_tower_rolls_on_between_the_ticks() {
+        let mut roll = Roll::standing(Vec3::ZERO);
+        let mut last = Vec3::ZERO;
+        // a tick every two seconds, and one that comes a little late
+        for frame in 1..=600 {
+            let now = frame as f32 / 60.0;
+            roll.on(Vec3::X * ((frame - (frame % 7 == 0) as i32) / 120) as f32 * 1.8, now, 2.0);
+            let at = roll.at(now);
+            let moved = at.x - last.x;
+            assert!((-1e-4..0.035).contains(&moved), "{frame}: {moved}");
+            assert!(frame < 130 || moved > 0.005 || frame % 120 < 9, "{frame}: it stands still");
+            last = at;
+        }
+        assert!(last.x > 6.0);
+        // another tower far away is not on its way there
+        roll.on(Vec3::Z * 50.0, 11.0, 2.0);
+        assert_eq!(roll.at(11.0), Vec3::Z * 50.0);
     }
 
     #[test]
