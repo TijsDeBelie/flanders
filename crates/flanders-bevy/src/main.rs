@@ -478,6 +478,11 @@ impl Options {
                 }
                 "--costs" => options.costs = true,
                 "--memory" => options.memory = true,
+                // As if the graphics card had only so many megabytes of its own.
+                "--card-memory" => {
+                    let megabytes: u64 = args.next().and_then(|n| n.parse().ok()).ok_or("--card-memory needs megabytes")?;
+                    wgpu::hal::vulkan::OWN_MEMORY.store(megabytes << 20, std::sync::atomic::Ordering::Relaxed);
+                }
                 "--warmup" => {
                     let frames = args.next().ok_or("--warmup needs a frame count")?;
                     options.benchmark_warmup = Some(
