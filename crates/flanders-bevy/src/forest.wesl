@@ -138,11 +138,10 @@ fn vertex(input: Vertex) -> VertexOutput {
         let right = normalize(select(vec3(1.0, 0.0, 0.0), axis, dot(axis, axis) > 1e-5));
         let upward = cross(direction, right);
         let horizontal = length(position.xz - centre.xz) * select(-1.0, 1.0, uv.x > 0.5);
-        let rise = sign(position.y - centre.y);
         position = centre + right * horizontal + upward * (position.y - centre.y);
         // (round like the crown it stands for: lit on the side of the sun, dark below)
-        let side = right * sign(horizontal) + upward * rise;
-        normal = normalize(direction * 0.75 + side * 0.9);
+        let side = right * (1.0 - 2.0 * uv.x) + upward * (1.0 - 2.0 * uv.y);
+        normal = (direction * 0.75 + side * 0.9) / 1.48;
         let tile = octahedral_frame(direction);
         uv = (tile + mix(vec2(0.009), vec2(0.991), uv)) * 0.25;
         color.a = 1.0;
