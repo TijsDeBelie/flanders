@@ -876,8 +876,9 @@ impl People {
 
     /// Everyone to draw (walkers and the workers shown at their workplaces), in scene
     /// coordinates.
-    fn draws(&self, world: &World, origin: Vec2, out: &mut Vec<Draw>) {
-        let ground = |at: Vec2| crate::scene::walk_ground(world, &self.bridges, at);
+    fn draws(&self, world: &World, drawn: &crate::terrain::Ground, out: &mut Vec<Draw>) {
+        let origin = drawn.origin();
+        let ground = |at: Vec2| crate::scene::drawn_walk_ground(drawn, world, &self.bridges, at);
         let t = self.clock;
         let mut present: HashMap<usize, usize> = HashMap::new();
         for a in &self.agents {
@@ -1147,7 +1148,7 @@ impl Village {
         world: &World,
         dt: f32,
         speed: Option<f32>,
-        origin: Vec2,
+        ground: &crate::terrain::Ground,
         out: &mut Vec<Draw>,
     ) {
         let people = &mut self.0;
@@ -1161,7 +1162,7 @@ impl Village {
         }
         people.arrows.clear();
         people.throws.clear();
-        people.draws(world, origin, out);
+        people.draws(world, ground, out);
     }
 
     /// Everyone: their number, the kind of building they work at and where they are (map coordinates).
@@ -1351,7 +1352,7 @@ pub(crate) fn walk(
         }
     }
     people.first = crowd.people.len();
-    people.draws(world, scene.ground().origin(), &mut crowd.people);
+    people.draws(world, ground, &mut crowd.people);
     let target = roster.follow.and_then(|id| {
         let a = people.agents.iter().find(|a| a.id == id)?;
         let at = a.at - origin;
@@ -1431,7 +1432,7 @@ fn make_way(
         return;
     }
     let origin = scene.ground().origin();
-    let height = |at: Vec2| crate::scene::walk_ground(world, &people.bridges, at);
+    let height = |at: Vec2| crate::scene::drawn_walk_ground(scene.ground(), world, &people.bridges, at);
     // everyone from west to east, to find those who are near quickly
     order.clear();
     order.extend(crowd.people.iter().zip(0..).filter(|(draw, _)| draw.pose != Pose::Lie).map(|(draw, i)| (draw.at.x, i)));

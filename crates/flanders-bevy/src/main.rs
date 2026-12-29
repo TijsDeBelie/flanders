@@ -227,6 +227,8 @@ struct Options {
     profile_gpu: bool,
     /// The size of the window in logical pixels.
     window: Option<(u32, u32)>,
+    /// Draw the world with fewer pixels, in percent of the width and the height, as the game does by itself when it is slow.
+    scale: Option<u8>,
     benchmark_warmup: Option<usize>,
     benchmark_still: bool,
     benchmark_focus: Option<Vec2>,
@@ -464,6 +466,10 @@ impl Options {
                 "--window" => {
                     let mut side = || args.next()?.parse().ok().filter(|side| (320..=7680).contains(side));
                     options.window = Some(side().zip(side()).ok_or("--window needs a width and a height in pixels")?);
+                }
+                "--scale" => {
+                    let percent = args.next().and_then(|n| n.parse().ok()).filter(|n| (50..=100).contains(n));
+                    options.scale = Some(percent.ok_or("--scale needs a number from 50 to 100")?);
                 }
                 "--benchmark" => {
                     let frames = args.next().ok_or("--benchmark needs a frame count")?;
@@ -1117,6 +1123,8 @@ fn run() -> Result<(), String> {
         .add_systems(Update, window_brand::apply_icon)
         .add_plugins(renderer_options::RendererOptionsPlugin {
             force_preset: options.quality.is_some(),
+            // (only to measure: anywhere else it would be kept as the player's own choice)
+            scale: options.scale.filter(|_| options.benchmark_frames.is_some()),
         })
         // What the title screen uses too.
         .add_plugins((

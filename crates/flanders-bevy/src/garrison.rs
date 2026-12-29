@@ -562,7 +562,8 @@ impl Garrison {
         }
     }
 
-    fn draw(&mut self, world: &World, origin: Vec2, t: f32, battle: bool, out: &mut Vec<Draw>) {
+    fn draw(&mut self, world: &World, drawn: &crate::terrain::Ground, t: f32, battle: bool, out: &mut Vec<Draw>) {
+        let origin = drawn.origin();
         let mut push = |at: Vec3, yaw: f32, look: Look, pose: Pose, phase: f32, speed: f32, swing| {
             out.push(Draw {
                 at: Vec3::new(at.x - origin.x, at.y, at.z - origin.y),
@@ -594,7 +595,7 @@ impl Garrison {
         for (k, guard) in self.guards.iter().enumerate() {
             let (pose, phase, speed) = on_foot(&guard.walker, k as f32);
             let at = guard.walker.at;
-            let at = at.extend(walk_ground(world, &self.bridges, at)).xzy();
+            let at = at.extend(crate::scene::drawn_walk_ground(drawn, world, &self.bridges, at)).xzy();
             push(at, guard.walker.yaw, guard.look, pose, phase, speed, None);
         }
         for soldier in &mut self.soldiers {
@@ -682,7 +683,7 @@ impl Garrison {
             }
             self.walk_walls(dt);
         }
-        self.draw(world, origin, t, battle, out);
+        self.draw(world, ground, t, battle, out);
     }
 }
 

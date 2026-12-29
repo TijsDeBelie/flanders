@@ -738,6 +738,40 @@ fn chain_row(body: &mut ChildSpawnerCommands, icons: &Handle<Image>, definition:
     }
 }
 
+/// How far outside its list an entry is hidden, in logical pixels: a list that scrolls has its entries ready.
+const BESIDE: f32 = 260.0;
+
+/// Hidden by `rest_out_of_view`, which also shows it again.
+#[derive(Component)]
+pub(super) struct OutOfView;
+
+/// Bevy prepares every letter of an open list for drawing in every frame, also of what is scrolled out of it. In the list
+/// of buildings that is nearly all, so what is out of view is hidden. It keeps its place.
+pub(super) fn rest_out_of_view(
+    mut commands: Commands,
+    lists: Query<(&ComputedNode, &UiGlobalTransform, &Children, &InheritedVisibility), With<LedgerScroll>>,
+    mut entries: Query<(&ComputedNode, &UiGlobalTransform, &mut Visibility, Has<OutOfView>), With<Node>>,
+) {
+    for (list, place, children, shown) in &lists {
+        if !shown.get() || list.is_empty() {
+            continue;
+        }
+        let reach = list.size().y * 0.5 + BESIDE / list.inverse_scale_factor();
+        for child in children {
+            let Ok((entry, at, mut visibility, resting)) = entries.get_mut(*child) else { continue };
+            let away = (at.translation.y - place.translation.y).abs() - entry.size().y * 0.5;
+            let out = !entry.is_empty() && away > reach;
+            if out && !resting && *visibility == Visibility::Inherited {
+                *visibility = Visibility::Hidden;
+                commands.entity(*child).insert(OutOfView);
+            } else if !out && resting {
+                *visibility = Visibility::Inherited;
+                commands.entity(*child).remove::<OutOfView>();
+            }
+        }
+    }
+}
+
 /// A folding sheet as a whole.
 #[derive(Component)]
 pub(super) struct SectionFrame(Section);
@@ -2388,7 +2422,30 @@ fn upgrade_sheet(
 
 #[cfg(test)]
 mod tests {
-    use super::steady_rates;
+    use super::*;
+
+    #[test]
+    fn entries_scrolled_out_of_the_list_rest_and_come_back() {
+        let mut app = App::new();
+        app.add_systems(Update, rest_out_of_view);
+        let sized = |height: f32| ComputedNode { size: Vec2::new(300.0, height), inverse_scale_factor: 1.0, ..default() };
+        let at = |y: f32| UiGlobalTransform::from(bevy::math::Affine2::from_translation(Vec2::new(0.0, y)));
+        let list = app.world_mut().spawn((LedgerScroll, Node::default(), sized(400.0), at(300.0), InheritedVisibility::VISIBLE)).id();
+        let entry = |app: &mut App, y: f32, seen: Visibility| app.world_mut().spawn((Node::default(), sized(60.0), at(y), seen, ChildOf(list))).id();
+        let near = entry(&mut app, 400.0, Visibility::Inherited);
+        let beside = entry(&mut app, 700.0, Visibility::Inherited);
+        let far = entry(&mut app, 1600.0, Visibility::Inherited);
+        // (something else hid this one: it is not ours to show)
+        let hidden = entry(&mut app, 1700.0, Visibility::Hidden);
+        app.update();
+        let seen = |app: &App, entry: Entity| *app.world().get::<Visibility>(entry).unwrap();
+        assert_eq!([near, beside, far, hidden].map(|entry| seen(&app, entry)), [Visibility::Inherited, Visibility::Inherited, Visibility::Hidden, Visibility::Hidden]);
+        for entry in [far, hidden] {
+            *app.world_mut().get_mut::<UiGlobalTransform>(entry).unwrap() = at(350.0);
+        }
+        app.update();
+        assert_eq!([seen(&app, far), seen(&app, hidden)], [Visibility::Inherited, Visibility::Hidden], "it is there again when it scrolls into view");
+    }
 
     #[test]
     fn steady_rates_leave_out_one_offs_and_scale_to_a_day() {

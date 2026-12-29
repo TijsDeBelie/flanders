@@ -1144,6 +1144,10 @@ impl Plugin for ConstructionPlugin {
         .init_resource::<crate::building_pictures::Sheets>()
         .add_systems(Update, (point_at_upgrade, keep_typed))
         .insert_resource(village_choices::Definitions::load())
+        .add_systems(
+            PostUpdate,
+            ledger::rest_out_of_view.after(UiSystems::PostLayout).before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+        )
         .add_systems(Startup, (layout, map_context_layout, topbar::spawn_rings))
         .add_systems(
             PreUpdate,

@@ -196,8 +196,9 @@ struct Foot {
 pub(crate) struct CharacterMotion {
     #[texture(100)]
     atlas: Handle<Image>,
+    /// How many times a second each movement repeats.
     #[uniform(101)]
-    motion: Vec4,
+    cadence: [Vec4; 3],
     /// The scene clock (first value: seconds), which stands still while the village is paused.
     #[storage(102, read_only)]
     clock: Handle<bevy::render::storage::ShaderBuffer>,
@@ -215,17 +216,23 @@ impl MaterialExtension for CharacterMotion {
 
 pub(crate) type MotionMaterial = ExtendedMaterial<StandardMaterial, CharacterMotion>;
 
+/// The mesh tag of a part of somebody far away: its colour and the movement it makes. With a material for each colour the
+/// graphics card would have to prepare and draw every colour by itself.
+pub(crate) fn motion_tag(colour: u32, clip: u8) -> u32 {
+    colour & 0xff_ffff | u32::from(clip) << 24
+}
+
 pub(crate) fn motion_material(
     atlas: Handle<Image>,
-    color: Color,
-    clip: u8,
     iron: bool,
     clock: Handle<bevy::render::storage::ShaderBuffer>,
 ) -> MotionMaterial {
-    let cadence = DISTANT[usize::from(clip)].1;
+    let mut cadence = [Vec4::ZERO; 3];
+    for (clip, (_, often)) in DISTANT.iter().enumerate() {
+        cadence[clip / 4][clip % 4] = *often;
+    }
     MotionMaterial {
         base: StandardMaterial {
-            base_color: color,
             opaque_render_method: bevy::material::OpaqueRendererMethod::Forward,
             metallic: if iron { 0.68 } else { 0.0 },
             perceptual_roughness: if iron { 0.48 } else { 0.89 },
@@ -233,7 +240,7 @@ pub(crate) fn motion_material(
         },
         extension: CharacterMotion {
             atlas,
-            motion: Vec4::new(f32::from(clip), cadence, 0.0, 0.0),
+            cadence,
             clock,
         },
     }

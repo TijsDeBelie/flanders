@@ -559,12 +559,18 @@ impl Wildlife {
     fn update(
         &mut self,
         dt: f32,
-        scares: &[Vec2],
+        scares: &mut [Vec2],
         centre: Vec2,
         ground: &dyn Fn(Vec2) -> Option<f32>,
     ) {
         self.time += dt;
         self.step = dt;
+        // from west to east: each animal then looks only at the people beside it
+        scares.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
+        let beside = |at: Vec2, far: f32| {
+            let first = scares.partition_point(|s| s.x < at.x - far);
+            scares[first..].iter().take_while(move |s| s.x <= at.x + far)
+        };
         let wolves: Vec<Vec2> = self
             .animals
             .iter()
@@ -608,8 +614,8 @@ impl Wildlife {
                     danger += a.at - *dog;
                 }
             } else if !spec.wolf {
-                let near = if a.domestic() { 16.0 } else { 150.0 };
-                for s in scares {
+                let near: f32 = if a.domestic() { 16.0 } else { 150.0 };
+                for s in beside(a.at, near.sqrt()) {
                     if s.distance_squared(a.at) < near {
                         afraid = true;
                         danger += a.at - *s;
@@ -676,8 +682,7 @@ impl Wildlife {
             let mut hurry = 1.0;
             if a.along > 0.0 {
                 a.along -= dt;
-                let friend = scares
-                    .iter()
+                let friend = beside(a.at, 10.0)
                     .filter(|friend| friend.distance_squared(a.at) < 100.0 && friend.distance_squared(a.home) < 900.0)
                     .min_by(|p, q| p.distance_squared(a.at).total_cmp(&q.distance_squared(a.at)));
                 match friend {
@@ -850,7 +855,7 @@ fn live(
     let centre = orbit.centre().xz();
     // (the player too, while walking about)
     let me = close.and_then(|close| close.feet());
-    let scares: Vec<Vec2> = crowd.people.iter().map(|p| p.at.xz()).chain(me.map(|at| at.xz())).collect();
+    let mut scares: Vec<Vec2> = crowd.people.iter().map(|p| p.at.xz()).chain(me.map(|at| at.xz())).collect();
     let look = looked.is_none_or(|since| clock.elapsed_secs() - since >= LOOK_ROUND);
     if look || *followed != Some(session.revision()) {
         let near = session.places_near(centre + origin, RANGE);
@@ -911,7 +916,7 @@ fn live(
     } else {
         0.0
     };
-    wildlife.update(dt, &scares, centre, &height);
+    wildlife.update(dt, &mut scares, centre, &height);
 }
 
 /// How many animals appear in a frame, and how many of them change between their finer and plainer looks: a whole herd at
@@ -1172,7 +1177,7 @@ mod tests {
         dog.along = 20.0;
         life.animals.push(dog);
         for i in 0..150 {
-            life.update(0.1, &[Vec2::new(6.0 + i as f32 * 0.05, 0.0)], Vec2::ZERO, &|_| Some(1.0));
+            life.update(0.1, &mut [Vec2::new(6.0 + i as f32 * 0.05, 0.0)], Vec2::ZERO, &|_| Some(1.0));
         }
         assert!(life.animals[0].at.distance(Vec2::new(13.5, 0.0)) < 4.0, "{}", life.animals[0].at);
     }
@@ -1184,7 +1189,7 @@ mod tests {
         life.animals.push(deer);
         let flat = |_: Vec2| Some(5.0);
         for _ in 0..30 {
-            life.update(0.05, &[Vec2::new(3.0, 0.0)], Vec2::ZERO, &flat);
+            life.update(0.05, &mut [Vec2::new(3.0, 0.0)], Vec2::ZERO, &flat);
         }
         assert!(
             life.animals[0].at.x < -1.0,
@@ -1199,7 +1204,7 @@ mod tests {
         for i in 0..steps {
             let behind = Vec2::from_angle(i as f32 * 0.013) * 4.0;
             let hunters: Vec<Vec2> = life.animals.iter().map(|a| a.at + behind).collect();
-            life.update(0.03, &hunters, Vec2::ZERO, &flat);
+            life.update(0.03, &mut hunters.clone(), Vec2::ZERO, &flat);
             life.animals.iter().for_each(&mut each);
         }
     }
@@ -1239,7 +1244,7 @@ mod tests {
         life.animals.push(deer);
         life.barriers.wall(Vec2::new(-3.0, 0.0), Vec2::new(3.0, 0.0), 1.5);
         for _ in 0..60 {
-            life.update(0.05, &[], Vec2::ZERO, &|_| Some(5.0));
+            life.update(0.05, &mut [], Vec2::ZERO, &|_| Some(5.0));
         }
         assert!(!life.barriers.block(life.animals[0].at, 0.1), "{}", life.animals[0].at);
     }
@@ -1253,7 +1258,7 @@ mod tests {
         let (mut last, mut speeds) = (life.animals[0].clone(), Vec::new());
         for _ in 0..180 {
             let hunter = life.animals[0].at + Vec2::new(5.0, 0.0);
-            life.update(1.0 / 60.0, &[hunter], Vec2::ZERO, &|_| Some(5.0));
+            life.update(1.0 / 60.0, &mut [hunter], Vec2::ZERO, &|_| Some(5.0));
             let a = &life.animals[0];
             assert!((a.speed - last.speed).abs() * 60.0 < 16.0, "{} after {}", a.speed, last.speed);
             assert!((a.yaw - last.yaw).abs() * 60.0 < 4.6, "it turned {} at once", a.yaw - last.yaw);
@@ -1273,7 +1278,7 @@ mod tests {
             life.animals.push(sheep);
         }
         for _ in 0..600 {
-            life.update(0.05, &[], Vec2::ZERO, &|_| Some(5.0));
+            life.update(0.05, &mut [], Vec2::ZERO, &|_| Some(5.0));
         }
         for (i, a) in life.animals.iter().enumerate() {
             let far = a.at.distance(Vec2::new(i as f32 * 10.0, 0.0));

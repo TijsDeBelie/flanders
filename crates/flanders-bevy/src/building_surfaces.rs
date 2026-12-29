@@ -8,6 +8,7 @@ use bevy::{
     mesh::MeshTag,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
+    reflect::Reflectable,
     render::{
         render_resource::{
             AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupLayout, BindGroupLayoutEntry,
@@ -212,9 +213,11 @@ pub(crate) const BLOCK_TAG: u32 = 1 << 30;
 /// prepared as a group of its own, in the shadows too. Where the graphics card allows it ("bindless") they
 /// therefore share one set. That works for pictures but not for buffers, so the weather comes as a picture.
 #[derive(Asset, Reflect, Debug, Clone)]
-pub(crate) struct BuildingWeather(Weather);
+pub(crate) struct Together<T: Asset + FromReflect + Reflectable>(pub T);
 
-#[derive(AsBindGroup, Reflect, Debug, Clone)]
+pub(crate) type BuildingWeather = Together<Weather>;
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[data(50, BuildingPlace, binding_array(101))]
 #[bindless(index_table(range(50..52), binding(100)))]
 pub(crate) struct Weather {
@@ -243,24 +246,24 @@ fn alone(device: &RenderDevice, force_no_bindless: bool) -> bool {
     force_no_bindless || !StandardMaterial::bindless_supported(device)
 }
 
-impl AsBindGroup for BuildingWeather {
-    type Data = <Weather as AsBindGroup>::Data;
-    type Param = <Weather as AsBindGroup>::Param;
+impl<T: AsBindGroup + Asset + FromReflect + Reflectable> AsBindGroup for Together<T> {
+    type Data = T::Data;
+    type Param = T::Param;
 
     fn label() -> &'static str {
-        "building weather"
+        T::label()
     }
 
     fn bindless_slot_count() -> Option<BindlessSlabResourceLimit> {
-        Weather::bindless_slot_count()
+        T::bindless_slot_count()
     }
 
     fn bindless_supported(device: &RenderDevice) -> bool {
-        !alone(device, false) && Weather::bindless_supported(device)
+        !alone(device, false) && T::bindless_supported(device)
     }
 
     fn bindless_descriptor() -> Option<BindlessDescriptor> {
-        Weather::bindless_descriptor()
+        T::bindless_descriptor()
     }
 
     fn bind_group_data(&self) -> Self::Data {
@@ -283,7 +286,7 @@ impl AsBindGroup for BuildingWeather {
         device: &RenderDevice,
         force_no_bindless: bool,
     ) -> Vec<BindGroupLayoutEntry> {
-        Weather::bind_group_layout_entries(device, alone(device, force_no_bindless))
+        T::bind_group_layout_entries(device, alone(device, force_no_bindless))
     }
 }
 
@@ -303,7 +306,7 @@ pub(crate) fn material(
     base.opaque_render_method = OpaqueRendererMethod::Forward;
     BuildingMaterial {
         base,
-        extension: BuildingWeather(Weather {
+        extension: Together(Weather {
             origin: origin.extend(0.0).extend(0.0),
             climate: motion.climate.clone(),
         }),

@@ -17,15 +17,15 @@ use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::{
-        render_resource::{AsBindGroup, PrimitiveTopology, TextureFormat},
-        storage::ShaderBuffer,
+        render_resource::{AsBindGroup, PrimitiveTopology, ShaderType, TextureFormat},
     },
     shader::ShaderRef,
 };
 use game_core::{World, trees_in};
 
 use crate::{
-    atmosphere::SceneMotion,
+    atmosphere::{SceneMotion, TreeLight},
+    building_surfaces::Together,
     grass::{Clearance, Cleared},
     scene::{Graphics, ModelLibrary, WorldScene},
     session::Session,
@@ -207,23 +207,36 @@ fn tree_seed(point: Vec2) -> f32 {
 
 pub struct ForestPlugin;
 
+/// The trees have some fifty materials: like those of the buildings they share their bindings where the graphics card
+/// allows it. What changes with the hour is in one picture for all (`TreeLight`), so that no material is made again for it.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-pub(crate) struct TreeSeasons {
-    #[uniform(100)]
-    factors: Vec4,
-    #[uniform(101)]
-    sun: Vec4,
-    #[uniform(102)]
-    daylight: Vec4,
-    #[uniform(103)]
-    sky: Vec4,
-    #[uniform(104)]
+#[data(50, TreePlace, binding_array(101))]
+#[bindless(index_table(range(50..52), binding(100)))]
+pub(crate) struct TreeKind {
+    /// Whether its leaves turn, and whether it is lit in the simple way (Low and Medium).
+    leafy: bool,
+    painted: bool,
+    /// The village's place on the map; 1 for the physical sky; 0 a tree of the kit, 1 a model of its own, 2 a card.
     origin: Vec4,
-    #[storage(105, read_only)]
-    climate: Handle<ShaderBuffer>,
+    /// `SceneMotion::trees`.
+    #[texture(51)]
+    light: Handle<Image>,
 }
 
-impl MaterialExtension for TreeSeasons {
+#[derive(Clone, Default, ShaderType)]
+struct TreePlace {
+    kind: Vec4,
+    origin: Vec4,
+}
+
+impl From<&TreeKind> for TreePlace {
+    fn from(tree: &TreeKind) -> Self {
+        let kind = Vec4::new(f32::from(u8::from(tree.leafy)), f32::from(u8::from(tree.painted)), 0.0, 0.0);
+        Self { kind, origin: tree.origin }
+    }
+}
+
+impl MaterialExtension for Together<TreeKind> {
     fn vertex_shader() -> ShaderRef {
         "embedded://flanders_bevy/forest.wesl".into()
     }
@@ -240,7 +253,7 @@ impl MaterialExtension for TreeSeasons {
     }
 }
 
-pub(crate) type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeSeasons>;
+pub(crate) type TreeMaterial = ExtendedMaterial<StandardMaterial, Together<TreeKind>>;
 
 impl Plugin for ForestPlugin {
     fn build(&self, app: &mut App) {
@@ -282,6 +295,9 @@ struct ForestViews {
     camera: Option<Vec3>,
     seasons: Option<Vec2>,
     lighting: Option<(f32, f32)>,
+    light: TreeLight,
+    /// The light in the trees' picture.
+    shown_light: Option<TreeLight>,
     clearance_versions: Option<(u32, u32, u32)>,
     gallery_centre: Option<Vec2>,
     /// The clearings of the other villages that were last drawn (`OtherClearings::version`).
@@ -551,19 +567,12 @@ fn draw_forest(
                             reflectance: 0.18,
                             ..default()
                         },
-                        extension: TreeSeasons {
-                            factors: Vec4::new(
-                                0.0,
-                                0.0,
-                                (kind != 0) as u8 as f32,
-                                (level != 0) as u8 as f32,
-                            ),
-                            sun: Vec4::ZERO,
-                            daylight: Vec4::ZERO,
-                            sky: Vec4::ZERO,
+                        extension: Together(TreeKind {
+                            leafy: kind != 0,
+                            painted: level != 0,
                             origin: forest.origin.extend(0.0).extend(0.0),
-                            climate: motion.buffer.clone(),
-                        },
+                            light: motion.trees.clone(),
+                        }),
                     }),
                 });
             }
@@ -624,19 +633,17 @@ fn draw_forest(
                             reflectance: 0.16,
                             ..default()
                         },
-                        extension: TreeSeasons {
-                            factors: Vec4::new(0.0, 0.0, (kind >= 2) as u8 as f32, 0.0),
-                            sun: Vec4::ZERO,
-                            daylight: Vec4::ZERO,
-                            sky: Vec4::ZERO,
+                        extension: Together(TreeKind {
+                            leafy: kind >= 2,
+                            painted: false,
                             origin: Vec4::new(
                                 forest.origin.x,
                                 forest.origin.y,
                                 0.0,
                                 if card { 2.0 } else { 1.0 },
                             ),
-                            climate: motion.buffer.clone(),
-                        },
+                            light: motion.trees.clone(),
+                        }),
                     });
                     views.native.insert(
                         (kind, level, winter),
@@ -674,9 +681,9 @@ fn draw_forest(
                 if let Some(mut material) = materials.get_mut(&prototype.material) {
                     // (only Low's nearest trees take the lamps' light too: the finer ones were white with it at High)
                     let painted = !physical.0 && (native || prototype.level != 0);
-                    material.extension.factors.w = painted as u8 as f32;
+                    material.extension.0.painted = painted;
                     material.base.diffuse_transmission = if physical.0 { 0.32 } else { 0.0 };
-                    material.extension.origin.z = physical.0 as u8 as f32;
+                    material.extension.0.origin.z = physical.0 as u8 as f32;
                 }
             }
         }
@@ -694,9 +701,9 @@ fn draw_forest(
             crate::atmosphere::snow(tick),
         )
     });
-    let Some(prototypes) = views.prototypes.as_ref() else {
+    if views.prototypes.is_none() {
         return;
-    };
+    }
     let (phase, rain) = session.as_ref().map_or((0.5, 0.0), |session| {
         let tick = session.world().tick();
         let fraction = if session.is_running() {
@@ -727,17 +734,19 @@ fn draw_forest(
             crate::atmosphere::smooth(0.1, 2.0, day)
                 * (1.0 - crate::atmosphere::smooth(3.0, 6.0, day))
         });
-        for prototype in prototypes.iter().flatten().chain(views.native.values()) {
-            if let Some(mut material) = materials.get_mut(&prototype.material) {
-                material.extension.factors.x = seasons.x;
-                material.extension.factors.y = seasons.y;
-                material.extension.sun = sun.ray.extend(spring);
-                material.extension.daylight = daylight.extend(0.0);
-                material.extension.sky = sky.extend(0.0);
-            }
-        }
+        views.light = TreeLight { sun: sun.ray.extend(spring), daylight, sky, seasons, ..views.light };
         views.seasons = Some(seasons);
         views.lighting = Some((phase, rain));
+    }
+    // (only the models of High and Ultra sway)
+    let elapsed = if physical.0 { motion.elapsed_seconds() } else { 0.0 };
+    let light = TreeLight { elapsed, cloud_light: motion.cloud_light(), rain: motion.rain(), ..views.light };
+    if views.shown_light != Some(light)
+        && let Some(mut picture) = images.get_mut(&motion.trees)
+    {
+        picture.data = Some(light.bytes());
+        views.light = light;
+        views.shown_light = Some(light);
     }
     let active_versions = session
         .as_ref()

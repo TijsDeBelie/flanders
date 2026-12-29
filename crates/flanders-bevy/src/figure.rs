@@ -17,10 +17,14 @@ use std::collections::HashMap;
 
 use bevy::{
     asset::RenderAssetUsages,
-    camera::visibility::RenderLayers,
+    camera::{
+        primitives::{Frustum, Sphere},
+        visibility::RenderLayers,
+    },
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     math::Affine2,
+    mesh::MeshTag,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
@@ -1537,6 +1541,9 @@ fn horse_detail(quality: Quality, distance: f32, last: Option<usize>) -> Option<
 const NEW_A_FRAME: usize = 6;
 const CHANGES_A_FRAME: usize = 4;
 
+/// People this far outside the picture, in metres, are no longer put in a posture.
+const OUT_OF_SIGHT: f32 = 6.0;
+
 #[allow(clippy::too_many_arguments)]
 fn pose(
     mut commands: Commands,
@@ -1556,10 +1563,11 @@ fn pose(
         Res<crate::atmosphere::SceneMotion>,
     ),
     (prefs, roster): (Res<crate::settings::Prefs>, Res<crate::villagers::Roster>),
-    camera: Option<Single<(&GlobalTransform, &Projection), With<Camera3d>>>,
+    camera: Option<Single<(&GlobalTransform, &Projection, &Frustum), With<Camera3d>>>,
     mut motion_materials: ResMut<Assets<MotionMaterial>>,
     (beasts, time, mut frame): (Res<Beasts>, Res<Time>, Local<u32>),
-    mut motion_cache: Local<HashMap<(u8, u32, bool), Handle<MotionMaterial>>>,
+    // for cloth and for iron
+    mut motion_cache: Local<[Option<Handle<MotionMaterial>>; 2]>,
 ) {
     let Some(mut parts) = parts else {
         return;
@@ -1690,6 +1698,7 @@ fn pose(
         // (the skeleton's own linen has the gown)
         let bare = figure.actor.is_none();
         let appearance_changed = figure.look != Some(draw.look);
+        let changed = appearance_changed || restored_rigid;
         if appearance_changed {
             figure.look = Some(draw.look);
             dress_figure(
@@ -1734,25 +1743,29 @@ fn pose(
                 for &(piece, fabric) in &actor.parts {
                     let (colour, surface) = skin_tint(fabric, &draw.look);
                     let (colour, metal) = (from_afar(colour, surface), surface.metal());
-                    let material = motion_cache
-                        .entry((clip, colour, metal))
-                        .or_insert_with(|| {
-                            motion_materials.add(character_art::motion_material(
-                                atlas.clone(),
-                                rgb(colour),
-                                clip,
-                                metal,
-                                scene_motion.buffer.clone(),
-                            ))
-                        });
+                    let material = motion_cache[usize::from(metal)].get_or_insert_with(|| {
+                        motion_materials.add(character_art::motion_material(atlas.clone(), metal, scene_motion.buffer.clone()))
+                    });
                     commands
                         .entity(piece)
-                        .insert(MeshMaterial3d(material.clone()));
+                        .insert((MeshMaterial3d(material.clone()), MeshTag::new(character_art::motion_tag(colour, clip))));
                 }
             }
         }
         if restored_rigid {
             figure.look = None;
+        }
+        // Whoever is not in the picture goes on in the posture they have: that alone moves the shadow they may throw into it.
+        let seen = own.is_some()
+            || camera.as_ref().is_none_or(|camera| {
+                let round = Sphere { center: (draw.at + Vec3::Y).into(), radius: OUT_OF_SIGHT };
+                camera.2.intersects_sphere(&round, false)
+            });
+        if !seen && !changed {
+            if let Ok(mut transform) = transforms.get_mut(entity) {
+                transform.set_if_neq(rig.root);
+            }
+            continue;
         }
         if let Some(horse) = &mut figure.mounted {
             let walks = matches!(draw.pose, Pose::Walk | Pose::Joust);
@@ -1808,9 +1821,17 @@ fn pose(
             set(head, rig.root * rig.torso * rig.head);
         }
         set(entity, rig.root);
-        set(figure.pelvis, rig.pelvis);
-        set(figure.torso, rig.torso);
-        set(figure.head, if own.is_some() { rig.head.with_scale(Vec3::splat(0.001)) } else { rig.head });
+        // Somebody with a skeleton does not show these plain pieces. Far away the hat, the tool and the shield hang on them.
+        let plain = figure.actor.is_none();
+        let hung = figure.actor.as_ref().is_some_and(|actor| actor.distant);
+        let holds = draw.look.tool > 0 || draw.look.shield.is_some();
+        if plain {
+            set(figure.pelvis, rig.pelvis);
+        }
+        if plain || hung && (holds || draw.look.hat.is_some()) {
+            set(figure.torso, rig.torso);
+            set(figure.head, if own.is_some() { rig.head.with_scale(Vec3::splat(0.001)) } else { rig.head });
+        }
         set(figure.tool, tool);
         if carrying_bucket {
             let phase = draw.phase * 1.65;
@@ -1831,10 +1852,14 @@ fn pose(
         }
         set(figure.shield, rig.shield);
         for side in 0..2 {
-            set(figure.thigh[side], rig.thigh[side]);
-            set(figure.shin[side], rig.shin[side]);
-            set(figure.arm[side], rig.arm[side]);
-            set(figure.fore[side], rig.fore[side]);
+            if plain {
+                set(figure.thigh[side], rig.thigh[side]);
+                set(figure.shin[side], rig.shin[side]);
+            }
+            if plain || hung && holds {
+                set(figure.arm[side], rig.arm[side]);
+                set(figure.fore[side], rig.fore[side]);
+            }
         }
         if draw.look.mounted {
             set(figure.horse, rig.horse);

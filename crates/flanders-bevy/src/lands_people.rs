@@ -124,7 +124,7 @@ fn live(
             company.kept = Some(kept);
         } else {
             company.waited = [0.0; 3];
-            company.people.live(world, passed[0], speed, origin, people);
+            company.people.live(world, passed[0], speed, ground, people);
             company.garrison.live(
                 &Post { world, colours, models, ground },
                 (beat.now, passed[1], passed[2]),
