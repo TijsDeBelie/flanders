@@ -1477,7 +1477,12 @@ pub(super) fn update_sheets(
                     .iter()
                     .map(|(group, _)| crate::village_report::kind_outputs(&ledger, group.kind))
                     .collect();
-                let signature = format!("{totals:?}{groups:?}{outputs:?}{filter}{sort}");
+                // (with a filter somebody looks for certain ones: then they are all there)
+                let folded: Vec<Option<bool>> = groups
+                    .iter()
+                    .map(|(group, rows)| (filter == 0 && rows.len() > MANY_WORKPLACES).then(|| !menu.work_open.contains(&group.kind)))
+                    .collect();
+                let signature = format!("{totals:?}{groups:?}{outputs:?}{filter}{sort}{folded:?}");
                 if *slot == signature {
                     continue;
                 }
@@ -1509,7 +1514,7 @@ pub(super) fn update_sheets(
                             &groups,
                             &names,
                             &outputs,
-                            (any, &producing),
+                            (any, &producing, &folded),
                         );
                     });
             }
@@ -1954,6 +1959,9 @@ fn flow_sheet(
     ));
 }
 
+/// Of more buildings of one kind than this, the Workers sheet first shows only how they do together.
+const MANY_WORKPLACES: usize = 4;
+
 fn work_sheet(
     sheet: &mut ChildSpawnerCommands,
     fonts: &UiFonts,
@@ -1965,7 +1973,7 @@ fn work_sheet(
     )],
     names: &[String],
     outputs: &[Vec<(usize, i32)>],
-    (any, producing): (bool, &[bool]),
+    (any, producing, folded): (bool, &[bool], &[Option<bool>]),
 ) {
     let efficiency = if totals.jobs > 0 {
         format!("{}%", totals.efficiency)
@@ -2069,8 +2077,8 @@ fn work_sheet(
             TextColor(INK_SOFT),
         ));
     }
-    for ((((group, rows), name), made), &produces) in
-        groups.iter().zip(names).zip(outputs).zip(producing)
+    for (((((group, rows), name), made), &produces), &folded) in
+        groups.iter().zip(names).zip(outputs).zip(producing).zip(folded)
     {
         sheet
             .spawn((
@@ -2150,7 +2158,18 @@ fn work_sheet(
                                 },
                             );
                         }
+                        if let Some(folded) = folded {
+                            button(row, if folded { "Show each" } else { "Hide each" }.into(), Action::WorkOpen(group.kind));
+                        }
                     });
+                if folded == Some(true) {
+                    block.spawn((
+                        Text::new(crate::village_report::doing(rows, produces)),
+                        TextFont::from_font_size(13.0),
+                        TextColor(INK_SOFT),
+                    ));
+                    return;
+                }
                 for row in rows {
                     work_row(block, row, produces);
                 }

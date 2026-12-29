@@ -2,13 +2,11 @@
 # first of those, {1} the second, and {1?dag|dagen} is "dag" when the second one is empty (as in day{}) and "dagen" otherwise.
   ·  {}	  ·  {0}
  (Auto)	 (automatisch)
- (a staffed hospital adds {} days)	 (een bemand ziekenhuis geeft er {0} dagen bij)
  (commuted: half the service)	 (omgezet: de helft van de dienst)
  (custom)	 (gebruik)
  (not all: {})	 (niet allemaal: {0})
  (not enough wood)	 (te weinig hout)
  (now {} on the way, home in {})	 (nu {0} onderweg, thuis over {1})
- (the hospital gives you extra days)	 (het ziekenhuis geeft je extra dagen)
  (to grow)	 (om te groeien)
  (you ran out of materials for {} more)	 (voor {0} andere had je te weinig bouwstoffen)
  (your army on the king's road halves its refill)	 (je leger op de koningsweg halveert de aanvulling)
@@ -19,6 +17,7 @@
  ({})	 ({0})
  +{} gold, +{} iron.	 +{0} goud, +{1} ijzer.
  +{} grain.	 +{0} graan.
+ A staffed hospital gives {} more days.	 Een bemand ziekenhuis geeft {0} dagen extra.
  A warlord leads them.	 Een krijgsheer leidt hen.
  Build a Barracks to train soldiers.	 Bouw een kazerne om soldaten op te leiden.
  Countdown paused.	 De klok staat stil.
@@ -33,12 +32,10 @@
  You have not defied them: unless a defiance is in force when he arrives, this is war without defiance (honour -25).	 Je hebt ze niet uitgedaagd: als er geen uitdaging van kracht is wanneer hij aankomt, is dit oorlog zonder uitdaging (eer -25).
  and 	 en 
  and {} winter days to go	 en nog {0} winterdagen te gaan
- nothing yet (it takes {} woodsheds to save one log per burn)	 nog niets (het vraagt {0} houtschuren om per stookbeurt één blok te sparen)
  of {}	 van {0}
  to {}	 naar {0}
  vs 	 tegen 
  {}	 {0}
- {} a day	 {0} per dag
  {} coming back.	 {0} op de terugweg.
  {} grain is kept back for meals.	 {0} graan wordt achtergehouden om te eten.
  {} on the road.	 {0} onderweg.
@@ -133,8 +130,6 @@
 : not enough for the whole winter, cut more wood!	: niet genoeg voor de hele winter, hak meer hout!
 : strong enough	: sterk genoeg
 : too weak	: te zwak
-; each {} woodsheds on houses save one log per burn	; elke {0} houtschuren aan huizen sparen één blok per stookbeurt
-; your {} woodshed{} save{}	; je {0} {1?houtschuur|houtschuren} {2?sparen|spaart}
 , winter comes tomorrow and lasts 10 days	, de winter begint morgen en duurt 10 dagen
  It has been cold for a day: {}% chance today.	 Het is al een dag koud: vandaag {0}% kans.
  · runs out in a day	 · op over een dag
@@ -1144,6 +1139,7 @@ Envoys set out for {} to offer {} for {} days.	Gezanten vertrekken naar {0} om {
 Envoys, riders, heralds	Gezanten, ruiters, herauten
 Envoys, treaties, trade and war are handled from the town hall.	Gezanten, verdragen, handel en oorlog regel je vanuit de dorpshal.
 Every bandit camp and lair near your village is cleared, and the raiders are broken. Some may still come from far away, and outlaws move back into a camp that nobody watches.	Alle bandietenkampen en holen bij je dorp zijn opgeruimd, en de plunderaars zijn gebroken. Van ver kunnen er nog komen, en vogelvrijen trekken weer in een kamp dat niemand bewaakt.
+Every {} woodsheds on houses save one log each time wood is burned.	Elke {0} houtschuren aan huizen sparen één blok per stookbeurt.
 Every bandit camp and lair near your village is cleared: the raiders are broken. You have won — but raiders still come, and the village carries on.	Alle bandietenkampen en holen bij je dorp zijn opgeruimd: de plunderaars zijn gebroken. Je hebt gewonnen, maar er komen nog plunderaars, en het dorp gaat verder.
 Every bed in your village is taken. Pick House and give it a place: new villagers move in while there is room for them.	Elk bed in je dorp is bezet. Kies Huis en geef het een plek: er komen nieuwe dorpelingen zolang er plaats voor ze is.
 Every building ({}), road, wall and field.	Elk gebouw ({0}), elke weg, muur en akker.
@@ -1367,6 +1363,7 @@ Freedoms in the chest	Vrijheden in de kist
 Fresh bread, fresh cheese, fresh gossip!	Vers brood, verse kaas, vers nieuws!
 Friendly	Vriendelijk
 Friendship	Vriendschap
+From high up the land fades into the sky, instead of ending in a dark line.	Van hoog bekeken gaat het land over in de lucht, in plaats van te eindigen in een donkere lijn.
 From Hut to Castle	Van hut tot kasteel
 From day 8 thieves steal goods at night and make people unhappy. Soldiers, a courthouse and a prison with guards keep them in check. Whoever is caught waits for your verdict.	Vanaf dag 8 stelen dieven 's nachts goederen en maken ze de mensen ongelukkig. Soldaten, een gerechtsgebouw en een gevangenis met bewakers houden ze in toom. Wie betrapt wordt, wacht op je oordeel.
 From summer	Vanaf de zomer
@@ -1507,6 +1504,7 @@ Grip	Greep
 Grip beats trip, trip beats lift, lift beats grip. Two wins take the prize: {} gold.	Greep wint van haak, haak van worp, worp van greep. Wie twee keer wint, krijgt de prijs: {0} goud.
 Ground	Grond
 Ground here {}	Grond hier {0}
+Ground made level on a hill no longer has bright patches of grass in it.	Geëffende grond op een heuvel heeft geen felle plekken gras meer.
 Ground here {}, patch to {}	Grond hier {0}, stuk naar {1}
 Ground is too steep	De grond is te steil
 Grows grain to feed the village. Needs flat ground.	Verbouwt graan om het dorp te voeden. Heeft vlakke grond nodig.
@@ -1560,7 +1558,7 @@ Have five people hanged.	Laat vijf mensen ophangen.
 Have the bishop look at it first	De bisschop er eerst naar laten kijken
 Have your ships make 25 voyages.	Laat je schepen 25 reizen maken.
 Haystacks	Hooibergen
-Haystacks beside the farms, woodsheds on the houses, a woodcutter or two, the firewood offer at the start of winter (60 gold for 80 wood), a staffed hospital, a well-stocked larder, and the town hall's small supply of wood.	Hooibergen bij de boerderijen, houtschuren aan de huizen, een houthakker of twee, het aanbod van brandhout bij het begin van de winter (60 goud voor 80 hout), een bemand ziekenhuis, een goed gevulde voorraadkast, en het beetje hout van de dorpshal.
+Haystacks, woodsheds, woodcutters, a staffed hospital, and the firewood for sale when winter begins (60 gold for 80 wood).	Hooibergen, houtschuren, houthakkers, een bemand ziekenhuis, en het brandhout dat bij het begin van de winter te koop is (60 goud voor 80 hout).
 He demands {} back who found freedom in your town. If you keep them, {} will hold it against you.	Hij eist {0} terug die in jouw stad hun vrijheid vonden. Houd je ze, dan neemt {1} je dat kwalijk.
 He holds it from you and serves you with his men	Hij houdt het van jou en dient je met zijn mannen
 He protects you, and you serve him	Hij beschermt je, en jij dient hem
@@ -1600,6 +1598,7 @@ Here be a dragon	Hier woont een draak
 Heriot	Keurmede
 Herring buss	Haringbuis
 Hexagon	Zeshoek
+Hide each	Samenvatten
 Hide ledger or hold in battle	Register verbergen, of standhouden in een gevecht
 Hide or show the minimap	De kleine kaart verbergen of tonen
 Hide or show the side panel	Het zijpaneel verbergen of tonen
@@ -1755,6 +1754,7 @@ It stands on your land: the toll brings you {} gold a day.	Hij staat op jouw lan
 It stands over your town hall, and other players see it.	Hij staat boven je dorpshal, en andere spelers zien hem.
 It stays as it is.	Het blijft zoals het is.
 It takes 10 soldiers at home.	Er zijn 10 soldaten thuis nodig.
+It takes {} woodsheds to save a log. You have {}.	Het vraagt {0} houtschuren om een blok te sparen. Je hebt er {1}.
 It takes 15 soldiers at home.	Er zijn 15 soldaten thuis voor nodig.
 Its belfry grows in stages: a tower that warns of raiders, a bell that calls the guilds to arms, and a golden dragon on top. Whoever plunders your village takes the dragon home, and you can do the same.	Het belfort groeit in stappen: een toren die waarschuwt voor plunderaars, een klok die de gilden te wapen roept, en een gulden draak bovenop. Wie je dorp plundert neemt de draak mee naar huis, en jij kunt hetzelfde doen.
 Its guild does not work today: a strike, or a day of rest. See the page of the town (Realm tab).	Het gilde werkt vandaag niet: een staking, of een rustdag. Zie de pagina van de stad (tab Rijk).
@@ -2181,6 +2181,8 @@ Not paid this morning. Without gold tomorrow the soldiers plunder your village.	
 Not today	Vandaag niet
 On Ultra the clouds no longer glare, least of all in the evening and at night.	Op Ultra zijn de wolken niet meer verblindend wit, zeker niet 's avonds en 's nachts.
 On foot you can go everywhere a person could: into yards, up steps and up the stair of the cathedral. Walls, fences, rocks, camps and roadside churches stop you, and no longer let you through.	Te voet kun je overal komen waar een mens kan komen: op erven, over treden en op de trap van de kathedraal. Muren, hekken, rotsen, kampen en kerkjes langs de weg houden je tegen en laten je niet meer door.
+On foot you walk through short, thick grass instead of a few tall blades.	Te voet loop je door kort, dicht gras in plaats van door een paar hoge sprieten.
+On foot, morning mist no longer draws a pale stripe over the houses.	Te voet trekt de ochtendmist geen bleke streep meer over de huizen.
 On foot, on horseback and aboard you see your own body when you look down, and your own shadow.	Te voet, te paard en aan boord zie je je eigen lichaam als je naar beneden kijkt, en je eigen schaduw.
 On the {}   ·   {} move   ·   {} go ashore   ·   {} exit	Op de {0}   ·   {1} bewegen   ·   {2} aan land gaan   ·   {3} stoppen
 nobody's	van niemand
@@ -2279,6 +2281,7 @@ One worker has nothing to do: build more workplaces.	Eén arbeider heeft niets t
 Online without a relay: only players on this network can join.	Online zonder tussenstation: alleen spelers op dit netwerk kunnen komen.
 Online: friends can join from anywhere.	Online: vrienden kunnen van overal komen.
 Only in a war	Alleen in een oorlog
+Only when the wood runs out. Everybody is unhappy at once, and after {} cold days somebody may die: {}% more chance each day, up to {}%.{}{}	Alleen als het hout op is. Iedereen is meteen ongelukkig, en na {0} koude dagen kan er iemand sterven: elke dag {1}% meer kans, tot hoogstens {2}%.{3}{4}
 Only on land that is yours or nobody's.	Alleen op land van jou of van niemand.
 Only one lord at a time marches on you, and then you have some days of quiet.	Er trekt maar één heer tegelijk tegen je op, en daarna heb je enkele dagen rust.
 Only your own land can be painted: keep the whole stroke inside the border.	Je kunt alleen je eigen land schilderen: houd de hele streek binnen de grens.
@@ -2846,6 +2849,7 @@ Shorn from the sheep in your pastures. Weavers make cloth of it.	Geschoren van d
 Short of hands: the village has {} workers for {} jobs.	Te weinig handen: het dorp heeft {0} arbeiders voor {1} banen.
 Short of {}	Te weinig {0}
 Short {}	Te weinig {0}
+Show each	Elk tonen
 Show frame rate	Aantal beelden tonen
 Show how far wells and towers reach	Tonen hoe ver putten en torens reiken
 Show how far wells and towers reach, and what they leave unprotected (C)	Tonen hoe ver putten en torens reiken, en wat ze onbeschermd laten (C)
@@ -2957,7 +2961,6 @@ Split off	Afsplitsen
 Split the army in two halves	Splits het leger in twee helften
 Split the selected army	Het gekozen leger splitsen
 Spring	Lente
-Spring 100%, summer 125%, autumn 150%. With haystacks beside the field a farm makes {}% in winter. Fish, game and smoked food are not touched by winter.	Lente 100%, zomer 125%, herfst 150%. Met hooibergen naast de akker maakt een boerderij in de winter {0}%. Vis, wild en gerookt eten lijden niet onder de winter.
 Square	Vierkant
 Stable	Stal
 Stained glass	Glas-in-lood
@@ -3155,6 +3158,7 @@ The Great Harbour: a walled seaport on the west coast, with warehouses, a crane,
 The Holy City	De Heilige Stad
 The Holy Isle: a cathedral city on a rock in the sea, on the other side of the land from the royal city. Fly there from the Church's page.	Het Heilige Eiland: een kathedraalstad op een rots in zee, aan de andere kant van het land dan de koninklijke stad. Vlieg erheen vanaf de bladzijde van de Kerk.
 The White Company, in bright armour	De Witte Compagnie, in blinkend harnas
+The Workers page tells many workplaces of a kind in one line, and the page about winter is much shorter.	De pagina Arbeiders vat veel werkplaatsen van één soort in één regel samen, en de pagina over de winter is veel korter.
 The bell names who falls ill, who dies and of what, and the chronicle names who joins the army. The list of villagers shows who is ill.	De bel noemt wie ziek wordt, wie sterft en waaraan, en de kroniek noemt wie bij het leger gaat. In de lijst van dorpelingen zie je wie ziek is.
 The chest is full. A higher belfry holds more freedoms.	De kist is vol. In een hoger belfort passen meer vrijheden.
 The cloth town	De lakenstad
@@ -3393,6 +3397,7 @@ The monks take your tithe and heal your sick.	De monniken nemen je tiende aan en
 The monks take your tithe and pray for your village.	De monniken nemen je tiende aan en bidden voor je dorp.
 The monks will help an army that comes to them	De monniken helpen een leger dat naar hen toe komt
 The moving figures. Turning them off does not change the game, only what you see.	De bewegende figuren. Zet je ze uit, dan verandert het spel niet, alleen wat je ziet.
+The names of villages far away no longer cover each other and can be read against the sky, and no labels peep out from behind the bars at the top.	De namen van dorpen ver weg staan niet meer over elkaar heen en zijn ook tegen de lucht leesbaar, en er steken geen bijschriften meer achter de balken bovenaan uit.
 The native backup is incomplete.	De reservekopie is niet volledig.
 The neighbours and the royal city stand in your own world, and the camera can fly there.	De buren en de koninklijke stad staan in je eigen wereld, en je kunt er met de camera heen vliegen.
 The network could not be reached. {}	Het netwerk kon niet bereikt worden. {0}
@@ -3508,7 +3513,6 @@ The thieves were waiting for your soldiers. One did not come back.	De dieven wac
 The thieves were waiting for your soldiers. {} did not come back.	De dieven wachtten je soldaten op. {0} kwamen niet terug.
 The tower holds no more	De toren is vol
 The tower is empty — it only defends once you station archers in it. Train archers at a barracks.	De toren is leeg: hij verdedigt pas als je er boogschutters in zet. Leid boogschutters op in een kazerne.
-The town hall's hearth keeps the village warm as long as {} log can still be burned: only an empty woodpile makes it cold. A cold village is unhappy at once (up to -12 happiness), and nobody dies for the first {} cold days{}. After that the cold takes one villager on a day with a chance that grows by {}% each day, at most {}%. Fires lit again end it at once.{}	De haard van de dorpshal houdt het dorp warm zolang er nog {0} blok verbrand kan worden: alleen een lege houtstapel maakt het koud. Een koud dorp is meteen ongelukkig (tot -12 geluk), en de eerste {1} koude dagen sterft er niemand{2}. Daarna eist de kou per dag één dorpeling, met een kans die elke dag {3}% groeit, tot hoogstens {4}%. Zodra de vuren weer branden is het voorbij.{5}
 The traders' guild hangs its sign over the square. This market works 5% faster.	Het handelaarsgilde hangt zijn bord boven het plein. Deze markt werkt 5% sneller.
 The treasurer has written your name in a small book.	De schatbewaarder heeft je naam in een klein boekje geschreven.
 The update has no usable version.	De update heeft geen bruikbare versie.
@@ -3535,7 +3539,6 @@ The village turns to {} for eight days.	Het dorp richt zich acht dagen op {0}.
 The village waits	Het dorp wacht
 The village's builders are working here.	De bouwers van het dorp zijn hier aan het werk.
 The village's focus has run its course.	De aandacht van het dorp gaat weer naar alles.
-The villagers need wood to stay warm: about one log for each {} people every 10 ticks{}. Sharing (the winter decision) halves it.	De dorpelingen hebben hout nodig om warm te blijven: ongeveer één blok per {0} mensen elke 10 tikken{1}. Delen (de winterbeslissing) halveert dat.
 The villeins grumble: {} grievance{} against you. Grievances fade slowly; the manor court settles one a week.	De horigen morren: {0} {1?klacht|klachten} tegen je. Klachten slijten langzaam; het hof van de heer legt er elke week één bij.
 The villeins' work on your land. More of it: faster farms and workshops, but less rent and less happy villeins.	Het werk van de horigen op jouw land. Meer ervan: snellere boerderijen en werkplaatsen, maar minder pacht en minder gelukkige horigen.
 The wagon leaves as soon as no raider is at it	De wagen vertrekt zodra er geen plunderaar bij is
@@ -3979,6 +3982,7 @@ Wipe	Vegen
 Wipe paint	Verf wegvegen
 Wish him a fair wind	Hem een goede wind wensen
 Wish him a good journey	Hem een goede reis wensen
+With haystacks beside the field: {}%. Winter does not touch fish and game.	Met hooibergen naast de akker: {0}%. Vis en wild lijden niet onder de winter.
 With your new title the Crown grants you a licence to crenellate.	Bij je nieuwe titel geeft de Kroon je een vergunning om te versterken.
 With {} buildings of yours it is your land, without soldiers.	Met {0} gebouwen van jou is het jouw land, zonder soldaten.
 Withdraw invitation	Uitnodiging intrekken
@@ -4246,6 +4250,7 @@ Your village was pulled down. A new one begins on the same ground.	Je dorp is af
 Your village was sacked!	Je dorp is geplunderd!
 Your villages	Je dorpen
 Your watchtower sights bandits gathering to attack your village from the {}.{}	Je wachttoren ziet bandieten samenkomen om je dorp aan te vallen uit het {0}.{1}
+Your woodsheds save {} a day.	Je houtschuren sparen {0} per dag.
 Your {} beats his {}.	Jouw {0} wint van zijn {1}.
 Your {} beats his {}. You win {} gold.	Jouw {0} wint van zijn {1}. Je wint {2} goud.
 yours	van jou
@@ -4847,6 +4852,7 @@ your town hall made a manor	je dorpshal als landhuis
 your tribute is more than ten days overdue	je schatting is meer dan tien dagen te laat
 your vassal	je leenman
 {} (away)	{0} (weg)
+{} Sharing the wood halves what is burned.	{0} Het hout delen halveert het verbruik.
 {} (needs {})	{0} (vereist {1})
 {} (steady, over the last day)	{0} (vast tempo, over de laatste dag)
 {} ({} now)	{0} (nu {1})
@@ -4901,6 +4907,7 @@ your vassal	je leenman
 {} connected pieces.	{0} aansluitende stukken.
 {} could not keep to {} with you after all.	{0} kon zich toch niet houden aan {1} met jou.
 {} damaged works	{0} beschadigde werken
+{} dormant	{0} slapend
 {} day	{0} dag
 {} day left	nog {0} dag
 {} days	{0} dagen
@@ -4936,6 +4943,7 @@ your vassal	je leenman
 {} granted: {}.	{0} verleend: {1}.
 {} graphics	Beeld: {0}
 {} guards defend your towers and hall for free.	{0} wachters verdedigen je torens en je hal voor niets.
+{} guild not at work	{0} waar het gilde niet werkt
 {} had paid a thief to rob you. The thief was caught.	{0} had een dief betaald om je te bestelen. De dief is betrapt.
 {} had paid somebody to burn your village. The man was caught with the torch in his hand.	{0} had iemand betaald om je dorp in brand te steken. De man is betrapt met de fakkel in de hand.
 {} had paid somebody to poison your well. The man was caught in time.	{0} had iemand betaald om je put te vergiftigen. De man is op tijd betrapt.
@@ -4976,6 +4984,7 @@ your vassal	je leenman
 {} here, the stores can pay for {}	{0} hier, de voorraad volstaat voor {1}
 {} hours	{0} uur
 {} hours ago	{0} uur geleden
+{} idle	{0} zonder werk
 {} in all	{0} in totaal
 {} in his service, back in {}.	{0} in zijn dienst, terug over {1}.
 {} in ruins	{0} in puin
@@ -5012,6 +5021,8 @@ your vassal	je leenman
 {} minutes ago	{0} minuten geleden
 {} more	nog {0}
 {} more hours	nog {0} uur
+{} no deposit	{0} zonder ader
+{} no input	{0} zonder grondstoffen
 {} not yet settled in a chartered town.	{0} nog niet gevestigd in een stad met een charter.
 {} of your villeins	{0} van je horigen
 {} of your villeins live{} there, free	{0} van je horigen {1?wonen|woont} er, vrij
@@ -5040,6 +5051,7 @@ your vassal	je leenman
 {} owed, due in {}.	{0} verschuldigd, te betalen binnen {1}.
 {} owed, {} overdue. The king's favour falls every day.	{0} verschuldigd, {1} te laat. De gunst van de koning daalt elke dag.
 {} paid {} gold for the goods.	{0} betaalde {1} goud voor de goederen.
+{} paused	{0} stilgelegd
 {} pays {} gold and walks free.	{0} betaalt {1} goud en is vrij.
 {} pays {} more than you offered.	{0} betaalt {1} meer dan jij geboden hebt.
 {} people	{0} mensen
@@ -5070,6 +5082,8 @@ your vassal	je leenman
 {} soldier{} came home from the king's campaign, with plunder and experience.	{0} {1?soldaat|soldaten} {1?kwam|kwamen} thuis van de veldtocht van de koning, met buit en ervaring.
 {} sounds the retreat!	{0} blaast de aftocht!
 {} stands in the pillory for a day. The children throw cabbages.	{0} staat een dag aan de schandpaal. De kinderen gooien met kolen.
+{} stock reserved	{0} met achtergehouden voorraad
+{} store full	{0} met volle voorraad
 {} started again with a new village. What you had agreed is over.	{0} begon opnieuw met een nieuw dorp. Wat jullie afgesproken hadden is voorbij.
 {} stays with you, for {} gold a day.	{0} blijft bij je, voor {1} goud per dag.
 {} stays, for {} gold a day.	{0} blijft, voor {1} goud per dag.
@@ -5116,6 +5130,7 @@ your vassal	je leenman
 {} turned the offer down.	{0} wees het aanbod af.
 {} turned your caravan back. The goods are home again.	{0} stuurde je karavaan terug. De goederen zijn weer thuis.
 {} units of water, {} long · {} planks, {} wood · click to build	{0} water, {1} lang · {2} planken, {3} hout · klik om te bouwen
+{} unstaffed	{0} zonder arbeiders
 {} veteran	{0} veteraan
 {} veterans	{0} veteranen
 {} villagers	{0} dorpelingen
@@ -5134,6 +5149,7 @@ your vassal	je leenman
 {} wide	{0} breed
 {} wins the tournament. The guests leave {} coins behind.	{0} wint het toernooi. De gasten laten {1} munten achter.
 {} workers have nothing to do: build more workplaces.	{0} arbeiders hebben niets te doen: bouw meer werkplaatsen.
+{} working	{0} aan het werk
 {} worker{}	{0} {1?arbeider|arbeiders}
 {} works for the village for {} days.	{0} werkt {1} dagen voor het dorp.
 {} {}	{0} {1}

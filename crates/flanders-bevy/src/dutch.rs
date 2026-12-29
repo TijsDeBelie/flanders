@@ -537,6 +537,7 @@ mod tests {
             ("Archers shoot 15% farther. 60 wood, 40 planks", "Boogschutters schieten 15% verder. 60 hout, 40 planken"),
             ("every 9s · 1 worker", "om de 9 s · 1 arbeider"),
             ("every 8s · 3 workers", "om de 8 s · 3 arbeiders"),
+            ("30 working · 9 store full", "30 aan het werk · 9 met volle voorraad"),
             ("STORAGE (PER RESOURCE)", "OPSLAG (PER GOED)"),
             ("43 · 44s", "43 · 44s"),
             ("The bishop’s opinion", "Wat de bisschop van je vindt"),

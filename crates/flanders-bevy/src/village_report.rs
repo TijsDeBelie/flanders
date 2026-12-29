@@ -151,10 +151,10 @@ pub(crate) fn winter_lines(
     let at = |index: usize| numbers.get(index).copied().unwrap_or(0);
     let (grain, grain_hay, per_day, left_tenths, cold_days, warm, grace, chance) =
         (at(0), at(1), at(2), at(3), at(4), at(5) == 1, at(6), at(7));
-    let (to_winter, beds, sheds, hearth, wood, winter_left, shed_saves) =
-        (at(8), at(9), at(10), at(11), at(13), at(14), at(15));
-    let (heads, step, max, hospital_grace, sheds_per_log) =
-        (at(16), at(17), at(18), at(19), at(20));
+    let (to_winter, beds, sheds, wood, winter_left, shed_saves) =
+        (at(8), at(9), at(10), at(13), at(14), at(15));
+    let (step, max, hospital_grace, sheds_per_log) =
+        (at(17), at(18), at(19), at(20));
     let winter = season == 3;
     let left = (left_tenths >= 0).then(|| f64::from(left_tenths) / 10.0);
     let enough = left.is_none_or(|left| left >= if winter { f64::from(winter_left) } else { 10.0 });
@@ -163,26 +163,18 @@ pub(crate) fn winter_lines(
         text,
         tone: Tone::Plain,
     };
-    let sheds_text = if sheds > 0 {
-        format!(
-            "; your {sheds} woodshed{} save{}",
-            if sheds == 1 { "" } else { "s" },
-            if shed_saves > 0 {
-                format!(" {shed_saves} a day")
-            } else {
-                format!(
-                    " nothing yet (it takes {sheds_per_log} woodsheds to save one log per burn)"
-                )
-            }
-        )
+    let sheds_text = if sheds == 0 {
+        format!("Every {sheds_per_log} woodsheds on houses save one log each time wood is burned.")
+    } else if shed_saves > 0 {
+        format!("Your woodsheds save {shed_saves} a day.")
     } else {
-        format!("; each {sheds_per_log} woodsheds on houses save one log per burn")
+        format!("It takes {sheds_per_log} woodsheds to save a log. You have {sheds}.")
     };
     let mut lines = vec![
         plain(
             format!("Farms make {grain}% of the usual grain"),
             format!(
-                "Spring 100%, summer 125%, autumn 150%. With haystacks beside the field a farm makes {grain_hay}% in winter. Fish, game and smoked food are not touched by winter."
+                "With haystacks beside the field: {grain_hay}%. Winter does not touch fish and game."
             ),
         ),
         Line {
@@ -193,7 +185,7 @@ pub(crate) fn winter_lines(
         plain(
             format!("Firewood: {per_day} a day for {population} villagers"),
             format!(
-                "The villagers need wood to stay warm: about one log for each {heads} people every 10 ticks{sheds_text}. Sharing (the winter decision) halves it."
+                "{sheds_text} Sharing the wood halves what is burned."
             ),
         ),
         Line {
@@ -222,11 +214,11 @@ pub(crate) fn winter_lines(
         Line {
             title: "If the village goes cold".into(),
             text: format!(
-                "The town hall's hearth keeps the village warm as long as {hearth} log can still be burned: only an empty woodpile makes it cold. A cold village is unhappy at once (up to -12 happiness), and nobody dies for the first {grace} cold days{}. After that the cold takes one villager on a day with a chance that grows by {step}% each day, at most {max}%. Fires lit again end it at once.{}",
+                "Only when the wood runs out. Everybody is unhappy at once, and after {grace} cold days somebody may die: {step}% more chance each day, up to {max}%.{}{}",
                 if beds > 0 {
-                    " (the hospital gives you extra days)".to_string()
+                    String::new()
                 } else {
-                    format!(" (a staffed hospital adds {hospital_grace} days)")
+                    format!(" A staffed hospital gives {hospital_grace} more days.")
                 },
                 if warm {
                     String::new()
@@ -240,7 +232,7 @@ pub(crate) fn winter_lines(
         },
         plain(
             "What helps".into(),
-            "Haystacks beside the farms, woodsheds on the houses, a woodcutter or two, the firewood offer at the start of winter (60 gold for 80 wood), a staffed hospital, a well-stocked larder, and the town hall's small supply of wood.".into(),
+            "Haystacks, woodsheds, woodcutters, a staffed hospital, and the firewood for sale when winter begins (60 gold for 80 wood).".into(),
         ),
     ];
     let (grain_kept, wood_kept) = reserves;
@@ -329,7 +321,7 @@ pub(crate) struct Group {
 }
 
 /// One workplace (workview.ts `WorkRow`): `want` is -1 for automatic.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct WorkRow {
     pub idx: u32,
     pub kind: u8,
@@ -465,6 +457,19 @@ pub(crate) fn work_groups(
         _ => a.kind.cmp(&b.kind),
     });
     groups
+}
+
+/// What many buildings of one kind are doing, most of them first: "30 working · 9 store full".
+pub(crate) fn doing(rows: &[WorkRow], produces: bool) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for verdict in rows.iter().map(|row| row.verdict(produces)) {
+        match counts.iter_mut().find(|(said, _)| *said == verdict) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((verdict, 1)),
+        }
+    }
+    counts.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    counts.iter().map(|(verdict, count)| format!("{count} {verdict}")).collect::<Vec<_>>().join(" · ")
 }
 
 /// What a kind of building made per day lately, from the core's ledger: (resource, per day),
@@ -715,6 +720,14 @@ mod tests {
         assert_eq!(ready, ("Winter starts tomorrow. Firewood for 20 days.".into(), false));
         assert_eq!(winter_warning(&numbers, 2, 5), None);
         assert_eq!(winter_warning(&numbers, 1, 1), None);
+    }
+
+    #[test]
+    fn many_workplaces_are_told_together() {
+        let farm = WorkRow { want: -1, staff: 2, max: 2, ..WorkRow::default() };
+        let rows = [farm, WorkRow { status: 3, ..farm }, farm, WorkRow { want: 0, ..farm }, farm, WorkRow { status: 3, ..farm }];
+        assert_eq!(doing(&rows, true), "3 working · 2 store full · 1 paused");
+        assert_eq!(doing(&[], true), "");
     }
 
     #[test]
