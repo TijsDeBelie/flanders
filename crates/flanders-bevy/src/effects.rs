@@ -142,10 +142,11 @@ impl Pool {
         }
     }
 
+    /// (with the smoke switched off there is room for none)
     fn limit(&mut self, capacity: usize) {
         self.capacity = capacity;
         self.live.truncate(capacity);
-        self.cursor %= capacity;
+        self.cursor = self.cursor.checked_rem(capacity).unwrap_or(0);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -159,6 +160,9 @@ impl Pool {
         colour: [f32; 3],
         alpha: f32,
     ) {
+        if self.capacity == 0 {
+            return;
+        }
         let particle = Particle {
             at,
             velocity,
@@ -995,6 +999,22 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smoke_can_be_switched_off_and_on_again() {
+        let mut pool = Pool::new(4, 0.0, 0.0);
+        let puff = |pool: &mut Pool| pool.emit(Vec3::ZERO, Vec3::Y, 1.0, 1.0, 2.0, [1.0; 3], 1.0);
+        for _ in 0..7 {
+            puff(&mut pool);
+        }
+        pool.limit(0);
+        puff(&mut pool);
+        pool.update(0.1);
+        assert!(pool.live.is_empty());
+        pool.limit(4);
+        puff(&mut pool);
+        assert_eq!(pool.live.len(), 1);
+    }
 
     #[test]
     fn particles_rise_fade_and_die() {
