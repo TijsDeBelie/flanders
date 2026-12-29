@@ -551,6 +551,14 @@ impl Drop for DeviceShared {
     }
 }
 
+/// (Belfry's own) How many bytes of the graphics card's own memory may be claimed. What does not fit goes in the
+/// computer's memory.
+pub static OWN_MEMORY: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(u64::MAX);
+/// (Belfry's own) How many bytes of it are claimed now. (There is one device.)
+pub static OWN_MEMORY_CLAIMED: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
 #[expect(
     missing_debug_implementations,
     reason = "needs work to not be disastrously verbose"
@@ -559,6 +567,8 @@ pub struct Device {
     mem_allocator: Mutex<gpu_allocator::vulkan::Allocator>,
     desc_allocator: Mutex<descriptor::DescriptorAllocator>,
     valid_ash_memory_types: u32,
+    /// (Belfry's own) those of the types above that are not on the graphics card but in the computer's memory.
+    shared_memory_types: u32,
     naga_options: naga::back::spv::Options<'static>,
     #[cfg(feature = "renderdoc")]
     render_doc: crate::auxil::renderdoc::RenderDoc,

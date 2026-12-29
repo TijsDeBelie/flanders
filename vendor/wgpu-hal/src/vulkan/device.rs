@@ -883,6 +883,71 @@ impl super::Device {
         })
     }
 
+    /// (Belfry's own) Takes memory, and when the graphics card has none left of its own, that of the computer. That is
+    /// slower to draw from, but the allocator by itself gives up there, which ends the game.
+    fn allocate(
+        &self,
+        desc: &gpu_allocator::vulkan::AllocationCreateDesc<'_>,
+    ) -> Result<gpu_allocator::vulkan::Allocation, gpu_allocator::AllocationError> {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        static TOLD: AtomicBool = AtomicBool::new(false);
+
+        let mut allocator = self.mem_allocator.lock();
+        let on_the_card = desc.location == gpu_allocator::MemoryLocation::GpuOnly;
+        let types = desc.requirements.memory_type_bits & self.shared_memory_types;
+        let claimed = super::OWN_MEMORY_CLAIMED.load(Ordering::Relaxed);
+        let full = claimed >= super::OWN_MEMORY.load(Ordering::Relaxed);
+        let own = if on_the_card && full && types != 0 {
+            Err(gpu_allocator::AllocationError::OutOfMemory)
+        } else {
+            let before = allocator.capacity();
+            let own = allocator.allocate(desc);
+            if own.as_ref().is_ok_and(is_on_the_card) {
+                super::OWN_MEMORY_CLAIMED
+                    .fetch_add(allocator.capacity() - before, Ordering::Relaxed);
+            }
+            own
+        };
+        if !on_the_card || types == 0 || own.is_ok() {
+            return own;
+        }
+        let shared = allocator.allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
+            requirements: vk::MemoryRequirements {
+                memory_type_bits: types,
+                ..desc.requirements
+            },
+            location: gpu_allocator::MemoryLocation::Unknown,
+            ..desc.clone()
+        });
+        if shared.is_ok() && !TOLD.swap(true, Ordering::Relaxed) {
+            log::warn!(
+                target: "belfry::card_memory", // (the game does not show warnings of wgpu)
+                "The graphics card has no memory of its own left after {} MB: the rest goes in the computer's",
+                claimed >> 20,
+            );
+        }
+        // (when there is none there either, the first error is the one that tells)
+        shared.or(own)
+    }
+
+    /// (Belfry's own) Gives memory back that `allocate` took.
+    fn free(
+        &self,
+        allocation: gpu_allocator::vulkan::Allocation,
+    ) -> Result<(), gpu_allocator::AllocationError> {
+        let mut allocator = self.mem_allocator.lock();
+        let on_the_card = is_on_the_card(&allocation);
+        let before = allocator.capacity();
+        let result = allocator.free(allocation);
+        if on_the_card {
+            super::OWN_MEMORY_CLAIMED.fetch_sub(
+                before - allocator.capacity(),
+                core::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        result
+    }
+
     /// Predict whether a proposed allocation will result in an OOM condition.
     ///
     /// If so, returns `Err(crate::DeviceError::OutOfMemory)`. If not, returns
@@ -981,6 +1046,13 @@ impl super::Device {
     }
 }
 
+/// (Belfry's own)
+fn is_on_the_card(allocation: &gpu_allocator::vulkan::Allocation) -> bool {
+    allocation
+        .memory_properties()
+        .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+}
+
 impl crate::Device for super::Device {
     type A = super::Api;
 
@@ -1030,8 +1102,6 @@ impl crate::Device for super::Device {
         }
 
         let allocation = self
-            .mem_allocator
-            .lock()
             .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
                 name,
                 requirements: vk::MemoryRequirements {
@@ -1078,7 +1148,7 @@ impl crate::Device for super::Device {
                 self.counters.buffer_memory.sub(allocation.size() as isize);
                 match allocation {
                     super::BufferMemoryBacking::Managed(allocation) => {
-                        let result = self.mem_allocator.lock().free(allocation);
+                        let result = self.free(allocation);
                         if let Err(err) = result {
                             log::warn!("Failed to free buffer allocation: {err}");
                         }
@@ -1190,8 +1260,6 @@ impl crate::Device for super::Device {
         let name = desc.label.unwrap_or("Unlabeled texture");
 
         let allocation = self
-            .mem_allocator
-            .lock()
             .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
                 name,
                 requirements: vk::MemoryRequirements {
@@ -1237,7 +1305,7 @@ impl crate::Device for super::Device {
         match texture.memory {
             super::TextureMemory::Allocation(allocation) => {
                 self.counters.texture_memory.sub(allocation.size() as isize);
-                let result = self.mem_allocator.lock().free(allocation);
+                let result = self.free(allocation);
                 if let Err(err) = result {
                     log::warn!("Failed to free texture allocation: {err}");
                 }
@@ -2838,8 +2906,6 @@ impl crate::Device for super::Device {
                 .unwrap_or("Unlabeled acceleration structure buffer");
 
             let allocation = self
-                .mem_allocator
-                .lock()
                 .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
                     name,
                     requirements,
@@ -2930,10 +2996,7 @@ impl crate::Device for super::Device {
             self.shared
                 .raw
                 .destroy_buffer(acceleration_structure.buffer, None);
-            let result = self
-                .mem_allocator
-                .lock()
-                .free(acceleration_structure.allocation);
+            let result = self.free(acceleration_structure.allocation);
             if let Err(err) = result {
                 log::warn!("Failed to free buffer acceleration structure: {err}");
             }
