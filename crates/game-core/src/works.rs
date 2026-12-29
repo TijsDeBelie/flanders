@@ -111,7 +111,7 @@ impl World {
     /// What an army of these soldiers takes along against a stone wall: towers first, as long as there are hands to move them. It leaves the store.
     pub fn gear_load(&mut self, units: &[u32]) -> u8 {
         if self.works.stays { return 0; }
-        let foot = units.first().copied().unwrap_or(0) + units.get(2).copied().unwrap_or(0);
+        let foot = units.first().copied().unwrap_or(0).saturating_add(units.get(2).copied().unwrap_or(0));
         let mut hands = foot / GEAR_CREW;
         let mut takes = [0u8; GEAR_KINDS];
         // (one of each before a second of either)
