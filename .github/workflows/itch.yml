@@ -1,0 +1,93 @@
+name: itch.io
+# Puts a full release on https://eagler1997.itch.io/belfry with butler (https://itch.io/docs/butler/).
+# The native release calls it when it has published. To do it again by hand, for example after adding the key, run it
+# with the tag of a full release. A release candidate is refused. Needs the BUTLER_API_KEY secret: a key from
+# https://itch.io/user/settings/api-keys. Without it nothing is uploaded, and the release itself is not held up.
+on:
+  workflow_call:
+    inputs:
+      tag: { type: string, required: true }
+    secrets:
+      BUTLER_API_KEY: { required: false }
+      FLANDERS_UPDATE_KEY: { required: true }
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'Full release, like v1.0.0', type: string, required: true }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: itch
+  cancel-in-progress: false
+
+env:
+  ITCH_GAME: eagler1997/belfry
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  key:
+    # On its own, so the private key never meets the other tools.
+    name: Public half of the update key
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      public-key: ${{ steps.key.outputs.public-key }}
+    steps:
+      - id: key
+        env: { FLANDERS_UPDATE_KEY: '${{ secrets.FLANDERS_UPDATE_KEY }}' }
+        run: |
+          key=$(node -e "const c=require('crypto');console.log(c.createPublicKey(c.createPrivateKey(process.env.FLANDERS_UPDATE_KEY)).export({format:'jwk'}).x)")
+          echo "public-key=$key" >> "$GITHUB_OUTPUT"
+
+  push:
+    name: Upload to itch.io
+    needs: key
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Only full releases, and only with a key
+        id: ready
+        env: { BUTLER_API_KEY: '${{ secrets.BUTLER_API_KEY }}' }
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "$TAG is not a full release"; exit 1; }
+          [ "$(gh release view "$TAG" --json isPrerelease,isDraft --jq '.isPrerelease or .isDraft')" = false ] || { echo "$TAG is not published as a full release"; exit 1; }
+          if [ -z "$BUTLER_API_KEY" ]; then
+            echo "::warning::Nothing went to itch.io: add the BUTLER_API_KEY secret, then run this workflow by hand with $TAG."
+            exit 0
+          fi
+          echo "go=yes" >> "$GITHUB_OUTPUT"
+      - if: steps.ready.outputs.go
+        uses: actions/checkout@v7
+      - name: Put the game and its assets together
+        if: steps.ready.outputs.go
+        env: { FLANDERS_UPDATE_PUBLIC_KEY: '${{ needs.key.outputs.public-key }}' }
+        run: |
+          gh release download "$TAG" --pattern 'flanders-*.tar.gz' --dir packages
+          gh release download assets --pattern flanders-assets.tar.gz --pattern 'assets.json*' --dir pack
+          node tools/release/bevy-assets-verify.mjs pack > stamp
+          for platform in windows-x86_64 linux-x86_64 macos-aarch64; do
+            mkdir -p "itch/$platform"
+            tar -xzf "packages/flanders-$platform.tar.gz" -C "itch/$platform" --strip-components=1
+            tar -xzf pack/flanders-assets.tar.gz -C "itch/$platform"
+            cp stamp "itch/$platform/assets/.pack-sha256"
+          done
+          # (the launcher under the old name is only for shortcuts of older copies)
+          rm -f itch/windows-x86_64/Flanders.exe
+          rm -r packages pack
+      - name: Get butler
+        if: steps.ready.outputs.go
+        run: |
+          curl -fsSL -o butler.zip https://broth.itch.zone/butler/linux-amd64/LATEST/archive/default
+          unzip -q butler.zip -d butler
+          chmod +x butler/butler
+          butler/butler version
+      - name: Upload
+        if: steps.ready.outputs.go
+        env: { BUTLER_API_KEY: '${{ secrets.BUTLER_API_KEY }}' }
+        run: |
+          for pair in windows:windows-x86_64 linux:linux-x86_64 mac:macos-aarch64; do
+            butler/butler push "itch/${pair#*:}" "$ITCH_GAME:${pair%%:*}" --userversion "${TAG#v}"
+          done

@@ -79,6 +79,7 @@ jobs:
           Copy-Item target/fast/flanders.exe stage/Belfry/Belfry.exe
           New-Item -ItemType Directory -Path stage/Belfry/licenses | Out-Null
           Copy-Item crates/flanders-bevy/fonts/*-OFL.txt stage/Belfry/licenses/
+          Copy-Item LICENSE stage/Belfry/licenses/Belfry.txt
           # What an older tester build downloads: without the assets, which the game keeps up to date by itself.
           # Its folder and the second launcher have the name that the game had first: older copies look for them.
           New-Item -ItemType Directory -Path update/Flanders | Out-Null
