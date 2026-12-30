@@ -22,7 +22,7 @@ if (!verify(null, Buffer.concat([Buffer.from(SIGNED_PREFIX), bytes]), key, signa
 }
 const { version, packages } = JSON.parse(bytes.toString());
 if (version !== wanted) throw new Error(`The manifest is of ${version}, not of ${wanted}.`);
-for (const platform of ['windows-x86_64', 'linux-x86_64', 'macos-aarch64']) {
+for (const platform of ['windows-x86_64', 'linux-x86_64']) {
   const entry = packages[platform];
   if (!entry || basename(entry.file) !== `flanders-${platform}.tar.gz`) throw new Error(`No package for ${platform}.`);
   const digest = createHash('sha256').update(await readFile(join(directory, basename(entry.file)))).digest('hex');

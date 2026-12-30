@@ -1,5 +1,7 @@
 name: Native release
-# Push a tag like v0.2.0 to publish the native game for Windows, Linux and macOS.
+# Push a tag like v0.2.0 to publish the native game for Windows and Linux.
+# Not for the Mac yet: its build has never run. To add it, put { platform: macos-aarch64, os: macos-15, exe: flanders-bevy }
+# in the matrix here, and the platform in itch.yml and bevy-release-verify.mjs.
 # Installed games find the release through its signed latest.json and update themselves
 # (crates/flanders-bevy/src/update.rs). Needs the FLANDERS_UPDATE_KEY secret: see
 # tools/release/bevy-update-key.mjs.
@@ -45,7 +47,6 @@ jobs:
         include:
           - { platform: windows-x86_64, os: windows-latest, exe: flanders-bevy.exe }
           - { platform: linux-x86_64, os: ubuntu-22.04, exe: flanders-bevy }
-          - { platform: macos-aarch64, os: macos-14, exe: flanders-bevy }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -136,7 +137,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" packages/* \
             --title "Belfry $GITHUB_REF_NAME" \
             --verify-tag --latest \
-            --notes "On Windows, run Belfry-Setup-x64.exe. On Linux or a Mac with an Apple chip, download the package for your computer, extract the whole folder and start flanders-bevy: it fetches its pictures and models at the first start. Installed games update themselves from here."
+            --notes "On Windows, run Belfry-Setup-x64.exe. On Linux, download flanders-linux-x86_64.tar.gz, extract the whole folder and start flanders-bevy: it fetches its pictures and models at the first start. Installed games update themselves from here."
 
   itch:
     name: itch.io
