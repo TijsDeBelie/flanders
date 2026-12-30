@@ -1,7 +1,7 @@
 [
   {
-    "version": "0.2.1",
-    "date": "2026-12-26",
+    "version": "1.0.0",
+    "date": "2026-12-30",
     "title": "A world to share, in Dutch too",
     "added": [
       "A start screen with your saved villages, a new game, playing together, achievements and settings. Nothing is loaded behind it, so it is there at once.",

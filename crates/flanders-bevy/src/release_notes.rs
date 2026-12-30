@@ -92,16 +92,9 @@ mod tests {
             let items: Vec<_> = [&release.added, &release.changed, &release.fixed].into_iter().flatten().collect();
             assert!(!items.is_empty() && items.iter().all(|item| !item.trim().is_empty()), "{release:?}");
         }
-        // The native game counts from 0.2 again: its own versions come first, then those of the browser game.
-        let last = number(&all[0]);
-        let browser = all.iter().position(|release| number(release) > last).expect("older notes");
         for pair in all.windows(2) {
             assert!(pair[0].date >= pair[1].date, "{} before {}", pair[0].date, pair[1].date);
-        }
-        for row in [&all[..browser], &all[browser..]] {
-            for pair in row.windows(2) {
-                assert!(number(&pair[0]) > number(&pair[1]), "{} before {}", pair[0].version, pair[1].version);
-            }
+            assert!(number(&pair[0]) > number(&pair[1]), "{} before {}", pair[0].version, pair[1].version);
         }
     }
 

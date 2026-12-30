@@ -3,8 +3,7 @@ name: Assets
 # the native building kit, photo textures, scenery, vegetation and skinned people.
 # Run by hand (or on a push that changes the art tools) to refresh the rolling `assets`
 # release, which games without a packaged assets folder download on first start
-# (crates/flanders-bevy/src/asset_pack.rs). The native release calls it to package the same
-# files.
+# (crates/flanders-bevy/src/asset_pack.rs), and which the releases package.
 on:
   workflow_dispatch:
   workflow_call:

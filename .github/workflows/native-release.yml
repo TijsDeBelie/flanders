@@ -36,15 +36,9 @@ jobs:
           key=$(node -e "const c=require('crypto');console.log(c.createPublicKey(c.createPrivateKey(process.env.FLANDERS_UPDATE_KEY)).export({format:'jwk'}).x)")
           echo "public-key=$key" >> "$GITHUB_OUTPUT"
 
-  assets:
-    # The same bake that feeds the rolling asset pack (assets.yml); a tag only packages it.
-    uses: ./.github/workflows/assets.yml
-    permissions:
-      contents: write
-
   build:
     name: Build ${{ matrix.platform }}
-    needs: [version, assets]
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -69,8 +63,18 @@ jobs:
           FLANDERS_UPDATE_PUBLIC_KEY: ${{ needs.version.outputs.public-key }}
           FLANDERS_UPDATE_REPOSITORY: ${{ github.repository }}
         run: cargo build --locked --release -p flanders-bevy
-      - uses: actions/download-artifact@v8
-        with: { name: assets, path: target/release/assets }
+      - name: The published asset pack
+        # The signed one that every game keeps itself up to date with, and its stamp, so that nobody downloads it twice.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLANDERS_UPDATE_PUBLIC_KEY: ${{ needs.version.outputs.public-key }}
+        run: |
+          gh release download assets --pattern flanders-assets.tar.gz --pattern 'assets.json*' --dir pack
+          node tools/release/bevy-assets-verify.mjs pack > stamp
+          tar -xzf pack/flanders-assets.tar.gz -C target/release
+          mv stamp target/release/assets/.pack-sha256
+          rm -r pack
       - name: Sign the Windows programs
         if: runner.os == 'Windows'
         shell: pwsh
@@ -83,7 +87,16 @@ jobs:
         env:
           FLANDERS_VERSION: ${{ needs.version.outputs.version }}
           FLANDERS_PLATFORM: ${{ matrix.platform }}
-        run: node tools/release/bevy-package.mjs target/release/${{ matrix.exe }} target/release/assets/flanders-models.glb flanders-${{ matrix.platform }}.tar.gz
+        run: node tools/release/bevy-package.mjs target/release/${{ matrix.exe }} target/release/assets/flanders-models.glb full.tar.gz
+      - name: The same without the assets
+        # What an installed game downloads as its update. The game fetches the assets itself where they are missing.
+        shell: bash
+        env: { COPYFILE_DISABLE: '1' }
+        run: |
+          mkdir light
+          tar -xzf full.tar.gz -C light
+          rm -r light/Flanders/assets
+          tar -czf 'flanders-${{ matrix.platform }}.tar.gz' -C light Flanders
       - name: Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -94,7 +107,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           choco install innosetup -y --no-progress
-          ./crates/flanders-bevy/installer/build.ps1 -Package flanders-windows-x86_64.tar.gz -OutputDirectory installer
+          ./crates/flanders-bevy/installer/build.ps1 -Package full.tar.gz -OutputDirectory installer
           ./crates/flanders-bevy/installer/sign.ps1 installer/Belfry-Setup-x64.exe
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
@@ -122,4 +135,14 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" packages/* \
             --title "Belfry $GITHUB_REF_NAME" \
-            --notes "On Windows, run Belfry-Setup-x64.exe. Otherwise download the package for your computer, extract the whole folder and start Belfry (Windows) or flanders-bevy. Installed games update themselves from here."
+            --verify-tag --latest \
+            --notes "On Windows, run Belfry-Setup-x64.exe. On Linux or a Mac with an Apple chip, download the package for your computer, extract the whole folder and start flanders-bevy: it fetches its pictures and models at the first start. Installed games update themselves from here."
+
+  itch:
+    name: itch.io
+    needs: publish
+    uses: ./.github/workflows/itch.yml
+    with: { tag: '${{ github.ref_name }}' }
+    secrets:
+      BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+      FLANDERS_UPDATE_KEY: ${{ secrets.FLANDERS_UPDATE_KEY }}

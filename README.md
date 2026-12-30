@@ -31,6 +31,9 @@ The first version of the game ran in the browser. It is no longer published and 
 | `docs` | how things work and why; `docs/archive` has old reviews and plans |
 | `vendor` | a graphics library with changes of our own |
 
+## License
+Belfry is not open source: all rights are reserved. You may download and play the official releases for your own use. See [LICENSE](LICENSE). Libraries, fonts and textures by others keep their own licenses.
+
 ## Security
 See [docs/SECURITY.md](docs/SECURITY.md) for the threat model, what was hardened and what is still open.
 

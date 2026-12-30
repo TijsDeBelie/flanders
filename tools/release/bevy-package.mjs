@@ -89,8 +89,16 @@ try {
         await copyFile(new URL(license, licenseDirectory), join(payload, 'licenses', license));
       }
     }
+    await copyFile(new URL('../../LICENSE', import.meta.url), join(payload, 'licenses', 'Belfry.txt'));
+    // Tells the game which asset pack this is (asset_pack.rs), when it is a published one.
+    const stamp = join(dirname(resolve(models)), '.pack-sha256');
+    if (await stat(stamp).then(entry => entry.isFile(), () => false)) {
+      await copyFile(stamp, join(payload, 'assets', '.pack-sha256'));
+    }
     const archiveFile = join(directory, basename(output));
-    execFileSync('tar', ['-czf', archiveFile, '-C', directory, 'Flanders'], { stdio: 'inherit' });
+    // (Git's tar takes the colon of a drive for the name of another computer: use that of Windows itself)
+    const tar = process.platform === 'win32' ? join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
+    execFileSync(tar, ['-czf', archiveFile, '-C', directory, 'Flanders'], { stdio: 'inherit', env: { ...process.env, COPYFILE_DISABLE: '1' } });
     await stageFile(archiveFile, output);
   } finally {
     await rm(directory, { recursive: true, force: true });
