@@ -50,17 +50,6 @@ jobs:
       - run: cargo test --release -p flanders-bevy
         env: { CARGO_PROFILE_RELEASE_LTO: 'false', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
 
-  native-mac:
-    # A full release needs the Mac's build too (native-release.yml).
-    name: Native game (builds on a Mac)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with: { key: native-mac }
-      - run: cargo build --locked -p flanders-bevy
-
   tools:
     name: Asset tools (tests, types)
     runs-on: ubuntu-latest

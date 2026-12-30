@@ -68,7 +68,7 @@ jobs:
           node tools/release/bevy-release-verify.mjs "${TAG#v}" packages
           gh release download assets --pattern flanders-assets.tar.gz --pattern 'assets.json*' --dir pack
           node tools/release/bevy-assets-verify.mjs pack > stamp
-          for platform in windows-x86_64 linux-x86_64 macos-aarch64; do
+          for platform in windows-x86_64 linux-x86_64; do
             mkdir -p "itch/$platform"
             tar -xzf "packages/flanders-$platform.tar.gz" -C "itch/$platform" --strip-components=1
             tar -xzf pack/flanders-assets.tar.gz -C "itch/$platform"
@@ -93,6 +93,6 @@ jobs:
         if: steps.ready.outputs.go
         env: { BUTLER_API_KEY: '${{ secrets.BUTLER_API_KEY }}' }
         run: |
-          for pair in windows:windows-x86_64 linux:linux-x86_64 mac:macos-aarch64; do
+          for pair in windows:windows-x86_64 linux:linux-x86_64; do
             butler/butler push "itch/${pair#*:}" "$ITCH_GAME:${pair%%:*}" --userversion "${TAG#v}"
           done
