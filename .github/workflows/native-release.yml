@@ -45,7 +45,7 @@ jobs:
         include:
           - { platform: windows-x86_64, os: windows-latest, exe: flanders-bevy.exe }
           - { platform: linux-x86_64, os: ubuntu-22.04, exe: flanders-bevy }
-          - { platform: macos-aarch64, os: macos-14, exe: flanders-bevy }
+          - { platform: macos-aarch64, os: macos-15, exe: flanders-bevy }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
